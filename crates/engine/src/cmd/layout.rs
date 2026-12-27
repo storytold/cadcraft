@@ -493,6 +493,8 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = d.layouts.iter_mut().find(|l| l.name == from) {
         l.name = to.clone();
     }
+    // Kept objects of other programs that link to the layout find it under its new name.
+    cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["NOD/ACAD_LAYOUT"], &from, &to);
     if d.active_layout.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(&from)) {
         d.active_layout = Some(to.clone());
     }

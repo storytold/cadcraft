@@ -3,8 +3,9 @@
 //! dynamic block stays dynamic, and saving writes the kept data on the new name.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::Drawing;
 use cadcraft_engine::doc::dynblock::dynamic_block;
+use cadcraft_engine::doc::foreign::ForeignObject;
+use cadcraft_engine::doc::{Drawing, Handle, RawTag};
 use serde_json::json;
 
 /// DXF text from lines of `code value` (the value may be empty).
@@ -87,4 +88,42 @@ fn a_rename_that_only_changes_case_keeps_everything() {
     assert_eq!(blocks, [("DOOR", "DOOR")], "the block is saved under the new spelling");
     assert_eq!(layer_xdata(&d, "WALLS"), acme());
     assert!(dynamic_block(&d, "Door").is_some());
+}
+
+/// An object another program keeps in the drawing links to a layout, a group and a multiline
+/// style. The links are found by name, so without the new names a save cleared them.
+#[test]
+fn a_kept_object_still_links_to_a_renamed_layout_group_and_multiline_style() {
+    let mut s = Session::new();
+    s.new_drawing(false);
+    let line = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    s.execute("group", &json!({ "name": "Desk", "handles": [line] })).unwrap();
+    s.execute("mlstyle", &json!({ "name": "WALL" })).unwrap();
+    let layout = s.doc().unwrap().layouts[0].name.clone();
+    let links = [("ACAD_LAYOUT", layout.as_str(), 0xFFC1), ("ACAD_GROUP", "Desk", 0xFFC2), ("ACAD_MLINESTYLE", "WALL", 0xFFC3)];
+    let f = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    let tag = |code: i32, value: String| RawTag { code, value };
+    let mut tags = vec![tag(5, "FFC0".into()), tag(330, "FFC4".into()), tag(100, "AcDbXrecord".into()), tag(280, "1".into())];
+    for (dictionary, name, handle) in links {
+        f.targets.insert(Handle(handle), (format!("NOD/{dictionary}"), name.to_uppercase()));
+        tags.push(tag(340, Handle(handle).hex()));
+    }
+    f.targets.insert(Handle(0xFFC4), ("NOD".into(), String::new()));
+    f.dictionary.push(("ACME_LINKS".into(), Handle(0xFFC0)));
+    f.objects.push(ForeignObject { handle: Handle(0xFFC0), kind: "XRECORD".into(), tags });
+
+    s.execute("layout.rename", &json!({ "from": layout, "to": "Plan" })).unwrap();
+    s.execute("groupedit", &json!({ "name": "Desk", "rename": "Table" })).unwrap();
+    s.execute("mlstyle", &json!({ "name": "WALL", "rename": "BRICK" })).unwrap();
+
+    let d = saved_and_read(&s);
+    let at = d.foreign.dictionary.iter().find(|(k, _)| k == "ACME_LINKS").map(|(_, h)| *h);
+    let kept = d.foreign.objects.iter().find(|o| Some(o.handle) == at).expect("the kept object is saved");
+    let linked: Vec<Option<&str>> = kept
+        .tags
+        .iter()
+        .filter(|t| t.code == 340)
+        .map(|t| Handle::parse_hex(&t.value).and_then(|h| d.foreign.targets.get(&h)).map(|k| k.1.as_str()))
+        .collect();
+    assert_eq!(linked, [Some("PLAN"), Some("TABLE"), Some("BRICK")]);
 }
