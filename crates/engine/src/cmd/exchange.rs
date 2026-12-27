@@ -110,7 +110,7 @@ pub(super) fn deliver_file(cmd: &str, path: &str, bytes: &[u8], hook: Option<sup
         _ => "application/octet-stream",
     };
     let deliver = hook.ok_or_else(|| bad(cmd, "files can't be written in this build; omit `path` to get the file as base64 `data`"))?;
-    deliver(&name, mime, bytes).map_err(|e| bad(cmd, format!("{name}: {e}")))
+    deliver(&name, mime, bytes, super::file::Delivery::Export).map_err(|e| bad(cmd, format!("{name}: {e}")))
 }
 
 // ---------- EXPORT ----------
@@ -194,7 +194,7 @@ pub fn set_pdf_import(hook: PdfImportHook) {
     let _ = PDF_IMPORT.set(hook);
 }
 
-fn is_pdf(bytes: &[u8]) -> bool {
+pub(super) fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
@@ -939,7 +939,7 @@ mod tests {
     use cadcraft_doc::{Block, Circle, Common, Handle, Insert, Layer, Line};
     use cadcraft_geom::Vec3;
 
-    use super::super::file::{IoHooks, set_io};
+    use super::super::file::{Delivery, IoHooks, set_io};
 
     use super::super::resolve_alias;
     use super::*;
@@ -947,7 +947,8 @@ mod tests {
 
     static DELIVERED: std::sync::Mutex<Vec<(String, String, usize)>> = std::sync::Mutex::new(Vec::new());
 
-    fn record(name: &str, mime: &str, bytes: &[u8]) -> std::result::Result<(), String> {
+    fn record(name: &str, mime: &str, bytes: &[u8], delivery: Delivery) -> std::result::Result<(), String> {
+        assert_eq!(delivery, Delivery::Export);
         DELIVERED.lock().map_err(|e| e.to_string())?.push((name.into(), mime.into(), bytes.len()));
         Ok(())
     }
