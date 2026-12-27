@@ -11,8 +11,8 @@ use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
 use cadcraft_engine::doc::geom::{Bounds2, Vec3};
 use cadcraft_engine::doc::{
-    Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Leader, Line, Linetype, MAX_BLOCK_DEPTH, MLeader, RawTag,
-    Space, TextStyle, Viewport, XrefStatus,
+    Block, Circle, Common, DimStyle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Leader, Line, Linetype, MAX_BLOCK_DEPTH, MLeader,
+    MLeaderStyle, RawTag, Space, Table, TableCell, TableStyle, TextStyle, Viewport, XrefStatus,
 };
 use serde_json::json;
 
@@ -786,6 +786,93 @@ fn xbind_block_reuses_an_equal_copy_across_commands_and_reopening() {
     let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Grove" })).unwrap();
     assert_eq!(r["bound"], json!(["site$1$Grove"]));
     assert!(s.doc().unwrap().block("site$2$Tree").is_some());
+}
+
+/// A block holding a table and a multileader binds with their styles, which nothing else brings: a
+/// copy naming the xref's own would lose them with the xref.
+#[test]
+fn xbind_block_brings_its_table_and_multileader_styles() {
+    hooks();
+    let dir = folder("xbind-block-styles");
+    let mut source = site();
+    source.text_styles.push(TextStyle { name: "Slant".into(), oblique: 12f64.to_radians(), ..TextStyle::default() });
+    source.mleader_styles.push(MLeaderStyle { name: "Arrow".into(), text_style: "Slant".into(), dogleg: 7.0, ..MLeaderStyle::metric() });
+    source.table_styles.push(TableStyle { name: "Grid".into(), margin: 3.0, ..TableStyle::metric() });
+    let mut notes = Block::new("Notes");
+    let table = |style: &str| {
+        EntityKind::Table(Table {
+            style: style.into(),
+            col_widths: vec![10.0],
+            row_heights: vec![5.0],
+            cells: vec![vec![TableCell::default()]],
+            ..Table::default()
+        })
+    };
+    let leader = EntityKind::MLeader(MLeader {
+        leaders: vec![vec![Vec3::ZERO]],
+        landing: Vec3::new(5.0, 5.0, 0.0),
+        dogleg: 7.0,
+        text: None,
+        style: "Arrow".into(),
+        arrow_size: 2.5,
+        spline: false,
+        block: Some(Insert { block: "Tree".into(), ..Insert::default() }),
+    });
+    // The file has no table style "Gone".
+    for kind in [table("Grid"), table("Gone"), leader] {
+        notes.entities.push(Entity::new(source.new_handle(), kind));
+    }
+    source.blocks.insert("Notes".into(), Arc::new(notes));
+    save(&source, &dir.join("site.dxf"));
+
+    for ext in ["dxf", "dwg"] {
+        let path = dir.join(format!("host.{ext}"));
+        let mut host = host_with(&[("site.dxf", false)]);
+        // The host's own styles, one pair with the names the copies would take first.
+        for name in ["Grid", "SITE$0$GRID"] {
+            host.table_styles.push(TableStyle { name: name.into(), margin: 9.0, ..TableStyle::metric() });
+        }
+        for name in ["Arrow", "SITE$0$ARROW"] {
+            host.mleader_styles.push(MLeaderStyle { name: name.into(), dogleg: 9.0, ..MLeaderStyle::metric() });
+        }
+        save(&host, &path);
+        let mut s = Session::new();
+        open(&mut s, &path);
+        let bind = |s: &mut Session| {
+            let r = s.execute("xbind", &json!({ "type": "block", "names": "site|Notes" })).unwrap();
+            let d = s.doc().unwrap();
+            (r["bound"].clone(), d.mleader_styles.len(), d.table_styles.len(), d.text_styles.len())
+        };
+        let first = bind(&mut s);
+        assert_eq!(first.0, json!(["site$0$Notes"]), "{ext}");
+        assert_eq!(bind(&mut s), first, "{ext}: nothing added");
+        s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+        s.execute("insert", &json!({ "name": "site$0$Notes", "at": [50, 0] })).unwrap();
+        s.execute("qsave", &json!({})).unwrap();
+
+        let mut s = Session::new();
+        open(&mut s, &path);
+        let d = s.doc().unwrap();
+        let names: Vec<String> = d
+            .block("site$0$Notes")
+            .unwrap()
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Table(t) => Some(t.style.clone()),
+                EntityKind::MLeader(m) => Some(m.style.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.contains(&"site$1$Grid".into()) && names.contains(&"site$1$Arrow".into()), "{ext}: {names:?}");
+        let margin = |name: &str| d.table_styles.by_name(name).unwrap().margin;
+        assert_eq!([margin("site$1$Grid"), margin("Grid"), margin("site$0$Grid")], [3.0, 9.0, 9.0], "{ext}");
+        let arrow = |name: &str| d.mleader_styles.iter().find(|t| t.name.eq_ignore_ascii_case(name)).unwrap();
+        assert_eq!([arrow("Arrow").dogleg, arrow("site$0$Arrow").dogleg], [9.0; 2], "{ext}");
+        let arrow = arrow("site$1$Arrow");
+        assert_eq!((arrow.dogleg, arrow.text_style.as_str()), (7.0, "site$0$Slant"), "{ext}");
+        assert!(d.text_style("site$0$Slant").is_some(), "{ext}");
+    }
 }
 
 #[test]
