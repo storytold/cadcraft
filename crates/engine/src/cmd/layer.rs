@@ -296,6 +296,8 @@ fn run_set_many(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if !updates.is_empty() {
         let d = s.doc_mut()?;
+        // The whole edit is one change for LAYERP.
+        prev_push(d);
         for l in updates {
             if let Some(dst) = d.layer_mut(&l.name) {
                 *dst = l;

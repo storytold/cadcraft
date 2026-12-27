@@ -38,6 +38,18 @@ fn a_palette_change_is_undone_without_the_layer_tool_before_it() {
 }
 
 #[test]
+fn an_edit_of_several_layers_is_one_change() {
+    let mut s = drawing();
+    s.execute("layer.setmany", &json!({ "names": ["A", "B"], "properties": { "color": 3 } })).unwrap();
+    assert_eq!((look(&s, "A"), look(&s, "B")), ((GREEN, true), (GREEN, true)));
+    // Nothing changes the second time, so LAYERP still undoes the first edit.
+    s.execute("layer.setmany", &json!({ "names": ["A", "B"], "properties": { "color": 3 } })).unwrap();
+    s.execute("layerp", &json!({})).unwrap();
+    assert_eq!((look(&s, "A"), look(&s, "B")), ((RED, true), (RED, true)));
+    assert_eq!(look(&s, "C"), (RED, false), "LAYOFF stays: it is the change before");
+}
+
+#[test]
 fn a_new_name_is_no_change_of_its_own() {
     let mut s = drawing();
     s.execute("layer.set", &json!({ "name": "A", "color": 3 })).unwrap();
