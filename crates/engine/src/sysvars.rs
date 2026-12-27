@@ -108,9 +108,8 @@ fn is_internal(n: &str) -> bool {
     n.trim_start_matches('$') == DIMASO_MODE
 }
 
-/// The names this session also answers with DXF's `$` in front: the header writes them that way
-/// (`$DIMASO`, `$TEXTEVAL`, `$REGENMODE`, `$POPUPS`), so a routine may type either form.
-const DOLLAR_VARS: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS"];
+/// Accept DXF's `$` prefix for these names too, so both spellings get the same validation.
+const DOLLAR_VARS: &[&str] = &["ANNOALLVISIBLE", "DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS"];
 
 /// [`set`] takes only a number for these: a program's or a routine's text is refused. A value
 /// typed at the command line arrives as text and goes through [`typed_value`] first.
