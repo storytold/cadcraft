@@ -3,7 +3,7 @@
 //! boundaries of existing hatches.
 
 use cadcraft_color::Color;
-use cadcraft_doc::{Drawing, EntityKind, Gradient, Handle, Hatch, HatchLoop, entity_bounds};
+use cadcraft_doc::{BlockBoundsCache, Drawing, EntityKind, Gradient, Handle, Hatch, HatchLoop, entity_bounds_cached};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, Vec3, point_in_polygon};
 use serde_json::{Value, json};
 
@@ -103,6 +103,7 @@ fn link(d: &Drawing, handle: Handle, h: &mut Hatch, boundary: Option<&[Handle]>,
     let space = d.space_of(handle);
     let store = space.as_ref().and_then(|sp| d.space(sp));
     let mut missing = 0;
+    let mut cache = BlockBoundsCache::default();
     for l in &mut h.loops {
         if boundary.is_none() && !l.sources.is_empty() {
             continue;
@@ -114,8 +115,8 @@ fn link(d: &Drawing, handle: Handle, h: &mut Hatch, boundary: Option<&[Handle]>,
         *budget -= 1;
         let lb = Bounds2::from_points(outline(l));
         let eps = 1e-4 * (1.0 + lb.width() + lb.height());
-        let fits = |e: &cadcraft_doc::Entity| {
-            let eb = entity_bounds(d, e, 0);
+        let mut fits = |e: &cadcraft_doc::Entity| {
+            let eb = entity_bounds_cached(d, e, 0, &mut cache);
             e.handle != handle
                 && eb.min.dist(lb.min) <= eps
                 && eb.max.dist(lb.max) <= eps

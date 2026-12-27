@@ -577,3 +577,18 @@ fn attedit_among_several_handles_does_not_spread_a_replacement_with_line_breaks(
     s.execute("attedit", &json!({"handle": a.hex(), "values": {"T": "one\ntwo"}})).unwrap();
     assert_eq!(value(&s, a, "T"), "one\ntwo");
 }
+
+#[test]
+fn insert_and_attedit_say_that_a_single_line_attribute_loses_a_line_break() {
+    let mut s = with_block();
+    let r = insert(&mut s, 100.0, json!({"T": "plain"}));
+    assert!(r["warnings"].is_null(), "{r}");
+    let h = handle(&r);
+    for text in ["one\ntwo", "one\r\ntwo"] {
+        let inserted = insert(&mut s, 200.0, json!({"t": text}));
+        let edited = s.execute("attedit", &json!({"handle": h.hex(), "values": {"t": text}})).unwrap();
+        for r in [inserted, edited] {
+            assert!(r["warnings"][0].as_str().is_some_and(|w| w.ends_with(": T")), "{r}");
+        }
+    }
+}

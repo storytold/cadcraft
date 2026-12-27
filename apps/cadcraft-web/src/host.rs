@@ -10,11 +10,15 @@
 //! - `cadcraft:ready` once the app is listening; send a drawing now. CADCraft reads bytes, so it
 //!   says `file: false` and a host sends `bytes`.
 //! - `cadcraft:open` (from the host): `{ name, bytes }`. It opens like a file picked with
-//!   File › Open or dropped on the window; an oversized drawing is refused before it is copied.
+//!   File › Open or dropped on the window, and has the host's file as its own: SAVE writes it
+//!   again under `name`. Without a `name` it has no file yet. An oversized
+//!   drawing is refused before it is copied.
 //! - `cadcraft:save` (to the host): `{ name, saveAs, bytes }` for every file CADCraft would
 //!   otherwise download (SAVE, SAVEAS, exports): it replaces the engine's delivery hook. The host
-//!   stores the file and reports failures itself. CADCraft doesn't tell the host which saves
-//!   make a file the document, so `saveAs` is always `false`.
+//!   stores the file and reports failures itself. `saveAs` is `true` when the drawing keeps the
+//!   file from now on: SAVEAS, and the first save of a drawing that has no file yet (a new one, or
+//!   one picked or dropped in the app). It is `false` for a save to the drawing's own file, and for
+//!   an export, which this version of the contract can't tell apart.
 //! - `cadcraft:dirty` whenever unsaved changes appear or go away, `cadcraft:failed` when the app
 //!   couldn't start and when a file the host sent with `cadcraft:open`, or one picked or dropped
 //!   in the app, couldn't be opened. A LISP file is loaded rather than opened, and a load error
@@ -26,6 +30,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use cadcraft_engine::cmd::file::Delivery;
 use cadcraft_ui_egui::CadApp;
 use craft_web_host::web::{FileData, Host, Message};
 
@@ -82,24 +87,28 @@ impl Bridge {
         self.host.post_dirty(app.session.docs.iter().any(|d| d.is_dirty()));
     }
 
-    fn post_save(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        self.host.post_save(name, bytes, None, false)
+    fn post_save(&self, name: &str, bytes: &[u8], delivery: Delivery) -> Result<(), String> {
+        self.host.post_save(name, bytes, None, delivery == Delivery::SaveAs)
     }
 }
 
 /// The engine's delivery hook in host mode ([`cadcraft_engine::cmd::file::set_deliver`]): hand
 /// the file to the host page. `Ok` once it was sent; the engine then counts a drawing as saved.
-pub fn deliver(name: &str, _mime: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn deliver(name: &str, _mime: &str, bytes: &[u8], delivery: Delivery) -> Result<(), String> {
     let bridge = BRIDGE.with(|b| b.borrow().clone()).ok_or("the page that embeds CADCraft is gone")?;
-    bridge.post_save(name, bytes)
+    bridge.post_save(name, bytes, delivery)
 }
 
 /// The `cadcraft:open` payload, `{ name, bytes }` where `bytes` holds a drawing: it opens like a
-/// file picked with File › Open or dropped on the window. The crate has cleaned the name (and cut
+/// file picked with File › Open or dropped on the window, with the host's file as
+/// its own. The crate has cleaned the name (and cut
 /// it to 255 characters); a blank one comes as `document` and becomes `Drawing.dxf`. An oversized
 /// drawing is refused before it is copied.
 fn receive_open(name: &str, data: &FileData, inbox: &crate::upload::Inbox) {
-    let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
+    // Sent without a name: `Drawing.dxf` is only what the tab says, and the first SAVE is a new
+    // file, so it can't replace another drawing the host keeps under that name.
+    let named = name != "document";
+    let name = if named { name } else { DEFAULT_NAME }.to_string();
     let FileData::Bytes(array) = data else {
         inbox.refuse(format!("Open: {name} came as a File; CADCraft reads bytes"));
         return;
@@ -109,5 +118,5 @@ fn receive_open(name: &str, data: &FileData, inbox: &crate::upload::Inbox) {
         inbox.refuse(e);
         return;
     }
-    inbox.receive(name, array.to_vec());
+    inbox.receive(name, array.to_vec(), named);
 }

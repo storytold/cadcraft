@@ -50,6 +50,7 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "propertiesAll": ui.properties_all,
         "inWindowMenu": ui.in_window_menu,
         "historyLines": ui.history_lines,
+        "cmdlineWidth": ui.cmdline_width,
         "systemTitleBar": ui.system_title_bar,
     }))
 }
@@ -248,6 +249,7 @@ mod tests {
         ui.toolset_tab = "Modeling".into();
         ui.collapsed_groups = vec!["Solid".into()];
         ui.history_lines = 5;
+        ui.cmdline_width = Some(900.0);
         ui.system_title_bar = true;
         ui.dialog = Some("layers".into());
         ui.start_tab = true;
@@ -261,6 +263,7 @@ mod tests {
         assert!(error.is_none());
         let restored = restored.unwrap();
         assert_eq!(snapshot(&restored).unwrap(), snapshot(&ui).unwrap());
+        assert_eq!(restored.cmdline_width, Some(900.0));
         assert!(restored.dialog.is_none() && !restored.start_tab);
         let mut transient_only = ui.clone();
         transient_only.dialog = None;

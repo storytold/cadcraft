@@ -13,7 +13,7 @@ use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
 use super::super::file::io;
-use super::super::modify::{explode_kind, push_pieces};
+use super::super::modify::{explode_kind, keep_skewed, push_pieces};
 use super::purge::{Kind, candidates, leader_override_arrows, override_arrows, scan_reads_everything};
 use super::{referenced_block, references_block, valid_block_name};
 use crate::cmd::merge::{Renames, rename_override_arrows, rename_style_arrows};
@@ -457,8 +457,12 @@ pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames:
 pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> {
     let space = s.space();
     let e = s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
-    let parts = explode_kind(s.doc()?, &e).unwrap_or_default();
+    let Some(mut parts) = explode_kind(s.doc()?, &e) else {
+        s.echo("The block reference can't be exploded and was inserted whole.");
+        return Ok(vec![h]);
+    };
     let d = s.doc_mut()?;
+    keep_skewed(d, h, &mut parts, &mut Default::default());
     d.remove_entity(h);
     Ok(push_pieces(d, &space, parts))
 }

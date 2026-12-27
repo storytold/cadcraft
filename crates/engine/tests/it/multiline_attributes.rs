@@ -112,3 +112,12 @@ fn attedit_among_several_handles_leaves_multiline_attributes_alone_even_without_
     s.execute("attedit", &json!({ "handle": ids[0].hex(), "values": { "LABEL": "SOUTH" } })).unwrap();
     assert_eq!(label(&s, ids[0]).multiline_text().map(|m| m.contents), Some("SOUTH".to_string()));
 }
+
+#[test]
+fn a_multiline_attribute_takes_a_line_break_without_a_warning() {
+    let mut s = session();
+    let r = s.execute("insert", &json!({ "name": "TAG", "at": [0, 0], "attribs": { "LABEL": "NORTH\nSIDE" } })).unwrap();
+    assert!(r["warnings"].is_null(), "{r}");
+    let r = s.execute("attedit", &json!({ "handle": r["handle"], "values": { "LABEL": "SOUTH\nSIDE" } })).unwrap();
+    assert!(r["warnings"].is_null(), "{r}");
+}
