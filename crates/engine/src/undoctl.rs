@@ -3,6 +3,8 @@
 //! [`DocState::push_undo`], so marks, groups, Control and the stack limit apply to all of them
 //! alike; a command never needs to know about them.
 
+use cadcraft_doc::Drawing;
+
 use crate::{DocState, Snapshot};
 
 /// The most undo steps a drawing keeps; the oldest are dropped first.
@@ -138,6 +140,36 @@ impl DocState {
     pub(crate) fn mark_in_group(&self) -> bool {
         let ctl = &self.undo_ctl;
         ctl.group.is_some() && ctl.marks.len() > ctl.group_marks
+    }
+
+    /// Why UNDO Back can't reach the mark it would go to (`confirm`: the start when there is none): a
+    /// step on the way can't be taken back. `pending` is the drawing before a step that ending the
+    /// running command will record.
+    pub(crate) fn back_barrier(&self, confirm: bool, pending: Option<&Drawing>) -> Option<String> {
+        let ctl = &self.undo_ctl;
+        let depth = self.undo.len();
+        let mut steps: Vec<&Drawing> = self.undo.iter().map(|s| &*s.doc).chain(pending).collect();
+        let mut marks: Vec<usize> = ctl.marks.iter().copied().filter(|m| *m <= depth).collect();
+        // As Back does, unless the mark is inside the open group: end it, so it is one step.
+        if let Some(start) = ctl.group.map(|g| g.min(depth))
+            && marks.len() <= ctl.group_marks
+        {
+            steps.truncate(start + 1);
+            marks.retain(|m| *m <= start);
+        }
+        let target = match marks.last() {
+            Some(m) => *m,
+            None if confirm => 0,
+            None => return None,
+        };
+        let mut cur: &Drawing = &self.doc;
+        for before in steps.get(target..)?.iter().rev() {
+            if let Some(why) = crate::cmd::blocks::refedit::undo_barrier(cur, before) {
+                return Some(why);
+            }
+            cur = before;
+        }
+        None
     }
 
     /// The marks still reachable from the current depth.

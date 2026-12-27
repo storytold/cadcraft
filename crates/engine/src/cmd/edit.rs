@@ -153,6 +153,14 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
         {
             return Err(EngineError::Other(why));
         }
+        // A step further down stops Back too: refuse before anything is taken back. The steps of a
+        // LISP routine are known only once it has ended (see `undo_back`).
+        if !s.lisp_waiting()
+            && !s.lisp_groups_undo()
+            && let Some(why) = s.state()?.back_barrier(confirm, s.cancel_step_baseline()?.map(|d| &**d))
+        {
+            return Err(EngineError::Other(why));
+        }
     }
     s.end_running_command()?;
     s.require_history_target(target, "undo")?;
@@ -228,6 +236,11 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
 /// `confirm` is true. A mark set inside the open BEgin group leaves the group open: ending it first
 /// would drop that mark and undo past it.
 fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
+    if !s.lisp_groups_undo()
+        && let Some(why) = s.state()?.back_barrier(confirm, None)
+    {
+        return Err(EngineError::Other(why));
+    }
     let st = s.state_mut()?;
     st.drop_undone_marks();
     if !st.mark_in_group() {

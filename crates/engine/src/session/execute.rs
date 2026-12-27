@@ -869,6 +869,33 @@ mod tests {
         assert!(s.running.is_some(), "refused UNDO Back must keep COPY waiting");
     }
 
+    /// Steps above a barrier stay when Back can't get past it to its mark, in a group or not.
+    #[test]
+    fn undo_back_past_a_barrier_is_refused_before_any_step() {
+        for (group, mark) in [(true, true), (false, true), (false, false)] {
+            let mut s = Session::new();
+            s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+            if group {
+                s.execute("undo", &json!({ "mode": "begin" })).unwrap();
+            }
+            if mark {
+                s.execute("undo", &json!({ "mode": "mark" })).unwrap();
+            }
+            push_refclose_save_barrier(&mut s);
+            s.execute("line", &json!({ "points": [[0, 8], [10, 8]] })).unwrap();
+            // A partial edit of a waiting command is one more step above it.
+            s.cmdline("line 0,10 10,10").unwrap();
+            let marks = s.state().unwrap().undo_marks();
+
+            let err = s.execute("undo", &json!({ "mode": "back" })).unwrap_err().to_string();
+            assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+            assert!(s.running.is_some(), "LINE keeps waiting");
+            assert_eq!(s.doc().unwrap().model.len(), 3);
+            let st = s.state().unwrap();
+            assert_eq!((st.undo_marks(), st.undo_ctl.group.is_some(), st.redo.len()), (marks, group, 0));
+        }
+    }
+
     #[test]
     fn undo_after_refclose_barrier_with_transparent_zoom_over_twisted_dview() {
         let mut s = Session::new();
