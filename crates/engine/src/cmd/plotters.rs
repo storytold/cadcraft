@@ -578,6 +578,18 @@ pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
     (dev.output != want).then(|| format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str()))
 }
 
+/// Only Model takes the implicit device paper in a batch.
+fn plot_uses_default_paper(s: &Session, p: &Value, implicit_batch_paper: bool, layout: Option<&PageSetup>) -> Result<bool> {
+    if !implicit_batch_paper {
+        return Ok(layout.is_none());
+    }
+    Ok(match p.get("layouts") {
+        Some(Value::Array(names)) => names.iter().any(|name| name.as_str().is_some_and(|n| n.eq_ignore_ascii_case("model"))),
+        Some(Value::String(name)) if name.eq_ignore_ascii_case("all") => !s.doc()?.model.is_empty(),
+        _ => false,
+    })
+}
+
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
 /// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
 /// png or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
@@ -615,6 +627,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         o.remove("printer");
         o.remove("printerPaper");
         o.remove("keepLayoutMargins");
+        o.remove("keepLayoutPaper");
         o.remove("modelLandscape");
         o.remove("portraitMargins");
     }
@@ -665,7 +678,11 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         (Some(w), Some(h)) if str_param(p, "paper").is_none() => Some((w, h)),
         _ => None,
     };
-    let paper = match str_param(p, "paper") {
+    // A batch without a paper override keeps each layout's own dimensions. Only Model
+    // takes the virtual device's default paper, regardless of the current tab.
+    let implicit_batch_paper = !dev.system && several && sized.is_none() && str_param(p, "paper").is_none();
+    let default_paper = plot_uses_default_paper(s, p, implicit_batch_paper, layout.as_ref())?;
+    let mut paper = match str_param(p, "paper") {
         Some(name) => match device_paper(&dev, name) {
             Some(pp) => Some(pp),
             None => {
@@ -675,7 +692,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         },
         // A layout keeps its page setup's paper; model space takes the device's default, unless
         // the plot gives its own sheet size.
-        None if layout.is_none() && sized.is_none() => dev.default_paper(),
+        None if default_paper && sized.is_none() => dev.default_paper(),
         None => None,
     };
     // A system printer named for this plot, with no file asked for, gets the plotter's PDF, on
@@ -697,6 +714,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             return Err(bad(cmd, format!("printer `{}` has no paper of the size asked for", dev.name)));
         };
         o.insert("printerPaper".into(), json!(on.name));
+        // The driver paper used for the job must also be the paper drawn by the PDF,
+        // even when it was found by the layout's saved dimensions or a custom size.
+        paper = Some(on);
     }
     if let Some(pp) = paper {
         o.remove("paper");
@@ -706,6 +726,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         }
         o.insert("width".into(), json!(pp.width));
         o.insert("height".into(), json!(pp.height));
+        if implicit_batch_paper {
+            o.insert("keepLayoutPaper".into(), json!(true));
+        }
         // The paper's margins belong to its stored portrait sheet; the plot draws on the sheet in
         // the orientation it names, so they turn to it (#1266).
         let requested_orientation = p.get("landscape").and_then(Value::as_bool);

@@ -158,11 +158,15 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
   - The device sets the output and resolution.
   - `paper` (one of the device's papers) sets the size and default margins for this plot.
     Explicit `margins` override virtual-device defaults; for a list of sheets without explicit
-    margins, layouts keep their saved margins. System printers ignore caller margins and
-    orient the selected driver paper's margins separately for each sheet. If a layout keeps
+    margins, layouts keep their saved margins. Without a paper or size override, a batch
+    also keeps their saved dimensions; only Model takes the virtual device's default paper.
+    System printers ignore caller margins and orient the selected driver paper's margins
+    separately for each sheet. An actual print uses the driver's paper even when its size
+    was resolved from the saved layout or custom dimensions. If a layout keeps
     its paper, its saved margins turn with an orientation change. A batch using unchanged
-    saved layouts (and its preview) uses the same legacy-margin recovery as a direct plot;
-    newly requested margins or retained margins on a changed sheet must leave a printable area.
+    saved layouts (and its preview) uses the same legacy-margin recovery as a direct plot,
+    including when the PDF renderer limits the output dimensions. Newly requested margins
+    or retained margins on a changed sheet must leave a printable area.
     For `pages` frame jobs, requested margins are checked on each frame's own sheet.
   - A model-space plot without `paper`, `width` and `height` uses the device's default paper and
     orientation.

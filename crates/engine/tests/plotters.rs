@@ -344,6 +344,45 @@ fn explicit_margins_override_selected_layouts_but_device_defaults_do_not() {
 }
 
 #[test]
+fn a_virtual_devices_implicit_paper_does_not_resize_saved_layouts() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout":"Layout1","device":"None","paper":"A3","landscape":false,"margins":[150,0,100,0]})).unwrap();
+    let saved = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+    let model_opts = plotted(s.execute("plot", &json!({"layout":"Model","device":"CADCraft PDF"})).unwrap());
+    let model = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Model, &cadcraft_io::PdfOptions::from_json(&model_opts)).unwrap();
+    assert!(!cadcraft_render::paper::retained_margins_fit(saved.margins_mm, model.width_mm, model.height_mm, saved.landscape));
+
+    for layouts in [json!(["Layout1", "Layout2"]), json!(["Model", "Layout1"]), json!("all")] {
+        let params = json!({"layouts":layouts,"device":"CADCraft PDF"});
+        let opts = plotted(s.execute("plot", &params).unwrap());
+        let d = s.doc().unwrap();
+        let options = cadcraft_io::PdfOptions::from_json(&opts);
+        let page = cadcraft_io::pdf::page_for(d, &Space::Paper("Layout1".into()), &options).unwrap();
+        assert_eq!(
+            (page.width_mm, page.height_mm, page.landscape, page.margins_mm),
+            (saved.width_mm, saved.height_mm, saved.landscape, saved.margins_mm)
+        );
+        if layouts != json!(["Layout1", "Layout2"]) {
+            let page = cadcraft_io::pdf::page_for(d, &Space::Model, &options).unwrap();
+            assert_eq!(
+                (page.width_mm, page.height_mm, page.landscape, page.margins_mm),
+                (model.width_mm, model.height_mm, model.landscape, model.margins_mm)
+            );
+        }
+        assert!(cadcraft_io::plotter::plot(d, &Space::Model, &opts).unwrap().starts_with(b"%PDF"));
+    }
+
+    // Explicit margins can still override the saved printable bounds without resizing the layout.
+    let opts = plotted(s.execute("plot", &json!({"layouts":["Model","Layout1"],"device":"CADCraft PDF","margins":[10,20,30,40]})).unwrap());
+    let page = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Paper("Layout1".into()), &cadcraft_io::PdfOptions::from_json(&opts)).unwrap();
+    assert_eq!((page.width_mm, page.height_mm, page.margins_mm), (saved.width_mm, saved.height_mm, [10.0, 20.0, 30.0, 40.0]));
+
+    // An explicit paper override still applies to all selected sheets.
+    let opts = plotted(s.execute("plot", &json!({"layouts":["Model","Layout1"],"device":"CADCraft PDF","paper":"A4"})).unwrap());
+    assert!(cadcraft_io::plotter::plot(s.doc().unwrap(), &Space::Model, &opts).is_err());
+}
+
+#[test]
 /// The typed -PLOTTERMANAGER prompt machine creates a device, adds a paper to it and deletes it.
 fn typed_plotter_manager() {
     let mut s = session();
@@ -685,4 +724,30 @@ fn retained_large_margins_are_not_subject_to_the_explicit_input_cap() {
     assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.margins_mm, got.margins_mm);
     assert!(s.execute("pagesetup", &json!({"layout":"Layout1","width":1000,"height":4000})).is_err());
     assert!(s.execute("pagesetup", &json!({"layout":"Layout1","margins":[1200,0,100,0]})).is_err());
+}
+
+#[test]
+fn an_unchanged_sheet_can_recover_margins_after_the_pdf_size_limit() {
+    let mut s = session();
+    let saved = &mut s.doc_mut().unwrap().layouts.by_name_mut("Layout1").unwrap().page;
+    saved.device = "None".into();
+    saved.landscape = false;
+    saved.width_mm = 2000.0;
+    saved.height_mm = 6000.0;
+    // The imported bounds fit the original sheet but not the output-size limit.
+    saved.margins_mm = [0.0, 2600.0, 0.0, 2600.0];
+
+    let opts = plotted(s.execute("plot", &json!({"layouts":["Layout1","Layout2"],"device":"None"})).unwrap());
+    let d = s.doc().unwrap();
+    let space = Space::Paper("Layout1".into());
+    let options = cadcraft_io::PdfOptions::from_json(&opts);
+    let got = cadcraft_io::pdf::page_for(d, &space, &options).unwrap();
+    assert!(got.height_mm < d.layout("Layout1").unwrap().page.height_mm);
+    let sheet = cadcraft_render::paper::Sheet::from_page(&got, 1.0);
+    assert_eq!(sheet.printable, sheet.bounds());
+    assert!(cadcraft_io::plotter::plot(d, &Space::Model, &opts).unwrap().starts_with(b"%PDF"));
+
+    // Explicitly changing the saved dimensions is still rejected.
+    let smaller = cadcraft_io::PdfOptions::from_json(&json!({"width":2000,"height":4000}));
+    assert!(cadcraft_io::pdf::page_for(d, &space, &smaller).is_err());
 }

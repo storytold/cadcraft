@@ -2467,13 +2467,20 @@ mod plot_dialog_tests {
             assert!(!margins_fit(&st.page, st.page.margins_mm));
             assert!(st.sheets.iter().all(|name| saved_sheet_plottable(d, name)));
             // If the renderer must clamp a different sheet and its retained margins no longer
-            // fit, the batch is refused but the independently previewed target remains valid.
+            // fit, an unchanged batch still uses the legacy printable-area recovery.
             let mut oversized = d.clone();
             let page = &mut oversized.layouts.by_name_mut("Layout2").unwrap().page;
             page.width_mm = 6000.0;
             page.height_mm = 7000.0;
             page.margins_mm = [5500.0, 0.0, 0.0, 0.0];
-            assert!(!saved_sheet_plottable(&oversized, "Layout2"));
+            assert!(saved_sheet_plottable(&oversized, "Layout2"));
+            let mut recovered = oversized.clone();
+            recovered.layouts.by_name_mut("Layout2").unwrap().page.margins_mm = [0.0; 4];
+            let oversized_batch = sheets_params(&st.sheets);
+            assert_eq!(
+                cadcraft_io::plotter::plot(&oversized, &Space::Model, &oversized_batch).unwrap(),
+                cadcraft_io::plotter::plot(&recovered, &Space::Model, &oversized_batch).unwrap()
+            );
             assert!(saved_sheet_plottable(&oversized, &st.target));
             let mut repaired = d.clone();
             repaired.layouts.by_name_mut("Layout1").unwrap().page.margins_mm = [0.0; 4];

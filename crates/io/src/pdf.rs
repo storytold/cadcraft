@@ -120,6 +120,8 @@ pub struct PdfOptions {
     pub margins: Option<[f64; 4]>,
     /// Device defaults on a list of sheets apply to Model, leaving the layouts' margins alone.
     pub keep_layout_margins: bool,
+    /// An implicit virtual-device paper size in a batch applies only to Model.
+    pub keep_layout_paper: bool,
     /// Driver margins are measured on the portrait sheet, not the oriented sheet.
     pub portrait_margins: bool,
     /// Entity hyperlinks read from a drawing file (`PE_URL` extended data) become link
@@ -167,6 +169,7 @@ impl Default for PdfOptions {
             text_as_geometry: false,
             margins: None,
             keep_layout_margins: false,
+            keep_layout_paper: false,
             portrait_margins: false,
             hyperlinks: true,
             portrait_media: false,
@@ -214,6 +217,7 @@ impl PdfOptions {
             window_in_view: v.get("plotArea").and_then(Value::as_str).is_some_and(|area| area.eq_ignore_ascii_case("display")),
             margins: margins(v.get("margins")),
             keep_layout_margins: v.get("keepLayoutMargins").and_then(Value::as_bool).unwrap_or(false),
+            keep_layout_paper: v.get("keepLayoutPaper").and_then(Value::as_bool).unwrap_or(false),
             portrait_margins: v.get("portraitMargins").and_then(Value::as_bool).unwrap_or(false),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
@@ -377,7 +381,8 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         page.width_mm = ps.width_mm;
         page.height_mm = ps.height_mm;
     }
-    if let Some((w, h)) = o.paper_mm {
+    let paper_mm = o.paper_mm.filter(|_| !space.is_paper() || !o.keep_layout_paper);
+    if let Some((w, h)) = paper_mm {
         // The dialog can send the layout's own dimensions without its media name.
         // Keep that name for the rotation unless the plot chose another paper.
         if space.is_paper()
@@ -387,8 +392,8 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         } else if !space.is_paper() || (w, h) != (page.width_mm, page.height_mm) {
             page.paper = format!("User ({w:.2} x {h:.2} MM)");
         }
-        page.width_mm = w.min(MAX_SHEET_MM);
-        page.height_mm = h.min(MAX_SHEET_MM);
+        page.width_mm = w;
+        page.height_mm = h;
     }
     let orientation = if matches!(space, Space::Model) { o.landscape.or(o.model_landscape) } else { o.landscape };
     if let Some(l) = orientation {
@@ -405,6 +410,10 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
     if matches!(space, Space::Model) {
         paper::apply_model_paper_units(&mut page);
     }
+    // An output-size safety clamp is not a requested change to a saved sheet.
+    // Unchanged legacy sheets keep the printable-area recovery in Sheet::from_page.
+    let sheet_changed =
+        (o.paper.is_some() || paper_mm.is_some() || orientation.is_some()) && original_sheet != (page.width_mm, page.height_mm, page.landscape);
     page.width_mm = page.width_mm.clamp(1.0, MAX_SHEET_MM);
     page.height_mm = page.height_mm.clamp(1.0, MAX_SHEET_MM);
     // Every selected sheet receives explicit margins, after its actual size and orientation
@@ -423,7 +432,7 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         }
         page.margins_mm = m;
     } else if space.layout().is_some()
-        && original_sheet != (page.width_mm, page.height_mm, page.landscape)
+        && sheet_changed
         && !paper::retained_margins_fit(page.margins_mm, page.width_mm, page.height_mm, page.landscape)
     {
         return Err(IoError::Format("Plot margins must leave a printable area".into()));
