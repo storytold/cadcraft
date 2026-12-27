@@ -17,6 +17,7 @@ fn menu_items_open_their_dialogs() {
         ("dimstyle.dimension", "dimstyle"),
         ("tablestyle", "tablestyle"),
         ("mleaderstyle", "mleaderstyle"),
+        ("mlstyle", "mlstyle"),
         ("ddptype", "ptype"),
         ("constraintsettings", "csettings"),
         ("plot", "plot"),

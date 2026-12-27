@@ -10,7 +10,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{Drawing, EntityKind};
 use cadcraft_geom::Vec2;
 
 use crate::cmd::Factory;
@@ -66,6 +66,18 @@ impl Interactive for Guarded {
             self.broken.set(Some("panic in undo batch"));
             true
         })
+    }
+
+    fn group_named(&mut self, old: &str, new: Option<&str>) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.group_named(old, new))).is_err() {
+            self.broken.set(Some("panic in group name"));
+        }
+    }
+
+    fn parameter_named(&mut self, was: &Drawing, old: &str, new: &str) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.parameter_named(was, old, new))).is_err() {
+            self.broken.set(Some("panic in parameter name"));
+        }
     }
 
     fn name(&self) -> &'static str {

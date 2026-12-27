@@ -239,6 +239,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
     let mut handles = Vec::new();
     let mut skipped = Vec::new();
     let mut fills = Vec::new();
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
     // Validate the whole selection before creating copies or modifying the drawing.
     for &h in hs {
         if !seen.insert(h) {
@@ -266,7 +267,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
             }
             converting.insert(h);
         }
-        let bounds = cadcraft_doc::entity_bounds(d, e, 0);
+        let bounds = cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache);
         if !bounds.is_empty() && bounds.corners().iter().any(|p| !m.apply(*p).is_finite()) {
             return Err(bad("scale", "Scaled geometry exceeds numeric limits"));
         }

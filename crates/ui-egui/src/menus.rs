@@ -980,6 +980,13 @@ pub fn activate(app: &mut CadApp, id: &str) {
         }
         return;
     }
+    if let Some(name) = crate::keys::lisp_name(id) {
+        // What was typed goes only when a command starts.
+        if app.start_lisp(name) {
+            app.cmd.buffer.clear();
+        }
+        return;
+    }
     app.cmd.buffer.clear();
     app.start(id);
 }

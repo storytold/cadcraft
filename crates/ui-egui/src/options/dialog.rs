@@ -708,7 +708,7 @@ fn aci_row(ui: &mut egui::Ui, current: u8, key: &str, changes: &mut Map<String, 
     });
 }
 
-/// Preferences tab: interface language, largest-array limit, time-sensitive right-click and the Right-Click Customization window; edits accumulate in `changes`.
+/// Preferences tab: interface language, largest-array limit, wheel zoom speed and direction, time-sensitive right-click and the Right-Click Customization window; edits accumulate in `changes`.
 fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     let mut right_click = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(RIGHT_CLICK)).unwrap_or(false));
     grid(ui, "options_preferences", |ui| {
@@ -737,6 +737,22 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
         ui.end_row();
     });
     hint(ui, crate::tl!("An array that would create more objects than this is refused."));
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let speed_caption = ui.label(crate::tl!("Mouse wheel zoom speed"));
+        let mut factor = app.session.settings.zoomfactor;
+        // As on the crosshair row, the slider and its value box are both named by the caption.
+        let slider = ui.add(egui::Slider::new(&mut factor, 3..=100).show_value(false)).labelled_by(speed_caption.id);
+        let field = ui.add(egui::DragValue::new(&mut factor).range(3..=100).suffix(" %")).labelled_by(speed_caption.id);
+        if slider.changed() || field.changed() {
+            changes.insert("ZOOMFACTOR".into(), json!(factor));
+        }
+    });
+    hint(ui, crate::tl!("How much one notch of the mouse wheel zooms."));
+    let mut reverse = app.session.settings.zoomwheel;
+    if ui.checkbox(&mut reverse, crate::tl!("Reverse wheel zoom direction")).changed() {
+        changes.insert("ZOOMWHEEL".into(), json!(i32::from(reverse)));
+    }
     ui.add_space(6.0);
     let mut timed = app.options.time_sensitive_right_click;
     if ui.checkbox(&mut timed, crate::tl!("Time-sensitive right-click: a quick click is Enter, holding opens the menu")).changed() {

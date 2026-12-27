@@ -119,6 +119,8 @@ enum Stage {
 #[derive(Default)]
 pub struct LayerM {
     stage: Stage,
+    /// Whether LAYERP's copy of the layers was taken: the whole session is one change for it.
+    kept: bool,
 }
 
 fn current_layer(s: &Session) -> String {
@@ -222,14 +224,14 @@ impl LayerM {
         }
     }
 
-    /// Apply `change` to the named layers through `layer.set`; refusals are reported per layer.
+    /// Apply `change` to the named layers as `layer.set` does; refusals are reported per layer.
     fn apply(&mut self, s: &mut Session, change: &Change, names: &[String]) {
         for n in names {
             let mut p = change.params();
             if let Some(o) = p.as_object_mut() {
                 o.insert("name".into(), json!(n));
             }
-            if let Err(e) = call(s, "layer.set", &p) {
+            if let Err(e) = super::set(s, &p, &mut self.kept) {
                 s.echo(format!("Layer \"{n}\": {}", message(&e)));
             }
         }
@@ -275,7 +277,7 @@ impl LayerM {
                 let Some(n) = text else { return Ok(Step::Continue) };
                 let exists = s.doc()?.layer(&n).is_some();
                 let r = if exists {
-                    call(s, "layer.current", &json!({ "name": n }))
+                    super::make_current(s, &json!({ "name": n }), &mut self.kept)
                 } else {
                     call(s, "layer.new", &json!({ "name": n, "current": true }))
                 };
@@ -288,7 +290,7 @@ impl LayerM {
                 let Some(n) = text else { return Ok(Step::Continue) };
                 if s.doc()?.layer(&n).is_none() {
                     s.echo(format!("Cannot find layer \"{n}\"."));
-                } else if let Err(e) = call(s, "layer.current", &json!({ "name": n })) {
+                } else if let Err(e) = super::make_current(s, &json!({ "name": n }), &mut self.kept) {
                     s.echo(message(&e));
                 }
                 Ok(Step::Continue)
@@ -313,7 +315,7 @@ impl LayerM {
             },
             Stage::RenameTo(old) => {
                 if let Some(n) = text
-                    && let Err(e) = call(s, "layer.set", &json!({ "name": old, "newName": n }))
+                    && let Err(e) = super::set(s, &json!({ "name": old, "newName": n }), &mut self.kept)
                 {
                     s.echo(message(&e));
                 }
@@ -445,7 +447,7 @@ impl Interactive for LayerM {
         if let Stage::State(st) = &mut self.stage
             && !matches!(i, Input::Cancel)
         {
-            if !st.input(s, &i)? {
+            if !st.input(s, &i, &mut self.kept)? {
                 self.stage = Stage::Option;
             }
             return Ok(Step::Continue);
