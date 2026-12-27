@@ -124,3 +124,18 @@ fn right_click_on_a_grip_still_opens_its_menu() {
     h.run_steps(3);
     assert!(menu_open(&h), "right-click opens the menu without waiting");
 }
+
+/// A segment midpoint grip is flatter than a vertex grip: the menu still starts where it ends.
+#[test]
+fn the_cursor_can_go_from_a_midpoint_grip_down_to_its_menu() {
+    let mut h = harness();
+    let at = screen(&h, Vec2::new(35.0, 50.0));
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    assert!(menu_open(&h));
+    for dy in 1..=30u8 {
+        h.event(Event::PointerMoved(at + vec2(4.0, f32::from(dy))));
+        h.run_steps(2);
+        assert!(menu_open(&h), "the menu closed {dy} points below the grip");
+    }
+}

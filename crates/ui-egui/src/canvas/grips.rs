@@ -179,15 +179,17 @@ pub(super) fn grip_hover_menu(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, idle: bo
         }
     }
     let Some(g) = app.canvas.grip_tip else { return };
-    let Some(at) = app.session.state().ok().and_then(|st| {
+    let gs = app.session.settings.gripsize as f32;
+    // The box [`grip_at`] tests, so the pointer passes from the grip to the menu without a gap.
+    let Some(grip_box) = app.session.state().ok().and_then(|st| {
         let e = st.doc.entity(g.0)?;
-        cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view()).get(g.1).copied()
+        let grips = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view());
+        let at = *grips.get(g.1)?;
+        Some(grip_rect(&e.kind, grips.len(), g.1, xf.to_screen(at), gs).expand(3.0))
     }) else {
         app.canvas.grip_tip = None;
         return;
     };
-    let gs = app.session.settings.gripsize as f32 + 3.0;
-    let grip_box = Rect::from_center_size(xf.to_screen(at), egui::Vec2::splat(2.0 * gs));
     let options = grip_options(app, g);
     let mut chosen = None;
     egui::Popup::new(id, ctx, grip_box, ui.layer_id())
