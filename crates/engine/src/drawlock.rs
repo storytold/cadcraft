@@ -333,12 +333,9 @@ mod native {
                     // hand, a sync tool) is taken again below, as is one that names an app that is
                     // gone: touching that one would bring it back to life.
                     let ours = match owned(path, instance) {
-                        Ok(true) => {
-                            if touch(path).is_err() {
-                                let _ = write(path, &me(instance));
-                            }
-                            true
-                        }
+                        // Out of reach (the folder is offline, or can't be written to now): tried
+                        // again soon.
+                        Ok(true) => touch(path).is_ok() || write(path, &me(instance)).is_ok(),
                         // It can't be read now, but no app takes over a lock touched this recently:
                         // left untouched it would go stale with the drawing still open here.
                         Err(_) => at.elapsed() < Duration::from_secs(STALE_SECS) && touch(path).is_ok(),
@@ -525,6 +522,51 @@ mod native {
             }
             #[cfg(windows)]
             drop(block);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A held lock that can neither be touched nor written again is not held any more, so it is
+        /// tried again soon, not only at the next heartbeat; it is held again once that works.
+        #[test]
+        fn a_held_lock_that_cannot_be_refreshed_is_tried_again() {
+            let dir = std::env::temp_dir().join(format!("cadcraft-unwritten-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("Plan.dxf");
+            let lock = lock_path(&file);
+            let path = file.to_string_lossy().to_string();
+            let mut s = Session::empty();
+            s.open_drawing(cadcraft_doc::Drawing::new_metric(), "Plan", Some(path.clone()));
+            let mut locks = Locks::with_heartbeat(Duration::ZERO);
+            locks.sync(&s, "1-a");
+            assert!(locks.held.contains_key(&path));
+            // Writing, renaming and deleting are refused while reading isn't.
+            #[cfg(windows)]
+            let block = {
+                use std::os::windows::fs::OpenOptionsExt;
+                const FILE_SHARE_READ: u32 = 1;
+                std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&lock).unwrap()
+            };
+            #[cfg(unix)]
+            let allow = |file: u32, folder: u32| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&lock, PermissionsExt::from_mode(file)).unwrap();
+                std::fs::set_permissions(&dir, PermissionsExt::from_mode(folder)).unwrap();
+            };
+            #[cfg(unix)]
+            allow(0o400, 0o500);
+            // Root writes it all the same.
+            if touch(&file).is_err() {
+                locks.sync(&s, "1-a");
+                assert!(!locks.held.contains_key(&path) && locks.failed.contains_key(&path));
+                assert!(locks.take_notes().is_empty(), "nobody else has it open");
+            }
+            #[cfg(windows)]
+            drop(block);
+            #[cfg(unix)]
+            allow(0o600, 0o700);
+            locks.sync(&s, "1-a");
+            assert!(locks.held.contains_key(&path) && locks.failed.is_empty());
             let _ = std::fs::remove_dir_all(&dir);
         }
 
