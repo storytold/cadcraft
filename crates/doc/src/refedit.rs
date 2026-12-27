@@ -17,10 +17,12 @@ use cadcraft_geom::Mat3;
 use crate::{Block, Drawing, Entity, EntityStore, Handle, NamedMap, Space};
 
 /// What REFEDIT found: the entities of model space and the layouts and the block definitions,
-/// all sharing their storage with the drawing's. Set once, at REFEDIT.
+/// all sharing their storage with the drawing's. Set at REFEDIT; after that only
+/// [`Originals::rename_model`] changes it.
 #[derive(Clone)]
 pub struct Originals(Arc<Found>);
 
+#[derive(Clone)]
 struct Found {
     spaces: Vec<EntityStore>,
     blocks: NamedMap<Arc<Block>>,
@@ -30,6 +32,16 @@ impl Originals {
     pub fn of(d: &Drawing) -> Originals {
         let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).cloned().collect();
         Originals(Arc::new(Found { spaces, blocks: d.blocks.clone() }))
+    }
+    /// Give the model space of then the handles `rename` gives its objects, as BSAVEAS in the
+    /// Block Editor gives the objects of now others. `rename` answers `None` when it renames
+    /// nothing. Returns whether it did.
+    pub fn rename_model(&mut self, rename: impl FnOnce(&EntityStore) -> Option<EntityStore>) -> bool {
+        let Some(model) = self.0.spaces.first().and_then(rename) else { return false };
+        if let Some(space) = Arc::make_mut(&mut self.0).spaces.first_mut() {
+            *space = model;
+        }
+        true
     }
     /// Whether the drawing held `h` when the edit began.
     pub fn contains(&self, h: Handle) -> bool {
@@ -184,10 +196,14 @@ impl RefEdit {
             })
         })
     }
-    /// Whether every block definition of then is in `d` still and was not written to since. The
-    /// edited block counts too: REFEDIT leaves it alone until REFCLOSE.
-    pub fn definitions_untouched(&self, d: &Drawing) -> bool {
-        self.originals.0.blocks.iter().all(|(name, was)| d.blocks.get(name).is_some_and(|now| Arc::ptr_eq(was, now)))
+    /// Whether every block definition of then is in `d` still and reads as it did. The edited
+    /// block counts too: REFEDIT leaves it alone until REFCLOSE. Of `holder`, the block in which
+    /// the Block Editor keeps the drawing's own objects, only the objects count: a save there
+    /// writes what it says about itself.
+    pub fn definitions_untouched(&self, d: &Drawing, holder: &str) -> bool {
+        self.originals.0.blocks.iter().all(|(name, was)| {
+            d.blocks.get(name).is_some_and(|now| Arc::ptr_eq(was, now) || was == now || (name == holder && was.entities == now.entities))
+        })
     }
     /// Whether `h` is a working set object.
     pub fn is_working(&self, h: Handle) -> bool {

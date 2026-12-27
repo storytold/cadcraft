@@ -1,9 +1,11 @@
 //! REFEDIT, REFSET and REFCLOSE: editing a block reference in place (#813).
 
+use std::sync::Arc;
+
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
-use cadcraft_engine::doc::{Common, Drawing, Entity, EntityKind, Handle, Insert, Line, Space};
-use cadcraft_engine::geom::Vec3;
+use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, EntityStore, Handle, Insert, Line, RefEdit, Space};
+use cadcraft_engine::geom::{Mat3, Vec3};
 use serde_json::{Value, json};
 
 fn h(v: &Value) -> String {
@@ -1552,4 +1554,72 @@ fn save_leaves_what_was_drawn_between_two_edits_of_a_waiting_command() {
     let out = s.execute("refclose", &json!({})).unwrap();
     assert_eq!(out["objects"], 2, "{out}");
     assert!(between.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}
+
+/// BSAVEAS gives the objects of the Block Editor other handles. An edit in place open there still
+/// knows what it made and what was there before it.
+#[test]
+fn discard_after_a_bsaveas_in_the_block_editor_removes_the_new_objects() {
+    discard_after_two_bsaveas(false);
+}
+
+/// UNDO brings back a drawing from before both saves: its edit is brought up to their handles.
+#[test]
+fn discard_after_an_undo_over_a_bsaveas_removes_the_new_objects() {
+    discard_after_two_bsaveas(true);
+}
+
+fn discard_after_two_bsaveas(undo: bool) {
+    let (mut s, _, _) = setup();
+    let inner = insert(&mut s, "B", (0.0, 0.0), 1.0, 0.0);
+    let beside = h(&s.execute("circle", &json!({ "center": [40, 0], "radius": 1 })).unwrap());
+    s.execute("block", &json!({ "name": "OUTER", "base": [0, 0], "handles": [inner, beside], "keep": "delete" })).unwrap();
+    s.execute("bedit", &json!({ "name": "OUTER" })).unwrap();
+    let before = model_len(&s);
+    let nested = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle.hex();
+    s.execute("refedit", &json!({ "handle": nested })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 20], [10, 20]] })).unwrap();
+    let one_line = model_len(&s);
+    s.execute("line", &json!({ "points": [[0, 30], [10, 30]] })).unwrap();
+    // The first gives the block's own objects other handles. The new block has the lines and the
+    // edit's copies too, so the second gives these others.
+    for name in ["OUTER2", "OUTER3"] {
+        s.execute("bsaveas", &json!({ "name": name })).unwrap();
+    }
+    if undo {
+        s.execute("u", &json!({})).unwrap();
+        assert_eq!(model_len(&s), one_line, "the second line is undone");
+    }
+    let out = s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    assert!(out.get("kept").is_none(), "{out}");
+    assert!(s.doc().unwrap().refedit.is_none());
+    assert_eq!(model_len(&s), before, "the block's copies and the new lines are gone");
+}
+
+/// A definition written again reads the same or has changed, in its objects or in anything else.
+/// Of the block that holds the drawing's objects in the Block Editor only the objects count.
+#[test]
+fn a_definition_changed_beside_its_objects_counts_as_changed() {
+    let (s, a, _) = setup();
+    let before = s.doc().unwrap().clone();
+    let edit = RefEdit::begin(&before, 1, "B".into(), Handle::parse_hex(&a).unwrap(), Space::Model, Mat3::IDENTITY);
+    let untouched = |change: fn(&mut Block), holder: &str| {
+        let mut d = before.clone();
+        change(Arc::make_mut(d.blocks.get_mut("B").unwrap()));
+        edit.definitions_untouched(&d, holder)
+    };
+    fn reverse(b: &mut Block) {
+        let mut out = EntityStore::new();
+        let objects: Vec<Entity> = b.entities.iter().map(|e| (**e).clone()).collect();
+        objects.into_iter().rev().for_each(|e| out.push(e));
+        b.entities = out;
+    }
+    assert!(untouched(|_| {}, ""));
+    assert!(!untouched(|b| b.base.x += 1.0, ""), "base point");
+    assert!(!untouched(|b| b.description = "other".into(), ""), "description");
+    assert!(!untouched(|b| b.units += 1, ""), "units");
+    assert!(!untouched(|b| b.explodable = !b.explodable, ""), "explodable");
+    assert!(!untouched(reverse, ""), "the order of the objects, as of attributes");
+    assert!(untouched(|b| b.description = "other".into(), "B"));
+    assert!(!untouched(reverse, "B"));
 }
