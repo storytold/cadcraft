@@ -92,7 +92,7 @@ fn textbox_measures_text_as_drawn() {
 
     // The box holds what the renderer draws for the text at the origin, control codes included.
     lisp(&mut s, "(entmake '((0 . \"TEXT\") (10 0.0 0.0 0.0) (40 . 2.5) (51 . 0.3) (1 . \"%%uAgy%%d jQ\")))");
-    let drawn = textbox(&mut s, "(entget (entlast))").unwrap();
+    let drawn = textbox_exact(&mut s, "(entget (entlast))").unwrap();
     let list = cadcraft_engine::render::build(s.doc().unwrap(), &Space::Model, &Default::default());
     let ink: Vec<_> = list.verts.iter().chain(&list.tris).collect();
     assert!(!ink.is_empty());
@@ -102,7 +102,7 @@ fn textbox_measures_text_as_drawn() {
     }
     // Insertion point and rotation are not applied.
     lisp(&mut s, "(entmake '((0 . \"TEXT\") (10 100.0 50.0 0.0) (40 . 2.5) (50 . 0.7) (51 . 0.3) (1 . \"%%uAgy%%d jQ\")))");
-    let moved = textbox(&mut s, "(entget (entlast))").unwrap();
+    let moved = textbox_exact(&mut s, "(entget (entlast))").unwrap();
     for i in 0..4 {
         assert!((moved[i] - drawn[i]).abs() <= tol, "{moved:?} {drawn:?}");
     }

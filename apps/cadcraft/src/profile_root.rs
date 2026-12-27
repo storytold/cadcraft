@@ -86,7 +86,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use craft_nightly::{ProfileError, validate_and_prepare_root};
+    use craft_nightly::{AppProfileSpec, ProfileError, validate_and_prepare_root};
 
     use super::{
         APP_ID, FOLDER_ONLY_ENTRIES, FORBIDDEN_ENV_VARS, NIGHTLY_PACKAGE_ID, PORTABLE_MARKERS, STABLE_DIR_NAMES, STABLE_PACKAGE_ID, spec,
@@ -118,6 +118,12 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// The real spec without its environment fence, for the tests of the folder checks: that fence runs
+    /// first, and the shell running the tests may set `CADCRAFT_CONFIG_DIR`.
+    fn folder_check_spec() -> AppProfileSpec {
+        AppProfileSpec { forbidden_env_vars: &[], ..spec() }
     }
 
     #[test]
@@ -163,7 +169,7 @@ mod tests {
     fn nightly_profile_reopens_with_saved_state_and_enforces_folder_only_entries() {
         let temp = TempDir::new("reopen");
         let private = temp.0.join("nightly-profile");
-        let s = spec();
+        let s = folder_check_spec();
 
         let canonical = validate_and_prepare_root(&private, &s).unwrap();
         assert_eq!(canonical, private);
@@ -197,7 +203,12 @@ mod tests {
         let argv = craft_nightly::launch_arguments(&root, &[]);
         assert!(craft_nightly::current().is_none());
         let result = crate::launch_profile::prepare(craft_nightly::BuildFlavor::NightlyV1, argv);
-        assert!(matches!(result, Err(ProfileError::NotADirectory(_))));
+        // Startup uses the real spec, so a set `CADCRAFT_CONFIG_DIR` stops it before the folder is checked.
+        if std::env::var_os("CADCRAFT_CONFIG_DIR").is_some() {
+            assert!(matches!(result, Err(ProfileError::ForbiddenEnvVar("CADCRAFT_CONFIG_DIR"))));
+        } else {
+            assert!(matches!(result, Err(ProfileError::NotADirectory(_))));
+        }
         assert!(craft_nightly::current().is_none());
         assert_eq!(std::fs::read(root).unwrap(), b"existing file");
     }
@@ -212,7 +223,7 @@ mod tests {
         std::fs::create_dir_all(&private).unwrap();
         std::os::unix::fs::symlink(outside.join("target"), private.join("autosave")).unwrap();
 
-        let err = validate_and_prepare_root(&private, &spec()).unwrap_err();
+        let err = validate_and_prepare_root(&private, &folder_check_spec()).unwrap_err();
         assert!(matches!(err, ProfileError::SymlinkEntry(_)), "unexpected error: {err}");
     }
 }

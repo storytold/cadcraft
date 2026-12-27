@@ -3,7 +3,7 @@
 //! Read-only.
 
 use cadcraft_doc::{Entity, EntityKind};
-use cadcraft_geom::{Bounds2, Polyline, Vec2, intersect_segments};
+use cadcraft_geom::{Bounds2, Polyline, Segment, Vec2, intersect_segments};
 use serde_json::{Value, json};
 
 use super::super::bad;
@@ -248,8 +248,11 @@ const MAX_CROSSING_SEGMENTS: usize = 4_000;
 
 /// The first crossing between two non-adjacent edges, in edge order, and whether the shape was
 /// too large to check (the cap applies even if a crossing lies among the first edges).
-fn first_crossing(g: &Polyline) -> (Option<Vec2>, bool) {
-    let segs = g.segments();
+pub(crate) fn first_crossing(g: &Polyline) -> (Option<Vec2>, bool) {
+    first_crossing_with(&g.segments(), |a, b| intersect_segments(a, b).first().copied())
+}
+
+pub(crate) fn first_crossing_with(segs: &[Segment], contact: impl Fn(&Segment, &Segment) -> Option<Vec2>) -> (Option<Vec2>, bool) {
     let n = segs.len();
     // The pairwise test is quadratic: past this many edges the answer is null, not a hang.
     if n > MAX_CROSSING_SEGMENTS {
@@ -260,8 +263,8 @@ fn first_crossing(g: &Polyline) -> (Option<Vec2>, bool) {
             if i == 0 && j + 1 == n {
                 continue;
             }
-            if let Some(x) = intersect_segments(a, b).first() {
-                return (Some(*x), false);
+            if let Some(x) = contact(a, b) {
+                return (Some(x), false);
             }
         }
     }

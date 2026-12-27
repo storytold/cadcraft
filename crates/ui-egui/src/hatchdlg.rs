@@ -611,6 +611,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 action = Action::Cancel;
             }
         });
+        // OK is greyed until there is something to fill: say what is missing (#3512).
+        if st.edit.is_empty() && st.points.is_empty() && st.handles.is_empty() {
+            // The buttons are named as they are labelled, in the interface language.
+            let hint = ui.label(crate::tf!(
+                "Add a boundary to enable OK: use {pick} or {select}.",
+                pick = crate::tl!("Add: Pick points"),
+                select = crate::tl!("Add: Select objects"),
+            ));
+            ui.ctx().accesskit_node_builder(hint.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
     });
     app.hatch_dlg = Some(st);
     match action {

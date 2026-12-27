@@ -38,6 +38,7 @@ mod renderer;
 mod sheet;
 mod single_instance;
 mod spacemouse;
+mod start_failure;
 mod system_animations;
 mod workspace;
 
@@ -189,12 +190,13 @@ pub fn install_io() {
     // The same writers, with what an image draws short of the drawing (dashed lines past the
     // dash limit), so EXPORT, SAVEAS and PLOT can say so.
     cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
-        write: |d, name, background| {
-            let background = match background {
+        write: |d, name, options| {
+            let background = match options.background {
                 cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
                 cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
             };
-            cadcraft_io::write_framed_noted_with_background(d, name, None, background).map_err(|e| e.to_string())
+            cadcraft_io::write_framed_noted_with_svg(d, name, None, cadcraft_io::svg::SvgOptions { background, true_size: options.true_size })
+                .map_err(|e| e.to_string())
         },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
     });
@@ -221,7 +223,10 @@ pub fn install_io() {
     // What a DXF before 2007 leaves out for its proxies' string streams (#3229).
     cadcraft_engine::cmd::file::set_proxies_lost(cadcraft_io::proxies_lost);
     cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
+    cadcraft_engine::cmd::file::set_dxf_compat_lost(cadcraft_io::dxf_compat_lost);
     cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
+    // An autosave holds what a save of its version leaves out (#4870).
+    cadcraft_engine::cmd::file::set_recovery_write(|d| cadcraft_io::write_recovery(d).map_err(|e| e.to_string()));
 }
 
 fn services() -> Services {
@@ -661,6 +666,8 @@ fn main() -> eframe::Result {
         single_instance::Claim::Primary(server) => Some(server),
         single_instance::Claim::Alone => None,
     };
+    // The window takes `instance`; this one closes it if the window fails.
+    let failed_instance = instance.clone();
     install_io();
     cadcraft_engine::settings_dir::set(vars.config_dir.clone());
     // Nightly session health: the owner's lease and unclean-exit record live in the profile, and the
@@ -863,18 +870,26 @@ fn main() -> eframe::Result {
             if sample {
                 let _ = app.run("ui.sample", serde_json::json!({}));
             }
-            for f in &files {
+            // LISP files wait for the first drawing (and the drawings being read): with none open a
+            // routine is refused, and the refusal would replace the startup notices in the status line.
+            let (launch_lisp, other): (Vec<_>, Vec<_>) = files.iter().map(|f| f.as_path()).partition(|f| cadcraft_ui_egui::is_lisp_file(f));
+            for f in other {
                 app.open_path(f);
             }
             // Start reading any launch-time documents before the first frame. Later events use
             // this same inbox, including the normal unsaved-changes handling for quit requests.
             #[cfg(target_os = "macos")]
-            let apple_events = {
+            let (apple_events, from_finder) = {
                 let inbox = apple_events.connect(&cc.egui_ctx);
-                apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
-                inbox
+                let lisp = apple_events::poll_at_launch(&inbox, &mut app, &cc.egui_ctx);
+                (inbox, lisp)
             };
+            #[cfg(target_os = "macos")]
+            let launch_lisp: Vec<&std::path::Path> = launch_lisp.into_iter().chain(from_finder.iter().map(std::path::Path::new)).collect();
             first_drawing(&mut app, defaults_error.take());
+            // With a drawing still being read they wait for it: a routine belongs to the drawing
+            // that is active when it loads, and the stand-in is not the drawing the launch asked for.
+            app.open_lisp_files_after_reads(launch_lisp.into_iter().map(std::path::Path::to_path_buf));
             if let Some(server) = &instance {
                 let ctx = cc.egui_ctx.clone();
                 server.set_wake(move || ctx.request_repaint());
@@ -904,6 +919,14 @@ fn main() -> eframe::Result {
     // a quit never reaches here, and the exit hook above has done it. No window ran, so no notice was
     // shown: pass false and an unclean record survives for the next launch to report.
     nightly_session::finish_once(&nightly_watch, false);
+    // Say why instead of exiting silently (`start_failure`).
+    if let Err(e) = &result {
+        // The dialog blocks: files opened meanwhile must get a window of their own.
+        if let Some(server) = &failed_instance {
+            server.close();
+        }
+        start_failure::report(e);
+    }
     result
 }
 

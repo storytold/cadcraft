@@ -152,20 +152,25 @@ fn a_pasted_copy_is_judged_by_the_records_it_was_copied_with() {
     assert_eq!(text_of(&other, h).value, "OTHER", "the test needs the handle to name another text there");
     let offset = |t: &Text| t.insert.xy() - t.align_pt.unwrap().xy();
     let stored = offset(&text_of(&source, h));
-    let mut s = Session::empty();
-    s.open_drawing(source, "Source", None);
-    s.execute("copyclip", &json!({ "handles": [h.hex()] })).unwrap();
-    s.open_drawing(other, "Other", None);
-    let made = |r: Value| Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
-    let pasted = made(s.execute("pasteclip", &json!({ "at": [0, 80] })).unwrap());
-    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
-    assert!(offset(&text_of(&back, pasted)).dist(stored) < 1e-9, "an untouched paste keeps the start it was read with");
-    // An edited paste gets the start of what it now shows.
-    let pasted = made(s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap());
-    s.execute("textedit", &json!({ "handle": pasted.hex(), "text": format!("{BEFORE}K") })).unwrap();
-    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
-    let now = text_of(s.doc().unwrap(), pasted);
-    assert!(starts_at(s.doc().unwrap(), &now, text_of(&back, pasted).insert), "an edited paste into another drawing");
+    // The height last used with the style there (group 42) says nothing about its texts.
+    for last_height in [0.2, 3.7] {
+        let (source, mut other) = (source.clone(), other.clone());
+        other.text_styles.iter_mut().for_each(|s| s.last_height = last_height);
+        let mut s = Session::empty();
+        s.open_drawing(source, "Source", None);
+        s.execute("copyclip", &json!({ "handles": [h.hex()] })).unwrap();
+        s.open_drawing(other, "Other", None);
+        let made = |r: Value| Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
+        let pasted = made(s.execute("pasteclip", &json!({ "at": [0, 80] })).unwrap());
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+        assert!(offset(&text_of(&back, pasted)).dist(stored) < 1e-9, "an untouched paste keeps the start it was read with");
+        // An edited paste gets the start of what it now shows.
+        let pasted = made(s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap());
+        s.execute("textedit", &json!({ "handle": pasted.hex(), "text": format!("{BEFORE}K") })).unwrap();
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+        let now = text_of(s.doc().unwrap(), pasted);
+        assert!(starts_at(s.doc().unwrap(), &now, text_of(&back, pasted).insert), "an edited paste into another drawing");
+    }
 }
 
 /// The only text of block `name`.
