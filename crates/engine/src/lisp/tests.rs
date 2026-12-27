@@ -969,6 +969,48 @@ fn entlast_follows_edits_within_one_routine() {
     }
 }
 
+/// The groups of an application-defined group (`102 "{..."` to `102 "}"`) in a list are the
+/// application's: they are not the entity's visibility or colour, whether they stand before or
+/// after the entity's own marker. A group 60 outside one still hides the entity.
+#[test]
+fn application_groups_in_an_entity_list_are_not_common_groups() {
+    let mut s = session();
+    let line = |app: &str| {
+        format!("(entmake '((0 . \"LINE\") (100 . \"AcDbEntity\") (8 . \"0\") {app} (100 . \"AcDbLine\") (10 0.0 0.0 0.0) (11 5.0 0.0 0.0)))")
+    };
+    let made = |s: &mut Session| s.doc().unwrap().model.iter().last().unwrap().handle;
+    let inside = "(102 . \"{APP\") (60 . 1) (62 . 3) (102 . \"}\")";
+    // After the entity's own marker.
+    ok(
+        &mut s,
+        "(entmake '((0 . \"LINE\") (100 . \"AcDbEntity\") (8 . \"0\") (100 . \"AcDbLine\") (102 . \"{APP\") (60 . 1) (62 . 3) (102 . \"}\") (10 0.0 0.0 0.0) (11 5.0 0.0 0.0)))",
+    );
+    let h = made(&mut s);
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(c.visible, "a 60 inside an application group does not hide the entity");
+    assert_eq!(c.color, cadcraft_color::Color::ByLayer, "nor does its 62 colour it");
+    // Before it, inside AcDbEntity.
+    ok(&mut s, &line(inside));
+    let h = made(&mut s);
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(c.visible);
+    assert_eq!(c.color, cadcraft_color::Color::ByLayer);
+    // Outside an application group the late 60 is read.
+    ok(
+        &mut s,
+        "(entmake '((0 . \"LINE\") (100 . \"AcDbEntity\") (8 . \"0\") (100 . \"AcDbLine\") (102 . \"{APP\") (62 . 3) (102 . \"}\") (60 . 1) (10 0.0 0.0 0.0) (11 5.0 0.0 0.0)))",
+    );
+    let h = made(&mut s);
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(!c.visible, "a 60 after the group still counts");
+    assert_eq!(c.color, cadcraft_color::Color::ByLayer);
+    // entmod takes the same list the same way.
+    ok(&mut s, "(setq d (entget (entlast)))");
+    ok(&mut s, "(entmod (append (subst (cons 60 0) (assoc 60 d) d) '((100 . \"AcDbLine\") (102 . \"{APP\") (60 . 1) (102 . \"}\"))))");
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(c.visible, "an entmod's 60 inside an application group does not hide the entity");
+}
+
 /// entmake and entmod refuse a linetype that has no LTYPE record (#4540).
 #[test]
 fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
