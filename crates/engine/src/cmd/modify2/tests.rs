@@ -1325,6 +1325,148 @@ fn ncopy_charges_every_nested_visit() {
     assert!(err.contains("nests too many objects"), "{err}");
 }
 
+/// NCOPY copies up to the cap on generated objects, counting the pieces of a stretched polyline, and
+/// refuses past it instead of copying more.
+#[test]
+fn ncopy_counts_pieces_against_the_cap() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, LwPolyline};
+    use cadcraft_geom::PolyVertex;
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    // A closed polyline with four arc segments: four pieces under a stretched insertion.
+    let vertex = |x: f64| PolyVertex { p: Vec2::new(x, 0.0), bulge: 1.0, start_width: 0.0, end_width: 0.0 };
+    let mut b = Block::new("P");
+    let poly =
+        LwPolyline { vertices: (0..4).map(|i| vertex(f64::from(i))).collect(), closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+    b.entities.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+    d.blocks.insert("P".into(), std::sync::Arc::new(b));
+    let mut copy = |n: usize| {
+        let mut outer = Block::new("O");
+        for i in 0..n {
+            let ins = Insert { block: "P".into(), ..Insert::default() };
+            outer.entities.push(Entity::new(Handle(10 + i as u64), EntityKind::Insert(ins)));
+        }
+        let d = s.doc_mut().unwrap();
+        d.blocks.insert("O".into(), std::sync::Arc::new(outer));
+        let at = Insert { block: "O".into(), scale: cadcraft_geom::Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+        s.execute("ncopy", &json!({ "handle": h.hex() }))
+    };
+    assert_eq!(copy(MAX_GEN / 4).unwrap()["handles"].as_array().unwrap().len(), MAX_GEN);
+    let err = copy(MAX_GEN / 4 + 1).unwrap_err().to_string();
+    assert!(err.contains("nests too many objects"), "{err}");
+}
+
+/// A pick copies one object, so a reference holding more than the cap on generated objects can still
+/// be picked from, though not copied whole.
+#[test]
+fn ncopy_picks_from_a_block_larger_than_the_cap() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, Line};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut b = Block::new("L");
+    for i in 0..=MAX_GEN + 5_000 {
+        let y = i as f64;
+        let line = Line { a: cadcraft_geom::Vec3::new(0.0, y, 0.0), b: cadcraft_geom::Vec3::new(1.0, y, 0.0) };
+        b.entities.push(Entity::new(Handle(1 + i as u64), EntityKind::Line(line)));
+    }
+    d.blocks.insert("L".into(), std::sync::Arc::new(b));
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "L".into(), ..Insert::default() })).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [0.5, 3.0] })).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1);
+    let copied = kind(&s, r["handles"][0].as_str().unwrap());
+    assert!(matches!(&copied, EntityKind::Line(l) if (l.a.y - 3.0).abs() < 1e-9), "{copied:?}");
+    let err = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap_err().to_string();
+    assert!(err.contains("nests too many objects"), "{err}");
+}
+
+/// In a stretched reference, a polyline with arcs is more than the cap on generated objects as
+/// pieces: picking a line next to it still copies the line, picking the polyline is refused, and
+/// the status line names the polyline, not its first piece.
+#[test]
+fn ncopy_pick_of_a_stretched_polyline_is_refused_only_for_its_own_pieces() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, Line, LwPolyline};
+    use cadcraft_geom::{PolyVertex, Vec3};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut b = Block::new("M");
+    let line = Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(1.0, 0.0, 0.0) };
+    b.entities.push(Entity::new(Handle(1), EntityKind::Line(line)));
+    let vertices = (0..MAX_GEN + 10).map(|i| PolyVertex { p: Vec2::new(i as f64, 100.0), bulge: 1.0, start_width: 0.0, end_width: 0.0 }).collect();
+    let poly = LwPolyline { vertices, closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+    b.entities.push(Entity::new(Handle(2), EntityKind::LwPolyline(poly)));
+    d.blocks.insert("M".into(), std::sync::Arc::new(b));
+    let at = Insert { block: "M".into(), scale: Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [1.0, 0.0], "delta": [0, -20] })).unwrap();
+    assert!(matches!(kind(&s, r["handles"][0].as_str().unwrap()), EntityKind::Line(_)));
+    let err = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [100.0, 50.0] })).unwrap_err().to_string();
+    assert!(err.contains("Too many objects"), "{err}");
+    // The same pick at the prompt: refused, then the line next to it, named as what it is.
+    s.cmdline("ncopy").unwrap();
+    let _ = s.input(crate::Input::Point(Vec2::new(100.0, 50.0)));
+    assert!(s.log.iter().any(|l| l.contains("Too many objects")), "{:?}", s.log);
+    assert!(!s.log.iter().any(|l| l.contains("Nested object")), "{:?}", s.log);
+    s.input(crate::Input::Point(Vec2::new(1.0, 0.0))).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Nested object: Line")), "{:?}", s.log);
+}
+
+/// Bulges that never become arcs (rounding noise, or on a segment of no length) leave a polyline
+/// without arcs too: a stretched reference copies it whole, however many vertices it has.
+#[test]
+fn ncopy_keeps_a_polyline_whose_bulges_are_not_arcs_whole() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, LwPolyline};
+    use cadcraft_geom::{PolyVertex, Vec3};
+    for noise in [true, false] {
+        let mut s = Session::new();
+        let d = s.doc_mut().unwrap();
+        let n = MAX_GEN + 2;
+        // Noise: a bulge of 1e-13 everywhere. Else: one bulge, on a segment between equal points.
+        let vertex = |i: usize| {
+            let (x, bulge) = if noise { (i as f64, 1e-13) } else { (i as f64, if i == 1 { 1.0 } else { 0.0 }) };
+            let x = if !noise && i == 2 { 1.0 } else { x };
+            PolyVertex { p: Vec2::new(x, 0.0), bulge, start_width: 0.0, end_width: 0.0 }
+        };
+        let poly = LwPolyline { vertices: (0..n).map(vertex).collect(), closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+        let mut b = Block::new("N");
+        b.entities.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+        d.blocks.insert("N".into(), std::sync::Arc::new(b));
+        let at = Insert { block: "N".into(), scale: Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+        let r = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap();
+        assert_eq!(r["handles"].as_array().unwrap().len(), 1, "noise {noise}");
+        assert!(matches!(kind(&s, r["handles"][0].as_str().unwrap()), EntityKind::LwPolyline(_)), "noise {noise}");
+    }
+}
+
+/// An open polyline whose only bulge is on its last vertex has no arc: a stretched reference copies
+/// it whole, as one polyline, however many vertices it has.
+#[test]
+fn ncopy_keeps_an_open_polyline_without_an_arc_whole() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, LwPolyline};
+    use cadcraft_geom::{PolyVertex, Vec3};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let n = MAX_GEN + 2;
+    let vertices = (0..n)
+        .map(|i| PolyVertex { p: Vec2::new(i as f64, 0.0), bulge: if i + 1 == n { 1.0 } else { 0.0 }, start_width: 0.0, end_width: 0.0 })
+        .collect();
+    let poly = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+    let mut b = Block::new("O");
+    b.entities.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+    d.blocks.insert("O".into(), std::sync::Arc::new(b));
+    let at = Insert { block: "O".into(), scale: Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1);
+    assert!(matches!(kind(&s, r["handles"][0].as_str().unwrap()), EntityKind::LwPolyline(_)));
+}
+
 /// STRETCH against what AutoCAD 2024 stores for the same crossing window and displacement (5, 3)
 /// (black-box: synthetic objects in accoreconsole, read back with `entget`): the ends of an arc
 /// that are inside move and the arc keeps its height (bulge × chord / 2), as does a polyline arc
