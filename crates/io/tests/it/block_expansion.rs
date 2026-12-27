@@ -397,6 +397,7 @@ fn an_empty_followup_viewport_does_not_mark_an_exact_budget_truncated() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };

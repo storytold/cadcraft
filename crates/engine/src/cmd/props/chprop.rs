@@ -73,7 +73,7 @@ impl ChpropM {
     /// The selection's common elevation, or "varies" (as a line between two heights does alone).
     fn common_elevation(&self, s: &Session) -> String {
         let Ok(d) = s.doc() else { return String::new() };
-        let zs: Vec<Option<f64>> = self.handles.iter().filter_map(|h| d.entity(*h)).filter_map(|e| super::change::elevation_of(&e.kind)).collect();
+        let zs: Vec<Option<f64>> = self.handles.iter().filter_map(|h| d.entity(*h)).filter_map(|e| super::change::elevation_of(e)).collect();
         match zs.first() {
             None => format!("{:.4}", 0.0),
             Some(Some(z)) if zs.iter().all(|o| *o == Some(*z)) => format!("{z:.4}"),

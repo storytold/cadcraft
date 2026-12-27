@@ -363,7 +363,8 @@ fn tan_curve(k: &EntityKind) -> Option<TanCurve> {
 /// How a fillet operand is trimmed to the touch point (parameter `t`, point `at`): the new kind
 /// (`None` = left as it is) and the direction it arrives at the touch point. Elliptical arcs
 /// keep the side holding the pick, or extend round the ellipse from the nearer end; splines
-/// keep the side holding the pick; whole ellipses, circles and closed splines stay whole.
+/// keep the side holding the pick, or all of the spline when it is touched at an end; whole
+/// ellipses, circles and closed splines stay whole.
 fn fillet_trim(k: &EntityKind, pick: Vec2, t: f64, at: Vec2) -> Option<(Option<EntityKind>, Option<Vec2>)> {
     match k {
         EntityKind::Ellipse(e) => {
@@ -390,7 +391,11 @@ fn fillet_trim(k: &EntityKind, pick: Vec2, t: f64, at: Vec2) -> Option<(Option<E
             }
             let (lo, hi) = sp.domain();
             let tan = sp.unit_tangent(t);
-            Some(if curves::spline_param_of(sp, pick) <= t {
+            // A touch at an end of the range leaves one side only (`sub_between` can't make the
+            // other). The pick's parameter can't decide it: for a pick on that end, or past it,
+            // it is the end itself.
+            let keep_start = t > lo + 1e-12 && (t >= hi - 1e-12 || curves::spline_param_of(sp, pick) <= t);
+            Some(if keep_start {
                 (Some(EntityKind::Spline(sp.sub_between(lo, t)?)), Some(tan))
             } else {
                 (Some(EntityKind::Spline(sp.sub_between(t, hi)?)), Some(-tan))

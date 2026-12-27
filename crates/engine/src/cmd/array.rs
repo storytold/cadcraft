@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::helpers::{line, v3};
 use super::machines::{SelOutcome, SelectPhase, number};
-use super::modify::transform_entities_paired;
+use super::modify::{place_in_z, transform_entities_paired};
 use super::{CommandSpec, bad, bool_or, f64_or, find_command, point_param, point_req, str_param, targets};
 
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -119,6 +119,9 @@ fn assoc_default(s: &Session) -> bool {
 pub(crate) fn make_assoc(s: &mut Session, objs: &[Handle], base: Vec2, mut p: ArrayParams) -> Result<Handle> {
     let d = s.doc()?;
     let objs: Vec<Handle> = objs.iter().copied().filter(|h| !super::curves::is_locked(s, *h)).collect();
+    // An associative array moves its sources into a new definition, so a locked picture among
+    // them would leave its space while still locked. Separate arrays only copy, and are allowed.
+    crate::image_lock::refuse_moved(s, &objs, false)?;
     let ents: Vec<Entity> = objs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(other("No objects to array (objects on locked layers are left out)."));
@@ -186,68 +189,81 @@ fn create(s: &mut Session, objs: &[Handle], base: Vec2, p: ArrayParams, assoc: b
 /// default MAXARRAY).
 const MAX_EXPLODED_OBJECTS: usize = 1_000_000;
 
-/// EXPLODE of an associative array: every item becomes the objects of its block (the source
-/// objects, or a replacement block's reference), in world coordinates. `None` for other objects.
+/// The most objects EXPLODE makes of `e`: an `uneven` scale breaks a polyline with arcs into its
+/// segments.
+fn most_pieces(e: &Entity, uneven: bool) -> usize {
+    match &e.kind {
+        EntityKind::LwPolyline(p) if uneven && p.vertices.iter().any(|v| v.bulge != 0.0) => p.vertices.len().max(1),
+        _ => 1,
+    }
+}
+
+/// What EXPLODE takes from the block of an associative array `e`, in that block's coordinates: for
+/// every item the objects of its block (the source objects), or a replacement block's reference.
+/// `None` for other objects.
 ///
 /// An array that would explode into more than [`MAX_EXPLODED_OBJECTS`] objects (items times the
-/// objects of the source block, which a file sets freely) is not expanded here: `None`, so EXPLODE
-/// takes the array block's own items.
-pub(crate) fn explode_array(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
+/// objects of the source block, which a file sets freely, or the pieces an uneven scale breaks
+/// them into) is not expanded here: `None`, so EXPLODE takes the array block's own items.
+pub(crate) fn array_objects(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
     let EntityKind::Insert(ins) = &e.kind else { return None };
     let p = d.array_params(e)?;
     let blk = d.block(&ins.block)?;
-    let m = ins.transform(blk.base.xy());
+    // An array reference out of plan leaves every height alone, so its items' own Z isn't added.
+    let in_plan = crate::snap::plan_z(&e.common, ins, (0.0, 1.0)).is_some();
+    let source = |item: &Entity| match &item.kind {
+        EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => d.block(&i.block).map(|b| (i.transform(b.base.xy()), b)),
+        _ => None,
+    };
     // Count first: a hostile array must be refused before any entity is cloned.
-    let total = blk
-        .entities
-        .iter()
-        .map(|it| match &it.kind {
-            EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => d.block(&i.block).map_or(1, |b| b.entities.len()),
-            _ => 1,
-        })
-        .fold(0usize, usize::saturating_add);
+    let uneven = ins.transform(blk.base.xy()).similarity_scale().is_none();
+    let pieces = d.block(&p.source).map_or(0, |b| b.entities.iter().map(|e| most_pieces(e, uneven)).fold(0usize, usize::saturating_add));
+    let total = blk.entities.iter().map(|it| if source(it).is_some() { pieces } else { 1 }).fold(0usize, usize::saturating_add);
     if total > MAX_EXPLODED_OBJECTS {
         return None;
     }
-    let mut out = Vec::with_capacity(total);
+    let mut out = Vec::new();
     for item in blk.entities.iter() {
-        let item = placed(e, item, &m);
-        let source = match &item.kind {
-            EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => d.block(&i.block).map(|b| (i.transform(b.base.xy()), b)),
-            _ => None,
-        };
-        match source {
-            Some((im, b)) => {
-                out.extend(b.entities.iter().map(|se| placed(&item, se, &im)));
-            }
-            None => out.push(item),
+        match source(item) {
+            Some((im, b)) => out.extend(b.entities.iter().map(|se| placed(item, b, se, &im, in_plan))),
+            None => out.push((**item).clone()),
         }
     }
     Some(out)
 }
 
-/// `child` of a block referenced by `parent`, moved by `m`, with layer 0 and ByBlock properties
-/// taken from the reference (as EXPLODE does).
-fn placed(parent: &Entity, child: &Entity, m: &Mat3) -> Entity {
+/// `child` of the block `blk` referenced by `parent`, moved by `m` and to the heights the reference
+/// draws it at (`heights`; else its own are kept), with its [`by_block`] properties.
+fn placed(parent: &Entity, blk: &Block, child: &Entity, m: &Mat3, heights: bool) -> Entity {
     let mut ne = child.clone();
     ne.kind.transform(m);
-    if ne.common.layer == "0" {
-        ne.common.layer = parent.common.layer.clone();
+    if heights && let EntityKind::Insert(ins) = &parent.kind {
+        place_in_z(&parent.common, ins, blk, &child.kind, &mut ne);
     }
-    if ne.common.color == cadcraft_color::Color::ByBlock {
-        ne.common.color = parent.common.color;
-    }
-    if ne.common.linetype.eq_ignore_ascii_case("ByBlock") {
-        ne.common.linetype = parent.common.linetype.clone();
-    }
-    if ne.common.lineweight == cadcraft_doc::Lineweight::ByBlock {
-        ne.common.lineweight = parent.common.lineweight;
-    }
+    by_block(parent, &mut ne);
     ne
 }
 
+/// Give `piece`, an object an array's reference `parent` draws, what it takes from the reference:
+/// the layer on layer 0, and ByBlock properties.
+pub(crate) fn by_block(parent: &Entity, piece: &mut Entity) {
+    if piece.common.layer == "0" {
+        piece.common.layer = parent.common.layer.clone();
+    }
+    if piece.common.color == cadcraft_color::Color::ByBlock {
+        piece.common.color = parent.common.color;
+    }
+    if piece.common.linetype.eq_ignore_ascii_case("ByBlock") {
+        piece.common.linetype = parent.common.linetype.clone();
+    }
+    if piece.common.lineweight == cadcraft_doc::Lineweight::ByBlock {
+        piece.common.lineweight = parent.common.lineweight;
+    }
+}
+
 fn bounds(d: &Drawing, hs: &[Handle]) -> Bounds2 {
-    hs.iter().filter_map(|h| d.entity(*h).map(|e| cadcraft_doc::entity_bounds(d, e, 0))).fold(Bounds2::EMPTY, |a, b| a.union(&b))
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
+    hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache)))
 }
 
 /// The key point of `ents`, placed by `m`, nearest `at`: one of their grips (end points,

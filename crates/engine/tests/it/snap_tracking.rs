@@ -4,7 +4,7 @@
 use cadcraft_doc::{Common, EntityKind, Insert, Line, Space};
 use cadcraft_engine::Session;
 use cadcraft_engine::geom::{Vec2, Vec3};
-use cadcraft_engine::snap::tracking::{Acquired, CursorQuery, CursorSnap, DWELL, MAX_ACQUIRED, PathKind, polar_angles};
+use cadcraft_engine::snap::tracking::{Acquired, CursorQuery, CursorSnap, DWELL, MAX_ACQUIRED, PathKind, PathShape, polar_angles};
 use cadcraft_engine::snap::{self, mode};
 use serde_json::json;
 
@@ -259,6 +259,10 @@ fn apparent_intersection_where_extensions_meet() {
     assert_eq!(t.object, Some("Apparent Intersection"));
     // Its extension alone doesn't pull the cursor.
     assert!(at(&mut s, v(30.0, 0.05), None).track.is_none());
+    // Ortho keeps it, as it keeps an object snap.
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    let r = at(&mut s, v(20.1, 0.1), Some(v(10.0, 5.0)));
+    assert!(r.point.near(v(20.0, 0.0), 1e-9), "{r:?}");
 }
 
 #[test]
@@ -389,4 +393,91 @@ fn hostile_inputs_never_panic() {
     assert!(polar_angles(0.0, &[], 0.0).len() == 1);
     assert!(polar_angles(1e-9, &[f64::NAN], f64::NAN).len() <= 360);
     assert!(polar_angles(1e-4, &[], 0.0).len() <= 360);
+}
+
+/// With ortho on, the path of an acquired point never takes the cursor off the ortho direction: it
+/// snaps where the two cross, and elsewhere ortho projects the cursor (#3200).
+#[test]
+fn a_tracking_path_does_not_pull_the_cursor_off_the_ortho_direction() {
+    let base = Some(v(10.0, 5.0));
+    let mut s = session(mode::END | mode::EXT);
+    line(&mut s, (0.0, 0.0), (-3.0, -2.0));
+    line(&mut s, (3.0, 5.2), (3.0, 9.0));
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    rest(&mut s, Vec2::ZERO, base);
+    for (what, cursor, expected) in
+        [("horizontal", v(20.0, 0.05), v(20.0, 5.0)), ("vertical", v(0.05, 20.0), v(10.0, 20.0)), ("extension", v(3.0, 2.05), v(3.0, 5.0))]
+    {
+        let r = at(&mut s, cursor, base);
+        assert!(r.point.near(expected, 1e-9), "{what}: {r:?}");
+        assert!(r.track.is_none() && s.tracking.last.is_none(), "{what}: a typed distance follows ortho");
+        let free = s.snap_cursor(cursor, &CursorQuery { shift: true, ..query(base, 101.0) });
+        assert!(free.track.is_some() && free.point.dist(cursor) < 0.1, "{what}: Shift lets go of ortho: {free:?}");
+    }
+    for (what, cursor, expected) in [("vertical", v(0.05, 4.9), v(0.0, 5.0)), ("extension", v(7.45, 4.95), v(7.5, 5.0))] {
+        let r = at(&mut s, cursor, base);
+        assert!(r.point.near(expected, 1e-9), "{what}: {r:?}");
+        assert!(r.track.is_some_and(|t| t.along().is_none()), "{what}: no path for a typed distance to follow");
+    }
+    // Two acquired points whose paths cross beside the ortho direction.
+    rest(&mut s, v(3.0, 5.2), base);
+    let r = at(&mut s, v(0.05, 5.15), base);
+    assert!(r.point.near(v(0.0, 5.0), 1e-9), "{r:?}");
+    // A path along the ortho direction is followed as before.
+    let r = at(&mut s, v(20.0, 0.05), Some(v(-8.0, 0.0)));
+    assert!(r.point.near(v(20.0, 0.0), 1e-9) && r.track.is_some_and(|t| t.along().is_some()));
+    // At map coordinates, a path a millimetre beside the ortho direction is not along it.
+    for far in [5e5, 1e9] {
+        let base = v(far, far);
+        s.tracking.toggle(Acquired::Point { at: base + v(-10.0, 0.001), name: "Endpoint", ext: None });
+        let r = at(&mut s, base + v(20.0, 0.0), Some(base));
+        assert!(r.point.near(base + v(20.0, 0.0), 1e-6), "{far}: {r:?}");
+    }
+}
+
+/// Where a path crosses an object, ortho still holds the cursor.
+#[test]
+fn a_path_crossing_an_object_does_not_pull_the_cursor_off_the_ortho_direction() {
+    let base = Some(v(10.0, 5.0));
+    let mut s = session(mode::END | mode::INT);
+    line(&mut s, (0.0, 0.0), (-3.0, -2.0));
+    line(&mut s, (20.0, -2.0), (20.0, 3.0));
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    rest(&mut s, Vec2::ZERO, base);
+    let cursor = v(20.0, 0.05);
+    let r = at(&mut s, cursor, base);
+    assert!(r.point.near(v(20.0, 5.0), 1e-9) && r.track.is_none(), "{r:?}");
+    let free = s.snap_cursor(cursor, &CursorQuery { shift: true, ..query(base, 101.0) });
+    assert!(free.track.is_some_and(|t| t.object.is_some()), "without ortho the crossing is found");
+    // On the ortho direction itself, the crossing is kept.
+    let r = at(&mut s, cursor, Some(v(10.0, 0.0)));
+    assert!(r.point.near(v(20.0, 0.0), 1e-9) && r.track.is_some(), "{r:?}");
+}
+
+/// Every acquired path that crosses the ortho direction counts, not only the one the cursor is on.
+#[test]
+fn ortho_stops_at_a_crossing_of_a_path_beside_the_nearest_one() {
+    let mut s = session(mode::END | mode::EXT);
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    let dir = v(1.0, 0.1).normalized();
+    s.tracking.toggle(Acquired::Point { at: v(-1.0, 0.3), name: "Endpoint", ext: None });
+    s.tracking.toggle(Acquired::Point { at: v(9.3, -0.1), name: "Endpoint", ext: Some(PathShape::Ray { origin: v(9.3, -0.1), dir }) });
+    let q = CursorQuery { aperture: 0.5, tol: 0.3, ..query(Some(Vec2::ZERO), 100.0) };
+    let r = s.snap_cursor(v(10.0, 0.3), &q);
+    assert!(r.point.near(v(10.3, 0.0), 1e-9), "{r:?}");
+    assert!(s.tracking.last.is_some());
+    // Also where no path is close enough to slide on.
+    let r = s.snap_cursor(v(10.35, -0.35), &CursorQuery { tol: 0.01, ..q });
+    assert!(r.point.near(v(10.3, 0.0), 1e-9), "{r:?}");
+}
+
+/// A path that crosses the ortho direction at the base point does not hold the cursor there.
+#[test]
+fn ortho_does_not_stop_at_the_base_point() {
+    let base = v(10.0, 5.0);
+    let mut s = session(mode::END);
+    s.execute("ortho", &json!({ "on": true })).unwrap();
+    s.tracking.toggle(Acquired::Point { at: v(10.0, 0.0), name: "Endpoint", ext: None });
+    let r = at(&mut s, v(9.7, 5.05), Some(base));
+    assert!(r.point.near(v(9.7, 5.0), 1e-9) && r.track.is_none(), "{r:?}");
 }

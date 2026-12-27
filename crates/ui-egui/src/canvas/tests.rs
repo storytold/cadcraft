@@ -298,6 +298,35 @@ fn wheel_zoom_reads_every_notch_of_the_frame() {
     assert_eq!(wheel_zoom_points(&[egui::Event::PointerGone], &o, 500.0), 0.0);
 }
 
+/// macOS puts more lines in each event the faster the wheel turns, and names the wheel as their
+/// source: such an event zooms by one notch at most (#4930).
+#[test]
+fn a_fast_mac_wheel_zooms_a_notch_an_event_at_most() {
+    use egui::{MouseWheelSource as S, MouseWheelUnit as U};
+    let o = egui::InputOptions::default();
+    let event = |unit, dy, from| {
+        let mut event = wheel(unit, dy, egui::Modifiers::NONE);
+        if let egui::Event::MouseWheel { source, .. } = &mut event {
+            *source = from;
+        }
+        event
+    };
+    let zoom = |events: &[egui::Event]| wheel_zoom_points(events, &o, 500.0);
+    for sign in [1.0, -1.0] {
+        let notch = zoom(&[event(U::Line, sign, S::Unknown)]);
+        for lines in [1.0, 5.0, 300.0] {
+            assert_eq!(zoom(&[event(U::Line, sign * lines, S::Wheel)]), notch, "{lines} lines");
+        }
+        assert_eq!(zoom(&[event(U::Line, sign * 0.1, S::Wheel)]), 0.1 * notch, "a slow turn is part of a notch");
+        assert_eq!(zoom(&[event(U::Line, sign * 5.0, S::Wheel), event(U::Line, sign * 5.0, S::Wheel)]), 2.0 * notch);
+        // Windows and Linux name no source and put one line in a notch; points are not lines.
+        assert_eq!(zoom(&[event(U::Line, sign * 5.0, S::Unknown)]), 5.0 * notch);
+        for from in [S::Wheel, S::Trackpad, S::Unknown] {
+            assert_eq!(zoom(&[event(U::Point, sign * 300.0, from)]), sign * 300.0);
+        }
+    }
+}
+
 /// The frame a notch arrives, egui's smoothed scroll holds only part of it (the rest trickles
 /// in over later frames, which made quick notches lag), while the raw reading zooms the
 /// whole notch at once (#660).
@@ -316,6 +345,55 @@ fn a_wheel_notch_zooms_whole_in_its_own_frame() {
     let (smoothed, raw) = seen;
     assert_eq!(raw, o.line_scroll_speed, "the whole notch");
     assert!(smoothed < raw, "egui's smoothed delta lags behind: {smoothed} of {raw}");
+}
+
+/// While the wheel turns, the highlight stays as it was: the object under the pointer is picked
+/// again once the wheel has rested, or at once when the pointer moves.
+#[test]
+fn zooming_picks_under_the_pointer_again_once_the_wheel_rests() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("line", &serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let _ = app.session.zoom_extents();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)));
+    let frame = |app: &mut CadApp, events: Vec<egui::Event>, time: f64| {
+        app.logic(&ctx);
+        let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+        ctx.run_ui(input, |ui| app.ui(ui)).textures_delta.clear();
+    };
+    frame(&mut app, Vec::new(), 0.0);
+    // Near enough to the line to pick it, and too far once the view is zoomed in on the pointer.
+    let reach = app.session.settings.pickbox.max(1.0) as f32 * 1.5;
+    let at = app.canvas.xf.unwrap().to_screen(Vec2::new(50.0, 0.0)) + vec2(0.0, -0.8 * reach);
+    frame(&mut app, vec![egui::Event::PointerMoved(at)], 0.1);
+    let line = app.session.doc().unwrap().model.handles().first().copied();
+    assert_eq!(app.canvas.hover, line);
+    let scale = app.canvas.xf.unwrap().scale;
+    let notch = || wheel(egui::MouseWheelUnit::Line, 1.0, egui::Modifiers::NONE);
+    // Notches closer together than the rest: no pick, however long the wheel turns.
+    let mut time = 0.2;
+    for _ in 0..8 {
+        frame(&mut app, vec![notch()], time);
+        assert_eq!(app.canvas.hover, line, "at {time}");
+        time += ZOOM_REST * 0.75;
+    }
+    assert!(app.canvas.xf.unwrap().scale > scale * 1.5, "the view zoomed in at every notch");
+    frame(&mut app, Vec::new(), time + ZOOM_REST);
+    assert_eq!(app.canvas.hover, None, "the line is out of reach at this zoom");
+    // A pointer that moves is picked under at once, also just after a notch.
+    time += 1.0;
+    frame(&mut app, vec![notch()], time);
+    assert_eq!(app.canvas.hover, None);
+    let on_line = app.canvas.xf.unwrap().to_screen(Vec2::new(50.0, 0.0));
+    frame(&mut app, vec![egui::Event::PointerMoved(on_line)], time + 0.01);
+    assert_eq!(app.canvas.hover, line);
+    // So is a view that pans under the resting pointer just after a notch.
+    let state = app.session.state_mut().unwrap();
+    let view = state.view();
+    state.set_view_quiet(cadcraft_engine::View { center: view.center + Vec2::new(0.0, view.height / 4.0), ..view });
+    frame(&mut app, Vec::new(), time + 0.02);
+    assert_eq!(app.canvas.hover, None);
 }
 
 /// The text painted by one frame of the app at `pointer`.
@@ -868,10 +946,12 @@ fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
     };
     let cmp = |uid, space| cadcraft_engine::cmd::file::compare::Comparison {
         uid,
+        other_uid: None,
         space,
         other_name: String::new(),
         other: std::sync::Arc::new(cadcraft_doc::Drawing::default()),
         other_path: None,
+        xdata: false,
         added: Vec::new(),
         removed: Vec::new(),
         changed: Vec::new(),
@@ -973,6 +1053,28 @@ fn a_locked_click_on_a_displacement_prompt_moves_the_drawing_by_the_ucs_vector()
     assert!(end.near(Vec2::new(10.0, 0.0), 1e-6), "the end outside the window stays: {end:?}");
 }
 
+/// The press that ends a transparent command brings back the selection window that was open: it
+/// opened none itself, so releasing it as a drag must not close that window.
+#[test]
+fn a_press_that_ends_a_transparent_command_opens_no_window() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    app.canvas.xf = Some(xf);
+    let ctx = egui::Context::default();
+    let press = |app: &mut CadApp, x: f64, y: f64| {
+        let at = xf.to_screen(Vec2::new(x, y));
+        press_at(app, &xf, &ctx, at, egui::Modifiers::NONE)
+    };
+    app.session.script("LINE 0,0 1,1\n\n").unwrap();
+    app.start("erase");
+    assert!(press(&mut app, 10.0, 10.0), "a press on empty space opens a window");
+    app.session.cmdline("'ZOOM").unwrap();
+    app.session.cmdline("W").unwrap();
+    press(&mut app, -5.0, -5.0);
+    assert!(!press(&mut app, 5.0, 5.0), "this press only ended ZOOM");
+    assert!(app.session.pending_window.is_some_and(|w| w.corner.near(Vec2::new(10.0, 10.0), 0.5)), "ERASE's window is still open");
+}
+
 /// Enter on the same typed `3,` with the same pointer moves the drawing by the same vector as the
 /// click above, so the two entries agree on the drawing (not only in the helper's text).
 #[test]
@@ -987,4 +1089,107 @@ fn enter_on_a_locked_displacement_prompt_moves_the_drawing_by_the_same_vector() 
     let (start, end) = line_ends(&app, line);
     assert!(start.near(locked_x_displacement(), 1e-6), "start moved by the UCS vector: {start:?}");
     assert!(end.near(Vec2::new(10.0, 0.0), 1e-6), "the end outside the window stays: {end:?}");
+}
+
+/// #1072: after an edit, and after its undo and redo, only the changed objects are built. They are
+/// put in the display list the canvas has, which stays where it is in memory, and the next frame
+/// shows them.
+#[test]
+fn an_edit_is_drawn_without_building_the_whole_drawing_again() {
+    use cadcraft_render::raster::{RasterOptions, View, render};
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for i in 0..40 {
+        app.run("line", serde_json::json!({ "points": [[0, i], [30, i]] })).unwrap();
+    }
+    app.session.zoom_extents().unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    let line = app.session.doc().unwrap().model.handles()[20].hex();
+    let listed = |app: &CadApp| app.canvas.list.as_ref().unwrap().verts.as_ptr();
+    // Whether anything is drawn within a quarter unit of (15, y), as the list draws it.
+    let drawn = |app: &CadApp, y: f64| {
+        let list = app.canvas.list.as_ref().unwrap();
+        let view = View { center: Vec2::new(15.0, y), scale: 40.0, width: 20, height: 20 };
+        let picture = render(list, &view, &RasterOptions::default()).unwrap();
+        picture.pixels().iter().any(|p| *p != picture.pixels()[0])
+    };
+    let whole = |app: &CadApp| {
+        let (list, st) = (app.canvas.list.as_ref().unwrap(), app.session.state().unwrap());
+        let full = cadcraft_render::build(&st.doc, &st.space, &app.canvas.built_of.as_ref().unwrap().opts);
+        assert_eq!((&list.prims, &list.verts), (&full.prims, &full.verts));
+    };
+    let at = listed(&app);
+    assert!(drawn(&app, 20.0) && !drawn(&app, 20.5));
+    for step in ["move", "undo", "redo"] {
+        match step {
+            "move" => drop(app.run("move", serde_json::json!({ "handles": [line], "delta": [0, 0.5] })).unwrap()),
+            "undo" => assert!(app.session.undo().is_ok()),
+            _ => assert!(app.session.redo().is_ok()),
+        }
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        let moved = step != "undo";
+        assert_eq!((drawn(&app, 20.0), drawn(&app, 20.5)), (!moved, moved), "{step}");
+        assert_eq!(listed(&app), at, "{step} built the whole drawing");
+        whole(&app);
+    }
+    // A layer's colour reaches every object on it.
+    app.run("layer.set", serde_json::json!({ "name": "0", "color": 3 })).unwrap();
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    whole(&app);
+    // Another current layer changes nothing on the canvas, so the vertex data stays too.
+    let built = app.canvas.list_gen;
+    app.run("layer.new", serde_json::json!({ "name": "Walls" })).unwrap();
+    app.run("layer.current", serde_json::json!({ "name": "Walls" })).unwrap();
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    assert_eq!(app.canvas.list_gen, built);
+    whole(&app);
+}
+
+/// REGEN and REGENALL build everything again, also when no object changed: a list cut at the block
+/// limit then takes in what has room since an erase.
+#[test]
+fn regen_draws_what_an_erase_made_room_for() {
+    use cadcraft_doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Line, Space};
+    let mut d = Drawing::new_imperial();
+    let line = |i: usize| EntityKind::Line(Line { a: Vec2::new(0.0, i as f64).to3(0.0), b: Vec2::new(9.0, i as f64).to3(0.0) });
+    let copy = |block: &str, x: f64| EntityKind::Insert(Insert { block: block.into(), insert: Vec2::new(x, 0.0).to3(0.0), ..Insert::default() });
+    // 1,100 lines, 1,100 times over: two of them are past the limit of 2,000,000.
+    let mut handle = 0xF000_0000;
+    for (name, of) in [("ROW", None), ("SHEET", Some("ROW"))] {
+        let mut b = Block::new(name);
+        for i in 0..1100 {
+            handle += 1;
+            let kind = of.map_or_else(|| line(i), |of| copy(of, 10.0 * i as f64));
+            b.entities.push(Entity { handle: Handle(handle), common: Common::default(), kind });
+        }
+        d.blocks.insert(name.into(), std::sync::Arc::new(b));
+    }
+    for i in 0..2 {
+        d.add(&Space::Model, Common::default(), copy("SHEET", 20_000.0 * f64::from(i))).unwrap();
+    }
+    let first = d.model.handles()[0].hex();
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.open_drawing(d, "cut", None);
+    app.session.zoom_extents().unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    let listed = |app: &CadApp| app.canvas.list.as_ref().map(|l| (l.truncated, l.prims.len())).unwrap();
+    let (cut, all) = listed(&app);
+    assert!(cut);
+    let whole = 1100 * 1100;
+    assert!(all > whole && all < 2 * whole, "{all}");
+    for regen in ["regen", "regenall"] {
+        app.run("erase", serde_json::json!({ "handles": [first] })).unwrap();
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        assert_eq!(listed(&app), (true, all - whole), "the erase only takes out what it erased");
+        app.run(regen, serde_json::json!({})).unwrap();
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        assert_eq!(listed(&app), (false, whole), "{regen}");
+        assert!(app.session.undo().is_ok());
+        app.run(regen, serde_json::json!({})).unwrap();
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        assert_eq!(listed(&app), (true, all));
+    }
 }

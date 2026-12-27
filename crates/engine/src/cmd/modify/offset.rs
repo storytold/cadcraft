@@ -3,6 +3,13 @@ use super::{
     Value, Vec2, arc, bad, bool_or, ccw_sweep, circle, f64_req, intersect_ext, json, line, lwpoly, number, point_req, str_param, targets, v3,
 };
 
+/// How far the offset copy of a spline of this `size` may be from the exact parallel curve at
+/// `dist`: a hundredth of the distance, within what can be told apart at the size of the copy.
+fn spline_offset_tol(size: f64, dist: f64) -> f64 {
+    let size = size + dist.abs();
+    (dist.abs() * 1e-2).max(size * 1e-8).min(size * 1e-4)
+}
+
 /// Whether OFFSET can work on this kind of object at all.
 fn offsettable(k: &EntityKind) -> bool {
     matches!(
@@ -58,12 +65,7 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
         }
         EntityKind::LwPolyline(p) => {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
-            // Side: compare with the nearest segment.
-            let segs = pl.segments();
-            let nearest = segs.iter().min_by(|a, b| a.closest(side).dist(side).total_cmp(&b.closest(side).dist(side)))?;
-            let c = nearest.closest(side);
-            let t = nearest.tangent(0.5);
-            let left = t.cross(side - c) > 0.0;
+            let left = picked_left(&pl.segments(), p.closed, side)?;
             let d = if left { dist } else { -dist };
             offset_polyline(&pl, d, gap).map(|vs| {
                 let mut k = lwpoly(vs, p.closed);
@@ -75,13 +77,18 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
         }
         EntityKind::Spline(sp) => {
             let pts = sp.tessellate(1e-3);
-            let n = pts.len();
-            let mid = pts.get(n / 2).copied()?;
-            let next = pts.get((n / 2 + 1).min(n.saturating_sub(1))).copied()?;
-            let left = (next - mid).cross(side - mid) > 0.0;
-            let off = offset_points(&pts, if left { dist } else { -dist }, sp.closed);
-            // A closed spline stays closed (periodic), smooth across its start point.
-            Some(EntityKind::Spline(cadcraft_geom::Spline::from_fit(&decimate(&off, 40), sp.closed)))
+            let segs: Vec<Segment> = pts.windows(2).filter_map(|w| Some(Segment::Line(Line::new(*w.first()?, *w.get(1)?)))).collect();
+            let left = picked_left(&segs, sp.closed, side)?;
+            let d = if left { dist } else { -dist };
+            // As few fit points as keep the copy this close to the exact parallel curve.
+            let size = sp.bounds();
+            let tol = spline_offset_tol(size.min.dist(size.max), dist);
+            // At a corner, or past the centre of a bend, the parallel curve is not smooth: a
+            // spline through evenly spread points of it smooths it over. A closed spline stays
+            // closed (periodic) both ways, smooth across its start point.
+            Some(EntityKind::Spline(
+                sp.offset(d, tol).unwrap_or_else(|| cadcraft_geom::Spline::from_fit(&decimate(&offset_points(&pts, d, sp.closed), 40), sp.closed)),
+            ))
         }
         EntityKind::XLine(r) | EntityKind::Ray(r) => {
             let ln = Line::new(r.base.xy(), r.base.xy() + r.dir.xy());
@@ -92,6 +99,66 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
         }
         _ => None,
     }
+}
+
+/// Whether `side` is left of the path `segs`, judged at the point nearest it. At a vertex the two
+/// segments meeting there are equally near, so the side is judged against their mean direction, or
+/// where the path turns straight back, by which side of the narrow gap between them it is on.
+fn picked_left(segs: &[Segment], closed: bool, side: Vec2) -> Option<bool> {
+    // Zero-length segments have no direction.
+    let segs: Vec<&Segment> = segs.iter().filter(|s| s.len() > 1e-12).collect();
+    let (i, seg) = segs.iter().enumerate().min_by(|(_, a), (_, b)| a.closest(side).dist(side).total_cmp(&b.closest(side).dist(side)))?;
+    let c = seg.closest(side);
+    // An open path whose ends meet goes on across them too.
+    let closed =
+        closed || matches!((segs.first(), segs.last()), (Some(a), Some(b)) if segs.len() > 1 && a.start().dist(b.end()) <= 1e-9 * (1.0 + a.len()));
+    let tangent_at = |s: &Segment, p: Vec2| match s {
+        Segment::Line(l) => l.dir(),
+        Segment::Arc { arc, ccw } => {
+            let r = (p - arc.center).perp().normalized();
+            if *ccw { r } else { -r }
+        }
+    };
+    let own = tangent_at(seg, c);
+    let n = segs.len();
+    let near = |p: Vec2| c.dist(p) <= 1e-9 * (1.0 + seg.len());
+    let prev = if i > 0 {
+        segs.get(i - 1)
+    } else if closed {
+        segs.get(n.saturating_sub(1))
+    } else {
+        None
+    };
+    let next = if i + 1 < n {
+        segs.get(i + 1)
+    } else if closed {
+        segs.first()
+    } else {
+        None
+    };
+    // The segments before and after the vertex, when the nearest point is one.
+    let (before, after) = if near(seg.start())
+        && let Some(s) = prev
+    {
+        (*s, *seg)
+    } else if near(seg.end())
+        && let Some(s) = next
+    {
+        (*seg, *s)
+    } else {
+        return Some(own.cross(side - c) > 0.0);
+    };
+    let mut t = tangent_at(before, before.end()) + tangent_at(after, after.start());
+    if t.len() < 1e-6 {
+        // Straight back: the directions cancel, so take the way across the gap, from a point on
+        // the segment before the vertex to one as far from it on the segment after.
+        let d = 1e-3 * before.len().min(after.len());
+        t = (after.at(d / after.len()) - c).normalized() - (before.at(1.0 - d / before.len()) - c).normalized();
+        if t.len() < 1e-9 {
+            t = own; // A line folded back on itself.
+        }
+    }
+    Some(t.cross(side - c) > 0.0)
 }
 
 fn decimate(pts: &[Vec2], max: usize) -> Vec<Vec2> {
@@ -412,7 +479,7 @@ impl Interactive for OffsetM {
             (false, _) => Prompt::new("Specify offset distance", Accept::POINT_OR_NUMBER).kw(&["Through", "Erase", "Layer"]).default(if last < 0.0 {
                 "Through".to_string()
             } else {
-                format!("{last:.4}")
+                crate::cmd::inquiry::fmt_d(s, last)
             }),
             (true, None) => Prompt::new("Select object to offset", Accept::POINT).kw(&["Exit", "Undo"]).default("Exit"),
             (true, Some(_)) if self.multiple => {

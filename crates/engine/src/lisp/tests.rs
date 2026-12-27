@@ -969,6 +969,32 @@ fn entlast_follows_edits_within_one_routine() {
     }
 }
 
+/// entmake and entmod refuse a linetype that has no LTYPE record (#4540).
+#[test]
+fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(entmake '((0 . \"LINE\") (6 . \"NOSUCH\") (10 0 0 0) (11 5 0 0)))"), "nil");
+    assert_eq!(s.doc().unwrap().model.iter().count(), 0);
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0)))");
+    // A group 6 is checked both among the common groups and appended after the line's own groups.
+    assert_eq!(ok(&mut s, "(entmod (append (entget (entlast)) '((6 . \"NOSUCH\"))))"), "nil");
+    assert_eq!(ok(&mut s, "(entmod (cons '(6 . \"NOSUCH\") (entget (entlast))))"), "nil");
+    assert_eq!(ok(&mut s, "(assoc 6 (entget (entlast)))"), "nil");
+    for name in ["ByBlock", "Continuous"] {
+        let code = format!("(entmod (cons '(6 . \"{name}\") (entget (entlast))))");
+        assert_ne!(ok(&mut s, &code), "nil", "{name}");
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        assert!(s.doc().unwrap().entity(h).unwrap().common.linetype.eq_ignore_ascii_case(name), "{name}");
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.linetype = "ByLayer".into()).unwrap();
+    }
+    // A name the entity already has, as a file can give it, doesn't block other edits.
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.linetype = "GONE".into()).unwrap();
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"MOVED\") (assoc 8 d) d))");
+    let e = s.doc().unwrap().entity(h).unwrap().clone();
+    assert_eq!((e.common.layer.as_str(), e.common.linetype.as_str()), ("MOVED", "GONE"));
+}
+
 /// entmod of a block reference keeps its attributes and their values: they aren't in its list
 /// (in AutoCAD they are entities of their own, which entmod of the INSERT leaves alone).
 #[test]
@@ -1702,6 +1728,62 @@ fn command_names_objects_at_prompts_picking_one() {
         "(command \"_.EXTEND\" a b \"\" (list a '(14.11481267798861 -5.076619255497897)) \"\")",
     ]);
     assert!(has_line(&lines, [0.0, 0.0], [37.63950047463629, -13.53765134799439]), "{lines:?}");
+}
+
+/// WIPEOUT's Polyline option takes the polyline from a selection set or an entity name, as
+/// `(command "_.wipeout" "_P" ss "_Y")` gives it (#2993).
+#[test]
+fn wipeout_polyline_takes_a_selection_set_or_a_name() {
+    let pline = "(command \"_.pline\" (list 0 0) (list 10 0) (list 10 10) (list 0 10) \"_c\")";
+    let kinds = |s: &Session| s.doc().unwrap().model.iter().map(|e| e.kind.dxf_name().to_string()).collect::<Vec<_>>();
+    for (arg, erase, left) in [("(ssget \"_L\")", "_Y", vec!["WIPEOUT"]), ("(entlast)", "_N", vec!["LWPOLYLINE", "WIPEOUT"])] {
+        let mut s = session();
+        ok(&mut s, pline);
+        ok(&mut s, &format!("(command \"_.wipeout\" \"_P\" {arg} \"{erase}\")"));
+        assert!(s.running.is_none(), "{arg}: WIPEOUT is still running at {}", s.prompt_text());
+        assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (entlast))))"), "\"WIPEOUT\"", "{arg}");
+        assert_eq!(kinds(&s), left, "{arg}");
+    }
+    // A set saved in model space gives nothing on a layout: the prompt waits, the polyline stays.
+    let mut s = session();
+    ok(&mut s, pline);
+    ok(&mut s, "(setq ss (ssget \"_L\"))");
+    s.state_mut().unwrap().space = cadcraft_doc::Space::Paper("Layout1".into());
+    let _ = eval(&mut s, "(command \"_.wipeout\" \"_P\" ss)");
+    assert!(s.prompt_text().contains("Select a closed polyline"), "{}", s.prompt_text());
+    assert_eq!(kinds(&s), ["LWPOLYLINE"]);
+    s.cancel();
+}
+
+/// From a set that spans spaces, WIPEOUT takes the first object of the current space, and `_Y`
+/// erases that one only (#2993).
+#[test]
+fn wipeout_polyline_passes_over_a_mixed_sets_objects_in_another_space() {
+    use cadcraft_doc::{EntityKind, Space};
+    let square = |x: i32| format!("(command \"_.pline\" (list {x} 0) (list {0} 0) (list {0} 10) (list {x} 10) \"_c\")", x + 10);
+    let layout = Space::Paper("Layout1".into());
+    for erase in ["_Y", "_N"] {
+        let mut s = session();
+        ok(&mut s, &square(0));
+        ok(&mut s, "(setq foreign (entlast) ss (ssadd foreign))");
+        s.state_mut().unwrap().space = layout.clone();
+        for x in [100, 200] {
+            ok(&mut s, &square(x));
+            ok(&mut s, "(ssadd (entlast) ss)");
+        }
+        assert_eq!(ok(&mut s, "(list (sslength ss) (eq (ssname ss 0) foreign))"), "(3 T)");
+        let all = |s: &Session, space: &Space| s.doc().unwrap().space(space).unwrap().iter().map(|e| (**e).clone()).collect::<Vec<_>>();
+        let (model, paper) = (all(&s, &Space::Model), all(&s, &layout));
+        assert_eq!((model.len(), paper.len()), (1, 2));
+        ok(&mut s, &format!("(command \"_.wipeout\" \"_P\" ss \"{erase}\")"));
+        assert!(s.running.is_none(), "{erase}: WIPEOUT is still running at {}", s.prompt_text());
+        assert_eq!(all(&s, &Space::Model), model, "{erase}: the other space is unchanged");
+        let mut after = all(&s, &layout);
+        let EntityKind::Wipeout(w) = after.pop().unwrap().kind else { panic!("{erase}: no wipeout on the layout") };
+        let EntityKind::LwPolyline(source) = &paper[0].kind else { panic!("{erase}: the source is a polyline") };
+        assert_eq!(w.boundary, source.vertices.iter().map(|v| v.p).collect::<Vec<_>>(), "{erase}");
+        assert_eq!(after, if erase == "_Y" { &paper[1..] } else { &paper[..] }, "{erase}");
+    }
 }
 
 #[test]
@@ -2708,10 +2790,103 @@ fn menucmd_and_grtext_are_defined() {
     assert_eq!(ok(&mut s, "(menucmd \"m=\")"), "\"\"");
     assert_eq!(eval(&mut s, "(menucmd 1)"), Err("bad argument type: stringp: 1".into()));
     assert_eq!(eval(&mut s, "(menucmd)"), Err("too few arguments".into()));
-    // DIESEL is not evaluated: nil, and the command line says why.
-    s.log.clear();
-    assert_eq!(ok(&mut s, "(menucmd \"M=$(getvar,clayer)\")"), "nil");
-    assert!(s.log.iter().any(|l| l.contains("DIESEL")), "{:?}", s.log);
+}
+
+/// What `(menucmd "M=...")` gives for `expr`.
+fn macro_value(s: &mut Session, expr: &str) -> String {
+    let quoted = expr.replace('\\', "\\\\").replace('"', "\\\"");
+    let shown = ok(s, &format!("(menucmd \"M={quoted}\")"));
+    shown[1..shown.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
+}
+
+/// #3002: the values and the examples of Autodesk's guide.
+#[test]
+fn menucmd_evaluates_macro_expressions() {
+    let mut s = session();
+    ok(
+        &mut s,
+        "(progn (setvar \"USERS1\" \"PART12\") (setvar \"USERR1\" 2.5) (setenv \"CADCRAFT_TEST_3002\" \"set\") (setenv \" CADCRAFT_TEST_3002 \" \"blanks\"))",
+    );
+    let cases = [
+        ("Layer: $(getvar, clayer).", "Layer: 0."),
+        // Quoted text is copied, not evaluated.
+        ("\"$(getvar,clayer)=\"\"\"$(getvar,clayer)\"\"\"\"", "$(getvar,clayer)=\"0\""),
+        ("$(+,$(getvar,userr1),10)", "12.5"),
+        ("$(-,10,1,2) $(*,2,3,4) $(/,1,4) $(+,0.1,0.2)", "7 24 0.25 0.3"),
+        ("$(=,2,2.0)$(!=,1,2)$(<,1,2)$(>,1,2)$(<=,2,2)$(>=,1,2)", "111010"),
+        ("$(and,7,5,4) $(or,1,4) $(xor,7,2)", "4 5 5"),
+        ("$(eq,$(getvar,users1),PART12)$(eq,a,A)", "10"),
+        ("$(if,$(=,$(getvar,tilemode),1),model,paper)", "model"),
+        ("$(if,0,yes)", ""),
+        // The branches and items not chosen are not evaluated.
+        ("$(if,1,a,$(nosuch)) $(nth,1,$(nosuch),b)", "a b"),
+        ("$(index,1,\"4,5,6\") $(index,0,$(getvar,limmin))", "5 0"),
+        ("$(fix,-3.7) $(strlen,abcd) $(upper,abc)", "-3 4 ABC"),
+        ("$(substr,abcdef,2,3) $(substr,abcdef,5)", "bcd ef"),
+        ("$(eval,\"$(+,1,2)\")", "3"),
+        ("$(rtos,1.23456,2,2) $(angtos,3.14159265359,0,1)", "1.23 180.0"),
+        ("$(getenv,CADCRAFT_TEST_3002)$(getenv,CADCRAFT_TEST_NONE_3002)", "set"),
+        ("$(getenv,\" CADCRAFT_TEST_3002 \")", "blanks"),
+        ("$(edtime,2451062.20367484,DDD\",\" DD MON YYYY - H:MMam/pm)", "Sat, 05 Sep 1998 - 4:53am"),
+        ("$(edtime,2451062.70367484,DDDD D MONTH M/MO/YY HH:MM:SS.MSEC)", "Saturday 5 September 9/09/98 16:53:17.506"),
+        ("$(edtime,2451062.01,HH:MM A/P)", "12:14 A"),
+    ];
+    for (expr, want) in cases {
+        assert_eq!(macro_value(&mut s, expr), want, "{expr}");
+    }
+    // The clock: the DATE variable and time 0 are the same moment within one expression.
+    let same = "$(eq,$(edtime,0,YYYYMODDHHMMSSMSEC),$(edtime,$(getvar,date),YYYYMODDHHMMSSMSEC))";
+    assert_eq!(macro_value(&mut s, same), "1");
+}
+
+/// #3002: a mistake is marked in the text, and no expression runs away.
+#[test]
+fn a_wrong_macro_expression_is_marked_in_its_text() {
+    let mut s = session();
+    let cases = [
+        ("a$(+,1", "a$?"),
+        ("a\"b", "a$?"),
+        ("x$(nosuch,1)y", "x$(nosuch)??y"),
+        ("$(+,1,b)", "$(+,??)"),
+        ("$(/,1,0)", "$(/,??)"),
+        ("$(+,1,2,3,4,5,6,7,8,9,10)", "$(+,??)"),
+        ("$(getvar,nosuchvar)", "$(getvar,??)"),
+        ("$(nth,2,a,b)", "$(nth,??)"),
+        ("$(nth)", "$(nth,??)"),
+        ("$(if,1)", "$(if,??)"),
+        ("$(+,1.7976931348623157e308)", "$(+,??)"),
+        ("$(substr,abc,0)", "$(substr,??)"),
+        ("$(edtime,1e300,D)", "$(edtime,??)"),
+        ("$(edtime,-1e300,D)", "$(edtime,??)"),
+        ("$(rtos,1,9)", "$(rtos,??)"),
+        ("$", "$"),
+        ("$()", "$()??"),
+    ];
+    for (expr, want) in cases {
+        assert_eq!(macro_value(&mut s, expr), want, "{expr}");
+    }
+    // Text past the limit is not read, or is cut there when an expression made it.
+    assert_eq!(macro_value(&mut s, &format!("{}$(", "a".repeat(20_000))), "$(++)");
+    let half = "a".repeat(10_000);
+    ok(&mut s, &format!("(setvar \"USERS2\" \"{half}\")"));
+    let long = macro_value(&mut s, "$(getvar,users2)$(getvar,users2)$(");
+    assert!(long.len() < 20_000 && long.ends_with("$(++)"), "{} bytes", long.len());
+    // A variable that evaluates itself twice, and one that doubles its text.
+    for v in ["$(eval,$(getvar,users1))$(eval,$(getvar,users1))", "é$(eval,$(getvar,users1))é"] {
+        ok(&mut s, &format!("(setvar \"USERS1\" \"{v}\")"));
+        assert!(macro_value(&mut s, "$(eval,$(getvar,users1))").contains("$(++)"), "{v}");
+    }
+}
+
+/// #3002: an expression reads no more of the computer's environment than `(getenv)` does.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_macro_expression_held_to_folders_reads_no_process_variable() {
+    let mut s = session();
+    assert!(!macro_value(&mut s, "$(getenv,PATH)").is_empty());
+    let dir = std::env::temp_dir();
+    let roots = crate::file_access::AutomationRoots::new(Some(&dir), Some(&dir)).unwrap();
+    crate::file_access::confine(roots.as_ref(), || assert_eq!(macro_value(&mut s, "$(getenv,PATH)"), ""));
 }
 
 /// #1927: with a support folder, a relative `load` name is found there, never through the

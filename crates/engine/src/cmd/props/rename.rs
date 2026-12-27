@@ -67,7 +67,9 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if key.starts_with('*') || block.anonymous {
         return Err(bad("rename", "an anonymous block cannot be renamed"));
     }
-    if taken(&before, "block", key, &to) {
+    // A new block open in the Block Editor is in no table before it is saved.
+    let edited = s.state()?.edited_key();
+    if taken(&before, "block", key, &to) || edited.is_some_and(|e| e != key && e.eq_ignore_ascii_case(&to)) {
         return Err(bad("rename", format!("a block `{to}` already exists")));
     }
     // REFCLOSE writes the file, then loads the xref again by the names the edit began with.
@@ -109,6 +111,7 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
             }
         }
     }
+    crate::blockedit::renamed(d, key, &to);
     // The block being edited in place: REFCLOSE saves it under its new name.
     if let Some(r) = &mut d.refedit
         && belongs(&r.block)
@@ -478,8 +481,8 @@ impl Interactive for RenameM {
                 let kws: Vec<&str> = TYPES.iter().map(|(k, _, _)| *k).collect();
                 Prompt::new("Enter object type to rename", KW).kw(&kws)
             }
-            Stage::Old(t) => Prompt::new(format!("Enter old {} name", noun(t)), NAME),
-            Stage::New(t, _) => Prompt::new(format!("Enter new {} name", noun(t)), NAME),
+            Stage::Old(t) => Prompt::new(format!("Enter old {} name", noun(t)), NAME).quoted_names(),
+            Stage::New(t, _) => Prompt::new(format!("Enter new {} name", noun(t)), NAME).quoted_names(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

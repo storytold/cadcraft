@@ -74,6 +74,10 @@ pub struct Rasters {
 }
 
 impl Rasters {
+    /// Whether both hold the very same set of loaded images and OLE pictures (`==` is always true).
+    pub fn same_as(&self, other: &Rasters) -> bool {
+        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.ole, &other.ole)
+    }
     pub fn get(&self, path: &str) -> Option<&Arc<Raster>> {
         self.files.get(path)
     }
