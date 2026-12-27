@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, HatchLoop, ViewportBounds};
 use cadcraft_geom::{Bounds2, Line, Mat3, Polyline, Vec2};
 
-use super::{dedup_loops, object_polys, outline_tol, trace_tol};
+use super::{candidate_extents, dedup_loops, object_polys, outline_tol, trace_tol};
 use crate::Session;
 use crate::cmd::props::{common_elevation, elevation_of, shared_z};
 use crate::snap::{Budget, Inside, block_leaves, plan_z};
@@ -30,7 +30,8 @@ pub(super) fn heights(s: &Session, groups: &[Vec<HatchLoop>]) -> Vec<f64> {
     if !groups.iter().flatten().flat_map(|l| &l.sources).any(is_insert) {
         return groups.iter().map(|g| own(g).unwrap_or(0.0)).collect();
     }
-    let ext = d.extents(&s.space());
+    // As the loops were traced: without what the active viewport freezes.
+    let ext = candidate_extents(d, &s.space(), s.viewport_frozen(), None, None);
     let mut edges: Vec<Edges> = Vec::new();
     // The loops in `edges` that came from each object.
     let mut of: BTreeMap<Handle, Vec<usize>> = BTreeMap::new();
