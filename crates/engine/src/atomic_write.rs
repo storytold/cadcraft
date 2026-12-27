@@ -163,7 +163,7 @@ fn sync_dir(dir: &Path) {
 ///
 /// A dangling link (for example into an unavailable mount) cannot be canonicalized, so its target
 /// is followed by hand with `read_link`, joining relative targets onto the link's directory.
-fn resolve_symlink(path: &Path) -> io::Result<Option<PathBuf>> {
+pub(crate) fn resolve_symlink(path: &Path) -> io::Result<Option<PathBuf>> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => {}
         _ => return Ok(None),

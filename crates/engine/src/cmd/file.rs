@@ -887,11 +887,14 @@ fn document_index(s: &Session, cmd: &str, p: &Value, default: Option<usize>) -> 
 /// Close the requested drawing (default active) and say which file and unsaved changes went with it.
 fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
     let i = document_index(s, "close", p, Some(s.active))?;
-    let st = &s.docs[i];
-    let closed = st.path.clone().unwrap_or_else(|| st.title.clone());
-    let discarded = st.is_dirty();
+    let uid = s.docs[i].uid;
+    // Cancelling a paused routine can run its error handler and save the drawing.
+    // Refind the same tab, and report only edits still unsaved when it leaves.
     s.cancel();
-    s.docs.remove(i);
+    let i = s.docs.iter().position(|st| st.uid == uid).ok_or_else(|| bad("close", "the drawing is no longer open"))?;
+    let st = s.docs.remove(i);
+    let discarded = st.is_dirty();
+    let closed = st.path.unwrap_or(st.title);
     s.lisp_forget_closed();
     // A drawing in the Block Editor keeps the drawing outside it too, to go back to.
     crate::spatial::forget_closed(s.docs.iter().flat_map(|doc| [&*doc.doc, &**doc.drawing()]));

@@ -130,6 +130,56 @@ fn an_older_alias_lock_is_seen_only_where_the_sidecar_can_be_read() {
 
 #[cfg(any(unix, windows))]
 #[test]
+fn saving_through_a_dangling_link_checks_the_missing_drawings_lock() {
+    let dir = temp_dir::TempDir::new("missing-target");
+    let bytes = cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap();
+    let from = dir.file("From.dxf", &bytes);
+    let to = dir.file("Destination.dxf", &bytes);
+    let alias = dir.join("Alias.dxf");
+    if !make_link("Destination.dxf", &alias) {
+        return;
+    }
+    let mut owner = Locks::default();
+    let open = session_with(&to);
+    owner.sync(&open, "first");
+    std::fs::remove_file(&to).unwrap();
+    let mut s = session_with(&from);
+    s.execute("line", &json!({"points": [[0, 0], [3, 1]]})).unwrap();
+    let err = s.execute("saveas", &json!({"path": alias})).unwrap_err();
+    assert!(err.to_string().contains("open in CADCraft by"), "{err}");
+    assert!(!std::path::Path::new(&to).exists());
+    assert!(s.state().unwrap().is_dirty());
+    owner.release_all("first");
+    // A missing destination alone must not prevent Save As.
+    s.execute("saveas", &json!({"path": alias})).unwrap();
+    assert!(alias.is_symlink() && std::path::Path::new(&to).is_file());
+}
+
+#[test]
+fn a_closed_tab_waiting_for_lock_cleanup_gets_no_more_heartbeats() {
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+
+    let dir = temp_dir::TempDir::new("deferred-release");
+    let file = dir.file("Former.dxf", cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap());
+    let mut s = session_with(&file);
+    let mut a = Autosaver::new("window").with_locks(Locks::with_heartbeat(Duration::ZERO));
+    a.tick(&s);
+    let lock = lock_path(std::path::Path::new(&file));
+    s.execute("close", &json!({})).unwrap();
+    confine(Some(&AutomationRoots::none()), || a.tick(&s));
+    // The confined frame could not remove the lock. The window still owns its cleanup.
+    let old = SystemTime::now() - Duration::from_secs(30);
+    std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(old).unwrap();
+    let before = std::fs::metadata(&lock).unwrap().modified().unwrap();
+    a.refresh_held_drawing_locks();
+    assert_eq!(std::fs::metadata(&lock).unwrap().modified().unwrap(), before);
+    a.tick(&s);
+    assert!(!lock.exists(), "an unrestricted frame releases the old lock");
+    a.shutdown();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
 fn saving_through_a_retargeted_link_moves_the_lock_after_the_write() {
     let dir = temp_dir::TempDir::new("lock-move");
     let bytes = cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap();

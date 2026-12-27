@@ -54,6 +54,24 @@ fn a_replacement_window_cannot_reuse_a_listed_drawing_identity() {
 }
 
 #[test]
+fn close_reports_what_is_still_unsaved_after_cancelling_a_routine() {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("close-after-save");
+    let path = dxf(&dir, "Plan.dxf");
+    let before = std::fs::read(&path).unwrap();
+    let mut s = Session::new();
+    s.execute("open", &json!({"path": path})).unwrap();
+    s.execute("line", &json!({"points": [[0, 0], [3, 5]]})).unwrap();
+    s.cmdline(r#"(defun *error* (msg) (command "_.QSAVE") (princ))"#).unwrap();
+    s.cmdline("(getpoint)").unwrap();
+    assert!(s.state().unwrap().is_dirty());
+    let result = s.execute("close", &json!({})).unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), before, "the cancellation handler saved the drawing");
+    assert_eq!(result["closed"], path);
+    assert_eq!(result["discarded"], false);
+}
+
+#[test]
 fn document_list_close_and_duplicate_open() {
     set_io(IoHooks {
         read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),

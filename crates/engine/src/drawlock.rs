@@ -113,7 +113,16 @@ mod native {
     /// Choose the same drawing for a file and its symlinks. Never resolve a held path again
     /// to touch or release it, since the link can change while the drawing is open.
     pub(crate) fn target(drawing: &Path) -> PathBuf {
-        std::fs::canonicalize(drawing).unwrap_or_else(|_| drawing.to_owned())
+        checked_target(drawing).unwrap_or_else(|_| drawing.to_owned())
+    }
+
+    /// A dangling link cannot be canonicalized, but Save As can re-create its
+    /// destination. Check the same path the writer uses for a surviving lock.
+    fn checked_target(drawing: &Path) -> std::io::Result<PathBuf> {
+        if let Ok(found) = std::fs::canonicalize(drawing) {
+            return Ok(found);
+        }
+        Ok(crate::atomic_write::resolve_symlink(drawing)?.unwrap_or_else(|| drawing.to_owned()))
     }
 
     /// The fresh lock on the drawing, including locks an older window wrote beside an alias.
@@ -124,7 +133,7 @@ mod native {
     /// Another window's lock takes precedence over ours if both spellings have locks.
     pub(crate) fn holder_seen_by(drawing: &Path, own: Option<&str>) -> std::io::Result<Option<Holder>> {
         crate::file_access::check_read(drawing).map_err(std::io::Error::other)?;
-        holder_for(&target(drawing), [drawing], own)
+        holder_for(&checked_target(drawing)?, [drawing], own)
     }
 
     fn holder_for<'a>(resolved: &'a Path, aliases: impl IntoIterator<Item = &'a Path>, own: Option<&str>) -> std::io::Result<Option<Holder>> {
@@ -151,7 +160,9 @@ mod native {
         let lock = lock_path(drawing);
         crate::file_access::check_read(&lock).map_err(std::io::Error::other)?;
         let meta = match std::fs::metadata(&lock) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // A parent that is a file cannot contain a lock. Let Save As report
+            // that the destination folder could not be created.
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
             other => other?,
         };
         if !meta.is_file() || meta.len() > MAX_LOCK_BYTES {
@@ -268,12 +279,19 @@ mod native {
         Holder { user: user(), host: host(), instance: instance.to_string(), opened: now_secs() }
     }
 
+    struct Held {
+        touched: Instant,
+        /// A closed tab can leave a lock to release after confinement ends.
+        /// Keep ownership for cleanup without renewing it.
+        open: bool,
+    }
+
     /// The drawing locks of one running app.
     pub struct Locks {
         /// How often held locks are touched and others' locks looked at again.
         beat: Duration,
         /// Drawings this app holds the lock of, with when it was last touched.
-        held: HashMap<PathBuf, Instant>,
+        held: HashMap<PathBuf, Held>,
         /// Drawings open here that someone else holds, with when that was last checked.
         others: HashMap<PathBuf, Instant>,
         /// What to tell the user (someone else has a drawing open), taken by [`Locks::take_notes`].
@@ -310,8 +328,9 @@ mod native {
                 let resolved = doc.lock_target.get_or_init(|| target(Path::new(p)));
                 open.entry(resolved).or_default().push(p);
             }
-            self.held.retain(|p, _| {
-                let keep = open.contains_key(p.as_path()) || (confined && crate::file_access::check_write(lock_path(p)).is_err());
+            self.held.retain(|p, held| {
+                held.open = open.contains_key(p.as_path());
+                let keep = held.open || (confined && crate::file_access::check_write(lock_path(p)).is_err());
                 if !keep {
                     release(p, instance);
                 }
@@ -323,8 +342,8 @@ mod native {
                 if confined && crate::file_access::check_write(lock_path(path)).is_err() {
                     continue;
                 }
-                if let Some(at) = self.held.get_mut(path) {
-                    if at.elapsed() < beat {
+                if let Some(held) = self.held.get_mut(path) {
+                    if held.touched.elapsed() < beat {
                         continue;
                     }
                     // Still ours? Another app may have taken it over (this one was asleep past
@@ -334,7 +353,7 @@ mod native {
                         if touch(path).is_err() {
                             let _ = write(path, &me(instance));
                         }
-                        *at = Instant::now();
+                        held.touched = Instant::now();
                         continue;
                     }
                     self.held.remove(path);
@@ -365,7 +384,7 @@ mod native {
                         // to just gets no lock).
                         _ => {
                             self.others.remove(path);
-                            self.held.insert(path.to_owned(), Instant::now());
+                            self.held.insert(path.to_owned(), Held { touched: Instant::now(), open: true });
                         }
                     },
                 }
@@ -375,8 +394,8 @@ mod native {
         /// Keep an existing lease alive during a confined routine. Never claim a new lock,
         /// re-create a missing file or touch another owner's lock on behalf of the routine.
         pub(crate) fn refresh_held(&mut self, instance: &str) {
-            for (path, at) in &mut self.held {
-                if at.elapsed() < self.beat {
+            for (path, held) in &mut self.held {
+                if !held.open || held.touched.elapsed() < self.beat {
                     continue;
                 }
                 let lock = lock_path(path);
@@ -388,7 +407,7 @@ mod native {
                     && read_record(&file).is_ok_and(|record| record.is_some_and(|h| h.instance == instance))
                     && file.set_modified(SystemTime::now()).is_ok()
                 {
-                    *at = Instant::now();
+                    held.touched = Instant::now();
                 }
             }
         }
@@ -399,6 +418,8 @@ mod native {
         pub fn next_beat(&self) -> Option<Duration> {
             self.held
                 .iter()
+                .filter(|(_, held)| held.open)
+                .map(|(path, held)| (path, &held.touched))
                 .chain(&self.others)
                 .filter_map(|(path, at)| {
                     let wait = self.beat.saturating_sub(at.elapsed());
