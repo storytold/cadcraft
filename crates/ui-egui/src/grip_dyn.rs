@@ -12,7 +12,7 @@
 
 use cadcraft_doc::Handle;
 use cadcraft_engine::Input;
-use cadcraft_engine::grip_dims::{GripDim, GripDimKind, grip_dims, resolve};
+use cadcraft_engine::grip_dims::{GripDim, GripDimKind, grip_dims, hover_grip_dims, resolve};
 use cadcraft_geom::Vec2;
 use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
@@ -203,12 +203,117 @@ pub(crate) fn draw(app: &mut CadApp, p: &egui::Painter, surface: crate::canvas::
     true
 }
 
+/// How long the cursor rests on a grip before the lengths beside it show, in seconds.
+const HOVER_DELAY: f64 = 0.5;
+
+/// The lengths on show for the grip the idle cursor rests on.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GripHover {
+    /// The grip under the cursor and when it got there (egui time, seconds).
+    rest: Option<((Handle, usize), f64)>,
+    /// Each value as written and the box it is drawn in.
+    pub(crate) shown: Vec<(String, Rect)>,
+}
+
+/// Show what a stretch of grip `under` (the one below the idle cursor) would change, once the
+/// cursor has rested there: read only. `true` while the cursor is on a grip that has lengths to
+/// show, also during the wait.
+pub(crate) fn hover(app: &mut CadApp, ui: &egui::Ui, p: &egui::Painter, surface: crate::canvas::AidSurface, under: Option<(Handle, usize)>) -> bool {
+    app.canvas.grip_hover.shown.clear();
+    let dims = under.map(|(h, i)| hover_grip_dims(&app.session, h, i)).unwrap_or_default();
+    let (Some(g), Some(xf), false) = (under, app.canvas.xf, dims.is_empty()) else {
+        app.canvas.grip_hover.rest = None;
+        return false;
+    };
+    let now = ui.input(|i| i.time);
+    let since = match app.canvas.grip_hover.rest {
+        Some((was, t)) if was == g => t,
+        _ => now,
+    };
+    app.canvas.grip_hover.rest = Some((g, since));
+    let wait = since + HOVER_DELAY - now;
+    if wait > 0.0 {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+        return true;
+    }
+    let Some(at) = app.session.state().ok().and_then(|st| {
+        let e = st.doc.entity(g.0)?;
+        cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view()).get(g.1).copied()
+    }) else {
+        return true;
+    };
+    let t = Tokens::get();
+    let font = crate::theme::small();
+    let units = crate::canvas::length_units(&app.session);
+    let grip = xf.to_screen(at);
+    // The grip's own box, and the room below it where its menu opens.
+    let half = app.session.settings.gripsize as f32 + 3.0;
+    let own = Rect::from_center_size(grip, egui::Vec2::splat(2.0 * half));
+    let mut avoid = vec![own, Rect::from_min_size(own.left_bottom(), MENU_ROOM)];
+    let mut spoken = Vec::new();
+    for d in &dims {
+        let text = format(d.kind, d.value(at), units);
+        let size = field_size(p.layout_no_wrap(text.clone(), font.clone(), t.text).size(), false);
+        let a = xf.to_screen(d.anchor);
+        let (r, off) = place(a, grip, size, &avoid, p.clip_rect());
+        surface.paint(p, &t, |p, (ink, faint)| {
+            p.line_segment([a + off, grip + off], Stroke::new(1.0, ink));
+            p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, faint));
+            p.line_segment([grip + off * 0.2, grip + off * 1.1], Stroke::new(1.0, faint));
+        });
+        field(p, r.center(), &text, &font, false, false, false);
+        avoid.push(r);
+        let name = if d.kind == GripDimKind::Radius { crate::tl!("Radius") } else { crate::tl!("Length") };
+        spoken.push(format!("{name}: {text}"));
+        app.canvas.grip_hover.shown.push((text, r));
+    }
+    // Painted, so give assistive technology the same text, announced politely when it appears.
+    let spoken = spoken.join(", ");
+    ui.ctx().accesskit_node_builder(egui::Id::unique("cadcraft-grip-hover-lengths"), |node| {
+        node.set_role(egui::accesskit::Role::Tooltip);
+        node.set_label(spoken);
+        node.set_live(egui::accesskit::Live::Polite);
+    });
+    true
+}
+
+/// The room left free below a grip for its menu, in screen points.
+const MENU_ROOM: egui::Vec2 = vec2(190.0, 100.0);
+
+/// Where the box of the length from `a` to `g` goes, and the offset of its dimension line: beside
+/// the line's middle, on the upper or left side first, clear of `avoid` and inside `clip`; farther
+/// out when the line is short.
+fn place(a: Pos2, g: Pos2, size: egui::Vec2, avoid: &[Rect], clip: Rect) -> (Rect, egui::Vec2) {
+    let along = g - a;
+    let mut n = if along.length() > 1e-3 { vec2(-along.y, along.x) / along.length() } else { vec2(0.0, -1.0) };
+    if n.x > 1e-3 || (n.x.abs() <= 1e-3 && n.y > 0.0) {
+        n = -n;
+    }
+    let at = |off: egui::Vec2, t: f32| Rect::from_center_size(a + along * t + off, size);
+    for distance in [18.0, 40.0, 70.0, 110.0, 160.0] {
+        for off in [n * distance, -n * distance] {
+            for t in [0.5, 0.25] {
+                let r = at(off, t);
+                if clip.contains_rect(r) && !avoid.iter().any(|x| x.intersects(r)) {
+                    return (r, off);
+                }
+            }
+        }
+    }
+    (at(n * 18.0, 0.5), n * 18.0)
+}
+
+/// The size of the field holding text of size `text`.
+fn field_size(text: egui::Vec2, locked: bool) -> egui::Vec2 {
+    let lock_w = if locked { 11.0 } else { 0.0 };
+    vec2((text.x + 10.0 + lock_w).max(40.0), text.y + 6.0)
+}
+
 /// One value field centred on `at`.
 fn field(p: &egui::Painter, at: Pos2, text: &str, font: &egui::FontId, active: bool, locked: bool, live: bool) {
     let t = Tokens::get();
     let g = p.layout_no_wrap(text.to_owned(), font.clone(), if live { t.text_faint } else { t.text });
-    let lock_w = if locked { 11.0 } else { 0.0 };
-    let r = Rect::from_center_size(at, vec2((g.size().x + 10.0 + lock_w).max(40.0), g.size().y + 6.0));
+    let r = Rect::from_center_size(at, field_size(g.size(), locked));
     p.rect_filled(r, 2.0, t.chrome_dark);
     p.rect_stroke(r, 2.0, if active { Stroke::new(1.5, t.accent) } else { Stroke::new(1.0, t.text_faint) }, egui::StrokeKind::Inside);
     let gw = g.size().x;

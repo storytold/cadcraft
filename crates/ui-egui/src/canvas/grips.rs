@@ -170,6 +170,17 @@ pub(super) fn grip_rect(kind: &cadcraft_doc::EntityKind, count: usize, index: us
     Rect::from_center_size(center, vec2(size * 2.0, if midpoint { size } else { size * 2.0 }))
 }
 
+/// The grip to show lengths for: the one under the cursor at `at` while no button is held and no
+/// selection window is open. None on one of several hot grips: stretching them together shows no
+/// lengths either.
+pub(super) fn grip_to_measure(app: &CadApp, ui: &egui::Ui, xf: &Xf, at: Pos2) -> Option<(Handle, usize)> {
+    if ui.input(|i| i.pointer.any_down()) || app.session.pending_window.is_some() {
+        return None;
+    }
+    let hot = &app.canvas.hot_grips;
+    grip_at(app, xf, Some(at)).filter(|g| !(hot.len() > 1 && hot.contains(g)))
+}
+
 /// The grip of a selected object under the cursor, if any: (object, grip index).
 pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Handle, usize)> {
     let hp = hover?;
