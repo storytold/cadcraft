@@ -140,6 +140,11 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
     if matches!(table, "mleaderstyle" | "tablestyle") && from.eq_ignore_ascii_case("Standard") {
         return Err(bad("rename", "the Standard style cannot be renamed"));
     }
+    if table == "ucs"
+        && let Some(why) = drawing_wide_refusal(s, table)
+    {
+        return Err(bad("rename", why));
+    }
     let d = s.doc_mut()?;
     let mut names: Vec<&mut String> = match table {
         "mleaderstyle" => d.mleader_styles.iter_mut().map(|t| &mut t.name).collect(),
@@ -165,6 +170,20 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
     let current = match table {
         "mleaderstyle" => "CMLEADERSTYLE",
         "tablestyle" => "CTABLESTYLE",
+        "ucs" => {
+            crate::cmd::ucs::follow_rename(d, &old, &to);
+            // A layout viewport names its own UCS and the one an orthographic UCS is based on.
+            let is = |n: &Option<String>| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&old));
+            let uses = |k: &EntityKind| matches!(k, EntityKind::Viewport(v) if v.ucs.as_ref().is_some_and(|u| is(&u.named) || is(&u.base)));
+            let fix = |k: &mut EntityKind| {
+                if let EntityKind::Viewport(v) = k
+                    && let Some(u) = &mut v.ucs
+                {
+                    [&mut u.named, &mut u.base].into_iter().filter(|n| is(n)).for_each(|n| *n = Some(to.clone()));
+                }
+            };
+            return repoint(d, &uses, &fix);
+        }
         _ => return Ok(()),
     };
     if d.header.str(current, "Standard").eq_ignore_ascii_case(&old) {
@@ -211,14 +230,23 @@ fn material_names(d: &Drawing) -> Vec<String> {
 /// ([`Foreign::names`]): saving writes one entry per name.
 const PLOT_STYLE_ROLE: &[&str] = &["NOD/ACAD_PLOTSTYLENAME"];
 
-/// Why a drawing-wide rename of `table` (`material` or `plotstyle`) can't run now: the Block Editor
-/// works on a copy of the drawing and saves only part of it back into its host, and REFEDIT keeps
-/// what is outside its working set as it is (its guard looks at objects, not at the material
-/// dictionary, the layers or the saved layer states) and REFCLOSE Discard is no rollback. A rename
-/// there would commit in part, so it is refused until the editor is closed.
+/// Why a drawing-wide rename of `table` (`material`, `plotstyle` or `ucs`) can't run now: the Block
+/// Editor works on a copy of the drawing and saves only part of it back into its host, and REFEDIT
+/// keeps what is outside its working set as it is (its guard looks at objects, not at the material
+/// dictionary, the layers, the saved layer states or the current UCS names and UCS Previous
+/// histories) and REFCLOSE Discard is no rollback. A rename there would commit in part, so it is
+/// refused until the editor is closed. (A UCS rename is allowed in the Block Editor on the current
+/// drawing, which saves the whole editor drawing.)
 fn drawing_wide_refusal(s: &Session, table: &str) -> Option<String> {
-    let what = if table == "material" { "Materials" } else { "Plot styles" };
-    if let Some(block) = s.state().ok().and_then(|st| st.block_editor()) {
+    let what = match table {
+        "material" => "Materials",
+        "ucs" => "UCSs",
+        _ => "Plot styles",
+    };
+    // A UCS rename is split only by a block definition's editor (it puts the host's layouts back over
+    // its copy); BEDIT on the current drawing saves the whole editor drawing, so it is no boundary.
+    let partial = |st: &crate::DocState| table != "ucs" || st.edited_key().is_some();
+    if let Some(block) = s.state().ok().filter(|st| partial(st)).and_then(|st| st.block_editor()) {
         return Some(format!(
             "{what} cannot be renamed while the Block Editor is open (editing \"{block}\"): the rename is drawing-wide; close it first (BCLOSE)."
         ));
@@ -513,7 +541,7 @@ impl Interactive for RenameM {
                     self.stage = Stage::Old(t);
                     return Ok(Step::Continue);
                 };
-                if matches!(*table, "material" | "plotstyle")
+                if matches!(*table, "material" | "plotstyle" | "ucs")
                     && let Some(why) = drawing_wide_refusal(s, table)
                 {
                     s.echo(why);

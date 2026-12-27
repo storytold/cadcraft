@@ -353,8 +353,12 @@ fn make_current(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     if !l.frozen && d.header.str("CLAYER", "0") == l.name {
         return ok();
     }
+    let thaws = l.frozen;
     let d = s.doc_mut()?;
-    prev_push_once(d, kept);
+    // LAYERP doesn't bring the old current layer back, so only a thaw needs the copy.
+    if thaws {
+        prev_push_once(d, kept);
+    }
     let l = d.layer_mut(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
     l.frozen = false;
     let n = l.name.clone();
@@ -391,16 +395,23 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
+    delete(s, &name)?;
+    forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    ok()
+}
+
+/// `layer.delete` but for [`forget_in_copies`], which a caller deleting many layers does once.
+pub(crate) fn delete(s: &mut Session, name: &str) -> Result<()> {
     let d = s.doc_mut()?;
-    if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {
+    if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(name) {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
     }
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
         return Err(bad("layer.delete", "layer has objects on it"));
     }
-    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&name));
+    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(name));
     merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
-    ok()
+    Ok(())
 }
 
 fn obj_layers(s: &Session, p: &Value) -> Result<Vec<String>> {
@@ -476,11 +487,23 @@ fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
 /// Turns on the layers LAYISO turned off, and nothing else: any other change made to a layer since
 /// stays. A file can bring the variable in with layers that were off: those stay off.
 fn run_layuniso(s: &mut Session, _p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYISO, "")).map_err(|_| bad("layuniso", "No isolated layers."))?;
     let index = layer_index(d);
-    for saved in layers.iter().filter(|l| l.on) {
-        if let Some(l) = index.get(&saved.name.to_ascii_lowercase()).and_then(|&i| d.layers.get_mut(i)) {
+    let off: Vec<usize> = layers
+        .iter()
+        .filter(|l| l.on)
+        .filter_map(|saved| index.get(&saved.name.to_ascii_lowercase()).copied())
+        .filter(|&i| d.layers.get(i).is_some_and(|l| !l.on))
+        .collect();
+    // With all of them on again there is nothing to change, nor to undo.
+    if off.is_empty() {
+        return ok();
+    }
+    let d = s.doc_mut()?;
+    prev_push(d);
+    for i in off {
+        if let Some(l) = d.layers.get_mut(i) {
             l.on = true;
         }
     }
@@ -697,6 +720,21 @@ pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::col
     }
 }
 
+/// Drop deleted layers from the copies LAYERP and LAYUNISO keep: a layer made later with the name of
+/// one of them is another layer, and must not get its settings.
+pub(crate) fn forget_in_copies(d: &mut cadcraft_doc::Drawing, deleted: impl Fn(&str) -> bool) {
+    for key in [LAYERP, LAYISO] {
+        let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) else { continue };
+        let before = layers.len();
+        layers.retain(|l| !deleted(&l.name));
+        if layers.len() != before
+            && let Ok(text) = serde_json::to_string(&layers)
+        {
+            d.header.set_str(key, &text);
+        }
+    }
+}
+
 /// The copy of the layers LAYERP keeps follows a renamed linetype, as the layers and the saved
 /// layer states do: put back as it was, it gave a layer a linetype the drawing no longer has
 /// (#4776). LAYUNISO's copy follows too, though LAYUNISO sets no linetype. A copy that names it
@@ -795,6 +833,7 @@ fn run_state_rename(s: &mut Session, p: &Value) -> Result<Value> {
 
 // LAYMRG and LAYDEL.
 mod merge;
+pub(crate) use merge::bind_in_viewports;
 
 #[cfg(test)]
 mod tests {
