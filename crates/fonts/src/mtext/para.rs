@@ -778,6 +778,8 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
             _ if spread => (0.0, free / line.gaps as f64),
             _ => (0.0, 0.0),
         };
+        let first_x = line.items.first().map_or(0.0, |item| item.x);
+        out.line_starts.push(xf(Vec2::new(col_x + shift + first_x, top + base_y)));
         for item in &line.items {
             let fm = fmt(item.fmt);
             if !allowance.left() {

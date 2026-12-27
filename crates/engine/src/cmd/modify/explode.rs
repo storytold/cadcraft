@@ -259,30 +259,31 @@ fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: 
     }
 }
 
-fn explode_mtext(e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
-    cadcraft_fonts::plain_mtext(&m.contents)
-        .split('\n')
-        .enumerate()
-        .map(|(i, l)| {
-            let at = m.insert.xy() + Vec2::from_angle(m.rotation - std::f64::consts::FRAC_PI_2) * (m.height * (1.0 + 5.0 / 3.0 * i as f64));
-            Entity {
-                handle: Handle(0),
-                common: e.common.clone(),
-                kind: EntityKind::Text(cadcraft_doc::Text {
-                    insert: at.to3(m.insert.z),
-                    align_pt: None,
-                    height: m.height,
-                    value: l.into(),
-                    rotation: m.rotation,
-                    width_factor: 1.0,
-                    oblique: 0.0,
-                    style: m.style.clone(),
-                    halign: Default::default(),
-                    valign: Default::default(),
-                    backwards: false,
-                    upside_down: false,
-                }),
-            }
+/// The lines of an MTEXT as TEXT, each where the MTEXT draws it: from its attachment point,
+/// wrapped to its width.
+fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
+    let laid = cadcraft_render::layout_mtext_entity(d, m);
+    let (width_factor, oblique) = d.text_style(&m.style).map_or((1.0, 0.0), |s| (s.width_factor, s.oblique));
+    laid.lines
+        .into_iter()
+        .zip(laid.line_starts)
+        .map(|(value, at)| Entity {
+            handle: Handle(0),
+            common: e.common.clone(),
+            kind: EntityKind::Text(cadcraft_doc::Text {
+                insert: at.to3(m.insert.z),
+                align_pt: None,
+                height: d.mtext_height(m),
+                value,
+                rotation: m.rotation,
+                width_factor,
+                oblique,
+                style: m.style.clone(),
+                halign: Default::default(),
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            }),
         })
         .collect()
 }
@@ -476,7 +477,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
                 .then(|| faces.into_iter().map(|f| Entity { handle: Handle(0), common: e.common.clone(), kind: EntityKind::Face3d(f) }).collect())
         }
         EntityKind::MLine(m) => Some(crate::cmd::draw2::mline::explode(e, m)),
-        EntityKind::MText(m) => Some(explode_mtext(e, m)),
+        EntityKind::MText(m) => Some(explode_mtext(d, e, m)),
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
         EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),

@@ -85,6 +85,8 @@ pub struct MTextLayout {
     pub column_bounds: Vec<Bounds2>,
     /// Plain text of each laid-out line.
     pub lines: Vec<String>,
+    /// Where each of `lines` starts, on its baseline, in world coordinates.
+    pub line_starts: Vec<Vec2>,
     /// Whether the geometry stops short: the layout reached its allowance of retained points
     /// ([`Allowance`]) and the segments after that are not drawn.
     pub truncated: bool,
@@ -1227,6 +1229,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
             1 => -l.width / 2.0,
             _ => -l.width,
         };
+        out.line_starts.push(xf(Vec2::new(x0, top + base_y)));
         for it in &l.items {
             let Some(sg) = &it.seg else { continue };
             let fm = fmt(it.fmt);
