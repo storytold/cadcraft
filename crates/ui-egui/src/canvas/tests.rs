@@ -1240,3 +1240,70 @@ fn both_clicks_of_a_shift_double_click_in_one_pass_place_the_first_point_and_zoo
     let back = height(&app);
     assert!((back - start).abs() < 1e-6, "a Shift+double-click must restore the previous view (start={start}, back={back})");
 }
+
+/// With no command running, a Shift+double-click on a grip is Zoom Previous and nothing else:
+/// the first click makes the grip hot, and the second must not click a grip in the view it just
+/// brought back and toggle it cold again.
+#[test]
+fn a_shift_double_click_on_a_grip_toggles_it_only_once() {
+    fn step(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>, time: f64) {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0));
+        let mut raw = egui::RawInput { screen_rect: Some(rect), time: Some(time), events, ..Default::default() };
+        app.raw_input_hook(ctx, &mut raw);
+        app.before_input(ctx);
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    }
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.canvas.zoom_pending = false;
+    app.session.execute("line", &serde_json::json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+    // The UCS icon would sit at its origin, under the pointer at the view centre, and its click
+    // menu would take the second click before the drawing sees it.
+    app.session.execute("ucsicon", &serde_json::json!({ "on": false })).unwrap();
+    app.session.execute("view.set", &serde_json::json!({ "center": [0.0, 0.0], "height": 30.0 })).unwrap();
+    let line = app.session.doc().unwrap().model.handles()[0];
+    app.session.set_selection(vec![line]);
+    for i in 0..4 {
+        step(&mut app, &ctx, Vec::new(), 0.05 * f64::from(i));
+    }
+    let height = |app: &CadApp| app.session.state().map(|s| s.view().height).unwrap_or(f64::NAN);
+    let start = height(&app);
+    app.run("zoom", serde_json::json!({ "mode": "in" })).unwrap();
+    assert!(height(&app) < start, "zoom in must shrink the view height (start={start}, in={})", height(&app));
+
+    // The line's start grip is at the view centre in both views, and so is the pointer.
+    let at = app.canvas.rect.expect("the drawing area is laid out").center();
+    let s = egui::Modifiers::SHIFT;
+    let click = |app: &mut CadApp, t: f64| {
+        step(
+            app,
+            &ctx,
+            vec![
+                egui::Event::ModifiersChanged(s),
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: s },
+            ],
+            t,
+        );
+        step(
+            app,
+            &ctx,
+            vec![
+                egui::Event::ModifiersChanged(s),
+                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: s },
+            ],
+            t + 0.05,
+        );
+    };
+    click(&mut app, 1.0);
+    assert_eq!(app.canvas.hot_grips, vec![(line, 0)], "the first click makes the grip hot");
+    click(&mut app, 1.1);
+    let back = height(&app);
+    assert!((back - start).abs() < 1e-6, "the second click is Zoom Previous (start={start}, back={back})");
+    assert_eq!(app.canvas.hot_grips, vec![(line, 0)], "the second click must not toggle the grip in the restored view");
+}

@@ -1375,7 +1375,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.canvas.hover_cycle = None;
         app.canvas.cycle_key = Some(key);
     }
-    let idle_double = dbl_primary && app.session.running.is_none();
+    let idle_double = pointer.dbl_primary && app.session.running.is_none();
     let grip_clicks = !hatch_dialog && !idle_double;
     let click_used = handle_presses(
         app,
