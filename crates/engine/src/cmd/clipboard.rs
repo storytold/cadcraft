@@ -98,6 +98,9 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let space = s.space();
     let (mut d, renames) = paste_definitions(s, "pasteclip")?;
     let (mut pasted, copies) = adopt_all(&mut d, ents, &renames);
+    if from_active(s) {
+        keep_own_boundaries(&mut pasted, ents, &copies);
+    }
     super::blocks::roomtag::check_transfer(&d, "pasteclip", &pasted)?;
     let out: Vec<Handle> = pasted.iter().map(|e| e.handle).collect();
     for e in &mut pasted {
@@ -465,6 +468,20 @@ fn adopt_all<'a>(d: &mut Drawing, ents: impl IntoIterator<Item = &'a Entity>, re
     }
     relink(&mut out, &copies.iter().copied().collect::<BTreeMap<_, _>>());
     (out, copies)
+}
+
+/// A hatch pasted into its own drawing without any of its boundary objects keeps naming them: the
+/// pass after the command keeps the link when the hatch is pasted where they are, and drops it
+/// anywhere else. `pasted` are the copies of `ents`, in the same order.
+fn keep_own_boundaries(pasted: &mut [Entity], ents: &[Entity], copies: &[(Handle, Handle)]) {
+    let copied: HashSet<Handle> = copies.iter().map(|(from, _)| *from).collect();
+    for (new, old) in pasted.iter_mut().zip(ents) {
+        if let EntityKind::Hatch(h) = &old.kind
+            && !h.loops.iter().flat_map(|l| &l.sources).any(|src| copied.contains(src))
+        {
+            new.kind = old.kind.clone();
+        }
+    }
 }
 
 /// A copy of a clipboard object for `d`: a fresh handle and block references renamed. Its links to

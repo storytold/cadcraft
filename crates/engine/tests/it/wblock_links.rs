@@ -4,7 +4,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::assoc::def_point;
-use cadcraft_engine::doc::{Block, Dimension, Drawing, EntityKind, Handle, Hatch};
+use cadcraft_engine::doc::{AssocSnap, Block, Dimension, Drawing, EntityKind, Handle, Hatch};
 use serde_json::{Value, json};
 
 use crate::temp_dir::TempDir;
@@ -185,21 +185,68 @@ fn pasted_dimensions_and_hatches_follow_the_pasted_objects() {
     }
 }
 
+/// The width of the hatch `h` in the active drawing.
+fn extent(s: &Session, h: &Value) -> f64 {
+    let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(h) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("no hatch") };
+    let xs = || h.loops.iter().flat_map(|l| &l.vertices).map(|v| v.p.x);
+    xs().fold(f64::MIN, f64::max) - xs().fold(f64::MAX, f64::min)
+}
+
 #[test]
 fn a_hatch_pasted_beside_the_original_follows_its_own_boundary() {
     let mut s = session();
     let objects = hatched_square(&mut s);
     s.execute("copyclip", &json!({ "handles": objects })).unwrap();
     let new = s.execute("pasteclip", &json!({ "at": [100, 0] })).unwrap()["handles"].as_array().unwrap().clone();
-    let extent = |s: &Session, h: &Value| {
-        let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
-        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("no hatch") };
-        let xs = || h.loops.iter().flat_map(|l| &l.vertices).map(|v| v.p.x);
-        xs().fold(f64::MIN, f64::max) - xs().fold(f64::MAX, f64::min)
-    };
     let before = extent(&s, &new[0]);
     // The right side of the pasted square is moved outwards.
     s.execute("stretch", &json!({ "window": [[105, -5], [115, 15]], "delta": [5, 0] })).unwrap();
     assert!(extent(&s, &new[0]) > before + 1.0, "the pasted hatch fills the wider square");
     assert!((extent(&s, &objects[0]) - before).abs() < 1e-6, "the original stays");
+}
+
+#[test]
+fn a_hatch_pasted_alone_in_place_still_follows_its_boundary() {
+    for cmd in ["cutbase", "copybase"] {
+        for (at, follows) in [([0, 0], true), ([100, 0], false)] {
+            let mut s = session();
+            let objects = hatched_square(&mut s);
+            s.execute(cmd, &json!({ "handles": [objects[0]], "base": [0, 0] })).unwrap();
+            let new = s.execute("pasteclip", &json!({ "at": at })).unwrap()["handles"][0].clone();
+            let before = extent(&s, &new);
+            s.execute("scale", &json!({ "handles": objects[1..], "base": [0, 0], "factor": 2 })).unwrap();
+            assert_eq!(extent(&s, &new) > before + 1.0, follows, "{cmd}, pasted at {at:?}");
+        }
+    }
+}
+
+#[test]
+fn links_inside_a_pasted_block_follow_the_objects_of_its_copy() {
+    let mut s = session();
+    let square = hatched_square(&mut s);
+    let [first, dim, second] = dimensioned_lines(&mut s);
+    let other = Handle::parse_hex(second.as_str().unwrap()).unwrap();
+    let doc = s.doc_mut().unwrap();
+    let mut part = Block::new("PART");
+    for h in square.into_iter().chain([first, dim, second]) {
+        let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+        let mut e = (**doc.entity(h).unwrap()).clone();
+        // One point is attached where its line meets the other.
+        if let EntityKind::Dimension(dm) = &mut e.kind {
+            dm.assoc[0].snap = AssocSnap::Intersection { other };
+        }
+        part.entities.push(e);
+        doc.remove_entity(h);
+    }
+    doc.blocks.insert("PART".into(), std::sync::Arc::new(part));
+    let insert = s.execute("insert", &json!({ "name": "PART", "at": [0, 0] })).unwrap()["handle"].clone();
+    let mut d = pasted(&mut s, &[insert], "pasteorig", 30, false);
+    d.model = d.block("PART").unwrap().entities.clone();
+    let is_line = |h: Handle| d.model.iter().any(|e| e.handle == h && matches!(e.kind, EntityKind::Line(_)));
+    let sources: Vec<Handle> = hatch(&d).loops.iter().flat_map(|l| l.sources.iter().copied()).collect();
+    assert!(hatch(&d).associative && sources.len() == 4 && sources.into_iter().all(is_line), "the hatch");
+    let assoc = &dimension(&d).assoc;
+    assert!(assoc.len() == 2 && assoc.iter().all(|a| is_line(a.handle)), "the dimension");
+    assert!(matches!(assoc[0].snap, AssocSnap::Intersection { other } if is_line(other)), "the other line");
 }
