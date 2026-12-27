@@ -83,7 +83,7 @@ pub(crate) fn merge_named<T: Clone>(ours: &mut Vec<T>, theirs: &[T], name: fn(&T
 /// its name and each other one gets a free name, a number added to its own (`tag_2`): a DWG file
 /// holds one block per name without regard to case.
 pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) -> BTreeMap<String, String> {
-    block_renames_of(d, src, defining, None, |_| true)
+    block_renames_of(d, src, &[], defining, None, |_| true)
 }
 
 /// The longest part of a name a number is added to, in bytes.
@@ -91,9 +91,11 @@ const MAX_BASE: usize = 240;
 
 /// [`block_renames`] of the blocks of `src` that `need` accepts. `picked` is the block of `src`
 /// that `defining` is made from: another spelling of its name is another block, not `defining`.
+/// For a paste, `src` holds just the definitions and `clipboard` the objects that use them.
 pub(crate) fn block_renames_of(
     d: &Drawing,
     src: &Drawing,
+    clipboard: &[cadcraft_doc::Entity],
     defining: Option<&str>,
     picked: Option<&str>,
     need: impl Fn(&str) -> bool,
@@ -123,18 +125,8 @@ pub(crate) fn block_renames_of(
         cadcraft_doc::Layout::block_record_names(&layouts).iter().map(|n| n.to_ascii_uppercase()).collect()
     };
     taken.extend(layout_names.iter().cloned());
-    // Generated destinations also stay clear of every source name, processed or
-    // not: renaming `B` onto a later source block's own `B1` would then shadow
-    // that block (its INSERTs would draw `B`'s geometry instead of its own).
-    let mut avoid: HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
-    // Nor may one be the name before the `|` of anything that detaching an xref takes away, here or
-    // in the source: an xref under it would take that for its own.
-    for x in [d, src] {
-        let symbols = x.blocks.keys().chain(x.layers.iter().map(|l| &l.name)).chain(x.linetypes.iter().map(|t| &t.name));
-        let styles = x.text_styles.iter().map(|t| &t.name).chain(x.dim_styles.iter().map(|t| &t.name));
-        let styles = styles.chain(x.mleader_styles.iter().map(|t| &t.name)).chain(x.table_styles.iter().map(|t| &t.name));
-        avoid.extend(symbols.chain(styles).filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
-    }
+    // Scan the objects once, and only if a name actually needs a suffix.
+    let avoid = std::cell::LazyCell::new(|| reserved_names(d, src, clipboard));
     // The next number to try per generated prefix: numbers below it are taken.
     let mut next: HashMap<String, usize> = HashMap::new();
     for (name, b) in &src.blocks {
@@ -170,6 +162,37 @@ pub(crate) fn block_renames_of(
         out.insert(name.clone(), to);
     }
     out
+}
+
+/// Names a generated block must leave alone. Even without a definition, a reference in either
+/// drawing would start drawing the new block if we gave it that name.
+fn reserved_names(d: &Drawing, src: &Drawing, clipboard: &[cadcraft_doc::Entity]) -> HashSet<String> {
+    use super::blocks::{insert_file::block_roots, purge::all_entities};
+
+    // Generated destinations also stay clear of every source name, processed or
+    // not: renaming `B` onto a later source block's own `B1` would then shadow
+    // that block (its INSERTs would draw `B`'s geometry instead of its own).
+    let mut avoid: HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
+    // Nor may one be the name before the `|` of anything that detaching an xref takes away, here or
+    // in the source: an xref under it would take that for its own.
+    for x in [d, src] {
+        let symbols = x.blocks.keys().chain(x.layers.iter().map(|l| &l.name)).chain(x.linetypes.iter().map(|t| &t.name));
+        let styles = x.text_styles.iter().map(|t| &t.name).chain(x.dim_styles.iter().map(|t| &t.name));
+        let styles = styles.chain(x.mleader_styles.iter().map(|t| &t.name)).chain(x.table_styles.iter().map(|t| &t.name));
+        avoid.extend(symbols.chain(styles).filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
+
+        for st in &x.dim_styles {
+            let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
+            avoid.extend(arrows.into_iter().map(|n| n.trim().to_ascii_uppercase()));
+        }
+        for a in x.blocks.values().filter_map(|b| b.array.as_ref()) {
+            avoid.insert(a.source.to_ascii_uppercase());
+            avoid.extend(a.replaced.iter().map(|r| r.block.to_ascii_uppercase()));
+        }
+    }
+    let objects = all_entities(d).chain(all_entities(src)).map(AsRef::as_ref).chain(clipboard);
+    avoid.extend(objects.flat_map(block_roots).map(|n| n.to_ascii_uppercase()));
+    avoid
 }
 
 /// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles

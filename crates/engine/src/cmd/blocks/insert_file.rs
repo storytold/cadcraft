@@ -179,7 +179,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     // With `only_needed` the other blocks of the file are not copied at all.
     let need = only_needed.then(|| needed_blocks(src, src.model.iter().map(AsRef::as_ref)));
     let wanted = |n: &str| need.as_ref().is_none_or(|need| need.contains(n));
-    let renames = Renames::new(crate::cmd::merge::block_renames_of(&d, src, Some(&name), picked, wanted));
+    let renames = Renames::new(crate::cmd::merge::block_renames_of(&d, src, &[], Some(&name), picked, wanted));
     rename_style_arrows(&mut d, &own_dim_styles, &renames);
     let mut copied = copy_blocks(&mut d, src, &renames, Some(&name));
     let mut b = Block::new(&name);
@@ -318,7 +318,7 @@ fn reachable_by(d: &Drawing, roots: Vec<String>, follow: impl Fn(&str) -> bool) 
 
 /// The blocks object `e` names: the one it draws (also a dimension kept as it was read) and its
 /// arrowhead overrides.
-fn block_roots(e: &Entity) -> Vec<String> {
+pub(in crate::cmd) fn block_roots(e: &Entity) -> Vec<String> {
     let mut roots: Vec<String> = referenced_block(e).into_iter().collect();
     match &e.kind {
         EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),

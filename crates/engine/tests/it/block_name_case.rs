@@ -782,6 +782,27 @@ fn both_spellings_of_another_drawing_arrive_and_survive_a_dwg_file() {
     }
 }
 
+#[test]
+fn pasting_case_variants_does_not_supply_an_unrelated_missing_block() {
+    for incoming in [false, true] {
+        let (mut src, mut host) = (library(), Drawing::new_metric());
+        let d = if incoming { &mut src } else { &mut host };
+        let mut waiting = reference("TAG_2");
+        waiting.handle = d.new_handle();
+        d.model.push(waiting);
+        let mut s = Session::new();
+        s.open_drawing(src, "library", None);
+        let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        s.execute("copyclip", &json!({"handles":handles})).unwrap();
+        s.open_drawing(host, "host", None);
+        s.execute("pasteorig", &json!({})).unwrap();
+        let d = s.doc().unwrap();
+        assert_both_drawn(d, "pasteorig");
+        assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "TAG_2")));
+        assert!(d.block("TAG_2").is_none(), "incoming={incoming}");
+    }
+}
+
 /// A dimension kept as it was read names its picture too, whose name can be another spelling of a block that
 /// comes along.
 #[test]

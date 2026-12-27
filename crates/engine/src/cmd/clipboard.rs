@@ -404,7 +404,7 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> Renames {
     let mut copies = Vec::new();
     // `defs` holds every spelling of a name `ents` use ([`defs_for`]): copy only those they need.
     let need = super::blocks::insert_file::needed_blocks(defs, ents.iter());
-    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, None, None, |n| need.contains(n)));
+    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, ents, None, None, |n| need.contains(n)));
     crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     for (from, to) in &renames.exact {
         let Some(b) = defs.blocks.get(from) else { continue };
