@@ -442,13 +442,14 @@ pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
     };
     let texts = if short_texts { cut_long_xdata(&mut tags, &code_page(d, Version::R2000)) } else { Vec::new() };
     if !texts.is_empty() {
-        let named = texts.iter().take(NAMED_CUTS).map(String::as_str).collect::<Vec<_>>().join("; ");
+        // The names come from the file; a control character in one would reach the terminal.
+        let named = texts.iter().take(NAMED_CUTS).map(String::as_str).collect::<Vec<_>>().join("; ").replace(char::is_control, "");
         let more = match texts.len().saturating_sub(NAMED_CUTS) {
             0 => String::new(),
             n => format!("; and {n} more"),
         };
         notes.push(format!(
-            "DWG: shortened in the file, as a DWG before 2007 holds at most {DWG_MAX_XDATA_TEXT} bytes of each: {named}{more}. The open drawing keeps them whole; save as 2007 or later to keep them in the file."
+            "DWG: shortened in the file, as a DWG before 2007 holds at most {DWG_MAX_XDATA_TEXT} bytes of each: {named}{more}. Save the drawing as 2007 or later to keep them whole."
         ));
     }
     notes

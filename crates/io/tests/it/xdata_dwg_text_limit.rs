@@ -40,7 +40,7 @@ fn a_long_layer_description_keeps_its_start_in_a_dwg_before_2007() {
 /// The bytes are those of the drawing's own code page, not of UTF-8 or of escapes.
 #[test]
 fn a_description_the_code_page_holds_is_kept_whole() {
-    let text = "стена".repeat(20);
+    let text = "стена".repeat(40);
     let mut d = drawing(&text);
     d.header.set_str("DWGCODEPAGE", "ANSI_1251");
     assert_eq!(description(&reopen(&d, Version::R2004)), text);

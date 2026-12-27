@@ -716,17 +716,20 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         if !not_saved.is_empty() {
             out["notSaved"] = json!(not_saved);
         }
+        crate::cmd::file::report_dwg_notes(s, &mut out, w.notes.into_iter().map(|n| format!("{}: {n}", x.file)).collect());
     }
     Ok(out)
 }
 
 /// What writing an xref back did: the backup it kept, the version it was written at, what the
-/// file couldn't keep ([`crate::cmd::file::lost_writing`]), and how many dimensions were written
-/// without their associations ([`put_edit`]).
+/// file couldn't keep ([`crate::cmd::file::lost_writing`]) or kept only in part
+/// ([`crate::cmd::file::dwg_notes`]), and how many dimensions were written without their
+/// associations ([`put_edit`]).
 struct Written {
     backup: Option<String>,
     version: Version,
     lost: std::collections::BTreeMap<String, usize>,
+    notes: Vec<String>,
     associations: usize,
 }
 
@@ -903,12 +906,13 @@ fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, added: &HashSet<Handl
     let as_version =
         version.unwrap_or_else(|| src.header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str).and_then(Version::for_acadver).unwrap_or_default());
     let lost = crate::cmd::file::lost_writing(&src, &x.file, as_version);
+    let notes = if crate::cmd::file::drops_unknown(&x.file) { crate::cmd::file::dwg_notes(&src, as_version) } else { Vec::new() };
     // Once more just before the file is replaced: another program may have saved it while the
     // new file was made. (Without a lock every writer honours, this narrows the window; it
     // can't close it.)
     unchanged(file, x, load::stamp(file))?;
     let backup = replace_file(file, real, &bytes).map_err(|e| bad("refclose", e))?;
-    Ok(Written { backup, version: as_version, lost, associations: dropped })
+    Ok(Written { backup, version: as_version, lost, notes, associations: dropped })
 }
 
 /// Refuse when `now` (the xref's file as it is, or as just read) is not the file the edit began
