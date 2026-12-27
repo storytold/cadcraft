@@ -2,15 +2,14 @@
 //!
 //! Combined, the texts become one MTEXT in place of the first of them (its handle, layer and
 //! other properties kept), one line each, from the top down or in selection order, at the top
-//! left of their extents. Otherwise each TEXT becomes its own MTEXT, attached at the point it
-//! is justified by.
+//! left of their extents and at the elevation of the first. Otherwise each TEXT becomes its own
+//! MTEXT, attached at the point it is justified by.
 
 use cadcraft_doc::{EntityKind, HAlign, Handle, MText, Text, VAlign, entity_bounds, mtext_literal};
 use cadcraft_geom::Bounds2;
 use serde_json::{Value, json};
 
 use super::curves::KW;
-use super::helpers::v3;
 use super::machines::{SelOutcome, SelectPhase};
 use super::{CommandSpec, bad, bool_or, str_param, targets};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -86,9 +85,9 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
         return Ok((Vec::new(), locked));
     }
     let Some((first, k0, _)) = items.first() else { return Ok((Vec::new(), locked)) };
-    let (height, style, rotation) = match k0 {
-        EntityKind::Text(t) => (t.height, t.style.clone(), t.rotation),
-        EntityKind::MText(m) => (m.height, m.style.clone(), m.rotation),
+    let (height, style, rotation, z) = match k0 {
+        EntityKind::Text(t) => (t.height, t.style.clone(), t.rotation, t.insert.z),
+        EntityKind::MText(m) => (m.height, m.style.clone(), m.rotation, m.insert.z),
         _ => return Ok((Vec::new(), locked)),
     };
     let ext = items.iter().fold(Bounds2::EMPTY, |b, (.., x)| b.union(x));
@@ -97,7 +96,7 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
     let contents = items.iter().map(|(_, k, _)| contents(k, height)).collect::<Vec<_>>().join(sep);
     let width = if o.wrap { items.iter().map(|(_, k, _)| line_width(k)).fold(0.0, f64::max) } else { 0.0 };
     let m = MText {
-        insert: v3(corner),
+        insert: corner.to3(z),
         height,
         width,
         attach: 1,
@@ -187,7 +186,7 @@ fn single(t: &Text) -> MText {
         _ => 2,
     };
     MText {
-        insert: v3(t.justify_point()),
+        insert: t.justify_point().to3(t.insert.z),
         height: t.height,
         width: 0.0,
         attach: row * 3 + col + 1,

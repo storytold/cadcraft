@@ -368,7 +368,7 @@ fn render_list(
 #[derive(Default)]
 struct Pictures {
     /// Address of the pixels, for the id `picture-N`.
-    written: Vec<*const cadcraft_doc::Raster>,
+    written: Vec<(*const cadcraft_doc::Raster, cadcraft_render::Tone)>,
     clips: usize,
 }
 
@@ -397,11 +397,11 @@ impl Pictures {
         if opacity <= 0.0 || shown.min.x >= shown.max.x || shown.min.y >= shown.max.y {
             return;
         }
-        let key = std::sync::Arc::as_ptr(&img.raster);
+        let key = (std::sync::Arc::as_ptr(&img.raster), img.tone);
         let id = match self.written.iter().position(|k| *k == key) {
             Some(id) => id,
             None => {
-                let Some(png) = crate::pdf::encode_png(&img.raster) else { return };
+                let Some(png) = crate::pdf::encode_png(&img.raster, img.tone) else { return };
                 writer.tag("defs").open();
                 // One unit wide and high; each use of it sets the size.
                 writer

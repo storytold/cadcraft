@@ -360,3 +360,47 @@ fn damaged_codes_are_survived() {
         }
     }
 }
+
+/// A letter of a symbol font is the code of a symbol: a text whose style uses one keeps it, and a
+/// run in another font inside it changes.
+#[test]
+fn tcase_leaves_the_symbols_of_a_text_styles_font() {
+    let mut s = Session::new();
+    s.execute("style", &json!({"name": "SYM", "font": "gdt.shx", "current": false})).unwrap();
+    let t = text(&mut s, [0.0, 0.0], "n");
+    let m = handle(&s.execute("mtext", &json!({"at": [0, 9], "text": r"n{\fArial|b0;typ}", "height": 2})).unwrap());
+    let at = door(&mut s, "D", &[("SIGN", ""), ("NO", "")], json!({"SIGN": "n", "NO": "d1"}));
+    let dims = [(); 2].map(|()| handle(&s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [9, 0], "at": [0, 5]})).unwrap()));
+    let cells = handle(&s.execute("table", &json!({"at": [0, 0], "rows": 2, "cols": 1, "cells": [["n"], ["n"]]})).unwrap());
+    change(&mut s, &t, |k| {
+        let EntityKind::Text(t) = k else { panic!() };
+        t.style = "sym".into();
+    });
+    change(&mut s, &m, |k| {
+        let EntityKind::MText(m) = k else { panic!() };
+        m.style = "SYM".into();
+    });
+    change(&mut s, &at, |k| {
+        let EntityKind::Insert(i) = k else { panic!() };
+        i.attribs[0].text.style = "SYM".into();
+    });
+    for (h, style) in dims.iter().zip(["SYM", "Standard"]) {
+        change(&mut s, h, |k| {
+            let EntityKind::Dimension(d) = k else { panic!() };
+            d.text = "n<>".into();
+            d.overrides.insert("textStyle".into(), json!(style));
+        });
+    }
+    // A cell in the Title cell style, and one in Data.
+    change(&mut s, &cells, |k| {
+        let EntityKind::Table(t) = k else { panic!() };
+        t.cells[0][0].style = "Title".into();
+    });
+    s.execute("tablestyle", &json!({"name": "Standard", "cellStyle": {"name": "Data", "textStyle": "SYM"}})).unwrap();
+    s.execute("tcase", &json!({"handles": [t, m, at, dims[0], dims[1], cells], "case": "upper"})).unwrap();
+    assert_eq!([&t, &m, &at].map(|h| says(&s, h)), ["n", r"n{\fArial|b0;TYP}", "n|D1"]);
+    assert_eq!([&dims[0], &dims[1]].map(|h| says(&s, h)), ["n<>", "N<>"]);
+    let EntityKind::Table(tb) = kind(&s, &cells) else { panic!() };
+    let row = |r: usize| tb.cells[r][0].text.as_str();
+    assert_eq!((row(0), row(1)), ("N", "n"));
+}
