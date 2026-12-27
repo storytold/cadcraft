@@ -1457,16 +1457,27 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
     out
 }
 
+/// The `notSaved` entry for the fit splines a DWG before 2013 keeps as control-point splines
+/// (`cadcraft_io::dwg_compat_lost`): their curve is written, their fit data is not.
+pub const SPLINE_FIT_DATA: &str = "spline fit data";
+
 /// The command-line warning for [`not_saved`] entities, or `None` when the file keeps everything.
 pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Option<String> {
     if lost.is_empty() {
         return None;
     }
-    let list: Vec<String> = lost.iter().map(|(t, n)| format!("{n} {t}")).collect();
-    Some(format!(
-        "Not saved in the DWG file (its writer can't write these object types yet; DXF keeps them, solids only when saved as 2010 or earlier): {}",
-        list.join(", ")
-    ))
+    let list: Vec<String> = lost.iter().filter(|(t, _)| t.as_str() != SPLINE_FIT_DATA).map(|(t, n)| format!("{n} {t}")).collect();
+    let mut parts = Vec::new();
+    if !list.is_empty() {
+        parts.push(format!(
+            "Not saved in the DWG file (its writer can't write these object types yet; DXF keeps them, solids only when saved as 2010 or earlier): {}",
+            list.join(", ")
+        ));
+    }
+    if let Some(n) = lost.get(SPLINE_FIT_DATA) {
+        parts.push(format!("Not saved in the DWG file (before 2013 a square-root or uniform fit spline is saved as a control-point spline: the curve is kept, its editable fit points, fit settings, fit tolerance and end tangents are not; save as 2013 or later, the recommended format for fit-point editing): {n} {SPLINE_FIT_DATA}"));
+    }
+    Some(parts.join(" "))
 }
 
 /// What saving the active drawing to `path` would leave out, before anything is written: empty

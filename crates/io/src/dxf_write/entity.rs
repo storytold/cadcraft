@@ -102,13 +102,19 @@ fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, 
     w.s(8, &e.common.layer);
 }
 
-/// The fit points a SPLINE record carries. A DWG fit-point record keeps fit data without knots,
-/// and before R2013 it has no field for how they were spaced: a square-root or uniform fit spline
-/// would come back with chord-length knots, a different curve. There the DWG bridge gets none, and
-/// so the control points and knots, which keep the curve and give up the fit data.
+/// Whether a DWG of `version` gets `s` as control points and knots alone, without its fit data. A
+/// DWG fit-point record keeps fit data without knots, and before R2013 it has no field for how they
+/// were spaced: a square-root or uniform fit spline would come back with chord-length knots, a
+/// different curve. A spline whose control form draws no curve (all knots equal) keeps its fit
+/// points.
+pub(super) fn drops_fit_data(s: &cadcraft_geom::Spline, version: Version) -> bool {
+    let (lo, hi) = s.domain();
+    version < Version::R2013 && !s.fit.is_empty() && s.fit_opts.knots != cadcraft_geom::KnotParam::Chord && s.is_valid() && lo < hi
+}
+
+/// The fit points a SPLINE record carries: none where the DWG bridge drops the fit data.
 fn fit_points<'a>(s: &'a cadcraft_geom::Spline, cx: &Ctx) -> &'a [Vec2] {
-    let as_control = cx.bridge && cx.target < Version::R2013 && s.fit_opts.knots != cadcraft_geom::KnotParam::Chord && s.is_valid();
-    if as_control { &[] } else { &s.fit }
+    if cx.bridge && drops_fit_data(s, cx.target) { &[] } else { &s.fit }
 }
 
 pub(super) fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {

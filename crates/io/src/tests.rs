@@ -6851,3 +6851,38 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
     let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
     assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
 }
+
+/// The loss a save reports counts the splines whose fit data the DWG bridge drops, in model space,
+/// layouts and the file's own blocks. A spline whose knots are all equal draws no curve from its
+/// control points, so it keeps its fit points and is not counted.
+#[test]
+fn a_dwg_counts_the_fit_splines_it_keeps_as_curves_and_keeps_fit_points_without_a_curve() {
+    let pts = [Vec2::ZERO, Vec2::new(2.0, 3.0), Vec2::new(5.0, -1.0), Vec2::new(8.0, 2.0)];
+    let options = cadcraft_geom::FitOptions { knots: cadcraft_geom::KnotParam::SqrtChord, ..Default::default() };
+    let sqrt = cadcraft_geom::Spline::fit_with(&pts, false, options);
+    let lost = |d: &Drawing, version| crate::dwg_compat_lost(d, version).get("spline fit data").copied().unwrap_or(0);
+
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), EntityKind::Spline(sqrt.clone())).unwrap();
+    d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Spline(sqrt.clone())).unwrap();
+    for (name, xref_path, handle) in [("Own", None, 0x500), ("Ref", Some("other.dwg".to_string()), 0x501)] {
+        let mut b = Block::new(name);
+        b.xref_path = xref_path;
+        b.entities.push(Entity::new(Handle(handle), EntityKind::Spline(sqrt.clone())));
+        d.blocks.insert(name.into(), std::sync::Arc::new(b));
+    }
+    assert_eq!(lost(&d, Version::R2010), 3);
+    assert_eq!(lost(&d, Version::R2013), 0);
+
+    let mut flat = sqrt;
+    flat.knots.iter_mut().for_each(|k| *k = 0.0);
+    assert!(flat.is_valid());
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), EntityKind::Spline(flat)).unwrap();
+    assert_eq!(lost(&d, Version::R2010), 0);
+    let bridge = crate::dxf_write::dwg_bridge(&d, Version::R2010).0;
+    let lines: Vec<&str> = bridge.lines().map(str::trim).collect();
+    let groups = lines.chunks(2).filter_map(|p| Some((*p.first()?, *p.get(1)?)));
+    let record = groups.skip_while(|g| *g != ("0", "SPLINE")).skip(1).take_while(|(code, _)| *code != "0");
+    assert_eq!(record.filter(|(code, _)| *code == "11").count(), pts.len());
+}

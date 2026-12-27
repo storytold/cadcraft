@@ -16,7 +16,7 @@ use egui::{RichText, vec2};
 use serde_json::{Value, json};
 
 use cadcraft_engine::autosave::isavebak;
-use cadcraft_engine::cmd::file::{Version, backup_path, drawing_version, loss_on_save, save_keeps_current};
+use cadcraft_engine::cmd::file::{SPLINE_FIT_DATA, Version, backup_path, drawing_version, loss_on_save, save_keeps_current};
 
 use crate::CadApp;
 use crate::theme::Tokens;
@@ -175,6 +175,10 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
             Keeps::Dxf => crate::tl!("DXF keeps them. Use Save As to keep them in the drawing."),
         };
         ui.label(RichText::new(keeps).color(t.text_dim));
+        if pending.loss.lost.contains_key(SPLINE_FIT_DATA) {
+            let why = crate::tl!("DWG before 2013 saves square-root and uniform fit splines as control-point splines, without editable fit points, fit settings, tolerance or end tangents. Save as 2013 or later to keep fit-point editing.");
+            ui.label(RichText::new(why).color(t.text_dim));
+        }
         let on_disk = if save_keeps_current(path) {
             crate::tf!("The current file is kept as {name} until the next save.", name = backup)
         } else if isavebak() {

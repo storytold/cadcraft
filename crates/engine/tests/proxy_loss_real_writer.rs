@@ -239,3 +239,58 @@ fn dash_wblock_of_the_whole_drawing_reports_a_pre_2007_dxf() {
     assert!(std::path::Path::new(&path).exists());
     assert!(s.log.iter().any(|l| l.contains("DXF before 2007") && l.ends_with("1 ACAD_PROXY_ENTITY")), "{:?}", s.log);
 }
+
+/// Before 2013 a DWG keeps only the curve of a square-root or uniform fit spline: every way of
+/// writing one says how many lose their fit data, and no other file says anything (#3912).
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_before_2013_reports_the_fit_splines_it_keeps_as_curves() {
+    use cadcraft_engine::doc::{Common, EntityKind, Space};
+    use cadcraft_engine::geom::{FitOptions, KnotParam, Spline, Vec2};
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("spline-loss");
+    let pts = [Vec2::ZERO, Vec2::new(2.0, 3.0), Vec2::new(5.0, -1.0), Vec2::new(8.0, 2.0)];
+    let spline = |knots| EntityKind::Spline(Spline::fit_with(&pts, false, FitOptions { knots, ..FitOptions::default() }));
+    let mut d = Drawing::new_metric();
+    d.header.set_str("ACADVER", "AC1024");
+    // One in model space and one on a sheet (so LAYOUT SAVEAS writes it), beside a chord-spaced one.
+    let model = d.add(&Space::Model, Common::default(), spline(KnotParam::SqrtChord)).unwrap();
+    d.add(&Space::Model, Common::default(), spline(KnotParam::Chord)).unwrap();
+    d.add(&Space::Paper("Layout1".into()), Common::default(), spline(KnotParam::Uniform)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "splines.dxf", None);
+    let lost = |n: usize| json!({ "spline fit data": n });
+    let said = |s: &Session, from: usize| s.log[from..].iter().filter(|l| l.contains("control-point spline") && l.contains("2013 or later")).count();
+    let dwg = dir.path_str("out.dwg");
+    let n = s.log.len();
+    let r = s.execute("saveas", &json!({ "path": dwg, "version": 2010 })).unwrap();
+    assert_eq!(not_saved(&r), lost(2), "{:?}", &s.log[n..]);
+    assert_eq!(said(&s, n), 1, "{:?}", &s.log[n..]);
+    assert!(!s.log[n..].iter().any(|l| l.contains("object types")), "{:?}", &s.log[n..]);
+    assert_eq!(cadcraft_engine::cmd::file::loss_on_save(&s, &dwg).get("spline fit data"), Some(&2));
+    let writes = [
+        ("qsave", json!({}), 2),
+        ("document.bytes", json!({ "format": "dwg" }), 2),
+        ("export", json!({ "format": "dwg" }), 2),
+        ("wblock", json!({ "path": dir.path_str("all.dwg"), "name": "*" }), 2),
+        ("-wblock", json!({ "path": dir.path_str("one.dwg"), "handles": [model.0] }), 1),
+        ("layout.saveas", json!({ "name": "Layout1", "path": dir.path_str("sheet.dwg") }), 1),
+    ];
+    for (cmd, p, count) in writes {
+        let n = s.log.len();
+        let r = s.execute(cmd, &p).unwrap();
+        assert_eq!(not_saved(&r), lost(count), "{cmd}: {:?}", &s.log[n..]);
+        assert_eq!(said(&s, n), 1, "{cmd}: {:?}", &s.log[n..]);
+    }
+    for (cmd, p) in [
+        ("document.bytes", json!({ "format": "dwg", "version": 2013 })),
+        ("document.bytes", json!({ "format": "dxf", "version": 2000 })),
+        ("saveas", json!({ "path": dir.path_str("new.dwg"), "version": 2018 })),
+    ] {
+        let n = s.log.len();
+        let r = s.execute(cmd, &p).unwrap();
+        assert_eq!(not_saved(&r), Value::Null, "{cmd} {p}: {:?}", &s.log[n..]);
+        assert_eq!(said(&s, n), 0, "{cmd} {p}: {:?}", &s.log[n..]);
+    }
+}

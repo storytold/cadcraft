@@ -311,6 +311,10 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
 /// Hosts use this before saving and when reporting saves through their byte-only I/O hooks.
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     let mut lost = craft_dwg::Unwritten::new();
+    let splines = splines_losing_fit_data(&d.committed(), version);
+    if splines != 0 {
+        lost.insert("spline fit data".into(), splines);
+    }
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
         let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
         let omitted = legacy_visualstyles_kept(d, &kept);
@@ -319,6 +323,15 @@ pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
         }
     }
     lost
+}
+
+/// The fit splines a DWG of `version` keeps as curves only ([`entity::drops_fit_data`]): those of
+/// model space, the layouts and the blocks the file holds (an xref's stay in its own file).
+fn splines_losing_fit_data(d: &Drawing, version: Version) -> usize {
+    let own = d.blocks.values().filter(|b| b.xref_path.is_none() && !b.name.contains('|'));
+    let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(own.map(|b| &b.entities));
+    let lost = |e: &&std::sync::Arc<Entity>| matches!(&e.kind, cadcraft_doc::EntityKind::Spline(s) if entity::drops_fit_data(s, version));
+    stores.map(|s| s.iter().filter(lost).count()).sum()
 }
 
 /// What a DXF of `version` leaves out because of visual styles in the older layout (#4785), counted

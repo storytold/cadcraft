@@ -39,6 +39,9 @@ save as 2018 (AC1032), not R2000. The 2004 minimum retains true colours, transpa
 table styles and gradients that R2000 DWG cannot represent.
 The bridge repairs two acadrust gaps in 2010+ DWG (measured with 0.6.3): merged table cells and table-style
 title/header suppression.
+Before 2013 a square-root or uniform fit spline is saved as a control-point spline (the curve is
+kept; its fit points, fit tolerance and end tangents are not, and the save says how many): save as
+2013 or later to keep fit-point editing.
 
 | DWG version | Code | AutoCAD 2027 | CADCraft read | CADCraft write | Tested how |
 |---|---|---|---|---|---|
