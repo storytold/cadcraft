@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `theme` | `"system"`, `"light"` or `"dark"` |
 //! | `animations` | `"system"`, `"on"` or `"off"`: dialog and menu fades and smoothed scrolling |
-//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"sk"`, `"ru"`, `"fr"`, `"zh"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"`, `"fi"` or `"bn"` |
+//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"sk"`, `"ru"`, `"fr"`, `"zh"`, `"zh-TW"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"`, `"fi"`, `"bn"` or `"th"` |
 //! | `saveFormat` | `"dxf"` or `"dwg"`: the format Save As suggests for new drawings |
 //! | `saveVersion` | `"2000"` … `"2018"`: the version drawings with no file yet are saved in |
 //! | `SAVETIME` | minutes between automatic saves, 0–600 (0: off) |
@@ -19,11 +19,13 @@
 //! | `hoverDetails` | when the cursor rests on an object with no command running, a card beside it shows the object's main measurements and layer (default); `false`: no card |
 //! | `timeSensitiveRightClick` | a quick right-click is Enter (between commands it runs what was typed, or repeats the last command) and holding the button opens the shortcut menu (default); `false`: `rightClickCommand` decides while a command runs, `rightClickDefault` and `rightClickEdit` between commands |
 //! | `rightClickDuration` | how long the right button is held to open the menu while a command runs, 100–2000 ms (250) |
-//! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
+//! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (enters what was typed, or repeats the last command) |
 //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
+//! | `dockCommandLine` | the command line has a strip of its own below the drawing; `false`: it floats over the drawing (default) |
 //! | `systemCursor` | keep the system cursor visible over the drawing area |
 //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
 //! | `historyLines` | command-line history lines, 0–12 |
+//! | `commandLineWidth` | the floating command line's width in points, 360–8192; `null`: it follows the drawing area's (default) |
 //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
 //! | `selectionColor` | the colour selected objects are highlighted in: `"#rrggbb"`, or `null` for the theme's |
 //! | `snapMarkerSize` | object snap marker size in points, 5–31 |
@@ -163,6 +165,8 @@ pub struct UiOptions {
     /// When the cursor rests on an object with no command running, show a card beside it with
     /// the object's main measurements and its layer.
     pub hover_details: bool,
+    /// The command line has a strip of its own below the drawing instead of floating over it.
+    pub dock_command_line: bool,
 }
 
 impl Default for UiOptions {
@@ -180,6 +184,7 @@ impl Default for UiOptions {
             interface_scale: 1.0,
             check_updates_at_start: true,
             hover_details: true,
+            dock_command_line: false,
         }
     }
 }
@@ -238,6 +243,7 @@ struct UiChanges {
     system_cursor: Option<bool>,
     system_title_bar: Option<bool>,
     history_lines: Option<usize>,
+    cmdline_width: Option<Option<f32>>,
     model_background: Option<Option<Color32>>,
     paper_background: Option<Option<Color32>>,
     selection_color: Option<Option<Color32>>,
@@ -248,6 +254,7 @@ struct UiChanges {
     isavebak: Option<bool>,
     time_sensitive_right_click: Option<bool>,
     hover_details: Option<bool>,
+    dock_command_line: Option<bool>,
     right_click_hold_ms: Option<u32>,
     right_click_default: Option<IdleClick>,
     right_click_edit: Option<IdleClick>,
@@ -281,6 +288,17 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
             let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
             c.history_lines = Some(n as usize);
         }
+        "commandLineWidth" => {
+            c.cmdline_width = Some(match v {
+                Value::Null => None,
+                _ => Some(
+                    v.as_f64()
+                        .map(|n| n as f32)
+                        .filter(|n| crate::cmdline::BAR_WIDTHS.contains(n))
+                        .ok_or("commandLineWidth must be from 360 to 8192, or null")?,
+                ),
+            });
+        }
         "modelBackground" => c.model_background = Some(color_param(key, v)?),
         "paperBackground" => c.paper_background = Some(color_param(key, v)?),
         "selectionColor" => c.selection_color = Some(color_param(key, v)?),
@@ -297,6 +315,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
             c.save_version = Some(crate::SaveVersion::parse(name.trim()).ok_or("saveVersion must be 2000, 2004, 2007, 2010, 2013 or 2018")?);
         }
         "timeSensitiveRightClick" => c.time_sensitive_right_click = Some(v.as_bool().ok_or("timeSensitiveRightClick must be true or false")?),
+        "dockCommandLine" => c.dock_command_line = Some(v.as_bool().ok_or("dockCommandLine must be true or false")?),
         "hoverDetails" => c.hover_details = Some(v.as_bool().ok_or("hoverDetails must be true or false")?),
         "rightClickDuration" => {
             let (lo, hi) = (f64::from(*RIGHT_CLICK_DURATIONS.start()), f64::from(*RIGHT_CLICK_DURATIONS.end()));
@@ -342,6 +361,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("systemCursor".into(), json!(app.ui.system_cursor));
     m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
     m.insert("historyLines".into(), json!(app.ui.history_lines));
+    m.insert("commandLineWidth".into(), json!(app.ui.cmdline_width));
     m.insert("modelBackground".into(), color_json(o.model_background));
     m.insert("paperBackground".into(), color_json(o.paper_background));
     m.insert("selectionColor".into(), color_json(o.selection_color));
@@ -353,6 +373,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("ISAVEBAK".into(), json!(i32::from(cadcraft_engine::autosave::isavebak())));
     m.insert("timeSensitiveRightClick".into(), json!(o.time_sensitive_right_click));
     m.insert("hoverDetails".into(), json!(o.hover_details));
+    m.insert("dockCommandLine".into(), json!(o.dock_command_line));
     m.insert("rightClickDuration".into(), json!(o.right_click_hold_ms));
     m.insert("rightClickDefault".into(), json!(o.right_click_default.as_str()));
     m.insert("rightClickEdit".into(), json!(o.right_click_edit.as_str()));
@@ -407,6 +428,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if let Some(n) = ui.history_lines {
         app.ui.history_lines = n;
     }
+    if let Some(w) = ui.cmdline_width {
+        app.ui.cmdline_width = w;
+    }
     if let Some(c) = ui.model_background {
         app.options.model_background = c;
     }
@@ -439,6 +463,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     }
     if let Some(b) = ui.hover_details {
         app.options.hover_details = b;
+    }
+    if let Some(b) = ui.dock_command_line {
+        app.options.dock_command_line = b;
     }
     apply_right_click(&mut app.options, &ui);
     if let Some(b) = ui.check_updates_at_start {
@@ -509,6 +536,7 @@ impl CadApp {
             "snapMarkerSize": self.options.snap_marker_size,
             "timeSensitiveRightClick": self.options.time_sensitive_right_click,
             "hoverDetails": self.options.hover_details,
+            "dockCommandLine": self.options.dock_command_line,
             "rightClickDuration": self.options.right_click_hold_ms,
             "rightClickDefault": self.options.right_click_default.as_str(),
             "rightClickEdit": self.options.right_click_edit.as_str(),
@@ -543,6 +571,7 @@ impl CadApp {
             "snapMarkerSize",
             "timeSensitiveRightClick",
             "hoverDetails",
+            "dockCommandLine",
             "rightClickDuration",
             "rightClickDefault",
             "rightClickEdit",
@@ -575,6 +604,9 @@ impl CadApp {
         }
         if let Some(b) = c.hover_details {
             self.options.hover_details = b;
+        }
+        if let Some(b) = c.dock_command_line {
+            self.options.dock_command_line = b;
         }
         apply_right_click(&mut self.options, &c);
         if let Some(n) = c.interface_scale {

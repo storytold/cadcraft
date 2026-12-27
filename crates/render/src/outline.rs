@@ -7,52 +7,94 @@
 //! below need not end at the same x, so horizontal edges are split at every x on their line and
 //! a piece is boundary when an odd number of edges cover it.
 
-use std::collections::HashMap;
-
 use cadcraft_geom::{Bounds2, Vec2};
 
-/// Triangle vertices beyond which the outline is the bounding box (a hatch or wide polyline
+/// Triangle vertices beyond which a highlight is the bounding box (a hatch or wide polyline
 /// covering the screen does not need its exact boundary to show it is selected).
 const MAX_VERTS: usize = 600_000;
 
-/// Closed polylines (first point repeated last) around the region `tris` covers, three vertices
-/// per triangle. Empty for no triangles; the bounding box for very large inputs.
+/// Triangle vertices beyond which [`fill_boundary`] gives the bounding box too: a selection works
+/// the boundary of a very large fill out again on every mouse move, TRIM's Fence preview twice, and
+/// at this size that already takes about half a second each time. A hatch with a simple boundary
+/// ends near 1.2 million, at the most edges a fill takes; one whose boundary crosses itself very
+/// often can have more than 2 million, and so can a wide polyline from about 170,000 vertices.
+const MAX_BOUNDARY_VERTS: usize = 2_000_000;
+
+/// Edges collected before those that cancel out are first let go.
+const EDGES_BEFORE_CANCEL: usize = 500_000;
+
+/// The outline of the region `tris` covers for a highlight: its [`fill_boundary`], or for a large
+/// input its bounding box.
 pub fn fill_outlines(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
-    if tris.len() > MAX_VERTS {
+    boundary_within(tris, MAX_VERTS)
+}
+
+/// Closed polylines (first point repeated last) around the region `tris` covers, three vertices
+/// per triangle. Empty for no triangles; past `MAX_BOUNDARY_VERTS` (2 million) vertices still the
+/// bounding box. What a pick or a selection tests: a bounding box in its place is hit where
+/// nothing is drawn (#3910).
+pub fn fill_boundary(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
+    boundary_within(tris, MAX_BOUNDARY_VERTS)
+}
+
+/// [`fill_boundary`] of up to `max` vertices, the bounding box of more.
+fn boundary_within(tris: &[Vec2], max: usize) -> Vec<Vec<Vec2>> {
+    if tris.len() > max {
         let b = Bounds2::from_points(tris.iter().copied().filter(|p| p.is_finite()));
         if b.is_empty() {
             return Vec::new();
         }
         return vec![vec![b.min, Vec2::new(b.max.x, b.min.y), b.max, Vec2::new(b.min.x, b.max.y), b.min]];
     }
-    let mut edges: HashMap<(Key, Key), u32> = HashMap::new();
-    let mut flat: HashMap<u64, Vec<(f64, f64)>> = HashMap::new();
+    let mut edges: Vec<(Key, Key)> = Vec::new();
+    let mut flat: Vec<Flat> = Vec::new();
+    let mut room = EDGES_BEFORE_CANCEL;
     for [p, q, r] in tris.as_chunks::<3>().0 {
+        // The edges of the triangle before are the last ones: two halves of a trapezoid share one.
+        let before = edges.len().saturating_sub(3);
         for (a, b) in [(*p, *q), (*q, *r), (*r, *p)] {
             let (a, b) = (norm(a), norm(b));
             if !(a.is_finite() && b.is_finite()) || key(a) == key(b) {
                 continue;
             }
             if a.y.to_bits() == b.y.to_bits() {
-                flat.entry(a.y.to_bits()).or_default().push((a.x.min(b.x), a.x.max(b.x)));
+                // The strip before this one often ends in the very edge this one starts from.
+                let edge = (a.y.to_bits(), a.x.min(b.x), a.x.max(b.x));
+                let recent = flat.len().saturating_sub(4);
+                match flat.iter().skip(recent).position(|e| *e == edge) {
+                    Some(i) => {
+                        flat.swap_remove(recent + i);
+                    }
+                    None => flat.push(edge),
+                }
             } else {
                 let (ka, kb) = (key(a), key(b));
-                *edges.entry(if ka < kb { (ka, kb) } else { (kb, ka) }).or_default() += 1;
+                let edge = if ka < kb { (ka, kb) } else { (kb, ka) };
+                match edges.iter().skip(before).position(|e| *e == edge) {
+                    Some(i) => {
+                        edges.swap_remove(before + i);
+                    }
+                    None => edges.push(edge),
+                }
             }
         }
+        if edges.len() + flat.len() > room {
+            (edges, flat) = (odd_edges(edges), odd_flats(flat));
+            // At least as many again before the next pass, so the passes stay few.
+            room = EDGES_BEFORE_CANCEL + 2 * (edges.len() + flat.len());
+        }
     }
-    let mut segs: Vec<(Vec2, Vec2)> = edges.into_iter().filter(|(_, n)| n % 2 == 1).map(|((a, b), _)| (unkey(a), unkey(b))).collect();
-    for (y, spans) in flat {
-        segs.extend(odd_cover(&spans).into_iter().map(|(x0, x1)| (Vec2::new(x0, f64::from_bits(y)), Vec2::new(x1, f64::from_bits(y)))));
-    }
+    let mut segs: Vec<(Vec2, Vec2)> = odd_edges(edges).into_iter().map(|(a, b)| (unkey(a), unkey(b))).collect();
+    segs.extend(odd_flats(flat).into_iter().map(|(y, x0, x1)| (Vec2::new(x0, f64::from_bits(y)), Vec2::new(x1, f64::from_bits(y)))));
     chain(segs)
 }
 
 /// Closed polylines around the union of the region `tris` covers, where the triangles may overlap
 /// (a wide polyline's segment bands and corner wedges, or a band that crosses itself): the
 /// triangles are filled again by the non-zero rule ([`crate::fill::triangulate_nonzero_whole`]),
-/// so where pieces overlap no edge of one is left inside another. [`fill_outlines`] of `tris`
-/// itself when that fill would be left part-done (very large or hostile inputs).
+/// so where pieces overlap no edge of one is left inside another. [`fill_boundary`] of `tris`
+/// itself when that fill would be left part-done (very large or hostile inputs). It is what is
+/// drawn of a wide polyline with fill off, not a highlight, so no box stands in for a large one.
 pub fn union_outlines(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
     // Every triangle as a counter-clockwise loop: the non-zero rule fills what any of them covers.
     let loops: Vec<Vec<Vec2>> = tris
@@ -65,12 +107,39 @@ pub fn union_outlines(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
         })
         .collect();
     match crate::fill::triangulate_nonzero_whole(&loops) {
-        (union, true) => fill_outlines(&union),
-        _ => fill_outlines(tris),
+        (union, true) => fill_boundary(&union),
+        _ => fill_boundary(tris),
     }
 }
 
 type Key = (u64, u64);
+
+/// A horizontal edge: its y (as bits) and its ends' x, the smaller first.
+type Flat = (u64, f64, f64);
+
+/// Each of `edges` that is there an odd number of times, once.
+fn odd_edges(mut edges: Vec<(Key, Key)>) -> Vec<(Key, Key)> {
+    edges.sort_unstable();
+    edges.chunk_by(|a, b| a == b).filter(|same| same.len() % 2 == 1).filter_map(|same| same.first().copied()).collect()
+}
+
+/// The parts of horizontal lines that an odd number of `flats` cover ([`odd_cover`] of each line).
+/// Taking them in place of `flats` changes nothing for edges met later.
+fn odd_flats(mut flats: Vec<Flat>) -> Vec<Flat> {
+    flats.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then_with(|| a.2.total_cmp(&b.2)));
+    let mut out = Vec::new();
+    for line in flats.chunk_by(|a, b| a.0 == b.0) {
+        match line {
+            [one] => out.push(*one),
+            [a, b] if a == b => {}
+            _ => {
+                let spans: Vec<(f64, f64)> = line.iter().map(|&(_, x0, x1)| (x0, x1)).collect();
+                out.extend(line.first().into_iter().flat_map(|l| odd_cover(&spans).into_iter().map(|(x0, x1)| (l.0, x0, x1))));
+            }
+        }
+    }
+    out
+}
 
 /// -0.0 and 0.0 must meet.
 fn norm(p: Vec2) -> Vec2 {
@@ -128,12 +197,24 @@ fn chain(mut segs: Vec<(Vec2, Vec2)>) -> Vec<Vec<Vec2>> {
         }
     }
     segs.sort_unstable_by(|(a, b), (c, d)| cmp(*a, *c).then_with(|| cmp(*b, *d)));
-    // Segments at each vertex with a cursor past the used ones, so many segments meeting at one
-    // vertex are each examined once rather than from the start on every visit.
-    let mut at: HashMap<Key, (Vec<usize>, usize)> = HashMap::new();
-    for (i, (a, b)) in segs.iter().enumerate() {
-        at.entry(key(*a)).or_default().0.push(i);
-        at.entry(key(*b)).or_default().0.push(i);
+    // The ends of the segments (end `2 * i` and `2 * i + 1` are segment `i`'s), those at one vertex
+    // side by side: a vertex is the run of `ends` that `runs` gives, with a cursor past the used
+    // ones, so many segments meeting at one vertex are each examined once rather than from the
+    // start on every visit.
+    let mut ends: Vec<(Vec2, usize)> = segs.iter().map(|s| s.0).zip((0..).step_by(2)).collect();
+    ends.extend(segs.iter().map(|s| s.1).zip((1..).step_by(2)));
+    ends.sort_by(|(a, i), (b, j)| cmp(*a, *b).then(i.cmp(j)));
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut vertex_of = vec![0; ends.len()];
+    let mut from = 0;
+    for run in ends.chunk_by(|a, b| key(a.0) == key(b.0)) {
+        for (_, end) in run {
+            if let Some(v) = vertex_of.get_mut(*end) {
+                *v = runs.len();
+            }
+        }
+        runs.push((from, from + run.len()));
+        from += run.len();
     }
     let mut used = vec![false; segs.len()];
     let mut out = Vec::new();
@@ -146,25 +227,28 @@ fn chain(mut segs: Vec<(Vec2, Vec2)>) -> Vec<Vec<Vec2>> {
             *u = true;
         }
         let mut line = vec![a, b];
-        let mut end = b;
+        let mut end = 2 * start + 1;
         // Each step uses one segment, so the walk ends within `segs.len()` steps.
         loop {
-            let next = at.get_mut(&key(end)).and_then(|(ids, cursor)| {
-                while let Some(&i) = ids.get(*cursor) {
-                    if !used.get(i).copied().unwrap_or(true) {
-                        return Some(i);
+            let next = vertex_of.get(end).and_then(|v| runs.get_mut(*v)).and_then(|(cursor, to)| {
+                while *cursor < *to {
+                    if let Some(&(_, e)) = ends.get(*cursor)
+                        && !used.get(e / 2).copied().unwrap_or(true)
+                    {
+                        return Some(e);
                     }
                     *cursor += 1;
                 }
                 None
             });
-            let Some(i) = next else { break };
-            let Some(&(p, q)) = segs.get(i) else { break };
-            if let Some(u) = used.get_mut(i) {
+            let Some(met) = next else { break };
+            if let Some(u) = used.get_mut(met / 2) {
                 *u = true;
             }
-            end = if key(p) == key(end) { q } else { p };
-            line.push(end);
+            // On to the other end of the segment met here.
+            end = met ^ 1;
+            let Some(&(p, q)) = segs.get(met / 2) else { break };
+            line.push(if end % 2 == 0 { p } else { q });
         }
         out.push(line);
     }
@@ -254,6 +338,31 @@ mod tests {
         assert!(lines.len() == 1 && (total_len(&lines) - (12.0 + 8f64.sqrt())).abs() < 1e-12, "{lines:?}");
     }
 
+    /// Edges are let go part way through, and the boundary has no seam where that happens; no
+    /// bounding box stands in for it. A highlight of so many triangles is the box.
+    #[test]
+    fn a_very_large_fill_has_its_real_boundary() {
+        let p = Vec2::new;
+        // An L 40 x 40, empty at the top right, of strips each cut at its own places.
+        let strips = 80_000;
+        let mut tris = Vec::new();
+        let y = |i: u32| 40.0 * f64::from(i) / f64::from(strips);
+        for i in 0..strips {
+            let (y0, y1, x) = (y(i), y(i + 1), if i < strips / 2 { 40.0 } else { 20.0 });
+            let cut = 1.0 + 18.0 * f64::from(i % 97) / 97.0;
+            for (a, b) in [(0.0, cut), (cut, x)] {
+                tris.extend([p(a, y0), p(b, y0), p(b, y1), p(a, y0), p(b, y1), p(a, y1)]);
+            }
+        }
+        assert!(tris.len() > MAX_VERTS && strips as usize * 8 > EDGES_BEFORE_CANCEL);
+        let lines = fill_boundary(&tris);
+        assert!(lines.len() == 1 && (total_len(&lines) - 160.0).abs() < 1e-6, "{} lines, {} long", lines.len(), total_len(&lines));
+        let corner = p(20.0, 20.0);
+        assert!(lines.iter().flatten().any(|q| *q == corner), "it turns in at the empty corner");
+        assert!(union_outlines(&tris).iter().flatten().any(|q| *q == corner), "so does what is drawn of it with fill off");
+        assert!(fill_outlines(&tris).iter().flatten().all(|q| *q != corner), "the highlight's box does not");
+    }
+
     #[test]
     fn huge_and_hostile_inputs_do_not_panic() {
         assert!(fill_outlines(&[]).is_empty());
@@ -262,5 +371,6 @@ mod tests {
         let _ = fill_outlines(&[Vec2::new(f64::INFINITY, 0.0), Vec2::new(-0.0, 0.0), Vec2::new(0.0, -0.0)]);
         let big = vec![Vec2::new(1.0, 2.0); MAX_VERTS + 3];
         assert_eq!(fill_outlines(&big).len(), 1, "falls back to the bounding box");
+        assert!(fill_boundary(&big).is_empty(), "all in one point: no boundary");
     }
 }

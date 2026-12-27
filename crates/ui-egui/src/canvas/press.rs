@@ -31,6 +31,9 @@ pub(crate) const DRAG_DELAY: f64 = 0.25;
 /// a click made while the mouse moves drifts less (the moving clicks the tests make that open or
 /// close a window end 15 to 45 points from the press), so a release this far away was a drag.
 pub(crate) const SWEEP_DISTANCE: f32 = 150.0;
+/// How far (points) from the press a click may end and still clear the selection (PICKDESELECT):
+/// more than a click made while the mouse moves drifts, less than a window drawn in a hurry.
+const CLEAR_DISTANCE: f32 = 50.0;
 
 /// A primary-button press being held.
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +51,12 @@ pub(crate) struct Press {
 impl Press {
     pub(crate) fn new(origin: Pos2, opened_window: bool) -> Self {
         Self { origin, left_at: None, opened_window, on_grip: None }
+    }
+
+    /// For a press that opened a window and came up at `pos` as a click: whether that is a click on
+    /// the spot, which may clear the selection (PICKDESELECT).
+    pub(crate) fn may_clear(&self, pos: Pos2) -> bool {
+        self.opened_window && pos.distance(self.origin) <= CLEAR_DISTANCE
     }
 
     /// A press on a grip with no command running, acted on when the button comes up.

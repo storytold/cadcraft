@@ -76,6 +76,24 @@ fn mirrored_copy_follows_the_reflected_arc() {
     arc_and_line(true);
 }
 
+#[test]
+fn mirrored_copy_keeps_radial_and_linear_dimensions_on_the_same_arc() {
+    for cmd in ["dimradius", "dimdiameter"] {
+        let (mut s, [a, l, d]) = setup();
+        let r = handle(&s.execute(cmd, &json!({"handle":a.hex(),"at":[12,12]})).unwrap()["handle"]);
+        let tip = dimension(&s, r).p15.xy();
+        let out = mirror(&mut s, &[r, d, a, l], true);
+        let (mr, md, ma, ml) = (out[0], out[1], out[2], out[3]);
+        shift(&mut s, ma);
+        let moved = dimension(&s, mr);
+        assert!(moved.p15.xy().near(Vec2::new(-tip.x, tip.y) + Vec2::new(3., 4.), 1e-6), "{cmd}");
+        assert_eq!(moved.assoc.len(), 2);
+        assert!(moved.assoc.iter().all(|a| a.handle == ma));
+        check(&s, md, [ma, ml], [AssocSnap::End, AssocSnap::Start]);
+        assert!(dimension(&s, r).p15.xy().near(tip, 1e-6));
+    }
+}
+
 fn assert_span(s: &Session, d: Handle, x1: f64, x2: f64) {
     let dm = dimension(s, d);
     assert!((dm.measurement - (x2 - x1).abs()).abs() < 1e-6, "{} from {:?} to {:?}", dm.measurement, dm.p13, dm.p14);

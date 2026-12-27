@@ -186,9 +186,20 @@ fn mirror_cannot_edit_outside_dimension_alongside_its_links() {
 
 fn refuse_host_link_edit(s: &mut Session, d: Handle, command: &str) {
     let before = s.doc().unwrap().entity(d).unwrap().clone();
-    let err = s.execute(command, &json!({"handles":[d.hex()]})).unwrap_err();
-    assert!(err.to_string().contains("Only the working set"), "{err}");
+    let steps = s.state().unwrap().undo.len();
+    // Both commands report dimensions outside the working set before trying an edit.
+    let r = s.execute(command, &json!({"handles":[d.hex()]})).unwrap();
+    assert_eq!(r["locked"], 1, "{r}");
+    assert!(r["message"].as_str().is_some_and(|m| m.contains("not in the working set")), "{r}");
+    if command == "dimdisassociate" {
+        assert_eq!(r["disassociated"], 0);
+    } else {
+        assert_eq!(r["dimensions"], 0);
+        assert_eq!(r["associated"], 0);
+        assert_eq!(r["points"], 0);
+    }
     assert_eq!(s.doc().unwrap().entity(d).unwrap(), &before);
+    assert_eq!(s.state().unwrap().undo.len(), steps);
 }
 
 #[test]
@@ -438,6 +449,24 @@ fn interactive_refedit_refset_and_refclose() {
     s.input(Input::Keyword("Save".into())).unwrap();
     assert!(s.doc().unwrap().refedit.is_none());
     assert_eq!(s.doc().unwrap().block("B").unwrap().entities.len(), 3);
+}
+
+/// A layer change while LINE waits must not hide the segment from REFEDIT. The undo baseline
+/// moves past that segment; the drawing the command started from does not.
+#[test]
+fn a_line_drawn_before_a_layer_change_still_joins_the_working_set() {
+    let (mut s, a, _) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.cmdline("line 100,30 120,30").unwrap();
+    assert!(s.running.as_ref().is_some_and(|r| r.id == "line"));
+    s.execute("layer.set", &json!({ "name": "0", "color": 1 })).unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(s.last_finished.map(|(_, added)| added), Some(true), "the segment counts as added");
+    assert_eq!(s.doc().unwrap().refedit.as_ref().unwrap().items.len(), 3, "the line joined the working set");
+    s.execute("refclose", &json!({})).unwrap();
+    let lines = block_lines(s.doc().unwrap(), "B");
+    assert!(lines.iter().any(|(p, q)| (p.y - 30.0).abs() < 1e-6 && (q.y - 30.0).abs() < 1e-6), "REFCLOSE saved the segment: {lines:?}");
 }
 
 #[test]

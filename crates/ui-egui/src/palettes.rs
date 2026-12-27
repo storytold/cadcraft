@@ -15,6 +15,8 @@ mod described;
 mod layer_menu_tests;
 /// The hatch pattern picker.
 pub mod patterns;
+/// The rows of one 3D polyline.
+mod polyline3d;
 /// The QuickCalc palette.
 pub mod quickcalc;
 
@@ -419,6 +421,27 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
 const LAYER_MENU_HEIGHT: f32 = 300.0;
 
+/// The saved layer state the state box names: the one last restored in this drawing (`picked`, by
+/// the palette, the Layer Properties Manager or the command line) while the layers still match it;
+/// else, of the states the layers match, the one whose mask covers the most
+/// properties (the first of equals), as a narrow state matches wherever a fuller one does; `None`
+/// when no saved state matches. Returns its index in `d.layer_states`.
+fn shown_layer_state(d: &cadcraft_doc::Drawing, picked: Option<&str>) -> Option<usize> {
+    let applied = |s: &cadcraft_doc::LayerState| cadcraft_engine::cmd::layer_state_is_applied(d, s);
+    if let Some(i) = picked.and_then(|p| d.layer_states.iter().position(|s| s.name == p)).filter(|&i| applied(&d.layer_states[i])) {
+        return Some(i);
+    }
+    let covered = |s: &cadcraft_doc::LayerState| (s.mask & cadcraft_doc::LayerState::ALL & !512).count_ones();
+    let mut best: Option<(usize, u32)> = None;
+    for (i, s) in d.layer_states.iter().enumerate() {
+        let n = covered(s);
+        if best.is_none_or(|(_, b)| n > b) && applied(s) {
+            best = Some((i, n));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
 pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     section_header(ui, "Layers");
@@ -458,6 +481,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut layers: Vec<(String, bool, bool, bool, Color)> = d.layers.iter().map(|l| (l.name.clone(), l.on, l.frozen, l.locked, l.color)).collect();
     layers.sort_by_key(|l| crate::layers::natural_lower(&l.0));
     let cur_info = layers.iter().find(|l| l.0.eq_ignore_ascii_case(&cur)).cloned();
+    let mut restore_state: Option<String> = None;
+    let picked_state = app.session.try_state().and_then(|st| st.restored_layer_state.clone());
     let mut set_current = None;
     let mut toggle: Option<(String, &str, bool)> = None;
     ui.horizontal(|ui| {
@@ -521,16 +546,40 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let w = ui.available_width() - 10.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
         ui.painter().rect_filled(rect, 3.0, t.control);
-        ui.painter().text(
-            pos2(rect.left() + 8.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            crate::tl!("Unsaved Layer State"),
-            crate::theme::body(),
-            t.text,
-        );
+        // A saved state the drawing's layers already match (every layer it names has the properties
+        // its mask covers, as a restore would leave them) is the one shown, and the only row marked
+        // in the list; with none, the layers are an unsaved state.
+        let shown = shown_layer_state(d, picked_state.as_deref());
+        let label: String = shown.map_or_else(|| crate::tl!("Unsaved Layer State").into(), |i| d.layer_states[i].name.clone());
+        let combo_focused = resp.has_focus();
+        // A long name is cut short before the chevron, and shown whole on hover.
+        let mut job = egui::text::LayoutJob::simple_singleline(label.clone(), crate::theme::body(), t.text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 30.0).max(0.0));
+        let galley = ui.painter().layout_job(job);
+        let resp = if galley.elided { resp.on_hover_text(&label) } else { resp };
+        ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
         icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+        egui::Popup::from_toggle_button_response(&resp).width(w).show(|ui| {
+            egui::ScrollArea::vertical().id_salt("layer_states_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                let mut rows = Vec::with_capacity(d.layer_states.len());
+                for (i, s) in d.layer_states.iter().enumerate() {
+                    let row = ui.selectable_label(shown == Some(i), &s.name);
+                    if row.clicked() {
+                        restore_state = Some(s.name.clone());
+                        ui.close();
+                    }
+                    let focused = row.has_focus();
+                    rows.push((row, focused));
+                }
+                arrow_through_layer_names(ui, &rows, combo_focused, shown);
+                if d.layer_states.is_empty() {
+                    ui.label(egui::RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
+                }
+            });
+        });
     });
     ui.add_space(4.0);
     let label = if app.ui.show_layer_list { "Hide Layer List" } else { "Show Layer List" };
@@ -574,6 +623,9 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     if let Some(n) = set_current {
         let _ = app.run("layer.current", json!({ "name": n }));
+    }
+    if let Some(n) = restore_state {
+        let _ = app.run("layerstate.restore", json!({ "name": n }));
     }
     if let Some((n, k, v)) = toggle {
         let (command, params) = crate::layers::state_action(ui.input(|i| i.modifiers.shift), &n, k, v);
@@ -629,9 +681,62 @@ fn read_only_value_box(ui: &mut egui::Ui, text: &str, name: &str) -> egui::Respo
     response
 }
 
-/// An editable numeric/text field that commits on Enter or focus loss.
+/// The Properties field being typed into, and the objects its rows were drawn for.
+#[derive(Clone)]
+struct Typing {
+    field: egui::Id,
+    objects: Vec<cadcraft_engine::doc::Handle>,
+    /// The drawing's revision then.
+    revision: u64,
+}
+
+/// Where a field says, each frame it has the keyboard, that it has it.
+fn typing_field() -> egui::Id {
+    egui::Id::unique("properties-typing-field")
+}
+
+/// Every Properties field calls this while it has the keyboard, so that the palette keeps its row
+/// until the typed text is applied ([`objects_shown`]).
+fn note_typing(ui: &egui::Ui, field: egui::Id) {
+    ui.data_mut(|d| d.insert_temp(typing_field(), field));
+}
+
+/// The objects whose rows the palette draws this frame: the selected ones. A field applies its text in
+/// the frame it loses the keyboard, but the click that takes the keyboard away can also pick another
+/// object before the palette is drawn. The rows then stay on the objects the text was typed for one
+/// more frame, or their field would be gone, and the text with it (#4994). Not after Esc, which
+/// drops the text, nor when the drawing changed as well: after an undo the text would edit the
+/// drawing again and empty Redo.
+fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc::Handle>, revision: u64) -> Vec<cadcraft_engine::doc::Handle> {
+    let typing = ui.data_mut(|d| {
+        d.remove::<egui::Id>(typing_field());
+        let typing = d.get_temp::<Typing>(id);
+        d.remove::<Typing>(id);
+        typing
+    });
+    let Some(typing) = typing else { return selected };
+    if typing.objects == selected {
+        // In a window without the focus a field doesn't say it has the keyboard, but keeps its text.
+        if ui.memory(|m| m.has_focus(typing.field)) {
+            note_typing(ui, typing.field);
+        }
+        return selected;
+    }
+    if typing.revision != revision || crate::framework::escape_pressed(ui.ctx()) {
+        return selected;
+    }
+    ui.memory_mut(|m| m.surrender_focus(typing.field));
+    ui.ctx().request_repaint();
+    typing.objects
+}
+
+/// An editable numeric/text field that commits on Enter or focus loss. Typed text is kept while the
+/// field has the keyboard; until something is typed the field follows the drawing, or leaving it
+/// would write back a value an undo had changed.
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
+    let typed = ui.data(|d| d.get_temp::<String>(id));
+    let was_typed = typed.is_some();
+    let mut buf = typed.unwrap_or_else(|| value.clone());
     let w = ui.available_width() - 10.0;
     let te = id.with("te");
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
@@ -639,7 +744,10 @@ fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> 
     // Keyboard focus from memory: `Response::has_focus` is false while the window itself is
     // unfocused, which dropped the typed text every frame.
     if ui.memory(|m| m.has_focus(te)) {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        note_typing(ui, te);
+        if was_typed || resp.changed() {
+            ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        }
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
@@ -683,6 +791,7 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
     // Keyboard focus from memory, as in `edit_field`.
     if ui.memory(|m| m.has_focus(te)) {
+        note_typing(ui, te);
         ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf.clone() }));
     } else {
         ui.data_mut(|d| d.remove::<PendingAttr>(id));
@@ -718,6 +827,7 @@ fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: u64, s
     let mut buf = pending.map_or_else(|| shown.to_string(), |p| p.text);
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
     if ui.memory(|m| m.has_focus(te)) {
+        note_typing(ui, te);
         ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf.clone() }));
     } else {
         ui.data_mut(|d| d.remove::<PendingMulti>(id));
@@ -797,10 +907,21 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
 
 /// A drop-down of `items` showing `current`; returns the item clicked.
 fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    pick_menu_response(ui, current, items).0
+}
+
+/// [`pick_menu`] named "label: current" for assistive technology, for a row labelled `label`.
+fn pick_menu_named(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    let (picked, button) = pick_menu_response(ui, current, items);
+    button.accessible_name(format!("{}: {current}", crate::i18n::t(label)));
+    picked
+}
+
+fn pick_menu_response(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> (Option<String>, egui::Response) {
     // Names are the drawing's own; only the ByLayer/ByBlock keywords are translated.
     let shown = |s: &str| if ["ByLayer", "ByBlock"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() };
     let mut out = None;
-    ui.menu_button(shown(current), |ui| {
+    let menu = ui.menu_button(shown(current), |ui| {
         // A drawing can have more layers or linetypes than fit on the screen (#3400).
         egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
             for it in items {
@@ -811,7 +932,17 @@ fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = S
             }
         });
     });
-    out
+    (out, menu.response)
+}
+
+/// The Closed row of several polylines: `closed` is "Yes", "No" or `*VARIES*`, untranslated so that a
+/// change of language does not show stale text.
+fn closed_menu(ui: &mut egui::Ui, closed: &str, ids: &[String], set: &mut Option<Value>) {
+    prop_row(ui, "Closed", |ui| {
+        if let Some(n) = pick_menu_named(ui, "Closed", crate::i18n::t(closed), ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
+            *set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
+        }
+    });
 }
 
 /// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
@@ -1103,7 +1234,16 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // drawing (and the block the Block Editor has open in it) in every id, text typed into one
     // drawing's field never reaches another's.
     let drawing = app.session.state().ok().map(|st| (st.uid, st.block_edit.as_ref().map(|be| be.name.clone())));
-    ui.push_id(drawing, |ui| drawing_properties(app, ui));
+    ui.push_id(drawing, |ui| {
+        properties_header(app, ui);
+        let typing = ui.scope_id().with("typing");
+        let revision = |app: &CadApp| app.session.state().map_or(0, |st| st.revision);
+        let objects = objects_shown(ui, typing, app.session.selection(), revision(app));
+        drawing_properties(app, ui, &objects);
+        if let Some(field) = ui.data(|d| d.get_temp::<egui::Id>(typing_field())) {
+            ui.data_mut(|d| d.insert_temp(typing, Typing { field, objects, revision: revision(app) }));
+        }
+    });
 }
 
 /// The attributes the block references `sel` have, one row per tag (in any case): the tag, the value they
@@ -1207,10 +1347,9 @@ fn several_attribute_rows(
     }
 }
 
-fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
+/// The rows under the palette's header, for the objects `sel`.
+fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engine::doc::Handle]) {
     let t = Tokens::get();
-    properties_header(app, ui);
-    let sel = app.session.selection();
     let uid = app.session.state().ok().map(|st| st.uid);
     let Ok(d) = app.session.doc() else { return };
     ui.add_space(4.0);
@@ -1233,9 +1372,9 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         let mut act = |c: &'static str, p: Value| action = Some((c, p));
         // In the Block Editor, the edited block's name and description come first.
         let edited = app.session.state().ok().and_then(|st| {
-            let be = st.block_edit.as_ref().filter(|be| !be.current)?;
-            let b = d.block(&be.name).or_else(|| be.host.doc.block(&be.name));
-            Some((be.name.clone(), b.map(|b| b.description.clone()).unwrap_or_default()))
+            let (key, be) = (st.edited_key()?, st.block_edit.as_ref()?);
+            let b = d.blocks.get(key).or_else(|| be.host.doc.blocks.get(&be.name));
+            Some((key.to_string(), b.map(|b| b.description.clone()).unwrap_or_default()))
         });
         if let Some((name, description)) = edited {
             prop_row(ui, "Name", |ui| {
@@ -1375,7 +1514,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     // What the palette works out from the selection is kept while the drawing and the selection
     // stay as they are: with thousands of objects selected, redoing it every frame is slow.
     let memo =
-        selection_memo(ui, app, &sel, (lu, lp, app.session.angle_settings().shown(0.0).to_bits(), app.session.angle_settings().shown(1.0).to_bits()));
+        selection_memo(ui, app, sel, (lu, lp, app.session.angle_settings().shown(0.0).to_bits(), app.session.angle_settings().shown(1.0).to_bits()));
     let same = |key: &'static str, f: &dyn Fn(&cadcraft_doc::Entity) -> String| -> String {
         memo.get(key, || {
             let vals: Vec<String> = sel.iter().filter_map(|h| d.entity(*h)).map(|e| f(e)).collect();
@@ -1496,10 +1635,15 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
                 let label = ui.label(crate::tl!("Percent"));
-                // A slider shows the 0 to 90 range; its box takes a typed value.
-                let r = ui.add(egui::Slider::new(&mut pct, 0..=90)).labelled_by(label.id);
+                // A slider shows the 0 to 90 range; its box takes a typed value. Each selection has a
+                // slider of its own: the next one's would otherwise lose the focus this one had, and
+                // set its own percentage.
+                let r = ui.push_id(tid, |ui| ui.add(egui::Slider::new(&mut pct, 0..=90))).inner.labelled_by(label.id);
                 if r.dragged() || r.has_focus() {
                     ui.data_mut(|d| d.insert_temp(tid, pct));
+                    if let Some(field) = ui.memory(|m| m.focused()) {
+                        note_typing(ui, field);
+                    }
                 }
                 if r.drag_stopped() || r.lost_focus() {
                     if cur != Some(pct) {
@@ -1522,7 +1666,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         });
     };
     // Text, mtext, dimensions and layout viewports: the rows the engine describes, for one or many of them.
-    let desc = described::described(ui, app, &sel);
+    let desc = described::described(ui, app, sel);
     let mut edit: Option<described::Edit> = None;
     let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, desc, ids, &mut edit, &mut bad));
     if !drawn && sel.len() == 1 {
@@ -1587,6 +1731,12 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                             set = Some(json!({ "handles": ids, "text": s }));
                         }
                     });
+                    prop_row(ui, "Text style", |ui| {
+                        let styles = d.text_styles.iter().map(|st| st.name.clone());
+                        if let Some(n) = pick_menu_named(ui, "Text style", &tx.style, styles) {
+                            set = Some(json!({ "handles": ids, "style": n }));
+                        }
+                    });
                     num(ui, "Text height", "height", len(tx.height), &mut set, &mut bad, ids);
                 }
             }
@@ -1604,6 +1754,10 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                         set = Some(json!({ "handles": ids, "closed": c }));
                     }
                 });
+            }
+            EntityKind::Polyline3d(pl) => {
+                let key = ui.scope_id().with(("poly3d", uid, e.handle));
+                polyline3d::rows(ui, pl, key, ids, &len, &mut set, &mut bad);
             }
             EntityKind::Hatch(hh) => {
                 prop_row(ui, "Pattern", |ui| {
@@ -1742,7 +1896,10 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 set = Some(json!({ "handles": ids, key: n }));
             }
         });
-    } else if !drawn && sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)) {
+    } else if !drawn
+        && memo
+            .get("one type", || sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)))
+    {
         // Several objects of one type: the properties of one object, `*VARIES*` where they differ.
         // Edits apply to all of them; positions are shown but stay read-only, since typing one
         // would move every object to the same place.
@@ -1853,14 +2010,9 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 let closed = shared("poly.closed", &|k| {
                     if let EntityKind::LwPolyline(p) = k { Some(if p.closed { "Yes" } else { "No" }.to_string()) } else { None }
                 });
-                // Kept untranslated, so a change of language does not show stale text.
-                let closed = if closed == VARIES { closed } else { crate::i18n::t(&closed).to_string() };
-                prop_row(ui, "Closed", |ui| {
-                    if let Some(n) = pick_menu(ui, &closed, ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
-                        set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
-                    }
-                });
+                closed_menu(ui, &closed, ids, &mut set);
             }
+            EntityKind::Polyline3d(_) => polyline3d::shared_rows(ui, &shared, &lenx, ids, &mut set),
             EntityKind::Hatch(_) => {
                 let pattern = shared("hatch.pattern", &|k| if let EntityKind::Hatch(h) = k { Some(h.pattern.clone()) } else { None });
                 prop_row(ui, "Pattern", |ui| {
@@ -1907,7 +2059,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 num(ui, "Rotation", "rotation", rotation, &mut set, &mut bad, ids);
                 let scale = shared("insert.scale", &|k| if let EntityKind::Insert(i) = k { Some(realx(i.scale.x)) } else { None });
                 num(ui, "Scale", "scale", scale, &mut set, &mut bad, ids);
-                several_attribute_rows(ui, d, &sel, &memo, ids, (&mut att_set, &mut att_stale), &group);
+                several_attribute_rows(ui, d, sel, &memo, ids, (&mut att_set, &mut att_stale), &group);
             }
             _ => {}
         }
@@ -2016,6 +2168,53 @@ mod tests {
             output.textures_delta.clear();
         }
         texts
+    }
+
+    /// The Door fixture's `code value` lines as DXF pairs.
+    fn dxf(src: &str) -> String {
+        src.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let (code, value) = l.split_once(' ').unwrap_or((l, ""));
+                format!("{code}\n{value}\n")
+            })
+            .collect()
+    }
+
+    /// An app whose drawing holds two references to the dynamic Door block, each changed so it
+    /// points at its own anonymous `*U…` block, as a real dynamic reference does.
+    fn app_with_two_door_references() -> CadApp {
+        let src = include_str!("../../io/tests/data/dynblock_door.txt").replace("\r\n", "\n");
+        let d = cadcraft_io::read_dxf(dxf(&src).as_bytes()).expect("the Door fixture reads");
+        let mut s = Session::empty();
+        s.open_drawing(d, "door", None);
+        let handles: Vec<Value> = [[100.0, 0.0], [100.0, 0.0]]
+            .map(|at| s.execute("insert", &json!({ "name": "Door", "at": at })).expect("Door inserts")["handle"].clone())
+            .to_vec();
+        for h in &handles {
+            s.execute("blocks.reference.set", &json!({ "handle": h, "name": "Visibility1", "value": "Closed" })).expect("Visibility1 sets");
+        }
+        {
+            let block = |h: &Value| match &s.doc().unwrap().entity(cadcraft_doc::Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap().kind {
+                EntityKind::Insert(i) => i.block.clone(),
+                _ => panic!("the handle is not an insert"),
+            };
+            assert!(handles.iter().all(|h| block(h).starts_with("*U")), "the changed references point at anonymous blocks");
+        }
+        s.execute("select", &json!({ "handles": handles })).expect("the references select");
+        CadApp::new(s, Services::default())
+    }
+
+    /// Several references to one dynamic block show its name, not the anonymous `*U…` blocks
+    /// they point at; that fix had no regression test.
+    #[test]
+    fn several_dynamic_block_references_show_the_block_name() {
+        let mut app = app_with_two_door_references();
+        let texts = painted_texts(&mut app, properties_section);
+        assert!(texts.iter().any(|t| t == "Door"), "the dynamic block name shows; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t == VARIES), "both references show the same name; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("*U")), "no anonymous block name shows; painted: {texts:?}");
     }
 
     /// An attribute tag is the drawing's text: in Spanish `To` is still `To`, not `A`, while the

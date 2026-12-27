@@ -25,6 +25,14 @@ updates:
         versions: [">=0.37"]
       - dependency-name: "egui_kittest"
         versions: [">=0.37"]
+      # ui-egui validates its shaders with the same naga as the wgpu that egui-wgpu uses (30). Remove
+      # once egui-wgpu moves to wgpu 31.
+      - dependency-name: "naga"
+        versions: [">=31"]
+      # Pinned exactly in apps/cadcraft and bumped by hand after review: PR CI does not build macOS,
+      # the only target that compiles it.
+      - dependency-name: "fmv-macos-events"
+        versions: [">=0.2.0"]
 
   # Maintain GitHub Actions workflows
   # If a bump leaves .github/workflows/actions.lock behind, the "Lockfile is in sync" check fails

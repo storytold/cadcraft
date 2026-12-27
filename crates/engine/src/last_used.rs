@@ -64,7 +64,7 @@ pub struct RectangModes {
     pub width: f64,
     pub elevation: f64,
     pub thickness: f64,
-    /// Radians.
+    /// Radians from the X axis of the current UCS.
     pub rotation: f64,
 }
 

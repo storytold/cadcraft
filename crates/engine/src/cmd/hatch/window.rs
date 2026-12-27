@@ -7,8 +7,9 @@
 //! window can change it. The last try is the whole space, the search as it was. The first
 //! window is a fraction of the space's size; when one far curve makes that window take in more
 //! than the cap, it is halved until it doesn't, and smaller windows go first. When a window
-//! finds a boundary that doesn't fit in it and the next one is over the cap, the smallest
-//! window that holds that boundary is tried once before answering "Too many objects".
+//! finds a boundary that isn't settled in it and the next one is over the cap, a few sizes
+//! between are tried before answering "Too many objects": the smallest window that holds that
+//! boundary, then sizes halfway to the smallest one over the cap ([`MAX_BETWEEN`]).
 //!
 //! Why a settled boundary is the one the whole-space search finds:
 //!
@@ -86,6 +87,10 @@ const WINDOW_STEPS: u32 = 12;
 
 /// How many times the first window may halve when its curves are over the search's cap.
 const MAX_HALVINGS: u32 = 64;
+
+/// How many sizes are tried between a window whose boundary isn't settled and the next one, over
+/// the search's cap.
+const MAX_BETWEEN: u32 = 5;
 
 /// Upper bound on the end pairs compared when grouping ends; past it the window grows.
 const MAX_END_PAIRS: usize = 5_000_000;
@@ -177,8 +182,10 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
             halvings += 1;
         }
         if r < first {
-            // The windows from that one down, small ones first, as for a space of its size.
-            radii.splice(0..0, self::radii(2.0 * r).filter(|r| r.is_finite() && *r > 0.0));
+            // The windows from that one down, small ones first, as for a space of its size, and
+            // last the smallest window known to be over the cap: every larger one is too, and the
+            // sizes between two windows are tried below it.
+            radii = self::radii(2.0 * r).chain([2.0 * r]).filter(|r| r.is_finite() && *r > 0.0).collect();
         }
     }
     // The half-size of the smallest window that holds the boundary `b` grown by `reach`
@@ -188,8 +195,8 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
         let f = [p.x - near.min.x, near.max.x - p.x, p.y - near.min.y, near.max.y - p.y].into_iter().fold(0.0, f64::max);
         f + 4.0 * f64::EPSILON * (f + p.x.abs().max(p.y.abs()))
     };
-    // Whether the window that fits a boundary was tried, and the last window's half-size.
-    let mut fitted = false;
+    // The sizes tried between two windows, and the last searched window's half-size.
+    let mut between = 0;
     let mut prev = 0.0;
     let mut i = 0;
     while let Some(&r) = radii.get(i) {
@@ -209,16 +216,20 @@ pub(super) fn boundary_near(o: &Outlines, p: Vec2, tol: f64, gap: f64, radii: im
             // so they aren't copied. Every larger window holds these curves too, and so does the
             // whole space, whose search refuses them too.
             if raw_segments(o, &used, tol) > region::MAX_SEGMENTS {
-                // The last window found a boundary that didn't fit in it, and doubling skipped
-                // every size between: try once the smallest window that holds it.
-                if !fitted
+                // The last window found a boundary that wasn't settled in it, and doubling skipped
+                // every size between: try the smallest window that holds it, and when that was
+                // tried, or held it already, one halfway to this window. A boundary that needs
+                // this window or more can't settle in a smaller one.
+                if between < MAX_BETWEEN
                     && let Some((_, _, Some(b))) = &last
                     && let f = fit(b)
-                    && f > prev
                     && f < r
+                    && let next = if f > prev { f } else { prev + (r - prev) / 2.0 }
+                    && next > prev
+                    && next < r
                 {
-                    fitted = true;
-                    radii.insert(i - 1, f);
+                    between += 1;
+                    radii.insert(i - 1, next);
                     i -= 1;
                     continue;
                 }
@@ -990,6 +1001,38 @@ mod tests {
         assert!(raw_segments(&o, &(0..o.polys.len()).collect::<Vec<_>>(), 1e-9) > region::MAX_SEGMENTS);
         let f = boundary_near(&o, p, 1e-9, 0.0, [5.0, 10.0, 1000.0]).unwrap();
         assert_eq!(f.used, vec![0]);
+    }
+
+    #[test]
+    fn a_room_that_fits_a_window_unsettled_settles_in_a_size_before_the_crowd() {
+        // The room fits in the first window, but a line from its wall ends on a curve just
+        // outside, so it isn't settled there. The doubled window takes in a crowd over the cap.
+        // A size between holds that curve and not the crowd.
+        let mut polys = room_and([vec![v(10.0, 5.0), v(11.5, 5.0)], vec![v(11.5, 4.0), v(11.5, 6.0)]]);
+        polys.extend((0..70_000u32).map(|i| {
+            let (x, y) = (14.0 + f64::from(i % 500) * 0.005, -5.0 + f64::from(i / 500) * 0.12);
+            vec![v(x, y), v(x, y + 0.1)]
+        }));
+        // Outside every window, so none of them holds every curve.
+        polys.push(vec![v(500.0, 500.0), v(501.0, 500.0)]);
+        let few = loose(polys.iter().take(3).cloned().collect(), 1e-4);
+        let o = loose(polys, 1e-4);
+        let p = v(5.0, 5.0);
+        let room = normal(&boundary_near(&few, p, 1e-9, 0.0, []).unwrap());
+        // A far curve can make the first window much larger than the one the search starts from.
+        for radii in [[6.0, 12.0, 1000.0], [384.0, 768.0, 1000.0]] {
+            let f = boundary_near(&o, p, 1e-9, 0.0, radii).unwrap();
+            assert_eq!(normal(&f), room, "the room, as without the crowd, windows {radii:?}");
+        }
+        // A crowd right behind that curve leaves no such size: still refused.
+        let mut polys = few.polys;
+        polys.extend((0..70_000u32).map(|i| {
+            let (x, y) = (11.5 + f64::from(i % 500) * 1e-4, -5.0 + f64::from(i / 500) * 0.12);
+            vec![v(x, y), v(x, y + 0.1)]
+        }));
+        polys.push(vec![v(500.0, 500.0), v(501.0, 500.0)]);
+        let e = boundary_near(&loose(polys, 1e-4), p, 1e-9, 0.0, [6.0, 12.0, 1000.0]).unwrap_err();
+        assert_eq!(e.to_string(), too_many().to_string());
     }
 
     #[test]

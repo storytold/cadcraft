@@ -139,6 +139,22 @@ fn an_mtext_style_is_picked_from_the_drawing_styles() {
     assert_eq!(mtext(h.state()).attach, 5);
 }
 
+/// #2873: a multileader's text style is a row too, beside its contents and height.
+#[test]
+fn a_multileader_text_style_is_picked_from_the_drawing_styles() {
+    let mut h = palettes(|app| {
+        app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
+        app.run("mleader", json!({ "points": [[0, 0], [20, 20]], "text": "One" })).unwrap();
+    });
+    h.get_by_role_and_label(Role::Button, "Text style: Standard").click();
+    h.run_steps(3);
+    h.get_by_label("Notes").click();
+    h.run_steps(3);
+    let d = h.state().session.doc().unwrap();
+    let style = d.model.iter().find_map(|e| if let EntityKind::MLeader(m) = &e.kind { m.text.as_ref().map(|t| t.style.as_str()) } else { None });
+    assert_eq!(style, Some("Notes"));
+}
+
 #[test]
 fn mtext_columns_are_exposed_as_read_only_text() {
     let h = palettes(|app| {

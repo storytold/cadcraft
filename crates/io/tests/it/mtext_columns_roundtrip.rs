@@ -197,6 +197,8 @@ fn hostile_column_groups_do_not_panic() {
         " 75\r\n1\r\n 76\r\n99999999\r\n 48\r\n-1\r\n 49\r\ninf\r\n",
         " 75\r\n7\r\n",
         &" 75\r\n2\r\n 50\r\n1e308\r\n".repeat(3000),
+        "1001\r\nACAD\r\n1000\r\nACAD_MTEXT_COLUMN_INFO_BEGIN\r\n1070\r\n75\r\n1000\r\nACAD_MTEXT_COLUMN_INFO_END\r\n",
+        "1001\r\nACAD\r\n1000\r\nACAD_MTEXT_COLUMN_INFO_BEGIN\r\n1070\r\n75\r\n1070\r\n2\r\n1070\r\n76\r\n1070\r\n-9\r\n",
     ] {
         let bad = dxf.replacen(" 44\r\n", &format!("{extra} 44\r\n"), 1);
         let _ = read_dxf(bad.as_bytes());
@@ -403,4 +405,172 @@ fn embedded_column_width_wins_over_the_entitys_width() {
     let (_, r2018) = dxf_as(&t, Version::R2018);
     assert!(r2018.contains(" 42\r\n175.0\r\n"), "total width kept:\n{r2018}");
     assert!(r2018.contains(" 44\r\n50.0\r\n 45\r\n12.5\r\n"), "column width and gutter kept:\n{r2018}");
+}
+
+// ---- #2238 A10: columns in the ACAD xdata, as AutoCAD keeps them before R2018 ----
+
+/// An MTEXT record `handle` whose `ACAD` xdata is `xdata` (codes and values, one per word).
+fn mtext_record(handle: &str, x: f64, width: f64, xdata: &str) -> String {
+    let xdata: String = xdata.split_whitespace().map(|w| format!("{w}\n")).collect();
+    format!(
+        "0\nMTEXT\n5\n{handle}\n100\nAcDbEntity\n8\n0\n100\nAcDbMText\n10\n{x}\n20\n9\n40\n2.5\n41\n{width}\n71\n1\n1\ntext {handle}\n1001\nACAD\n{xdata}"
+    )
+}
+
+fn drawing_of(records: &str) -> Drawing {
+    let dxf = format!("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1024\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{records}0\nENDSEC\n0\nEOF\n");
+    read_dxf(dxf.as_bytes()).expect("read")
+}
+
+fn mtext_at(d: &Drawing, handle: &str) -> MText {
+    let h = cadcraft_doc::Handle::parse_hex(handle).expect("a handle");
+    let Some(EntityKind::MText(t)) = d.entity(h).map(|e| &e.kind) else { panic!("no MTEXT {handle}") };
+    t.clone()
+}
+
+fn set_mtext(d: &mut Drawing, handle: u64, set: impl Fn(&mut MText)) {
+    d.model.modify(cadcraft_doc::Handle(handle), |e| {
+        if let EntityKind::MText(t) = &mut e.kind {
+            set(t);
+        }
+    });
+}
+
+/// The extended data the drawing keeps on an entity.
+fn xdata_of(d: &Drawing, handle: u64) -> Vec<(i32, String)> {
+    d.entity(cadcraft_doc::Handle(handle)).expect("the entity").common.xdata.iter().map(|t| (t.code, t.value.clone())).collect()
+}
+
+/// `d` saved and opened again, as `name` in `version`.
+fn saved(d: &Drawing, name: &str, version: Version) -> Drawing {
+    let bytes = write_with(d, name, &SaveOptions { version: Some(version), ..Default::default() }).expect("write");
+    cadcraft_io::read(&bytes, name).expect("read again")
+}
+
+/// The files the tests save: DWG doesn't exist on every target.
+fn formats() -> Vec<(&'static str, Version)> {
+    let dxf = [Version::R2000, Version::R2010, Version::R2018].map(|v| ("a.dxf", v));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cadcraft_io::dwg_worker::allow_in_process();
+        dxf.into_iter().chain(Version::ALL.map(|v| ("a.dwg", v))).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    dxf.to_vec()
+}
+
+// Three static columns as the ezdxf documentation shows them, the second and third in texts of
+// their own ("Static Columns R2000"):
+// https://ezdxf.readthedocs.io/en/stable/dxfinternals/entities/mtext.html
+const STATIC: &str = "1000 ACAD_MTEXT_COLUMN_INFO_BEGIN 1070 75 1070 1 1070 79 1070 0 1070 76 1070 3 1070 78 1070 0 \
+    1070 48 1040 50.0 1070 49 1040 12.5 1000 ACAD_MTEXT_COLUMN_INFO_END ";
+const HEIGHT: &str = "1000 ACAD_MTEXT_DEFINED_HEIGHT_BEGIN 1070 46 1040 150.0 1000 ACAD_MTEXT_DEFINED_HEIGHT_END ";
+const LINKED: &str = "1000 ACAD_MTEXT_COLUMNS_BEGIN 1070 47 1070 3 1005 1B4 1005 1B5 1000 ACAD_MTEXT_COLUMNS_END ";
+
+#[test]
+fn columns_in_extended_data_are_read_and_written_from_the_model() {
+    let manual = "1000 ACAD_MTEXT_COLUMN_INFO_BEGIN 1070 75 1070 2 1070 79 1070 0 1070 76 1070 3 1070 78 1070 1 \
+        1070 48 1040 50.0 1070 49 1040 12.5 1070 50 1070 3 1040 48.0 1040 76.0 1040 0.0 1000 ACAD_MTEXT_COLUMN_INFO_END ";
+    let c = MTextColumns { kind: MTextColumnType::Static, count: 3, gutter: 12.5, height: 150.0, ..Default::default() };
+    let m = MTextColumns { kind: MTextColumnType::Dynamic, height: 76.0, heights: vec![48.0, 76.0, 0.0], flow_reversed: true, ..c.clone() };
+    // Other strings in the same run are not CADCraft's to write, and stay; a second definition goes,
+    // and so does the start of one that never ends.
+    let more = format!("{STATIC}1000 OTHER {HEIGHT}1000 ACAD_MTEXT_COLUMN_INFO_BEGIN 1000 MORE {STATIC}");
+    let d = drawing_of(&(mtext_record("A1", 0.0, 62.7, &more) + &mtext_record("A2", 0.0, 62.7, manual)));
+    assert_eq!((mtext_at(&d, "A1").width, mtext_at(&d, "A1").columns), (50.0, Some(c.clone())));
+    assert_eq!((mtext_at(&d, "A2").width, mtext_at(&d, "A2").columns), (50.0, Some(m.clone())));
+    // Changed columns are what every file holds, not the definition that was read.
+    let mut edited = d.clone();
+    let changed = MTextColumns { count: 2, height: 90.0, ..c };
+    set_mtext(&mut edited, 0xA1, |t| t.columns = Some(changed.clone()));
+    for (name, version) in formats() {
+        let back = saved(&edited, name, version);
+        assert_eq!(mtext_at(&back, "A1").columns, Some(changed.clone()), "{name} {version:?}");
+        assert_eq!(mtext_at(&back, "A2").columns, Some(m.clone()), "{name} {version:?}");
+        let kept = [(1001, "ACAD"), (1000, "OTHER"), (1000, "MORE")].map(|(code, v)| (code, v.to_string()));
+        assert_eq!(xdata_of(&back, 0xA1), kept, "{name} {version:?}");
+    }
+}
+
+#[test]
+fn columns_that_are_texts_of_their_own_get_the_column_width() {
+    // The total width of the three columns is 175: at that, the second would run over the third.
+    let d = drawing_of(
+        &(mtext_record("1B3", 0.0, 62.7, &format!("{STATIC}{LINKED}{HEIGHT}"))
+            + &mtext_record("1B4", 62.5, 175.0, HEIGHT)
+            + &mtext_record("1B5", 125.0, 175.0, HEIGHT)
+            + &mtext_record("1B6", 0.0, 175.0, HEIGHT)),
+    );
+    let widths = |d: &Drawing| ["1B3", "1B4", "1B5", "1B6"].map(|h| mtext_at(d, h).width);
+    assert_eq!(widths(&d), [50.0, 50.0, 50.0, 175.0], "the last is no column");
+    // Each holds its own column's text only, so none of them is in columns.
+    assert!(d.model.iter().all(|e| matches!(&e.kind, EntityKind::MText(t) if t.columns.is_none())));
+    // A width given to one of them afterwards stays, the total width too, and so do the others'
+    // handles.
+    for (first, second) in [(70.0, 80.0), (0.0, 80.0), (50.0, 175.0)] {
+        let mut edited = d.clone();
+        set_mtext(&mut edited, 0x1B3, |t| t.width = first);
+        set_mtext(&mut edited, 0x1B4, |t| t.width = second);
+        for (name, version) in formats() {
+            let back = saved(&edited, name, version);
+            assert_eq!(widths(&back), [first, second, 50.0, 175.0], "{name} {version:?}");
+            assert_eq!(mtext_at(&back, "1B3").columns, None, "{name} {version:?}");
+            let linked: Vec<_> = xdata_of(&back, 0x1B3).into_iter().filter(|(code, _)| *code == 1005).map(|(_, v)| v).collect();
+            // A 2018 DWG has no form for them: there the texts are on their own.
+            let kept: &[&str] = if (name, version) == ("a.dwg", Version::R2018) { &[] } else { &["1B4", "1B5"] };
+            assert_eq!(linked, kept, "{name} {version:?}");
+        }
+    }
+    // Given columns, the first holds its text in them: the definition that was read is gone.
+    let c = MTextColumns { kind: MTextColumnType::Static, count: 2, gutter: 5.0, height: 40.0, ..Default::default() };
+    let mut edited = d.clone();
+    set_mtext(&mut edited, 0x1B3, |t| t.columns = Some(c.clone()));
+    for (name, version) in formats() {
+        assert_eq!(mtext_at(&saved(&edited, name, version), "1B3").columns, Some(c.clone()), "{name} {version:?}");
+    }
+}
+
+#[test]
+fn an_infinite_total_width_changes_no_text() {
+    let huge = STATIC.replace("50.0", "1e308");
+    let d = drawing_of(&(mtext_record("1B3", 0.0, 62.7, &format!("{huge}{LINKED}{HEIGHT}")) + &mtext_record("1B4", 62.5, 80.0, HEIGHT)));
+    assert_eq!(mtext_at(&d, "1B4").width, 80.0);
+}
+
+#[test]
+fn annotative_columns_that_are_texts_of_their_own_get_the_column_width() {
+    // The file holds the widths at the text's default scale, here 1:2: a column width of 100, and
+    // 3 * 100 + 2 * 12.5 for the second column, without CADCraft's mark that this is its own width.
+    let mut d = drawing_of(&(mtext_record("1B3", 0.0, 62.7, &format!("{STATIC}{LINKED}{HEIGHT}")) + &mtext_record("1B4", 62.5, 175.0, HEIGHT)));
+    let scale = cadcraft_doc::AnnoScale::new("1:2", 1.0, 2.0);
+    for (h, width) in [(0x1B3, 50.0), (0x1B4, 162.5)] {
+        set_mtext(&mut d, h, |t| t.width = width);
+        d.model.modify(cadcraft_doc::Handle(h), |e| e.common.anno_scales = vec![scale.clone()]);
+    }
+    let ours = String::from_utf8(write_with(&d, "a.dxf", &SaveOptions { version: Some(Version::R2010), ..Default::default() }).expect("write"));
+    let ours = ours.expect("text");
+    let other = ours.replace("1001\r\nCADCRAFT\r\n1000\r\nCOLUMN_WIDTH\r\n", "");
+    assert_ne!(other, ours);
+    let back = read_dxf(other.as_bytes()).expect("read again");
+    assert_eq!(back.entity(cadcraft_doc::Handle(0x1B4)).map(|e| e.common.anno_scales.len()), Some(1), "still annotative");
+    assert_eq!((mtext_at(&back, "1B3").width, mtext_at(&back, "1B4").width), (50.0, 50.0));
+}
+
+#[test]
+fn extended_data_that_only_looks_like_columns_is_kept() {
+    let odd = "1000 ACAD_MTEXT_COLUMN_INFO_BEGIN 1070 75 1070 1 1070 48 1000 ACAD_MTEXT_COLUMN_INFO_END ";
+    let of_another = "1001 ACME 1000 ACAD_MTEXT_COLUMN_INFO_BEGIN 1070 48 1040 999.0 1000 ACAD_MTEXT_COLUMN_INFO_END \
+        1000 ACAD_MTEXT_COLUMNS_BEGIN 1005 A1 1000 ACAD_MTEXT_COLUMNS_END ";
+    let d = drawing_of(
+        &(mtext_record("A1", 0.0, 62.7, &format!("{odd}{LINKED}{of_another}"))
+            + &mtext_record("1B4", 62.5, 80.0, HEIGHT)
+            + &mtext_record("1B5", 125.0, 80.0, HEIGHT)),
+    );
+    let read = xdata_of(&d, 0xA1);
+    let acme = read.iter().position(|(_, v)| v == "ACME").expect("the other application's data");
+    for (name, version) in formats() {
+        // A 2018 DWG would get columns from the first application's.
+        let kept = if (name, version) == ("a.dwg", Version::R2018) { &read[acme..] } else { &read[..] };
+        assert_eq!(xdata_of(&saved(&d, name, version), 0xA1), kept, "{name} {version:?}");
+    }
 }

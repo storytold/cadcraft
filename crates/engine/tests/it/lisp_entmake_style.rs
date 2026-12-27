@@ -1,15 +1,63 @@
 //! `entmake` of a STYLE list adds a text style, as AutoCAD does (#3130).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec, set_object_records};
 
 fn session() -> Session {
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    set_object_records(cadcraft_io::object_records);
     Session::new()
 }
 
 const MAKE: &str = r#"(setq r (entmake '((0 . "STYLE") (100 . "AcDbSymbolTableRecord") (100 . "AcDbTextStyleTableRecord")
     (2 . "MyStyle") (70 . 0) (40 . 2.5) (41 . 0.8) (50 . 0.2617993877991494) (71 . 2) (42 . 2.5) (3 . "arial.ttf") (4 . ""))))"#;
+
+/// A style copied from its own list leans as the first: both sides give the angle in radians (#4473).
+#[test]
+fn a_style_copied_from_its_entget_list_leans_the_same() {
+    let mut s = session();
+    s.cmdline(MAKE).unwrap();
+    s.cmdline("(setq e (entget (tblobjname \"STYLE\" \"MyStyle\")))").unwrap();
+    s.cmdline("(setq r (entmake (subst (cons 2 \"Copy\") (assoc 2 e) e)))").unwrap();
+    let d = s.doc().unwrap();
+    let (a, b) = (d.text_style("MyStyle").unwrap().oblique, d.text_style("Copy").expect("the copy").oblique);
+    assert!(a > 0.0 && (a - b).abs() < 1e-9, "{a} {b}");
+}
+
+/// A file may give a slant to the left as 345° (#4557): the copy leans as the style does.
+#[test]
+fn a_style_leaning_left_by_a_positive_angle_can_be_copied() {
+    let mut s = session();
+    s.cmdline(MAKE).unwrap();
+    let angle = 345f64.to_radians();
+    s.doc_mut().unwrap().text_styles.iter_mut().find(|st| st.name == "MyStyle").unwrap().oblique = angle;
+    s.cmdline("(setq e (entget (tblobjname \"STYLE\" \"MyStyle\")))").unwrap();
+    s.cmdline("(setq r (entmake (subst (cons 2 \"Copy\") (assoc 2 e) e)))").unwrap();
+    let copy = s.doc().unwrap().text_style("Copy").expect("the copy").oblique;
+    assert!((copy.tan() - angle.tan()).abs() < 1e-9, "{copy}");
+}
+
+/// A slant of 85° and some turns is still within the limit after the turns are taken off.
+#[test]
+fn a_slant_at_the_limit_plus_turns_can_be_made() {
+    let mut s = session();
+    let angle = 85f64.to_radians() + 5.0 * std::f64::consts::TAU;
+    s.cmdline(&format!("(setq r (entmake '((0 . \"STYLE\") (2 . \"Edge\") (70 . 0) (40 . 2.5) (41 . 0.8) (50 . {angle:?}))))")).unwrap();
+    let made = s.doc().unwrap().text_style("Edge").expect("the style").oblique;
+    assert!((made - 85f64.to_radians()).abs() < 1e-9, "{made}");
+}
+
+/// The twist of a named view is in radians too.
+#[test]
+fn a_views_entget_list_gives_its_twist_in_radians() {
+    let mut s = session();
+    let twist = std::f64::consts::FRAC_PI_6;
+    let mut v = cadcraft_doc::NamedView { name: "Turned".into(), ..Default::default() };
+    (v.height, v.width, v.twist) = (10.0, 10.0, twist);
+    s.doc_mut().unwrap().views.push(v);
+    s.cmdline("(setq a (cdr (assoc 50 (entget (tblobjname \"VIEW\" \"Turned\")))))").unwrap();
+    assert!((s.lisp_var("A").as_number().unwrap() - twist).abs() < 1e-9);
+}
 
 #[test]
 fn entmake_style_creates_the_text_style() {
@@ -149,4 +197,57 @@ fn entmake_style_duplicate_leaves_clean_drawing_unmodified() {
     assert!(s.lisp_var("R").is_nil());
     assert_eq!(s.lisp_var("M").as_number(), Some(0.0));
     assert!(!s.state().unwrap().is_dirty());
+}
+
+/// The record `tblsearch` and `tblnext` give of a style holds what `entmake` reads, so a renamed
+/// copy of it makes the same style (#4474).
+#[test]
+fn a_style_record_with_a_new_name_makes_the_same_style() {
+    use cadcraft_engine::doc::TextStyle;
+    let base = TextStyle { font: "romans.shx".into(), height: 2.5, width_factor: 0.8, ..TextStyle::default() };
+    let styles = [
+        TextStyle { name: "Plain".into(), ..base.clone() },
+        TextStyle { name: "Tall".into(), vertical: true, big_font: "gbcbig.shx".into(), ..base.clone() },
+        TextStyle { name: "Back".into(), backwards: true, oblique: 15f64.to_radians(), ..base.clone() },
+        TextStyle { name: "Over".into(), upside_down: true, oblique: (-20f64).to_radians(), ..base.clone() },
+        TextStyle { name: "Every".into(), vertical: true, backwards: true, upside_down: true, big_font: "bigfont.shx".into(), oblique: 0.3, ..base },
+    ];
+    let mut s = session();
+    s.doc_mut().unwrap().text_styles.extend(styles.iter().cloned());
+    // Every record of the table by name, as a routine that walks it with tblnext finds them.
+    s.cmdline(r#"(setq walked nil r (tblnext "STYLE" T))"#).unwrap();
+    s.cmdline(r#"(while r (setq walked (cons (cons (cdr (assoc 2 r)) r) walked) r (tblnext "STYLE")))"#).unwrap();
+    for style in styles {
+        let name = &style.name;
+        for (record, copy) in [
+            (format!(r#"(tblsearch "STYLE" "{name}")"#), format!("{name}Found")),
+            (format!(r#"(cdr (assoc "{name}" walked))"#), format!("{name}Walked")),
+        ] {
+            s.cmdline(&format!(r#"(setq r {record})"#)).unwrap();
+            s.cmdline(&format!(r#"(entmake (subst (cons 2 "{copy}") (assoc 2 r) r))"#)).unwrap();
+            let made = s.doc().unwrap().text_style(&copy).cloned();
+            assert_eq!(made, Some(TextStyle { name: copy, ..style.clone() }), "from {record}");
+        }
+    }
+}
+
+/// A style read from a file keeps its oblique angle as written; 345° is the slant of -15°, and
+/// its record gives that slant within ±180° so `entmake` takes it. So does one that rounding puts
+/// a hair past the ±85° limit (1885°).
+#[test]
+fn a_style_record_of_an_angle_past_a_half_turn_makes_the_same_slant() {
+    use cadcraft_engine::doc::TextStyle;
+    for (written, slant) in [(345.0_f64, -15.0_f64), (1885.0, 85.0), (-1885.0, -85.0)] {
+        let mut s = session();
+        s.doc_mut().unwrap().text_styles.push(TextStyle {
+            name: "Slant".into(),
+            font: "romans.shx".into(),
+            oblique: written.to_radians(),
+            ..TextStyle::default()
+        });
+        s.cmdline(r#"(setq r (tblsearch "STYLE" "Slant"))"#).unwrap();
+        s.cmdline(r#"(entmake (subst (cons 2 "SlantCopy") (assoc 2 r) r))"#).unwrap();
+        let made = s.doc().unwrap().text_style("SlantCopy").cloned().expect("the record makes a style");
+        assert!((made.oblique - slant.to_radians()).abs() < 1e-12, "{written}: {}", made.oblique);
+    }
 }
