@@ -454,6 +454,9 @@ impl RadiusM {
 }
 
 impl Interactive for RadiusM {
+    fn holds_point(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "MEASUREGEOM"
     }
@@ -594,6 +597,9 @@ impl AngleM {
 }
 
 impl Interactive for AngleM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some() || self.vertex.as_ref().is_some_and(|v| !v.is_empty())
+    }
     fn name(&self) -> &'static str {
         "MEASUREGEOM"
     }

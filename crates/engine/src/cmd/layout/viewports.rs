@@ -626,7 +626,12 @@ impl MviewM {
 
 impl Interactive for MviewM {
     fn holds_point(&self) -> bool {
-        !matches!(self.stage, Stage::Object)
+        match &self.stage {
+            Stage::Object => false,
+            Stage::Polygon(pi) => !pi.vs.is_empty(),
+            Stage::Select { picked, .. } => !picked.is_empty(),
+            _ => true,
+        }
     }
     fn name(&self) -> &'static str {
         "MVIEW"

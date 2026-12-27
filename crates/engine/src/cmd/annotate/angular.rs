@@ -121,6 +121,9 @@ impl AngularM {
 }
 
 impl Interactive for AngularM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some() || self.arc.is_some() || !self.vertex_mode.is_empty()
+    }
     fn name(&self) -> &'static str {
         "DIMANGULAR"
     }
@@ -265,6 +268,9 @@ fn arc_part(arc: &cadcraft_geom::Arc, p: Vec2, q: Vec2) -> Option<cadcraft_geom:
 }
 
 impl Interactive for ArcLenM {
+    fn holds_point(&self) -> bool {
+        self.arc.is_some()
+    }
     fn name(&self) -> &'static str {
         "DIMARC"
     }

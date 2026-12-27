@@ -329,9 +329,9 @@ fn a_command_with_a_selected_object_ends_when_the_space_changes() {
     }
 }
 
-/// The viewport and table commands go on too, once a pick was used or found nothing.
+/// A command goes on too once a pick was used or found nothing, or Undo took back its point.
 #[test]
-fn a_viewport_or_table_command_that_keeps_no_pick_goes_on_when_the_space_changes() {
+fn a_command_that_keeps_no_pick_goes_on_when_the_space_changes() {
     let show = |s: &mut Session, name: &str| s.execute("layout.set", &serde_json::json!({ "name": name })).unwrap();
     let frozen = |s: &Session, name: &str| {
         let d = s.doc().unwrap();
@@ -355,13 +355,41 @@ fn a_viewport_or_table_command_that_keeps_no_pick_goes_on_when_the_space_changes
     s.script("\n").unwrap();
     assert!(s.running.is_none() && frozen(&s, "Layout1") && frozen(&s, "Layout2"), "VPLAYER ends");
 
-    for begun in ["TABLEDIT 900,900\n", "TABLEEXPORT 900,900\n", "VPCLIP 900,900\n", "MVIEW O 900,900\n"] {
+    for begun in [
+        "TABLEDIT 900,900\n",
+        "TABLEEXPORT 900,900\n",
+        "VPCLIP 900,900\n",
+        "MVIEW O 900,900\n",
+        "MVIEW OFF 900,900\n",
+        "MVIEW P 900,900 U\n",
+        "HATCH 900,900\n",
+        "AREA 900,900 U\n",
+        "STRETCH 900,900 U\n",
+        "DIMRADIUS 900,900\n",
+        "DIMANGULAR 900,900\n",
+        "DIMARC 900,900\n",
+        "DIMJOGGED 900,900\n",
+        "BREAK 900,900\n",
+        "BREAKATPOINT 900,900\n",
+        "ANGLE.MEASURE 900,900\n",
+        "RADIUS.MEASURE 900,900\n",
+        "PARALLEL.CHECK 900,900\n",
+        "GCPARALLEL 900,900\n",
+        "DCALIGNED 900,900\n",
+    ] {
         show(&mut s, "Layout1");
         s.script(begun).unwrap();
         show(&mut s, "Layout2");
         s.script("901,901\n").unwrap();
         assert!(s.running.is_some(), "{begun}: goes on");
         s.cancel();
+    }
+    for begun in ["MVIEW OFF 50,50\n", "MVIEW P 900,900\n"] {
+        show(&mut s, "Layout1");
+        s.script(begun).unwrap();
+        show(&mut s, "Layout2");
+        s.script("901,901\n").unwrap();
+        assert!(s.running.is_none(), "{begun}: ends");
     }
 }
 
@@ -464,6 +492,13 @@ fn a_command_with_a_point_ends_when_the_space_changes() {
         ("CIRCLE 5,5", "10\n"),
         ("RECTANG 5,5", "50,50\n"),
         ("MOVE L  5,5", "50,50\n"),
+        ("AREA 5,5", "50,50\n"),
+        ("HATCH O 5,5", "50,50\n"),
+        ("STRETCH 50,50", "-5,-5\n"),
+        ("BREAK 5,0", "8,0\n"),
+        ("DIMANGULAR 5,0", "50,50\n"),
+        ("PARALLEL.CHECK 5,0", "50,50\n"),
+        ("GCPARALLEL 5,0", "50,50\n"),
         // The point a modifier keeps is one of the command's too.
         ("LINE M2P 5,5", "50,50\n"),
         ("LINE FROM 5,5", "@50,50\n"),

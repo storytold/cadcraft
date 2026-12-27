@@ -718,6 +718,9 @@ pub(super) struct BreakM {
 }
 
 impl Interactive for BreakM {
+    fn holds_point(&self) -> bool {
+        self.obj.is_some()
+    }
     fn name(&self) -> &'static str {
         "BREAK"
     }
@@ -770,6 +773,9 @@ pub(super) struct BreakAtPointM {
 }
 
 impl Interactive for BreakAtPointM {
+    fn holds_point(&self) -> bool {
+        self.obj.is_some()
+    }
     fn name(&self) -> &'static str {
         "BREAKATPOINT"
     }

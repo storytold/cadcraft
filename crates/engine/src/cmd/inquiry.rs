@@ -1408,6 +1408,9 @@ impl AreaM {
 }
 
 impl Interactive for AreaM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty() || !self.pending.is_empty()
+    }
     fn name(&self) -> &'static str {
         if self.volume { "MEASUREGEOM" } else { "AREA" }
     }

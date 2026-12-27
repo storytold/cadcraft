@@ -441,6 +441,9 @@ impl GcM {
 }
 
 impl Interactive for GcM {
+    fn holds_point(&self) -> bool {
+        !self.picks.is_empty()
+    }
     fn name(&self) -> &'static str {
         "GEOMCONSTRAINT"
     }
@@ -667,6 +670,9 @@ impl DcM {
 const DC_KW: &[&str] = &["LInear", "Horizontal", "Vertical", "ALigned", "ANgular", "Radius", "Diameter"];
 
 impl Interactive for DcM {
+    fn holds_point(&self) -> bool {
+        !self.refs.is_empty()
+    }
     fn name(&self) -> &'static str {
         "DIMCONSTRAINT"
     }

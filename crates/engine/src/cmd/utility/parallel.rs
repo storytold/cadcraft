@@ -207,6 +207,9 @@ pub(super) struct ParallelM {
 }
 
 impl Interactive for ParallelM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some()
+    }
     fn name(&self) -> &'static str {
         "PARALLEL"
     }
