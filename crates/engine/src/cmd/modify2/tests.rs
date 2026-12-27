@@ -1376,8 +1376,66 @@ fn ncopy_picks_from_a_block_larger_than_the_cap() {
     let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "L".into(), ..Insert::default() })).unwrap();
     let r = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [0.5, 3.0] })).unwrap();
     assert_eq!(r["handles"].as_array().unwrap().len(), 1);
+    let copied = kind(&s, r["handles"][0].as_str().unwrap());
+    assert!(matches!(&copied, EntityKind::Line(l) if (l.a.y - 3.0).abs() < 1e-9), "{copied:?}");
     let err = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap_err().to_string();
     assert!(err.contains("nests too many objects"), "{err}");
+}
+
+/// In a stretched reference, a polyline with arcs is more than the cap on generated objects as
+/// pieces: picking a line next to it still copies the line, picking the polyline is refused, and
+/// the status line names the polyline, not its first piece.
+#[test]
+fn ncopy_pick_of_a_stretched_polyline_is_refused_only_for_its_own_pieces() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, Line, LwPolyline};
+    use cadcraft_geom::{PolyVertex, Vec3};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut b = Block::new("M");
+    let line = Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(1.0, 0.0, 0.0) };
+    b.entities.push(Entity::new(Handle(1), EntityKind::Line(line)));
+    let vertices = (0..MAX_GEN + 10).map(|i| PolyVertex { p: Vec2::new(i as f64, 100.0), bulge: 1.0, start_width: 0.0, end_width: 0.0 }).collect();
+    let poly = LwPolyline { vertices, closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+    b.entities.push(Entity::new(Handle(2), EntityKind::LwPolyline(poly)));
+    d.blocks.insert("M".into(), std::sync::Arc::new(b));
+    let at = Insert { block: "M".into(), scale: Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [1.0, 0.0], "delta": [0, -20] })).unwrap();
+    assert!(matches!(kind(&s, r["handles"][0].as_str().unwrap()), EntityKind::Line(_)));
+    let err = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [100.0, 50.0] })).unwrap_err().to_string();
+    assert!(err.contains("Too many objects"), "{err}");
+    // The same pick at the prompt: refused, then the line next to it, named as what it is.
+    s.cmdline("ncopy").unwrap();
+    let _ = s.input(crate::Input::Point(Vec2::new(100.0, 50.0)));
+    assert!(s.log.iter().any(|l| l.contains("Too many objects")), "{:?}", s.log);
+    assert!(!s.log.iter().any(|l| l.contains("Nested object")), "{:?}", s.log);
+    s.input(crate::Input::Point(Vec2::new(1.0, 0.0))).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Nested object: Line")), "{:?}", s.log);
+}
+
+/// An open polyline whose only bulge is on its last vertex has no arc: a stretched reference copies
+/// it whole, as one polyline, however many vertices it has.
+#[test]
+fn ncopy_keeps_an_open_polyline_without_an_arc_whole() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, LwPolyline};
+    use cadcraft_geom::{PolyVertex, Vec3};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let n = MAX_GEN + 2;
+    let vertices = (0..n)
+        .map(|i| PolyVertex { p: Vec2::new(i as f64, 0.0), bulge: if i + 1 == n { 1.0 } else { 0.0 }, start_width: 0.0, end_width: 0.0 })
+        .collect();
+    let poly = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+    let mut b = Block::new("O");
+    b.entities.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+    d.blocks.insert("O".into(), std::sync::Arc::new(b));
+    let at = Insert { block: "O".into(), scale: Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1);
+    assert!(matches!(kind(&s, r["handles"][0].as_str().unwrap()), EntityKind::LwPolyline(_)));
 }
 
 /// STRETCH against what AutoCAD 2024 stores for the same crossing window and displacement (5, 3)

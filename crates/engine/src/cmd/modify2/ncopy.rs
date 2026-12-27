@@ -2,7 +2,7 @@ use super::{
     Accept, Common, EntityKind, Handle, Input, Interactive, MAX_BLOCK_DEPTH, MAX_GEN, Mat3, Prompt, Result, Session, Step, Value, Vec2, bad, curves,
     json, other, point_param, push_entity, targets,
 };
-use crate::cmd::modify::{place_at, splits_when_stretched, stretched_pieces};
+use crate::cmd::modify::{arc_splits_when_stretched, place_at, stretched_pieces};
 use crate::snap::plan_z;
 
 // =====================================================================================
@@ -15,7 +15,50 @@ const MAX_VISITS: usize = 1_000_000;
 
 /// A nested object as its block reference draws it: more than one piece where the reference scales
 /// it unevenly and its own kind can't hold the result (a polyline with arcs).
-type Leaf = Vec<(Common, EntityKind)>;
+struct Leaf {
+    /// The type of the object in the block, which is what the user picked.
+    name: &'static str,
+    pieces: Vec<(Common, EntityKind)>,
+}
+
+impl Leaf {
+    fn distance(&self, p: Vec2) -> f64 {
+        self.pieces.iter().map(|(_, k)| curves::kind_distance(k, p)).fold(f64::INFINITY, f64::min)
+    }
+}
+
+/// What a walk of a block reference keeps, so that it never holds more than it will copy: every leaf
+/// for a whole copy, refused as soon as their pieces pass [`MAX_GEN`]; for a pick, the leaf nearest
+/// to the point so far (the first of equals).
+struct Found {
+    pick: Option<Vec2>,
+    leaves: Vec<Leaf>,
+    pieces: usize,
+    nearest: f64,
+}
+
+impl Found {
+    fn new(pick: Option<Vec2>) -> Self {
+        Found { pick, leaves: Vec::new(), pieces: 0, nearest: f64::INFINITY }
+    }
+    fn add(&mut self, leaf: Leaf) -> Result<()> {
+        if let Some(p) = self.pick {
+            let d = leaf.distance(p);
+            if self.leaves.is_empty() || d.total_cmp(&self.nearest).is_lt() {
+                self.nearest = d;
+                self.leaves = vec![leaf];
+            }
+            return Ok(());
+        }
+        // Exactly the cap is allowed.
+        self.pieces = self.pieces.saturating_add(leaf.pieces.len());
+        if self.pieces > MAX_GEN {
+            return Err(other("The block reference nests too many objects to copy."));
+        }
+        self.leaves.push(leaf);
+        Ok(())
+    }
+}
 
 /// Charge `n` more visits to the allowance; an error when that takes it past [`MAX_VISITS`] (a
 /// total of exactly [`MAX_VISITS`] is still allowed).
@@ -27,11 +70,12 @@ fn charge(visits: &mut usize, n: usize) -> Result<()> {
     Ok(())
 }
 
-/// The leaf objects of a block reference in world coordinates (nested references expanded). `z` is
-/// the height of the insertion point and the Z scale, as [`plan_z`] gives them; `None` leaves the
-/// heights as the block has them. An error when the nesting needs more than [`MAX_VISITS`] visits
-/// (each piece of a stretched object counts, charged before the pieces are made). The cap on
-/// generated objects is not checked here: it bounds what is copied, not what is looked through.
+/// The leaf objects of a block reference in world coordinates (nested references expanded), kept as
+/// `out` says. `z` is the height of the insertion point and the Z scale, as [`plan_z`] gives them;
+/// `None` leaves the heights as the block has them. An error when the nesting needs more than
+/// [`MAX_VISITS`] visits (each piece of a stretched object counts, charged before the pieces are
+/// made), or, for a whole copy, when the leaves hold more than [`MAX_GEN`] pieces. A pick is not
+/// refused for what it does not copy: the cap on pieces is the caller's to apply to the leaf it gets.
 fn nested_leaves(
     d: &cadcraft_doc::Drawing,
     ins: &cadcraft_doc::Insert,
@@ -39,7 +83,7 @@ fn nested_leaves(
     z: Option<(f64, f64)>,
     depth: usize,
     visits: &mut usize,
-    out: &mut Vec<Leaf>,
+    out: &mut Found,
 ) -> Result<()> {
     if depth >= MAX_BLOCK_DEPTH {
         return Ok(());
@@ -58,15 +102,20 @@ fn nested_leaves(
             }
             EntityKind::AttDef(_) => {}
             k => {
-                // A stretched polyline that splits makes at most one piece per vertex: charge those
-                // before making them, so the work is bounded and not paid for and then refused.
-                // Any other object is one piece.
+                // A polyline with an arc in use, under a stretch, splits; anything else is one piece.
+                let split = stretched
+                    && match &e.kind {
+                        EntityKind::LwPolyline(p) => arc_splits_when_stretched(p),
+                        _ => true,
+                    };
+                // Such a polyline makes at most one piece per vertex: charge those before making
+                // them, so the work is bounded and not paid for and then refused.
                 let most = match &e.kind {
-                    EntityKind::LwPolyline(p) if stretched && splits_when_stretched(p) => p.vertices.len().max(1),
+                    EntityKind::LwPolyline(p) if split => p.vertices.len().max(1),
                     _ => 1,
                 };
                 charge(visits, most - 1)?;
-                let mut pieces = stretched.then(|| stretched_pieces(e, &mm)).flatten().unwrap_or_else(|| {
+                let mut pieces = split.then(|| stretched_pieces(e, &mm)).flatten().unwrap_or_else(|| {
                     let mut copy = (**e).clone();
                     copy.kind.transform(&mm);
                     vec![copy]
@@ -75,24 +124,20 @@ fn nested_leaves(
                     pieces.iter_mut().for_each(|copy| place_at(z, b.base.z, k, copy));
                 }
                 charge(visits, pieces.len().saturating_sub(most))?;
-                out.push(pieces.into_iter().map(|copy| (copy.common, copy.kind)).collect());
+                out.add(Leaf { name: e.kind.type_name(), pieces: pieces.into_iter().map(|copy| (copy.common, copy.kind)).collect() })?;
             }
         }
     }
     Ok(())
 }
 
-fn leaves_of(s: &Session, h: Handle, visits: &mut usize) -> Result<Vec<Leaf>> {
+/// The leaves of block reference `h`: all of them, or with `pick` the one nearest to it, if any.
+fn leaves_of(s: &Session, h: Handle, visits: &mut usize, pick: Option<Vec2>) -> Result<Vec<Leaf>> {
     let e = curves::entity(s, h)?;
     let EntityKind::Insert(ins) = &e.kind else { return Err(other("Select a block reference.")) };
-    let mut out = Vec::new();
+    let mut out = Found::new(pick);
     nested_leaves(s.doc()?, ins, &Mat3::IDENTITY, plan_z(&e.common, ins, (0.0, 1.0)), 0, visits, &mut out)?;
-    Ok(out)
-}
-
-fn nearest_leaf(leaves: Vec<Leaf>, p: Vec2) -> Option<Leaf> {
-    let distance = |leaf: &Leaf| leaf.iter().map(|(_, k)| curves::kind_distance(k, p)).fold(f64::INFINITY, f64::min);
-    leaves.into_iter().min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    Ok(out.leaves)
 }
 
 fn place_copies(s: &mut Session, items: &[(Common, EntityKind)], delta: Vec2) -> Result<Vec<Handle>> {
@@ -109,18 +154,14 @@ fn place_copies(s: &mut Session, items: &[(Common, EntityKind)], delta: Vec2) ->
 
 pub(super) fn run_ncopy(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("ncopy", "`handle` (block reference) is required"))?;
-    let leaves = leaves_of(s, h, &mut 0)?;
-    let items: Vec<(Common, EntityKind)> = match point_param(p, "pick") {
-        Some(q) => nearest_leaf(leaves, q).unwrap_or_default(),
-        None => {
-            // A whole copy makes every piece of every leaf: refuse it past the cap on generated
-            // objects (exactly the cap is allowed) before any is placed.
-            if leaves.iter().map(Vec::len).fold(0usize, usize::saturating_add) > MAX_GEN {
-                return Err(other("The block reference nests too many objects to copy."));
-            }
-            leaves.into_iter().flatten().collect()
-        }
-    };
+    let pick = point_param(p, "pick");
+    let leaves = leaves_of(s, h, &mut 0, pick)?;
+    // A whole copy was kept to the cap on generated objects as it was collected; a pick copies the
+    // one leaf it chose, which must fit under the cap itself (exactly the cap is allowed).
+    if leaves.iter().any(|leaf| leaf.pieces.len() > MAX_GEN) {
+        return Err(other("Too many objects to copy."));
+    }
+    let items: Vec<(Common, EntityKind)> = leaves.into_iter().flat_map(|leaf| leaf.pieces).collect();
     if items.is_empty() {
         return Err(other("The block reference has no nested objects."));
     }
@@ -166,16 +207,14 @@ impl Interactive for NcopyM {
             return match i {
                 Input::Point(p) => {
                     let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
-                    let leaf = nearest_leaf(leaves_of(s, h, &mut self.visits)?, p).ok_or_else(|| other("Nothing nested there."))?;
+                    let leaf = leaves_of(s, h, &mut self.visits, Some(p))?.pop().ok_or_else(|| other("Nothing nested there."))?;
                     // The whole leaf fits under the cap on objects, or it is refused and the
                     // pieces picked so far stay as they are.
-                    if leaf.len() > MAX_GEN.saturating_sub(self.items.len()) {
+                    if leaf.pieces.len() > MAX_GEN.saturating_sub(self.items.len()) {
                         return Err(other("Too many objects to copy."));
                     }
-                    if let Some((_, kind)) = leaf.first() {
-                        s.echo(format!("Nested object: {}", kind.type_name()));
-                    }
-                    self.items.extend(leaf);
+                    s.echo(format!("Nested object: {}", leaf.name));
+                    self.items.extend(leaf.pieces);
                     Ok(Step::Continue)
                 }
                 Input::Keyword(_) => {

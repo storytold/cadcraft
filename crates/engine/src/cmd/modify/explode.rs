@@ -21,6 +21,13 @@ pub(crate) fn splits_when_stretched(p: &cadcraft_doc::LwPolyline) -> bool {
     p.vertices.iter().any(|v| v.bulge != 0.0) && p.const_width == 0.0 && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0)
 }
 
+/// Whether [`stretched_pieces`] splits polyline `p` and one of its arc segments is in use: an open
+/// polyline ignores the bulge of its last vertex, so with that alone it splits into lines only.
+pub(crate) fn arc_splits_when_stretched(p: &cadcraft_doc::LwPolyline) -> bool {
+    let used = if p.closed { p.vertices.len() } else { p.vertices.len().saturating_sub(1) };
+    splits_when_stretched(p) && p.vertices.iter().take(used).any(|v| v.bulge != 0.0)
+}
+
 /// The pieces of block object `be` placed by `m`, a transform that stretches unevenly (a block
 /// reference whose X and Y scales differ), where its own kind can't hold the result: a circle
 /// or an arc becomes an ellipse or an elliptical arc, a polyline with arc segments (and no
