@@ -78,12 +78,13 @@ pub(crate) fn close_palette(app: &mut CadApp) -> Result<Value, String> {
 }
 
 /// A picked file inside the host drawing's folder is attached by its relative path, so the
-/// project folder can move.
+/// project folder can move. A name that starts with a space keeps its full path: alone it would be
+/// read without the space, as another file.
 fn relative_to_host(app: &CadApp, picked: &str) -> String {
     let host = app.session.state().ok().and_then(|st| st.path.clone());
     let dir = host.as_deref().and_then(|h| std::path::Path::new(h).parent());
     match dir.and_then(|d| std::path::Path::new(picked).strip_prefix(d).ok()) {
-        Some(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
+        Some(rel) if !rel.as_os_str().is_empty() && !rel.to_string_lossy().starts_with(char::is_whitespace) => rel.to_string_lossy().into_owned(),
         _ => picked.to_string(),
     }
 }

@@ -835,3 +835,90 @@ fn a_world_file_outside_the_automation_folders_is_not_read() {
     s.execute("imageattach", &p).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Attach the file at `path` with the command line's defaults.
+fn attach_with_defaults(s: &mut Session, path: &str) {
+    use cadcraft_engine::Input;
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(path.to_string())).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    assert!(s.running.is_none(), "{} {:?}", s.prompt_text(), s.log);
+}
+
+/// The same file attached again shares the pixels the drawing holds, which every undo step keeps; a
+/// file that changed is read, and the user is told what that does to the images already attached.
+#[test]
+fn imageattach_shares_the_pixels_of_a_file_attached_before() {
+    use std::sync::Arc;
+    hooks();
+    let dir = folder("shared");
+    let file = dir.join("logo.png");
+    std::fs::write(&file, png()).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let mut s = Session::new();
+    attach_with_defaults(&mut s, &path);
+    let first = s.doc().unwrap().rasters.get(&path).unwrap().clone();
+    attach_with_defaults(&mut s, &path);
+    assert!(Arc::ptr_eq(&first, s.doc().unwrap().rasters.get(&path).unwrap()));
+    assert!(!s.log.iter().any(|l| l.contains("The file has changed")), "{:?}", s.log);
+
+    let other: Vec<u8> = (0..8u8).flat_map(|i| [i * 20, 0, 0, 255]).collect();
+    std::fs::write(&file, cadcraft_io::raster::encode_png(&Raster::new(4, 2, other).unwrap()).unwrap()).unwrap();
+    attach_with_defaults(&mut s, &path);
+    assert_ne!(first.rgba(), s.doc().unwrap().rasters.get(&path).unwrap().rgba());
+    assert!(s.log.iter().any(|l| l.contains("The file has changed")), "{:?}", s.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Enter at the rotation prompt is the 0 it shows: measured from ANGBASE, as 0 typed.
+#[test]
+fn imageattach_reads_the_default_angle_as_the_same_angle_typed() {
+    use cadcraft_engine::Input;
+    hooks();
+    let dir = folder("angbase");
+    let file = dir.join("logo.png");
+    std::fs::write(&file, png()).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let mut s = Session::new();
+    s.execute("setvar", &json!({ "name": "ANGBASE", "value": 90 })).unwrap();
+    attach_with_defaults(&mut s, &path);
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(path)).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Text("0".into())).unwrap();
+    let placed = images(&s);
+    let (entered, typed) = (&placed[0], &placed[1]);
+    assert!(typed.u.y > 0.0 && typed.u.x.abs() < 1e-9, "{typed:?}");
+    assert!((entered.u.x - typed.u.x).abs() < 1e-9 && (entered.u.y - typed.u.y).abs() < 1e-9, "{entered:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Backslashes separate folders everywhere: a new drawing keeps the path of the file that was read,
+/// and says when that is one it will not load again by itself.
+#[cfg(unix)]
+#[test]
+fn imageattach_in_a_new_drawing_keeps_the_path_of_the_file_it_read() {
+    hooks();
+    let dir = folder("backslash");
+    let file = dir.join("logo.png");
+    std::fs::write(&file, png()).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let mut s = Session::new();
+    attach_with_defaults(&mut s, &path.replace('/', "\\"));
+    assert!(!s.log.iter().any(|l| l.contains("network share")), "{:?}", s.log);
+    let drawing = dir.join("plan.dxf");
+    s.execute("saveas", &json!({ "path": drawing.to_string_lossy() })).unwrap();
+    let mut again = Session::new();
+    open(&mut again, &drawing);
+    let stored = images(&again).pop().unwrap().path;
+    assert!(again.doc().unwrap().rasters.get(&stored).is_some(), "{stored} {:?}", again.log);
+
+    // Two separators in front name another computer's share when a drawing says so.
+    let mut s = Session::new();
+    attach_with_defaults(&mut s, &format!("/{path}"));
+    assert!(s.log.iter().any(|l| l.contains("network share")), "{:?}", s.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}

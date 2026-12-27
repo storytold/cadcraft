@@ -142,3 +142,30 @@ fn without_a_picker_the_command_line_asks_for_the_file() {
     assert!(prompt.contains("Enter image file name"), "{prompt}");
     app.session.cancel();
 }
+
+/// A picked file whose name starts with a space, beside another without it: the picked one is
+/// attached, though its name alone would be read without the space.
+#[test]
+fn a_picked_name_that_starts_with_a_space_is_not_taken_for_another_file() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-space-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tall = cadcraft_io::raster::encode_png(&Raster::new(2, 6, vec![255; 48]).unwrap()).unwrap();
+    std::fs::write(dir.join("photo.png"), png()).unwrap();
+    std::fs::write(dir.join(" photo.png"), tall).unwrap();
+    let (mut app, _) = app(Some(dir.join(" photo.png").to_string_lossy().into_owned()));
+    app.session.state_mut().unwrap().path = Some(dir.join("plan.dxf").to_string_lossy().into_owned());
+    menus::activate(&mut app, "imageattach");
+    for _ in 0..3 {
+        app.session.input(cadcraft_engine::Input::Enter).unwrap();
+    }
+    let sizes: Vec<_> = app
+        .session
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some((i.size.x, i.size.y)) } else { None })
+        .collect();
+    assert_eq!(sizes, [(2.0, 6.0)], "{:?}", app.session.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}

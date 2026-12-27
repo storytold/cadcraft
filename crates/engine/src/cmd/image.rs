@@ -813,9 +813,16 @@ fn attach(s: &mut Session, path: &str, raster: Arc<Raster>, frame: Frame, wanted
         name: name.clone(),
         ..Image::default()
     };
-    s.doc_mut()?.rasters.insert(path, raster);
+    // The same picture again shares the pixels the drawing holds: undo steps keep every copy.
+    let held = s.doc()?.rasters.get(path).filter(|held| same_picture(held, &raster)).cloned();
+    s.doc_mut()?.rasters.insert(path, held.unwrap_or(raster));
     let handle = s.add_entity(EntityKind::Image(image))?;
     Ok(json!({ "name": name, "handle": handle.hex(), "path": path, "pixels": [w, h], "size": frame.size }))
+}
+
+/// Whether two images have the same size and pixels.
+fn same_picture(a: &Raster, b: &Raster) -> bool {
+    (a.width(), a.height()) == (b.width(), b.height()) && a.rgba() == b.rgba()
 }
 
 /// An image's place in the drawing.
@@ -845,7 +852,7 @@ fn check_unchanged(s: &Session, path: &str) -> Result<()> {
         return Ok(());
     }
     let now = read_file(path, host, Some(&Mutex::new(1))).and_then(|bytes| decode(&bytes)).map_err(|e| bad(ID, format!("{path}: {e}")))?;
-    if (now.width(), now.height()) == (loaded.width(), loaded.height()) && now.rgba() == loaded.rgba() {
+    if same_picture(&now, loaded) {
         return Ok(());
     }
     Err(bad(ID, format!("{path}: the file has changed since this drawing loaded it; save the drawing and open it again, then attach the image")))
@@ -1025,11 +1032,17 @@ impl Interactive for ImageM {
                 // A drawing without a folder yet found a relative name in the working folder:
                 // it keeps the full path, which still names that file once the drawing is saved.
                 let path = match s.state()?.path.as_ref() {
-                    None if std::path::Path::new(&path).is_relative() => {
-                        std::path::absolute(&path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(path)
+                    None => {
+                        let read = super::blocks::xref::load::chosen_path(&path, None);
+                        if read.is_absolute() { path } else { std::path::absolute(&read).map(|p| p.to_string_lossy().into_owned()).unwrap_or(path) }
                     }
                     _ => path,
                 };
+                // Drawings don't make the app contact another computer by themselves.
+                let host = s.state()?.path.as_ref().map(std::path::PathBuf::from);
+                if crate::doc_path::resolve(&path, host.as_deref()) == Err(crate::doc_path::Refused::Network) {
+                    s.echo("This image is on a network share. Save the drawing on the same share, or the image will not load when the drawing is opened again.");
+                }
                 self.file = Some((path, raster));
                 self.stage = Stage::Point;
             }
@@ -1075,16 +1088,22 @@ impl Interactive for ImageM {
                             return Ok(Step::Continue);
                         }
                     },
-                    Input::Enter => 0.0,
+                    // The default, as 0 typed: from ANGBASE, in the UCS.
+                    Input::Enter => s.angle_settings().direction("0").unwrap_or(0.0),
                     _ => return Ok(Step::Continue),
                 };
                 let Some((path, raster)) = self.file.clone() else { return Ok(Step::Cancel) };
                 let place = Placement { at, rotation, width: self.width.unwrap_or(1.0) };
+                // One path is one picture in a drawing, as when it opens again.
+                let replaces = s.doc()?.rasters.get(&path).is_some_and(|held| !same_picture(held, &raster));
                 // Refused: reported, and the scale asked again rather than the command ended.
                 let placed = place.frame(f64::from(raster.width()), f64::from(raster.height()));
                 if let Err(e) = placed.and_then(|frame| attach(s, &path, raster, frame, None)) {
                     self.stage = Stage::Scale;
                     return report(s, e);
+                }
+                if replaces {
+                    s.echo("The file has changed: the images already attached from it show the new picture too.");
                 }
                 return Ok(Step::Done);
             }
