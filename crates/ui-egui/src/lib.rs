@@ -818,6 +818,28 @@ impl CadApp {
         self.start_or_error(name);
     }
 
+    /// Start the command `name` the drawing's LISP defines, for the shortcut a user gave it. In a
+    /// drawing that doesn't define it, nothing runs or is cancelled and the command line says why.
+    /// `false` when the routine did not start.
+    pub(crate) fn start_lisp(&mut self, name: &str) -> bool {
+        // An expression still being worked out comes first: it can define the command, or drop it.
+        self.session.lisp_settle_answer();
+        if !self.session.defines_lisp_command(name) {
+            self.session.echo(crate::tf!("{command} is not defined in this drawing. Load its LISP file first.", command = name.to_ascii_uppercase()));
+            return false;
+        }
+        // As for any command started: a paste still waiting for the clipboard is dropped.
+        if !self.paste.running {
+            self.paste.cancel();
+        }
+        self.sync_bars();
+        let started = self.session.start_lisp(name);
+        if let Err(e) = &started {
+            self.session.echo(e.to_string());
+        }
+        started.is_ok()
+    }
+
     /// [`CadApp::start`], also returning the error echoed when the command is refused.
     fn start_or_error(&mut self, name: &str) -> Option<String> {
         // A LISP `c:` command beats the alias a dialog or clipboard route would take (also for a
@@ -850,18 +872,13 @@ impl CadApp {
     }
 
     /// Run again what Repeat offers. A routine of the drawing goes to the engine as it is: one
-    /// named like an app command (`c:ui.quit`, run as `_ui.quit`) must not reach the app's handler.
+    /// named like an app command (`c:ui.quit`, run as `_ui.quit`) must not reach the app's handler,
+    /// and one named like a built-in command (run by its shortcut) must not start that command.
     pub(crate) fn repeat(&mut self, name: &str) {
-        let routine = cadcraft_engine::cmd::find_command(name).is_none() && self.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name));
-        if !routine {
-            return self.start(name);
-        }
-        if !self.paste.running {
-            self.paste.cancel();
-        }
-        self.sync_bars();
-        if let Err(e) = self.session.start(name) {
-            self.session.echo(e.to_string());
+        if self.session.repeat_routine() == Some(name) {
+            self.start_lisp(name);
+        } else {
+            self.start(name);
         }
     }
 
@@ -884,6 +901,7 @@ impl CadApp {
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
+            && self.session.repeat_routine().is_none()
             && let Some(name) = self.session.repeat_command().map(str::to_string)
             && (arraydlg::owns_repeat(&name) || (name == "imageadjust" && imagedlg::owns_repeat(self)))
         {
@@ -1351,15 +1369,36 @@ impl CadApp {
     /// picker, a dropped file). Runs OPEN with `{data, name}` as [`Self::open_path`] runs it with
     /// `{path}`; failures show on the command line and in the status bar.
     pub fn open_bytes(&mut self, name: &str, bytes: &[u8]) {
+        self.open_contents(name, bytes);
+    }
+
+    /// [`Self::open_bytes`] for a drawing whose file the host stores under `name` (on the web, the
+    /// page embedding the app): that is the drawing's own file, so Save writes it again instead of
+    /// asking for a name as for a drawing that has none, or that was imported from a PDF.
+    pub fn open_host_bytes(&mut self, name: &str, bytes: &[u8]) {
+        if let Some(i) = self.open_contents(name, bytes)
+            && cadcraft_engine::cmd::file::keeps_file(name, bytes)
+            && let Some(doc) = self.session.docs.get_mut(i)
+        {
+            doc.path = Some(name.to_string());
+        }
+    }
+
+    /// Open a file from its contents; the index of the drawing it opened as, if it did.
+    fn open_contents(&mut self, name: &str, bytes: &[u8]) -> Option<usize> {
         if let Some(e) = Self::open_size_error(name, bytes.len() as u64) {
-            return self.open_failed(e);
+            self.open_failed(e);
+            return None;
         }
         if is_lisp_file(name) {
-            return self.load_lisp(name, &String::from_utf8_lossy(bytes));
+            self.load_lisp(name, &String::from_utf8_lossy(bytes));
+            return None;
         }
         let data = cadcraft_engine::cmd::file::base64_encode(bytes);
         let r = self.run("open", json!({ "data": data, "name": name }));
+        let index = r.as_ref().ok().and_then(|v| v.get("index")).and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
         self.opened(r);
+        index
     }
 
     /// Report a file that could not be opened before OPEN ran (unreadable, too large) as a failed

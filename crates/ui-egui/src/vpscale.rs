@@ -34,7 +34,7 @@ pub const RATIOS: &[(&str, f64)] = &[
     ("100:1", 100.0),
 ];
 
-/// Architectural scales for imperial drawings (paper inches per model inch).
+/// Architectural scales for sheets in inches (paper inches per model inch).
 pub const ARCHITECTURAL: &[(&str, f64)] = &[
     ("1/128\" = 1'-0\"", 1.0 / 1536.0),
     ("1/64\" = 1'-0\"", 1.0 / 768.0),
@@ -54,7 +54,7 @@ pub const ARCHITECTURAL: &[(&str, f64)] = &[
     ("1'-0\" = 1'-0\"", 1.0),
 ];
 
-/// Engineering (civil) scales for imperial drawings: one paper inch per tens of model feet.
+/// Engineering (civil) scales for sheets in inches: one paper inch per tens of model feet.
 pub const ENGINEERING: &[(&str, f64)] = &[
     ("1\" = 10'-0\"", 1.0 / 120.0),
     ("1\" = 20'-0\"", 1.0 / 240.0),
@@ -65,7 +65,7 @@ pub const ENGINEERING: &[(&str, f64)] = &[
     ("1\" = 100'-0\"", 1.0 / 1200.0),
 ];
 
-/// The scales offered for a drawing: ratios, plus architectural and engineering scales when it is imperial.
+/// The scales offered on a sheet: ratios, plus architectural and engineering scales when it is in inches.
 pub fn scales(metric: bool) -> Vec<(&'static str, f64)> {
     let mut v = RATIOS.to_vec();
     if !metric {
@@ -111,11 +111,19 @@ pub fn target(app: &CadApp) -> Option<(Handle, Viewport)> {
     }
 }
 
+/// Whether the shown layout's sheet is in millimetres: its page setup says, and MEASUREMENT only
+/// where that leaves it open.
+fn metric(app: &CadApp) -> bool {
+    let Ok(st) = app.session.state() else { return false };
+    let page = st.space.layout().and_then(|n| st.doc.layout(n)).map(|l| &l.page);
+    page.is_some_and(|p| cadcraft_render::paper::page_unit_mm(&st.doc, p) == 1.0)
+}
+
 /// Draw the scale list and lock toggle ending at `right`; returns their left edge.
 pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let Some((h, vp)) = target(app) else { return right };
     let t = Tokens::get();
-    let metric = app.session.doc().is_ok_and(|d| cadcraft_render::paper::paper_unit_mm(d) == 1.0);
+    let metric = metric(app);
     let scale = if vp.view_height > 0.0 { vp.height / vp.view_height } else { 0.0 };
     let p = ui.painter().clone();
     // Lock toggle.
@@ -181,6 +189,20 @@ mod tests {
         assert_eq!(label(3.0, true), "3:1");
         assert_eq!(label(f64::NAN, true), "?");
         assert_eq!(label(0.0, true), "?");
+    }
+
+    /// The scale names follow the layout's own paper units, not MEASUREMENT (#1826).
+    #[test]
+    fn scale_names_follow_the_sheets_units() {
+        for (imperial, units, metric_sheet) in [(true, Some("mm"), true), (false, Some("inches"), false), (true, None, false), (false, None, true)] {
+            let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+            app.session.execute("new", &json!({ "metric": !imperial })).unwrap();
+            if let Some(u) = units {
+                app.session.execute("pagesetup", &json!({ "layout": "Layout1", "paperUnits": u })).unwrap();
+            }
+            app.session.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+            assert_eq!(metric(&app), metric_sheet, "imperial {imperial}, paper units {units:?}");
+        }
     }
 
     #[test]
