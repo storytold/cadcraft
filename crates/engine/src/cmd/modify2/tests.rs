@@ -1325,6 +1325,39 @@ fn ncopy_charges_every_nested_visit() {
     assert!(err.contains("nests too many objects"), "{err}");
 }
 
+/// NCOPY copies up to the cap on generated objects, counting the pieces of a stretched polyline, and
+/// refuses past it instead of copying more.
+#[test]
+fn ncopy_counts_pieces_against_the_cap() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, LwPolyline};
+    use cadcraft_geom::PolyVertex;
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    // A closed polyline with four arc segments: four pieces under a stretched insertion.
+    let vertex = |x: f64| PolyVertex { p: Vec2::new(x, 0.0), bulge: 1.0, start_width: 0.0, end_width: 0.0 };
+    let mut b = Block::new("P");
+    let poly =
+        LwPolyline { vertices: (0..4).map(|i| vertex(f64::from(i))).collect(), closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+    b.entities.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+    d.blocks.insert("P".into(), std::sync::Arc::new(b));
+    let mut copy = |n: usize| {
+        let mut outer = Block::new("O");
+        for i in 0..n {
+            let ins = Insert { block: "P".into(), ..Insert::default() };
+            outer.entities.push(Entity::new(Handle(10 + i as u64), EntityKind::Insert(ins)));
+        }
+        let d = s.doc_mut().unwrap();
+        d.blocks.insert("O".into(), std::sync::Arc::new(outer));
+        let at = Insert { block: "O".into(), scale: cadcraft_geom::Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+        s.execute("ncopy", &json!({ "handle": h.hex() }))
+    };
+    assert_eq!(copy(MAX_GEN / 4).unwrap()["handles"].as_array().unwrap().len(), MAX_GEN);
+    let err = copy(MAX_GEN / 4 + 1).unwrap_err().to_string();
+    assert!(err.contains("nests too many objects"), "{err}");
+}
+
 /// STRETCH against what AutoCAD 2024 stores for the same crossing window and displacement (5, 3)
 /// (black-box: synthetic objects in accoreconsole, read back with `entget`): the ends of an arc
 /// that are inside move and the arc keeps its height (bulge × chord / 2), as does a polyline arc
