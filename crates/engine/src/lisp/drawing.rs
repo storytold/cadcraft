@@ -1241,7 +1241,7 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
         return Value::Nil;
     }
     // A layer a member's XDATA names can have gone since it was listed (its xref detached).
-    if ents.iter().any(|e| crate::cmd::unusable_xdata_layer(d, &e.common.xdata, &[]).is_some()) {
+    if ents.iter().any(|e| crate::cmd::gone_xdata_layer(d, &e.common.xdata)) {
         return Value::Nil;
     }
     for mut e in ents {

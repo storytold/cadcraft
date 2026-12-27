@@ -175,6 +175,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         return Err(bad("insert", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
+    let own_layers = d.layers.len();
     merge_tables(&mut d, src);
     // With `only_needed` the other blocks of the file are not copied at all.
     let need = only_needed.then(|| needed_blocks(src, src.model.iter().map(AsRef::as_ref)));
@@ -209,6 +210,8 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     super::roomtag::check_transferred_blocks(&d, "insert", renames.exact.values().chain(std::iter::once(&name)))?;
     if only_needed {
         drop_unused_new(&mut d, &before, &name);
+        // What XDATA alone names doesn't come beside a layer of this drawing spelled otherwise.
+        crate::cmd::drop_xdata_respellings(&mut d, own_layers, &[]);
     }
     // After the unused blocks are gone, so a dropped block leaves no copied dictionary behind.
     copied.retain(|b| d.block(&b.to).is_some());
@@ -236,23 +239,26 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
 /// dropped can name one.
 fn restore_xdata_layers(d: &mut Drawing, src: &Drawing) {
     let named = d.xdata_layers();
-    // Each name once, whatever the case of its letters, without a scan of the table for each.
+    // Each name once, without a scan of a table for each; a layer's whatever the case of its letters.
     let mut have: HashSet<String> = d.layers.iter().map(|l| name_key(&l.name)).collect();
+    let mut types: HashSet<String> = d.linetypes.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    let mut styles: HashSet<String> = d.text_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     // In the source's order, so the table is the same every time.
     for l in src.layers.iter().filter(|l| named.contains(&l.name.to_ascii_lowercase())) {
         if !have.insert(name_key(&l.name)) {
             continue;
         }
-        if d.linetype(&l.linetype).is_none()
+        if !types.contains(&l.linetype.to_ascii_lowercase())
             && let Some(t) = src.linetype(&l.linetype)
         {
             for style in t.pattern.iter().filter_map(|e| e.style.as_deref()) {
-                if d.text_style(style).is_none()
-                    && let Some(s) = src.text_style(style)
+                if let Some(s) = src.text_style(style)
+                    && styles.insert(style.to_ascii_lowercase())
                 {
                     d.text_styles.push(s.clone());
                 }
             }
+            types.insert(l.linetype.to_ascii_lowercase());
             d.linetypes.push(t.clone());
         }
         d.layers.push(l.clone());
@@ -819,11 +825,28 @@ mod tests {
             kind: "XRECORD".into(),
             tags: vec![tag(5, "61"), tag(330, "60"), tag(1001, "DEMOAPP"), tag(1003, "étage")],
         });
-        let mut s = Session::new();
-        s.doc_mut().unwrap().ensure_layer("Étage");
-        define_from(&mut s, &src, "Part", true, None).unwrap();
-        let d = s.doc().unwrap();
-        assert!(d.layer("Étage").is_some() && d.layer("étage").is_none());
+        // Named by an object's own XDATA too, which keeps a layer through the dropping of unused ones.
+        for own in [false, true] {
+            let mut src = src.clone();
+            if own {
+                src.model.modify_each(|_| Some(()), |e, ()| e.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "étage")]);
+                src.blocks.insert(
+                    "Kept".into(),
+                    Arc::new({
+                        let mut b = Block::new("Kept");
+                        let mut line = Entity::new(Handle(0x70), reference(0, "Nothing").kind);
+                        line.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "étage")];
+                        b.entities.push(line);
+                        b
+                    }),
+                );
+            }
+            let mut s = Session::new();
+            s.doc_mut().unwrap().ensure_layer("Étage");
+            define_from(&mut s, &src, "Part", true, None).unwrap();
+            let d = s.doc().unwrap();
+            assert!(d.layer("Étage").is_some() && d.layer("étage").is_none(), "{own}");
+        }
     }
 
     /// Block names are case-insensitive, so `*u1` is the file's `*U1` and takes its new name.

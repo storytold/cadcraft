@@ -124,22 +124,58 @@ fn run_list(s: &mut Session, _p: &Value) -> Result<Value> {
 /// Lower-case names of layers that have objects on them (model, layouts and block definitions),
 /// or that proxy graphics draw on: AutoCAD keeps those too.
 pub fn used_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String> {
+    let mut set = object_layers(d);
+    set.extend(d.xdata_layers());
+    set
+}
+
+/// [`used_layers`] without the ones only XDATA names.
+fn object_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String> {
     let mut set = std::collections::HashSet::new();
     let ents = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
     for e in ents.take(5_000_000) {
-        if !set.contains(&e.common.layer.to_ascii_lowercase()) {
-            set.insert(e.common.layer.to_ascii_lowercase());
-        }
-        // An attribute can sit on a layer of its own.
-        for layer in super::blocks::object_attribs(e).iter().filter_map(|a| a.props.layer.as_ref()) {
-            set.insert(layer.to_ascii_lowercase());
-        }
-        if let EntityKind::Unknown(u) = &e.kind {
-            set.extend(u.graphics.iter().map(|g| g.common.layer.to_ascii_lowercase()));
-        }
+        note_layers(e, &mut set);
     }
-    set.extend(d.xdata_layers());
     set
+}
+
+/// Add the lower-case names of the layers `e` draws on to `set`.
+fn note_layers(e: &cadcraft_doc::Entity, set: &mut std::collections::HashSet<String>) {
+    if !set.contains(&e.common.layer.to_ascii_lowercase()) {
+        set.insert(e.common.layer.to_ascii_lowercase());
+    }
+    // An attribute can sit on a layer of its own.
+    for layer in super::blocks::object_attribs(e).iter().filter_map(|a| a.props.layer.as_ref()) {
+        set.insert(layer.to_ascii_lowercase());
+    }
+    if let EntityKind::Unknown(u) = &e.kind {
+        set.extend(u.graphics.iter().map(|g| g.common.layer.to_ascii_lowercase()));
+    }
+}
+
+/// Of the layers a copy added after the first `before`, take out each one that only XDATA names
+/// and that spells an earlier layer with letters of another case. `coming` are the objects about
+/// to be added.
+pub(crate) fn drop_xdata_respellings(d: &mut cadcraft_doc::Drawing, before: usize, coming: &[cadcraft_doc::Entity]) {
+    if d.layers.len() <= before {
+        return;
+    }
+    let mut on = object_layers(d);
+    for e in coming {
+        note_layers(e, &mut on);
+    }
+    let mut keys: std::collections::HashSet<String> = d.layers.iter().take(before).map(|l| cadcraft_doc::name_key(&l.name)).collect();
+    let mut at = 0;
+    d.layers.retain(|l| {
+        at += 1;
+        at <= before || keys.insert(cadcraft_doc::name_key(&l.name)) || on.contains(&l.name.to_ascii_lowercase())
+    });
+}
+
+/// Whether `xdata` names a layer the drawing has lacked a way to make since it was accepted: one
+/// that has gone and is no layer name.
+pub(crate) fn gone_xdata_layer(d: &cadcraft_doc::Drawing, xdata: &[cadcraft_doc::RawTag]) -> bool {
+    cadcraft_doc::xdata_layer_names(xdata).any(|n| !can_make(n) && d.layer(n).is_none())
 }
 
 /// Whether a layer can be made for the XDATA layer name `name`.

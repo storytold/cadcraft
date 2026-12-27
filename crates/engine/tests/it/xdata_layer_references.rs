@@ -633,3 +633,32 @@ fn endblk_makes_no_second_spelling_of_a_members_layer() {
     assert!(d.block("BL").is_some(), "{result}");
     assert_eq!(floors(d), ["Étage"], "{result}");
 }
+
+#[test]
+fn endblk_keeps_the_block_when_the_layer_was_made_in_other_letters_meanwhile() {
+    codec();
+    let mut s = Session::new();
+    let begin = r#"(entmake '((0 . "BLOCK") (2 . "BL") (70 . 0) (10 0 0 0)))
+        (entmake '((0 . "LINE") (10 0 0 0) (11 5 0 0) (-3 ("DEMOAPP" (1003 . "étage")))))"#;
+    s.execute("lisp", &json!({ "code": begin })).unwrap();
+    s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    let result = s.execute("lisp", &json!({ "code": r#"(entmake '((0 . "ENDBLK")))"# })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.block("BL").is_some(), "{result}");
+    assert_eq!(floors(d), ["Étage"], "{result}");
+}
+
+#[test]
+fn a_paste_brings_no_second_spelling_for_xdata() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "étage" })).unwrap();
+    let h = line(&mut s);
+    name_layer(&mut s, &h, "étage");
+    s.execute("copyclip", &json!({ "handles": [h] })).unwrap();
+    s.execute("new", &json!({})).unwrap();
+    s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    s.execute("pasteclip", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.model.iter().count(), 1);
+    assert_eq!(floors(d), ["Étage"]);
+}

@@ -402,6 +402,7 @@ fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
 fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> Renames {
     use crate::cmd::merge::merge_named as add;
     let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    let own_layers = d.layers.len();
     add(&mut d.layers, &defs.layers, |l| &l.name);
     add(&mut d.linetypes, &defs.linetypes, |l| &l.name);
     add(&mut d.text_styles, &defs.text_styles, |t| &t.name);
@@ -429,6 +430,7 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> Renames {
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
     }
+    super::drop_xdata_respellings(d, own_layers, ents);
     // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
     super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
     renames
