@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
+use cadcraft_engine::cmd::file::{IoHooks, set_dwg_compat_lost, set_io};
 use cadcraft_engine::doc::foreign::Foreign;
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, RawTag, Space, Unknown};
 use serde_json::json;
@@ -169,6 +169,40 @@ fn save_as_from_the_dwg_warning_suggests_dxf_and_leaves_the_default() {
     assert_eq!(app.ui.save_format, cadcraft_ui_egui::SaveFormat::Dwg);
     assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL, "cancelling the dialog writes nothing");
     cleanup(&path);
+}
+
+/// Once a save lost nothing the file has it all again, as after an undo.
+#[test]
+fn a_loss_agreed_to_is_asked_again_after_a_save_without_one() {
+    let (mut app, path) = opened("undone", &[]);
+    let add = |app: &mut CadApp| app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), unknown("MLINE")).unwrap();
+    let h = add(&mut app);
+    menus::activate(&mut app, "qsave");
+    app.answer_save_loss(Choice::SaveAnyway);
+    app.session.doc_mut().unwrap().remove_entity(h).unwrap();
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_loss.is_none());
+    add(&mut app);
+    menus::activate(&mut app, "qsave");
+    assert_eq!(app.save_loss.as_ref().map(Pending::summary).as_deref(), Some("1 MLINE"));
+    cleanup(&path);
+}
+
+/// DXF doesn't keep what is in the cells of a table either, so the question doesn't lead there.
+#[test]
+fn save_as_from_a_warning_about_a_table_keeps_the_default_format() {
+    use cadcraft_ui_egui::saveas::FileType;
+    set_dwg_compat_lost(|d, _| d.layers.by_name("TABLE").map(|_| ("table block".to_string(), 1)).into_iter().collect());
+    for (types, summary, suggested) in [(&[][..], "1 table block", FileType::Dwg), (&["MLINE"][..], "1 MLINE, 1 table block", FileType::Dxf)] {
+        let (mut app, path) = opened("table", types);
+        app.run("layer.new", json!({ "name": "TABLE" })).unwrap();
+        app.run("ui.saveformat", json!({ "format": "dwg" })).unwrap();
+        menus::activate(&mut app, "qsave");
+        assert_eq!(app.save_loss.as_ref().map(Pending::summary).as_deref(), Some(summary));
+        app.answer_save_loss(Choice::SaveAs);
+        assert_eq!(app.saveas.as_ref().unwrap().file_type, suggested);
+        cleanup(&path);
+    }
 }
 
 /// Type names come from the file: however many, however long, the warning stays readable.

@@ -1043,3 +1043,106 @@ fn an_object_with_other_cells_in_its_rows_is_left_out() {
         assert_eq!(texts(&back), ["alpha", "beta", "NEW", "delta"]);
     }
 }
+
+/// What a save says it leaves out is what the file has no more (#5239).
+#[test]
+fn the_fields_and_blocks_a_save_leaves_out_are_counted() {
+    fn add_row(t: &mut Table, at: usize) {
+        t.origin_mut().rows.insert(at, None);
+        t.row_heights.insert(at, 0.4);
+        t.cells.insert(at, vec![cell(""), cell("")]);
+    }
+    fn delete_row(t: &mut Table, at: usize) {
+        t.origin_mut().rows.remove(at);
+        t.row_heights.remove(at);
+        t.cells.remove(at);
+    }
+    fn delete_column(t: &mut Table, at: usize) {
+        t.origin_mut().columns.remove(at);
+        t.col_widths.remove(at);
+        t.cells.iter_mut().for_each(|row| _ = row.remove(at));
+    }
+    // The second row of rich has a field in its first cell and a block in the other one. With what
+    // the user took out of the table.
+    type Case = (&'static str, fn(&mut Table), [usize; 2]);
+    let cases: [Case; 10] = [
+        ("nothing", |_| (), [0, 0]),
+        ("another text", |t| t.cells[0][0].text = "NEW".into(), [0, 0]),
+        ("a row at the end", |t| add_row(t, 2), [0, 0]),
+        ("a row at the top", |t| add_row(t, 0), [0, 0]),
+        ("without the first row", |t| delete_row(t, 0), [0, 0]),
+        ("without the second row", |t| delete_row(t, 1), [1, 1]),
+        ("without the first column", |t| delete_column(t, 0), [1, 0]),
+        (
+            "the first row replaced",
+            |t| {
+                delete_row(t, 0);
+                add_row(t, 0);
+            },
+            [0, 0],
+        ),
+        (
+            "the second row moved up",
+            |t| {
+                delete_row(t, 0);
+                add_row(t, 1);
+            },
+            [0, 0],
+        ),
+        (
+            "a row, and a text in place of the field",
+            |t| {
+                t.cells[1][0].text = "NEW".into();
+                add_row(t, 2);
+            },
+            [1, 0],
+        ),
+    ];
+    let merged = {
+        let mut d = rich();
+        edit(&mut d, |t| t.cells[1][0].merged = Some((1, 2)));
+        saved(&d)
+    };
+    let count = |d: &Drawing| match object(d, "TABLECONTENT") {
+        Some(_) => ["2", "4"].map(|kind| kinds(d).iter().filter(|k| **k == kind).count()),
+        None => [0, 0],
+    };
+    let was = rich();
+    assert_eq!((count(&was), count(&merged)), ([1, 1], [1, 1]));
+    // As the command does it: the text of merged cells moves on with their first column.
+    let first_column: fn(&mut Table) = |t| {
+        t.cells[1][1].text = t.cells[1][0].text.clone();
+        delete_column(t, 0);
+    };
+    let cases = cases.map(|(what, change, out)| (&was, what, change, out)).into_iter();
+    let cases = cases.chain([(&merged, "merged cells without their first column", first_column, [0, 0])]);
+    let mut warned = 0;
+    for (was, what, change, taken_out) in cases {
+        let mut d = was.clone();
+        edit(&mut d, change);
+        type Lost = fn(&Drawing, cadcraft_io::Version) -> std::collections::BTreeMap<String, usize>;
+        for (name, lost) in [("saved.dxf", cadcraft_io::dxf_compat_lost as Lost), ("saved.dwg", cadcraft_io::dwg_compat_lost)] {
+            let lost = lost(&d, cadcraft_io::save_version(&d));
+            let said = ["table field", "table block"].map(|kind| lost.get(kind).copied().unwrap_or(0));
+            let left = count(&again(&d, name));
+            assert_eq!([0, 1].map(|i| said[i] + taken_out[i] + left[i]), [1, 1], "{what}, {name}: {lost:?}");
+            warned += usize::from(!lost.is_empty());
+        }
+    }
+    assert!(warned > 0);
+}
+
+/// A file can say that every cell reaches over all the others, in a table with most rows taken out.
+#[test]
+fn merged_cells_of_any_size_are_looked_at_once() {
+    let mut d = reopened();
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    for kept in f.tables.values_mut() {
+        let t = &mut std::sync::Arc::make_mut(kept).table;
+        let wide = TableCell { merged: Some((u32::MAX, u32::MAX)), ..cell("") };
+        t.cells = vec![vec![wide; 100]; 10_000];
+        (t.row_heights, t.col_widths) = (vec![0.4; 10_000], vec![2.0; 100]);
+    }
+    edit(&mut d, |t| (t.origin_mut().rows, t.origin_mut().columns) = (vec![Some(0), Some(9_999)], vec![Some(0), Some(99)]));
+    assert!(cadcraft_io::dxf_compat_lost(&d, cadcraft_io::save_version(&d)).is_empty());
+}

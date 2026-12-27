@@ -17,7 +17,7 @@ use egui::{RichText, vec2};
 use serde_json::{Value, json};
 
 use cadcraft_engine::autosave::isavebak;
-use cadcraft_engine::cmd::file::{Version, backup_path, drawing_version, loss_on_save, save_keeps_current};
+use cadcraft_engine::cmd::file::{Version, backup_path, drawing_version, in_table, loss_on_save, save_keeps_current};
 
 use crate::CadApp;
 use crate::theme::Tokens;
@@ -60,7 +60,12 @@ impl Pending {
 
     /// The objects the file wouldn't keep, as "2 MLINE, 1 3DSOLID".
     pub fn summary(&self) -> String {
-        let lost = &self.loss.lost;
+        self.list(|_| true)
+    }
+
+    /// Those of the kinds `which` picks; empty when there are none.
+    fn list(&self, which: impl Fn(&str) -> bool) -> String {
+        let lost: Vec<_> = self.loss.lost.iter().filter(|(t, _)| which(t)).collect();
         let name = |t: &str| t.chars().take(MAX_NAME_CHARS).collect::<String>();
         let mut parts: Vec<String> = lost.iter().take(MAX_LISTED).map(|(t, n)| format!("{n} {}", name(t))).collect();
         if lost.len() > MAX_LISTED {
@@ -75,7 +80,12 @@ impl CadApp {
     /// to lose, and ask. Returns whether it was held.
     pub fn hold_lossy_save(&mut self) -> bool {
         let Some(loss) = self.qsave_loss() else { return false };
-        if loss.lost.is_empty() || self.save_loss_accepted.as_ref() == Some(&loss) {
+        if loss.lost.is_empty() {
+            // The file holds everything again, as after an undo: the same loss is a new question.
+            self.save_loss_accepted.take_if(|accepted| accepted.uid == loss.uid);
+            return false;
+        }
+        if self.save_loss_accepted.as_ref() == Some(&loss) {
             return false;
         }
         self.save_loss = Some(Pending { loss });
@@ -113,9 +123,10 @@ impl CadApp {
                 self.activate_doc(i);
                 // A DWG warning says DXF keeps the objects, so this dialog suggests DXF. A DXF
                 // warning is about an older version, and File ▸ Save As passes no format, so both
-                // keep suggesting the user's default.
+                // keep suggesting the user's default. So does one about tables alone: DXF doesn't
+                // keep what is in their cells either.
                 let dxf = std::path::Path::new(&loss.path).extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
-                let params = if dxf { Value::Null } else { json!({ "format": "dxf" }) };
+                let params = if dxf || loss.lost.keys().all(|k| in_table(k)) { Value::Null } else { json!({ "format": "dxf" }) };
                 let _ = self.run("ui.saveas", params);
             }
             (Choice::SaveAnyway, Some(i)) => {
@@ -187,14 +198,27 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
         ui.set_width(420.0);
         ui.label(RichText::new(crate::tf!("Saving {name} will remove content", name = file)).strong());
         ui.add_space(4.0);
-        ui.label(crate::tf!("This format can't keep these objects yet: {objects}.", objects = pending.summary()));
-        let keeps = match keeps_hint(path, &pending.loss.lost, pending.loss.version) {
-            Keeps::Dxf2007 => crate::tl!("DXF 2007 and later keep them. Use Save As to keep them in the drawing."),
-            Keeps::Dxf2013 => crate::tl!("DXF 2013 and later keep them. Use Save As to keep them in the drawing."),
-            Keeps::Dxf2010 => crate::tl!("DXF 2010 and earlier keep them. Use Save As to keep them in the drawing."),
-            Keeps::Dxf => crate::tl!("DXF keeps them. Use Save As to keep them in the drawing."),
-        };
-        ui.label(RichText::new(keeps).color(t.text_dim));
+        let others = pending.list(|kind| !in_table(kind));
+        if !others.is_empty() {
+            ui.label(crate::tf!("This format can't keep these objects yet: {objects}.", objects = others));
+            let keeps = match keeps_hint(path, &pending.loss.lost, pending.loss.version) {
+                Keeps::Dxf2007 => crate::tl!("DXF 2007 and later keep them. Use Save As to keep them in the drawing."),
+                Keeps::Dxf2013 => crate::tl!("DXF 2013 and later keep them. Use Save As to keep them in the drawing."),
+                Keeps::Dxf2010 => crate::tl!("DXF 2010 and earlier keep them. Use Save As to keep them in the drawing."),
+                Keeps::Dxf => crate::tl!("DXF keeps them. Use Save As to keep them in the drawing."),
+            };
+            ui.label(RichText::new(keeps).color(t.text_dim));
+        }
+        let table = pending.list(in_table);
+        if !table.is_empty() {
+            ui.label(crate::tf!(
+                "Rows or columns of a table were added or removed, and no format can keep these of its cells: {objects}.",
+                objects = table
+            ));
+            let why =
+                crate::tl!("Fields become plain text, and cells with only a block are saved empty. Use Save As to leave the current file as it is.");
+            ui.label(RichText::new(why).color(t.text_dim));
+        }
         let on_disk = if save_keeps_current(path) {
             crate::tf!("The current file is kept as {name} until the next save.", name = backup)
         } else if isavebak() {

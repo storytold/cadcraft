@@ -307,10 +307,11 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
 
-/// Version-specific DWG compatibility omissions, counted from the actual saved view.
+/// Version-specific DWG compatibility omissions, counted from the actual saved view, and what is in
+/// the cells of tables whose rows or columns changed ([`crate::dxf_table_content::lost`]).
 /// Hosts use this before saving and when reporting saves through their byte-only I/O hooks.
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
-    let mut lost = craft_dwg::Unwritten::new();
+    let mut lost = crate::dxf_table_content::lost(d);
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
         let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
         let omitted = legacy_visualstyles_kept(d, &kept);
@@ -324,8 +325,10 @@ pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
 /// What a DXF of `version` leaves out because of visual styles in the older layout (#4785), counted
 /// by DXF type: those styles and what they own. Found by comparing what the writer keeps with and
 /// without them, so a style whose owner is gone, which is in no version's file, is not counted.
+/// Every version leaves out what is in the cells of tables whose rows or columns changed
+/// ([`crate::dxf_table_content::lost`]).
 pub fn dxf_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
-    let mut lost = craft_dwg::Unwritten::new();
+    let mut lost = crate::dxf_table_content::lost(d);
     if version >= Version::R2013 && d.foreign.objects.iter().any(|o| from_older_file(&d.foreign, o)) {
         let (_, with) = file_tags(d, version, true);
         let (_, without) = file_tags(d, version, false);

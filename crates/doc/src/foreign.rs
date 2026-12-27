@@ -97,6 +97,11 @@ impl ForeignExtra {
     }
 }
 
+/// What a save calls the fields and the blocks in the cells of a table that no file keeps, once rows
+/// or columns of the table changed, in its list of what it left out.
+pub const TABLE_FIELD: &str = "table field";
+pub const TABLE_BLOCK: &str = "table block";
+
 /// Everything of a file CADCraft keeps without modelling it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Foreign {

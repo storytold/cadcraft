@@ -16,11 +16,11 @@
 //! the heights of the cells ([`Table::text_height`]), which both have before that. A height given
 //! to a row in the object would come back from a DWG as each cell's own, and be scaled once more.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, KeptTable, owner_of};
+use cadcraft_doc::foreign::{Foreign, KeptTable, TABLE_BLOCK, TABLE_FIELD, owner_of};
 use cadcraft_doc::{CellStyle, Drawing, Entity, EntityKind, Handle, RawTag, Table, TableCell, positional_cell_style};
 
 use crate::dxf_clip::{Free, Index, entry, index, object, raw, remove_entry};
@@ -217,6 +217,70 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     }
     f.objects.retain(|o| !gone.contains(&o.handle));
     Some(out)
+}
+
+/// The fields and blocks in cells of `d` that the file leaves out, counted as
+/// [`TABLE_FIELD`] and [`TABLE_BLOCK`]: those of the cells whose row or column has moved, and of
+/// every cell of a table with more or fewer rows or columns ([`prepare`]). What was in a row or
+/// column that was taken out is not counted, nor a field that gave a text that was changed: the
+/// user removed it. But what the first of merged cells had is, when another one shows its text now
+/// ([`taken_over`]).
+pub(crate) fn lost(d: &Drawing) -> BTreeMap<String, usize> {
+    let mut lost = BTreeMap::new();
+    if d.foreign.tables.is_empty() {
+        return lost;
+    }
+    let idx = index(&d.foreign);
+    for e in entities(d) {
+        let (EntityKind::Table(now), Some(kept)) = (&e.kind, d.foreign.tables.get(&e.handle)) else { continue };
+        let was = &kept.table;
+        if now.in_place() && same_content(was, now) {
+            continue;
+        }
+        let Some(content) = place(&d.foreign, &idx, e.handle).and_then(|at| object(&d.foreign, &idx, at.content)) else { continue };
+        let stays = same_grid(was, now) && updated(&content.tags, kept, now, None).is_some();
+        let cells = cells(&content.tags);
+        let firsts = taken_over(was, now);
+        // The number of cells before each row.
+        let before: Vec<usize> = was.cells.iter().scan(0, |n: &mut usize, row| Some(std::mem::replace(n, n.saturating_add(row.len())))).collect();
+        for ((r, c), cell) in now.cells.iter().enumerate().flat_map(|(r, row)| row.iter().enumerate().map(move |(c, cell)| ((r, c), cell))) {
+            let Some(at) = now.row_origin(r).zip(now.column_origin(c)) else { continue };
+            let own = (!stays || !now.row_in_place(r) || !now.column_in_place(c)).then_some(at);
+            for (row, column) in own.into_iter().chain(firsts.get(&at).copied()) {
+                let place = before.get(row).and_then(|n| cells.get(n.saturating_add(column)));
+                let Some(contents) = place.and_then(|at| content.tags.get(at.clone())) else { continue };
+                let same_text = was.cells.get(row).and_then(|cells| cells.get(column)).is_some_and(|old| old.text == cell.text);
+                let fields = if same_text { content_fields(contents).len() } else { 0 };
+                let blocks = parts(contents).into_iter().filter(|part| is_block(part)).count();
+                for (kind, n) in [(TABLE_FIELD, fields), (TABLE_BLOCK, blocks)].into_iter().filter(|(_, n)| *n > 0) {
+                    let total: &mut usize = lost.entry(kind.to_string()).or_default();
+                    *total = total.saturating_add(n);
+                }
+            }
+        }
+    }
+    lost
+}
+
+/// The first cells of merged ones whose row or column was taken out, by the cell that is the first
+/// one now and shows the text they had. Both by where they were. Of cells merged, taken apart or put
+/// in since the table was read it doesn't know.
+fn taken_over(was: &Table, now: &Table) -> HashMap<(usize, usize), (usize, usize)> {
+    let rows: BTreeSet<usize> = (0..now.row_heights.len()).filter_map(|r| now.row_origin(r)).collect();
+    let columns: BTreeSet<usize> = (0..now.col_widths.len()).filter_map(|c| now.column_origin(c)).collect();
+    // A file can give every cell any size: only what is left is looked at.
+    let left = |first: usize, n: u32, of: &BTreeSet<usize>| of.range(first..first.saturating_add(n as usize)).next().copied();
+    let mut out = HashMap::new();
+    for (r, row) in was.cells.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            let Some((height, width)) = cell.merged else { continue };
+            let first = left(r, height, &rows).zip(left(c, width, &columns));
+            if let Some(first) = first.filter(|first| *first != (r, c)) {
+                out.insert(first, (r, c));
+            }
+        }
+    }
+    out
 }
 
 /// Take the table's part out of the record, with the objects of the record it names; the record goes
@@ -571,10 +635,14 @@ fn parts(contents: &[RawTag]) -> Vec<&[RawTag]> {
     out
 }
 
+/// Whether a part of a cell's contents is a block.
+fn is_block(part: &[RawTag]) -> bool {
+    part.get(2).is_some_and(|t| is(t, 90, "4"))
+}
+
 /// A cell's `contents` with `text` in place of the values and fields that gave its text before.
 /// Blocks stay: the table does not know of them, so the cell does not show that it has one.
 fn with_text(contents: &[RawTag], text: &str, modern: bool) -> Vec<RawTag> {
-    let is_block = |part: &[RawTag]| part.get(2).is_some_and(|t| is(t, 90, "4"));
     let parts = parts(contents);
     let old = parts.iter().position(|part| !is_block(part));
     let mut new = Some(content(text, old.and_then(|i| parts.get(i)).and_then(|part| format(part)), modern));
