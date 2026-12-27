@@ -503,6 +503,26 @@ fn application_group_codes_are_not_an_attributes_own_properties() {
     assert!(!a.modes.hidden);
 }
 
+/// An ATTRIB's colour or lineweight written where it is not read leaves its definition's, not an
+/// explicit ByLayer.
+#[test]
+fn an_attributes_unread_colour_and_lineweight_are_not_overrides() {
+    let attrib =
+        |late: &str| format!("0\nATTRIB\n100\nAcDbEntity\n8\nOwn\n100\nAcDbText\n10\n0\n20\n0\n40\n1\n1\nA\n100\nAcDbAttribute\n2\nT\n70\n0\n{late}");
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\nHost\n2\nB\n10\n0\n20\n0\n66\n1\n{}{}0\nSEQEND\n0\nENDSEC\n0\nEOF\n",
+        attrib("62\n3\n370\n50\n"),
+        attrib("420\n255\n"),
+    );
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let insert = d.model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None }).unwrap();
+    assert_eq!(insert.attribs.len(), 2);
+    for a in &insert.attribs {
+        assert_eq!((a.props.layer.as_deref(), a.props.color, a.props.lineweight), (Some("Own"), None, None));
+    }
+}
+
 /// Several SORTENTSTABLEs for one space sort it once, in the last table's order.
 #[test]
 fn repeated_sortents_tables_use_the_last() {
