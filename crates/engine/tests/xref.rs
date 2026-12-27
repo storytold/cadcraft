@@ -1597,3 +1597,37 @@ fn a_multileader_attribute_follows_the_names_attach_and_bind_give() {
         assert!(d.layer(layer).is_some() && d.text_style(style).is_some(), "{bind:?}");
     }
 }
+
+/// XBIND of one block brings the text style its multileader's block attribute uses: a value left
+/// naming the xref's own would lose it with the xref.
+#[test]
+fn xbind_block_brings_the_styles_of_multileader_attributes() {
+    hooks();
+    let dir = folder("xbind-mleader-attribute");
+    let mut source = tagged_site();
+    let leader = (**source.model.iter().next().unwrap()).clone();
+    source.model.remove(leader.handle);
+    let mut callout = Block::new("Callout");
+    callout.entities.push(leader);
+    source.blocks.insert("Callout".into(), Arc::new(callout));
+    save(&source, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("xbind", &json!({ "type": "block", "names": "site|Callout" })).unwrap();
+    s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+    let d = s.doc().unwrap();
+    let style = d
+        .block("site$0$Callout")
+        .unwrap()
+        .entities
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.attribs[0].text.style.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(style, "site$0$Notes");
+    assert!(d.text_style(&style).is_some());
+}

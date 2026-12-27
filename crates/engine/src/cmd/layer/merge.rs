@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, EntityStore, Handle, NamedMap};
+use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle, NamedMap};
 use serde_json::{Value, json};
 
 use super::super::blocks::{object_attribs, object_attribs_mut, referenced_block};
@@ -114,21 +114,19 @@ fn tags_on(entities: &EntityStore, set: &HashSet<String>) -> BTreeSet<String> {
 /// The attributes defined on one of the `set` layers: an attribute with no layer of its own draws
 /// on its definition's.
 ///
-/// `edited` is the block open in the Block Editor, whose definition there is the editor's model
-/// space, and `stored` the drawing's own definition of it. A tag counts only if both have it on the
-/// layers: the edit may yet be saved under another name (BSAVEAS), which leaves the stored
-/// definition to the references there are, and a value once erased is gone.
-fn defined_on(d: &Drawing, set: &HashSet<String>, edited: Option<&str>, stored: Option<&Block>) -> TagsByBlock {
+/// `edited` is the block open in the Block Editor. Its entry in the block table has the definition
+/// as last saved, with the layer names the editor has now, and the editor's model space has the
+/// edited one. A tag counts only if both have it on the layers: the edit may yet be saved under
+/// another name (BSAVEAS), which leaves the saved definition to the references there are, and a
+/// value once erased is gone.
+fn defined_on(d: &Drawing, set: &HashSet<String>, edited: Option<&str>) -> TagsByBlock {
     let mut out = TagsByBlock::default();
     for (key, block) in d.blocks.iter() {
-        let tags = if edited == Some(key.as_str()) {
-            let mut tags = tags_on(&d.model, set);
-            let was = stored.map(|b| tags_on(&b.entities, set)).unwrap_or_default();
-            tags.retain(|t| was.contains(t));
-            tags
-        } else {
-            tags_on(&block.entities, set)
-        };
+        let mut tags = tags_on(&block.entities, set);
+        if edited == Some(key.as_str()) {
+            let now = tags_on(&d.model, set);
+            tags.retain(|t| now.contains(t));
+        }
         out.insert(key.clone(), tags);
     }
     out
@@ -146,8 +144,8 @@ fn attrib_on(e: &Entity, a: &Attrib, set: &HashSet<String>, defined: &TagsByBloc
 
 /// Delete the attributes on the `set` layers from the references that stay, wherever
 /// [`for_each_store`] looks for objects, and return how many. With the Block Editor open on the
-/// block `edited`, saving it puts the drawing's layouts back and takes that block's definition from
-/// model space, so what is erased from the layouts and from its stored definition isn't counted.
+/// block `edited`, its objects are in model space, so what is erased from its entry in the block
+/// table, another copy of them, isn't counted.
 fn erase_attribs(d: &mut Drawing, set: &HashSet<String>, defined: &TagsByBlock, edited: Option<&str>) -> usize {
     let holds = |e: &Entity| object_attribs(e).iter().any(|a| attrib_on(e, a, set, defined));
     let erase = |store: &mut EntityStore| {
@@ -168,10 +166,7 @@ fn erase_attribs(d: &mut Drawing, set: &HashSet<String>, defined: &TagsByBlock, 
     };
     let mut n = erase(&mut d.model);
     for layout in &mut d.layouts {
-        let erased = erase(&mut layout.entities);
-        if edited.is_none() {
-            n += erased;
-        }
+        n += erase(&mut layout.entities);
     }
     for (key, block) in d.blocks.iter_mut() {
         // Copy-on-write: only definitions that hold such an attribute are touched.
@@ -296,9 +291,7 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
     let set = lower_set(&sources);
     // Before the definitions on those layers are deleted.
     let edited = s.state()?.edited_key().map(str::to_string);
-    // Not the editor's table entry, which can still be the one from before BSAVE.
-    let stored = s.state()?.block_edit.as_ref().and_then(|b| b.host.doc.blocks.get(&b.name)).cloned();
-    let defined = defined_on(s.doc()?, &set, edited.as_deref(), stored.as_deref());
+    let defined = defined_on(s.doc()?, &set, edited.as_deref());
     let d = s.doc_mut()?;
     let erased = for_each_store(d, &set, |store| {
         let hs: Vec<Handle> = on_layers(store, &set).collect();
