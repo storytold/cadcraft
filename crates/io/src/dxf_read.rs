@@ -63,6 +63,8 @@ struct Rx {
     explicit_block_names: HashSet<String>,
     /// LTYPE record handle (upper case) → linetype name (DIMLTYPE, DIMLTEX1, DIMLTEX2).
     ltypes: HashMap<String, String>,
+    /// Upper-case dimension style name → the colours the drawing overrides it with.
+    set_dim_colors: HashMap<String, Vec<&'static str>>,
     /// Upper-case block name → its BLOCK_RECORD's properties: units (70), explodable (280),
     /// scale uniformly (281) and annotative (`AcadAnnotative` xdata).
     block_props: HashMap<String, BlockProps>,
@@ -451,6 +453,7 @@ fn read_budgeted(
     // tag another writer put in HEADER must not decide what the drawing does.
     let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
+    crate::dxf_ext::drop_rounded_dim_colors(&mut d, &rx.set_dim_colors);
     d.header.vars.remove("IMAGEFRAME");
     if let Some(mode) = image_frame {
         d.header.set_i64("IMAGEFRAME", mode);

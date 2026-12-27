@@ -276,6 +276,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         w.i(71, 0);
         h
     };
+    let current = d.dim_style(&d.header.str("DIMSTYLE", "Standard"));
     for s in &d.dim_styles {
         record_head(w, "DIMSTYLE", &th, "AcDbDimStyleTableRecord");
         w.s(2, &s.name);
@@ -334,13 +335,20 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         if s.annotative {
             annotative_xdata(w);
         }
-        if !newer.t.is_empty() {
+        let mut colors = v.as_object().map(dxf_ext::true_colors_xdata).unwrap_or_default();
+        if current.is_some_and(|c| std::ptr::eq(c, s)) {
+            colors.extend(dxf_ext::set_dim_colors_xdata(d, s));
+        }
+        if !newer.t.is_empty() || !colors.is_empty() {
             w.s(1001, dxf_ext::APP);
+        }
+        if !newer.t.is_empty() {
             w.s(1000, dxf_ext::DIMVARS_LIST);
             w.s(1002, "{");
             w.xdata(newer.t);
             w.s(1002, "}");
         }
+        w.xdata(colors);
     }
     w.s(0, "ENDTAB");
 }
