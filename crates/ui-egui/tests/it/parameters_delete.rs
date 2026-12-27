@@ -189,6 +189,7 @@ fn an_edit_and_a_delete_refused_together_both_say_why() {
     let why = h.get_by_label_contains("is used by `user1`").accesskit_node().value().unwrap_or_default();
     let (edit, delete) = (why.find("nope"), why.find("is used by `user1`"));
     assert!(edit.is_some() && edit < delete, "{why}");
+    assert!(!why.contains(['\n', '\r']), "the reasons are on one line: {why:?}");
 }
 
 #[test]
