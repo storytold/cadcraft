@@ -1,6 +1,6 @@
 //! Style and settings dialogs opened from the menus: Linetype Manager, Point Style, Text Style,
-//! Dimension Style, Table Style, Multileader Style, Page Setup Manager, Plot, Constraint Settings and Named
-//! Viewports.
+//! Dimension Style, Table Style, Multileader Style, Page Setup Manager, Plot, Constraint Settings, Named
+//! Viewports and Purge.
 //!
 //! Typed or chosen from a menu (no parameters) these commands open their dialog; JSON calls run
 //! the command. The dialogs read the drawing and change it only through the same commands
@@ -25,6 +25,8 @@ mod mlstyle;
 mod named_vports;
 /// The scale rows of the Plot dialog and the Page Setup Manager.
 mod plot_scale;
+/// Purge (PURGE typed).
+mod purge;
 /// The Text Style dialog (STYLE) and dockable manager.
 pub(crate) mod textstyle;
 pub(crate) use textstyle::fonts as installed_fonts;
@@ -62,6 +64,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "pagesetup" => "pagesetup",
         "constraintsettings" | "csettings" => "csettings",
         "vports.named" => "namedvports",
+        "purge" | "pu" => "purge",
         // Export to PDF offers the same settings before it asks for the file.
         "plot" | "print" | "exportpdf" => {
             PLOT_GEN.fetch_add(1, Ordering::Relaxed);
@@ -87,6 +90,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "pagesetup" => page_setup(app, ctx, open),
         "csettings" => constraint_settings(app, ctx, open),
         "namedvports" => named_vports::dialog(app, ctx, open),
+        "purge" => purge::dialog(app, ctx, open),
         "plot" | "exportpdf" => plot(app, ctx, open, name == "exportpdf"),
         _ => {
             *open = false;

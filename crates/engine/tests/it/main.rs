@@ -244,6 +244,7 @@ mod props_bad_lineweight;
 mod props_insert_scale_attribs;
 mod purge_arrow_blocks;
 mod purge_kept_dimension_blocks;
+mod purge_list;
 mod purge_mlinestyles;
 mod purge_prompts;
 mod qdim;

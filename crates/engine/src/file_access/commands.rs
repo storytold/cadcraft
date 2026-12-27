@@ -273,6 +273,7 @@ pub const NO_FILES: &[&str] = &[
     "blocks.reference.grips",
     "blocks.reference.grip",
     "purge",
+    "purge.list",
     "blocks.list",
     "battman",
     "attdisp",
