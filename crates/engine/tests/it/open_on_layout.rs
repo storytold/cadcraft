@@ -295,6 +295,116 @@ fn zoom_on_open_does_not_override_a_templates_starting_view() {
     s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
     s.execute("new", &json!({"template": path})).unwrap();
     assert_eq!(paper(&s), A);
+    assert!(!s.state().unwrap().first_frame_fit_pending());
+}
+
+#[test]
+fn zoom_on_open_uses_the_preference_from_before_cancelling_a_routine() {
+    use serde_json::json;
+
+    crate::refedit_xref::hooks();
+    let data = cadcraft_engine::cmd::file::base64_encode(&file(Some(0), Some("A"), [Some(A), None]));
+    let mut s = Session::new();
+    s.viewport_px = (1600.0, 400.0);
+    s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+    s.cmdline(r#"(defun *error* (msg) (setvar "ZOOMONOPEN" 0) (princ))"#).unwrap();
+    s.cmdline(r#"(command "LINE" "0,0" pause)"#).unwrap();
+    assert!(s.running.is_some());
+    s.execute("open", &json!({"data": data, "name": "sheets.dxf"})).unwrap();
+    assert!(!s.settings.zoom_on_open, "the cancellation handler changed the preference");
+    assert_eq!(paper(&s), A);
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    s.viewport_px = (400.0, 1200.0);
+    if s.state().unwrap().first_frame_fit_pending() {
+        s.fit_on_first_frame().unwrap();
+    }
+    assert!(s.state().unwrap().view().height / 3.0 >= 100.0);
+}
+
+#[test]
+fn a_template_without_a_model_view_uses_the_first_canvas_size() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("fit-template-canvas");
+    // The writer supplies a VPORT on the extents. Use just our model line so the
+    // template really has no starting view.
+    let data = b"0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n100\n21\n50\n0\nENDSEC\n0\nEOF\n";
+    let path = dir.file("template.dxf", data);
+    let mut s = Session::new();
+    s.viewport_px = (1600.0, 400.0);
+    s.execute("new", &serde_json::json!({"template": path})).unwrap();
+    assert!(s.doc().unwrap().header.saved_view().is_none());
+    let provisional = s.state().unwrap().view();
+    s.viewport_px = (400.0, 1200.0);
+    if s.state().unwrap().first_frame_fit_pending() {
+        s.fit_on_first_frame().unwrap();
+    }
+    let v = s.state().unwrap().view();
+    assert!(v.height > provisional.height && v.height / 3.0 >= 100.0, "{v:?}");
+    assert!(!s.state().unwrap().is_dirty());
+}
+
+fn pending_sheet() -> Session {
+    crate::refedit_xref::hooks();
+    let data = cadcraft_engine::cmd::file::base64_encode(&file(Some(0), Some("A"), [None, Some(B)]));
+    let mut s = Session::new();
+    s.viewport_px = (1600.0, 400.0);
+    s.execute("open", &serde_json::json!({"data": data, "name": "sheets.dxf"})).unwrap();
+    assert_eq!(s.layout_space(), Space::Paper("A".into()));
+    assert!(s.state().unwrap().first_frame_fit_pending());
+    s.viewport_px = (400.0, 1200.0);
+    s
+}
+
+#[test]
+fn a_pending_fit_follows_a_renamed_sheet_through_undo_and_redo() {
+    use serde_json::json;
+
+    let mut s = pending_sheet();
+    s.execute("layout.rename", &json!({"to": "Sheet"})).unwrap();
+    assert!(s.state().unwrap().first_frame_fit_pending());
+    s.undo().unwrap();
+    assert_eq!(s.layout_space(), Space::Paper("A".into()));
+    assert!(s.state().unwrap().first_frame_fit_pending());
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    s.redo().unwrap();
+    s.execute("layout.set", &json!({"name": "Sheet"})).unwrap();
+    if s.state().unwrap().first_frame_fit_pending() {
+        s.fit_on_first_frame().unwrap();
+    }
+    let sheet = cadcraft_render::paper::sheet(s.doc().unwrap(), "Sheet").unwrap();
+    assert!(paper(&s).1 / 3.0 >= sheet.size.x);
+    assert!(!s.state().unwrap().first_frame_fit_pending());
+}
+
+#[test]
+fn the_block_editor_cannot_consume_the_host_drawings_pending_fit() {
+    use cadcraft_engine::blockedit::CURRENT_DRAWING;
+    use serde_json::json;
+
+    crate::refedit_xref::hooks();
+    let data = cadcraft_engine::cmd::file::base64_encode(&file(Some(1), None, [None, None]));
+    let mut s = Session::new();
+    s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+    s.execute("open", &json!({"data": data, "name": "host.dxf"})).unwrap();
+    assert!(s.state().unwrap().first_frame_fit_pending());
+    s.execute("bedit", &json!({"name": CURRENT_DRAWING})).unwrap();
+    assert!(!s.state().unwrap().first_frame_fit_pending());
+    s.execute("bclose", &json!({"save": false})).unwrap();
+    assert!(s.state().unwrap().first_frame_fit_pending());
+}
+
+#[test]
+fn reusing_a_deleted_sheets_name_does_not_inherit_its_pending_fit() {
+    use serde_json::json;
+
+    let mut s = pending_sheet();
+    s.execute("layout.delete", &json!({"name": "A"})).unwrap();
+    s.execute("layout.rename", &json!({"from": "B", "to": "A"})).unwrap();
+    s.execute("layout.set", &json!({"name": "A"})).unwrap();
+    if s.state().unwrap().first_frame_fit_pending() {
+        s.fit_on_first_frame().unwrap();
+    }
+    assert_eq!(paper(&s), B);
 }
 
 #[test]

@@ -105,8 +105,9 @@ sheet views. With the option on, the desktop fits Model at its actual canvas siz
 first time it is shown. If no model geometry has bounds after loading references or
 repairing the drawing, a usable saved view is kept. Saving writes the current view, so
 saving immediately after a fit replaces the previous saved view with the fitted one.
-Changing this setting leaves open drawings at their current zoom. NEW from a template
-still uses the template's starting view.
+Changing this setting leaves open drawings at their current zoom. NEW uses the template's
+starting view. Without one, it fits the model on the first frame. An empty template
+still opens on its drawing limits.
 
 To run a command listed by `engine.commands`, put its id in `params.command` and its arguments
 in the nested `params.params` object, using `engine.execute` as the top-level method. This

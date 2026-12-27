@@ -620,7 +620,7 @@ pub(super) fn load_referenced(s: &mut Session, i: usize) {
         if !opened_on_a_view(st) && !st.view_refused() {
             st.request_first_frame_fit();
         }
-        if s.settings.zoom_on_open && st.space != cadcraft_doc::Space::Model && st.open_model_view == crate::doc_state::OpenModelView::Fit {
+        if st.zoom_on_open && st.space != cadcraft_doc::Space::Model && st.open_model_view == crate::doc_state::OpenModelView::Fit {
             st.first_frame_fits.push(cadcraft_doc::Space::Model);
         }
         #[cfg(not(target_arch = "wasm32"))]

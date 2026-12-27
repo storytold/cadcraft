@@ -81,6 +81,9 @@ pub struct DocState {
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
     pub(crate) open_model_view: OpenModelView,
+    /// Captured before cancelling a routine in the previous drawing. Its error
+    /// handler may change the profile while OPEN is still in progress.
+    pub(crate) zoom_on_open: bool,
     /// Spaces still using the provisional canvas size. A change of file tab must
     /// neither consume this drawing's fit nor apply it to a different drawing.
     pub(crate) first_frame_fits: Vec<Space>,
@@ -153,6 +156,7 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_model_view: OpenModelView::Fit,
+            zoom_on_open: false,
             first_frame_fits: Vec::new(),
             restored_layer_state: None,
             viewport_doc: ViewportDoc::default(),
@@ -193,32 +197,40 @@ impl DocState {
         self.doc = doc;
         self.expire_names();
     }
-    /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
-    /// layout no longer exists, follow it to its other name when it was renamed (same tab order,
-    /// a name `before` did not have), else go to the Model tab.
-    pub(crate) fn follow_layout(&mut self, before: &Drawing) {
-        let Space::Paper(name) = &self.space else { return };
-        if self.doc.layouts.iter().any(|l| l.name == *name) {
-            return;
-        }
-        let renamed = before
-            .layouts
-            .iter()
-            .find(|l| l.name == *name)
-            .and_then(|old| self.doc.layouts.iter().find(|l| l.tab_order == old.tab_order && !before.layouts.iter().any(|b| b.name == l.name)));
-        match renamed.map(|l| Space::Paper(l.name.clone())) {
-            Some(to) => {
-                let from = self.space.clone();
-                for (sp, _) in self.views.iter_mut() {
-                    if *sp == from {
-                        *sp = to.clone();
-                    }
-                }
-                self.space = to;
+    /// A first-frame fit belongs to the same layout as the view it will replace.
+    pub(crate) fn rename_layout_view(&mut self, from: &Space, to: Space) {
+        for space in self.views.iter_mut().map(|(sp, _)| sp).chain(&mut self.first_frame_fits) {
+            if *space == *from {
+                *space = to.clone();
             }
-            None => {
-                self.space = Space::Model;
-                self.mspace = None;
+        }
+        if self.space == *from {
+            self.space = to;
+        }
+    }
+
+    /// Undo/redo can rename a sheet even while another tab is shown. Follow
+    /// the current tab and any sheet still waiting for its first paint.
+    pub(crate) fn follow_layout(&mut self, before: &Drawing) {
+        let current = (!self.first_frame_fit_pending()).then(|| self.space.clone());
+        for from in self.first_frame_fits.clone().into_iter().chain(current) {
+            let Space::Paper(name) = &from else { continue };
+            if self.doc.layouts.iter().any(|l| l.name == *name) {
+                continue;
+            }
+            // Same tab order, with a name the previous drawing did not have.
+            let renamed =
+                before.layouts.iter().find(|l| l.name == *name).and_then(|old| {
+                    self.doc.layouts.iter().find(|l| l.tab_order == old.tab_order && !before.layouts.iter().any(|b| b.name == l.name))
+                });
+            if let Some(to) = renamed.map(|l| Space::Paper(l.name.clone())) {
+                self.rename_layout_view(&from, to);
+            } else {
+                self.first_frame_fits.retain(|sp| *sp != from);
+                if self.space == from {
+                    self.space = Space::Model;
+                    self.mspace = None;
+                }
             }
         }
     }

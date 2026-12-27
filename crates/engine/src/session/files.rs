@@ -66,6 +66,7 @@ impl Session {
     /// changes the drawing next (RECOVER) and says it, if still true, afterwards.
     pub(crate) fn open_drawing_unsaid(&mut self, d: Drawing, title: &str, path: Option<String>, zoom_on_open: bool) -> usize {
         let mut st = DocState::new(d, title, path);
+        st.zoom_on_open = zoom_on_open;
         // The first pick or snap in a large drawing found no spatial index and built it then,
         // freezing the window for a second or more: start it now, beside the rest of opening
         // (measuring the extents below) and the first frames (#1087).

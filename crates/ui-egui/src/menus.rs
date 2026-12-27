@@ -485,6 +485,14 @@ fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String>
     Ok(Value::Null)
 }
 
+fn open_sample(app: &mut CadApp) -> Result<Value, String> {
+    let d = cadcraft_engine::sample::default_sample();
+    app.session.open_drawing(d, "Bracket", None);
+    app.session.state_mut().map_err(|e| e.to_string())?.request_first_frame_fit();
+    app.ui.start_tab = false;
+    Ok(Value::Null)
+}
+
 fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if let Some(result) = route_ui_subsystems(app, id, params) {
         return Some(result);
@@ -583,15 +591,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             .unwrap_or(Ok(Value::Null))
         }
         "qsave" if no_path => return user_qsave(app),
-        "ui.sample" => {
-            let d = cadcraft_engine::sample::default_sample();
-            app.session.open_drawing(d, "Bracket", None);
-            if let Ok(st) = app.session.state_mut() {
-                st.request_first_frame_fit();
-            }
-            app.ui.start_tab = false;
-            Ok(Value::Null)
-        }
+        "ui.sample" => open_sample(app),
         "export" | "exp" | "import" | "imp" | "pdfimport" | "pdfi" | "publish" | "preview" | "pre"
             if params.is_null() && app.session.state().is_ok() =>
         {

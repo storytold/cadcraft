@@ -471,6 +471,7 @@ fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let gone = Space::Paper(name.clone());
     let st = s.state_mut()?;
     st.views.retain(|(sp, _)| sp != &gone);
+    st.first_frame_fits.retain(|sp| sp != &gone);
     if st.space == gone {
         st.space = Space::Model;
         st.mspace = None;
@@ -496,16 +497,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if d.active_layout.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(&from)) {
         d.active_layout = Some(to.clone());
     }
-    let (old, new) = (Space::Paper(from.clone()), Space::Paper(to.clone()));
-    let st = s.state_mut()?;
-    for (sp, _) in st.views.iter_mut() {
-        if *sp == old {
-            *sp = new.clone();
-        }
-    }
-    if st.space == old {
-        st.space = new;
-    }
+    s.state_mut()?.rename_layout_view(&Space::Paper(from.clone()), Space::Paper(to.clone()));
     s.touch();
     Ok(json!({ "from": from, "to": to }))
 }
