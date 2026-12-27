@@ -209,6 +209,7 @@ mod off_layer_reference;
 mod offset_closed_spline;
 mod offset_ellipse_side;
 mod offset_move;
+mod offset_picked_side;
 mod offset_preselection;
 mod offset_spline_points;
 mod ole_frame_transform;
