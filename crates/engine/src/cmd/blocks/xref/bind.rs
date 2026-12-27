@@ -470,6 +470,11 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
+                // A file can lack the style its tables or multileaders name: they keep the name, as
+                // with XREF Bind.
+                if matches!(s, Sym::MLeaderStyle | Sym::TableStyle) && !taken(d, s, &n) {
+                    continue;
+                }
                 let to = xbind_in(d, s, &n, depth + 1, copied)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }
@@ -493,7 +498,23 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
                 .collect();
             xbind_block(d, key, &rest, copy, objects)
         }
-        Sym::MLeaderStyle | Sym::TableStyle => return Err("only blocks, dimension styles, layers, linetypes and text styles can be bound".into()),
+        // Not bound by name, only with a block whose multileaders or tables use them.
+        Sym::MLeaderStyle => {
+            let Some(mut t) = d.mleader_styles.iter().find(|t| t.name.eq_ignore_ascii_case(name)).cloned() else {
+                return Err(format!("no multileader style \"{name}\""));
+            };
+            if dep(&t.text_style) {
+                t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
+            }
+            let mut table = NamedList::from(std::mem::take(&mut d.mleader_styles));
+            let new = xbind_record(&mut table, key, &rest, t, |t, new| t.name = new, same_record);
+            d.mleader_styles = table.into();
+            new
+        }
+        Sym::TableStyle => {
+            let Some(t) = d.table_styles.by_name(name).cloned() else { return Err(format!("no table style \"{name}\"")) };
+            xbind_record(&mut d.table_styles, key, &rest, t, |t, new| t.name = new, same_record)
+        }
     }
     .ok_or_else(|| format!("no free local name for \"{name}\""))?;
     copied.insert(source, new.clone());
