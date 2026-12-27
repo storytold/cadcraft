@@ -191,6 +191,7 @@ pub fn system_text(s: &Session) -> Option<String> {
         copies.push((old, e.handle));
         d.model.push(e);
     }
+    respell_pasted(s, &mut d);
     if let Some(c) = &s.clipboard_source {
         super::groups::replicate_groups_from(&mut d, &c.defs.groups, &copies);
     }

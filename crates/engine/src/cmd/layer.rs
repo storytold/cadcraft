@@ -190,6 +190,8 @@ pub(crate) fn drop_xdata_respellings(d: &mut cadcraft_doc::Drawing, before: usiz
 /// saved file takes the two for one, and PURGE, rename and delete then find it. Call it once the
 /// objects carrying `names` are in the drawing.
 pub(crate) fn respell_xdata_layers<'a>(d: &mut cadcraft_doc::Drawing, names: impl IntoIterator<Item = &'a str>) {
+    // Each name once: one spelled otherwise than its layer is looked for through the whole table.
+    let names: std::collections::HashSet<&str> = names.into_iter().collect();
     let to: std::collections::HashMap<String, String> = names
         .into_iter()
         .filter(|n| d.layer(n).is_none())
@@ -236,9 +238,8 @@ pub(crate) fn ensure_kept_xdata_layers(d: &mut cadcraft_doc::Drawing, handles: &
     if handles.is_empty() {
         return;
     }
-    let names: std::collections::BTreeSet<String> =
-        d.kept_xdata(handles).flat_map(cadcraft_doc::xdata_layer_names).filter(|n| can_make(n)).map(str::to_string).collect();
-    for name in &names {
+    let names: std::collections::BTreeSet<String> = d.kept_xdata(handles).flat_map(cadcraft_doc::xdata_layer_names).map(str::to_string).collect();
+    for name in names.iter().filter(|n| can_make(n)) {
         make_xdata_layer(d, name);
     }
     respell_xdata_layers(d, names.iter().map(String::as_str));

@@ -684,6 +684,43 @@ fn a_paste_brings_no_second_spelling_for_xdata() {
 }
 
 #[test]
+fn the_name_is_taken_in_kept_data_and_by_the_same_value_on_other_objects() {
+    let mut s = Session::new();
+    // As a file can hold them: a layer of an xref, named with letters of another case.
+    s.doc_mut().unwrap().ensure_layer("x|Étage");
+    let h = line(&mut s);
+    let erased = s.doc().unwrap().model.iter().next().unwrap().handle;
+    let extra = ForeignExtra { xdata: vec![tag(1001, "DEMOAPP"), tag(1003, "x|étage")], ..ForeignExtra::default() };
+    Arc::make_mut(&mut s.doc_mut().unwrap().foreign).entities.insert(erased, extra);
+    line(&mut s);
+    let other = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(other, |e| e.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "x|étage")]).unwrap();
+    s.execute("erase", &json!({ "handles": [h] })).unwrap();
+    s.execute("oops", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(values(d, 1003), ["x|Étage"]);
+    let kept: Vec<&str> = d.foreign.entities.values().flat_map(|x| x.xdata.iter()).filter(|t| t.code == 1003).map(|t| t.value.as_str()).collect();
+    assert_eq!(kept, ["x|Étage"]);
+}
+
+#[test]
+fn the_system_clipboard_text_names_the_layer_that_goes_with_it() {
+    crate::refedit_xref::hooks();
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    // A second spelling, as merging a file can leave one.
+    s.doc_mut().unwrap().ensure_layer("étage");
+    let h = line(&mut s);
+    s.execute("properties.set", &json!({ "handles": [h], "layer": "Étage" })).unwrap();
+    name_layer(&mut s, &h, "étage");
+    s.execute("copyclip", &json!({ "handles": [h] })).unwrap();
+    let text = cadcraft_engine::cmd::clipboard::system_text(&s).expect("DXF text");
+    let back = cadcraft_io::read(text.as_bytes(), Path::new("clipboard.dxf")).unwrap();
+    assert!(has_layer(&back, "Étage") && !has_layer(&back, "étage"), "layers {:?}", back.layers.iter().map(|l| &l.name).collect::<Vec<_>>());
+    assert_eq!(values(&back, 1003), ["Étage"]);
+}
+
+#[test]
 fn two_spellings_written_at_once_make_one_layer_and_read_the_same() {
     let mut s = Session::new();
     let h = line(&mut s);
