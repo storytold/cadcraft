@@ -724,3 +724,40 @@ fn the_empty_space_below_a_wrapped_mtext_selects_nothing_of_it() {
     assert_eq!(select_window(d, m, window(-0.6, -0.4), true), [note], "inside the words");
     assert_eq!(select_fence(d, m, &[v(5.0, -1.8), v(5.0, 1.0)]), [note], "across the words");
 }
+
+/// The background of an MTEXT hides what is behind it, so below the letters it selects the note,
+/// not the hidden line, whichever way the note is turned. One that is off hides nothing. A window
+/// that must hold the note has to hold its letters only.
+#[test]
+fn the_background_of_an_mtext_selects_it_below_the_letters() {
+    use cadcraft_engine::doc::MTextBackground;
+    use cadcraft_engine::select::{select_polygon, select_window};
+    for (mask, turn) in [(0, 0.0), (1, 0.0), (2, 0.0), (2, 0.5)] {
+        let at = |x: f64, y: f64| Vec2::new(x, y).rotate(turn);
+        let mut s = Session::new();
+        let (a, b) = (at(0.0, -1.3), at(10.0, -1.3));
+        s.execute("line", &json!({"points": [[a.x, a.y], [b.x, b.y]]})).unwrap();
+        let line = s.doc().unwrap().model.last().unwrap().handle;
+        s.execute("mtext", &json!({"at": [0, 0], "text": "SECTION A-A", "height": 1, "width": 10})).unwrap();
+        let note = s.doc().unwrap().model.last().unwrap().handle;
+        let background = Some(MTextBackground { mask, color: None, scale: 1.5 });
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(note, |e| {
+                let EntityKind::MText(t) = &mut e.kind else { panic!() };
+                (t.background, t.rotation) = (background, turn);
+            })
+            .unwrap();
+        let (d, m, what) = (s.doc().unwrap(), &Space::Model, format!("mask {mask}, turned {turn}"));
+
+        assert_eq!(pick(d, m, at(5.0, -1.3), 0.1), Some(if mask == 0 { line } else { note }), "{what}");
+        let edge = [at(4.0, -1.7), at(5.0, -1.7), at(4.5, -1.2)];
+        assert_eq!(select_polygon(d, m, &edge, true).contains(&note), mask != 0, "{what}");
+        if turn == 0.0 {
+            let below = Bounds2::new(Vec2::new(4.0, -1.4), Vec2::new(5.0, -1.2));
+            assert_eq!(select_window(d, m, below, true).contains(&note), mask != 0, "{what}");
+            let letters = Bounds2::new(Vec2::new(-0.2, -1.2), Vec2::new(10.2, 0.2));
+            assert_eq!(select_window(d, m, letters, false), [note], "{what}: the letters are enough");
+        }
+    }
+}

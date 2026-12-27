@@ -1759,7 +1759,7 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// holds these. A selection that only has to touch an MTEXT tests the box around these
 /// ([`drawn_text_box`]).
 fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
-    drawn_text_placed(d, e).map(|(strokes, _, _)| strokes)
+    drawn_text_placed(d, e, false).map(|(strokes, _, _)| strokes)
 }
 
 /// Whether the block reference `ins` carries attributes or draws text or a tolerance frame
@@ -1810,19 +1810,20 @@ fn window_drawn_polylines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, to
     (!polys.is_empty() && polys.iter().any(|pl| !pl.is_empty()) && polys.iter().flatten().all(|p| p.is_finite())).then_some(polys)
 }
 
-/// The box a click picks a top-level TEXT, ATTDEF or MTEXT in: around what it draws ([`drawn_text`]) and
-/// the point a single line is placed from (its insertion point, or its alignment point when justified), turned
-/// with the line as it is drawn. The document's box ([`entity_bounds`]) reaches well past the
-/// letters, since it allows every character the widest glyph's room, so a click in the empty space
-/// beside a text, or below the last line of an MTEXT, took the text over a line drawn there. `None` for any other entity and for text
-/// that draws nothing or, for an MTEXT, is blank.
+/// The box a click picks a top-level TEXT, ATTDEF or MTEXT in, turned with the line as it is
+/// drawn: around what it draws ([`drawn_text`]) and the point a single line is placed from (its
+/// insertion point, or its alignment point when justified) or the background of an MTEXT, which
+/// hides what is behind it. The document's box ([`entity_bounds`]) reaches well past the letters,
+/// since it allows every character the widest glyph's room, so a click in the empty space beside a
+/// text, or below the last line of an MTEXT, took the text over a line drawn there. `None` for any
+/// other entity and for text that draws nothing or, for an MTEXT, is blank.
 ///
 /// An MTEXT's is kept (`hit_geom_cache`, for the layers in `frozen`): laying out a long note takes
 /// milliseconds, and the rollover highlight asks on every cursor move over it.
 fn drawn_text_box(d: &Drawing, e: &Entity, frozen: &[String]) -> Option<Vec<Vec2>> {
     let outline = || {
-        let (strokes, angle, origin) = drawn_text_placed(d, e)?;
-        text_box(strokes.into_iter().flatten().chain(origin), angle)
+        let (strokes, angle, more) = drawn_text_placed(d, e, true)?;
+        text_box(strokes.into_iter().flatten().chain(more), angle)
     };
     match e.kind {
         EntityKind::Text(_) | EntityKind::AttDef(_) => outline(),
@@ -1836,9 +1837,10 @@ fn drawn_text_box(d: &Drawing, e: &Entity, frozen: &[String]) -> Option<Vec<Vec2
 }
 
 /// [`drawn_text`], the angle its line is drawn at (for Aligned and Fit text, the direction from
-/// its first point to its second, whatever rotation is stored, as the fonts place it) and, for a
-/// single-line text, the point it is placed from.
-fn drawn_text_placed(d: &Drawing, e: &Entity) -> Option<(Vec<Vec<Vec2>>, f64, Option<Vec2>)> {
+/// its first point to its second, whatever rotation is stored, as the fonts place it) and what
+/// else its pick box holds: the point a single-line text is placed from and, if `background` asks
+/// for it, the corners of the background of an MTEXT.
+fn drawn_text_placed(d: &Drawing, e: &Entity, background: bool) -> Option<(Vec<Vec<Vec2>>, f64, Vec<Vec2>)> {
     match &e.kind {
         EntityKind::Text(_) | EntityKind::AttDef(_) => {}
         EntityKind::MText(t) if !is_blank_mtext(t) => {}
@@ -1862,9 +1864,9 @@ fn drawn_text_placed(d: &Drawing, e: &Entity) -> Option<(Vec<Vec<Vec2>>, f64, Op
             t.rotation
         };
         let strokes = sh.strokes.into_iter().chain(sh.glyphs.into_iter().flatten()).collect::<Vec<_>>();
-        (strokes, if angle.is_finite() { angle } else { 0.0 }, Some(t.justify_point()).filter(|p| p.is_finite()))
+        (strokes, if angle.is_finite() { angle } else { 0.0 }, vec![t.justify_point()])
     };
-    let (strokes, angle, origin) = match &e.kind {
+    let (strokes, angle, more) = match &e.kind {
         EntityKind::Text(t) if e.common.matches_layout_orientation() => line(&cadcraft_doc::Text { rotation: 0.0, ..t.clone() }, &t.value),
         EntityKind::Text(t) => line(t, &t.value),
         EntityKind::AttDef(a) => line(&a.text, &a.tag),
@@ -1876,14 +1878,16 @@ fn drawn_text_placed(d: &Drawing, e: &Entity) -> Option<(Vec<Vec<Vec2>>, f64, Op
             } else {
                 t
             };
-            (cadcraft_render::layout_mtext_entity(d, t).strokes, if t.rotation.is_finite() { t.rotation } else { 0.0 }, None)
+            let l = cadcraft_render::layout_mtext_entity(d, t);
+            let corners = if background { cadcraft_render::mtext_background(d, t, &l) } else { Vec::new() };
+            (l.strokes, if t.rotation.is_finite() { t.rotation } else { 0.0 }, corners)
         }
         _ => return None,
     };
     // Points that aren't finite are left out; a text left with none draws nothing to hold.
     let strokes: Vec<Vec<Vec2>> =
         strokes.into_iter().map(|s| s.into_iter().filter(|p| p.is_finite()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect();
-    (!strokes.is_empty()).then_some((strokes, angle, origin))
+    (!strokes.is_empty()).then_some((strokes, angle, more))
 }
 
 pub(crate) fn is_infinite(e: &Entity) -> bool {
