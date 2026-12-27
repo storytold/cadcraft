@@ -22,7 +22,7 @@ pub(crate) fn common_layer(ctx: &Ctx, c: &cadcraft_doc::Common) -> u32 {
 /// [`common_layer`] for an object on layer `layer`.
 pub(crate) fn named_layer(ctx: &Ctx, layer: &str) -> u32 {
     let name = layer_drawn_on(ctx, layer);
-    ctx.d.layers.iter().position(|l| l.name.eq_ignore_ascii_case(name)).and_then(|i| u32::try_from(i).ok()).unwrap_or(NO_LAYER)
+    ctx.d.layers.position_by_name(name).and_then(|i| u32::try_from(i).ok()).unwrap_or(NO_LAYER)
 }
 
 /// When plotting: put what has been drawn and not yet claimed by a layer on `layer` (an index in
