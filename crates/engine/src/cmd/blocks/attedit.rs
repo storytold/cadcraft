@@ -84,7 +84,7 @@ fn with_unknown_tags_of_all(s: &Session, hs: &[Handle], values: &Map<String, Val
 
 /// An attribute a batch edit leaves alone: a multiline attribute (its text is drawn from the multiline
 /// content, which a value edit does not reach) or a value with line breaks.
-fn keeps_lines(a: &Attrib) -> bool {
+pub(super) fn keeps_lines(a: &Attrib) -> bool {
     a.multiline.is_some() || a.text.value.contains(['\n', '\r'])
 }
 
