@@ -176,14 +176,20 @@ fn saved_and_read_back_the_text_is_above_the_line() {
     let (mut s, c) = metric();
     s.execute("dimradius", &json!({ "handle": c, "at": [40, 30] })).unwrap();
     s.execute("dimdiameter", &json!({ "handle": c, "at": [-40, 30] })).unwrap();
+    s.execute("dimradius", &json!({ "handle": c })).unwrap();
     let drawing = s.doc().unwrap();
     let before = dims(drawing);
+    let towards = [Vec2::new(4.0, 3.0), Vec2::new(-4.0, 3.0), Vec2::new(1.0, 1.0)];
     for name in ["a.dxf", "a.dwg"] {
         let back = cadcraft_io::read(&cadcraft_io::write(drawing, name).unwrap(), name).unwrap();
         let after = dims(&back);
         assert_eq!(after.len(), before.len());
-        for (((_, a), (dm, b)), toward) in before.iter().zip(&after).zip([Vec2::new(4.0, 3.0), Vec2::new(-4.0, 3.0)]) {
+        for (((was, a), (dm, b)), toward) in before.iter().zip(&after).zip(towards) {
             assert!(a.text_pos.dist(b.text_pos) < 1e-6, "{:?} {:?}", a.text_pos, b.text_pos);
+            // The stored text point (group 11): the picked point stays as picked, so that scaling
+            // keeps the text above the line; a default placement stores where the text is drawn.
+            let stored = if was.user_text_pos { was.text_mid.xy() } else { a.text_pos };
+            assert!(dm.text_mid.xy().dist(stored) < 1e-6, "{name}: {:?} stored, {stored:?} expected", dm.text_mid);
             assert_seated(b, toward, 1.0);
             // The saved dimension block, which is what other programs show, has it there too.
             let block = back.block(dm.block.as_deref().unwrap()).unwrap();
