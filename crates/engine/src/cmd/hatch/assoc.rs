@@ -138,7 +138,8 @@ pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, St
             store.modify(h, |e| write(e, &layers, fits));
         }
     }
-    for block in d.blocks.values_mut() {
+    // An attached xref's hatches name its own file's layers, which the drawing's changes leave alone.
+    for block in d.blocks.values_mut().filter(|b| b.xref_path.is_none() && !b.name.contains('|')) {
         let found: Vec<_> = block.entities.iter().filter_map(|e| renamed(e)).collect();
         for (h, layers, linked, fits) in found {
             check(h, linked, fits);

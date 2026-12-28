@@ -1346,3 +1346,66 @@ fn a_dimension_on_the_host_drawn_in_an_xref_edit_is_reported() {
     let out = s.execute("refclose", &json!({ "option": "save" })).unwrap();
     assert_eq!(out["notSaved"]["dimension associations"], 1, "{out}");
 }
+
+/// A drawing file `x.dxf` whose hatch was made without the block parts on its layer "Hidden", and
+/// a line apart from it. `nested`: the hatch and its boundary are in the block SUB.
+fn file_with_a_hidden_layer(dir: &Path, nested: bool) -> PathBuf {
+    let mut x = Session::new();
+    let outer = hx(x.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let inner = hx(x.execute("rectang", &json!({ "p1": [5, 5], "p2": [15, 15] })).unwrap());
+    x.execute("layer.new", &json!({ "name": "Hidden" })).unwrap();
+    x.execute("properties.set", &json!({ "handles": [inner], "layer": "Hidden" })).unwrap();
+    x.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [outer, inner] })).unwrap();
+    let part = x.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    x.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = x.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    let view = r["viewports"].get(0).unwrap_or(&r["handle"]).clone();
+    x.execute("vplayer", &json!({ "handles": [view], "freeze": ["Hidden"] })).unwrap();
+    x.execute("mspace", &json!({ "handle": view })).unwrap();
+    let hatch = hx(x.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap());
+    x.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    if nested {
+        x.execute("block", &json!({ "name": "SUB", "base": [0, 0], "handles": [part, hatch] })).unwrap();
+    }
+    x.execute("line", &json!({ "points": [[50, 0], [60, 0]] })).unwrap();
+    let file = dir.join("x.dxf");
+    save(x.doc().unwrap(), &file);
+    file
+}
+
+/// Whether the one hatch of `store` is associative, and the layers it was traced without.
+fn traced_without(store: &cadcraft_engine::doc::EntityStore) -> (bool, Vec<String>) {
+    let (h, e) = store.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some((h, e)) } else { None }).expect("the hatch");
+    (h.associative, e.common.xdata.iter().filter(|t| t.code == 1000).map(|t| t.value.clone()).collect())
+}
+
+/// A hatch of an attached xref names layers of its own file. Merging or renaming the host's layer
+/// of the same name leaves it alone, so saving an edit in place doesn't write the host's name there.
+#[test]
+fn a_host_layer_change_leaves_the_hatches_of_the_xref_alone() {
+    hooks();
+    let kept = (true, vec!["Hidden".to_string()]);
+    let changes = [("laymrg", json!({ "from": "Hidden", "to": "Other" })), ("layer.set", json!({ "name": "Hidden", "newName": "New" }))];
+    for (command, change) in changes {
+        for nested in [false, true] {
+            let dir = folder(&format!("hidden-{}-{nested}", command.replace('.', "-")));
+            let file = file_with_a_hidden_layer(&dir, nested);
+            let (mut s, insert) = host_with(&dir, "x.dxf", "xr");
+            for l in ["Hidden", "Other"] {
+                s.execute("layer.new", &json!({ "name": l })).unwrap();
+            }
+            s.execute(command, &change).unwrap();
+            let d = s.doc().unwrap();
+            let shown = d.block(if nested { "xr|SUB" } else { "xr" }).unwrap();
+            assert_eq!(traced_without(&shown.entities), kept, "{command}, nested {nested}");
+            if nested {
+                continue;
+            }
+            let apart = shown.entities.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle.hex();
+            let r = s.execute("refedit", &json!({ "handle": insert, "objects": [apart] })).unwrap();
+            s.execute("move", &json!({ "handles": working(&r), "delta": [0, 5] })).unwrap();
+            s.execute("refclose", &json!({ "option": "save" })).unwrap();
+            assert_eq!(traced_without(&read(&file).model), kept, "{command}: the file");
+        }
+    }
+}
