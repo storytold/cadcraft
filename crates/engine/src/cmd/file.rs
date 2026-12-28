@@ -1046,6 +1046,16 @@ fn refresh_output(s: &mut Session, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// The drawing a drawing file is written from (outside the Block Editor's changes while it is
+/// open), with its room labels up to date as [`save_as`] leaves them, and what to tell the user
+/// about labels that lost their area or link. The session is left as it is: only the copy
+/// returned has the labels brought up to date.
+pub fn drawing_for_output(s: &Session) -> Result<(std::sync::Arc<Drawing>, Vec<String>)> {
+    let mut d = s.state()?.drawing().clone();
+    let notes = super::blocks::roomtag::refresh(&mut d).notes();
+    Ok((d, notes))
+}
+
 /// Refresh room labels before a command writes or copies their shown text, even inside a LISP routine.
 pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
     let notes = super::blocks::roomtag::refresh(&mut s.state_mut()?.doc).notes();
@@ -1616,9 +1626,7 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
 /// block while the Block Editor is open) at version `asked` (else its own), left out.
-pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
-    let Ok(d) = s.state().map(crate::DocState::shown_drawing) else { return };
-    let d = &*d;
+pub(super) fn report_loss(s: &mut Session, r: &mut Value, d: &Drawing, path: &str, asked: Option<Version>) {
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
     let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };

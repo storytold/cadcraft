@@ -134,6 +134,27 @@ fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
     }
 }
 
+/// EXPORT writes both the block definition and the editor's model space. Give only the model
+/// objects they share new handles, without taking any from the live drawing.
+pub(crate) fn for_export(doc: &mut Arc<Drawing>, name: &str) {
+    let d = Arc::make_mut(doc);
+    let Some(block) = d.blocks.get(name).cloned() else { return };
+    d.detach_floor();
+    let mut moved = Moved::new();
+    for e in block.entities.iter() {
+        if d.model.contains(e.handle) {
+            moved.insert(e.handle, d.new_handle());
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    let mut kept = (*d.foreign).clone();
+    kept.keep_for_copies(&mut moved, || d.new_handle());
+    d.foreign = Arc::new(kept);
+    rename_editor(doc, &moved);
+}
+
 /// A BSAVEAS that made a new block.
 #[derive(Clone, Debug)]
 pub(super) struct NewBlock {
