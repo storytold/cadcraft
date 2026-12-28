@@ -166,16 +166,19 @@ fn an_older_table_keeps_the_text_heights_of_its_rows_in_a_newer_dwg() {
         // The title and data rows; the header row has its style's.
         t.legacy_style_override =
             Some(acadrust::entities::table::LegacyTableStyleOverride { flags: 0x50_0000, row_heights: vec![0.5, 0.3], ..Default::default() });
-        let mut own = acadrust::entities::table::CellStyle::new();
-        own.legacy_override_bits = true;
-        own.override_flags = 0x20;
-        own.text_height = 0.7;
-        t.rows[3].cells[0].style = Some(own);
+        // A height of 0 is none: that cell has its row's.
+        for (row, height) in [(2, 0.0), (3, 0.7)] {
+            let mut own = acadrust::entities::table::CellStyle::new();
+            own.legacy_override_bits = true;
+            own.override_flags = 0x20;
+            own.text_height = height;
+            t.rows[row].cells[0].style = Some(own);
+        }
     });
     let d = cadcraft_io::read(&bytes, "parts.dwg").unwrap();
     let heights = |t: &Table| t.cells.iter().map(|row| row.iter().map(|c| c.text_height).collect()).collect::<Vec<Vec<_>>>();
     let read = table_of(&d);
-    assert_eq!((read.cells[0][0].text_height, read.cells[1][0].text_height, read.cells[3][0].text_height), (Some(0.5), None, Some(0.7)));
+    assert_eq!(read.cells.iter().map(|row| row[0].text_height).collect::<Vec<_>>(), [Some(0.5), None, Some(0.3), Some(0.7)]);
     for version in [cadcraft_io::Version::R2004, cadcraft_io::Version::R2007, cadcraft_io::Version::R2010, cadcraft_io::Version::R2018] {
         let opts = cadcraft_io::SaveOptions { version: Some(version), binary: false };
         let saved = table_of(&cadcraft_io::read(&cadcraft_io::write_with(&d, "parts.dwg", &opts).unwrap(), "parts.dwg").unwrap());

@@ -197,24 +197,23 @@ pub(crate) fn set_row_text_heights(t: &mut Table, [title, header, data]: [Option
 
 /// The groups of a table read from another program's file, with the text height of each cell in the
 /// cell itself, for a DWG since 2010: it has none for whole kinds of rows ([`own_row_text_heights`]).
+/// They replace the cells' own, which can be unusable (0).
 pub(crate) fn with_cell_text_heights(groups: &[RawTag], t: &Table) -> Vec<RawTag> {
     let mut cells = (0..t.row_heights.len()).flat_map(|r| (0..t.col_widths.len()).map(move |c| t.cells.get(r)?.get(c)?.text_height));
     let mut out = Vec::with_capacity(groups.len());
-    for (i, g) in groups.iter().enumerate() {
-        out.push(g.clone());
-        // A cell starts at its 171.
-        if g.code != 171 {
-            continue;
+    let (mut height, mut in_value) = (None, false);
+    for g in groups {
+        match g.code {
+            // A cell starts at its 171; in its value (301 … 304) a 140 is a number.
+            171 => (height, in_value) = (cells.next().flatten(), false),
+            301 => in_value = true,
+            304 => in_value = false,
+            140 if height.is_some() && !in_value => continue,
+            _ => {}
         }
-        let Some(height) = cells.next().flatten() else { continue };
-        let mut in_value = false;
-        let own = groups.iter().skip(i + 1).take_while(|g| g.code != 171).any(|g| {
-            // In the cell's value (301 … 304) a 140 is a number.
-            in_value = (in_value || g.code == 301) && g.code != 304;
-            g.code == 140 && !in_value
-        });
-        if !own {
-            out.push(RawTag { code: 140, value: height.to_string() });
+        out.push(g.clone());
+        if let (171, Some(height)) = (g.code, height) {
+            out.push(RawTag { code: 140, value: craft_dxf::format_real(height) });
         }
     }
     out
