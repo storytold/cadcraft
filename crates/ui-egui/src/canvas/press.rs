@@ -158,16 +158,16 @@ mod tests {
     #[test]
     fn a_fast_sweep_far_from_the_press_is_a_drag_before_the_delay() {
         // 1 frame, and 5 frames: both well under DRAG_DELAY.
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         assert!(p.released_as_drag(pos2(100.0 + SWEEP_DISTANCE, 100.0), 1.0));
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         p.moved(pos2(150.0, 150.0), 1.0);
         assert!(p.released_as_drag(pos2(400.0, 300.0), 1.0 + 5.0 / 60.0));
     }
 
     #[test]
     fn a_release_just_inside_the_sweep_distance_is_still_a_click() {
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         p.moved(pos2(150.0, 100.0), 1.0);
         assert!(!p.released_as_drag(pos2(100.0 + SWEEP_DISTANCE - 1.0, 100.0), 1.05));
     }

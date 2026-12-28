@@ -118,6 +118,39 @@ fn an_object_clicked_on_the_move_is_picked_at_select_objects() {
 }
 
 #[test]
+fn shift_click_removes_a_stretch_selection_at_the_press() {
+    let mut h = harness();
+    h.state_mut().session.cmdline("STRETCH C 62,25 58,15").unwrap();
+    assert_eq!(h.state().session.selection().len(), 1);
+    h.run_steps(2);
+    let pos = screen(&h, Vec2::new(60.0, 20.0));
+    h.event(Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
+    }
+    h.run_steps(2);
+    assert!(h.state().session.selection().is_empty(), "shift-click should remove the selected object");
+}
+
+#[test]
+fn shift_click_on_a_snapped_stretch_window_corner_removes_selection() {
+    let mut h = harness();
+    h.state_mut().session.cmdline("STRETCH C 62,25 58,15").unwrap();
+    h.state_mut().session.input(Input::Point(Vec2::new(70.0, 30.0))).unwrap();
+    h.state_mut().session.settings.osmode = cadcraft_engine::snap::mode::END;
+    h.run_steps(2);
+    let pos = screen(&h, Vec2::new(20.0, 20.0));
+    h.event(Event::PointerMoved(pos));
+    h.run_steps(1);
+    assert!(h.state().canvas.snap.is_some(), "the second corner should snap to the endpoint");
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
+    }
+    h.run_steps(2);
+    assert!(h.state().session.selection().is_empty(), "the snapped shift-click should remove the selected object");
+}
+
+#[test]
 fn both_corners_of_a_click_click_window_count_while_the_mouse_moves() {
     let mut h = harness();
     // Lower left, then upper right: a window around the whole line.

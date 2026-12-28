@@ -219,7 +219,9 @@ pub(super) struct StretchM {
     objs: Vec<Handle>,
     /// Objects selected without a window: they move whole.
     whole: Vec<Handle>,
-    /// The selection windows and polygons: vertices inside any of them move.
+    /// Selection windows and polygons paired with the entities they selected: an entity's vertices
+    /// move for the windows that selected it, and empty windows are dropped when their entities are
+    /// removed.
     windows: Vec<StretchWindow>,
     /// Snapshots of `(objs, whole, windows)` before each selection change for `U`/`Undo`.
     history: Vec<(Vec<Handle>, Vec<Handle>, Vec<StretchWindow>)>,
@@ -236,6 +238,9 @@ pub(super) struct StretchM {
 }
 
 impl StretchM {
+    /// True when the current selection input removes objects: either explicit `R`/`Remove` mode,
+    /// or held `Shift` on person input (`!person_input()` for script/LISP-started STRETCH ignores
+    /// held `Shift`, matching `SelectPhase` and `TRIM`/`EXTEND`).
     fn is_removing(&self, s: &Session) -> bool {
         self.removing || (s.shift_down && s.person_input())
     }
@@ -457,7 +462,7 @@ impl StretchM {
             if !matches!(e.kind, EntityKind::Image(_)) {
                 continue;
             }
-            let moves = self.whole.contains(h) || e.kind.grips().first().is_some_and(|p| self.windows.iter().any(|a| a.contains(*p)));
+            let moves = self.whole.contains(h) || e.kind.grips().first().is_some_and(|p| self.areas_for(*h).iter().any(|a| a.contains(*p)));
             if moves {
                 moving.push(*h);
             }
