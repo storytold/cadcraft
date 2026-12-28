@@ -442,6 +442,42 @@ fn trim_cuts_a_late_pass_of_a_zigzag_spline_through_a_small_circle() {
     assert!(left.len() == 4 && at_circle.count() == 2, "{left:?}");
 }
 
+/// A straight piece that leaves a corner on a circle, or comes to one, passes through the circle
+/// between two samples: it is cut where it crosses, also after more crossings than one search returns.
+#[test]
+fn trim_cuts_a_spline_beside_a_corner_on_a_circle_after_very_many_crossings() {
+    let pieces = |last: &[(f64, f64)]| {
+        let mut s = Session::new();
+        let zigzag = (0..200).map(|i| (if i % 2 == 0 { -10.0 } else { 10.0 }, 1e-4 * f64::from(i)));
+        let control: Vec<_> = zigzag.chain(last.iter().copied()).map(|(x, y)| json!([x, y])).collect();
+        let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": control })).unwrap());
+        s.execute("circle", &json!({ "center": [0, 0.03], "radius": 0.5 })).unwrap();
+        s.execute("trim", &json!({ "handle": sp, "pick": [0, 0.03] })).unwrap();
+        spline_ends_turned(&s, 0.0)
+    };
+    // It leaves the corner through the circle.
+    let leaving = [(10.0, -5.0), (-10.0, -5.0), (-10.0, 0.03), (-0.5, 0.03), (1000.0, 0.03)];
+    // It comes through the circle to the corner.
+    let arriving = [(10.0, -5.0), (1000.0, -5.0), (1000.0, 0.03), (-0.5, 0.03), (-10.0, 0.03)];
+    for last in [leaving, arriving] {
+        let left = pieces(&last);
+        let cut = |x: f64| left.iter().any(|p| p.near(Vec2::new(x, 0.03), 1e-6));
+        assert!(left.len() == 4 && cut(-0.5) && cut(0.5), "{left:?}");
+    }
+}
+
+/// Weights past the last control point are never read: they don't stop TRIM from finding the cut.
+#[test]
+fn trim_cuts_a_spline_with_a_surplus_weight_that_is_not_a_number() {
+    let mut s = Session::new();
+    let mut curve = Spline::from_control([(0.0, 0.0), (3.0, 3.0), (6.0, -3.0), (9.0, 0.0)].map(|(x, y)| Vec2::new(x, y)).to_vec(), 3);
+    curve.weights = vec![1.0, 1.0, 1.0, 1.0, f64::NAN];
+    let sp = s.add_entity(EntityKind::Spline(curve)).unwrap().hex();
+    s.execute("line", &json!({ "points": [[4.5, -5], [4.5, 5]] })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": [8, -0.5] })).unwrap();
+    assert_ends(&spline_ends_turned(&s, 0.0), &[(0.0, 0.0), (4.5, 0.0)]);
+}
+
 /// Quick mode erases what no edge cuts: not a spline that rests on one.
 #[test]
 fn quick_trim_keeps_the_rest_of_a_spline_that_rests_on_an_edge() {

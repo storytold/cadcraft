@@ -4,6 +4,9 @@
 use crate::{Arc, Bounds2, Circle, Line, Segment, Spline, Vec2};
 
 const MAX_CLOSEST_SAMPLES: usize = 2048;
+/// Most Bézier pieces one closest-point search looks at to find a dip that lies between its samples;
+/// past that it keeps the point found.
+const MAX_CLOSEST_NODES: usize = 4096;
 /// Maximum subdivision tree nodes inspected per [`Spline::intersect_spline`] query.
 /// When a pathological pair exceeds this cap, already-found distinct intersections are returned.
 const MAX_SUBDIV_NODES: usize = 8192;
@@ -32,7 +35,8 @@ fn is_finite_spline(sp: &Spline) -> bool {
         && hi > lo
         && sp.control.iter().all(|c| c.is_finite())
         && sp.knots.iter().all(|k| k.is_finite())
-        && sp.weights.iter().all(|w| w.is_finite())
+        // Weights past the last control point are never read.
+        && sp.weights.iter().take(sp.control.len()).all(|w| w.is_finite())
 }
 
 fn spline_scale(sp: &Spline) -> f64 {
@@ -926,6 +930,15 @@ fn refine_closest_candidate(sp: &Spline, p: Vec2, dom: (f64, f64), scale: f64, b
     (t, best_pt, best_d2)
 }
 
+/// A lower bound for the distance from `p` to a span of positive weights: the span lies in the box
+/// of its control points, and no further from their chord than the farthest of them.
+fn distance_bound(bez: &RatBezier, p: Vec2) -> f64 {
+    let Some((first, last)) = bez.ctrl.first().zip(bez.ctrl.last()) else { return 0.0 };
+    let chord = Line::new(*first, *last);
+    let off = bez.ctrl.iter().map(|c| chord.dist(*c)).fold(0.0, f64::max);
+    (chord.dist(p) - off).max(bounds_dist2(&bez.bb, p).sqrt())
+}
+
 fn newton_bisect(end_a: (f64, f64), end_b: (f64, f64), tols: (f64, f64), f: &impl Fn(f64) -> f64, df: &impl Fn(f64) -> f64) -> Option<f64> {
     let (mut a, mut fa) = end_a;
     let (mut b, mut fb) = end_b;
@@ -1060,7 +1073,8 @@ fn solve_spline_pair_leaf(s1: &Spline, s2: &Spline, u_rng: (f64, f64), v_rng: (f
 impl Spline {
     /// Exact `(parameter, point)` on the spline closest to `p` across the entire spline domain
     /// (convex-hull pruning + full span coverage + safeguarded Newton-Raphson + golden-section
-    /// polish). Returns `None` if the spline or `p` is invalid.
+    /// polish, then subdivision of the spans of positive weights that can still come nearer).
+    /// Returns `None` if the spline or `p` is invalid.
     pub fn closest_param(&self, p: Vec2) -> Option<(f64, Vec2)> {
         if !is_finite_spline(self) || !p.is_finite() {
             return None;
@@ -1106,7 +1120,7 @@ impl Spline {
 
         let positive_global = self.weights.iter().all(|w| *w > 0.0);
         let p_deg = self.degree;
-        let mut candidates: Vec<(f64, f64, f64)> = spans
+        let mut candidates: Vec<(f64, usize, f64, f64)> = spans
             .into_iter()
             .filter_map(|(j, a, b)| {
                 let hull_d2 = if positive_global {
@@ -1116,7 +1130,7 @@ impl Spline {
                 } else {
                     0.0
                 };
-                (hull_d2 <= upper_d2 * 1.0001 + 1e-18).then_some((hull_d2, a, b))
+                (hull_d2 <= upper_d2 * 1.0001 + 1e-18).then_some((hull_d2, j, a, b))
             })
             .collect();
         candidates.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -1125,7 +1139,7 @@ impl Spline {
         let steps = (MAX_CLOSEST_SAMPLES / candidates.len().max(1)).clamp(4, (8 * p_deg).max(8));
         let steps_f = f64::from(u32::try_from(steps).unwrap_or(4));
 
-        for (hull_d2, a, b) in candidates {
+        for &(hull_d2, _, a, b) in &candidates {
             if hull_d2 > upper_d2 * 1.0001 + 1e-18 {
                 continue;
             }
@@ -1154,6 +1168,36 @@ impl Spline {
                         upper_d2 = cand.2.min(upper_d2);
                     }
                 }
+            }
+        }
+        // The samples can step over a dip: split every span that may still come nearer than the
+        // point found, until none can.
+        let tol = scale * 1e-9;
+        let mut nodes = 0usize;
+        'spans: for &(hull_d2, j, a, b) in &candidates {
+            if best.is_some_and(|(_, _, d2)| hull_d2.sqrt() >= d2.sqrt() - tol) {
+                continue;
+            }
+            let mut stack: Vec<RatBezier> = extract_span_bezier(self, lo, hi, scale, j, a, b).into_iter().collect();
+            while let Some(bez) = stack.pop() {
+                nodes += 1;
+                if nodes > MAX_CLOSEST_NODES {
+                    break 'spans;
+                }
+                let Some((_, _, d2)) = best else { break 'spans };
+                let um = 0.5 * (bez.u0 + bez.u1);
+                if !bez.positive_w || distance_bound(&bez, p) >= d2.sqrt() - tol || !(um > bez.u0 && um < bez.u1) {
+                    continue;
+                }
+                let pt = self.eval_valid(um, lo, hi);
+                let mid_d2 = (pt - p).len2();
+                if mid_d2.sqrt() < d2.sqrt() - tol {
+                    let polished = refine_closest_candidate(self, p, (lo, hi), scale, (bez.u0, bez.u1), um);
+                    best = Some(if polished.2 < mid_d2 { polished } else { (um, pt, mid_d2) });
+                }
+                let (left, right) = bez.split_mid();
+                stack.push(right);
+                stack.push(left);
             }
         }
         best.map(|(t, pt, _)| (t, pt))
@@ -1550,6 +1594,28 @@ mod tests {
         let hits = sp.intersect_circle(&Circle::new(Vec2::ZERO, 1.0));
         for t in [0.05, 0.25, 0.5, 0.75, 0.95] {
             assert!(hits.iter().any(|(u, _)| (u - t).abs() < 1e-6), "{t}: {hits:?}");
+        }
+    }
+
+    /// Queries beside random splines, weighted and not, some of whose dips fall between the samples.
+    #[test]
+    fn the_closest_point_is_found_where_it_lies_between_two_samples() {
+        let mut seed = 0x1234_5678_9abc_def1_u64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            f64::from(u32::try_from(seed >> 32).unwrap()) / f64::from(u32::MAX)
+        };
+        for i in 0..300 {
+            let (degree, n) = if i % 2 == 0 { (3, 6) } else { (2, 4) };
+            let mut point = || Vec2::new(random() * 20.0 - 10.0, random() * 20.0 - 10.0);
+            let mut sp = Spline::from_control((0..n).map(|_| point()).collect(), degree);
+            sp.weights = (0..n).map(|_| 10f64.powf(random() * 4.0 - 2.0)).collect();
+            let q = sp.eval(random()) + Vec2::new(random() - 0.5, random() - 0.5) * 0.02;
+            let dense = (0..=4_000).map(|k| sp.eval(f64::from(k) / 4_000.0).dist(q)).fold(f64::INFINITY, f64::min);
+            let found = sp.closest(q).unwrap().dist(q);
+            assert!(found <= dense + 1e-6, "{i}: {found} away, though {dense} is there: {sp:?} {q:?}");
         }
     }
 

@@ -959,6 +959,10 @@ fn exact_spline_hits(
     probe: Option<Bounds2>,
     work: &mut usize,
 ) -> Option<Vec<Vec2>> {
+    // Used up: don't sort and compare the spans of the pairs left only to drop the result.
+    if *work == 0 {
+        return None;
+    }
     if let Some(other_sp) = other_prep {
         let hits = prep.intersect_spline_in_box(other_sp, probe, work).into_iter().map(|(_, _, p)| p).collect();
         return (*work > 0).then_some(hits);

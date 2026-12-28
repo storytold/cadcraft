@@ -86,8 +86,7 @@ fn touches(eval: &dyn Fn(f64) -> Vec2, deriv: &dyn Fn(f64) -> Vec2, ts: &[f64], 
 /// very many; the samples miss those, but none where the spline ends up on the other side. The
 /// solver also returns near misses within its wider tolerance, so only its hits where the spline
 /// changes side of the segment count.
-fn spline_hits(sp: &cadcraft_geom::Spline, cut: &[Segment]) -> Vec<f64> {
-    let Some(curve) = cadcraft_geom::PreparedSpline::new(sp) else { return Vec::new() };
+fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline, cut: &[Segment]) -> Vec<f64> {
     let (lo, hi) = sp.domain();
     let eval = |t: f64| curve.eval(t);
     let step = 1e-7 * (hi - lo);
@@ -172,6 +171,7 @@ fn rests_on(ts: &[f64], pts: &[Vec2], size: f64, c: &Segment) -> Vec<Rest> {
 /// crossing it, and at its `rests` on `c`. A rest at one place is one cut. One along `c` is cut
 /// where the curve comes to `c` and where it leaves, as a polyline is: a curve only leaves a line or
 /// circle it runs along at a knot, and those are samples. An end of the curve that rests on `c` is no cut.
+/// Between a rest and the sample beside it the curve can pass through a circle and cross it again.
 fn sample_cuts(
     eval: &dyn Fn(f64) -> Vec2,
     deriv: &dyn Fn(f64) -> Vec2,
@@ -187,12 +187,24 @@ fn sample_cuts(
     for ((a, p), (b, q)) in ts.iter().zip(pts).zip(ts.iter().zip(pts).skip(1)) {
         // A sample at a rest is on neither side.
         while ahead.next_if(|r| r.to < *a).is_some() {}
-        if ahead.peek().is_none_or(|r| r.from > *b) {
-            if let Some(m) = inside_between(eval, (*a, *p), (*b, *q), size, c) {
-                out.extend(change(*a, m));
-                out.extend(change(m, *b));
-            } else {
-                out.extend(change(*a, *b));
+        let within = || inside_between(eval, (*a, *p), (*b, *q), size, c);
+        match ahead.peek() {
+            // One end rests on `c` and the other is off it: only the crossing away from the rest
+            // is looked for, as the rest is cut below.
+            Some(r) if r.from <= *b => {
+                if r.from > *a {
+                    out.extend(within().and_then(|m| change(*a, m)));
+                } else if r.to < *b {
+                    out.extend(within().and_then(|m| change(m, *b)));
+                }
+            }
+            _ => {
+                if let Some(m) = within() {
+                    out.extend(change(*a, m));
+                    out.extend(change(m, *b));
+                } else {
+                    out.extend(change(*a, *b));
+                }
             }
         }
     }
@@ -218,8 +230,8 @@ fn sample_cuts(
     out
 }
 
-/// A parameter between two samples outside the circle of `c` where the curve is inside it, if their
-/// chord passes through the circle.
+/// A parameter between two samples, neither inside the circle of `c`, where the curve is inside it,
+/// if their chord passes through the circle.
 fn inside_between(eval: &dyn Fn(f64) -> Vec2, (a, p): (f64, Vec2), (b, q): (f64, Vec2), size: f64, c: &Segment) -> Option<f64> {
     let Segment::Arc { arc, .. } = c else { return None };
     let d = q - p;
@@ -362,9 +374,11 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             if !sp.is_valid() {
                 return Err(other("Invalid spline."));
             }
+            // Not "does not intersect": Quick mode erases an object on that answer.
+            let Some(curve) = cadcraft_geom::PreparedSpline::new(sp) else { return Err(other("Invalid spline.")) };
             let (lo_d, hi_d) = sp.domain();
             let mut ts: Vec<f64> =
-                spline_hits(sp, cut).into_iter().filter(|t| *t > lo_d + 1e-9 * (hi_d - lo_d) && *t < hi_d - 1e-9 * (hi_d - lo_d)).collect();
+                spline_hits(sp, &curve, cut).into_iter().filter(|t| *t > lo_d + 1e-9 * (hi_d - lo_d) && *t < hi_d - 1e-9 * (hi_d - lo_d)).collect();
             ts.sort_by(f64::total_cmp);
             ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
             let tp = curves::spline_param_of(sp, pick);
