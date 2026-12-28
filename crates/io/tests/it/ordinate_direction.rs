@@ -24,9 +24,9 @@ fn measured(d: &Drawing) -> f64 {
 fn group_51(d: &Drawing) -> Option<f64> {
     let text = String::from_utf8(cadcraft_io::write(d, "a.dxf").unwrap()).unwrap();
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let pairs: Vec<(&str, &str)> = lines.chunks_exact(2).map(|p| (p[0], p[1])).collect();
-    let at = pairs.iter().position(|p| *p == ("0", "DIMENSION")).expect("the dimension");
-    pairs[at + 1..].iter().take_while(|p| p.0 != "0").find(|p| p.0 == "51").map(|p| p.1.parse().unwrap())
+    let (pairs, _) = lines.as_chunks::<2>();
+    let at = pairs.iter().position(|p| *p == ["0", "DIMENSION"]).expect("the dimension");
+    pairs[at + 1..].iter().take_while(|p| p[0] != "0").find(|p| p[0] == "51").map(|p| p[1].parse().unwrap())
 }
 
 #[test]
