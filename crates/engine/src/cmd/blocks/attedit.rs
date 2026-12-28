@@ -357,7 +357,10 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, undrawn: bool) -> Result<
     let mut seen = std::collections::HashSet::new();
     for h in hs.iter().filter(|h| seen.insert(**h)) {
         let Some(EntityKind::Insert(ins)) = d.entity(*h).map(|e| &e.kind) else { continue };
-        if !spec_matches(&specs.block, &ins.block) {
+        // A dynamic block reference with values of its own shows an anonymous copy (`*U12`):
+        // it is still a reference to its dynamic block.
+        if !spec_matches(&specs.block, &ins.block) && !super::bedit::dynamic_definition(d, &ins.block).is_some_and(|n| spec_matches(&specs.block, &n))
+        {
             continue;
         }
         let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
@@ -582,7 +585,11 @@ fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
                 .filter_map(|(h, k)| {
                     let EntityKind::Insert(ins) = &d.entity(*h)?.kind else { return None };
                     let a = ins.attribs.get(*k)?;
-                    a.text.value.contains(&find).then(|| json!({ "handle": h.hex(), "block": ins.block, "tag": a.tag, "value": a.text.value }))
+                    a.text.value.contains(&find).then(|| {
+                        // The dynamic block's name, as the Properties palette shows it.
+                        let block = super::bedit::dynamic_definition(d, &ins.block).unwrap_or_else(|| ins.block.clone());
+                        json!({ "handle": h.hex(), "block": block, "tag": a.tag, "value": a.text.value })
+                    })
                 })
                 .collect();
             let total = matches.len();

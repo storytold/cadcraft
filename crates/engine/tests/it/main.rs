@@ -59,6 +59,7 @@ mod copy_count;
 mod copy_modes;
 mod copytolayer;
 mod count;
+mod dash_attedit_dynamic_block;
 mod dash_attedit_locked;
 mod dash_block;
 mod dash_units;
