@@ -11,7 +11,8 @@
 //!   stops being associative (with a message).
 //! - The hatch moved or reshaped without its boundary: it stops being associative.
 //! - A new hatch (COPY, paste, EXPLODE) whose loops aren't where its objects are: it stops being
-//!   associative.
+//!   associative. COPY, MIRROR, ROTATE and SCALE that copy a hatch together with all of its
+//!   objects point the copy at the copied objects first ([`remap_sources`]), so it follows them.
 //!
 //! A hatch made in a viewport that hides parts of a block is traced without those parts. The layers
 //! they are on stay with the hatch as xdata ([`FROZEN_APP`]), so it is traced again without them
@@ -471,6 +472,29 @@ pub(super) fn same_shape(a: &[PolyVertex], b: &[PolyVertex]) -> bool {
 pub(crate) fn detach(h: &mut Hatch) {
     h.associative = false;
     h.loops.iter_mut().for_each(|l| l.sources.clear());
+}
+
+/// Point the loops of a copied hatch at the copies of its objects, when every object of every
+/// loop was copied with it (`map`: original handle to copy). A hatch copied with only some of its
+/// objects is detached. Returns whether `h` changed; a hatch copied without any of its objects
+/// keeps its sources, and [`update`] keeps its link only where those objects still enclose it.
+pub(crate) fn remap_sources(h: &mut Hatch, map: &HashMap<Handle, Handle>) -> bool {
+    let srcs = || h.loops.iter().flat_map(|l| &l.sources);
+    if !h.associative || srcs().next().is_none() || !srcs().any(|s| map.contains_key(s)) {
+        return false;
+    }
+    if !srcs().all(|s| map.contains_key(s)) {
+        detach(h);
+        return true;
+    }
+    for l in &mut h.loops {
+        for s in &mut l.sources {
+            if let Some(&c) = map.get(s) {
+                *s = c;
+            }
+        }
+    }
+    true
 }
 
 /// Loops of `h` that aren't loops of `prev` (a hatch split by HATCHEDIT, or one that lost an

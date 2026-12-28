@@ -10,9 +10,10 @@
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
+use super::blocks::wblock::relink;
 use super::merge::Renames;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
@@ -96,20 +97,19 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let defs = s.clipboard_source.as_ref().map(|c| &c.defs);
     let space = s.space();
     let (mut d, renames) = paste_definitions(s, "pasteclip")?;
-    let mut out = Vec::new();
-    let mut copies = Vec::new();
-    for e in ents {
-        let old_h = e.handle;
-        let mut e = adopt(&mut d, e, &renames);
-        super::blocks::roomtag::check_transfer(&d, "pasteclip", [&e])?;
+    let (mut pasted, copies) = adopt_all(&mut d, ents, &renames);
+    if from_active(s) {
+        keep_own_boundaries(&mut pasted, ents, &copies);
+    }
+    super::blocks::roomtag::check_transfer(&d, "pasteclip", &pasted)?;
+    let out: Vec<Handle> = pasted.iter().map(|e| e.handle).collect();
+    for e in &mut pasted {
         e.kind.transform(m);
         e.common.transform_moves(m);
         d.ensure_layer(&e.common.layer);
-        out.push(e.handle);
-        copies.push((old_h, e.handle));
-        if let Some(st) = d.space_mut(&space) {
-            st.push(e);
-        }
+    }
+    if let Some(st) = d.space_mut(&space) {
+        pasted.into_iter().for_each(|e| st.push(e));
     }
     // The groups as they were copied: here their handles may name other objects, or none, as
     // after a cut.
@@ -145,9 +145,9 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
-    for e in ents {
-        let e = adopt(&mut d, e, &renames);
-        super::blocks::roomtag::check_transfer(&d, "pasteblock", [&e])?;
+    let (pasted, _) = adopt_all(&mut d, ents, &renames);
+    super::blocks::roomtag::check_transfer(&d, "pasteblock", &pasted)?;
+    for e in pasted {
         d.ensure_layer(&e.common.layer);
         b.entities.push(e);
     }
@@ -181,12 +181,9 @@ pub fn system_text(s: &Session) -> Option<String> {
     // letter ("ÁRVORE") made the bytes invalid UTF-8, so nothing reached the system clipboard
     // and another window had nothing to paste. 2018 writes UTF-8.
     d.header.set("ACADVER", HVal::Str("AC1032".into()));
-    let mut copies = Vec::new();
-    for e in &s.clipboard {
-        let old = e.handle;
-        let e = adopt(&mut d, e, &renames);
+    let (ents, copies) = adopt_all(&mut d, &s.clipboard, &renames);
+    for e in ents {
         d.ensure_layer(&e.common.layer);
-        copies.push((old, e.handle));
         d.model.push(e);
     }
     if let Some(c) = &s.clipboard_source {
@@ -415,10 +412,9 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> Renames {
         nb.name = to.clone();
         crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
-        for e in b.entities.iter() {
-            let old_h = e.handle;
-            let e = adopt(d, e, &renames);
-            copies.push((old_h, e.handle));
+        let (ents, handles) = adopt_all(d, b.entities.iter().map(AsRef::as_ref), &renames);
+        copies.extend(handles);
+        for e in ents {
             d.ensure_layer(&e.common.layer);
             nb.entities.push(e);
         }
@@ -456,8 +452,36 @@ fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames)> {
     Ok((d, renames))
 }
 
-/// A copy of a clipboard object for `d`: a fresh handle, block references renamed, and links to
-/// objects of the source drawing (associative dimension points) dropped.
+/// Copies of the objects `ents` of the clipboard or of one of its blocks for `d` ([`adopt`]), and
+/// the old and the new handle of each. Associative dimensions and hatches among them follow the
+/// copies of their objects, and let go of objects that have none ([`relink`]).
+fn adopt_all<'a>(d: &mut Drawing, ents: impl IntoIterator<Item = &'a Entity>, renames: &Renames) -> (Vec<Entity>, Vec<(Handle, Handle)>) {
+    let (mut out, mut copies) = (Vec::new(), Vec::new());
+    for e in ents {
+        let c = adopt(d, e, renames);
+        copies.push((e.handle, c.handle));
+        out.push(c);
+    }
+    relink(&mut out, &copies.iter().copied().collect::<BTreeMap<_, _>>());
+    (out, copies)
+}
+
+/// A hatch pasted into its own drawing without any of its boundary objects keeps naming them: the
+/// pass after the command keeps the link when the hatch is pasted where they are, and drops it
+/// anywhere else. `pasted` are the copies of `ents`, in the same order.
+fn keep_own_boundaries(pasted: &mut [Entity], ents: &[Entity], copies: &[(Handle, Handle)]) {
+    let copied: HashSet<Handle> = copies.iter().map(|(from, _)| *from).collect();
+    for (new, old) in pasted.iter_mut().zip(ents) {
+        if let EntityKind::Hatch(h) = &old.kind
+            && !h.loops.iter().flat_map(|l| &l.sources).any(|src| copied.contains(src))
+        {
+            new.kind = old.kind.clone();
+        }
+    }
+}
+
+/// A copy of a clipboard object for `d`: a fresh handle and block references renamed. Its links to
+/// other objects still name those of the source drawing ([`adopt_all`] moves them along).
 fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
@@ -469,7 +493,6 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
             }
         }
         EntityKind::Dimension(dm) => {
-            dm.assoc.clear();
             if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
                 dm.block = Some(n.clone());
             }

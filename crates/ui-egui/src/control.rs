@@ -331,7 +331,10 @@ fn key_from(name: &str) -> Option<egui::Key> {
 }
 
 pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+    // An open that fails for an agent queues no alert: the window may be unattended.
+    app.opening.unattended = true;
     let out = handle_request(app, ctx, req);
+    app.opening.unattended = false;
     // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR): apply it before
     // the next request, so a later query or `ui.set` sees the bars as they are now.
     app.sync_bars();

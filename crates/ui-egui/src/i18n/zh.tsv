@@ -122,6 +122,7 @@
 	Command History	命令行历史
 	Command Line	命令行
 	Command Line History Lines	命令行历史行数
+	Command Line Width	命令行宽度
 	Command Reference	命令参考
 	Commits	提交
 	Company	公司
@@ -207,6 +208,7 @@
 	Drawing Limits	图形界限
 	Drawing Utilities	图形实用工具
 	Drawings (DWG, DXF)	图形 (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	光栅图像 (PNG, JPEG, BMP, TIFF)
 	Dynamic Dimensions	动态标注
 	Dynamic Input	动态输入
 	Dynamic Input (F12)	动态输入 (F12)
