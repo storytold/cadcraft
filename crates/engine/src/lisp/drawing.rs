@@ -964,8 +964,8 @@ fn xdata_app_names(d: &cadcraft_doc::Drawing) -> std::collections::BTreeSet<Stri
         .collect()
 }
 
-/// The plot style a list gives with its type (380): ByLayer (0) or ByBlock (1). A list cannot
-/// give a named style. As for colour, the first group after the entity's own subclass marker
+/// The plot style a list gives with its type (380): ByLayer (0) or ByBlock (1). Any other value,
+/// a fraction included, gives none. A list cannot give a named style. As for colour, the first group after the entity's own subclass marker
 /// overrides earlier groups. Otherwise the first group wins.
 fn listed_plot_style(tags: &[Tag]) -> Option<&'static str> {
     let mut groups = tags.iter().take_while(|t| t.code != 101);
@@ -973,9 +973,10 @@ fn listed_plot_style(tags: &[Tag]) -> Option<&'static str> {
     let has_subclass =
         groups.any(|t| t.code == 100 && t.str_ref() == Some("AcDbEntity")) && groups.any(|t| t.code == 100 && t.str_ref() != Some("AcDbEntity"));
     let late = if has_subclass { groups.find(|t| t.code == 380) } else { None };
-    match late.unwrap_or(first).i64() {
-        0 => Some("ByLayer"),
-        1 => Some("ByBlock"),
+    // Only exactly 0 or 1 counts: a fraction (1.5, 0.5) or a non-number is ignored, not cut to an integer.
+    match late.unwrap_or(first).checked_f64() {
+        Some(0.0) => Some("ByLayer"),
+        Some(1.0) => Some("ByBlock"),
         _ => None,
     }
 }
