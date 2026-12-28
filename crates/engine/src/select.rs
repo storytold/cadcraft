@@ -273,8 +273,10 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
         if depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
             return false;
         }
+        let copies = (ins.rows.max(1) as usize).saturating_mul(ins.cols.max(1) as usize);
+        // Every copy of an array draws the attributes, also one of a missing or an empty block.
         for a in &ins.attribs {
-            *left = left.saturating_sub(30 * a.text.value.len().max(1));
+            *left = left.saturating_sub((30 * a.text.value.len().max(1)).saturating_mul(copies));
             if *left == 0 {
                 return true;
             }
@@ -283,7 +285,6 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
         if blk.entities.is_empty() {
             return false;
         }
-        let copies = (ins.rows.max(1) as usize).saturating_mul(ins.cols.max(1) as usize);
         for _ in 0..copies {
             for be in blk.entities.iter() {
                 // At least 1 each, so an array of empty objects ends the count too.
@@ -4773,6 +4774,19 @@ mod hit_geom_cache_tests {
         empty.entities.push(Entity::new(Handle(3), polyline(Vec::new())));
         d.blocks.insert("EMPTY".into(), Arc::new(empty));
         assert!(heavy(&d, &placed("EMPTY", 60_000, 60_000)));
+        // Every copy of an array draws the attributes: the reference's label counts in each, also
+        // where the block is light, empty or missing.
+        d.blocks.insert("NONE".into(), Arc::new(Block::new("NONE")));
+        let text = serde_json::json!({"insert": Vec3::ZERO, "height": 1.0, "value": "0123456789"});
+        let attrib: cadcraft_doc::Attrib = serde_json::from_value(serde_json::json!({"tag": "T", "text": text})).unwrap();
+        let labelled = |name: &str, rows: u32, cols: u32| Insert { attribs: vec![attrib.clone()], ..placed(name, rows, cols) };
+        assert!(!heavy(&d, &placed("ORDINARY", 100, 300)), "30,000 copies of a light block weigh 120,000");
+        assert!(!heavy(&d, &labelled("ORDINARY", 1, 1)), "one label");
+        assert!(!heavy(&d, &labelled("ORDINARY", 10, 10)), "a small array of labels");
+        assert!(heavy(&d, &labelled("ORDINARY", 100, 300)), "a label at each of 30,000 copies");
+        assert!(heavy(&d, &labelled("NONE", 100, 300)), "an empty block");
+        assert!(heavy(&d, &labelled("MISSING", 100, 300)), "a missing block");
+        assert!(!heavy(&d, &labelled("MISSING", 1, 1)), "one label of a missing block");
     }
 
     /// A reference to a block too large to keep whole (2,500 rings of 300 points, a wide
