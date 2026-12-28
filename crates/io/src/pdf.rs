@@ -39,8 +39,26 @@ use crate::{IoError, Result};
 mod fonts;
 mod outline;
 
+#[cfg(test)]
+#[path = "../../fonts/tests/support/sfnt.rs"]
+mod sfnt;
+
 /// PDF points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
+/// Widest stroke the PDF writer draws, in points: wider ones are clamped to it in [`stroke_width_pt`].
+const MAX_STROKE_PT: f64 = 100.0;
+/// Widest pen-generated fill a drawing can carry, in millimetres: `Lineweight::Mm100` holds
+/// hundredths of a millimetre in a `u16`, so pen-style strokes turned into fills can reach this
+/// far even though PDF strokes are clamped at `MAX_STROKE_PT`. Keeps the hatch-generation margin
+/// bounded by the lineweight representation instead of the PDF stroke cap.
+const MAX_PEN_LINEWEIGHT_MM: f64 = 655.35;
+/// Room kept beyond a stroke's width for its joins, in points.
+const STROKE_MARGIN_PT: f64 = 1.0;
+/// Chord tolerance on paper (mm), finer than a dot of a 2400 dpi plotter, so a small arc shows no flats.
+const TOLERANCE_MM: f64 = 0.005;
+/// How much flatter the arcs of a hatch with thousands of round loops may be, so that it is still
+/// filled: at most a dot of a 500 dpi plotter.
+const COARSER_HATCHES: &[f64] = &[3.0, 10.0];
 /// Largest sheet side we accept, in millimetres (PDF viewers cap pages at 200 inches anyway).
 const MAX_SHEET_MM: f64 = 5080.0;
 /// Most sheets (pages) in one file.
@@ -68,14 +86,17 @@ pub struct PdfOptions {
     pub paper: Option<String>,
     /// Custom paper size in millimetres (portrait width, height).
     pub paper_mm: Option<(f64, f64)>,
+    /// Device media name for a layout plotted with the device's resolved `paper_mm`.
+    pub device_paper: Option<String>,
     pub landscape: Option<bool>,
     /// Fit the drawing to the printable area. Default: on for model space, off for layouts (1:1).
     pub fit: Option<bool>,
     /// Plot scale in paper units per drawing unit (when not fitting).
     pub scale: Option<f64>,
-    /// Model-space plot placement. `None` keeps the legacy centered behavior.
+    /// Plot placement, for model space and for a layout's saved window or extents. `None` keeps the
+    /// legacy centered behavior (a layout: its saved centring, or the offset when one is given).
     pub center: Option<bool>,
-    /// Model-space X/Y plot offset in millimetres from the printable area's lower-left corner.
+    /// X/Y plot offset in millimetres from the printable area's lower-left corner, used when not centred.
     pub offset: Option<[f64; 2]>,
     /// Plot object lineweights. Default: the layout's setting; on for model space.
     pub lineweights: Option<bool>,
@@ -85,6 +106,14 @@ pub struct PdfOptions {
     /// Model space only: plot this rectangle (drawing units), fitted to the printable area,
     /// instead of the extents. Ignored for layouts.
     pub window: Option<Bounds2>,
+    /// Model space, with [`PdfOptions::window`]: the twist (radians, as VIEWTWIST) of the view the
+    /// window was picked in (#3401). The window is then square to that view (drawing coordinates
+    /// turned by it about the origin) and the plot turns by it instead of by the current view, so
+    /// `Some(0.0)` plots unturned. `None`: a window in drawing coordinates, turned with the view.
+    pub twist: Option<f64>,
+    /// The PLOT Display rectangle is already in the turned view's coordinates.
+    /// Other windows without a [`PdfOptions::twist`] are in world coordinates and turn with the drawing.
+    pub window_in_view: bool,
     /// Drawing layers become PDF layers (optional content groups). Default on.
     pub layers: bool,
     /// With `layers`: objects on layers that are off are plotted on PDF layers that start
@@ -110,6 +139,10 @@ pub struct PdfOptions {
     /// Plot objects with their transparency (PDF alpha). `None` = the page setup's "Plot
     /// transparency" (off for model space).
     pub plot_transparency: Option<bool>,
+    /// Layouts only: the layout's extents are placed on the printable area like model space, at
+    /// the centre or at `offset` (a saved "extents" plot area, #3821). Filled in from the page
+    /// setup, not read from JSON.
+    pub extents: bool,
     /// The live Model tab view `(twist in radians, centre)` overriding the drawing's saved
     /// `*Active` VPORT tile. The engine supplies it: on a tiled Model tab the current tile's view
     /// lives in the session, and the drawing's saved tiles stay at their first tile's view.
@@ -122,6 +155,7 @@ impl Default for PdfOptions {
             plot_style_table: None,
             paper: None,
             paper_mm: None,
+            device_paper: None,
             landscape: None,
             fit: None,
             scale: None,
@@ -131,6 +165,8 @@ impl Default for PdfOptions {
             compress: false,
             title: String::new(),
             window: None,
+            twist: None,
+            window_in_view: false,
             layers: true,
             include_off_layers: false,
             links: Vec::new(),
@@ -139,6 +175,7 @@ impl Default for PdfOptions {
             hyperlinks: true,
             portrait_media: false,
             plot_transparency: None,
+            extents: false,
             model_view: None,
         }
     }
@@ -146,8 +183,10 @@ impl Default for PdfOptions {
 
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
-    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], margins?: [l, b, r, t] (mm),
-    /// hyperlinks?: bool, plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
+    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
+    /// window, the view it is square to), margins?: [l, b, r, t] (mm),
+    /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
+    /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -164,6 +203,7 @@ impl PdfOptions {
             plot_style_table: v.get("plotStyleTable").and_then(Value::as_str).map(|s| s.chars().take(260).collect()),
             paper: v.get("paper").and_then(Value::as_str).map(str::to_string),
             paper_mm,
+            device_paper: v.get("devicePaper").and_then(Value::as_str).map(str::to_string),
             landscape: v.get("landscape").and_then(Value::as_bool),
             fit: v.get("fit").and_then(Value::as_bool),
             scale: num("scale").filter(|s| *s > 0.0),
@@ -173,10 +213,13 @@ impl PdfOptions {
             compress: v.get("compress").and_then(Value::as_bool).unwrap_or(true),
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
+            twist: num("twist").map(f64::to_radians),
+            window_in_view: v.get("plotArea").and_then(Value::as_str).is_some_and(|area| area.eq_ignore_ascii_case("display")),
             margins: margins(v.get("margins")),
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
+            extents: false,
             model_view: model_view(v.get("modelView")),
         }
     }
@@ -201,7 +244,7 @@ fn offset(v: Option<&Value>) -> Option<[f64; 2]> {
     valid_plot_offset([x, y]).then_some([x, y])
 }
 
-fn valid_plot_offset(offset: [f64; 2]) -> bool {
+pub(crate) fn valid_plot_offset(offset: [f64; 2]) -> bool {
     offset.iter().all(|v| v.is_finite() && v.abs() <= paper::MAX_PLOT_OFFSET_MM)
 }
 
@@ -335,7 +378,15 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         page.height_mm = ps.height_mm;
     }
     if let Some((w, h)) = o.paper_mm {
-        page.paper = format!("User ({w:.2} x {h:.2} MM)");
+        // The dialog can send the layout's own dimensions without its media name.
+        // Keep that name for the rotation unless the plot chose another paper.
+        if space.is_paper()
+            && let Some(name) = &o.device_paper
+        {
+            page.paper.clone_from(name);
+        } else if !space.is_paper() || (w, h) != (page.width_mm, page.height_mm) {
+            page.paper = format!("User ({w:.2} x {h:.2} MM)");
+        }
         page.width_mm = w.min(MAX_SHEET_MM);
         page.height_mm = h.min(MAX_SHEET_MM);
     }
@@ -503,21 +554,77 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         let mut writer = Writer::new(settings, metadata);
         let mut fonts = fonts::Fonts::new(!text_as_geometry);
         let mut groups = Groups::default();
-        let mut images: std::collections::HashMap<(usize, u32, u32), KrillaImage> = std::collections::HashMap::new();
+        let mut images: ImageCache = std::collections::HashMap::new();
         // Link annotations of the whole file: each page keeps its own copy of the targets, so the
         // pages times the links must not multiply without a bound.
         let mut annotations_left = MAX_FILE_ANNOTATIONS;
         let mut undashed = 0usize;
         for (s, po) in items {
-            // Once the budget is spent no link is built (scanned and cloned) for later pages.
-            let mut page = sheet(drawn, s, po, if annotations_left == 0 { &links[..0] } else { &links })?;
-            // Only targets `write_page` accepts count against the budget.
-            page.links.retain(|(_, url)| uri(url).is_some());
-            page.links.truncate(annotations_left);
-            annotations_left -= page.links.len();
+            let mut page = sheet(drawn, s, po)?;
+            // Why: a page with PDF layers off (`po.layers`) in a file that draws its off layers
+            // still gives those layers a hidden group, as the first page that uses them would: the
+            // marks then start hidden whatever page reaches the layer first, or are left out at the
+            // layer cap, never written ungrouped (#4293). Other layers it uses keep the groups
+            // earlier pages made.
+            let off_only;
+            let planned = if o.layers && o.include_off_layers && !po.layers {
+                off_only = PdfOptions { layers: true, ..po.clone() };
+                &off_only
+            } else {
+                po
+            };
+            let only_off = !std::ptr::eq(planned, po);
+            let keep_off = |page: &mut SheetPage| {
+                if only_off {
+                    page.layers.retain(|l| d.layers.get(*l as usize).is_some_and(|layer| !layer.on));
+                }
+            };
+            page.plan(drawn, planned, &fonts, &std::collections::HashSet::new());
+            keep_off(&mut page);
             let doc = writer.document_mut();
             // Groups are added to the document, so they must exist before the page starts.
             groups.add(doc, d, &page.layers);
+            // Why: when the layer cap is spent, a layer that starts hidden and gets no group is
+            // skipped by `marks`; planning must know that so it does not spend the probe's font
+            // budget on glyphs the writer will skip (#4293).
+            let skipped_layers: std::collections::HashSet<u32> = if groups.ids.len() >= MAX_LAYERS {
+                d.layers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, l)| {
+                        let id = u32::try_from(i).ok()?;
+                        (!l.on && !groups.ids.contains_key(&id)).then_some(id)
+                    })
+                    .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
+            if !skipped_layers.is_empty() {
+                page.plan(drawn, planned, &fonts, &skipped_layers);
+                keep_off(&mut page);
+                // Planning may reveal new visible layers; give them groups before writing too.
+                groups.add(doc, d, &page.layers);
+            }
+            // Link areas come from marks that actually emit inside the window: a culled mark
+            // must not leave an invisible clickable rectangle (its 2 pt padding would otherwise
+            // reach into the plot area). Once the budget is spent no link is built for later pages,
+            // nor for a page `write_page` turns onto portrait media: it writes no annotations, so
+            // they must not spend the file's budget.
+            if annotations_left > 0 && !turned_page(page.media, o.portrait_media) {
+                // A mark on a layer that starts hidden shows nothing at open, so it leaves no
+                // clickable area either: the annotation sits outside optional content.
+                let shown: Vec<bool> = page
+                    .visible
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| *v && !page.list.prim_layers.get(i).is_some_and(|l| groups.hidden.contains(l)))
+                    .collect();
+                page.links = link_annotations(&page.list, &page.map, &page.clip_pt, page.clip_poly.as_deref(), &links, &shown);
+                // Only targets `write_page` accepts count against the budget.
+                page.links.retain(|(_, url)| uri(url).is_some());
+                page.links.truncate(annotations_left);
+                annotations_left -= page.links.len();
+            }
             write_page(doc, &page, &groups, &mut fonts, &mut images, o.portrait_media)?;
             undashed = undashed.saturating_add(page.list.undashed);
         }
@@ -533,6 +640,9 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
 #[derive(Default)]
 struct Groups {
     ids: std::collections::HashMap<u32, OcgId>,
+    /// Drawing layers that are off in the original drawing: their marks must start hidden, so
+    /// they may not be written without a group when the layer cap is spent.
+    hidden: std::collections::HashSet<u32>,
 }
 
 impl Groups {
@@ -540,14 +650,30 @@ impl Groups {
     /// layer and visible when the layer is on in `d`, the drawing as given (not the copy that
     /// turns layers that are off on to plot them).
     fn add(&mut self, doc: &mut kr::Document, d: &Drawing, layers: &[u32]) {
-        for l in layers {
-            if self.ids.len() >= MAX_LAYERS || self.ids.contains_key(l) {
-                continue;
+        let mut pending: Vec<u32> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for &l in layers {
+            let Some(layer) = d.layers.get(l as usize) else { continue };
+            if !layer.on {
+                self.hidden.insert(l);
             }
-            let Some(layer) = d.layers.get(*l as usize) else { continue };
+            if !self.ids.contains_key(&l) && seen.insert(l) {
+                pending.push(l);
+            }
+        }
+        // Past the cap, register layers that start hidden first: dropping one would leave its
+        // marks unmarked and so visible by default, breaking the hidden-at-open promise (#4293).
+        if self.ids.len().saturating_add(pending.len()) > MAX_LAYERS {
+            pending.sort_by_key(|&l| d.layers.get(l as usize).is_some_and(|layer| layer.on));
+        }
+        for l in pending {
+            if self.ids.len() >= MAX_LAYERS {
+                break;
+            }
+            let Some(layer) = d.layers.get(l as usize) else { continue };
             let name: String = layer.name.chars().take(MAX_LAYER_NAME).collect();
             let id = doc.add_optional_content_group(name, layer.on);
-            self.ids.insert(*l, id);
+            self.ids.insert(l, id);
         }
     }
 }
@@ -556,6 +682,8 @@ impl Groups {
 struct SheetPage {
     /// Page size in points.
     media: Vec2,
+    /// The saved rotation is opposite the ordinary orientation for this sheet size.
+    half_turn: bool,
     /// What it draws, the mapping to points and the plot area (points).
     list: cadcraft_render::DisplayList,
     map: Map,
@@ -564,6 +692,11 @@ struct SheetPage {
     /// twist: the rectangle clip alone would keep what lies past the slanted
     /// edges, so the page clip intersects this polygon with the printable area.
     clip_poly: Option<Vec<Vec2>>,
+    /// The plot area is a picked window: marks are cut to it, not only hidden by the page clip.
+    windowed: bool,
+    /// For each primitive, whether it can draw inside `clip_pt`: the rest is hidden by the page
+    /// clip, and writing it would only grow the PDF (#4293).
+    visible: Vec<bool>,
     /// The drawing layers (indices in the layer table) drawn on, in order of first use: the
     /// candidates for PDF layers.
     layers: Vec<u32>,
@@ -579,7 +712,7 @@ struct SheetPage {
 pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> PdfOptions {
     let mut o = o.clone();
     let Some(page) = space.layout().and_then(|n| d.layout(n)).map(|l| &l.page) else { return o };
-    // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot of the sheet.
+    // An explicit `fit: false` without a `scale` asks for the plain 1:1 sheet. Its Layout offset applies in `sheet` and PNG.
     if o.fit == Some(false) && o.scale.is_none() {
         o.window = None;
         return o;
@@ -594,19 +727,35 @@ pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> Pd
     if o.scale.is_none() {
         o.scale = saved.scale;
     }
-    if o.center.is_none() && saved.window.is_some() {
-        o.center = Some(saved.center);
+    o.extents = saved.extents;
+    if saved.window.is_some() || saved.extents {
+        // An explicit offset without a `center` is placed there: it wins over the saved centring.
+        if o.center.is_none() {
+            o.center = Some(saved.center && o.offset.is_none());
+        }
+        // The saved plot offset is in millimetres, as the options' offset is.
+        if o.offset.is_none() && o.center == Some(false) {
+            o.offset = Some(page.plot_offset).filter(|v| valid_plot_offset(*v));
+        }
     }
     o
 }
 
-/// The model-space plot twist and centre: the live Model tab view [`PdfOptions::model_view`]
-/// when the engine supplied one, else the drawing's saved `*Active` viewport tile.
+/// The one twist (and its centre) a model-space plot turns by: that of the view its window was
+/// picked in ([`PdfOptions::twist`]), else the live Model tab view [`PdfOptions::model_view`] when
+/// the engine supplied one, else the drawing's saved `*Active` viewport tile.
 pub(crate) fn plot_view_twist(d: &Drawing, o: &PdfOptions) -> Option<(f64, Vec2)> {
-    match o.model_view {
-        Some((twist, center)) => Drawing::model_plot_twist(twist, center),
-        None => d.active_model_view_twist(),
+    match (o.window.and(o.twist), o.model_view) {
+        (Some(twist), _) => Drawing::model_plot_twist(twist, Vec2::ZERO),
+        (None, Some((twist, center))) => Drawing::model_plot_twist(twist, center),
+        (None, None) => d.active_model_view_twist(),
     }
+}
+
+/// How a plot turned by `twist` turns its window on the sheet: with the drawing, except a window
+/// already square to the turned view ([`PdfOptions::window_in_view`], or its own [`PdfOptions::twist`]).
+pub(crate) fn window_turn(o: &PdfOptions, twist: Option<(f64, Vec2)>) -> Option<(f64, Vec2)> {
+    twist.filter(|_| !o.window_in_view && o.twist.is_none())
 }
 
 /// The bounds of `b` turned by a plot's view twist about its centre (`b` itself without one).
@@ -617,18 +766,78 @@ pub(crate) fn turned_bounds(b: Bounds2, twist: Option<(f64, Vec2)>) -> Bounds2 {
     }
 }
 
+/// Build a plot whose chord tolerance was chosen from the drawing's extents, for its text too.
+/// Those count objects on layers that don't plot: with one far away, the sheet is fitted to much
+/// less, drawn much larger, and small letters lose their shape. `needed` is the tolerance for the
+/// bounds of what plots; when that is much finer, the plot is built once more with it for the text.
+/// Curves keep the first one: with more points each, they could reach the point limit and objects
+/// the first list had would be left out.
+pub(crate) fn build_to_scale(
+    d: &Drawing,
+    space: &Space,
+    mut opts: cadcraft_render::Options,
+    needed: impl Fn(&Bounds2) -> f64,
+) -> cadcraft_render::DisplayList {
+    opts.thin_text = Some(opts.tolerance);
+    let list = cadcraft_render::build_plot(d, space, &opts);
+    let fine = needed(&list.bounds);
+    if !(list.thinned && fine > 0.0 && opts.tolerance > 2.0 * fine) {
+        return list;
+    }
+    // Two lists of a large drawing may not fit in memory.
+    drop(list);
+    opts.thin_text = Some(fine);
+    cadcraft_render::build_plot(d, space, &opts)
+}
+
 /// Plot one space.
-fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String)]) -> Result<SheetPage> {
+fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let saved = with_saved_setup(d, space, o);
     let o = &saved;
     let page = page_for(d, space, o)?;
+    // The landscape flag accounts for the quarter-turn parity, but loses which of the two
+    // opposite directions the file requested. Match the short and long sides independently of
+    // dimension order, allowing small device-reported size differences but not a change of
+    // paper or orientation.
+    let half_turn = page.file_paper.is_some_and(|kept| paper::saved_half_turn_fits(&page, kept));
     let unit_mm = paper::page_unit_mm(d, &page);
     let sheet = Sheet::from_page(&page, unit_mm);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let plot_style_table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(std::sync::Arc::new);
+    let window = o.window.filter(|w| !w.is_empty());
+    let windowed = window.is_some();
+    let k = unit_mm * PT_PER_MM;
+    let fit = o.fit.unwrap_or(matches!(space, Space::Model));
+    // A model plot shows the saved view, twist included, as AutoCAD plots it.
+    let twist = if matches!(space, Space::Model) { plot_view_twist(d, o) } else { None };
+    let window_twist = window_turn(o, twist);
+    let window_bounds = window.map(|w| turned_bounds(w, window_twist));
+    // Why: a window plot shows only the window, so hatches are generated there instead of
+    // over the whole space (a dense hatch fills gigabytes of PDF paths outside it, #4293).
+    // The view is wider than the window by the furthest a stroke this plot can have reaches
+    // into it, so thick hatch lines just outside the window are still generated for the clip.
+    let max_lineweight_mm = if windowed { max_plotted_lineweight_mm(d, lineweights, plot_style_table.as_deref()) } else { 0.0 };
+    let gen_view = window.map(|w| {
+        // The builder's `view` is in drawing coordinates, before `view_twist` turns the list:
+        // a window already in the turned view's coordinates (PLOT Display, or one picked with
+        // its own twist) is turned back so hatch generation covers the right drawing area.
+        let gen_window = if window_twist.is_none() { turned_bounds(w, twist.map(|(t, c)| (-t, c))) } else { w };
+        // A twisted window is fitted by its turned bounds, so divide the stroke reach by the
+        // scale the sheet actually uses for that turned window.
+        let pt_per_unit = plot_scale(&window_bounds.unwrap_or(w), &sheet, fit, o.scale) * k;
+        if !(pt_per_unit.is_finite() && pt_per_unit > 0.0) {
+            return gen_window;
+        }
+        // PDF strokes keep their paper-point width independent of the plot mapping, and layout
+        // pens are laid out at the same plot scale (`Options::plot_scale`, #3944): both reach
+        // `max_lineweight_mm * PT_PER_MM / pt_per_unit` into the generation view.
+        let reach = max_lineweight_mm * PT_PER_MM / pt_per_unit + STROKE_MARGIN_PT / pt_per_unit;
+        gen_window.expand(reach)
+    });
     let mut ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
         tolerance: 0.001,
+        coarser_hatches: COARSER_HATCHES,
         min_dash: 0.0,
         text: true,
         linetypes: true,
@@ -636,84 +845,61 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         lineweights,
         view_height: 0.0,
         plot_style_table,
-        view: None,
+        plot_scale: 1.0,
+        view: gen_view,
         on_screen: false,
         skip_viewport: None,
         cancel: None,
+        clip_frames: false,
         view_twist: 0.0,
         view_center: Vec2::ZERO,
+        thin_text: None,
     };
-    // A model plot shows the saved view, twist included, as AutoCAD plots it.
-    let twist = if matches!(space, Space::Model) { plot_view_twist(d, o) } else { None };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
         ropts.view_center = c;
     }
-    let k = unit_mm * PT_PER_MM;
-    let window = o.window.filter(|w| !w.is_empty());
-    let fit = o.fit.unwrap_or(matches!(space, Space::Model));
-    // Chord tolerance: about 0.05 mm on paper.
     // The scale is fitted to the turned bounds, so the estimate is too.
-    let est = plot_scale(&turned_bounds(window.unwrap_or_else(|| d.extents(space)), twist), &sheet, fit, o.scale);
-    let tol = 0.05 / unit_mm / est.max(1e-300);
+    let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
+    let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
+    let tolerance_at = |scale: f64| TOLERANCE_MM / unit_mm / scale.max(1e-300);
+    let tol = tolerance_at(est);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
-    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, ..ropts });
-    // With a view twist the fitted bounds are the rotated view's, not the window's —
-    // unless the caller gave an explicit window, which rotates with the view (as PNG).
-    let b = match (twist, window) {
-        (Some((t, c)), Some(w)) => Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t))),
-        (_, Some(w)) => w,
-        _ => list.bounds,
-    };
-    let s = plot_scale(&b, &sheet, fit, o.scale);
+    // Fitted to the extents, the scale is only known once the list is built: a layout's pens stay 1:1.
+    let pen_scale = if fit && window.is_none() { 1.0 } else { est };
+    let ropts = cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts };
+    let scale_of = |plotted: &Bounds2| plot_scale(&window_bounds.unwrap_or(*plotted), &sheet, fit, o.scale);
+    let list = build_to_scale(d, space, ropts, |plotted| tolerance_at(scale_of(plotted)));
+    let b = window_bounds.unwrap_or(list.bounds);
+    let s = scale_of(&list.bounds);
     // A layout plotted over a window is placed like model space: the window on the printable area.
-    let placed = fit || window.is_some() || matches!(space, Space::Model);
+    // So is a layout's extents (a saved "extents" plot area), centred or at the plot offset (#3821).
+    let placed = fit || window.is_some() || o.extents || matches!(space, Space::Model);
     let map = if placed {
-        let by = if window.is_some() { &Space::Model } else { space };
+        let by = if window.is_some() || o.extents { &Space::Model } else { space };
         let (from, to) = placement(by, &b, fit, &sheet, o);
         Map { from, s, to, k }
     } else {
-        Map { from: Vec2::ZERO, s, to: Vec2::ZERO, k }
+        Map { from: Vec2::ZERO, s, to: paper::layout_offset(&page, unit_mm), k }
     };
     // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     let mut list = list;
     cadcraft_render::pen::apply(&mut list, map.s * unit_mm);
     let media = sheet.size * k;
-    let clip_pt = match window {
-        // A window plot shows only what lies inside the window (#3087), not the rest of the sheet.
-        // Under a twist the placed bounds are the rotated window's, so the bounding clip rect is
-        // taken from those and `clip_poly` below intersects it with the slanted window polygon.
+    let clip_pt = match window_bounds {
+        // Clip to the placed window (#3087). A turned world window also gets a polygon clip below.
         Some(w) => {
-            let rotated;
-            let placed_w = match twist {
-                Some((t, c)) => {
-                    rotated = Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t)));
-                    &rotated
-                }
-                None => &w,
-            };
-            let c = paper::plot_area(&sheet.printable, Some((placed_w, map.from, map.s, map.to)));
+            let c = paper::plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
             Bounds2::new(c.min * k, c.max * k)
         }
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
         None => Bounds2::new(Vec2::ZERO, media),
     };
-    // The layers drawn on, in order of first use.
-    let mut layers: Vec<u32> = Vec::new();
-    if o.layers {
-        let mut seen = std::collections::HashSet::new();
-        for l in &list.prim_layers {
-            if (*l as usize) < d.layers.len() && layers.len() < MAX_LAYERS && seen.insert(*l) {
-                layers.push(*l);
-            }
-        }
-    }
     // Under a twist the window on the sheet is a parallelogram: clip to it
-    // (intersected with the printable area), as PNG blanks to it. Computed
-    // before links so annotations outside it are dropped too.
-    let clip_poly = match (twist, window) {
+    // (intersected with the printable area), as PNG blanks to it.
+    let clip_poly = match (window_twist, window) {
         (Some((t, c)), Some(w)) => {
             let poly: Vec<Vec2> = w.corners().iter().map(|p| (c + (*p - c).rotate(t) - map.from) * map.s + map.to).collect();
             let clipped = clip_polygon_rect(poly, &sheet.printable);
@@ -721,8 +907,87 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         }
         _ => None,
     };
-    let links = links(&list, &map, &clip_pt, clip_poly.as_deref(), links_to);
-    Ok(SheetPage { media, list, map, clip_pt, clip_poly, layers, links, label: sheet_name(space) })
+    Ok(SheetPage {
+        media,
+        half_turn,
+        list,
+        map,
+        clip_pt,
+        clip_poly,
+        windowed,
+        visible: Vec::new(),
+        layers: Vec::new(),
+        links: Vec::new(),
+        label: sheet_name(space),
+    })
+}
+
+impl SheetPage {
+    /// Decide which primitives write ink inside `clip_pt` (and the twisted window polygon, when
+    /// there is one) and which drawing layers are used, using `fonts`' current embedding state
+    /// (through a shallow clone probe: faces and fonts hold `Arc` buffers and the cache is
+    /// bounded by `MAX_FONTS`) so text glyphs follow the exact path [`marks`] will write. The
+    /// probe consumes font budget in the same order `marks` calls `fonts.font` for visible text
+    /// primitives, so budget exhaustion gives the same fallback glyph by glyph. Layers in
+    /// `skip_layers` will have no OCG group: `marks` skips them, so they are not visible and do
+    /// not consume the probe's budget. Non-window plots keep every primitive as before.
+    fn plan(&mut self, d: &Drawing, o: &PdfOptions, fonts: &fonts::Fonts, skip_layers: &std::collections::HashSet<u32>) {
+        let texts = fonts::texts(&self.list);
+        let mut probe = fonts.clone();
+        let mut visible = Vec::with_capacity(self.list.prims.len());
+        // The turned window polygon lies inside `clip_pt`: a mark that only reaches the
+        // rectangle's corner shows nothing on the page.
+        let poly = self.clip_poly.as_deref().and_then(clip::PolyClip::new);
+        for (i, prim) in self.list.prims.iter().enumerate() {
+            let skipped = self.list.prim_layers.get(i).is_some_and(|l| skip_layers.contains(l));
+            let vis = if skipped {
+                false
+            } else if !self.windowed {
+                true
+            } else if let Kind::Image { index } = prim.kind {
+                self.list.images.get(index as usize).is_some_and(|img| image_emits(img, &self.map, &self.clip_pt, poly.as_ref()))
+            } else {
+                let raw = self.list.points(prim);
+                if raw.iter().any(|q| !q.is_finite()) {
+                    false
+                } else {
+                    let text = u32::try_from(i).ok().and_then(|k| texts.get(&k).copied());
+                    match text {
+                        Some(t) if probe.would_embed(&t.glyph.face) => {
+                            let vis = glyph_placement(t, &self.map, &self.clip_pt).is_some()
+                                && (!triangle_faces(&clipped_tris(raw, &self.map, &self.clip_pt, true)).is_empty()
+                                    || glyph_ink_meets_clip(t, &self.map, &self.clip_pt))
+                                && poly.as_ref().is_none_or(|poly| glyph_ink_meets_poly(t, &self.map, poly));
+                            if vis {
+                                let _ = probe.font(&t.glyph.face);
+                            }
+                            vis
+                        }
+                        other => {
+                            let vis = emits(prim, raw, &self.map, &self.clip_pt, true)
+                                && poly.as_ref().is_none_or(|poly| emits_in_poly(prim, raw, &self.map, &self.clip_pt, poly));
+                            if vis && let Some(t) = other {
+                                let _ = probe.font(&t.glyph.face);
+                            }
+                            vis
+                        }
+                    }
+                }
+            };
+            visible.push(vis);
+        }
+        self.visible = visible;
+        let mut layers = Vec::new();
+        if o.layers {
+            let mut seen = std::collections::HashSet::new();
+            for (i, l) in self.list.prim_layers.iter().enumerate() {
+                if self.visible.get(i).copied().unwrap_or(true) && (*l as usize) < d.layers.len() && seen.insert(*l) {
+                    layers.push(*l);
+                }
+            }
+        }
+        self.layers = layers;
+    }
 }
 
 /// Source and destination origins for the shared model-space PDF/PNG placement behavior.
@@ -780,13 +1045,16 @@ fn pe_url(xdata: &[cadcraft_doc::RawTag]) -> Option<String> {
 }
 
 /// Link annotation rectangles: the area (in points) each linked entity covers on the sheet,
-/// clipped to the plot area.
-fn links(
+/// clipped to the plot area, from the marks that emit there (`visible`: not culled, and on a layer
+/// that is shown at open); under a twisted window
+/// also dropped when it lies outside the window's rotated polygon (`clip_poly`).
+fn link_annotations(
     list: &cadcraft_render::DisplayList,
     map: &Map,
     clip_pt: &Bounds2,
     clip_poly: Option<&[Vec2]>,
     links: &[(Handle, String)],
+    visible: &[bool],
 ) -> Vec<(Bounds2, String)> {
     if links.is_empty() {
         return Vec::new();
@@ -795,8 +1063,8 @@ fn links(
     // O(primitives × links): otherwise the two counts multiply into excessive work (CWE-407).
     let linked: std::collections::HashSet<Handle> = links.iter().map(|(h, _)| *h).collect();
     let mut areas: std::collections::HashMap<Handle, Bounds2> = std::collections::HashMap::new();
-    for p in &list.prims {
-        if matches!(p.kind, Kind::Infinite { .. }) || !linked.contains(&p.handle) {
+    for (i, p) in list.prims.iter().enumerate() {
+        if !visible.get(i).copied().unwrap_or(true) || matches!(p.kind, Kind::Infinite { .. }) || !linked.contains(&p.handle) {
             continue;
         }
         let b = areas.entry(p.handle).or_insert(Bounds2::EMPTY);
@@ -815,8 +1083,8 @@ fn links(
         let r = Bounds2 { min: b.min.max(clip_pt.min), max: b.max.min(clip_pt.max) };
         // A twisted window's annotations are clipped by the page polygon, not
         // announced: skip areas with no intersection with it.
-        let visible = clip_poly.is_none_or(|poly| rect_poly_intersect(&r, poly));
-        if visible && r.min.x < r.max.x && r.min.y < r.max.y {
+        let in_poly = clip_poly.is_none_or(|poly| rect_poly_intersect(&r, poly));
+        if in_poly && r.min.x < r.max.x && r.min.y < r.max.y {
             out.push((r, url.clone()));
         }
     }
@@ -956,6 +1224,12 @@ fn circle_path(x: f32, y: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
+/// Whether a sheet of `media` size (points) goes on a turned page: a landscape sheet on
+/// `portrait_media`. The page is written in `f32`, so the sides compare as the writer sees them.
+fn turned_page(media: Vec2, portrait_media: bool) -> bool {
+    portrait_media && media.x as f32 > media.y as f32
+}
+
 /// Write one sheet as a page: its size, label, link annotations and marks. With
 /// `portrait_media`, a landscape sheet goes on a page of the paper's portrait size, turned a
 /// quarter turn counterclockwise (the sheet's bottom edge up the page's right edge), for
@@ -965,7 +1239,7 @@ fn write_page(
     p: &SheetPage,
     groups: &Groups,
     fonts: &mut fonts::Fonts,
-    images: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
+    images: &mut ImageCache,
     portrait_media: bool,
 ) -> std::result::Result<(), Failure> {
     // A twisted window clips further to its rotated polygon (as PNG blanks to it).
@@ -977,7 +1251,7 @@ fn write_page(
         None => None,
     };
     let (w, h) = (p.media.x as f32, p.media.y as f32);
-    let turned = portrait_media && w > h;
+    let turned = turned_page(p.media, portrait_media);
     let (pw, ph) = if turned { (h, w) } else { (w, h) };
     let label = PageLabel::new(None, Some(p.label.chars().take(MAX_TEXT).collect()), None);
     let settings = PageSettings::from_wh(pw, ph).ok_or_else(|| IoError::Format("the sheet has no area".into()))?.with_page_label(label);
@@ -985,14 +1259,26 @@ fn write_page(
     for (r, url) in p.links.iter().filter(|_| !turned) {
         let Some(uri) = uri(url) else { continue };
         // Annotation rectangles are given top-down, like the writer's page surface.
-        let Some(rect) = Rect::from_ltrb(r.min.x as f32, h - r.max.y as f32, r.max.x as f32, h - r.min.y as f32) else { continue };
+        let (left, top, right, bottom) = if p.half_turn {
+            (w - r.max.x as f32, r.min.y as f32, w - r.min.x as f32, r.max.y as f32)
+        } else {
+            (r.min.x as f32, h - r.max.y as f32, r.max.x as f32, h - r.min.y as f32)
+        };
+        let Some(rect) = Rect::from_ltrb(left, top, right, bottom) else { continue };
         let link = LinkAnnotation::new(rect, Target::Action(LinkAction::new(uri).into()));
         page.add_annotation(Annotation::new_link(link, None));
     }
     let mut surface = page.surface();
     // The surface's y axis points down; flip it so we draw in PDF points (y up). Turned: the
     // sheet's (x, y) lands at (h - y, x) on the page, y up.
-    let to_page = if turned { Transform::from_row(0.0, -1.0, -1.0, 0.0, h, w) } else { Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h) };
+    // The saved half-turn moves both the marks and their clip around the sheet's centre,
+    // without changing the media box. On portrait printer media combine it with the quarter turn.
+    let to_page = match (turned, p.half_turn) {
+        (false, false) => Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h),
+        (false, true) => Transform::from_row(-1.0, 0.0, 0.0, 1.0, w, 0.0),
+        (true, false) => Transform::from_row(0.0, -1.0, -1.0, 0.0, h, w),
+        (true, true) => Transform::from_row(0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
+    };
     surface.push_transform(&to_page);
     // Clip to the plot area.
     let mut drawn = Ok(());
@@ -1024,7 +1310,7 @@ struct StrokeStyle {
 
 /// Encode a raster as PNG so the PDF preserves exact `(width, height)` in `IHDR` (avoiding
 /// `KrillaImage::from_rgba8`'s dimension-blind pixel hash) and omits `/SMask` for opaque images.
-fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
+pub(crate) fn encode_png(r: &cadcraft_doc::Raster, tone: cadcraft_render::Tone) -> Option<Vec<u8>> {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image as CodecImage, PngRows};
     let (w, h) = (r.width(), r.height());
     let stride = usize::try_from(w).ok()?.checked_mul(4).filter(|n| *n > 0)?;
@@ -1035,16 +1321,19 @@ fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
     let opaque = r.opaque();
     let layout = if opaque { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
     let mut rows = r.rgba().chunks_exact(stride);
+    let table = tone.table();
     let make_row = |rgba_row: &[u8]| -> Option<CodecImage> {
-        let bytes = if opaque {
-            let mut rgb = Vec::with_capacity(usize::try_from(w).ok()?.checked_mul(3)?);
-            for px in rgba_row.as_chunks::<4>().0 {
-                rgb.extend_from_slice(&px[..3]);
+        let channels = if opaque { 3 } else { 4 };
+        let mut bytes = Vec::with_capacity(usize::try_from(w).ok()?.checked_mul(channels)?);
+        for px in rgba_row.as_chunks::<4>().0 {
+            let mut px = *px;
+            if let Some(t) = &table {
+                for v in &mut px[..3] {
+                    *v = t[usize::from(*v)];
+                }
             }
-            rgb
-        } else {
-            rgba_row.to_vec()
-        };
+            bytes.extend_from_slice(&px[..channels]);
+        }
         CodecImage::from_u8(w, 1, layout, bytes).ok()
     };
     let first = make_row(rows.next()?)?;
@@ -1058,17 +1347,23 @@ fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, cache: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>) -> KrillaImage {
-    let key = (std::sync::Arc::as_ptr(r) as usize, r.width(), r.height());
+/// The images written so far, by their pixels, size and tone: one picture placed twice is stored
+/// once, unless its brightness or contrast differ.
+type ImageCache = std::collections::HashMap<(usize, u32, u32, cadcraft_render::Tone), KrillaImage>;
+
+fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, tone: cadcraft_render::Tone, cache: &mut ImageCache) -> KrillaImage {
+    let key = (std::sync::Arc::as_ptr(r) as usize, r.width(), r.height(), tone);
     if let Some(existing) = cache.get(&key) {
         return existing.clone();
     }
-    let img = if let Some(png) = encode_png(r)
+    let img = if let Some(png) = encode_png(r, tone)
         && let Ok(kimg) = KrillaImage::from_png(png.into(), true)
     {
         kimg
     } else {
-        KrillaImage::from_rgba8(r.rgba().to_vec(), r.width(), r.height())
+        let mut rgba = r.rgba().to_vec();
+        tone.apply(&mut rgba);
+        KrillaImage::from_rgba8(rgba, r.width(), r.height())
     };
     cache.insert(key, img.clone());
     img
@@ -1076,13 +1371,7 @@ fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, cache: &mut std::colle
 
 /// Draw a raster image onto the Y-up PDF surface, respecting its world-to-page transform,
 /// clip outlines and fade/transparency.
-fn draw_raster_image(
-    s: &mut Surface<'_>,
-    p: &SheetPage,
-    img: &cadcraft_render::DImage,
-    t: u8,
-    cache: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
-) {
+fn draw_raster_image(s: &mut Surface<'_>, p: &SheetPage, img: &cadcraft_render::DImage, t: u8, cache: &mut ImageCache) {
     let (w, h) = (img.raster.width(), img.raster.height());
     if w == 0 || h == 0 {
         return;
@@ -1116,7 +1405,7 @@ fn draw_raster_image(
         let Some(path) = pb.finish() else { return };
         clip_paths.push(path);
     }
-    let k_img = krilla_image(&img.raster, cache);
+    let k_img = krilla_image(&img.raster, img.tone, cache);
     let clips_pushed = clip_paths.len();
     for path in &clip_paths {
         s.push_clip_path(path, &FillRule::EvenOdd);
@@ -1186,6 +1475,337 @@ fn krilla_failure(e: KrillaError) -> Failure {
     Failure::Io(IoError::Format(format!("PDF export failed: {e}")))
 }
 
+/// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
+/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, the lineweights
+/// layout viewports set for layers, styles and `LWDEFAULT` are all scanned, so the view margin follows the drawing's own lineweights rather
+/// than one fixed width; pen-style fills use this full width even though PDF strokes are clamped
+/// separately by [`stroke_width_pt`] at [`MAX_STROKE_PT`].
+fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadcraft_doc::PlotStyleTable>) -> f64 {
+    if !lineweights {
+        return 0.0;
+    }
+    let default = match d.header.i64("LWDEFAULT", 25) {
+        v @ 0..=211 => v as f64 / 100.0,
+        _ => 0.25,
+    };
+    let mut max = default;
+    for l in d.layers.iter() {
+        if let cadcraft_doc::Lineweight::Mm100(v) = l.lineweight {
+            max = max.max(f64::from(v) / 100.0);
+        }
+    }
+    // A layout viewport can give a layer a lineweight of its own, wider than the layer's.
+    if let Some(w) = cadcraft_doc::vp_layers::widest_lineweight_override(d) {
+        max = max.max(f64::from(w) / 100.0);
+    }
+    if let Some(t) = table {
+        for s in &t.styles {
+            if let Some(w) = s.lineweight {
+                max = max.max(f64::from(w) / 100.0);
+            }
+        }
+    }
+    let scan = |store: &cadcraft_doc::EntityStore, max: &mut f64| {
+        for e in store.iter() {
+            if let cadcraft_doc::Lineweight::Mm100(v) = e.common.lineweight {
+                *max = max.max(f64::from(v) / 100.0);
+            }
+        }
+    };
+    scan(&d.model, &mut max);
+    for l in d.layouts.iter() {
+        scan(&l.entities, &mut max);
+    }
+    for b in d.blocks.values() {
+        scan(&b.entities, &mut max);
+    }
+    max.min(MAX_PEN_LINEWEIGHT_MM)
+}
+
+/// Stroke width of a primitive in points, clamped to what the writer accepts.
+fn stroke_width_pt(prim: &DPrim) -> f64 {
+    let w = f64::from(prim.lw) * PT_PER_MM;
+    if w.is_finite() && w > 0.0 { w.min(MAX_STROKE_PT) } else { 0.0 }
+}
+
+/// How far a stroke `w` points wide can draw beyond its centre line, with a point of margin
+/// for joins: the area a polyline is clipped to and culled against.
+fn stroke_reach(clip: &Bounds2, w: f64) -> Bounds2 {
+    clip.expand(w + STROKE_MARGIN_PT)
+}
+
+/// The page-space runs a polyline primitive writes, clipped to `clip_pt` widened by its stroke:
+/// empty when nothing of it draws inside the plot area.
+fn polyline_runs(prim: &DPrim, raw: &[Vec2], map: &Map, clip_pt: &Bounds2, windowed: bool, w: f64) -> Vec<Vec<Vec2>> {
+    let reach = stroke_reach(clip_pt, w);
+    let Some(pts) = polyline_points(prim, raw, map, &reach) else { return Vec::new() };
+    if pts.len() < 2 {
+        return Vec::new();
+    }
+    let inside = pts.iter().all(|q| coord(*q).is_some() && (!windowed || reach.contains(*q)));
+    if inside { vec![pts] } else { clip::clip_polyline(&pts, &reach) }
+}
+
+/// Distance from `p` to the axis-aligned rectangle `r` (0 when inside).
+fn point_rect_distance(p: Vec2, r: &Bounds2) -> f64 {
+    let dx = (r.min.x - p.x).max(0.0).max(p.x - r.max.x);
+    let dy = (r.min.y - p.y).max(0.0).max(p.y - r.max.y);
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Distance from `p` to the segment `a`-`b`.
+fn point_segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f64 {
+    let ab = b - a;
+    let len2 = ab.x * ab.x + ab.y * ab.y;
+    if !len2.is_finite() || len2 <= 1e-24 {
+        return p.dist(a);
+    }
+    let t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).clamp(0.0, 1.0);
+    p.dist(a + ab * t)
+}
+
+/// Whether a round-capped and round-joined stroke of half-width `radius` on `a`-`b` meets `r`.
+fn segment_meets_rect(a: Vec2, b: Vec2, r: &Bounds2, radius: f64) -> bool {
+    if clip::clip_segment(a, b, r).is_some() {
+        return true;
+    }
+    if radius <= 0.0 {
+        return false;
+    }
+    // For a segment and a convex rectangle, the closest pair is either a segment end to the
+    // rectangle or a rectangle corner to the segment.
+    point_rect_distance(a, r) <= radius
+        || point_rect_distance(b, r) <= radius
+        || r.corners().iter().any(|&c| point_segment_distance(c, a, b) <= radius)
+}
+
+/// Whether a run from [`polyline_runs`] puts stroke ink inside `clip_pt`: its round-capped and
+/// round-joined stroke of `w` points overlaps the plot area, or its zero-length dot does. A run
+/// only inside the wider clipping reach does not count (#4293).
+fn run_emits(run: &[Vec2], clip: &Bounds2, w: f64) -> bool {
+    if run.is_empty() || run.iter().any(|q| coord(*q).is_none()) {
+        return false;
+    }
+    let first = run[0];
+    if run.iter().all(|q| q.dist(first) <= 1e-12) {
+        let d = if w > 0.0 { w } else { f64::from(HAIRLINE_DOT_PT) };
+        return point_rect_distance(first, clip) <= d / 2.0;
+    }
+    // A zero-width stroke is a hairline whose device width is viewer-dependent; keep the
+    // conservative margin so an edge just beside the plot area is not culled.
+    let radius = if w > 0.0 { w / 2.0 } else { STROKE_MARGIN_PT };
+    run.windows(2).any(|seg| match (seg.first(), seg.get(1)) {
+        (Some(a), Some(b)) => segment_meets_rect(*a, *b, clip, radius),
+        _ => false,
+    })
+}
+
+/// Triangles of a filled primitive mapped to page points and clipped to `clip_pt`.
+fn clipped_tris(raw: &[Vec2], map: &Map, clip_pt: &Bounds2, windowed: bool) -> Vec<Vec2> {
+    let mapped: Vec<Vec2> = raw.iter().map(|q| map.pt(*q)).collect();
+    let inside = mapped.iter().all(|q| coord(*q).is_some() && (!windowed || clip_pt.contains(*q)));
+    if inside { mapped } else { clip::clip_triangles(&mapped, clip_pt) }
+}
+
+/// The drawable, non-zero-area triangle corners of a clipped fill.
+fn triangle_faces(tris: &[Vec2]) -> Vec<[outline::Pt; 3]> {
+    tris.as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|[a, b, c]| {
+            let area = (*b - *a).cross(*c - *a);
+            if !area.is_finite() || area.abs() <= 1e-12 {
+                return None;
+            }
+            Some([coord(*a)?, coord(*b)?, coord(*c)?])
+        })
+        .collect()
+}
+
+/// The area of a closed polygon (points squared), 0 when it has fewer than three vertices.
+fn polygon_area(poly: &[Vec2]) -> f64 {
+    if poly.len() < 3 {
+        return 0.0;
+    }
+    let mut twice = 0.0;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        twice += a.x * b.y - b.x * a.y;
+    }
+    twice * 0.5
+}
+
+/// Total area of a triangle list (three points per triangle).
+fn triangle_area(tris: &[Vec2]) -> f64 {
+    tris.as_chunks::<3>().0.iter().map(|[a, b, c]| (*b - *a).cross(*c - *a).abs() * 0.5).sum()
+}
+
+/// Whether `img`'s placed raster actually shows any area inside `clip_pt` (points), with the
+/// same range, transform and clip validity checks [`draw_raster_image`] applies. The rotated
+/// image quad is intersected with the plot window, with `poly` (the twisted window polygon)
+/// when there is one, and with every even-odd clip outline (all of them apply), not just the
+/// quad's axis-aligned bounding box.
+fn image_emits(img: &cadcraft_render::DImage, map: &Map, clip_pt: &Bounds2, poly: Option<&clip::PolyClip>) -> bool {
+    let (w, h) = (f64::from(img.raster.width()), f64::from(img.raster.height()));
+    if w == 0.0 || h == 0.0 {
+        return false;
+    }
+    let scale = map.s * map.k;
+    let (Some((ox, oy)), Some((rx, ry)), Some((dx, dy))) = (coord(map.pt(img.origin)), coord(img.right * scale), coord(img.down * scale)) else {
+        return false;
+    };
+    let det = rx * dy - ry * dx;
+    if !det.is_finite() || det == 0.0 {
+        return false;
+    }
+    let origin = Vec2::new(f64::from(ox), f64::from(oy));
+    let right = Vec2::new(f64::from(rx), f64::from(ry));
+    let down = Vec2::new(f64::from(dx), f64::from(dy));
+    let corners = [origin, origin + right * w, origin + right * w + down * h, origin + down * h];
+    if !corners.iter().all(|q| q.is_finite()) {
+        return false;
+    }
+    // The image quad and the plot window are convex: clipping them gives a convex polygon.
+    let visible = clip::clip_polygon(&corners, clip_pt);
+    if polygon_area(&visible).abs() <= 1e-12 {
+        return false;
+    }
+    let mut tris = Vec::with_capacity(visible.len().saturating_sub(2) * 3);
+    let first = visible[0];
+    for pair in visible[1..].windows(2) {
+        tris.extend([first, pair[0], pair[1]]);
+    }
+    if let Some(poly) = poly {
+        // A hostile polygon whose triangulation stopped short cannot prove the image gone.
+        if !poly.may_leave_out(&tris) {
+            tris = poly.clip_triangles(&tris);
+            if triangle_area(&tris) <= 1e-12 {
+                return false;
+            }
+        }
+    }
+    for outline in &img.clips {
+        if outline.len() < 3 {
+            return false;
+        }
+        let mut pts = Vec::with_capacity(outline.len());
+        for &q in outline {
+            let Some((x, y)) = coord(map.pt(q)) else { return false };
+            pts.push(Vec2::new(f64::from(x), f64::from(y)));
+        }
+        let Some(region) = clip::PolyClip::new(&pts) else { return false };
+        // A hostile outline whose triangulation stopped short cannot prove the image gone.
+        if region.may_leave_out(&tris) {
+            return true;
+        }
+        tris = region.clip_triangles(&tris);
+        if triangle_area(&tris) <= 1e-12 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a point primitive paints its marker where it meets `clip_pt`.
+fn point_draws(raw: &[Vec2], map: &Map, clip_pt: &Bounds2, w: f64) -> bool {
+    let Some(q) = raw.first() else { return false };
+    let half = w.max(0.5) / 2.0;
+    let c = map.pt(*q);
+    clip_pt.expand(half).contains(c) && rect_path(c - Vec2::new(half, half), c + Vec2::new(half, half)).is_some()
+}
+
+/// Whether `prim` writes any ink inside `clip_pt` after clipping. Decided from the clipped
+/// geometry the writer draws, not from a bounding-box guess, so a primitive whose box overlaps
+/// a window corner while lying outside it opens no empty PDF layer (#4293).
+fn emits(prim: &DPrim, raw: &[Vec2], map: &Map, clip_pt: &Bounds2, windowed: bool) -> bool {
+    if raw.iter().any(|q| !q.is_finite()) {
+        return false;
+    }
+    match prim.kind {
+        Kind::Infinite { .. } | Kind::Polyline => {
+            let w = stroke_width_pt(prim);
+            polyline_runs(prim, raw, map, clip_pt, windowed, w).iter().any(|run| run_emits(run, clip_pt, w))
+        }
+        Kind::Point => point_draws(raw, map, clip_pt, stroke_width_pt(prim)),
+        Kind::Tris | Kind::Mask => !triangle_faces(&clipped_tris(raw, map, clip_pt, windowed)).is_empty(),
+        // Placed from its own origin and axes, not from `raw`.
+        Kind::Image { .. } => true,
+    }
+}
+
+/// Whether `prim` can paint inside the twisted window polygon `poly` (page points), given that
+/// [`emits`] already found it inside the plot rectangle `clip_pt` that bounds the polygon: a mark
+/// that only reaches the rectangle's corner writes no ink (#4320). Strokes keep their reach, so a
+/// stroke whose half-width meets the polygon is kept.
+fn emits_in_poly(prim: &DPrim, raw: &[Vec2], map: &Map, clip_pt: &Bounds2, poly: &clip::PolyClip) -> bool {
+    match prim.kind {
+        Kind::Infinite { .. } | Kind::Polyline => {
+            let w = stroke_width_pt(prim);
+            let Some(pts) = polyline_points(prim, raw, map, &poly.bounds().expand(w + STROKE_MARGIN_PT)) else { return false };
+            if pts.len() < 2 {
+                return false;
+            }
+            if pts.iter().any(|q| poly.contains(*q)) {
+                return true;
+            }
+            let radius = if w > 0.0 { w / 2.0 } else { STROKE_MARGIN_PT };
+            pts.windows(2).any(|seg| segment_near_polygon(seg[0], seg[1], poly.polygon(), radius))
+        }
+        Kind::Point => {
+            let Some(q) = raw.first() else { return false };
+            let c = map.pt(*q);
+            let half = stroke_width_pt(prim).max(0.5) / 2.0;
+            poly.contains(c) || point_polygon_distance(c, poly.polygon()) <= half * std::f64::consts::SQRT_2
+        }
+        // A fill has no stroke reach: only its own area counts.
+        Kind::Tris | Kind::Mask => {
+            let tris = clipped_tris(raw, map, clip_pt, true);
+            poly.may_leave_out(&tris) || !triangle_faces(&poly.clip_triangles(&tris)).is_empty()
+        }
+        // Planned from its own origin and axes by [`image_emits`].
+        Kind::Image { .. } => true,
+    }
+}
+
+/// Whether segments `a`-`b` and `c`-`d` meet. Collinear segments count even when they are far
+/// apart: this test keeps a mark, so it errs towards true.
+fn segments_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).cross(r - p);
+    side(a, b, c) * side(a, b, d) <= 0.0 && side(c, d, a) * side(c, d, b) <= 0.0
+}
+
+/// The edges of the closed polygon `poly`.
+fn polygon_edges(poly: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+    poly.iter().copied().zip(poly.iter().copied().cycle().skip(1))
+}
+
+/// Whether the segment `a`-`b` crosses the closed polygon `poly`.
+fn segment_meets_polygon(a: Vec2, b: Vec2, poly: &[Vec2]) -> bool {
+    poly.len() >= 3 && polygon_edges(poly).any(|(c, d)| segments_cross(a, b, c, d))
+}
+
+/// Whether the segment `a`-`b` comes within `radius` of the closed polygon `poly`.
+fn segment_near_polygon(a: Vec2, b: Vec2, poly: &[Vec2], radius: f64) -> bool {
+    if segment_meets_polygon(a, b, poly) {
+        return true;
+    }
+    if !(radius.is_finite() && radius > 0.0) {
+        return false;
+    }
+    // The closest pair between two segments is attained at an endpoint of one of them.
+    polygon_edges(poly).any(|(c, d)| {
+        point_segment_distance(a, c, d) <= radius
+            || point_segment_distance(b, c, d) <= radius
+            || point_segment_distance(c, a, b) <= radius
+            || point_segment_distance(d, a, b) <= radius
+    })
+}
+
+/// Distance from `p` to the closed polygon `poly`'s outline.
+fn point_polygon_distance(p: Vec2, poly: &[Vec2]) -> f64 {
+    polygon_edges(poly).map(|(a, b)| point_segment_distance(p, a, b)).fold(f64::INFINITY, f64::min)
+}
+
 /// The page's marks, clipped to the plot area by the caller. Those of primitives on a layer
 /// with a PDF layer in `groups` are marked as its optional content.
 ///
@@ -1198,20 +1818,22 @@ fn krilla_failure(e: KrillaError) -> Failure {
 /// Primitives that stand for a glyph in an embeddable font (see [`fonts::Fonts`]) are written
 /// as text instead: the glyph at font size 1 under its glyph matrix (the matrix axes are one
 /// em).
-fn marks(
-    s: &mut Surface<'_>,
-    p: &SheetPage,
-    groups: &Groups,
-    fonts: &mut fonts::Fonts,
-    images: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
-) -> std::result::Result<(), Failure> {
+fn marks(s: &mut Surface<'_>, p: &SheetPage, groups: &Groups, fonts: &mut fonts::Fonts, images: &mut ImageCache) -> std::result::Result<(), Failure> {
     let list = &p.list;
     let texts = fonts::texts(list);
     let white = Rgb(255, 255, 255);
     let mut batch: Option<(StrokeStyle, PathBuilder)> = None;
     let mut layer: Option<OcgId> = None;
     for (i, prim) in list.prims.iter().enumerate() {
+        if !p.visible.get(i).copied().unwrap_or(true) {
+            continue;
+        }
         let want = list.prim_layers.get(i).and_then(|l| groups.ids.get(l)).copied();
+        // A layer that starts hidden and missed the file's PDF-layer cap has no group: writing
+        // its marks unmarked would make them visible by default, so leave them out (#4293).
+        if want.is_none() && list.prim_layers.get(i).is_some_and(|l| groups.hidden.contains(l)) {
+            continue;
+        }
         if want != layer {
             flush(s, &mut batch);
             layer_changed(s, layer, want)?;
@@ -1224,9 +1846,7 @@ fn marks(
         }
         // A wipeout's mask hides what is under it, or fades it when the wipeout is transparent.
         let t = prim.transparency.min(cadcraft_render::MAX_TRANSPARENCY);
-        let w = f64::from(prim.lw) * PT_PER_MM;
-        let w = if w.is_finite() && w > 0.0 { w.min(100.0) } else { 0.0 };
-        let m = Mark { rgb, t, w };
+        let m = Mark { rgb, t, w: stroke_width_pt(prim) };
         match prim.kind {
             Kind::Polyline | Kind::Infinite { .. } => polyline(s, &mut batch, p, prim, raw, m),
             Kind::Tris | Kind::Mask => {
@@ -1264,14 +1884,9 @@ struct Mark {
 /// Stroke a polyline or infinite line, clipped to the plot area, into the open batch.
 fn polyline(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, p: &SheetPage, prim: &DPrim, raw: &[Vec2], m: Mark) {
     // Centre lines are cut to the plot area widened by the stroke, so a wide stroke just outside
-    // it still shows its edge; the page clip then cuts the stroke exactly.
-    let reach = p.clip_pt.expand(m.w + 1.0);
-    let Some(pts) = polyline_points(prim, raw, &p.map, &reach) else { return };
-    if pts.len() < 2 {
-        return;
-    }
-    // With a vertex out of range, keep the pieces inside that widened area.
-    let runs = if pts.iter().all(|q| coord(*q).is_some()) { vec![pts] } else { clip::clip_polyline(&pts, &reach) };
+    // it still shows its edge; the page clip then cuts the stroke exactly. With a window, only
+    // the pieces inside the widened area are kept (#4293).
+    let runs = polyline_runs(prim, raw, &p.map, &p.clip_pt, p.windowed, m.w);
     let style = StrokeStyle { rgb: m.rgb, width: m.w as f32, transparency: m.t };
     if m.t > 0 || batch.as_ref().is_some_and(|(b, _)| *b != style) {
         flush(s, batch);
@@ -1324,10 +1939,9 @@ fn stroke_run(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)
 /// Fill a set of triangles, clipped to the plot area, as the loops of their outline (see
 /// [`outline`]), which fill the same as the triangles with far less path data.
 fn fill_tris(s: &mut Surface<'_>, p: &SheetPage, raw: &[Vec2], rgb: Rgb, t: u8) {
-    let mapped: Vec<Vec2> = raw.iter().map(|q| p.map.pt(*q)).collect();
-    // With a vertex out of range, keep the parts inside the plot area.
-    let tris = if mapped.iter().all(|q| coord(*q).is_some()) { mapped } else { clip::clip_triangles(&mapped, &p.clip_pt) };
-    let tris: Vec<[outline::Pt; 3]> = tris.as_chunks::<3>().0.iter().filter_map(|[a, b, c]| Some([coord(*a)?, coord(*b)?, coord(*c)?])).collect();
+    // With a window, keep the parts inside the plot area: the page clip hides the rest, and
+    // writing them only grows the PDF (#4293).
+    let tris = triangle_faces(&clipped_tris(raw, &p.map, &p.clip_pt, p.windowed));
     let rings = outline::loops(&tris).unwrap_or_else(|| tris.iter().map(|t| t.to_vec()).collect());
     let mut pb = PathBuilder::new();
     for v in &rings {
@@ -1356,9 +1970,74 @@ fn point(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, ma
     }
 }
 
-/// Write one glyph as text in its embedded font: font size 1, placed by the glyph's matrix (one
-/// em along each axis). A glyph whose matrix is out of range or collapses is left out.
-fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotText, map: &Map, clip_pt: &Bounds2, rgb: Rgb, transparency: u8) {
+/// Whether the filled glyph outline `t` (nonzero winding, with its counters as holes) has ink
+/// inside `clip_pt`: an outline edge meets the clip, or the clip lies inside ink (not a counter).
+/// Used only when the coarse bounds intersect and the flattened mesh produced no visible face.
+fn glyph_ink_meets_clip(t: &cadcraft_render::PlotText, map: &Map, clip: &Bounds2) -> bool {
+    if clip.is_empty() {
+        return false;
+    }
+    let contours = cadcraft_fonts::ttf::glyph_contours(&t.glyph.face, t.glyph.gid);
+    let g = &t.glyph;
+    let page = |p: Vec2| map.pt(g.origin + g.x * (p.x / 1000.0) + g.y * (p.y / 1000.0));
+    let mut rings = Vec::with_capacity(contours.len());
+    for contour in contours.iter() {
+        let pts: Vec<Vec2> = contour.iter().map(|&p| page(p)).collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        if pts.windows(2).any(|seg| clip::clip_segment(seg[0], seg[1], clip).is_some()) {
+            return true;
+        }
+        rings.push(pts);
+    }
+    !rings.is_empty() && winding_inside(&rings, clip.center())
+}
+
+/// Whether the filled glyph outline `t` has ink inside the twisted window polygon `poly`.
+fn glyph_ink_meets_poly(t: &cadcraft_render::PlotText, map: &Map, poly: &clip::PolyClip) -> bool {
+    let contours = cadcraft_fonts::ttf::glyph_contours(&t.glyph.face, t.glyph.gid);
+    let g = &t.glyph;
+    let page = |p: Vec2| map.pt(g.origin + g.x * (p.x / 1000.0) + g.y * (p.y / 1000.0));
+    let mut rings = Vec::with_capacity(contours.len());
+    for contour in contours.iter() {
+        let pts: Vec<Vec2> = contour.iter().map(|&p| page(p)).collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        if pts.iter().any(|q| poly.contains(*q)) || pts.windows(2).any(|seg| segment_meets_polygon(seg[0], seg[1], poly.polygon())) {
+            return true;
+        }
+        rings.push(pts);
+    }
+    // No outline edge crosses the polygon: it lies in one region, so a point of it decides.
+    let anchor = poly.bounds().center();
+    !rings.is_empty() && (!poly.contains(anchor) || winding_inside(&rings, anchor))
+}
+
+/// Nonzero-winding point test over closed glyph contours.
+fn winding_inside(rings: &[Vec<Vec2>], p: Vec2) -> bool {
+    let mut winding = 0i32;
+    for ring in rings {
+        for seg in ring.windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            let side = (b - a).cross(p - a);
+            if a.y <= p.y {
+                if b.y > p.y && side > 0.0 {
+                    winding += 1;
+                }
+            } else if b.y <= p.y && side < 0.0 {
+                winding -= 1;
+            }
+        }
+    }
+    winding != 0
+}
+
+/// The glyph matrix `glyph` writes when the glyph's shaped bounds meet `clip_pt` and its em
+/// matrix is in range and non-collapsed. Shared with the page's visibility plan so an embedded
+/// glyph is kept exactly when the font path will write ink for it.
+fn glyph_placement(t: &cadcraft_render::PlotText, map: &Map, clip_pt: &Bounds2) -> Option<(f32, f32, f32, f32, f32, f32)> {
     let k = map.s * map.k;
     let g = &t.glyph;
     let pt = map.pt(g.origin);
@@ -1366,21 +2045,25 @@ fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotTex
     // glyphs whose origin sits just outside `clip_pt` are kept whenever their ink enters the clip.
     if t.bounds.is_empty() {
         if !clip_pt.contains(pt) {
-            return;
+            return None;
         }
     } else {
         let glyph_pt = Bounds2::from_points(t.bounds.corners().map(|c| map.pt(c)));
         if !clip_pt.intersects(&glyph_pt) {
-            return;
+            return None;
         }
     }
-    let (Some((a, b)), Some((c, d)), Some((e, f))) = (coord(g.x * k), coord(g.y * k), coord(pt)) else { return };
+    let (Some((a, b)), Some((c, d)), Some((e, f))) = (coord(g.x * k), coord(g.y * k), coord(pt)) else { return None };
     let det = a * d - b * c;
-    if !det.is_finite() || det == 0.0 {
-        return;
-    }
-    let text = g.ch.to_string();
-    let glyphs = [KrillaGlyph::new(GlyphId::new(u32::from(g.gid)), 0.0, 0.0, 0.0, 0.0, 0..text.len(), None)];
+    (det.is_finite() && det != 0.0).then_some((a, b, c, d, e, f))
+}
+
+/// Write one glyph as text in its embedded font: font size 1, placed by the glyph's matrix (one
+/// em along each axis). A glyph whose matrix is out of range or collapses is left out.
+fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotText, map: &Map, clip_pt: &Bounds2, rgb: Rgb, transparency: u8) {
+    let Some((a, b, c, d, e, f)) = glyph_placement(t, map, clip_pt) else { return };
+    let text = format!("{}{}", t.glyph.ch, t.joined);
+    let glyphs = [KrillaGlyph::new(GlyphId::new(u32::from(t.glyph.gid)), 0.0, 0.0, 0.0, 0.0, 0..text.len(), None)];
     // The writer sets glyphs upright on a y-down surface: flip the em's y axis back.
     s.push_transform(&Transform::from_row(a, b, -c, -d, e, f));
     s.set_stroke(None);
@@ -1418,7 +2101,7 @@ fn uri(url: &str) -> Option<String> {
 #[cfg(test)]
 mod saved_setup_tests {
     use super::*;
-    use cadcraft_doc::{Common, EntityKind, Layout, Line};
+    use cadcraft_doc::{Common, EntityKind, Layout, Line, Lineweight};
     use cadcraft_geom::Vec3;
     use serde_json::json;
 
@@ -1446,7 +2129,7 @@ mod saved_setup_tests {
     }
 
     fn map(d: &Drawing, opts: serde_json::Value) -> Map {
-        sheet(d, &Space::Paper("L1".into()), &PdfOptions::from_json(&opts), &[]).unwrap().map
+        sheet(d, &Space::Paper("L1".into()), &PdfOptions::from_json(&opts)).unwrap().map
     }
 
     /// A layout plotted with no options uses its saved scale to fit and plot window, not 1:1.
@@ -1497,23 +2180,23 @@ mod saved_setup_tests {
         d.add(&Space::Model, Common::default(), line).unwrap();
         let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]});
         // 277 x 190 mm printable: the 100 x 50 unrotated extents fit at 2.77 mm/unit.
-        let plain = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        let plain = sheet(&d, &Space::Model, &PdfOptions::from_json(&o)).unwrap();
         assert!((plain.map.s - 2.77).abs() < 1e-9, "unrotated fit {}", plain.map.s);
         // A live 90-degree twist swaps the extents to 50 x 100, fitted by height at 1.9 mm/unit.
         let mut turned = o.clone();
         turned["modelView"] = json!({"twist": std::f64::consts::FRAC_PI_2, "center": [0.0, 0.0]});
-        let live_turned = sheet(&d, &Space::Model, &PdfOptions::from_json(&turned), &[]).unwrap();
+        let live_turned = sheet(&d, &Space::Model, &PdfOptions::from_json(&turned)).unwrap();
         assert!((live_turned.map.s - 1.9).abs() < 1e-9, "live twisted fit {}", live_turned.map.s);
         // With the saved first tile twisted, an explicit live untwisted view wins over it.
         d.vports.push(cadcraft_doc::VportConfig {
             name: cadcraft_doc::VportConfig::ACTIVE.into(),
             tiles: vec![cadcraft_doc::VportTile { twist: std::f64::consts::FRAC_PI_2, center: Vec2::ZERO, ..Default::default() }],
         });
-        let saved = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        let saved = sheet(&d, &Space::Model, &PdfOptions::from_json(&o)).unwrap();
         assert!((saved.map.s - 1.9).abs() < 1e-9, "saved twisted fit {}", saved.map.s);
         let mut live_plain = o.clone();
         live_plain["modelView"] = json!({"twist": 0.0, "center": [0.0, 0.0]});
-        let live = sheet(&d, &Space::Model, &PdfOptions::from_json(&live_plain), &[]).unwrap();
+        let live = sheet(&d, &Space::Model, &PdfOptions::from_json(&live_plain)).unwrap();
         assert!((live.map.s - 2.77).abs() < 1e-9, "live untwisted fit {}", live.map.s);
     }
 
@@ -1533,7 +2216,10 @@ mod saved_setup_tests {
         });
         let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [100, 100]]});
         let links_to = [(handles[0], "https://example.com/inside".to_string()), (handles[2], "https://example.com/outside".to_string())];
-        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &links_to).unwrap();
+        let opts = PdfOptions::from_json(&o);
+        let mut p = sheet(&d, &Space::Model, &opts).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        p.links = link_annotations(&p.list, &p.map, &p.clip_pt, p.clip_poly.as_deref(), &links_to, &p.visible);
         // The outside segment's annotation is excluded with its geometry.
         assert_eq!(p.links.len(), 1, "{:?}", p.links);
         assert_eq!(p.links[0].1, "https://example.com/inside");
@@ -1552,6 +2238,58 @@ mod saved_setup_tests {
         assert!(!cadcraft_geom::point_in_polygon(poly, past_edge), "past the window edge is outside the polygon clip");
     }
 
+    /// #3401: a window with the twist of the view it was picked in turns the sheet by that twist
+    /// alone, not also by the live or the saved view's, and covers the same area in PNG and PDF.
+    #[test]
+    fn a_window_with_its_own_twist_turns_once_and_covers_the_same_area_as_png() {
+        let t = 30f64.to_radians();
+        let mut d = Drawing::new_metric();
+        // A cross along the turned axes, through the window's centre and past its sides.
+        for (a, b) in [((-100.0, 30.0), (200.0, 30.0)), ((50.0, -100.0), (50.0, 200.0))] {
+            let at = |(x, y): (f64, f64)| {
+                let p = Vec2::new(x, y).rotate(-t);
+                Vec3::new(p.x, p.y, 0.0)
+            };
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: at(a), b: at(b) })).unwrap();
+        }
+        let view = Vec2::new(60.0, -20.0);
+        d.vports.push(cadcraft_doc::VportConfig {
+            name: cadcraft_doc::VportConfig::ACTIVE.into(),
+            tiles: vec![cadcraft_doc::VportTile { twist: t, center: view, ..Default::default() }],
+        });
+        let o = json!({"output": "png", "resolution": 100, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "window": [[0, 0], [100, 60]], "twist": 30, "modelView": {"twist": 0.9, "center": [view.x, view.y]}});
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o)).unwrap();
+        assert!((p.list.verts[0].y - p.list.verts[1].y).abs() < 1e-9, "the line is level: {:?}", p.list.verts);
+        assert!(p.clip_poly.is_none(), "the window is square to the sheet");
+        assert!((p.clip_pt.width() / p.clip_pt.height() - 100.0 / 60.0).abs() < 1e-9, "{:?}", p.clip_pt);
+        // The cross reaches all four sides, so its ink spans the window.
+        let pm = tiny_skia::Pixmap::decode_png(&crate::plotter::plot(&d, &Space::Model, &o).unwrap()).unwrap();
+        let ink: Vec<Vec2> = (0..pm.height())
+            .flat_map(|y| (0..pm.width()).map(move |x| (x, y)))
+            .filter(|(x, y)| pm.pixel(*x, *y).is_some_and(|c| c.red() < 200))
+            .map(|(x, y)| Vec2::new(f64::from(x) + 0.5, f64::from(pm.height() - y) - 0.5) * (72.0 / 100.0))
+            .collect();
+        let ink = Bounds2::from_points(ink);
+        assert!((ink.min - p.clip_pt.min).len() < 2.0 && (ink.max - p.clip_pt.max).len() < 2.0, "PNG {ink:?}, PDF {:?}", p.clip_pt);
+    }
+
+    #[test]
+    fn display_in_a_twisted_view_fits_and_clips_to_the_pdf_rectangle() {
+        let d = Drawing::new_metric();
+        let opts = json!({
+            "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "modelView": {"twist": std::f64::consts::FRAC_PI_4, "center": [10, 20]},
+            "plotArea": "display", "window": [[-40, -5], [60, 45]],
+        });
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&opts)).unwrap();
+        // 100 x 50 in view coordinates fits the 277 mm printable width without any extra turn.
+        assert!((p.map.s - 2.77).abs() < 1e-9, "scale {}", p.map.s);
+        assert!((p.clip_pt.width() / p.map.k - 277.0).abs() < 1e-9, "{:?}", p.clip_pt);
+        assert!((p.clip_pt.height() / p.map.k - 138.5).abs() < 1e-9, "{:?}", p.clip_pt);
+        assert!(p.clip_poly.is_none(), "the Display rectangle needs no slanted clip");
+    }
+
     /// A window clip polygon that cannot be built (a non-finite point, too few
     /// points or an out-of-range coordinate) fails the page instead of silently
     /// falling back to the rectangle clip alone.
@@ -1561,10 +2299,13 @@ mod saved_setup_tests {
         let mut writer = Writer::new(kr::SerializeSettings::default(), metadata);
         let page = SheetPage {
             media: Vec2::new(595.0, 842.0),
+            half_turn: false,
             list: cadcraft_render::DisplayList::default(),
             map: Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 },
             clip_pt: Bounds2::new(Vec2::new(10.0, 10.0), Vec2::new(500.0, 500.0)),
             clip_poly: Some(vec![Vec2::new(0.0, 0.0), Vec2::new(f64::NAN, 1.0), Vec2::new(5.0, 5.0)]),
+            windowed: false,
+            visible: Vec::new(),
             layers: Vec::new(),
             links: Vec::new(),
             label: "sheet".into(),
@@ -1589,15 +2330,88 @@ mod saved_setup_tests {
         // A4 landscape, 10 mm margins: the window (0,0)-(60,100) fits 1.9 mm per unit, 114 mm wide,
         // centred at x = 148.5 mm.
         let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
-        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o)).unwrap();
         let mm = |v: f64| v * PT_PER_MM;
         let want = Bounds2::new(Vec2::new(mm(91.5), mm(10.0)), Vec2::new(mm(205.5), mm(200.0)));
         assert!(p.clip_pt.min.dist(want.min) < 1e-6 && p.clip_pt.max.dist(want.max) < 1e-6, "clip {:?}, want {want:?}", p.clip_pt);
         // Without a window the plot area is still the whole printable area.
-        let p =
-            sheet(&d, &Space::Model, &PdfOptions::from_json(&json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]})), &[]).unwrap();
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]}))).unwrap();
         let want = Bounds2::new(Vec2::new(mm(10.0), mm(10.0)), Vec2::new(mm(287.0), mm(200.0)));
         assert!(p.clip_pt.min.dist(want.min) < 1e-6 && p.clip_pt.max.dist(want.max) < 1e-6, "clip {:?}, want {want:?}", p.clip_pt);
+    }
+
+    /// A window plot writes only what can reach the window: an object entirely beside it is
+    /// dropped, while one crossing it from outside both ends is kept (#4293).
+    #[test]
+    fn a_window_plot_keeps_only_what_reaches_it() {
+        let mut d = Drawing::new_metric();
+        let line = |x0: f64, x1: f64, y: f64| EntityKind::Line(Line { a: Vec3::new(x0, y, 0.0), b: Vec3::new(x1, y, 0.0) });
+        d.add(&Space::Model, Common::default(), line(0.0, 60.0, 50.0)).unwrap();
+        d.add(&Space::Model, Common::default(), line(-100.0, 100.0, 20.0)).unwrap();
+        d.add(&Space::Model, Common::default(), line(-3000.0, -2990.0, 50.0)).unwrap();
+        let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
+        let opts = PdfOptions::from_json(&o);
+        let mut p = sheet(&d, &Space::Model, &opts).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        let shown: Vec<&cadcraft_render::DPrim> = p.list.prims.iter().zip(&p.visible).filter(|(_, v)| **v).map(|(prim, _)| prim).collect();
+        assert_eq!(shown.len(), 2, "the line beside the window is left out");
+        let span = |prim: &cadcraft_render::DPrim| {
+            let pts = p.list.points(prim);
+            (pts.iter().map(|q| q.x).fold(f64::INFINITY, f64::min), pts.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max))
+        };
+        assert!(
+            shown.iter().any(|prim| {
+                let (lo, hi) = span(prim);
+                lo < 0.0 && hi > 60.0
+            }),
+            "a line crossing the window is kept though its ends are outside"
+        );
+        assert!(shown.iter().all(|prim| span(prim).0 > -1000.0), "the far line is not written");
+    }
+
+    /// The widest plotted stroke comes from the drawing's lineweights (entities, layers,
+    /// `LWDEFAULT`, plot styles), not a fixed standard value, and is capped at what the writer
+    /// draws.
+    #[test]
+    fn the_widest_plotted_lineweight_follows_the_drawing() {
+        let mut d = Drawing::new_metric();
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 0.25).abs() < 1e-12, "LWDEFAULT fallback");
+        assert_eq!(max_plotted_lineweight_mm(&d, false, None), 0.0, "lineweights off");
+        let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(1.0, 0.0, 0.0) });
+        let common = |lineweight| Common { lineweight, ..Common::default() };
+        d.add(&Space::Model, common(Lineweight::Mm100(140)), line.clone()).unwrap();
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 1.4).abs() < 1e-12);
+        let table = cadcraft_doc::PlotStyleTable {
+            styles: vec![cadcraft_doc::PlotStyle { lineweight: Some(211), ..Default::default() }],
+            ..Default::default()
+        };
+        assert!((max_plotted_lineweight_mm(&d, true, Some(&table)) - 2.11).abs() < 1e-12);
+        // Programmatic lineweights may exceed the standard table; the generation margin follows
+        // the full lineweight (pen fills can use it) while PDF strokes stay clamped separately.
+        d.add(&Space::Model, common(Lineweight::Mm100(500)), line).unwrap();
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 5.0).abs() < 1e-12);
+        d.layers[0].lineweight = Lineweight::Mm100(10000);
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 100.0).abs() < 1e-12);
+    }
+
+    /// A layer lineweight a layout viewport overrides widens the hatch-generation margin too: the
+    /// layer's own and the entities' lineweights alone would leave a thick line's edge ink out.
+    #[test]
+    fn the_widest_plotted_lineweight_counts_viewport_layer_overrides() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut d = Drawing::new_metric();
+        let raw = |code, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        let [dictionary, record, owner, viewport] = std::array::from_fn(|_| d.new_handle());
+        let kept = std::sync::Arc::make_mut(&mut d.foreign);
+        let role = ("LAYER".to_string(), "0".to_string());
+        kept.records.insert(role.clone(), ForeignExtra { xdict: Some(dictionary), ..ForeignExtra::default() });
+        kept.targets.insert(owner, role);
+        let tags = vec![raw(5, &dictionary.hex()), raw(3, "ADSK_XREC_LAYER_LINEWT_OVR"), raw(360, &record.hex())];
+        kept.objects.push(ForeignObject { handle: dictionary, kind: "DICTIONARY".into(), tags });
+        let tags = vec![raw(5, &record.hex()), raw(102, "{ADSK_LYR_LINEWT_OVERRIDE"), raw(335, &viewport.hex()), raw(91, "211"), raw(102, "}")];
+        kept.objects.push(ForeignObject { handle: record, kind: "XRECORD".into(), tags });
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 2.11).abs() < 1e-12, "the viewport's wider lineweight");
+        assert_eq!(max_plotted_lineweight_mm(&d, false, None), 0.0, "lineweights off");
     }
 
     /// An explicit `scale` beats a saved scale to fit, in the PDF as in the preview.
@@ -1607,5 +2421,559 @@ mod saved_setup_tests {
         let m = map(&d, json!({"scale": 0.25}));
         assert!((m.s - 0.25).abs() < 1e-12, "{}", m.s);
         assert!(m.from.dist(Vec2::new(428.0, 297.0)) < 1e-9 && m.to.dist(Vec2::new(148.5, 105.0)) < 1e-9, "still placed: {:?} {:?}", m.from, m.to);
+    }
+
+    /// A polyline is kept only when its stroke ink meets the plot area, not merely when it lies
+    /// inside the wider clipping reach (#4293).
+    #[test]
+    fn polyline_visibility_uses_stroke_ink_not_the_wider_clip_reach() {
+        let clip = Bounds2::new(Vec2::ZERO, Vec2::new(10.0, 10.0));
+        let w = 1.0 * PT_PER_MM;
+        let line = |x: f64| [Vec2::new(x, 5.0), Vec2::new(x, 7.0)];
+        assert!(!run_emits(&line(-3.0), &clip, w), "centre 3 pt outside is hidden by the page clip");
+        assert!(run_emits(&line(-1.4), &clip, w), "stroke half-width enters the plot area");
+        assert!(run_emits(&[Vec2::new(-0.5, -0.5), Vec2::new(-0.5, -0.4)], &clip, 2.0), "round cap meets the corner");
+        assert!(!run_emits(&[Vec2::new(-0.5, -0.5), Vec2::new(-0.5, -0.4)], &clip, 0.5), "outside the rounded corner");
+        assert!(run_emits(&[Vec2::new(5.0, 5.0), Vec2::new(5.0, 5.0)], &clip, 0.0), "zero-length hairline dot inside");
+    }
+
+    #[test]
+    fn zero_area_clipped_faces_do_not_emit() {
+        assert!(triangle_faces(&[Vec2::new(1.0, 1.0); 3]).is_empty(), "identical points are not a face");
+        assert_eq!(triangle_faces(&[Vec2::new(0.0, 0.0), Vec2::new(2.0, 0.0), Vec2::new(0.0, 2.0)]).len(), 1);
+    }
+
+    /// Pen-style fills use the full object lineweight, so hatch generation must include that
+    /// reach even when the PDF stroke cap is smaller (#4293).
+    #[test]
+    fn a_pen_fill_with_a_huge_lineweight_still_generates_its_hatch() {
+        let mut d = Drawing::new_metric();
+        d.layers[0].lineweight = Lineweight::Mm100(10000);
+        let table = cadcraft_doc::PlotStyleTable::color_dependent("wide.ctb", "", |_| {
+            Some(cadcraft_doc::PlotStyle { end: cadcraft_doc::EndStyle::Butt, ..cadcraft_doc::PlotStyle::object("x") })
+        });
+        d.plot_style_tables.push(table);
+        let square = [(0.0, 50.0), (10.0, 50.0), (10.0, 52.0), (0.0, 52.0)];
+        let hatch = cadcraft_doc::Hatch {
+            pattern: "_USER".into(),
+            solid: false,
+            loops: vec![cadcraft_doc::HatchLoop {
+                vertices: square.iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect(),
+                outer: true,
+                boundary_flags: None,
+                sources: Vec::new(),
+            }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![cadcraft_doc::library::PatternLine {
+                angle: 0.0,
+                origin: (0.0, 51.0),
+                delta: (0.0, 100.0),
+                dashes: Vec::new(),
+                file: None,
+            }],
+            pixel_size: None,
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+        let o = json!({
+            "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "fit": false, "scale": 1, "window": [[0, 0], [10, 10]], "plotStyleTable": "wide.ctb"
+        });
+        let opts = PdfOptions::from_json(&o);
+        let mut p = sheet(&d, &Space::Model, &opts).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        assert!(
+            p.list.prims.iter().zip(&p.visible).any(|(prim, visible)| *visible && prim.kind == Kind::Tris),
+            "the 100 mm pen fill reaches the window and is visible ({} primitives)",
+            p.list.prims.len()
+        );
+    }
+
+    /// A pen fill on a layout is laid out at the plot scale (#3944): at 10:1 a 1 mm pen is 0.1
+    /// layout units wide, so a hatch just outside the window still reaches it and is generated.
+    #[test]
+    fn a_layout_pen_fill_with_a_saved_scale_still_generates_its_hatch() {
+        let mut d = Drawing::new_metric();
+        let mut l = Layout::new("L1", 3);
+        l.page = PageSetup {
+            width_mm: 297.0,
+            height_mm: 210.0,
+            landscape: true,
+            margins_mm: [0.0; 4],
+            plot_area: "window".into(),
+            plot_window: [0.0, 0.0, 10.0, 10.0],
+            scale_to_fit: false,
+            scale: 10.0,
+            center: true,
+            ..PageSetup::default()
+        };
+        d.layouts.push(l);
+        let table = cadcraft_doc::PlotStyleTable::color_dependent("wide.ctb", "", |_| {
+            Some(cadcraft_doc::PlotStyle { end: cadcraft_doc::EndStyle::Butt, ..cadcraft_doc::PlotStyle::object("x") })
+        });
+        d.plot_style_tables.push(table);
+        d.layers[0].lineweight = Lineweight::Mm100(100);
+        let square = [(0.0, 10.02), (10.0, 10.02), (10.0, 10.04), (0.0, 10.04)];
+        let hatch = cadcraft_doc::Hatch {
+            pattern: "_USER".into(),
+            solid: false,
+            loops: vec![cadcraft_doc::HatchLoop {
+                vertices: square.iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect(),
+                outer: true,
+                boundary_flags: None,
+                sources: Vec::new(),
+            }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![cadcraft_doc::library::PatternLine {
+                angle: 0.0,
+                origin: (0.0, 10.03),
+                delta: (0.0, 1000.0),
+                dashes: Vec::new(),
+                file: None,
+            }],
+            pixel_size: None,
+        };
+        let layout = Space::Paper("L1".into());
+        d.add(&layout, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+        let opts = PdfOptions::from_json(&json!({"plotStyleTable": "wide.ctb"}));
+        let mut p = sheet(&d, &layout, &opts).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        assert!(
+            p.list.prims.iter().zip(&p.visible).any(|(prim, visible)| *visible && prim.kind == Kind::Tris),
+            "the 1 mm layout pen fill reaches the window ({} primitives)",
+            p.list.prims.len()
+        );
+    }
+
+    /// On a downscaled layout, PDF strokes stay their paper-point width while the plot mapping
+    /// shrinks geometry: the generation margin must cover the larger stroke reach too (#4293).
+    #[test]
+    fn a_downscaled_layout_keeps_ordinary_stroke_in_hatch_generation() {
+        let mut d = Drawing::new_metric();
+        let mut l = Layout::new("L1", 3);
+        l.page = PageSetup {
+            width_mm: 297.0,
+            height_mm: 210.0,
+            landscape: true,
+            margins_mm: [0.0; 4],
+            plot_area: "window".into(),
+            plot_window: [0.0, 0.0, 10.0, 10.0],
+            scale_to_fit: false,
+            scale: 0.1,
+            center: true,
+            ..PageSetup::default()
+        };
+        d.layouts.push(l);
+        d.layers[0].lineweight = Lineweight::Mm100(100);
+        let square = [(0.0, 12.0), (10.0, 12.0), (10.0, 12.2), (0.0, 12.2)];
+        let hatch = cadcraft_doc::Hatch {
+            pattern: "_USER".into(),
+            solid: false,
+            loops: vec![cadcraft_doc::HatchLoop {
+                vertices: square.iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect(),
+                outer: true,
+                boundary_flags: None,
+                sources: Vec::new(),
+            }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![cadcraft_doc::library::PatternLine {
+                angle: 0.0,
+                origin: (0.0, 12.1),
+                delta: (0.0, 1000.0),
+                dashes: Vec::new(),
+                file: None,
+            }],
+            pixel_size: None,
+        };
+        let layout = Space::Paper("L1".into());
+        d.add(&layout, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+        let opts = PdfOptions::default();
+        let mut p = sheet(&d, &layout, &opts).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        assert!(
+            p.list.prims.iter().zip(&p.visible).any(|(_, visible)| *visible),
+            "the ordinary 1 mm hatch stroke reaches the downscaled window ({} primitives)",
+            p.list.prims.len()
+        );
+    }
+
+    /// A twisted window scaled to fit uses the turned window's scale; the hatch generation
+    /// margin must be converted with that scale, not the untwisted window's smaller reach.
+    #[test]
+    fn a_twisted_window_uses_the_turned_fit_scale_for_hatch_generation() {
+        let mut d = Drawing::new_metric();
+        d.layers[0].lineweight = Lineweight::Mm100(100);
+        let square = [(0.0, 100.8), (100.0, 100.8), (100.0, 100.9), (0.0, 100.9)];
+        let hatch = cadcraft_doc::Hatch {
+            pattern: "_USER".into(),
+            solid: false,
+            loops: vec![cadcraft_doc::HatchLoop {
+                vertices: square.iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect(),
+                outer: true,
+                boundary_flags: None,
+                sources: Vec::new(),
+            }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![cadcraft_doc::library::PatternLine {
+                angle: 0.0,
+                origin: (0.0, 100.85),
+                delta: (0.0, 1000.0),
+                dashes: Vec::new(),
+                file: None,
+            }],
+            pixel_size: None,
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+        let base = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [100, 100]]});
+        let plain = sheet(&d, &Space::Model, &PdfOptions::from_json(&base)).unwrap();
+        assert!(plain.list.prims.is_empty(), "sanity: at the untwisted fit scale the margin stays short");
+        let mut turned = base;
+        turned["modelView"] = json!({"twist": std::f64::consts::FRAC_PI_4, "center": [0.0, 0.0]});
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&turned)).unwrap();
+        assert!(
+            p.list.prims.iter().any(|prim| prim.kind == Kind::Polyline),
+            "the turned fit scale widens the hatch generation margin to the boundary ({} primitives)",
+            p.list.prims.len()
+        );
+    }
+
+    /// A PLOT Display window is already in the turned view's coordinates; hatch generation must
+    /// use the window turned back into drawing coordinates and the scale of the displayed window.
+    #[test]
+    fn a_display_window_generates_hatch_for_the_turned_back_window() {
+        let mut d = Drawing::new_metric();
+        d.layers[0].lineweight = Lineweight::Mm100(100);
+        let hatch = |y0: f64, y1: f64, line_y: f64| cadcraft_doc::Hatch {
+            pattern: "_USER".into(),
+            solid: false,
+            loops: vec![cadcraft_doc::HatchLoop {
+                vertices: [(110.0, y0), (140.0, y0), (140.0, y1), (110.0, y1)]
+                    .iter()
+                    .map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y)))
+                    .collect(),
+                outer: true,
+                boundary_flags: None,
+                sources: Vec::new(),
+            }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![cadcraft_doc::library::PatternLine {
+                angle: 0.0,
+                origin: (0.0, line_y),
+                delta: (0.0, 1000.0),
+                dashes: Vec::new(),
+                file: None,
+            }],
+            pixel_size: None,
+        };
+        // Twist +90° maps drawing (x, y) to display (-y, x). The Display window
+        // [-50, 100]..[0, 200] is drawing [100, 200] x [0, 50]; the second hatch sits 0.6
+        // units outside the turned-back edge, within the 1 mm stroke's generation margin at
+        // the displayed fit scale (1.9 mm/unit, not the extra-turned 2.77).
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch(10.0, 20.0, 15.0))).unwrap();
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch(50.6, 50.8, 50.7))).unwrap();
+        let opts = PdfOptions::from_json(&json!({
+            "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "modelView": {"twist": std::f64::consts::FRAC_PI_2, "center": [0.0, 0.0]},
+            "plotArea": "display", "window": [[-50, 100], [0, 200]],
+        }));
+        let mut p = sheet(&d, &Space::Model, &opts).unwrap();
+        let lines = p.list.prims.iter().filter(|prim| prim.kind == Kind::Polyline).count();
+        assert_eq!(lines, 2, "both the inside hatch and the edge hatch are generated ({lines})");
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        let visible = p.list.prims.iter().zip(&p.visible).filter(|(prim, visible)| **visible && prim.kind == Kind::Polyline).count();
+        assert_eq!(visible, 1, "the inside hatch is visible; the outside-edge hatch is culled");
+    }
+
+    #[test]
+    fn an_image_outside_the_window_does_not_emit() {
+        let raster = std::sync::Arc::new(cadcraft_doc::Raster::new(2, 2, vec![0u8; 16]).expect("raster"));
+        let img = cadcraft_render::DImage {
+            raster,
+            origin: Vec2::ZERO,
+            right: Vec2::new(1.0, 0.0),
+            down: Vec2::new(0.0, 1.0),
+            clips: Vec::new(),
+            fade: 0,
+            tone: cadcraft_render::Tone::default(),
+            object: cadcraft_doc::Handle(0),
+        };
+        let map = Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 };
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1));
+        assert!(image_emits(&img, &map, &rect(0.5, 0.5, 1.5, 1.5), None), "overlapping the image");
+        assert!(image_emits(&img, &map, &rect(-1.0, -1.0, 0.5, 0.5), None), "touching the image corner");
+        assert!(!image_emits(&img, &map, &rect(3.0, 3.0, 4.0, 4.0), None), "entirely outside the image");
+    }
+
+    #[test]
+    fn planning_a_layer_without_a_group_skips_its_primitives() {
+        let mut d = Drawing::new_metric();
+        d.layers.push(cadcraft_doc::Layer { name: "L".into(), ..cadcraft_doc::Layer::default() });
+        let line = EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(40.0, 10.0, 0.0) });
+        d.add(&Space::Model, Common { layer: "L".into(), ..Common::default() }, line).unwrap();
+        let opts = PdfOptions::from_json(&json!({"window": [[0, 0], [60, 100]]}));
+        let mut p = sheet(&d, &Space::Model, &opts).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        assert!(p.visible.iter().any(|v| *v));
+        let skip: std::collections::HashSet<u32> = p.list.prim_layers.iter().copied().collect();
+        assert!(!skip.is_empty());
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &skip);
+        assert!(p.visible.iter().all(|v| !*v), "a layer with no group is skipped as marks skips it");
+        assert!(p.layers.is_empty());
+    }
+
+    /// An embedded glyph's contour ink, not its bounding box, decides window visibility: a
+    /// window inside an O counter has no ink, while one on the ring or crossing its edge does.
+    #[test]
+    fn a_glyph_counter_is_not_ink_inside_the_window() {
+        let outer = vec![(100, 100), (900, 100), (900, 900), (100, 900)];
+        let inner = vec![(300, 300), (300, 700), (700, 700), (700, 300)];
+        let glyphs = [sfnt::notdef(), sfnt::glyph(&[outer, inner])];
+        let cmap = [('O' as u16, 'O' as u16, 1i16.wrapping_sub('O' as i16))];
+        let bytes = sfnt::bytes(&sfnt::Sfnt {
+            glyphs: &glyphs,
+            cmap: &cmap,
+            advance: 1000,
+            lsb: 0,
+            metrics: 2,
+            fs_type: 0,
+            ink_box: [100, 100, 900, 900],
+            family: None,
+        });
+        let face = cadcraft_fonts::ttf::Face::new(std::sync::Arc::new(bytes), 0).expect("synthetic face");
+        let text = cadcraft_render::PlotText {
+            prim: 0,
+            verts: 0,
+            bounds: Bounds2::new(Vec2::new(100.0, 100.0), Vec2::new(900.0, 900.0)),
+            glyph: cadcraft_fonts::TextGlyph {
+                face,
+                gid: 1,
+                ch: 'O',
+                outline: 0,
+                origin: Vec2::ZERO,
+                x: Vec2::new(1000.0, 0.0),
+                y: Vec2::new(0.0, 1000.0),
+            },
+            joined: "".into(),
+        };
+        let map = Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 };
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1));
+        // The synthetic font's outlines place the outer square at x 0..800 and the counter at
+        // x 200..600, y 300..700.
+        assert!(!glyph_ink_meets_clip(&text, &map, &rect(250.0, 350.0, 550.0, 650.0)), "the counter is empty");
+        assert!(glyph_ink_meets_clip(&text, &map, &rect(50.0, 150.0, 150.0, 250.0)), "the ring has ink");
+        assert!(glyph_ink_meets_clip(&text, &map, &rect(-50.0, 400.0, 50.0, 600.0)), "crossing the outer edge");
+        assert!(glyph_ink_meets_clip(&text, &map, &rect(-100.0, 0.0, 1000.0, 1000.0)), "containing the glyph");
+    }
+}
+
+/// A layout's saved "extents" plot area honours "Center the plot" and the plot offset (#3821).
+#[cfg(test)]
+mod extents_placement_tests {
+    use super::*;
+    use cadcraft_doc::{Common, EntityKind, Layout, Line};
+    use cadcraft_geom::Vec3;
+    use serde_json::json;
+
+    /// Margins `[left, bottom, right, top]` that differ on every side, so a centre taken on the
+    /// whole sheet instead of the printable area shows.
+    const MARGINS: [f64; 4] = [5.0, 8.0, 11.0, 3.0];
+    /// The drawn rectangle, away from the origin.
+    const RECT: ((f64, f64), (f64, f64)) = ((30.0, 40.0), (230.0, 150.0));
+
+    /// An A4 landscape layout (297 x 210 mm) with a rectangle of four lines, set up as `edit` says.
+    fn drawing(edit: impl FnOnce(&mut PageSetup)) -> Drawing {
+        let mut d = Drawing::new_metric();
+        let mut l = Layout::new("L1", 3);
+        l.page = PageSetup {
+            width_mm: 297.0,
+            height_mm: 210.0,
+            landscape: true,
+            margins_mm: MARGINS,
+            paper_mm: Some(true),
+            plot_area: "extents".into(),
+            ..PageSetup::default()
+        };
+        edit(&mut l.page);
+        d.layouts.push(l);
+        let ((x0, y0), (x1, y1)) = RECT;
+        for (a, b) in [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))] {
+            let line = EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
+            d.add(&Space::Paper("L1".into()), Common::default(), line).unwrap();
+        }
+        d
+    }
+
+    fn map(d: &Drawing, opts: serde_json::Value) -> Map {
+        sheet(d, &Space::Paper("L1".into()), &PdfOptions::from_json(&opts)).unwrap().map
+    }
+
+    /// Where the rectangle's lower-left corner lands on the sheet, in paper units.
+    fn rect_min_on_sheet(m: &Map) -> Vec2 {
+        let ((x0, y0), _) = RECT;
+        (Vec2::new(x0, y0) - m.from) * m.s + m.to
+    }
+
+    /// Printable area of the sheet above, from the margins: x 5 to 286, y 8 to 207.
+    fn printable_min() -> Vec2 {
+        Vec2::new(MARGINS[0], MARGINS[1])
+    }
+
+    fn printable_centre() -> Vec2 {
+        Vec2::new((MARGINS[0] + 297.0 - MARGINS[2]) / 2.0, (MARGINS[1] + 210.0 - MARGINS[3]) / 2.0)
+    }
+
+    #[test]
+    fn centred_extents_sit_on_the_printable_centre_at_1_to_1() {
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({}));
+        assert_eq!(m.s, 1.0);
+        // The rectangle is 200 x 110: its lower-left corner is half of that from the centre.
+        let want = printable_centre() - Vec2::new(100.0, 55.0);
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+    }
+
+    #[test]
+    fn extents_that_are_not_centred_sit_at_the_plot_offset() {
+        let d = drawing(|p| {
+            p.center = false;
+            p.plot_offset = [12.0, 7.0];
+        });
+        let m = map(&d, json!({}));
+        let want = printable_min() + Vec2::new(12.0, 7.0);
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+        // No offset saved: the printable corner.
+        let d = drawing(|p| p.center = false);
+        assert!(rect_min_on_sheet(&map(&d, json!({}))).dist(printable_min()) < 1e-9);
+    }
+
+    /// Scale to fit placed the extents on the printable centre whatever the flag said.
+    #[test]
+    fn fitted_extents_follow_the_centre_flag_too() {
+        let fit = (281.0_f64 / 200.0).min(199.0 / 110.0);
+        let d = drawing(|p| {
+            p.scale_to_fit = true;
+            p.center = true;
+        });
+        let m = map(&d, json!({}));
+        assert!((m.s - fit).abs() < 1e-9, "scale {}", m.s);
+        let want = printable_centre() - Vec2::new(100.0, 55.0) * fit;
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+        let d = drawing(|p| {
+            p.scale_to_fit = true;
+            p.center = false;
+            p.plot_offset = [2.0, 1.0];
+        });
+        let want = printable_min() + Vec2::new(2.0, 1.0);
+        assert!(rect_min_on_sheet(&map(&d, json!({}))).dist(want) < 1e-9);
+    }
+
+    /// The saved offset is in millimetres (DXF groups 46 and 47), also when the paper units are inches.
+    #[test]
+    fn the_plot_offset_is_in_millimetres() {
+        let d = drawing(|p| {
+            p.paper_mm = Some(false);
+            p.margins_mm = [25.4, 25.4, 25.4, 25.4];
+            p.center = false;
+            p.plot_offset = [12.7, 6.35];
+        });
+        // Paper units are inches: the printable corner is one inch in, the offset 12.7 and 6.35 mm, 0.5 and 0.25 inch.
+        let m = map(&d, json!({}));
+        let want = Vec2::new(1.0 + 0.5, 1.0 + 0.25);
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+    }
+
+    /// Explicit options still win over the saved setup.
+    #[test]
+    fn explicit_options_override_the_saved_centring() {
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({"center": false, "offset": [10.0, 20.0]}));
+        assert!(rect_min_on_sheet(&m).dist(printable_min() + Vec2::new(10.0, 20.0)) < 1e-9);
+        let d = drawing(|p| p.center = false);
+        let m = map(&d, json!({"center": true}));
+        assert!(rect_min_on_sheet(&m).dist(printable_centre() - Vec2::new(100.0, 55.0)) < 1e-9);
+    }
+
+    /// An explicit offset with no `center` is placed at that offset whatever the saved centring is;
+    /// `center: true` keeps the sheet centred, and a saved offset gives way to the call's.
+    #[test]
+    fn an_offset_without_center_wins_over_the_saved_centring() {
+        let want = printable_min() + Vec2::new(10.0, 20.0);
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({"offset": [10.0, 20.0]}));
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "corner at {:?}, want {want:?}", rect_min_on_sheet(&m));
+        let m = map(&d, json!({"center": true, "offset": [10.0, 20.0]}));
+        let centred = printable_centre() - Vec2::new(100.0, 55.0);
+        assert!(rect_min_on_sheet(&m).dist(centred) < 1e-9, "center: true stays centred, got {:?}", rect_min_on_sheet(&m));
+        let d = drawing(|p| {
+            p.center = false;
+            p.plot_offset = [12.0, 7.0];
+        });
+        let m = map(&d, json!({"offset": [10.0, 20.0]}));
+        assert!(rect_min_on_sheet(&m).dist(want) < 1e-9, "the call's offset beats the saved one");
+        let d = drawing(|p| p.center = true);
+        let m = map(&d, json!({}));
+        assert!(rect_min_on_sheet(&m).dist(centred) < 1e-9, "no option keeps the saved centring");
+    }
+
+    /// The plain 1:1 plot of stored extents and Display, Limits and View keep the layout's
+    /// own origin whatever the centre flag and offset say.
+    #[test]
+    fn the_plain_plot_and_the_other_plot_areas_stay_unplaced() {
+        let d = drawing(|p| {
+            p.center = true;
+            p.plot_offset = [12.0, 7.0];
+        });
+        let m = map(&d, json!({"fit": false}));
+        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "fit: false without a scale is the plain plot");
+        let layout = drawing(|p| {
+            p.plot_area = "layout".into();
+            p.center = true;
+            p.plot_offset = [12.0, 7.0];
+        });
+        let m = map(&layout, json!({}));
+        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::new(7.0, 12.0)));
+        for area in ["display", "limits", "view"] {
+            let d = drawing(|p| {
+                p.plot_area = area.into();
+                p.center = true;
+                p.plot_offset = [12.0, 7.0];
+            });
+            let m = map(&d, json!({}));
+            assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "plot area {area}");
+        }
     }
 }

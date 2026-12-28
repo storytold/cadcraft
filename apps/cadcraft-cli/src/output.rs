@@ -3,6 +3,7 @@ use super::error::Result;
 use cadcraft_engine::doc::Space;
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::{Session, View};
+use cadcraft_io::Format;
 use cadcraft_io::svg::SvgBackground;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -78,6 +79,8 @@ impl<'a> Streams<'a> {
 pub(crate) enum OutputError {
     #[error("--view current: the drawing has no model-space view")]
     NoModelView,
+    #[error("A block reference is being edited in place. Finish with REFCLOSE (Save or Discard) before saving.")]
+    ReferenceEditOpen,
     #[error("{}: {source}", path.display())]
     Write { path: PathBuf, source: std::io::Error },
 }
@@ -145,7 +148,21 @@ pub(crate) fn export(s: &Session, out: &Path, background: SvgBackground, io: &mu
 }
 
 pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, background: SvgBackground, io: &mut Streams) -> Result {
-    let d = s.doc()?;
+    let state = s.state()?;
+    // Both flags accept drawings and images. Only images show the Block Editor's work in progress.
+    let is_drawing = Format::from_path(out).is_some_and(Format::is_drawing);
+    let (drawing, label_notes) = if is_drawing {
+        // The drawing written is the host's, so a reference edit left open there counts too: a
+        // REFCLOSE inside the Block Editor ends it only in the editor's copy.
+        if state.doc.refedit.is_some() || state.drawing().refedit.is_some() {
+            return Err(OutputError::ReferenceEditOpen.into());
+        }
+        // As SAVE does, the room labels first: a BSAVE leaves them for BCLOSE to bring up to date.
+        cadcraft_engine::cmd::file::drawing_for_output(s)?
+    } else {
+        (state.shown_drawing(), Vec::new())
+    };
+    let d = drawing.as_ref();
     let (bytes, notes) = cadcraft_io::write_framed_noted_with_background(d, out, window, background)?;
     let folder = write_atomic(out, &bytes)?;
     report_new_folder(folder, io);
@@ -154,14 +171,20 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, ba
     for note in notes {
         io.errln(format_args!("{}: {note}", out.display()));
     }
+    if let Some(m) = cadcraft_engine::cmd::file::left_out_message(d, &out.to_string_lossy()) {
+        io.errln(format_args!("{m}"));
+    }
     if cadcraft_engine::cmd::file::drops_unknown(out) {
-        let lost = cadcraft_engine::cmd::file::not_saved(d);
-        if let Some(m) = cadcraft_engine::cmd::file::not_saved_message(&lost) {
-            io.errln(format_args!("{m}"));
-        }
         for note in cadcraft_engine::cmd::file::dwg_notes(d) {
             io.errln(format_args!("{note}"));
         }
+    }
+    for note in label_notes {
+        io.errln(format_args!("{note}"));
+    }
+    // The run ends with the session, so changes the file leaves out would be lost.
+    if is_drawing && state.block_unsaved() {
+        io.errln(format_args!("The Block Editor has changes that are not in this file; run BSAVE first to include them."));
     }
     Ok(())
 }

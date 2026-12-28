@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{EntityCodec, IoHooks, set_entity_codec, set_entity_sub_record, set_io, set_object_records};
+use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec, set_entity_sub_record, set_object_records};
 use cadcraft_engine::doc::geom::Vec3;
 use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Line, Space};
 use cadcraft_engine::lisp::value::to_text;
@@ -17,11 +17,7 @@ fn session() -> Session {
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
     set_entity_sub_record(cadcraft_io::entity_sub_record);
     set_object_records(cadcraft_io::object_records);
-    set_io(IoHooks {
-        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
-        write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    crate::refedit_xref::hooks();
     Session::new()
 }
 
