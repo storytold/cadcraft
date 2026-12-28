@@ -131,7 +131,7 @@ fn a_path_typed_in_options_is_applied_before_the_tab_turns() {
         h.event(Event::PointerMoved(at));
         h.run_steps(2);
         // To the first tab, no further, and back: the field is not left.
-        notches_at_once(&mut h, &[1.0, 1.0, -1.0]);
+        notches_at_once(&mut h, &[1.0, 1.0, 1.0, -1.0, -1.0]);
         assert_eq!(h.state().ui.dialog.as_deref(), Some("options:files"));
         assert!(h.get_by_role_and_label(Role::TextInput, "Default template").is_focused());
         if leaves {

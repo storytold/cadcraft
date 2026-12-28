@@ -279,3 +279,28 @@ fn explode_with_byblock_style_colors_keeps_the_frame_color() {
     let (frame, rest) = exploded_colors(0, 0);
     assert!(frame.iter().chain(&rest).all(|c| *c == Color::Index(6)), "{frame:?} {rest:?}");
 }
+
+/// The text pieces lean as the frame's text is drawn: by the oblique angle of the dimension
+/// style's text style.
+#[test]
+fn explode_keeps_the_text_style_slant() {
+    for degrees in [0.0, 15.0] {
+        let mut s = Session::new();
+        s.execute("style", &json!({ "name": "Standard", "oblique": degrees })).unwrap();
+        s.execute("tolerance", &json!({ "at": [0, 0], "symbol": "position", "tol1": "0.1", "datums": ["A"] })).unwrap();
+        let h = tolerance(&s).0;
+        s.execute("explode", &json!({ "handles": [h] })).unwrap();
+        let d = s.doc().unwrap();
+        let style = d.text_style("Standard").unwrap().oblique;
+        assert_eq!(style != 0.0, degrees != 0.0);
+        let slants: Vec<f64> = d
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Text(t) => Some(t.oblique),
+                _ => None,
+            })
+            .collect();
+        assert!(!slants.is_empty() && slants.iter().all(|a| *a == style), "{degrees}: {slants:?}");
+    }
+}

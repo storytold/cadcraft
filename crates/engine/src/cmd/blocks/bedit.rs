@@ -82,9 +82,10 @@ fn editor_refusal(name: &str) -> String {
 
 /// Why command `id` can't run now, when the Block Editor is open.
 pub(crate) fn refused_in_editor(s: &Session, id: &str) -> Option<String> {
-    let be = s.state().ok()?.block_edit.as_ref()?;
+    let st = s.state().ok()?;
+    let be = st.block_edit.as_ref()?;
     let refused = NOT_IN_EDITOR.contains(&id) || (!be.current && LAYOUT_EDIT_IN_BLOCK_DEF.contains(&id));
-    refused.then(|| editor_refusal(&be.name))
+    refused.then(|| editor_refusal(st.block_editor().unwrap_or(&be.name)))
 }
 
 /// Why interactive command `id` can't start while the Block Editor is open.
@@ -95,8 +96,7 @@ pub(crate) fn refused_interactive_in_editor(s: &Session, id: &str) -> Option<Str
 /// Why a layout-changing action can't run while the Block Editor is editing a block definition
 /// (where BCLOSE puts the host's layouts back). `BEDIT <Current Drawing>` keeps layouts.
 pub(crate) fn refused_layout_edit_in_editor(s: &Session) -> Option<String> {
-    let be = s.state().ok()?.block_edit.as_ref()?;
-    (!be.current).then(|| editor_refusal(&be.name))
+    s.state().ok()?.edited_key().map(editor_refusal)
 }
 
 /// The block a block reference refers to.
@@ -122,9 +122,15 @@ pub(crate) fn dynamic_definition(d: &Drawing, name: &str) -> Option<String> {
 }
 
 /// Whether the open Block Editor can switch to block `name`: the block is there (or `create` makes
-/// it) and isn't one the editor refuses. Checked before anything is saved or closed, or asked.
-fn check_target(s: &Session, name: &str, create: bool) -> Result<()> {
-    let host = s.state()?.block_edit.as_ref().map(|b| b.host.doc.clone()).ok_or_else(|| bad("bedit", "the Block Editor is not open"))?;
+/// it) and isn't one the editor refuses. Checked before anything is saved or closed, or asked. With `save` the
+/// blocks have the names a RENAME in the editor gave them.
+fn check_target(s: &Session, name: &str, create: bool, save: bool) -> Result<()> {
+    let st = s.state()?;
+    let host = match &st.block_edit {
+        Some(_) if save => st.recovery_drawing()?,
+        Some(b) => b.host.doc.clone(),
+        None => return Err(bad("bedit", "the Block Editor is not open")),
+    };
     if name.trim().eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) {
         return Ok(());
     }
@@ -133,6 +139,11 @@ fn check_target(s: &Session, name: &str, create: bool) -> Result<()> {
         None => Ok(()),
         Some(_) => crate::blockedit::refusal(&host, name).map_or(Ok(()), |why| Err(bad("bedit", why))),
     }
+}
+
+/// [`check_target`] before it is known whether the changes are saved: enough that one of the answers can open the block.
+fn check_either(s: &Session, name: &str, create: bool) -> Result<()> {
+    check_target(s, name, create, false).or_else(|why| check_target(s, name, create, true).map_err(|_| why))
 }
 
 /// Open the Block Editor on block `name` and frame its objects. While it is open on another
@@ -146,7 +157,7 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
             s.echo(format!("The Block Editor is already editing \"{current}\"."));
             return Ok(json!({ "block": current, "new": false }));
         }
-        check_target(s, name, create)?;
+        check_target(s, name, create, save == Some(true))?;
         let save = match (s.state()?.block_unsaved(), save) {
             (false, _) => false,
             (true, Some(save)) => save,
@@ -217,7 +228,8 @@ fn run_bedit(s: &mut Session, p: &Value) -> Result<Value> {
     let create = bool_or(p, "create", false);
     let name = name.trim();
     let current = name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING);
-    if create && !current && s.doc()?.block(name).is_none() && !super::valid_block_name(name) {
+    let exists = s.doc()?.block(name).is_some_and(|b| b.name != crate::blockedit::OUTSIDE);
+    if create && !current && !exists && !super::valid_block_name(name) {
         return Err(bad("bedit", format!("\"{name}\" is not a valid block name")));
     }
     if p.get("save").is_some_and(|v| !v.is_null() && !v.is_boolean()) {
@@ -225,7 +237,10 @@ fn run_bedit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Only whether the Block Editor, when open, can switch to the block: nothing opens or closes.
     if bool_or(p, "check", false) && s.state()?.block_editor().is_some() {
-        check_target(s, name, create)?;
+        match p.get("save").and_then(Value::as_bool) {
+            Some(save) => check_target(s, name, create, save)?,
+            None => check_either(s, name, create)?,
+        }
         return Ok(json!({ "block": name, "checked": true }));
     }
     open(s, name, create, p.get("save").and_then(Value::as_bool))
@@ -278,6 +293,9 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         s.echo(format!("Block \"{name}\" saved."));
     }
     notes.into_iter().for_each(|n| s.echo(n));
+    // LAYDEL in the editor erases the drawing's objects too. Not at BSAVE: an Undo after it brings them back.
+    crate::cmd::groups::after_command(s, None);
+    crate::cmd::constraints::purge(s)?;
     Ok(json!({ "block": name, "saved": saved }))
 }
 
@@ -301,7 +319,7 @@ impl BeditM {
         let st = s.state()?;
         if st.block_unsaved() && !st.edits_block(name) {
             // A block it can't switch to is refused before the question, which would trap the user.
-            check_target(s, name.trim(), false)?;
+            check_either(s, name.trim(), false)?;
             self.pending = Some(name.trim().to_string());
             return Ok(Step::Continue);
         }
