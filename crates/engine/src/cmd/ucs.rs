@@ -403,9 +403,9 @@ fn unname_where(d: &mut Drawing, stale: impl Fn(&Ucs) -> bool) {
 }
 
 /// A named UCS renamed from `old` to `new` keeps being the one in use: model space's current UCS,
-/// every layout's and the UCS Previous histories take the new name.
+/// every layout's and the UCS Previous histories take the new name. `old` is the record's name as it
+/// is, as [`crate::ucs::named`] looks a UCS up: `SITE ` read from a file is another UCS than `SITE`.
 pub(super) fn follow_rename(d: &mut Drawing, old: &str, new: &str) {
-    let old = old.trim();
     // An unnamed UCS holds the empty name: a record without a name isn't it.
     if old.is_empty() {
         return;
