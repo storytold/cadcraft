@@ -582,6 +582,34 @@ fn put_xdata(d: &mut Drawing, mut xdata: HashMap<Handle, Vec<RawTag>>) {
     }
 }
 
+/// Keep the extras of tables, table records and blocks. Returns the names, upper-cased, that several
+/// blocks have in different cases: they share their keys.
+fn keep_record_extras(
+    f: &mut Foreign,
+    d: &Drawing,
+    (tables, blocks): (&Recs, &Recs),
+    ids: &HashMap<String, ForeignKey>,
+    kept: &HashSet<String>,
+) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    let twins: HashSet<String> = d.blocks.keys().map(|n| up(n)).filter(|n| !seen.insert(n.clone())).collect();
+    // For such a key, the block that came with data for it; `None` once a second one did.
+    let mut came_with: BTreeMap<ForeignKey, Option<String>> = BTreeMap::new();
+    for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
+        let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
+        let x = extra(kind, t, *kind == "BLOCK", false, kept);
+        if !x.is_empty() {
+            if matches!(key.0.as_str(), "BLOCK_RECORD" | "BLOCK") && twins.contains(&key.1) {
+                let name = val(t, 2).filter(|n| d.blocks.contains_key(n));
+                came_with.entry(key.clone()).and_modify(|n| *n = None).or_insert(name);
+            }
+            f.records.entry(key).or_insert(x);
+        }
+    }
+    f.record_spellings = came_with.into_iter().filter_map(|(key, name)| Some((key, name?))).collect();
+    twins
+}
+
 /// Keep what `secs` holds that the reader did not model in `d.foreign`.
 pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMap<Handle, usize>) {
     let get = |name: &str| secs.iter().find(|s| s.name == name).map(|s| split(s.tags)).unwrap_or_default();
@@ -632,7 +660,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
         kept.insert(h.hex());
         f.objects.push(ForeignObject { handle: h, kind: kind.to_string(), tags });
     }
-    // Extras of entities, tables, table records and blocks.
+    // Extras of entities, then of tables, table records and blocks.
     let mut xdata_of: HashMap<Handle, Vec<RawTag>> = HashMap::new();
     let records: Vec<&ReadRec<'_>> = blocks.iter().chain(&entities).filter(|(kind, _, _)| !matches!(*kind, "BLOCK" | "ENDBLK")).collect();
     for EntityExtra { handle: hh, xdata: xd, rest } in entity_extras(&records, &ents, &kept) {
@@ -646,23 +674,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
     }
     put_xdata(d, xdata_of);
     keep_attrib_dictionaries(&mut f, (&blocks, &entities), &kept);
-    // The names, upper-cased, that several blocks have in different cases: they share their keys.
-    let mut seen = HashSet::new();
-    let twins: HashSet<String> = d.blocks.keys().map(|n| up(n)).filter(|n| !seen.insert(n.clone())).collect();
-    // For such a key, the block that came with data for it; `None` once a second one did.
-    let mut came_with: BTreeMap<ForeignKey, Option<String>> = BTreeMap::new();
-    for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
-        let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
-        let x = extra(kind, t, *kind == "BLOCK", false, &kept);
-        if !x.is_empty() {
-            if matches!(key.0.as_str(), "BLOCK_RECORD" | "BLOCK") && twins.contains(&key.1) {
-                let name = val(t, 2).filter(|n| d.blocks.contains_key(n));
-                came_with.entry(key.clone()).and_modify(|n| *n = None).or_insert(name);
-            }
-            f.records.entry(key).or_insert(x);
-        }
-    }
-    f.record_spellings = came_with.into_iter().filter_map(|(key, name)| Some((key, name?))).collect();
+    let twins = keep_record_extras(&mut f, d, (&tables, &blocks), &ids, &kept);
     keep_placements(&mut f, d);
     // Every ENTITIES and BLOCKS section, as the entity reader takes them.
     let sections: Vec<Recs> = secs.iter().filter(|s| matches!(s.name, "ENTITIES" | "BLOCKS")).map(|s| split(s.tags)).collect();
