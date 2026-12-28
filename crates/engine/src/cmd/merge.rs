@@ -166,7 +166,7 @@ pub(crate) fn block_renames_of(
 
 /// Names a generated block must leave alone. Even without a definition, a reference in either
 /// drawing would start drawing the new block if we gave it that name.
-fn reserved_names(d: &Drawing, src: &Drawing, clipboard: &[cadcraft_doc::Entity]) -> HashSet<String> {
+pub(crate) fn reserved_names(d: &Drawing, src: &Drawing, clipboard: &[cadcraft_doc::Entity]) -> HashSet<String> {
     use super::blocks::{insert_file::block_roots, purge::all_entities};
 
     // Generated destinations also stay clear of every source name, processed or
