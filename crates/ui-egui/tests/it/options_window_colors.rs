@@ -314,3 +314,30 @@ fn the_options_dialog_opens_again_without_the_colors_window() {
     h.get_by_label("Colors...");
     assert!(h.query_by_label("Interface element:").is_none(), "only the dialog opened");
 }
+
+/// With the keyboard on the drawing, an Escape that cancels the running command leaves the window open; the next one,
+/// which the drawing has no use for, closes it.
+#[test]
+fn escape_cancels_the_drawings_command_before_it_closes_the_colors_window() {
+    let mut a = app();
+    a.session.new_drawing(true);
+    a.start("line");
+    a.ui.dialog = Some("options:display".into());
+    let mut h = harness(a);
+    h.get_by_label("Colors...").click();
+    h.run_steps(3);
+    h.ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    h.run_steps(2);
+    assert!(h.state().session.prompting(), "LINE is running");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().session.prompting(), "Escape cancelled LINE");
+    assert!(h.query_by_label("Interface element:").is_some(), "and left the window open");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Interface element:").is_none(), "the next one closed it");
+}

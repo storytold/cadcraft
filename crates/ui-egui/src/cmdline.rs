@@ -606,6 +606,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 }
                 egui::Event::Key { key: Key::Escape, pressed: true, .. } => {
                     app.cmd.options = None;
+                    app.canvas.esc_used = true;
                     continue;
                 }
                 egui::Event::Key { key: Key::ArrowUp, pressed: true, modifiers, .. } if !modifiers.any() => {
@@ -659,6 +660,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
                 Key::Escape => {
                     let reaches = esc_reaches_open(app, ctx);
+                    app.canvas.esc_used |= !nothing_else(app);
                     escape_with(app, reaches);
                 }
                 Key::Backspace => {

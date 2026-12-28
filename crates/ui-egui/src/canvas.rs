@@ -200,8 +200,9 @@ pub struct CanvasState {
     pub(crate) dyn_menu_fresh: bool,
     /// Layout mode: the rectangles of the model areas the layouts show ([`crate::layout_mode`]).
     pub layout: crate::layout_mode::LayoutMode,
-    /// This pass's Esc closed the selection cycling list or a list grip's choices. Both close
-    /// before the command line reads the key, so it can't see them open (#3830).
+    /// This pass's Esc closed the selection cycling list or a list grip's choices, which close
+    /// before the command line reads the key, so it can't see them open (#3830); or the drawing
+    /// had something to cancel with it, so a window over the drawing leaves it alone.
     pub(crate) esc_used: bool,
     /// Zoom to extents once the canvas size is known (after opening a drawing).
     pub zoom_pending: bool,
@@ -922,13 +923,7 @@ impl AidSurface {
     pub fn paint(&self, painter: &egui::Painter, t: &Tokens, mut draw: impl FnMut(&egui::Painter, (Color32, Color32))) {
         let Some(paper) = self.paper else { return draw(painter, t.aids_over(self.model)) };
         for (region, on_sheet) in Self::regions(painter.clip_rect(), paper) {
-            let ink = if on_sheet {
-                t.aids_over(t.paper)
-            } else if t.layout_bg == crate::theme::SHEET_SURROUND {
-                Tokens::aids_over_sheet_surround()
-            } else {
-                t.aids_over(t.layout_bg)
-            };
+            let ink = if on_sheet { t.aids_over(t.paper) } else { Tokens::aids_over_surround(t.layout_bg) };
             draw(&painter.with_clip_rect(region), ink);
         }
     }

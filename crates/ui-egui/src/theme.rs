@@ -249,6 +249,18 @@ impl Tokens {
         (Color32::WHITE, mix(SHEET_SURROUND, Color32::WHITE, 0.75))
     }
 
+    /// The ink and the fainter ink for graphics aids over the colour `surround` around a layout tab's sheet: the pair
+    /// of the default grey, or over a chosen colour black or white, whichever contrasts more, and a mix of it.
+    pub fn aids_over_surround(surround: Color32) -> (Color32, Color32) {
+        if surround == SHEET_SURROUND {
+            return Self::aids_over_sheet_surround();
+        }
+        // Black and white contrast equally with a linear luminance of about 0.18.
+        let c = egui::Rgba::from(surround);
+        let ink = if 0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() > 0.18 { Color32::BLACK } else { Color32::WHITE };
+        (ink, mix(surround, ink, 0.8))
+    }
+
     /// These tokens with `bg` as the model-space background: the grid, axes, crosshair and the
     /// lines drawn on the drawing area are recomputed to stay visible on it.
     pub fn with_model_background(self, bg: Color32) -> Tokens {
@@ -1540,6 +1552,18 @@ mod tests {
                 assert!(ratio >= 3.0, "{name} theme over the sheet surround: {inkname} is {ratio:.2}:1");
             }
             assert!(contrast(ink, super::SHEET_SURROUND) > contrast(faint, super::SHEET_SURROUND));
+        }
+    }
+
+    /// The colour around a layout's sheet can be any (Options ▸ Display ▸ Colors...), mid-greys included.
+    #[test]
+    fn drawing_area_aids_keep_graphic_contrast_on_any_chosen_surround() {
+        let steps = || (0..=255u8).step_by(15);
+        for (r, g, b) in steps().flat_map(|r| steps().flat_map(move |g| steps().map(move |b| (r, g, b)))) {
+            let surround = egui::Color32::from_rgb(r, g, b);
+            let (ink, faint) = super::Tokens::aids_over_surround(surround);
+            let (strong, weak) = (contrast(ink, surround), contrast(faint, surround));
+            assert!(weak >= 3.0 && strong > weak, "over {surround:?}: ink {strong:.2}:1, faint {weak:.2}:1");
         }
     }
 
