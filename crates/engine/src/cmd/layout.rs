@@ -1146,10 +1146,6 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if changes {
         if let Some(l) = s.doc_mut()?.layouts.iter_mut().find(|l| l.name == name) {
-            if invalidate_fit {
-                // Limits for the former custom scale cannot locate a newly fitted sheet.
-                l.limits = None;
-            }
             l.page = page.clone();
         }
         s.touch();

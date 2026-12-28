@@ -241,6 +241,35 @@ fn imported_unit_numerator_scale_changes_to_one_or_pending_fit() {
 }
 
 #[test]
+fn named_page_setup_preserves_pending_fit_scale_through_dxf_and_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut created = cadcraft_doc::Drawing::new_metric();
+    let page = cadcraft_doc::PageSetup { scale: 0.25, scale_to_fit: true, fit_scale_pending: true, ..Default::default() };
+    created.page_setups.push(cadcraft_doc::NamedPageSetup { name: "PendingFit".into(), model: false, page, file: None });
+
+    for name in ["created.dxf", "created.dwg"] {
+        let reopened = read(&write(&created, name).unwrap(), name).unwrap();
+        let saved = reopened.page_setups.iter().find(|s| s.name == "PendingFit").unwrap();
+        assert!(saved.page.scale_to_fit && saved.page.fit_scale_pending, "{name}");
+        assert_eq!(saved.page.scale, 0.25, "{name}: new named setup retained custom scale");
+    }
+
+    // Imported named setup updated through the foreign dictionary path: enabling fit keeps the
+    // custom scale in PSFITSCALE and later disabling fit clears it cleanly.
+    let mut imported = read(&write(&created, "seed.dxf").unwrap(), "seed.dxf").unwrap();
+    let setup = imported.page_setups.iter_mut().find(|s| s.name == "PendingFit").unwrap();
+    setup.page.scale = 0.5;
+    setup.page.scale_to_fit = true;
+    setup.page.fit_scale_pending = true;
+    for name in ["edited.dxf", "edited.dwg"] {
+        let reopened = read(&write(&imported, name).unwrap(), name).unwrap();
+        let saved = reopened.page_setups.iter().find(|s| s.name == "PendingFit").unwrap();
+        assert!(saved.page.scale_to_fit && saved.page.fit_scale_pending, "{name}");
+        assert_eq!(saved.page.scale, 0.5, "{name}: imported named setup retained updated custom scale");
+    }
+}
+
+#[test]
 fn a_layout_read_without_plot_flags_keeps_its_group_75() {
     // No group 70, so no standard scale flag: a reader takes group 75 (0 here) as nothing. At 1:1
     // the generated flags have it on, but with no 70 written the kept 75 still means nothing and

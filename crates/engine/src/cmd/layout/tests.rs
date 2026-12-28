@@ -128,19 +128,21 @@ fn resubmitting_the_same_fit_scale_preserves_imported_limits() {
 #[test]
 fn enabling_fit_does_not_reuse_the_previous_custom_sheet() {
     let mut s = Session::new();
-    s.execute("pagesetup", &json!({"layout":"Layout1","paper":"A4","scale":0.5})).unwrap();
-    let bounds = cadcraft_render::layout_sheet(s.doc().unwrap(), "Layout1").unwrap().bounds();
-    s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().limits = Some((bounds.min, bounds.max));
+    s.execute("pagesetup", &json!({"layout":"Layout1","paper":"A4","paperUnits":"mm","scale":0.5})).unwrap();
+    let shifted = (Vec2::new(4.0, 2.0), Vec2::new(598.0, 422.0));
+    s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().limits = Some(shifted);
     s.execute("pagesetup", &json!({"layout":"Layout1","scaleToFit":true})).unwrap();
     let d = s.doc().unwrap();
     assert_eq!(cadcraft_render::layout_sheet(d, "Layout1"), cadcraft_render::sheet(d, "Layout1"));
     assert_eq!(d.layout("Layout1").unwrap().page.scale, 0.5, "the custom scale remains available");
+    assert_eq!(d.layout("Layout1").unwrap().limits, Some(shifted), "imported limits stay intact during pending fit");
     let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
     assert_eq!(cadcraft_render::layout_sheet(&back, "Layout1"), cadcraft_render::sheet(&back, "Layout1"), "fit remains unscaled after reopening");
     assert_eq!(back.layout("Layout1").unwrap().page.scale, 0.5, "the custom scale also survives reopening");
+    assert_eq!(back.layout("Layout1").unwrap().limits, Some(shifted), "imported limits survive reopening");
     s.execute("pagesetup", &json!({"layout":"Layout1","scaleToFit":false})).unwrap();
     assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.scale, 0.5);
-    assert_eq!(cadcraft_render::layout_sheet(s.doc().unwrap(), "Layout1").unwrap().size.x, 594.0);
+    assert_eq!(cadcraft_render::layout_sheet(s.doc().unwrap(), "Layout1").unwrap().bounds(), Bounds2::new(shifted.0, shifted.1));
 }
 
 #[test]

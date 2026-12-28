@@ -723,7 +723,7 @@ fn write_layout_data(w: &mut W, d: &Drawing, ucs_names: &dxf_ext::UcsNames<'_>, 
         None if cadcraft_render::paper::page_unit_mm(d, page) == 1.0 => Some(2),
         None => None,
     };
-    let pending_scale = (page.scale_to_fit && page.fit_scale_pending && page.scale.is_finite() && page.scale > 0.0).then_some(page.scale);
+    let pending_scale = pending_fit_scale(page);
     if view.is_some() || unit_marker.is_some() || pending_scale.is_some() {
         w.s(1001, dxf_ext::APP);
         if let Some((c, height)) = view {
@@ -1096,17 +1096,23 @@ fn named_unit_marker(page: &PageSetup, units: Option<i64>) -> Option<i64> {
     }
 }
 
+/// The retained custom scale to persist in `PSFITSCALE` xdata while fit is pending.
+fn pending_fit_scale(page: &PageSetup) -> Option<f64> {
+    (page.scale_to_fit && page.fit_scale_pending && page.scale.is_finite() && page.scale > 0.0).then_some(page.scale)
+}
+
 /// The plot paper units (group 72) among written AcDbPlotSettings groups.
 fn written_units(groups: &[RawTag]) -> Option<i64> {
     groups.iter().find(|t| t.code == 72).and_then(|t| t.value.trim().parse().ok())
 }
 
-/// `xdata` (kept groups from a 1001 on) with CADCraft's paper-unit marker set to `marker`: any
-/// marker it had is taken out, the new one goes at the end of CADCraft's xdata (a CADCraft block
-/// is added at the end when there is none), and a CADCraft block left empty is dropped. Other
-/// applications' xdata stays as it is.
-fn with_unit_marker(xdata: &[RawTag], marker: Option<i64>) -> Vec<RawTag> {
+/// `xdata` (kept groups from a 1001 on) with CADCraft's paper-unit marker and pending-fit scale
+/// updated: any prior `PSUNITS`/`PSFITSCALE` lists are removed, new ones go at the end of
+/// CADCraft's xdata (adding a CADCraft block when there is none), and a CADCraft block left empty
+/// is dropped. Other applications' xdata stays as it is.
+fn with_named_xdata(xdata: &[RawTag], marker: Option<i64>, pending_scale: Option<f64>) -> Vec<RawTag> {
     let ours = |t: &RawTag| t.code == 1001 && t.value.trim().eq_ignore_ascii_case(dxf_ext::APP);
+    let has_new = marker.is_some() || pending_scale.is_some();
     // Blocks: each from a 1001 to the next.
     let mut blocks: Vec<Vec<RawTag>> = Vec::new();
     for t in xdata {
@@ -1118,28 +1124,39 @@ fn with_unit_marker(xdata: &[RawTag], marker: Option<i64>) -> Vec<RawTag> {
         }
     }
     let mut placed = false;
-    let mut out = Vec::with_capacity(xdata.len() + 6);
+    let mut out = Vec::with_capacity(xdata.len() + 10);
     for block in blocks {
         if !block.first().is_some_and(ours) {
             out.extend(block);
             continue;
         }
-        // The block without its PSUNITS lists, as the reader finds them (text kept as it was).
+        // The block without its PSUNITS/PSFITSCALE lists, as the reader finds them (text kept as it was).
         let mut body: Vec<Tag> = block[1..].iter().map(|t| Tag::s(t.code, t.value.clone())).collect();
         dxf_ext::remove_xdata_lists(&mut body, "PSUNITS");
+        dxf_ext::remove_xdata_lists(&mut body, "PSFITSCALE");
         let mut kept = vec![block[0].clone()];
         kept.extend(body.iter().map(|t| RawTag { code: t.code, value: t.str() }));
-        if !placed && let Some(m) = marker {
-            kept.extend(unit_marker_groups(m));
+        if !placed && has_new {
+            if let Some(m) = marker {
+                kept.extend(unit_marker_groups(m));
+            }
+            if let Some(s) = pending_scale {
+                kept.extend(fit_scale_groups(s));
+            }
             placed = true;
         }
         if kept.len() > 1 {
             out.extend(kept);
         }
     }
-    if !placed && let Some(m) = marker {
+    if !placed && has_new {
         out.push(RawTag { code: 1001, value: dxf_ext::APP.into() });
-        out.extend(unit_marker_groups(m));
+        if let Some(m) = marker {
+            out.extend(unit_marker_groups(m));
+        }
+        if let Some(s) = pending_scale {
+            out.extend(fit_scale_groups(s));
+        }
     }
     out
 }
@@ -1150,6 +1167,16 @@ fn unit_marker_groups(marker: i64) -> [RawTag; 4] {
         RawTag { code: 1000, value: "PSUNITS".into() },
         RawTag { code: 1002, value: "{".into() },
         RawTag { code: 1070, value: marker.to_string() },
+        RawTag { code: 1002, value: "}".into() },
+    ]
+}
+
+/// The PSFITSCALE list of CADCraft's xdata.
+fn fit_scale_groups(scale: f64) -> [RawTag; 4] {
+    [
+        RawTag { code: 1000, value: "PSFITSCALE".into() },
+        RawTag { code: 1002, value: "{".into() },
+        RawTag { code: 1040, value: Tag::f(1040, scale).str() },
         RawTag { code: 1002, value: "}".into() },
     ]
 }
@@ -1249,9 +1276,10 @@ pub(crate) fn page_setups_foreign(d: &Drawing) -> Option<Foreign> {
                     let page = named_page(s);
                     let groups = plot_settings_groups(d, s, &page, Some(&s.name));
                     let marker = named_unit_marker(&page, written_units(&groups));
+                    let pending = pending_fit_scale(&page);
                     let mut new = tags[..start].to_vec();
                     new.extend(groups);
-                    new.extend(with_unit_marker(&tags[end..], marker));
+                    new.extend(with_named_xdata(&tags[end..], marker, pending));
                     out.objects[i].tags = new;
                 }
                 *h
@@ -1269,8 +1297,9 @@ pub(crate) fn page_setups_foreign(d: &Drawing) -> Option<Foreign> {
                 let page = named_page(s);
                 let groups = plot_settings_groups(d, s, &page, Some(&s.name));
                 let marker = named_unit_marker(&page, written_units(&groups));
+                let pending = pending_fit_scale(&page);
                 tags.extend(groups);
-                tags.extend(with_unit_marker(&[], marker));
+                tags.extend(with_named_xdata(&[], marker, pending));
                 added.push(ForeignObject { handle: h, kind: "PLOTSETTINGS".into(), tags });
                 h
             }
@@ -1336,12 +1365,22 @@ fn write_page_setup_objects(w: &mut W, d: &Drawing, root_dict: &str, dict: &str,
         let start = w.t.len();
         write_plot_settings(w, d, &page, s.model, Some(&s.name));
         let units = w.t[start..].iter().find(|t| t.code == 72).map(Tag::i64);
-        if let Some(m) = named_unit_marker(&page, units) {
+        let unit_marker = named_unit_marker(&page, units);
+        let pending_scale = pending_fit_scale(&page);
+        if unit_marker.is_some() || pending_scale.is_some() {
             w.s(1001, dxf_ext::APP);
-            w.s(1000, "PSUNITS");
-            w.s(1002, "{");
-            w.i(1070, m);
-            w.s(1002, "}");
+            if let Some(m) = unit_marker {
+                w.s(1000, "PSUNITS");
+                w.s(1002, "{");
+                w.i(1070, m);
+                w.s(1002, "}");
+            }
+            if let Some(scale) = pending_scale {
+                w.s(1000, "PSFITSCALE");
+                w.s(1002, "{");
+                w.f(1040, scale);
+                w.s(1002, "}");
+            }
         }
     }
 }
