@@ -355,4 +355,22 @@ mod tests {
         assert!(c.iter().all(|x| x.len() <= 250));
         assert_eq!(c.concat(), s);
     }
+
+    #[test]
+    fn cell_text_heights_leave_the_numbers_in_cell_values() {
+        let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+        let cell_with_number = |own: Option<&str>| {
+            let mut g = vec![tag(171, "1")];
+            g.extend(own.map(|h| tag(140, h)));
+            g.extend([tag(301, "CELL_VALUE"), tag(140, "12.5"), tag(304, "ACVALUE_END")]);
+            g
+        };
+        // A cell with a height of 0 in its groups and one with none.
+        let groups: Vec<RawTag> = [cell_with_number(Some("0")), cell_with_number(None)].concat();
+        let cell = |text_height| cadcraft_doc::TableCell { text_height, ..Default::default() };
+        let t = Table { row_heights: vec![0.4], col_widths: vec![2.0; 2], cells: vec![vec![cell(Some(0.3)), cell(None)]], ..Table::default() };
+        let expected: Vec<RawTag> =
+            [vec![tag(171, "1"), tag(140, &craft_dxf::format_real(0.3))], cell_with_number(None).split_off(1), cell_with_number(None)].concat();
+        assert_eq!(with_cell_text_heights(&groups, &t), expected);
+    }
 }
