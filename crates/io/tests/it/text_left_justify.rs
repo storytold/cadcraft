@@ -29,7 +29,10 @@ fn near(a: f64, b: f64) -> bool {
 fn left_justified_text_is_placed_by_its_alignment_point() {
     // TL: the top-left of the text at the alignment point 0,0; the baseline one height lower.
     let (r, e) = boxes(&dxf(3, (0.0, -1.0), (0.0, 0.0), ""));
-    assert!(near(r[0], 0.0) && near(r[3], 0.0), "TL drawn at {r:?}");
+    // Drawn where the same text starting at (0,-1) on its baseline is.
+    let (start, _) = boxes(&dxf(0, (0.0, -1.0), (0.0, 0.0), ""));
+    assert!((-1e-9..0.05).contains(&r[0]), "TL starts at its alignment point: {r:?}");
+    assert!(near(r[3], 0.0) && (0..4).all(|i| near(r[i], start[i])), "TL drawn at {r:?}, want {start:?}");
     assert!(near(e[0], 0.0) && near(e[3], 0.0) && near(e[1], -1.0), "TL extents {e:?}");
     // ML: the middle of the text height at the alignment point.
     let (r, e) = boxes(&dxf(2, (0.0, -0.5), (0.0, 0.0), ""));
@@ -41,8 +44,10 @@ fn left_justified_text_is_placed_by_its_alignment_point() {
 
     // Mirrored (extrusion 0,0,-1): the OCS points (-10,4) and (-10,5) are WCS (10,4) and (10,5);
     // drawn readable, the text runs left from its alignment point with its top there.
-    // ('B' inks 0.2 short of its advance in the Hershey table, so the drawn right edge
-    // stops 1/30 short of the alignment point rather than flush on it.)
+    // that is where the same text is drawn when it is right-justified there (group 72 = 2).
     let (r, _) = boxes(&dxf(3, (-10.0, 4.0), (-10.0, 5.0), "210\n0\n220\n0\n230\n-1\n"));
-    assert!(r[2] <= 10.0 + 1e-9 && r[2] > 9.9 && near(r[3], 5.0), "mirrored TL drawn at {r:?}");
+    let (right, _) = boxes(&dxf(3, (0.0, 0.0), (10.0, 5.0), "").replacen("\n72\n0\n", "\n72\n2\n", 1));
+    // 'B' ends a tenth short of its advance at this height.
+    assert!(r[2] <= 10.0 + 1e-9 && r[2] > 9.9 - 1e-9 && near(r[3], 5.0), "mirrored TL drawn at {r:?}");
+    assert!((0..4).all(|i| near(r[i], right[i])), "mirrored TL drawn at {r:?}, want {right:?}");
 }

@@ -30,6 +30,7 @@ fn drawing() -> (Drawing, Space) {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
@@ -245,6 +246,50 @@ fn multiple_points_arc_options_keep_the_measurement_units() {
     assert_eq!(s.log.last().unwrap(), "Distance = 12.8540");
 }
 
+/// A viewport can show the model turned (#4978): Length goes on along the line drawn on the sheet,
+/// and a point snapped after an arc is measured from the arc's end in the model.
+#[test]
+fn multiple_points_follow_a_turned_viewport() {
+    for degrees in [0.0f64, 90.0, 180.0, 210.0] {
+        let (mut d, paper) = drawing();
+        edit_viewport(&mut d, &paper, |vp| vp.twist = degrees.to_radians());
+        let EntityKind::Viewport(vp) = d.entity(viewport(&d, &paper)).unwrap().kind.clone() else { panic!("viewport fixture") };
+        let at = |x: f64, y: f64| vp.model_to_paper(Vec2::new(x, y));
+        let mut s = session(d);
+        let start = |s: &mut Session| {
+            s.start("dist").unwrap();
+            s.input_snapped(pick(s, at(0.0, 0.0), mode::END)).unwrap();
+            s.input(Input::Keyword("Multiple points".into())).unwrap();
+            s.input_snapped(pick(s, at(20.0, 0.0), mode::END)).unwrap();
+        };
+        let base = |s: &Session| s.current_prompt().unwrap().base.unwrap();
+
+        start(&mut s);
+        s.input(Input::Keyword("Length".into())).unwrap();
+        s.input(Input::Text("5".into())).unwrap();
+        assert!(base(&s).near(at(25.0, 0.0), 1e-9), "{degrees}: {:?}", base(&s));
+        s.input_snapped(pick(&s, at(10.0, 0.0), mode::INT)).unwrap();
+        assert_eq!(s.log.last().unwrap(), "Distance = 40.0000", "{degrees}: 20 + 5, then 15 back");
+        s.input(Input::Enter).unwrap();
+
+        // A half circle of radius 5 from 20,0 to 20,10 of the model, then on to 15,10 and 10,10.
+        start(&mut s);
+        s.input(Input::Keyword("Arc".into())).unwrap();
+        s.input(Input::Keyword("CEnter".into())).unwrap();
+        s.input(Input::Point(at(20.0, 5.0))).unwrap();
+        s.input(Input::Keyword("Angle".into())).unwrap();
+        s.input(Input::Text("180".into())).unwrap();
+        assert!(base(&s).near(at(20.0, 10.0), 1e-9), "{degrees}: {:?}", base(&s));
+        s.input(Input::Keyword("Line".into())).unwrap();
+        s.input(Input::Keyword("Length".into())).unwrap();
+        s.input(Input::Text("5".into())).unwrap();
+        assert!(base(&s).near(at(15.0, 10.0), 1e-9), "{degrees}, along the arc's end: {:?}", base(&s));
+        s.input_snapped(pick(&s, at(10.0, 10.0), mode::END)).unwrap();
+        assert_eq!(s.log.last().unwrap(), "Distance = 45.7080", "{degrees}: 20 + 5 pi + 5 + 5");
+        s.input(Input::Enter).unwrap();
+    }
+}
+
 #[test]
 fn an_arc_end_picked_through_another_viewport_uses_paper_units() {
     let (mut d, paper) = drawing();
@@ -411,7 +456,7 @@ fn clipped_deferred_curves_do_not_hide_a_visible_candidate() {
 }
 
 #[test]
-fn off_viewport_borders_keep_contents_but_frozen_or_hidden_viewports_do_not() {
+fn off_or_frozen_viewport_borders_keep_contents_but_hidden_viewports_do_not() {
     let (mut d, paper) = drawing();
     d.layer_mut("0").unwrap().on = false;
     // Put model geometry on a different, visible layer.
@@ -421,8 +466,11 @@ fn off_viewport_borders_keep_contents_but_frozen_or_hidden_viewports_do_not() {
         d.modify_entity(h, |e| e.common.layer = "Geometry".into()).unwrap();
     }
     assert!(osnap(&d, &paper, Vec2::new(95.1, 50.1), 0.5, mode::END, None, false).is_some());
-    d.layer_mut("0").unwrap().frozen = true;
-    assert!(osnap(&d, &paper, Vec2::new(95.1, 50.1), 0.5, mode::END, None, false).is_none());
+    // The viewport still shows its model with its layer frozen (#4924), so a pick there is a model point.
+    let layer = d.layer_mut("0").unwrap();
+    (layer.on, layer.frozen) = (true, true);
+    let hit = osnap(&d, &paper, Vec2::new(95.1, 50.1), 0.5, mode::END, None, false).unwrap();
+    assert!(hit.viewport.is_some());
     d.layer_mut("0").unwrap().frozen = false;
     let h = d.space(&paper).unwrap().iter().find(|e| matches!(e.kind, EntityKind::Viewport(_))).unwrap().handle;
     d.modify_entity(h, |e| e.common.visible = false).unwrap();

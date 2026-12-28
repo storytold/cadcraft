@@ -130,6 +130,9 @@ impl HatchPickM {
 }
 
 impl Interactive for HatchPickM {
+    fn holds_point(&self) -> bool {
+        !self.picks.is_empty()
+    }
     fn name(&self) -> &'static str {
         "HATCHPICK"
     }
@@ -238,6 +241,6 @@ impl Interactive for HatchPickM {
         if loops.is_empty() {
             return Vec::new();
         }
-        vec![HatchSettings::from(s, &Value::Null, false).hatch(loops)]
+        vec![HatchSettings::from(s, &Value::Null, false).hatch(s, loops)]
     }
 }

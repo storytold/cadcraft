@@ -793,6 +793,7 @@ fn bad_values() {
                 Line("error: --cmd erase: `{last}` needs an earlier --cmd in this run to have returned a handle"),
             ),
             case("--script-file missing", &["run", "--sample", "--script-file", "missing.scr"], 1, Empty, Starts("error: missing.scr:")),
+            case("--commands missing", &["run", "--sample", "--commands", "missing.json"], 1, Empty, Starts("error: --commands missing.json:")),
         ],
     );
 }
@@ -886,6 +887,110 @@ fn non_unicode_output_names() {
     let (code, err) = run(vec!["info".into(), latin1("dxf").into()]);
     assert_eq!(code, 1);
     assert!(err.contains("not valid Unicode"), "{err}");
+}
+
+fn drawing_with_block(s: &Scratch) -> String {
+    let path = s.expand("{dir}/host.dxf");
+    let r = invoke(&[
+        "run",
+        "--cmd",
+        r#"line {"points":[[2,12],[8,12]]}"#,
+        "--cmd",
+        r#"block {"name":"Rail","base":[2,12],"handles":["{last}"]}"#,
+        "--cmd",
+        r#"circle {"center":[20,15],"radius":3}"#,
+        "--save",
+        &path,
+    ]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    path
+}
+
+#[test]
+fn drawing_output_in_block_editor_keeps_the_host() {
+    let s = Scratch::new("bedit");
+    let host = drawing_with_block(&s);
+    let copy = s.expand("{dir}/copy.dxf");
+    let model = |path: &str| {
+        let d = cadcraft_io::read(&std::fs::read(path).expect("read drawing"), path).expect("open drawing");
+        d.model.iter().map(|e| e.kind.type_name()).collect::<Vec<_>>()
+    };
+    let before = model(&host);
+    let r = invoke(&["run", &host, "--cmd", r#"bedit {"name":"Rail"}"#, "--save", &host, "--in-place", "--export", &copy]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(model(&host), before, "--save --in-place");
+    assert_eq!(model(&copy), before, "--export");
+}
+
+/// Block changes BSAVE has not saved are not in the drawing written; the run says so, and says
+/// nothing once BSAVE has put them in.
+#[test]
+fn drawing_output_says_when_block_changes_are_left_out() {
+    let s = Scratch::new("bedit-unsaved");
+    let host = drawing_with_block(&s);
+    let edit = r#"circle {"center":[1,1],"radius":1}"#;
+    let block = |path: &str| {
+        let d = cadcraft_io::read(&std::fs::read(path).expect("read drawing"), path).expect("open drawing");
+        d.block("Rail").expect("Rail block").entities.iter().map(|e| e.kind.type_name()).collect::<Vec<_>>()
+    };
+    let before = block(&host);
+    for (bsave, flag) in [(false, "--save"), (false, "--export"), (true, "--save"), (true, "--export")] {
+        // A name per run, so no run is checked against the file an earlier one wrote.
+        let out = s.expand(&format!("{{dir}}/out{flag}-{bsave}.dxf"));
+        let mut args = vec!["run", &host, "--cmd", r#"bedit {"name":"Rail"}"#, "--cmd", edit];
+        if bsave {
+            args.extend(["--cmd", "bsave {}"]);
+        }
+        args.extend([flag, &out]);
+        let r = invoke(&args);
+        assert_eq!(r.code, 0, "{flag}: {}", r.stderr);
+        assert_eq!(r.stderr.contains("changes that are not in this file"), !bsave, "{flag}, bsave {bsave}: {}", r.stderr);
+        let mut expected = before.clone();
+        if bsave {
+            expected.push("Circle");
+        }
+        assert_eq!(block(&out), expected, "{flag}, bsave {bsave}: the block written");
+    }
+}
+
+#[test]
+fn drawing_output_during_refedit_leaves_input_untouched() {
+    let s = Scratch::new("refedit");
+    let host = drawing_with_block(&s);
+    let before = std::fs::read(&host).expect("read input");
+    for flag in ["--save", "--export"] {
+        let r = invoke(&["run", &host, "--cmd", r#"refedit {"name":"Rail"}"#, "--in-place", flag, &host]);
+        assert_eq!(r.code, 1, "{flag}: {}", r.stderr);
+        assert!(r.stderr.contains("REFCLOSE"), "{}", r.stderr);
+        assert_eq!(std::fs::read(&host).expect("read input"), before);
+    }
+}
+
+/// A REFCLOSE inside the Block Editor ends the edit in the editor's copy only: the drawing written
+/// is the host's, which still has the edit open, so the output is refused the same way.
+#[test]
+fn drawing_output_after_refclose_in_block_editor_leaves_input_untouched() {
+    let s = Scratch::new("refclose-in-editor");
+    let host = drawing_with_block(&s);
+    let before = std::fs::read(&host).expect("read input");
+    for flag in ["--save", "--export"] {
+        let r = invoke(&[
+            "run",
+            &host,
+            "--cmd",
+            r#"refedit {"name":"Rail"}"#,
+            "--cmd",
+            r#"bedit {"name":"<Current Drawing>"}"#,
+            "--cmd",
+            r#"refclose {"option":"save"}"#,
+            "--in-place",
+            flag,
+            &host,
+        ]);
+        assert_eq!(r.code, 1, "{flag}: {}", r.stderr);
+        assert!(r.stderr.contains("REFCLOSE"), "{}", r.stderr);
+        assert_eq!(std::fs::read(&host).expect("read input"), before);
+    }
 }
 
 /// An output that is an input file is refused before any work (exit 2, the input untouched) unless

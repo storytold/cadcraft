@@ -290,6 +290,78 @@ fn area_subtracts_an_island_touching_the_outer_loop() {
     assert!(close(a, 100.0 - 5.0), "{a}");
 }
 
+/// AREA of a hatch is what it fills: the part two boundaries share is empty, and both halves of one
+/// that crosses itself count. The perimeter is the boundaries' own length.
+#[test]
+fn area_of_boundaries_that_cross_is_what_is_filled() {
+    let measured = |s: &mut Session, setup: &[(&str, serde_json::Value)]| {
+        let handles: Vec<String> = setup.iter().map(|(cmd, p)| handle(&s.execute(cmd, p).unwrap())).collect();
+        let hh = handle(&s.execute("hatch", &json!({ "handles": handles, "pattern": "SOLID" })).unwrap());
+        let r = s.execute("area", &json!({ "handle": hh })).unwrap();
+        (r["area"].as_f64().unwrap(), r["perimeter"].as_f64().unwrap())
+    };
+    let mut s = Session::new();
+    let (a, per) = measured(&mut s, &[("rectang", json!({ "p1": [0, 0], "p2": [3, 3] })), ("rectang", json!({ "p1": [2, 1], "p2": [6, 4] }))]);
+    assert!(close(a, 9.0 + 12.0 - 2.0 * 2.0) && close(per, 12.0 + 14.0), "{a} {per}");
+    let (a, _) = measured(&mut s, &[("pline", json!({ "points": [[0, 0], [2, 2], [2, 0], [0, 2]], "closed": true }))]);
+    assert!(close(a, 2.0), "{a}");
+    // Very long and thin.
+    let (a, _) = measured(&mut s, &[("rectang", json!({ "p1": [0, 0], "p2": [1e6, 1e-4] }))]);
+    assert!(close(a, 100.0), "{a}");
+    // A disc half over a square's edge: the arcs stay exact.
+    let (a, _) =
+        measured(&mut s, &[("rectang", json!({ "p1": [0, 0], "p2": [100, 100] })), ("circle", json!({ "center": [100, 50], "radius": 20 }))]);
+    assert!(close(a, 10000.0), "the half inside is taken away and the half outside added: {a}");
+}
+
+/// The same for thousands of boundaries, and past what can be measured piece by piece, where the
+/// drawn fill is.
+#[test]
+fn area_of_thousands_of_boundaries_that_cross_is_what_is_filled() {
+    use cadcraft_engine::geom::{PolyVertex, Vec2, bool2d};
+    let mut s = Session::new();
+    let template = hatch_template(&mut s);
+    let mut area = |loops: Vec<Vec<PolyVertex>>| {
+        let loops = loops.into_iter().map(|vertices| HatchLoop { vertices, outer: true, boundary_flags: None, sources: vec![] }).collect();
+        let id = s.add_entity(EntityKind::Hatch(Hatch { loops, pattern: "SOLID".into(), solid: true, ..template.clone() })).unwrap();
+        s.execute("area", &json!({ "handle": id.hex() })).unwrap()["area"].as_f64().unwrap()
+    };
+    // Rows of discs, each sharing a lens with the next one in its row.
+    let disc = |x: f64, y: f64| vec![PolyVertex::with_bulge(Vec2::new(x - 1.0, y), 1.0), PolyVertex::with_bulge(Vec2::new(x + 1.0, y), 1.0)];
+    let (rows, each) = (110, 100);
+    let a = area((0..rows).flat_map(|r| (0..each).map(move |c| disc(f64::from(c) * 1.5, f64::from(r) * 3.0))).collect());
+    let lens = 2.0 * 0.75_f64.acos() - 0.75 * (4.0 - 1.5_f64 * 1.5).sqrt();
+    let want = f64::from(rows) * (f64::from(each) * PI - f64::from(each - 1) * 2.0 * lens);
+    assert!((a - want).abs() < want * 1e-9, "{a} {want}");
+    // One row of squares, each sharing a third with the next, of more edges than are cut up.
+    let square = |x: f64| [(x, 0.0), (x + 1.5, 0.0), (x + 1.5, 1.5), (x, 1.5)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+    let n = 5100;
+    let row: Vec<_> = (0..n).map(|i| square(f64::from(i))).collect();
+    assert!(row.iter().map(Vec::len).sum::<usize>() > bool2d::MAX_INPUT_SEGMENTS);
+    let (a, want) = (area(row), f64::from(n) * 2.25 - f64::from(n - 1) * 2.0 * 0.75);
+    assert!((a - want).abs() < want * 1e-9, "{a} {want}");
+    // A bowtie of as many edges as a fill can have.
+    let side = 50_000;
+    let to = f64::from(side);
+    let corners = [(0.0, 0.0), (to, to), (to, 0.0), (0.0, to)].map(|(x, y)| Vec2::new(x, y));
+    let bowtie = corners.iter().zip(corners.iter().cycle().skip(1));
+    let bowtie = bowtie.flat_map(|(a, b)| (0..side).map(move |i| PolyVertex::new(a.lerp(*b, f64::from(i) / to))));
+    let (a, want) = (area(vec![bowtie.collect()]), to * to / 2.0);
+    assert!((a - want).abs() < want * 1e-9, "{a} {want}");
+    // A square with as many thin rings in it. Drawn with straight edges their circles cross, but they don't.
+    let circle = |x: f64, y: f64, r: f64, turn: f64| {
+        let at = |a: f64| PolyVertex::with_bulge(Vec2::new(x + r * a.cos(), y + r * a.sin()), 1.0);
+        vec![at(turn), at(turn + PI)]
+    };
+    let mut rings = vec![[(-5.0, -5.0), (300.0, -5.0), (300.0, 300.0), (-5.0, 300.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec()];
+    for i in 0..n {
+        let (x, y) = (f64::from(i % 90) * 3.0, f64::from(i / 90) * 3.0);
+        rings.extend([circle(x, y, 1.0, 0.0), circle(x, y, 0.9999, 0.02)]);
+    }
+    let (a, want) = (area(rings), 305.0 * 305.0 - f64::from(n) * PI * (1.0 - 0.9999 * 0.9999));
+    assert!((a - want).abs() < want * 1e-9, "{a} {want}");
+}
+
 /// Any hatch's fields, to build one by hand.
 fn hatch_template(s: &mut Session) -> Hatch {
     s.execute("rectang", &json!({ "p1": [200, 200], "p2": [210, 210] })).unwrap();
