@@ -1184,7 +1184,8 @@ mod tests {
             (split, rows.len() - split)
         };
         let (large, small) = (thickness_px(1.0), thickness_px(2.0));
-        assert!(large.0 > 0 && large.1 > 0, "both lines are plotted: {large:?}");
+        // 1 mm at 300 dpi is 11.8 px.
+        assert!([large.0, large.1].iter().all(|px| (11..=13).contains(px)), "both lines are plotted 1 mm wide: {large:?} px");
         assert!(large.0.abs_diff(small.0) <= 2 && large.1.abs_diff(small.1) <= 2, "{large:?} px against {small:?} px at half the scale");
     }
 
