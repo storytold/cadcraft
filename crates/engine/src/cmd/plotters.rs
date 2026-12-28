@@ -593,7 +593,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         return Err(bad(cmd, format!("`output` is {}, but the path asks for {}", asked.as_str(), want.as_str())));
     }
     let (Some(dev), Some(o)) = (dev, out.as_object_mut()) else {
-        if let (Some(want), Some(o)) = (by_path, out.as_object_mut()) {
+        // EXPORTPDF writes PDF whatever `output` the call carries, with or without a device.
+        let output = if cmd == "exportpdf" { Some(PlotOutput::Pdf) } else { by_path };
+        if let (Some(want), Some(o)) = (output, out.as_object_mut()) {
             o.insert("output".into(), json!(want.as_str()));
         }
         return Ok(out);
