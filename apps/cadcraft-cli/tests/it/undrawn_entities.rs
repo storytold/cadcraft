@@ -44,7 +44,9 @@ fn convert_to_an_image_warns_about_entities_it_cannot_draw() {
 
     let out = cli(&["info", input]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["counts"]["Proxy"], 3, "{v}");
+    // The unmodelled ones count under their own DXF names, not all together as `Proxy`.
+    assert_eq!(v["counts"]["REGION"], 2, "{v}");
+    assert_eq!(v["counts"]["PDFUNDERLAY"], 1, "{v}");
 
     for ext in ["svg", "png", "pdf"] {
         let image = dir.join(format!("out.{ext}"));

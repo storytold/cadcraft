@@ -166,7 +166,7 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, ba
 }
 
 /// The warning for the model-space entities of `path` an image can't show, by type (those kept
-/// as unknown objects, `Proxy` in `info`), or `None` when there are none.
+/// as unknown objects count under their own DXF names in `info`), or `None` when there are none.
 pub(crate) fn undrawn_message(d: &cadcraft_engine::doc::Drawing, path: &str) -> Option<String> {
     let mut types: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
     let mut ole = 0usize;

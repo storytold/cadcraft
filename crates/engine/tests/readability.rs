@@ -88,6 +88,39 @@ fn attribute_definitions_are_not_drawn_but_reference_attributes_are() {
 }
 
 #[test]
+fn nested_block_filter_names_the_attributes_of_the_references_that_match_it() {
+    let mut s = Session::new();
+    // Inner holds a text and an attribute definition; Outer holds a text, an attribute
+    // definition and a reference to Inner. The space holds a reference to Outer. A reference's
+    // `attribs` only take when the definition declares the tag.
+    let ti = text(&mut s, [5.0, 5.0], "inside-inner");
+    let ai = s.execute("attdef", &json!({ "tag": "N", "at": [5, 8], "height": 2.5, "default": "" })).unwrap()["handle"].clone();
+    s.execute("block", &json!({ "name": "Inner", "base": [5, 5], "handles": [ti, ai], "keep": "delete" })).unwrap();
+    let to = text(&mut s, [5.0, 5.0], "outer text");
+    let ao = s.execute("attdef", &json!({ "tag": "O", "at": [5, 8], "height": 2.5, "default": "" })).unwrap()["handle"].clone();
+    let ni = s.execute("insert", &json!({ "name": "Inner", "at": [30, 0], "attribs": { "N": "nested attr" } })).unwrap()["handle"].clone();
+    s.execute("block", &json!({ "name": "Outer", "base": [5, 5], "handles": [to, ao, ni], "keep": "delete" })).unwrap();
+    s.execute("insert", &json!({ "name": "Outer", "at": [0, 0], "attribs": { "O": "outer attr" } })).unwrap();
+
+    // `block` is the attributes of the references to that block, wherever they sit: the
+    // reference to Inner is found through Outer, and the texts the two definitions hold are not
+    // attributes, so neither is a row.
+    let inner = texts(&mut s, json!({ "scope": "nested", "block": "Inner" }));
+    assert_eq!(inner.len(), 1, "{inner:?}");
+    assert_eq!(inner[0]["tag"], json!("N"));
+    assert_eq!(inner[0]["text"], json!("nested attr"));
+    assert_eq!(inner[0]["source"], json!("block:Outer"), "where the reference sits");
+    assert_eq!(inner[0]["depth"], json!(1));
+
+    let outer = texts(&mut s, json!({ "scope": "nested", "block": "Outer" }));
+    assert_eq!(outer.len(), 1, "{outer:?}");
+    assert_eq!(outer[0]["tag"], json!("O"));
+    assert_eq!(outer[0]["text"], json!("outer attr"));
+    assert_eq!(outer[0]["source"], json!("space"));
+    assert_eq!(outer[0]["depth"], json!(0));
+}
+
+#[test]
 fn attribs_tell_declared_absent_from_empty_and_from_value() {
     let mut s = Session::new();
     let a = s.execute("attdef", &json!({ "tag": "A", "at": [0, 0], "height": 2.5, "default": "" })).unwrap()["handle"].clone();

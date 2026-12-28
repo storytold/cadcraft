@@ -1000,10 +1000,12 @@ struct NestedTexts {
     depth_capped: bool,
 }
 
-/// The nested walk's state: the drawing, the filter a hit passes, and the guards.
+/// The nested walk's state: the drawing, the filter a hit passes, the `block` filter a
+/// reference answers to, and the guards.
 struct Walk<'a> {
     d: &'a cadcraft_doc::Drawing,
     keep: &'a dyn Fn(&TextHit) -> bool,
+    block: Option<&'a str>,
     out: Vec<TextHit>,
     truncated: bool,
     depth_capped: bool,
@@ -1040,6 +1042,13 @@ impl Walk<'_> {
         }
     }
 
+    /// Whether the reference `i` names the block `b`: as its own name, or as the dynamic block
+    /// its anonymous copy shows.
+    fn refers_to(&self, i: &cadcraft_doc::Insert, b: &str) -> bool {
+        let matches = |name: &str| crate::cmd::blocks::attedit::spec_matches(b, name);
+        matches(&i.block) || crate::cmd::blocks::bedit::dynamic_definition(self.d, &i.block).is_some_and(|n| matches(&n))
+    }
+
     /// One block reference, at `level` (the depth it sits at: a top-level one is 0), placed by `m`
     /// out of the coordinates of `owner` (the space, or the block holding it): the copies a MINSERT
     /// grid places, the reference's own attributes (a top-level one's are the space's texts,
@@ -1047,13 +1056,17 @@ impl Walk<'_> {
     /// not, so a hostile grid of a generous definition cannot wander past the budget.
     fn reference(&mut self, e: &Entity, level: u32, m: cadcraft_geom::Mat3, owner: &str) {
         let EntityKind::Insert(i) = &e.kind else { return };
+        // A `block` filter asks for the attributes of the references that name that block,
+        // wherever they sit: a reference that does not match it drops its own attributes here,
+        // and the walk still goes into its contents, where a deeper one may match.
+        let claimed = self.block.as_ref().is_none_or(|b| self.refers_to(i, b));
         // A nested reference's own attributes sit where the reference sits: their points are the
         // coordinates of the block holding the reference, the insert's own placement already
         // included. So they take `m` alone, not the reference's full placement, and they are
         // collected once per placed copy of the reference (the renderer draws the set once per
         // copy, too — and draws it even when the definition is missing, which only the contents
         // miss). A top-level one's are the space's own texts, already collected.
-        if level >= 1 {
+        if level >= 1 && claimed {
             let defs = self.d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
             for a in i.attribs.iter().filter(|a| a.shown()) {
                 self.work += 1;
@@ -1131,19 +1144,13 @@ impl Walk<'_> {
 /// The texts the block references of `store` draw, one set per placed copy, transformed into the
 /// space's coordinates — what the sheet shows beyond the space's own objects. Attribute
 /// definitions are not drawn by a reference, so they never appear; the attributes a reference
-/// carries itself do, at the depth the reference sits at. Only references `seed` accepts are
-/// walked (a `block` filter names the references whose texts it wants).
-fn nested_texts(
-    d: &cadcraft_doc::Drawing,
-    store: &cadcraft_doc::EntityStore,
-    keep: &dyn Fn(&TextHit) -> bool,
-    seed: &dyn Fn(&cadcraft_doc::Insert) -> bool,
-) -> NestedTexts {
-    let mut w = Walk { d, keep, out: Vec::new(), truncated: false, depth_capped: false, work: 0 };
+/// carries itself do, at the depth the reference sits at. A `block` filter is answered by each
+/// reference the walk visits, at any depth: one that does not name the block keeps its
+/// attributes out, and its contents are still walked for a deeper reference that does.
+fn nested_texts(d: &cadcraft_doc::Drawing, store: &cadcraft_doc::EntityStore, keep: &dyn Fn(&TextHit) -> bool, block: Option<&str>) -> NestedTexts {
+    let mut w = Walk { d, keep, block, out: Vec::new(), truncated: false, depth_capped: false, work: 0 };
     for e in store.iter() {
-        if let EntityKind::Insert(i) = &e.kind
-            && seed(i)
-        {
+        if let EntityKind::Insert(_) = &e.kind {
             w.reference(e, 0, cadcraft_geom::Mat3::IDENTITY, "space");
         }
     }
@@ -1256,6 +1263,9 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             && window.as_ref().is_none_or(|w| w.contains(Vec2::new(h.at.x, h.at.y)))
             && layout_viewports.as_ref().is_none_or(|vs| crate::cmd::layout::areas::shows(vs, Vec2::new(h.at.x, h.at.y)))
             && tag.as_ref().is_none_or(|t| h.tag.as_deref().is_some_and(|tg| crate::cmd::blocks::attedit::spec_matches(t, tg)))
+            // A `block` filter asks for the attributes of the references that name it: a row
+            // without a tag is no such attribute, wherever it was read from.
+            && block.as_ref().is_none_or(|_| h.tag.is_some())
     };
     let mut found: Vec<TextHit> = Vec::new();
     for e in store.iter() {
@@ -1273,7 +1283,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut truncated = false;
     if scope {
-        let n = nested_texts(&st.doc, store, &keep, &|i| block.as_ref().is_none_or(|b| refers_to(i, b)));
+        let n = nested_texts(&st.doc, store, &keep, block.as_deref());
         found.extend(n.hits);
         // A depth-capped walk is as partial as a hit-capped one: say so either way.
         truncated = n.truncated || n.depth_capped;
@@ -1427,14 +1437,14 @@ fn run_readability(s: &mut Session, _p: &Value) -> Result<Value> {
     let texts_in_layouts: usize = d.layouts.iter().flat_map(|l| l.entities.iter()).map(|e| texts_of(d, e).len()).sum();
     let texts_in_block_defs: usize = d.blocks.values().flat_map(|b| b.entities.iter()).map(|e| texts_in_definition(d, e, "", 1).len()).sum();
     let keep_all = |_: &TextHit| true;
-    let walk = nested_texts(d, &d.model, &keep_all, &|_| true);
+    let walk = nested_texts(d, &d.model, &keep_all, None);
     // The reference expansion can give up too (its work or depth cap): the counts it fed are
     // partial then, like the text walk's.
     let (exp_truncated, exp_depth_capped) = x.gave_up();
     let mut texts_in_blocks = walk.hits.len();
     let (mut truncated, mut depth_capped) = (walk.truncated || exp_truncated, walk.depth_capped || exp_depth_capped);
     for l in &d.layouts {
-        let w = nested_texts(d, &l.entities, &keep_all, &|_| true);
+        let w = nested_texts(d, &l.entities, &keep_all, None);
         texts_in_blocks += w.hits.len();
         truncated |= w.truncated;
         depth_capped |= w.depth_capped;
