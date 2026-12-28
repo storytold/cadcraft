@@ -1410,6 +1410,40 @@ fn links_into_shared_blocks_distinguish_names_that_differ_only_in_case() {
     assert_eq!(xdata_handles(&theirs[0], "APP"), targets);
 }
 
+/// A block left out at the copy limit has no copy in the snapshot, so its reference keeps the
+/// spelling it has there rather than taking the exact name of the definition.
+#[test]
+fn a_reference_to_a_block_left_out_keeps_its_spelling() {
+    let mut cur = Drawing::new_metric();
+    for (name, x) in [("S", 7.0), ("s", 8.0)] {
+        let mut b = Block::new(name);
+        b.entities.push(Entity::new(cur.new_handle(), line(x)));
+        cur.blocks.insert(name.into(), Arc::new(b));
+    }
+    let mut other = Drawing::new_metric();
+    let mut b = Block::new("S");
+    b.entities.push(Entity::new(other.new_handle(), line(1.0)));
+    other.blocks.insert("S".into(), Arc::new(b));
+    // The first reference is the one left out, past the limit of copied blocks.
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("s"))).unwrap();
+    for i in 0..10_000 {
+        let name = format!("B{i}");
+        let mut b = Block::new(&name);
+        b.entities.push(Entity::new(other.new_handle(), line(2.0)));
+        other.blocks.insert(name.clone(), Arc::new(b));
+        other.add(&Space::Model, Common::default(), EntityKind::Insert(insert(&name))).unwrap();
+    }
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    assert_eq!(r["truncated"], true, "{}", r["message"]);
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    let EntityKind::Insert(first) = &theirs[0].kind else { panic!("expected an insert") };
+    assert_eq!(ends(&s, &first.block), [8.0], "{}", first.block);
+}
+
 /// Each reference links to the line it displays, whether the snapshot shares the definition
 /// with this drawing or copies it under a free name.
 #[test]

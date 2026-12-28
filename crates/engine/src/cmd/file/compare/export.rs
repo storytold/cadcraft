@@ -419,9 +419,12 @@ fn each_ref(k: &mut EntityKind, mut f: impl FnMut(&mut String)) {
 fn rename_refs(k: &mut EntityKind, other: &Drawing, renames: &Renames) {
     each_ref(k, |n| {
         // Even a shared definition needs its own spelling: the same reference can resolve
-        // to a different block in the snapshot.
-        if let Some(b) = other.block(n) {
-            n.clone_from(renames.get(&b.name).unwrap_or(&b.name));
+        // to a different block in the snapshot. A definition left out has no block there, so
+        // its references keep their spelling.
+        if let Some(b) = other.block(n)
+            && !renames.left_out.contains(&b.name)
+        {
+            n.clone_from(renames.names.get(&b.name).unwrap_or(&b.name));
         }
     });
 }
@@ -448,6 +451,9 @@ struct Tinted {
     /// Copies by comparison tag, kind and name (exact definition name for blocks, upper case
     /// for table and dimension styles).
     names: HashMap<(&'static str, &'static str, String), String>,
+    /// The exact definition name of each block reference spelled other than its block's name. A
+    /// block never gets a name that matches one in another case, so an entry stays valid.
+    aliases: HashMap<String, String>,
     uncolored: bool,
     /// Objects copied into block definitions so far, counted against [`MAX_COPIED`].
     copied: usize,
@@ -691,11 +697,26 @@ fn without_color_codes(s: &str) -> String {
 /// (the reference keeps the original block) for an xref, a missing block, or past the nesting
 /// and copy limits.
 fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, depth: usize) -> Option<String> {
-    let b = d.block(name)?.clone();
-    let key = (tag(color), "block", b.name.clone());
+    // A reference spelled other than its block's name finds the block by a scan of the table, so
+    // the spellings found are remembered.
+    let (exact, found) = match tinted.aliases.get(name) {
+        Some(exact) => (exact.clone(), None),
+        None => {
+            let b = d.block(name)?.clone();
+            if b.name != name {
+                tinted.aliases.insert(name.to_owned(), b.name.clone());
+            }
+            (b.name.clone(), Some(b))
+        }
+    };
+    let key = (tag(color), "block", exact);
     if let Some(n) = tinted.names.get(&key) {
         return Some(n.clone());
     }
+    let b = match found {
+        Some(b) => b,
+        None => d.block(&key.2)?.clone(),
+    };
     if b.xref_path.is_some() {
         return None;
     }
@@ -751,7 +772,14 @@ fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, 
 
 /// Snapshot names by exact definition name in the other drawing. Resolve references with
 /// Drawing::block first so alternate spellings of one definition still share a copy.
-type Renames = HashMap<String, String>;
+#[derive(Default)]
+struct Renames {
+    /// The name each copied definition has in the snapshot.
+    names: HashMap<String, String>,
+    /// The definitions that were needed but left out at the copy limits. A reference to one keeps
+    /// the spelling it has, as no block of the snapshot stands for the definition.
+    left_out: HashSet<String>,
+}
 
 /// The definitions [`pair`] went through, by definition name in this drawing and in the other, with
 /// the lowest nesting depth each was reached at.
@@ -827,7 +855,7 @@ fn pair(mine: &Drawing, theirs: &Drawing, shared: Vec<(String, String)>, paired:
 /// prefix. Copied
 /// objects get new handles, and relative file paths are rebased on `folder`. The flag is true
 /// when more than [`MAX_BLOCKS`] blocks or [`MAX_COPIED`] objects were needed and the rest were
-/// left out.
+/// left out; references to those keep their spelling.
 fn copy_blocks<'a>(
     d: &mut Drawing,
     other: &Drawing,
@@ -845,6 +873,8 @@ fn copy_blocks<'a>(
     let mut seen = HashSet::new();
     let mut needed: Vec<Arc<Block>> = Vec::new();
     let mut left_out = false;
+    // The names of the definitions left out.
+    let mut skipped: HashSet<String> = HashSet::new();
     // Definitions both drawings have alike: the name in `d`, and in `other`.
     let mut shared: Vec<(String, String)> = Vec::new();
     // `d`'s relative paths were made absolute from its own folder before the copy.
@@ -865,7 +895,10 @@ fn copy_blocks<'a>(
             continue;
         }
         if seen.len() >= MAX_BLOCKS {
-            left_out |= !same(&mut mine, &mut theirs, n, b);
+            if !same(&mut mine, &mut theirs, n, b) {
+                left_out = true;
+                skipped.insert(n.clone());
+            }
             continue;
         }
         seen.insert(n.clone());
@@ -875,6 +908,7 @@ fn copy_blocks<'a>(
         }
         if tinted.copied.saturating_add(b.entities.len()) > MAX_COPIED {
             left_out = true;
+            skipped.insert(n.clone());
             continue;
         }
         tinted.copied += b.entities.len();
@@ -894,16 +928,16 @@ fn copy_blocks<'a>(
     let linked = linked.map(|(n, _)| (n.clone(), n.clone())).collect();
     pair(d, other, linked, &mut paired, tinted, &mut links);
     // Names `d` does not use stay; the others get free names, avoiding the kept ones.
-    let mut renames = Renames::new();
+    let mut renames = Renames { left_out: skipped, ..Renames::default() };
     let mut taken: HashSet<String> = d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
     let mut next = NextFree::default();
     for b in &needed {
         if taken.insert(b.name.to_ascii_uppercase()) {
-            renames.insert(b.name.clone(), b.name.clone());
+            renames.names.insert(b.name.clone(), b.name.clone());
         }
     }
     for b in &needed {
-        if renames.contains_key(&b.name) {
+        if renames.names.contains_key(&b.name) {
             continue;
         }
         let is_taken = |n: &str| taken.contains(&n.to_ascii_uppercase());
@@ -914,10 +948,10 @@ fn copy_blocks<'a>(
             next.find("block", &b.name, taken.len(), |i| suffixed(&b.name, i), is_taken)
         };
         taken.insert(free.to_ascii_uppercase());
-        renames.insert(b.name.clone(), free);
+        renames.names.insert(b.name.clone(), free);
     }
     for b in needed {
-        let Some(name) = renames.get(&b.name).cloned() else { continue };
+        let Some(name) = renames.names.get(&b.name).cloned() else { continue };
         let mut copy = Block { name: name.clone(), entities: EntityStore::new(), ..(*b).clone() };
         let mut objects = HashMap::new();
         for e in b.entities.iter() {
