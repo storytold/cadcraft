@@ -151,15 +151,19 @@ impl DocState {
 
     /// Why UNDO Back can't reach the mark it would go to (`confirm`: the start when there is none): a
     /// step on the way can't be taken back. `pending` is the drawing before a step that ending the
-    /// running command will record; `routine` the steps of a running LISP routine, last first, which
-    /// go before the drawing's own.
+    /// running command will record (it pushes the oldest step off a full stack); `routine` the steps
+    /// of a running LISP routine, last first, which go before the drawing's own.
     pub(crate) fn back_barrier(&self, confirm: bool, pending: Option<&Drawing>, routine: &[&Drawing]) -> Option<String> {
         let ctl = &self.undo_ctl;
         let depth = self.undo.len();
         let mut steps: Vec<&Drawing> = self.undo.iter().map(|s| &*s.doc).chain(pending).collect();
-        let mut marks: Vec<usize> = ctl.marks.iter().copied().filter(|m| *m <= depth).collect();
+        // The pending step pushes the oldest off a full stack, as `push_undo` does: what is gone
+        // can't be in the way, and the marks and the group move down with the rest.
+        let extra = steps.len().saturating_sub(MAX_UNDO);
+        steps.drain(..extra);
+        let mut marks: Vec<usize> = ctl.marks.iter().copied().filter(|m| *m <= depth).map(|m| m.saturating_sub(extra)).collect();
         // As Back does, unless the mark is inside the open group: end it (see `end_undo_group`).
-        if let Some(start) = ctl.group.map(|g| g.min(depth))
+        if let Some(start) = ctl.group.map(|g| g.min(depth).saturating_sub(extra))
             && marks.len() <= ctl.group_marks
         {
             let mut first = start;

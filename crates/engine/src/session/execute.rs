@@ -896,6 +896,24 @@ mod tests {
         }
     }
 
+    /// On a full stack the step that ending the waiting command records pushes the oldest one off:
+    /// a barrier there is out of the way, so Back goes all the way as it would once LINE has ended.
+    #[test]
+    fn undo_back_is_not_refused_at_a_barrier_the_pending_step_pushes_off_a_full_stack() {
+        let mut s = Session::new();
+        push_refclose_save_barrier(&mut s);
+        for i in 1..crate::undoctl::MAX_UNDO {
+            s.execute("line", &json!({ "points": [[0, i], [10, i]] })).unwrap();
+        }
+        assert_eq!(s.state().unwrap().undo.len(), crate::undoctl::MAX_UNDO);
+        s.cmdline("line 0,-5 10,-5").unwrap();
+        assert!(s.running.is_some());
+
+        s.execute("undo", &json!({ "mode": "back" })).unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 0);
+    }
+
     /// Back given by a LISP routine is refused as whole as at the command line, with or without
     /// steps of the routine's own above the barrier.
     #[test]
