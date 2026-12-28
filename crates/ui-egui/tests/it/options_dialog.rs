@@ -453,6 +453,47 @@ fn the_open_and_save_tab_sets_what_proxy_objects_become_through_the_options_comm
     assert!(a.run("options", json!({"PROXYOBJECTSIMPORT": 3})).is_err(), "a value out of range is refused");
 }
 
+/// The filtered settings list should take less space, with Close still visible.
+#[test]
+fn filtering_all_settings_fits_the_dialog_to_the_list() {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let mut a = app();
+    a.ui.dialog = Some("options:advanced".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            a,
+        );
+    let height = |h: &Harness<'_, CadApp>| {
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Options");
+        let rect = dialog.rect();
+        let close = dialog
+            .get_all_by_role_and_label(Role::Button, "Close")
+            .find(|button| button.rect().is_positive() && button.rect().top() > rect.center().y)
+            .expect("visible footer");
+        assert!(rect.contains_rect(close.rect()));
+        assert!(rect.bottom() - close.rect().bottom() < close.rect().height(), "space below Close");
+        rect.height()
+    };
+    h.run_steps(4);
+    let full = height(&h);
+    h.get_by_role_and_label(Role::TextInput, "Filter").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Filter").type_text("pickbox");
+    h.run_steps(4);
+    let filtered = height(&h);
+    assert!(filtered < full);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(4);
+    assert!(height(&h) > filtered);
+}
+
 /// With the suite's `AI-MCP` flag the AI Agents tab is the shared Agents page (folders and the
 /// closed-app choice, no switch of its own); without it, one line pointing to the launcher.
 #[test]

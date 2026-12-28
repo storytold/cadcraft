@@ -58,12 +58,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     }
     // A centred tool needs a stable hit target from its first frame. Seed the
     // height from the selected page, keeping the short pages compact.
+    let advanced_height = egui::Id::unique("cc_options_advanced_height");
     let height = match tab {
         "files" => 430.0,
         "selection" => 436.0,
         "display" => 422.0,
         "preferences" => 400.0,
-        "advanced" => 596.0,
+        "advanced" => ctx.data(|d| d.get_temp::<f32>(advanced_height)).unwrap_or(596.0),
         _ => 316.0,
     };
     // Leave room for the ten tabs on one line. A narrow window can use the strip's
@@ -108,6 +109,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
                 Text::new(crate::tl!("Changes apply at once and are kept for next time.")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             });
         });
+        // Fit the filtered list and JSON editor, keeping space for the dialog title.
+        if tab == "advanced" {
+            let measured = (ui.min_rect().height() + 40.0).ceil();
+            if (height - measured).abs() > 1.0 {
+                ui.data_mut(|d| d.insert_temp(advanced_height, measured));
+                ctx.request_discard("Options contents changed");
+            }
+        }
     });
     if close {
         *open = false;
