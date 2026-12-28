@@ -1253,6 +1253,47 @@ fn symbols_of_an_xref_are_not_renamed_while_it_is_edited_in_place() {
     assert!(saved.layer("New").is_none() && saved.entity(wall).unwrap().common.layer == "Walls");
 }
 
+/// The symbols of an attached xref keep their names without an edit in place too: the objects of the
+/// xref would name the new one, and REFCLOSE Save write it into the file. The xref itself can be
+/// renamed, and so can a symbol once it is bound.
+#[test]
+fn symbols_of_an_attached_xref_are_not_renamed() {
+    let (mut s, dir, _, insert) = attached("rename-attached");
+    let file = dir.join("site.dxf");
+    let mut d = read(&file);
+    let lt = cadcraft_doc::Linetype { name: "Fence".into(), ..d.linetype("Continuous").unwrap().clone() };
+    d.linetypes.push(lt);
+    let style = cadcraft_doc::TextStyle { name: "Notes".into(), ..d.text_style("Standard").unwrap().clone() };
+    d.text_styles.push(style);
+    let dim = cadcraft_doc::DimStyle { name: "Plan".into(), ..d.dim_style("Standard").unwrap().clone() };
+    d.dim_styles.push(dim);
+    save(&d, &file);
+    s.execute("-xref", &json!({ "option": "reload", "names": "site" })).unwrap();
+    let renames = [
+        ("rename", json!({ "table": "linetype", "from": "site|Fence", "to": "New" })),
+        ("rename", json!({ "table": "linetype", "from": "SITE|fence", "to": "New" })),
+        ("rename", json!({ "table": "layer", "from": "site|Walls", "to": "New" })),
+        ("layer.set", json!({ "name": "site|Walls", "newName": "New" })),
+        ("rename", json!({ "table": "style", "from": "site|Notes", "to": "New" })),
+        ("style.rename", json!({ "from": "site|Notes", "to": "New" })),
+        ("rename", json!({ "table": "dimstyle", "from": "site|Plan", "to": "New" })),
+        ("dimstyle.rename", json!({ "from": "site|Plan", "to": "New" })),
+        ("rename", json!({ "table": "block", "from": "site|Tree", "to": "New" })),
+    ];
+    for (id, p) in &renames {
+        let err = s.execute(id, p).unwrap_err().to_string();
+        assert!(err.contains("belongs to xref \"site\"") && !err.contains("REFCLOSE"), "{id} {p}: {err}");
+    }
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let saved = read(&file);
+    assert!(saved.linetype("Fence").is_some() && saved.linetype("New").is_none());
+
+    s.execute("xbind", &json!({ "type": "linetype", "names": ["site|Fence"] })).unwrap();
+    s.execute("rename", &json!({ "table": "linetype", "from": "site$0$Fence", "to": "New" })).unwrap();
+    s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" })).unwrap();
+}
+
 /// While a block of an xref is edited in place, the xref itself is not redefined as a block of the
 /// drawing, by BLOCK, by INSERT of a file or by LISP.
 #[test]
@@ -1565,35 +1606,57 @@ fn linetypes_named_inside_xref_objects_are_the_xrefs() {
     }
 }
 
-/// A multiline naming a linetype its file doesn't define (another program's DXF can) doesn't stop
-/// XBIND of the block it is in.
+/// A multiline and a layer naming a linetype their file doesn't define (another program's DXF can)
+/// don't stop XBIND or XREF Bind. The bound ones are Continuous, as they were drawn: neither a
+/// linetype of the host nor one of another xref attached under the same name changes them.
 #[test]
-fn xbind_takes_a_block_naming_a_linetype_its_file_lacks() {
+fn a_linetype_the_xrefs_file_lacks_is_bound_as_continuous() {
     hooks();
-    let dir = folder("xbind-undefined-linetype");
+    let dir = folder("bind-undefined-linetype");
     let mut x = Session::new();
     x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.execute("layer.new", &json!({ "name": "Fence" })).unwrap();
+    x.execute("layer.set", &json!({ "name": "Fence", "linetype": "DASHED" })).unwrap();
     x.execute("mlstyle", &json!({ "name": "WALL", "elements": [{ "offset": 0, "linetype": "DASHED" }] })).unwrap();
     x.execute("mline", &json!({ "points": [[0, 0], [50, 0]], "style": "WALL" })).unwrap();
     let mline = x.doc().unwrap().model.iter().last().unwrap().handle.hex();
     x.execute("-block", &json!({ "name": "WALL", "base": [0, 0], "handles": [mline] })).unwrap();
-    // The table record (group 2) goes by another name; the multiline style (group 6) keeps naming DASHED.
+    // The table record (group 2) goes by another name; what names DASHED (group 6) keeps naming it.
     let file = dir.join("site.dxf");
     let dxf = String::from_utf8(cadcraft_io::write(x.doc().unwrap(), &file).unwrap()).unwrap().replace("\r\n", "\n");
     std::fs::write(&file, dxf.replace("  2\nDASHED\n", "  2\nOTHER\n")).unwrap();
+    // Another drawing of the same name, which has the linetype.
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    std::fs::write(dir.join("other/site.dxf"), &dxf).unwrap();
     let host = dir.join("host.dxf");
     save(&Drawing::new_metric(), &host);
-    let mut s = Session::new();
-    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
-    s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
-    let d = s.doc().unwrap();
-    let inside = linetypes_named_inside(d.block("site|WALL").unwrap().entities.iter().map(|e| &**e));
-    assert!(d.linetype("site|DASHED").is_none() && inside.iter().any(|n| n.contains("DASHED")), "{inside:?}");
-    s.execute("xbind", &json!({ "type": "block", "names": ["site|WALL"] })).unwrap();
-    let d = s.doc().unwrap();
-    let bound = d.blocks.values().find(|b| b.name.contains("WALL") && !b.name.contains('|')).expect("the bound block");
-    // Never the bare name, which could find a linetype of the host.
-    assert_eq!(linetypes_named_inside(bound.entities.iter().map(|e| &**e)), inside);
+
+    for option in ["xbind", "bind", "insert"] {
+        let mut s = Session::new();
+        s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+        s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+        s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+        let d = s.doc().unwrap();
+        let inside = linetypes_named_inside(d.block("site|WALL").unwrap().entities.iter().map(|e| &**e));
+        assert_eq!(inside, ["site|DASHED"], "{option}: what the xref shows");
+        assert!(d.linetype("site|DASHED").is_none() && d.layer("site|Fence").unwrap().linetype == "site|DASHED", "{option}");
+        if option == "xbind" {
+            s.execute("xbind", &json!({ "type": "block", "names": ["site|WALL"] })).unwrap();
+            s.execute("xbind", &json!({ "type": "layer", "names": ["site|Fence"] })).unwrap();
+            s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+        } else {
+            s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": option == "insert" })).unwrap();
+            // The bound block is called "site" too; the name is needed for the other drawing.
+            s.execute("rename", &json!({ "table": "block", "from": "site", "to": "bound" })).unwrap();
+        }
+        s.execute("xattach", &json!({ "path": "other/site.dxf", "at": [0, 0] })).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.linetype("site|DASHED").is_some(), "{option}: the other drawing has it");
+        let block = d.blocks.values().find(|b| b.name.contains("WALL") && !b.name.contains('|')).expect("the bound block");
+        assert_eq!(linetypes_named_inside(block.entities.iter().map(|e| &**e)), ["Continuous"], "{option}");
+        let layer = d.layers.iter().find(|l| l.name.contains("Fence") && !l.name.contains('|')).expect("the bound layer");
+        assert_eq!(layer.linetype, "Continuous", "{option}");
+    }
 }
 
 /// A dimension style saved from an xref's dimension during REFEDIT goes into the xref's file with

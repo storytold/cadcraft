@@ -24,6 +24,10 @@ fn split(name: &str) -> Option<(&str, &str)> {
     name.split_once('|').filter(|(k, r)| !k.is_empty() && !r.is_empty())
 }
 
+/// What bound objects name instead of a linetype the xref's file names but doesn't define: they draw
+/// the same, and `xref|name` would find a linetype of another xref attached under that name later.
+const UNDEFINED_LINETYPE: &str = "Continuous";
+
 /// Whether table `sym` of `d` has a symbol called `name`.
 fn taken(d: &Drawing, sym: Sym, name: &str) -> bool {
     taken_with(d, sym, name, None)
@@ -255,7 +259,12 @@ fn bind_one(d: &mut Drawing, key: &str, insert: bool, viewports: &mut ViewportNo
         }
     }
     // As a reference finds its block: the exact name first.
-    let get = |sym: Sym, n: &str| map.get(&(sym, n.to_string())).or_else(|| any_case.get(&(sym, n.to_ascii_uppercase()))).cloned();
+    let get = |sym: Sym, n: &str| {
+        map.get(&(sym, n.to_string()))
+            .or_else(|| any_case.get(&(sym, n.to_ascii_uppercase())))
+            .cloned()
+            .or_else(|| (sym == Sym::Linetype && has_prefix(n, &prefix)).then(|| UNDEFINED_LINETYPE.to_string()))
+    };
     // The xref's layers that went into a layer the drawing already had, or into another of its own.
     let merged: HashMap<String, String> =
         bound_layers.iter().filter(|(old, _)| !renamed_layers.contains_key(*old)).map(|(old, new)| (old.clone(), new.clone())).collect();
@@ -455,6 +464,11 @@ pub(crate) fn xbind(d: &mut Drawing, sym: Sym, names: &[String]) -> Result<Vec<S
     names.iter().map(|n| xbind_in(d, sym, n, 0, &mut copied)).collect()
 }
 
+/// [`xbind_in`] for a linetype something being bound names, which its file can lack.
+fn xbind_linetype(d: &mut Drawing, name: &str, depth: usize, copied: &mut HashMap<(Sym, String), String>) -> Result<String, String> {
+    if taken(d, Sym::Linetype, name) { xbind_in(d, Sym::Linetype, name, depth + 1, copied) } else { Ok(UNDEFINED_LINETYPE.to_string()) }
+}
+
 fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut HashMap<(Sym, String), String>) -> Result<String, String> {
     if depth > MAX_BLOCK_DEPTH {
         return Err("blocks are nested too deeply".into());
@@ -477,7 +491,7 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
         Sym::Layer => {
             let Some(mut l) = d.layer(name).cloned() else { return Err(format!("no layer \"{name}\"")) };
             if dep(&l.linetype) {
-                l.linetype = xbind_in(d, Sym::Linetype, &l.linetype, depth + 1, copied)?;
+                l.linetype = xbind_linetype(d, &l.linetype, depth, copied)?;
             }
             xbind_record(&mut d.layers, key, &rest, l, |t, new| t.name = new, same_record)
         }
@@ -495,8 +509,8 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
                 t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
             }
             for l in dim_style_linetypes(&mut t) {
-                if dep(l) && taken(d, Sym::Linetype, l) {
-                    *l = xbind_in(d, Sym::Linetype, l, depth + 1, copied)?;
+                if dep(l) {
+                    *l = xbind_linetype(d, l, depth, copied)?;
                 }
             }
             xbind_record(&mut d.dim_styles, key, &rest, t, |t, new| t.name = new, same_record)
@@ -516,12 +530,15 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
-                // A file can lack the style its tables or multileaders name, or a linetype its objects
-                // name: they keep the name, as with XREF Bind.
-                if matches!(s, Sym::Linetype | Sym::MLeaderStyle | Sym::TableStyle) && !taken(d, s, &n) {
+                // A file can lack the style its tables or multileaders name: they keep the name, as
+                // with XREF Bind.
+                if matches!(s, Sym::MLeaderStyle | Sym::TableStyle) && !taken(d, s, &n) {
                     continue;
                 }
-                let to = xbind_in(d, s, &n, depth + 1, copied)?;
+                let to = match s {
+                    Sym::Linetype => xbind_linetype(d, &n, depth, copied)?,
+                    _ => xbind_in(d, s, &n, depth + 1, copied)?,
+                };
                 map.insert((s, n.to_ascii_uppercase()), to);
             }
             let get = |s: Sym, n: &str| map.get(&(s, n.to_ascii_uppercase())).cloned();
