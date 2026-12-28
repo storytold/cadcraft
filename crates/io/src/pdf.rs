@@ -766,6 +766,30 @@ pub(crate) fn turned_bounds(b: Bounds2, twist: Option<(f64, Vec2)>) -> Bounds2 {
     }
 }
 
+/// Build a plot whose chord tolerance was chosen from the drawing's extents, for its text too.
+/// Those count objects on layers that don't plot: with one far away, the sheet is fitted to much
+/// less, drawn much larger, and small letters lose their shape. `needed` is the tolerance for the
+/// bounds of what plots; when that is much finer, the plot is built once more with it for the text.
+/// Curves keep the first one: with more points each, they could reach the point limit and objects
+/// the first list had would be left out.
+pub(crate) fn build_to_scale(
+    d: &Drawing,
+    space: &Space,
+    mut opts: cadcraft_render::Options,
+    needed: impl Fn(&Bounds2) -> f64,
+) -> cadcraft_render::DisplayList {
+    opts.thin_text = Some(opts.tolerance);
+    let list = cadcraft_render::build_plot(d, space, &opts);
+    let fine = needed(&list.bounds);
+    if !(list.thinned && fine > 0.0 && opts.tolerance > 2.0 * fine) {
+        return list;
+    }
+    // Two lists of a large drawing may not fit in memory.
+    drop(list);
+    opts.thin_text = Some(fine);
+    cadcraft_render::build_plot(d, space, &opts)
+}
+
 /// Plot one space.
 fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let saved = with_saved_setup(d, space, o);
@@ -829,6 +853,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         clip_frames: false,
         view_twist: 0.0,
         view_center: Vec2::ZERO,
+        thin_text: None,
     };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
@@ -837,15 +862,18 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     // The scale is fitted to the turned bounds, so the estimate is too.
     let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
     let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
-    let tol = TOLERANCE_MM / unit_mm / est.max(1e-300);
+    let tolerance_at = |scale: f64| TOLERANCE_MM / unit_mm / scale.max(1e-300);
+    let tol = tolerance_at(est);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     // Fitted to the extents, the scale is only known once the list is built: a layout's pens stay 1:1.
     let pen_scale = if fit && window.is_none() { 1.0 } else { est };
-    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts });
+    let ropts = cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts };
+    let scale_of = |plotted: &Bounds2| plot_scale(&window_bounds.unwrap_or(*plotted), &sheet, fit, o.scale);
+    let list = build_to_scale(d, space, ropts, |plotted| tolerance_at(scale_of(plotted)));
     let b = window_bounds.unwrap_or(list.bounds);
-    let s = plot_scale(&b, &sheet, fit, o.scale);
+    let s = scale_of(&list.bounds);
     // A layout plotted over a window is placed like model space: the window on the printable area.
     // So is a layout's extents (a saved "extents" plot area), centred or at the plot offset (#3821).
     let placed = fit || window.is_some() || o.extents || matches!(space, Space::Model);
