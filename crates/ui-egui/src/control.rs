@@ -520,7 +520,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         }
         "ui.set" => match p.as_object() {
             Some(src) => {
-                let language_before = app.ui.interface_language.clone();
+                let language_before = app.ui.interface_language;
                 match app.set_ui_state(src) {
                     Ok(()) => {
                         if app.ui.interface_language != language_before {

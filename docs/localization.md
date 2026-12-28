@@ -231,7 +231,7 @@ desktop app instead.
 
 ## Japanese (`ja`) interface
 
-Japanese has **2,905 rows**: every row the other catalogs carry, plus the marked UI literals
+Japanese has **2,905 rows**: every row the other catalogs carried when it was written, plus the marked UI literals
 no catalog had yet, and four count templates with a single form (a Japanese noun is not
 pluralised after a number), as in Korean. The translations are original, clean-room,
 AI-assisted work written from the plain meaning of CADCraft's English strings; no other
