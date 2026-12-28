@@ -39,6 +39,12 @@ impl Session {
         self.lisp.envs.contains_key(&uid)
     }
 
+    /// Whether the drawing `uid` still has its startup files to come: they wait while it is held or
+    /// a command runs ([`Session::lisp_tick`]). A host keeps back what has to follow them.
+    pub fn lisp_startup_pending(&self, uid: u64) -> bool {
+        self.lisp.support_dir.is_some() && !self.lisp.autoloaded.contains(&uid)
+    }
+
     /// Load the startup files into the active drawing, once (from [`Session::lisp_tick`]).
     pub(crate) fn lisp_autoload(&mut self) {
         let Some(dir) = self.lisp.support_dir.clone() else { return };
@@ -77,13 +83,12 @@ mod tests {
 
     #[test]
     fn startup_files_wait_while_held_for_a_stand_in() {
-        let dir = std::env::temp_dir().join(format!("cadcraft-stand-in-startup-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("acaddoc.lsp"), "(setq ran 1)").unwrap();
+        let dir = crate::temp_dir::TempDir::new("stand-in-startup");
+        dir.file("acaddoc.lsp", "(setq ran 1)");
         let mut s = Session::empty();
         s.new_drawing(true);
         let uid = s.state().unwrap().uid;
-        s.set_lisp_support_dir(Some(dir.clone()));
+        s.set_lisp_support_dir(Some(dir.to_path_buf()));
         s.hold_lisp_startup(Some(uid));
         s.lisp_tick();
         assert!(!s.lisp_ran_in(uid));
@@ -95,6 +100,5 @@ mod tests {
         s.cancel();
         s.lisp_tick();
         assert!(s.lisp_ran_in(uid));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

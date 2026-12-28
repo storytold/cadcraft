@@ -1189,7 +1189,7 @@ impl CadApp {
     /// A file leaves the queue when it is tried; while a routine runs (one of the files may wait
     /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on. They also
     /// stay queued while another drawing than their target is active with a command running, since
-    /// switching back would end it.
+    /// switching back would end it, and while a running command puts off the target's startup files.
     fn load_pending_lisp(&mut self) {
         if self.opening.busy() || self.launch_lisp.files.is_empty() || self.session.lisp_running() {
             return;
@@ -1211,6 +1211,10 @@ impl CadApp {
         self.session.lisp_tick();
         if !started {
             self.launch_lisp.target = self.session.state().ok().map(|s| s.uid);
+        }
+        // Startup files put off by a running command still come first: the queue waits with them.
+        if self.launch_lisp.target.is_some_and(|uid| self.session.lisp_startup_pending(uid)) {
+            return;
         }
         let mut first = !started;
         while !self.session.lisp_running() && !self.launch_lisp.files.is_empty() {
@@ -1250,7 +1254,7 @@ impl CadApp {
     /// tried in, and before that the first drawing the launch named that is open. False when it is
     /// not open (it failed, was cancelled, or was closed since): `None`. `Some(false)` when another
     /// drawing is active and a command is running there, since the switch would end that command:
-    /// the caller waits and tries again. A command left running in the target itself does not wait.
+    /// the caller waits and tries again. A command left running in the target itself does not stop the switch.
     fn select_launch_drawing(&mut self) -> Option<bool> {
         let docs = &self.session.docs;
         let target = match self.launch_lisp.target {

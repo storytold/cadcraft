@@ -231,6 +231,29 @@ fn queued_launch_lisp_files_wait_for_a_command_running_in_another_drawing() {
     assert_eq!(app.session.lisp_var("B").as_number(), Some(1.0));
 }
 
+/// Startup files put off by a running command still come before the launch files, and both go into
+/// the drawing the launch files were meant for.
+#[test]
+fn a_launch_lisp_file_waits_for_startup_files_put_off_by_a_command() {
+    let dir = crate::temp_dir::TempDir::new("launch-lisp-put-off");
+    dir.file("acaddoc.lsp", b"(setq base 5)");
+    let tools = dir.file("tools.lsp", b"(setq a (if base (+ base 1) -1))");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.set_lisp_support_dir(Some(dir.to_path_buf()));
+    let started = app.session.state().unwrap().uid;
+    app.session.cmdline("LINE").unwrap();
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&tools)]);
+    app.finish_opening();
+    assert!(!app.session.log.iter().any(|l| l.contains("successfully loaded")), "{:?}", app.session.log);
+    assert!(app.session.running.is_some(), "LINE goes on");
+
+    // NEW ends LINE and leaves another drawing active.
+    app.session.new_drawing(false);
+    app.finish_opening();
+    assert_eq!(app.session.state().unwrap().uid, started);
+    assert_eq!(app.session.lisp_var("A").as_number(), Some(6.0), "{:?}", app.session.log);
+}
+
 /// When the drawing a launch named does not open, its LISP files are not run in the stand-in.
 #[test]
 fn a_launch_lisp_file_is_not_loaded_when_its_drawing_does_not_open() {

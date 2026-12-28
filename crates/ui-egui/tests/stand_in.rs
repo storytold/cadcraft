@@ -10,6 +10,9 @@ use egui_kittest::Harness;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
 static RELEASE: AtomicBool = AtomicBool::new(false);
 
 #[test]
@@ -25,15 +28,14 @@ fn the_stand_in_is_still_unused_after_the_frames_drawn_while_the_file_is_read() 
         write: |_, _| Err("no writer in this test".into()),
         plot: None,
     });
-    let dir = std::env::temp_dir().join(format!("cadcraft-stand-in-frames-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_dir::TempDir::new("stand-in-frames");
     let file = dir.join("plan.dxf");
     std::fs::write(&file, b"0\nEOF\n").unwrap();
     // `acaddoc.lsp` calls what `acad.lsp` defines: both must load into the drawing that stays.
     std::fs::write(dir.join("acad.lsp"), r#"(defun probe () (command "_LINE" "0,0" "1,1" ""))"#).unwrap();
     std::fs::write(dir.join("acaddoc.lsp"), "(probe)").unwrap();
     let mut app = CadApp::new(Session::empty(), Services::default());
-    app.session.set_lisp_support_dir(Some(dir.clone()));
+    app.session.set_lisp_support_dir(Some(dir.to_path_buf()));
     app.open_path(&file);
     app.session.new_drawing(true);
     app.mark_stand_in();
@@ -60,5 +62,4 @@ fn the_stand_in_is_still_unused_after_the_frames_drawn_while_the_file_is_read() 
     let paths: Vec<_> = h.state().session.docs.iter().map(|d| d.path.clone()).collect();
     assert_eq!(paths, [Some(file.to_string_lossy().into_owned())]);
     assert_eq!(h.state().session.state().unwrap().doc.entity_count(), 1, "the startup files ran here");
-    let _ = std::fs::remove_dir_all(&dir);
 }

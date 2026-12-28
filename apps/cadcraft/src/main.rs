@@ -1191,18 +1191,21 @@ mod first_drawing_tests {
 /// The blank drawing that stands in while a launch file is read goes away once the file is open,
 /// unless it was used (#2148).
 #[cfg(test)]
+#[path = "../../../crates/ui-egui/tests/support/temp_dir.rs"]
+mod temp_dir;
+
+#[cfg(test)]
 mod stand_in_tests {
+    use super::temp_dir::TempDir;
     use super::{first_drawing, install_io};
     use cadcraft_engine::{Session, View};
     use cadcraft_ui_egui::{CadApp, Services};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    /// A folder of this test's own.
-    fn folder(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("cadcraft-stand-in-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A folder of this test's own, removed when the test ends.
+    fn folder(tag: &str) -> TempDir {
+        TempDir::new(&format!("stand-in-{tag}"))
     }
 
     /// An empty DXF drawing on disk.
@@ -1247,7 +1250,6 @@ mod stand_in_tests {
         finish(&mut app);
         assert_eq!(paths(&app), [Some(file.to_string_lossy().into_owned())]);
         assert_eq!(app.session.state().unwrap().doc.entity_count(), 1, "the launch LISP file ran in the file");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1279,7 +1281,6 @@ mod stand_in_tests {
             finish(&mut app);
             assert_eq!(app.session.docs.len(), 2, "{what}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1302,7 +1303,6 @@ mod stand_in_tests {
             finish(&mut app);
             assert_eq!(app.session.docs.len(), 2);
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1316,6 +1316,5 @@ mod stand_in_tests {
         app.open_path(&second);
         finish(&mut app);
         assert_eq!(app.session.docs.len(), 3);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
