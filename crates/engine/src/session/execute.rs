@@ -849,20 +849,98 @@ mod tests {
         assert_eq!(s.doc().unwrap().model.len(), 1);
     }
 
-    /// Back ends the open group first, which drops the mark set inside it, so it would go past
-    /// that mark into the barrier.
+    /// Back stops at a mark set inside the open group. The next one has no mark left and would go
+    /// into the barrier.
     #[test]
-    fn undo_back_refused_past_mark_inside_open_group_keeps_command_running() {
+    fn undo_back_in_an_open_group_stops_at_its_mark_and_is_refused_past_it() {
         let mut s = Session::new();
         s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
         s.execute("undo", &json!({ "mode": "begin" })).unwrap();
         push_refclose_save_barrier(&mut s);
         s.execute("undo", &json!({ "mode": "mark" })).unwrap();
         start_copy_at_base_point(&mut s);
+        let r = s.execute("undo", &json!({ "mode": "back" })).unwrap();
+        assert_eq!(r["message"], "Back at the mark");
+        assert!(s.running.is_none(), "UNDO Back at the mark cancels COPY");
 
+        start_copy_at_base_point(&mut s);
         let err = s.execute("undo", &json!({ "mode": "back" })).unwrap_err().to_string();
         assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
         assert!(s.running.is_some(), "refused UNDO Back must keep COPY waiting");
+    }
+
+    /// Steps above a barrier stay when Back can't get past it to its mark, in a group or not.
+    #[test]
+    fn undo_back_past_a_barrier_is_refused_before_any_step() {
+        let cases: [&[&str]; 5] = [&["begin", "mark"], &["mark", "begin"], &["begin"], &["mark"], &[]];
+        for modes in cases {
+            let mut s = Session::new();
+            s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+            for mode in modes {
+                s.execute("undo", &json!({ "mode": mode })).unwrap();
+            }
+            let group = modes.contains(&"begin");
+            s.execute("line", &json!({ "points": [[0, 4], [10, 4]] })).unwrap();
+            push_refclose_save_barrier(&mut s);
+            s.execute("line", &json!({ "points": [[0, 8], [10, 8]] })).unwrap();
+            // A partial edit of a waiting command is one more step above it.
+            s.cmdline("line 0,10 10,10").unwrap();
+            let marks = s.state().unwrap().undo_marks();
+
+            let err = s.execute("undo", &json!({ "mode": "back" })).expect_err(&format!("{modes:?}")).to_string();
+            assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+            assert!(s.running.is_some(), "LINE keeps waiting");
+            assert_eq!(s.doc().unwrap().model.len(), 4, "{modes:?}");
+            let st = s.state().unwrap();
+            assert_eq!((st.undo_marks(), st.undo_ctl.group.is_some(), st.redo.len()), (marks, group, 0));
+        }
+    }
+
+    /// On a full stack the step that ending the waiting command records pushes the oldest one off:
+    /// a barrier there is out of the way, so Back goes all the way as it would once LINE has ended.
+    #[test]
+    fn undo_back_is_not_refused_at_a_barrier_the_pending_step_pushes_off_a_full_stack() {
+        let mut s = Session::new();
+        push_refclose_save_barrier(&mut s);
+        for i in 1..crate::undoctl::MAX_UNDO {
+            s.execute("line", &json!({ "points": [[0, i], [10, i]] })).unwrap();
+        }
+        assert_eq!(s.state().unwrap().undo.len(), crate::undoctl::MAX_UNDO);
+        s.cmdline("line 0,-5 10,-5").unwrap();
+        assert!(s.running.is_some());
+
+        s.execute("undo", &json!({ "mode": "back" })).unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 0);
+    }
+
+    /// Back given by a LISP routine is refused as whole as at the command line, with or without
+    /// steps of the routine's own above the barrier.
+    #[test]
+    fn undo_back_in_a_lisp_routine_past_a_barrier_is_refused_before_any_step() {
+        let back = r#"(command "UNDO" "Back")"#;
+        let edit_and_back = r#"(progn (command "LINE" "0,12" "10,12" "") (command "UNDO" "Back"))"#;
+        let cases: [&[&str]; 3] = [&["begin", "mark"], &["mark", "begin"], &["mark"]];
+        for modes in cases {
+            for (routine, own) in [(back, 0), (edit_and_back, 1)] {
+                let mut s = Session::new();
+                s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+                for mode in modes {
+                    s.execute("undo", &json!({ "mode": mode })).unwrap();
+                }
+                push_refclose_save_barrier(&mut s);
+                s.execute("line", &json!({ "points": [[0, 8], [10, 8]] })).unwrap();
+                let state = |s: &Session| {
+                    let st = s.state().unwrap();
+                    (st.doc.model.len(), st.undo_marks(), st.undo_ctl.group.is_some(), st.redo.len())
+                };
+                let before = state(&s);
+
+                s.lisp_eval(routine, false, false, Vec::new()).unwrap();
+                assert!(s.log.iter().any(|l| l.contains("saved to") && l.contains("site.dxf")), "{modes:?} {routine}");
+                assert_eq!(state(&s), (before.0 + own, before.1, before.2, before.3), "{modes:?} {routine}");
+            }
+        }
     }
 
     #[test]
