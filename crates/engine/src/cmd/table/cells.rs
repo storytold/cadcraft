@@ -585,6 +585,9 @@ impl Interactive for ExportM {
     fn holds_point(&self) -> bool {
         self.table.is_some()
     }
+    fn holds_object(&self) -> bool {
+        self.table.is_some()
+    }
     fn name(&self) -> &'static str {
         "TABLEEXPORT"
     }

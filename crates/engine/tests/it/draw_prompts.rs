@@ -329,6 +329,135 @@ fn a_command_with_a_selected_object_ends_when_the_space_changes() {
     }
 }
 
+/// Objects a command keeps from a selection, picked or named by a keyword, lie in the space they were
+/// selected in: what it asks next, a number or Enter included, is not for the objects of another one.
+#[test]
+fn a_command_with_selected_objects_ends_when_the_space_changes() {
+    let layout = |name: &str| serde_json::json!({ "name": name });
+    let table = serde_json::json!({ "at": [0, 20], "cells": [["1", ""], ["2", ""]], "rowHeight": 1.0, "colWidth": 3.0 });
+    let kinds = |s: &Session| -> Vec<EntityKind> {
+        let d = s.doc().unwrap();
+        [cadcraft_doc::Space::Model, cadcraft_doc::Space::Paper("Layout1".into()), cadcraft_doc::Space::Paper("Layout2".into())]
+            .iter()
+            .filter_map(|sp| d.space(sp))
+            .flat_map(|st| st.iter().map(|e| e.kind.clone()).collect::<Vec<_>>())
+            .collect()
+    };
+    let out = std::env::temp_dir().join(format!("cadcraft-5111-{}", std::process::id())).join("table.csv");
+    let out = out.to_str().unwrap().to_string();
+    // What is drawn first, how the command starts and keeps its objects, and what is typed on Layout1.
+    for (draw, begun, next) in [
+        ("LINE 0,0 10,0\n\n", "STRETCH ALL\n\n", "5,5"),
+        ("RECTANG 0,0 10,10\n", "HATCH S 5,0\n", ""),
+        ("", "TABLE.BREAK 1,19.5\n", "5"),
+        ("", "TABLEEXPORT 1,19.5\n", out.as_str()),
+    ] {
+        let mut s = Session::new();
+        s.script(draw).unwrap();
+        if begun.contains("TABLE") {
+            s.execute("table", &table).unwrap();
+        }
+        s.script(begun).unwrap();
+        assert!(s.running.is_some(), "{begun}: waits");
+        let before = kinds(&s);
+        s.execute("layout.set", &layout("Layout1")).unwrap();
+        s.cmdline(next).unwrap();
+        assert!(s.running.is_none(), "{begun}: ends");
+        assert_eq!(kinds(&s), before, "{begun}: changed or added an object");
+    }
+    assert!(!std::path::Path::new(&out).exists(), "nothing exported");
+
+    // A viewport selected before VPCLIP belongs to its layout.
+    let mut s = Session::new();
+    s.execute("layout.set", &layout("Layout1")).unwrap();
+    let vp = s.execute("mview", &serde_json::json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    s.set_selection(vec![Handle::parse_hex(vp["viewports"][0].as_str().unwrap()).unwrap()]);
+    s.script("VPCLIP\n").unwrap();
+    assert!(s.running.is_some(), "VPCLIP waits");
+    s.execute("layout.set", &layout("Layout2")).unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "VPCLIP ends");
+}
+
+/// A finished area waits for a height that is typed: the space it was measured in does not matter.
+/// The first point of a height given by two points does.
+#[test]
+fn a_volume_height_is_taken_when_the_space_changes() {
+    let layout = serde_json::json!({ "name": "Layout1" });
+    let volumes = |s: &Session| s.log.iter().filter(|l| l.contains("Volume = ")).count();
+    let mut s = Session::new();
+    s.script("MEASUREGEOM V 0,0 10,0 10,10 0,10\n\n").unwrap();
+    assert!(s.running.is_some());
+    s.execute("layout.set", &layout).unwrap();
+    s.cmdline("2").unwrap();
+    assert!(s.running.is_none() && volumes(&s) == 1, "{:?}", s.log);
+
+    let mut s = Session::new();
+    s.script("MEASUREGEOM V 0,0 10,0 10,10 0,10\n\n0,0\n").unwrap();
+    s.execute("layout.set", &layout).unwrap();
+    s.cmdline("5,5").unwrap();
+    assert!(s.running.is_none() && volumes(&s) == 0, "{:?}", s.log);
+}
+
+/// The pattern origin given with a point is kept when another mode is chosen and "Use current" brings it back.
+#[test]
+fn a_hatch_origin_brought_back_belongs_to_its_space() {
+    let mut s = Session::new();
+    for line in ["hatch", "o", "1,1", "o", "c", "o", "u"] {
+        s.cmdline(line).unwrap();
+    }
+    s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    s.cmdline("5,5").unwrap();
+    assert!(s.running.is_none(), "HATCH ends");
+}
+
+/// A DVIEW that ends in the Block Editor opened over its drawing puts the viewport's twist step on
+/// that drawing's undo list, not on the editor's.
+#[test]
+fn a_dview_ended_in_the_block_editor_keeps_its_undo_step_in_the_drawing() {
+    for ending in ["", "\n"] {
+        let mut s = Session::new();
+        s.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+        let vp = s.execute("mview", &serde_json::json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+        s.execute("mspace", &serde_json::json!({ "handle": vp["viewports"][0] })).unwrap();
+        for line in ["dview", "", "tw", "30", "pa", "0,0"] {
+            s.cmdline(line).unwrap();
+        }
+        let steps = s.state().unwrap().undo.len();
+        s.execute("bedit", &serde_json::json!({ "name": "<Current Drawing>" })).unwrap();
+        s.script(ending).unwrap();
+        if ending.is_empty() {
+            s.cancel();
+        }
+        assert!(s.running.is_none());
+        assert!(s.state().unwrap().undo.is_empty(), "{ending:?}: no step in the editor");
+        s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+        let undo = &s.state().unwrap().undo;
+        assert_eq!(undo.len(), steps + 1, "{ending:?}: the twist is a step of the drawing");
+        assert_eq!(undo.last().map(|u| u.label.as_str()), Some("DView"));
+    }
+}
+
+/// A block save that is refused changes nothing: the command that waits keeps its one undo step.
+#[test]
+fn a_refused_block_save_leaves_the_undo_of_a_waiting_command_alone() {
+    let mut s = Session::new();
+    s.script("LINE 0,5 10,5\n\n").unwrap();
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    s.execute("block", &serde_json::json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "retain" })).unwrap();
+    s.script("LINE 0,0 10,0\n").unwrap();
+    s.execute("bedit", &serde_json::json!({ "name": "B" })).unwrap();
+    // A block can't contain a reference to itself.
+    s.execute("insert", &serde_json::json!({ "name": "B", "at": [0, 0] })).unwrap();
+    s.execute("bsave", &serde_json::json!({})).unwrap_err();
+    s.execute("bclose", &serde_json::json!({ "save": false })).unwrap();
+    s.script("20,0\n").unwrap();
+    s.cancel();
+    assert_eq!(drawn_lines(&s).len(), 3);
+    s.execute("undo", &serde_json::json!({})).unwrap();
+    assert_eq!(drawn_lines(&s).len(), 1, "Undo takes back everything LINE drew in one step");
+}
+
 /// A command goes on too once a pick was used or found nothing, or Undo took back its point.
 #[test]
 fn a_command_that_keeps_no_pick_goes_on_when_the_space_changes() {

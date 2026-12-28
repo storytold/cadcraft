@@ -399,8 +399,11 @@ pub trait Interactive: Send {
         true
     }
 
-    /// Whether the command keeps the one object it was given by a selection, made before it started or
-    /// at its prompt, for a point asked for next. That point must be in the object's space.
+    /// Whether the command keeps the objects it was given by a selection, made before it started or
+    /// at its prompt (a pick, or a keyword such as All), for an input asked for next: a point, a
+    /// number or a text. That input is for objects of the space shown then, so the command ends when
+    /// the space changes meanwhile, as with a point. It counts only together with
+    /// [`Interactive::holds_point`].
     fn holds_object(&self) -> bool {
         false
     }

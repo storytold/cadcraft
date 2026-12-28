@@ -436,6 +436,9 @@ impl Interactive for StretchM {
         let shape = self.mode.as_ref().is_some_and(|m| !m.pts.is_empty());
         shape || self.corner.is_some() || !self.windows.is_empty() || !self.objs.is_empty()
     }
+    fn holds_object(&self) -> bool {
+        !self.objs.is_empty()
+    }
     fn name(&self) -> &'static str {
         "STRETCH"
     }

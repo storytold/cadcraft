@@ -156,13 +156,23 @@ impl Session {
         let mut waiting: Vec<&mut Running> = self.suspended.iter_mut().chain(self.running.iter_mut()).collect();
         let shown = st.block_edit.as_ref().map(|be| be.host.shown_drawing_id);
         waiting.retain(|run| !grouped && run.doc_uid == uid && Some(run.drawing) == shown && find_command(&run.id).is_some_and(|c| c.undoable));
+        // A save that is refused changes nothing: the host's undo list stays as it was, and so do
+        // the baselines of the commands that wait.
+        let kept =
+            st.block_edit.as_ref().filter(|_| !waiting.is_empty()).map(|be| (be.host.undo.clone(), be.host.redo.clone(), be.host.undo_ctl.clone()));
         for run in &mut waiting {
             let label = find_command(&run.id).map_or("Command", |c| c.label).to_string();
             st.push_host_undo(run.drawing, Snapshot { label, doc: run.before.clone(), selection: run.selection_before.clone() });
         }
         let saved = save(st);
-        if let Some(be) = &st.block_edit {
-            waiting.into_iter().for_each(|run| run.before = be.host.doc.clone());
+        match (&saved, st.block_edit.as_mut(), kept) {
+            (Ok(()), Some(be), _) => waiting.into_iter().for_each(|run| run.before = be.host.doc.clone()),
+            (Err(_), Some(be), Some((undo, redo, undo_ctl))) => {
+                be.host.undo = undo;
+                be.host.redo = redo;
+                be.host.undo_ctl = undo_ctl;
+            }
+            _ => {}
         }
         saved
     }

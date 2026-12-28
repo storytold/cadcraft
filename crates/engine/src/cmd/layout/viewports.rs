@@ -876,6 +876,9 @@ impl Interactive for VpclipM {
     fn holds_point(&self) -> bool {
         !matches!(self.stage, ClipStage::Viewport)
     }
+    fn holds_object(&self) -> bool {
+        !matches!(self.stage, ClipStage::Viewport)
+    }
     fn name(&self) -> &'static str {
         "VPCLIP"
     }

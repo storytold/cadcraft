@@ -1429,7 +1429,11 @@ impl HatchM {
 
 impl Interactive for HatchM {
     fn holds_point(&self) -> bool {
-        !self.loops.is_empty() || (self.origin_given && self.settings.origin_mode == OriginMode::Current)
+        // The origin point stays the command's whichever mode is chosen: "Use current" brings it back.
+        !self.loops.is_empty() || self.origin_given
+    }
+    fn holds_object(&self) -> bool {
+        !self.loops.is_empty()
     }
     fn name(&self) -> &'static str {
         if self.gradient { "GRADIENT" } else { "HATCH" }
