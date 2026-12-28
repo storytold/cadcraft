@@ -209,6 +209,9 @@ struct Cull<'a> {
     win: Option<Bounds2>,
     /// The block bounds measured so far, for the drawing `d` (unchanged while it is built).
     blocks: std::cell::RefCell<cadcraft_doc::BlockBoundsCache<'a>>,
+    /// The room the dimensions in blocks take past the block bounds ([`dimension_room`]), measured
+    /// so far for `d`.
+    room: std::cell::RefCell<DimensionRoom>,
     /// Whether some linetype of `d` has text or shapes: without one (and without a plot style
     /// that may draw past a box) no object needs a check for its decorations.
     decorated_linetypes: bool,
@@ -420,6 +423,7 @@ impl<'a> Cull<'a> {
             d,
             win,
             blocks: std::cell::RefCell::new(Default::default()),
+            room: std::cell::RefCell::new(Default::default()),
             decorated_linetypes,
             kept: None,
         }
@@ -1053,7 +1057,7 @@ mod update;
 mod viewports;
 
 pub use dim_block::dim_block_entities;
-pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
+pub use dim_draw::{DimensionRoom, dim_text, dimension_in, dimension_in_space, dimension_past_its_box, dimension_room};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, Tone, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{
     Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,

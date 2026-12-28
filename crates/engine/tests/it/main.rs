@@ -154,6 +154,7 @@ mod layer_merge_delete;
 mod layer_name_control_chars;
 mod layer_state_cmdline;
 mod layer_state_rename;
+mod layer_walk;
 mod layerp_counts_layer_changes;
 mod layerp_deleted_layer;
 mod layerp_renamed_layer;
