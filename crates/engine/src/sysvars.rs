@@ -53,6 +53,8 @@ const SESSION_VARS: &[&str] = &[
     "SELECTIONCYCLING",
     "SELECTSIMILARMODE",
     "OBJECTISOLATIONMODE",
+    // Computed from the three frame variables, so the header never holds it.
+    "FRAME",
     "QPMODE",
     "HIGHLIGHT",
     "SELECTIONEFFECT",
@@ -85,6 +87,7 @@ const SESSION_VARS: &[&str] = &[
     "MAXARRAY",
     "ZOOMFACTOR",
     "ZOOMWHEEL",
+    "ZOOMONOPEN",
     "MEASUREINIT",
     "LASTPOINT",
     "AREA",
@@ -99,6 +102,20 @@ const SESSION_VARS: &[&str] = &[
     "TEXTEVAL",
     "POPUPS",
 ];
+
+/// The variables FRAME reads and sets together: clipped references, raster images and wipeouts.
+pub(crate) const FRAME_VARS: [&str; 3] = ["XCLIPFRAME", "IMAGEFRAME", "WIPEOUTFRAME"];
+
+/// What FRAME shows when the variables of [`FRAME_VARS`] differ.
+pub(crate) const FRAME_MIXED: i64 = 3;
+
+/// FRAME: the value the variables of [`FRAME_VARS`] share (0 hidden, 1 shown and plotted, 2 shown
+/// but not plotted), else [`FRAME_MIXED`].
+fn frame(s: &Session) -> Option<i64> {
+    let [clip, image, wipeout] = FRAME_VARS.map(|n| table::get(s, n).and_then(|v| v.as_i64()));
+    let shared = clip.filter(|v| (0..=2).contains(v) && image == clip && wipeout == clip);
+    s.doc().ok().map(|_| shared.unwrap_or(FRAME_MIXED))
+}
 
 /// The DIMASSOC mode DIMASO turned off, kept in the drawing's header so undo restores it.
 /// `CADCRAFT_` names are not listed by SYSVARS and no file writes this one.
@@ -188,6 +205,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "SELECTSIMILARMODE" => json!(st.selectsimilarmode),
         // Isolation is temporary: hidden objects show again when the drawing is reopened.
         "OBJECTISOLATIONMODE" => json!(0),
+        "FRAME" => json!(frame(s)?),
         "QPMODE" => json!(i32::from(st.qpmode)),
         "HIGHLIGHT" => json!(i32::from(st.highlight)),
         "SELECTIONEFFECT" => json!(st.selectioneffect),
@@ -220,6 +238,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "MAXARRAY" => json!(st.maxarray),
         "ZOOMFACTOR" => json!(st.zoomfactor),
         "ZOOMWHEEL" => json!(i32::from(st.zoomwheel)),
+        "ZOOMONOPEN" => json!(i32::from(st.zoom_on_open)),
         "MEASUREINIT" => json!(i32::from(st.measureinit)),
         "LASTPOINT" => {
             let p = s.last_point3();
@@ -461,6 +480,15 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             st.polaraddang = parse_angle_list(&text).ok_or_else(bad)?;
         }
         "POLARDIST" => st.polardist = as_f64(v).filter(|d| *d >= 0.0 && *d < 1e12).ok_or_else(bad)?,
+        // FRAME_MIXED only reports that the three differ: given as a value, it changes nothing.
+        "FRAME" => match table::int_value(v).filter(|i| !v.is_boolean() && (0..=FRAME_MIXED).contains(i)).ok_or_else(bad)? {
+            FRAME_MIXED => {}
+            mode => {
+                for n in FRAME_VARS {
+                    set(s, n, &json!(mode))?;
+                }
+            }
+        },
         "SNAPTYPE" => st.polarsnap = as_i(v).filter(|b| (0..=1).contains(b)).ok_or_else(bad)? == 1,
         "AUTOSNAP" => {
             let bits = as_i(v).filter(|b| (0..=63).contains(b)).ok_or_else(bad)?;
@@ -534,6 +562,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "MAXARRAY" => st.maxarray = as_f64(v).ok_or_else(bad)?.clamp(100.0, 10_000_000.0) as u64,
         "ZOOMFACTOR" => st.zoomfactor = as_i(v).filter(|z| (3..=100).contains(z)).ok_or_else(bad)? as u32,
         "ZOOMWHEEL" => st.zoomwheel = small(v, 1).ok_or_else(bad)? == 1,
+        "ZOOMONOPEN" => st.zoom_on_open = small(v, 1).ok_or_else(bad)? == 1,
         "MEASUREINIT" => st.measureinit = small(v, 1).ok_or_else(bad)? == 1,
         "FONTALT" => cadcraft_fonts::ttf::set_font_alt(v.as_str().ok_or_else(bad)?),
         "FONTFALLBACK" => cadcraft_fonts::ttf::set_fallback_fonts(v.as_str().ok_or_else(bad)?),

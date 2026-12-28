@@ -352,7 +352,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     }
 }
 
-/// Files tab: save format and default version, new-drawing units, autosave interval and autosave file location; edits accumulate in `changes`.
+/// Open and Save preferences. Changes are applied by the OPTIONS command.
 fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     grid(ui, "options_files", |ui| {
         save_format_row(ui, app, changes);
@@ -366,6 +366,12 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         backup_row(ui, changes);
         ui.end_row();
         savefile_row(ui, changes);
+        ui.end_row();
+        ui.label(crate::tl!("Model space"));
+        let mut fit = app.session.settings.zoom_on_open;
+        if ui.checkbox(&mut fit, crate::tl!("Zoom to model extents on open")).changed() {
+            changes.insert("ZOOMONOPEN".into(), json!(i32::from(fit)));
+        }
         ui.end_row();
         proxy_row(ui, app, changes);
         ui.end_row();

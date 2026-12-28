@@ -1170,6 +1170,26 @@ fn wipeout_json_and_command_line() {
     assert_eq!(s.doc().unwrap().header.i64("WIPEOUTFRAME", 0), 1);
 }
 
+#[test]
+fn wipeout_can_use_a_locked_polyline_only_if_it_keeps_it() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({"name": "KEEP"})).unwrap();
+    s.execute("layer.current", &json!({"name": "KEEP"})).unwrap();
+    let source = h(&s.execute("rectang", &json!({"p1": [0, 0], "p2": [10, 10]})).unwrap());
+    s.execute("layer.current", &json!({"name": "0"})).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": true})).unwrap();
+
+    assert!(s.execute("wipeout", &json!({"handle": source, "erase": true})).is_err());
+    assert_eq!(kinds(&s), ["Polyline"]);
+
+    s.cmdline("wipeout p 5,0 y").unwrap();
+    assert_eq!(kinds(&s), ["Polyline"]);
+    // The erase question stays open so the same pick can still supply the outline.
+    s.cmdline("n").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(kinds(&s), ["Polyline", "Wipeout"]);
+}
+
 // ---------------- XLINE ----------------
 
 fn xline_dir(k: &EntityKind) -> (Vec2, Vec2) {
