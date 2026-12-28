@@ -139,6 +139,31 @@ fn a_mirrored_hatchs_boundary_keeps_its_world_height() {
     assert_eq!(e.common.extrusion.z.signum() * p.elevation, -300.0);
 }
 
+/// HATCHEDIT's recreated boundary lies where the hatch does, whichever way the hatch faces and
+/// linked to it or not.
+#[test]
+fn a_boundary_recreated_by_hatchedit_keeps_the_hatch_height() {
+    let mut s = Session::new();
+    let r = rect(&mut s, [0.0, 0.0], [4.0, 2.0]);
+    let h = handle(&s.execute("hatch", &json!({ "handles": [r] })).unwrap());
+    let id = Handle::parse_hex(&h).unwrap();
+    for (normal, link) in [(1.0, false), (1.0, true), (-1.0, false), (-1.0, true)] {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(id, |e| {
+                e.common.extrusion = cadcraft_engine::geom::Vec3::new(0.0, 0.0, normal);
+                if let EntityKind::Hatch(x) = &mut e.kind {
+                    x.elevation = 300.0;
+                }
+            })
+            .unwrap();
+        let v = s.execute("hatchedit", &json!({ "handles": [h.clone()], "recreate": "polyline", "associate": link })).unwrap();
+        let new = Handle::parse_hex(&handles(&v)[0]).unwrap();
+        let facing = s.doc().unwrap().entity(new).unwrap().common.extrusion.z.signum();
+        assert_eq!(facing * poly(&s, &new.hex()).elevation, normal * 300.0, "normal {normal}, linked {link}");
+    }
+}
+
 #[test]
 fn refuses_a_hatch_in_another_space_and_adds_nothing() {
     let mut s = Session::new();

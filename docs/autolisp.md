@@ -16,6 +16,10 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
   APPLOAD loaded is found again by its name, also on the web where there is no file system.
 - **`(defun c:NAME …)`** defines a command: type `NAME` at the command line. Built-in commands
   keep their names.
+- **A shortcut for a command.** Tools ▸ Customize ▸ Keyboard Shortcuts... lists the commands the
+  drawing's LISP defines and gives them keys (JSON: `ui.shortcuts {"set": {"c:name": "F4"}}`). The
+  shortcut is kept with the preferences; in a drawing that does not define the command, the key only
+  says so. To have it in every drawing, load the file at startup.
 - **At the command line**, `(expression)` evaluates and shows the value, and `!variable` shows a
   variable. Space types a space while a `(...)` expression is open, and Space or Enter after its
   closing parenthesis evaluates it. Typed at a command's prompt (not a free-text one), an
@@ -90,7 +94,7 @@ reached", malformed source is a reader error, and every built-in checks its argu
   vl-symbol-name vl-symbol-value vl-filename-base vl-filename-extension vl-filename-directory`
 - **Strings, more:** `vl-string-position vl-string-elt vl-string-mismatch`
 - **Numbers, more:** `boole`
-- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates)
+- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates, except that a circle, arc, solid or trace in a tilted plane lists group 10 to 13 in that plane's own coordinates, with its normal in group 210 (an arc's groups 50 and 51 are angles in that plane too; one facing straight down also lists its centre, its normal and its angles that way, as a saved file has them))
 - **Curves:** `vlax-curve-getStartParam vlax-curve-getEndParam vlax-curve-getStartPoint
   vlax-curve-getEndPoint vlax-curve-getDistAtParam vlax-curve-getParamAtDist
   vlax-curve-getPointAtParam vlax-curve-getPointAtDist vlax-curve-getParamAtPoint
@@ -106,14 +110,19 @@ reached", malformed source is a reader error, and every built-in checks its argu
   read-char write-char findfile`
 - **Menus and status line:** `grtext` shows nothing (there is no status line or screen-menu box)
   and returns its text. `menucmd` returns nil for menu actions, which have no menu to act on;
-  `"M=text"` returns the text, but a DIESEL expression (`$(...)`) is not evaluated yet: it returns
-  nil and says so on the command line.
+  `"M=text"` returns the text with its DIESEL expressions (`$(getvar,clayer)`) evaluated. A mistake
+  is marked in the text: `$?` (a missing parenthesis or quote), `$(name,??)` (wrong arguments),
+  `$(name)??` (no such function) or `$(++)` (the text or its value is over 16 KiB, or it calls too much). On the web the clock (`$(getvar,date)`,
+  `$(edtime,0,...)`) is not available and gives the mark for wrong arguments.
 - **Files and folders:** `vl-file-copy` (never over an existing file; appends with its third
   argument) `vl-file-delete vl-file-rename vl-file-size vl-file-systime` (local time: 7 elements on Windows,
   8 with milliseconds elsewhere) `vl-file-directory-p vl-directory-files` (sorted) `vl-mkdir`. On the web, where there is no
   file system, they answer nil.
 - **Environment:** `getenv setenv`. What `setenv` sets lasts while CADCraft runs; `getenv` falls
-  back to the operating system's variables.
+  back to the operating system's variables. Under [automation roots](mcp.md#confining-file-access)
+  `getenv` never reads the system: it answers only what `setenv` set under them in the same
+  session, else nil. Those values are kept apart from the ones set without roots and last as long as
+  that session.
 - **Object snaps:** `osnap` (`"_end,_mid"`, the same names as at a prompt), within the aperture.
 - **Names:** `getcname` (`"line"` gives `"_LINE"`, `"_line"` gives `"LINE"`), `snvalid`,
   `atoms-family`
@@ -145,6 +154,11 @@ it keeps them and their values. `entlast` and `entnext` see every change a routi
 own `entmake`, `entmod` and `entdel` included. `(getvar "HANDSEED")` is the next handle the
 drawing gives out, in hex.
 
+`entmake` and `entmod` take a group 6 linetype only when it is ByLayer, ByBlock or a linetype
+the drawing has, and answer nil otherwise: load a linetype before naming it. This includes
+`(entmake (entget e))` of an entity whose linetype the drawing has no record of. `entmod` still
+takes a list that keeps the entity's current linetype.
+
 Extended data (xdata) is the `-3` group, as in AutoCAD. `(entget ename '("APP" "PE_*"))` adds
 `(-3 ("APP" (1000 . "text") (1070 . 3) (1040 . 2.5) (1010 x y z) (1005 . "2A") …) …)` for the
 applications whose names match (any case, `wcmatch` wildcards; `'("*")` lists every
@@ -155,7 +169,24 @@ which replaces the data of the applications it names and removes one listed with
 in a file (`entmod` and `entmake` answer nil to a bad `-3`). Data the drawing writes from its
 own model is refused the same way: `ACAD` on a dimension, and on a leader an `ACAD` run with a
 `DSTYLE` list (`(1000 . "DSTYLE") (1002 . "{") …`), which holds the dimension-style overrides;
-the rest of a leader's `ACAD` data can be set and is kept. `(regapp "APP")` returns the name
+the rest of a leader's `ACAD` data can be set and is kept. On a hatch, `entmod` answers nil
+to a `-3` group that would add, change or remove `CADCRAFT_HATCH_FROZEN` (the frozen layers it
+is traced without). A hatch's list holds its pattern lines (group 78 and the 53, 43 to 46, 79
+and 49 groups after it) as they are drawn, at the scale and angle of the list. `entmod` of a
+list that still holds the hatch's own lines keeps the hatch's pattern, so a new scale (41) or
+angle (52) changes the drawn lines and another pattern name (2) takes that pattern's lines, as
+HATCHEDIT does (a name that no library, loaded file or other hatch of the drawing defines is a
+new name for the hatch's lines); a list with other lines, and any list given to `entmake`, is
+drawn with the lines it holds. After such a change the hatch is written with other lines than
+the list has, so call `entget` again before the next `entmod` of that hatch: given the old list
+once more, `entmod` draws the lines in it. A hatch's list doesn't hold the objects its loops
+were made from, so `entmod` keeps them while the list leaves the hatch associative (71), every
+loop with its outline and role (92) and the elevation it had; a list that changes any of those
+leaves the hatch not associative. A hatch made by `entmake` is not associative either. A
+multileader's list names no multileader style, text style or block and holds no attribute
+values, so `entmod` keeps the ones the multileader has; it answers nil when the list gives a
+handle for one (340, 341, 343 or 344) that `entget` did not, turns block content
+on (296), or leaves the context, a leader or a leader line unclosed (301, 303, 305). `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.
@@ -179,6 +210,21 @@ name makes an anonymous block, named when it ends. A BLOCK while a definition is
 xref (flag 4), an invalid name, a block that inserts itself and a block being edited in place
 (REFEDIT) return nil. A definition stays open across routines until ENDBLK, but a routine that
 fails drops the one it began.
+
+`entmake` of a STYLE list adds a text style and returns the list: 2 name, 70 flags (4 vertical),
+40 height, 41 width factor, 50 oblique angle (radians, like every angle in a list), 71 generation
+flags (2 backwards, 4 upside down), 3 font file and 4 big font. Without a font file it takes the
+typeface of the `ACAD` xdata of a `-3` group (as AutoCAD stores a TrueType style), else the
+default font; `AcadAnnotative` xdata in the `-3` group sets the annotative flag. Dimensions that
+use the style's name are redrawn, as when STYLE makes it. It returns nil and changes nothing for
+a missing group 70 or a name that is empty, invalid or already in use (any case); a shape-file
+record (70 bit 1); a height below 0, a width factor not above 0 or above 100, or an oblique
+angle that is beyond ±85° (STYLE's limits) once it is wrapped to -180° to 180° (a slant of 345°,
+as a file may hold it, is -15°, and the style keeps -15°; the list returned is the one given,
+and any whole number of turns is wrapped, so a number typed in degrees by mistake is read as
+radians), or a value that isn't finite; a number in group 2, 3 or 4 or
+text in a numeric group; a `-3` group that is bad or names an application other than `ACAD` and
+`AcadAnnotative`; and a drawing that holds 100,000 text styles.
 
 An INSERT in the drawing (not one inside a block definition) has its attributes as records
 after it, and `entnext` reaches them: from the block reference to its first ATTRIB, from an
@@ -207,13 +253,18 @@ most 65,536 such names at once; at the limit `entnext` gives no new one (nil) un
 and make room.
 
 Non-graphic objects (the named object dictionary and its dictionaries, layouts, table records)
-are listed as a DXF file of the drawing holds them, pointers as entity names and group 5 (105 for a DIMSTYLE) as the
-object's own name. An object read from a file keeps that file's handle as its name, so
+are listed as a DXF file of the drawing holds them, pointers as entity names, group 5 (105 for a DIMSTYLE) as the
+object's own name, and the angles of a text style, view or viewport in radians, as `entmake` reads them. Versions up to
+0.22.1 listed these records' groups 50 and 51 (a text style's oblique angle, a view's twist, a
+viewport's snap and twist angles) in degrees as the file holds them, so a script written for
+that output reads a 30° twist as 0.52 now. To run on both, convert degrees with
+`(* a (/ pi 180.0))` where the list is the old one, which a script can tell by reading a record
+whose angle it knows (a view it made with `entmake`, say). Other records are listed as before. An object read from a file keeps that file's handle as its name, so
 `(handent "112C")` with a layer's handle from the file finds it; one the file didn't have gets a
 name of its own (from `7F00000000000000` up). The names of table records, blocks, the named
 object dictionary and its dictionaries' entries stay the same while the drawing is open, also
 when it changes; an object deeper down (an entry of a dictionary inside those) keeps its name
-only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` and `entmake` don't take them.
+only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` doesn't take them, and `entmake` takes only a STYLE list (above), not another table record.
 
 ## Testing against the corpus
 

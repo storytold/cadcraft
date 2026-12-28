@@ -144,8 +144,8 @@ impl Tokens {
         axis_x: Color32::from_rgb(0x56, 0x28, 0x29),
         axis_y: Color32::from_rgb(0x28, 0x4a, 0x2e),
         text: Color32::from_rgb(0xd7, 0xdb, 0xe0),
-        text_dim: Color32::from_rgb(0xa3, 0xaa, 0xb4),
-        text_faint: Color32::from_rgb(0x87, 0x8d, 0x96),
+        text_dim: Color32::from_rgb(0xbc, 0xc3, 0xcc),
+        text_faint: Color32::from_rgb(0xad, 0xb4, 0xbe),
         icon: Color32::from_rgb(0xcf, 0xd4, 0xdb),
         icon_accent: Color32::from_rgb(0x4f, 0xa3, 0xf7),
         icon_point: Color32::from_rgb(0xf0, 0x7a, 0x3a),
@@ -222,6 +222,27 @@ impl Tokens {
         CANVAS.with(Cell::get).over(Tokens::of(active()))
     }
 
+    /// A fainter `canvas_ink` for graphics aids on the drawing area (extension lines, the unit
+    /// circle of SCALE's reLative option): it follows the model background like `canvas_ink`
+    /// does, which `text_dim` and `text_faint` (colours for text on panels) do not.
+    pub fn canvas_ink_faint(&self) -> Color32 {
+        mix(self.canvas, self.canvas_ink, 0.8)
+    }
+
+    /// The ink and the fainter ink for graphics aids drawn over `surface`: the model background,
+    /// or the sheet on a layout tab (as the crosshair takes its ink from the surface under it).
+    pub fn aids_over(&self, surface: Color32) -> (Color32, Color32) {
+        let t = self.with_model_background(surface);
+        (t.canvas_ink, t.canvas_ink_faint())
+    }
+
+    /// The ink and the fainter ink for graphics aids over the grey surround of a layout tab's
+    /// sheet ([`SHEET_SURROUND`], the same in both themes). The sheet's dark ink is 1.1:1 on it and
+    /// the usual light ink gives the fainter one only 2.5:1, so these are white and a mix of it.
+    pub fn aids_over_sheet_surround() -> (Color32, Color32) {
+        (Color32::WHITE, mix(SHEET_SURROUND, Color32::WHITE, 0.75))
+    }
+
     /// These tokens with `bg` as the model-space background: the grid, axes, crosshair and the
     /// lines drawn on the drawing area are recomputed to stay visible on it.
     pub fn with_model_background(self, bg: Color32) -> Tokens {
@@ -239,6 +260,9 @@ impl Tokens {
         }
     }
 }
+
+/// The grey a layout tab paints around its sheet.
+pub(crate) const SHEET_SURROUND: Color32 = Color32::from_rgb(0x50, 0x57, 0x63);
 
 /// The thin crosshair and pickbox contrast with the surface under their centre.
 pub(crate) fn crosshair_color(background: Color32) -> Color32 {
@@ -329,6 +353,16 @@ pub fn ui_fonts() -> craft_ui::fonts::UiFonts<'static> {
     craft_ui::fonts::UiFonts::new(&I18N_SCRIPTS).craft_faces(craft_embedded_faces())
 }
 
+/// Registers the fetcher used by the web build's on-demand interface font stack
+/// (`served_faces`). Call before the first frame.
+#[cfg(target_arch = "wasm32")]
+pub fn set_font_fetcher(fetcher: std::sync::Arc<dyn craft_ui::fonts::FontFetcher>) {
+    let _ = WEB_FONT_FETCHER.set(fetcher);
+}
+
+#[cfg(target_arch = "wasm32")]
+static WEB_FONT_FETCHER: std::sync::OnceLock<std::sync::Arc<dyn craft_ui::fonts::FontFetcher>> = std::sync::OnceLock::new();
+
 fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
     static FACES: std::sync::OnceLock<Vec<craft_ui::fonts::EmbeddedFace>> = std::sync::OnceLock::new();
     FACES.get_or_init(|| {
@@ -336,14 +370,87 @@ fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
     })
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn web_ui_fonts<'a>(
+    language: &str,
+    served: &'a [craft_fonts_build::ServedFace],
+    fetcher: Option<std::sync::Arc<dyn craft_ui::fonts::FontFetcher>>,
+) -> craft_ui::fonts::UiFonts<'a> {
+    let fonts = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts)
+        .craft_faces(craft_embedded_faces())
+        .on_demand(std::sync::Arc::new(craft_ui::fonts::NoCandidates))
+        .served_faces(served)
+        .family(craft_ui::fonts::Family::monospace())
+        .ui_language(language);
+    match fetcher {
+        Some(fetcher) => fonts.fetcher(fetcher),
+        None => fonts,
+    }
+}
 /// Builds the font stack with the system UI face first in Proportional when available.
 /// Monospace keeps Hack first, followed by the same system face.
 fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
-    let mut stack = ui_fonts().ui_language(language).stack();
+    #[cfg(target_arch = "wasm32")]
+    let stack = web_ui_fonts(language, cadcraft_fonts::SERVED_FONTS, WEB_FONT_FETCHER.get().cloned()).stack();
+    #[cfg(not(target_arch = "wasm32"))]
+    let stack = ui_fonts().ui_language(language).stack();
+    #[cfg(not(target_arch = "wasm32"))]
+    let installed_han = installed_han_face(language);
+    #[cfg(target_arch = "wasm32")]
+    let installed_han = None;
+    finish_font_stack(stack, language, installed_han, &embedded_han_faces())
+}
+
+/// The names, in the stack, of the embedded faces that draw Han characters (the Japanese faces are
+/// tagged `Jpan`, which craft-ui treats as covering Han).
+fn embedded_han_faces() -> Vec<String> {
+    cadcraft_fonts::CRAFT_FONTS
+        .iter()
+        .filter(|f| f.scripts.iter().any(|s| matches!(*s, "Jpan" | "Hans" | "Hant" | "Hant-HK")))
+        .map(|f| format!("{} {}", f.family, f.style))
+        .collect()
+}
+
+/// The installed Chinese face for the zh and zh-TW interfaces, none for the others: the face
+/// [`cjk_face_for`] picks (the right one of a collection), read once.
+#[cfg(not(target_arch = "wasm32"))]
+fn installed_han_face(language: &str) -> Option<egui::FontData> {
+    if !language.starts_with("zh") {
+        return None;
+    }
+    cjk_face_for(language).map(|face| egui::FontData::from_blob(face.bytes.clone(), face.index))
+}
+
+/// The rest of [`build_font_stack`] on a stack `craft-ui` built from the embedded faces:
+/// `installed_han` is the installed Chinese face for `language`, when there is one, and
+/// `embedded_han` the names of the embedded faces that also draw Han. Split out so a test can give
+/// it synthetic embedded and installed faces.
+fn finish_font_stack(
+    mut stack: craft_ui::fonts::Stack,
+    language: &str,
+    installed_han: Option<egui::FontData>,
+    embedded_han: &[String],
+) -> craft_ui::fonts::Stack {
     let defaults = craft_ui::fonts::deflated_default_definitions();
     let proportional = craft_ui::fonts::FontRef::proportional();
     let monospace = craft_ui::fonts::FontRef::monospace();
 
+    // The Chinese interfaces draw Han with the installed Chinese face, not the embedded Japanese
+    // ones: egui only asks the on-demand loader for a character no face of the chain has, and the
+    // Japanese faces have most of them. It goes ahead of the first embedded face that draws Han, so
+    // the Latin faces before them still draw Latin. Without an embedded Han face nothing is
+    // inserted: the loader then supplies the Han characters itself.
+    if language.starts_with("zh")
+        && let Some(mut data) = installed_han
+    {
+        // Like the loader's faces: Han sits on the Latin baseline.
+        data.tweak.set_baseline_fallback(true);
+        for family in [&proportional, &monospace] {
+            if let Some(at) = stack.chain(family).iter().position(|name| embedded_han.contains(name)) {
+                stack.insert(family, at, "system-han", data.clone());
+            }
+        }
+    }
     // Append cross-family fallbacks for shortcut symbols (⇧) and Greek (Δ).
     if let Some(hack) = defaults.font_data.get("Hack") {
         stack.insert(&proportional, usize::MAX, "Hack", (**hack).clone());
@@ -391,6 +498,15 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
         {
             for family in [&proportional, &monospace] {
                 stack.insert(family, usize::MAX, "system-bangla", data.clone());
+            }
+        }
+        // The validated Thai face, for the same reason. Thai names in other interfaces come
+        // from the on-demand loader.
+        if language == "th"
+            && let Some(data) = thai_font().and_then(cached_font_data)
+        {
+            for family in [&proportional, &monospace] {
+                stack.insert(family, usize::MAX, "system-thai", data.clone());
             }
         }
         // Install the validated Hebrew face in every interface so `can_show("he")` and the
@@ -589,37 +705,123 @@ fn installed<'a>(candidates: &'a [&'a str]) -> impl Iterator<Item = std::path::P
     direct.chain(by_stem)
 }
 
-/// An installed font with Chinese characters, for the Chinese interface; fonts are never bundled
-/// (only looked for where the OS or common packages put them). Checked once.
-pub fn cjk_font() -> Option<&'static std::path::Path> {
+/// Installed-font candidates with Chinese characters, in preference order for the interface's
+/// script: a Traditional Chinese interface takes the Traditional faces first (JhengHei before
+/// YaHei, the TC OTF before the SC one), with the Simplified faces after them as fallbacks, so
+/// a system with only one script still shows Chinese. Every other interface keeps the original
+/// Simplified candidate list unchanged — but note the face taken from a collection on that list
+/// does change (see [`cjk_face_index`]): on Linux, `NotoSansCJK-Regular.ttc` now yields its SC
+/// face instead of index 0's JP face. That is a deliberate improvement (Simplified glyph shapes
+/// for a Simplified interface), not an accident of the Traditional support.
+#[cfg(not(target_arch = "wasm32"))]
+fn cjk_candidates(traditional: bool) -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        if traditional {
+            &[
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/Hiragino Sans CNS.ttc",
+                "/System/Library/Fonts/STHeiti Light.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+        } else {
+            &["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Light.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]
+        }
+    } else if cfg!(windows) {
+        if traditional {
+            &[
+                // Microsoft JhengHei / MingLiU: the Traditional Chinese faces on a Taiwan
+                // Windows install, ahead of YaHei / SimSun when both are present.
+                "C:\\Windows\\Fonts\\msjh.ttc",
+                "C:\\Windows\\Fonts\\msjh.ttf",
+                "C:\\Windows\\Fonts\\mingliu.ttc",
+                "C:\\Windows\\Fonts\\msyh.ttc",
+                "C:\\Windows\\Fonts\\msyh.ttf",
+                "C:\\Windows\\Fonts\\simsun.ttc",
+            ]
+        } else {
+            &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msyh.ttf", "C:\\Windows\\Fonts\\simsun.ttc"]
+        }
+    } else if traditional {
+        &[
+            "/usr/share/fonts/opentype/noto/NotoSansCJKtc-Regular.otf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        ]
+    } else {
+        &[
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        ]
+    }
+}
+
+/// Which face of a CJK collection serves the interface script, by name: a collection such as
+/// NotoSansCJK-Regular.ttc holds JP/KR/SC/TC/HK faces and PingFang.ttc SC/TC/HK, so index 0 is
+/// another region's glyph shapes. `names` holds every name record of each face
+/// ([`cadcraft_fonts::ttf::Face::family_names`]), and all of them are matched: a face localises
+/// its name, so Microsoft JhengHei's first record reads 微軟正黑體 and only a later one
+/// "Microsoft JhengHei" — matching the first record alone would miss it. Names are compared
+/// normalised (lowercase, spaces/hyphens/underscores removed), so raw and pre-normalised
+/// records both work. `None` when no face names the script (a plain font file, or a collection
+/// of one script), leaving the first face.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn cjk_face_index(names: &[Vec<String>], traditional: bool) -> Option<usize> {
+    let markers: &[&str] = if traditional {
+        &["cjktc", "sanstc", "cns", "jhenghei", "mingliu", "pingfangtc", "heititc", "微軟正黑體", "細明體"]
+    } else {
+        &["cjksc", "sanssc", "sansgb", "yahei", "simsun", "pingfangsc", "heitisc", "微軟雅黑", "宋体"]
+    };
+    let norm = |s: &str| s.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect::<String>();
+    names.iter().position(|face| face.iter().any(|name| markers.iter().any(|m| norm(name).contains(m))))
+}
+
+/// The face of a CJK font file for the interface script ([`cjk_face_index`]), else its first.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn cjk_face(bytes: std::sync::Arc<Vec<u8>>, traditional: bool) -> Option<cadcraft_fonts::ttf::Face> {
+    let faces = cadcraft_fonts::ttf::faces(&bytes);
+    let names: Vec<Vec<String>> = faces.iter().map(|f| f.family_names()).collect();
+    let index = cjk_face_index(&names, traditional).unwrap_or(0);
+    faces.into_iter().nth(index)
+}
+
+/// An installed face with Chinese characters for `language`'s script: the Traditional Chinese
+/// interface prefers Traditional faces ([`cjk_candidates`]) and, inside a collection, the
+/// Traditional regional face. Fonts are never bundled (only looked for where the OS or common
+/// packages put them). Each script's answer is checked once and cached, so capability checks
+/// and `install_fonts` observe the same face.
+pub fn cjk_face_for(language: &str) -> Option<&'static cadcraft_fonts::ttf::Face> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-        FOUND
+        static SIMPLIFIED: std::sync::OnceLock<Option<cadcraft_fonts::ttf::Face>> = std::sync::OnceLock::new();
+        static TRADITIONAL: std::sync::OnceLock<Option<cadcraft_fonts::ttf::Face>> = std::sync::OnceLock::new();
+        let traditional = language == "zh-TW";
+        let found = if traditional { &TRADITIONAL } else { &SIMPLIFIED };
+        found
             .get_or_init(|| {
-                let candidates: &[&str] = if cfg!(target_os = "macos") {
-                    &["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Light.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]
-                } else if cfg!(windows) {
-                    &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msyh.ttf", "C:\\Windows\\Fonts\\simsun.ttc"]
-                } else {
-                    &[
-                        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-                        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-                        "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
-                        "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
-                        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-                        "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
-                        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-                        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-                    ]
-                };
-                first_font(candidates)
+                installed(cjk_candidates(traditional))
+                    .find_map(|p| read_capped(&p, MAX_UI_FONT_BYTES).and_then(|bytes| cjk_face(std::sync::Arc::new(bytes), traditional)))
             })
-            .as_deref()
+            .as_ref()
     }
     #[cfg(target_arch = "wasm32")]
-    None
+    {
+        let _ = language;
+        None
+    }
 }
 
 /// An installed font with Arabic glyphs, for the العربية interface; fonts are never bundled
@@ -889,6 +1091,74 @@ pub fn shows_bangla(language: &str) -> bool {
     language == "bn" && can_show("bn")
 }
 
+/// The Thai letters, vowels and tone marks the Thai interface shows: its catalog and its own name.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn thai_letters() -> &'static std::collections::BTreeSet<char> {
+    static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
+    LETTERS.get_or_init(|| {
+        include_str!("i18n/th.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split('\t').nth(2))
+            .flat_map(str::chars)
+            .chain("ไทย".chars())
+            .filter(|c| ('\u{0e00}'..='\u{0e7f}').contains(c))
+            .collect()
+    })
+}
+
+/// Whether `face` has every Thai character the Thai interface shows (rejects malformed fonts and
+/// faces without Thai, such as a Latin-only file at a Thai font's usual path).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn covers_thai(face: &cadcraft_fonts::ttf::Face) -> bool {
+    thai_letters().iter().all(|c| face.has_glyph(*c))
+}
+
+/// An installed font with the Thai letters, for the ไทย interface, checked as [`bangla_font`] is.
+/// Checked once.
+pub fn thai_font() -> Option<&'static std::path::Path> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        FOUND
+            .get_or_init(|| {
+                let candidates: &[&str] = if cfg!(target_os = "macos") {
+                    &[
+                        "/System/Library/Fonts/Supplemental/Thonburi.ttc",
+                        "/System/Library/Fonts/Thonburi.ttc",
+                        "/System/Library/Fonts/Supplemental/Ayuthaya.ttf",
+                    ]
+                } else if cfg!(windows) {
+                    &["C:\\Windows\\Fonts\\LeelawUI.ttf", "C:\\Windows\\Fonts\\leelawad.ttf", "C:\\Windows\\Fonts\\tahoma.ttf"]
+                } else {
+                    &[
+                        "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
+                        "/usr/share/fonts/noto/NotoSansThai-Regular.ttf",
+                        "/usr/share/fonts/google-noto/NotoSansThai-Regular.ttf",
+                        "/usr/share/fonts/google-noto-vf/NotoSansThai[wdth,wght].ttf",
+                        "/usr/share/fonts/truetype/tlwg/Loma.ttf",
+                        "/usr/share/fonts/truetype/tlwg/Garuda.ttf",
+                    ]
+                };
+                let covers = |p: &std::path::Path| {
+                    read_capped(p, MAX_UI_FONT_BYTES)
+                        .and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().next())
+                        .is_some_and(|face| covers_thai(&face))
+                };
+                installed(candidates).find(|p| covers(p))
+            })
+            .as_deref()
+    }
+    #[cfg(target_arch = "wasm32")]
+    None
+}
+
+/// Whether the interface in `language` shows the Thai letters (ไทย in the language picker): only
+/// the Thai interface loads the validated Thai font, so only it does.
+pub fn shows_thai(language: &str) -> bool {
+    language == "th" && can_show("th")
+}
+
 /// The Hangul letters the Korean interface shows: its catalog and its own name.
 fn hangul_letters() -> &'static std::collections::BTreeSet<char> {
     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
@@ -914,23 +1184,18 @@ fn korean_face(bytes: std::sync::Arc<Vec<u8>>) -> Option<cadcraft_fonts::ttf::Fa
     cadcraft_fonts::ttf::faces(&bytes).into_iter().find(covers_hangul)
 }
 
-/// Whether the installed CJK font ([`cjk_font`]) or an embedded CJK face already shows Hangul (Noto
+/// Whether an installed CJK face ([`cjk_face_for`], either script's) or an embedded CJK face
+/// already shows Hangul (Noto
 /// Sans CJK, Microsoft YaHei, PingFang do). Only asked about Korean, so other interfaces never read
 /// the font. Checked once.
 pub fn cjk_covers_hangul() -> bool {
     static COVERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *COVERS.get_or_init(|| {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            // egui uses a collection's first face, and each letter from the first font with it.
-            let first_covers = |p: &std::path::Path| {
-                read_capped(p, MAX_UI_FONT_BYTES)
-                    .and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().next())
-                    .is_some_and(|face| covers_hangul(&face))
-            };
-            if cjk_font().is_some_and(first_covers) {
-                return true;
-            }
+        // The faces egui loads for Chinese, either script's: a system whose only CJK font is a
+        // Traditional one (JhengHei) covers Hangul just as a Simplified one does, and the
+        // regional face of a collection is the one that will actually render.
+        if ["zh", "zh-TW"].iter().any(|language| cjk_face_for(language).is_some_and(covers_hangul)) {
+            return true;
         }
         cadcraft_fonts::CRAFT_FONTS
             .iter()
@@ -1000,7 +1265,8 @@ pub fn shows_hangul(language: &str) -> bool {
 /// font with Hangul, العربية an installed Arabic font or the embedded Arabic face, Tiếng Việt a
 /// system interface font with its tone-marked letters ([`vietnamese_font`]), ქართული the
 /// embedded Georgian face, தமிழ் an installed Tamil font ([`tamil_font`]) or the embedded Tamil face,
-/// and বাংলা an installed Bangla font ([`bangla_font`]) or the embedded Bangla face.
+/// বাংলা an installed Bangla font ([`bangla_font`]) or the embedded Bangla face, and ไทย an
+/// installed Thai font ([`thai_font`]) or the embedded Thai face.
 pub fn can_show(language: &str) -> bool {
     match language {
         "ko" => shows_hangul("ko"),
@@ -1010,7 +1276,11 @@ pub fn can_show(language: &str) -> bool {
         "ka" => embedded_script("Geor"),
         "ta" => tamil_font().is_some() || embedded_script("Taml"),
         "bn" => bangla_font().is_some() || embedded_script("Beng"),
-        l if l.starts_with("zh") => cjk_font().is_some() || embedded_script("Hans") || embedded_script("Hant"),
+        "th" => thai_font().is_some() || embedded_script("Thai"),
+        // Traditional Chinese needs a Hant face (or an installed CJK font, which covers
+        // both scripts); a Hans-only embedded face lacks Traditional-only glyphs.
+        "zh-TW" => cjk_face_for("zh-TW").is_some() || embedded_script("Hant"),
+        l if l.starts_with("zh") => cjk_face_for(l).is_some() || embedded_script("Hans") || embedded_script("Hant"),
         _ => true,
     }
 }
@@ -1082,6 +1352,11 @@ pub fn apply(ctx: &egui::Context, theme: Theme, follow_system: bool) {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../fonts/tests/support/sfnt.rs"]
+mod sfnt_support;
+
+#[cfg(test)]
 mod tests {
 
     /// An empty font file found first doesn't hide a readable one after it: the CJK, Arabic and
@@ -1113,6 +1388,115 @@ mod tests {
         let only_found = |p: &Path| p.starts_with("/nix");
         assert_eq!(super::ui_font_choice(installed(), true, only_found), Some(PathBuf::from("/nix/store/x/DejaVuSans.ttf")));
         assert_eq!(super::ui_font_choice(installed(), true, |_| false), None);
+    }
+
+    /// WCAG 2.x contrast ratio of two opaque colours (1 to 21).
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
+        let lin = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |c: egui::Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+        let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// The text colours of the dark theme read at WCAG AA (4.5:1 for normal text) on the six
+    /// surfaces below: the panels, chrome, fields and lists (#4170). The dim and faint colours
+    /// stay below the main one, so the hierarchy remains.
+    #[test]
+    fn dark_theme_text_reads_at_aa_on_its_surfaces() {
+        let t = super::Tokens::DARK;
+        let surfaces = [
+            ("panel", t.panel),
+            ("chrome", t.chrome),
+            ("chrome_dark", t.chrome_dark),
+            ("field", t.field),
+            ("list_bg", t.list_bg),
+            ("list_row", t.list_row),
+        ];
+        let texts = [("text", t.text), ("text_dim", t.text_dim), ("text_faint", t.text_faint), ("warn", t.warn), ("cmd_keyword", t.cmd_keyword)];
+        let mut failing = Vec::new();
+        for (tn, tc) in texts {
+            for (sn, sc) in surfaces {
+                let ratio = contrast(tc, sc);
+                if ratio < 4.5 {
+                    failing.push(format!("{tn} on {sn}: {ratio:.2}:1"));
+                }
+            }
+        }
+        assert!(failing.is_empty(), "below 4.5:1: {failing:?}");
+        let on_panel = |c| contrast(c, t.panel);
+        assert!(on_panel(t.text) > on_panel(t.text_dim) && on_panel(t.text_dim) > on_panel(t.text_faint), "text, dim and faint stay in that order");
+    }
+
+    /// The numbers on the MTEXT editor's ruler are 8 pt text on `control`. `text_faint` reads
+    /// about 3.3:1 there in the dark theme, so the ruler draws them in `text` (#4170).
+    #[test]
+    fn ruler_labels_read_at_aa_on_control() {
+        for (name, t) in [("dark", super::Tokens::DARK), ("light", super::Tokens::LIGHT)] {
+            let ratio = contrast(t.text, t.control);
+            assert!(ratio >= 4.5, "{name}: text on control is {ratio:.2}:1");
+        }
+    }
+
+    /// Graphics aids drawn straight on the drawing area (grip dimension lines, extension lines,
+    /// the unit circle of SCALE's reLative option) keep 3:1 over the surface under them: the
+    /// theme's own model background, a white and a black model background, the sheet of a
+    /// layout tab and the grey around it (its own pair), in both themes. The dark theme's panel
+    /// text tokens (`text_dim`, `text_faint`) do not on a white surface. Mid-grey backgrounds are
+    /// not covered: `canvas_ink` itself is near 2:1 there.
+    #[test]
+    fn drawing_area_aids_keep_graphic_contrast_on_default_white_and_black_backgrounds_and_the_sheet() {
+        for (name, base) in [("dark", super::Tokens::DARK), ("light", super::Tokens::LIGHT)] {
+            let surfaces = [("default", base.canvas), ("white", egui::Color32::WHITE), ("black", egui::Color32::BLACK), ("sheet", base.paper)];
+            for (surface_name, surface) in surfaces {
+                let (ink, faint) = base.aids_over(surface);
+                for (inkname, c) in [("ink", ink), ("faint", faint)] {
+                    let ratio = contrast(c, surface);
+                    assert!(ratio >= 3.0, "{name} theme over {surface_name}: {inkname} is {ratio:.2}:1");
+                }
+                assert!(contrast(ink, surface) > contrast(faint, surface), "{name}/{surface_name}: faint stays fainter");
+            }
+            // The grey around a layout tab's sheet has its own pair.
+            let (ink, faint) = super::Tokens::aids_over_sheet_surround();
+            for (inkname, c) in [("ink", ink), ("faint", faint)] {
+                let ratio = contrast(c, super::SHEET_SURROUND);
+                assert!(ratio >= 3.0, "{name} theme over the sheet surround: {inkname} is {ratio:.2}:1");
+            }
+            assert!(contrast(ink, super::SHEET_SURROUND) > contrast(faint, super::SHEET_SURROUND));
+        }
+    }
+
+    /// COMPARE dims the whole view by painting the canvas colour at three quarters opacity over
+    /// it, the sheet and the grey around it included. The aids drawn over it (as on a drawing area
+    /// with no sheet) read at least as well as the colours they had before #4170 (`text_dim` and
+    /// `text_faint` of each theme), over the theme's default drawing area dimmed over the sheet
+    /// and over the grey around it.
+    #[test]
+    fn aids_over_a_dimmed_comparison_view_are_no_worse_than_the_colours_they_had() {
+        let dim = |c: egui::Color32, under: egui::Color32| {
+            let m = |a: u8, b: u8| (f32::from(a) * 0.75 + f32::from(b) * 0.25).round() as u8;
+            egui::Color32::from_rgb(m(c.r(), under.r()), m(c.g(), under.g()), m(c.b(), under.b()))
+        };
+        let rgb = egui::Color32::from_rgb;
+        // The theme's text_dim and text_faint before #4170.
+        for (name, base, old_ink, old_faint) in [
+            ("dark", super::Tokens::DARK, rgb(0xa3, 0xaa, 0xb4), rgb(0x87, 0x8d, 0x96)),
+            ("light", super::Tokens::LIGHT, rgb(0x47, 0x50, 0x5c), rgb(0x62, 0x6a, 0x76)),
+        ] {
+            let (ink, faint) = base.aids_over(base.canvas);
+            for (under_name, under) in [("sheet", base.paper), ("surround", super::SHEET_SURROUND)] {
+                let d = dim(base.canvas, under);
+                assert!(contrast(ink, d) >= contrast(old_ink, d), "{name}/{under_name}: ink {:.2} vs {:.2}", contrast(ink, d), contrast(old_ink, d));
+                assert!(
+                    contrast(faint, d) >= contrast(old_faint, d),
+                    "{name}/{under_name}: faint {:.2} vs {:.2}",
+                    contrast(faint, d),
+                    contrast(old_faint, d)
+                );
+            }
+        }
     }
 
     use cadcraft_fonts::CraftFont;
@@ -1207,6 +1591,21 @@ mod tests {
         }
     }
 
+    /// A Thai font counts only when its first face has every letter the interface shows: the
+    /// catalog's consonants, vowels and tone marks and the language's own name among them.
+    #[test]
+    fn thai_font_needs_every_letter_of_the_thai_interface() {
+        let letters = super::thai_letters();
+        assert!("ไทย".chars().chain(['ก', '้', 'ำ']).all(|c| letters.contains(&c)), "{letters:?}");
+        for bytes in [vec![], vec![0xff; 32]] {
+            assert!(cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).first().is_none_or(|f| !super::covers_thai(f)));
+        }
+        if let Some(path) = super::thai_font() {
+            let face = std::fs::read(path).ok().and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().next());
+            assert!(face.is_some_and(|f| super::covers_thai(&f)), "{}", path.display());
+        }
+    }
+
     /// A Tamil font counts only when its first face has every Tamil letter the interface shows:
     /// the catalog's letters, its two-part and pre-base vowel signs and the language's own name
     /// among them.
@@ -1280,6 +1679,50 @@ mod tests {
         });
     }
 
+    /// The installed CJK candidates lead with the interface script's faces: Traditional prefers
+    /// JhengHei / the TC OTF and keeps the Simplified faces as fallbacks, while the Simplified
+    /// list is the original one, with no Traditional-only files added.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn cjk_candidates_prefer_the_interface_script() {
+        let position = |candidates: &[&str], needle: &str| candidates.iter().position(|c| c.contains(needle));
+        let (traditional, simplified) = (super::cjk_candidates(true), super::cjk_candidates(false));
+        if cfg!(windows) {
+            assert!(position(traditional, "msjh") < position(traditional, "msyh"));
+            assert!(position(simplified, "msyh").is_some() && position(simplified, "msjh").is_none());
+        } else if cfg!(target_os = "macos") {
+            assert!(position(traditional, "CNS") < position(traditional, "GB"));
+            assert!(position(simplified, "GB").is_some() && position(simplified, "CNS").is_none());
+        } else {
+            assert!(position(traditional, "CJKtc") < position(traditional, "CJKsc"));
+            assert!(position(simplified, "CJKsc").is_some() && position(simplified, "CJKtc").is_none());
+        }
+    }
+
+    /// Inside a CJK collection the interface script's regional face is picked by name, not
+    /// index 0 (JP in NotoSansCJK-Regular.ttc); a file naming no region keeps its first face.
+    /// Every name record of a face is matched, not just the first: Microsoft JhengHei's first
+    /// record reads 微軟正黑體, and only a later one carries the Latin marker.
+    #[test]
+    fn cjk_face_index_picks_the_regional_face() {
+        let faces = |names: &[&[&str]]| names.iter().map(|face| face.iter().map(|n| n.to_string()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let noto = faces(&[&["Noto Sans CJK JP"], &["Noto Sans CJK KR"], &["Noto Sans CJK SC"], &["Noto Sans CJK TC"], &["Noto Sans CJK HK"]]);
+        assert_eq!(super::cjk_face_index(&noto, true), Some(3));
+        assert_eq!(super::cjk_face_index(&noto, false), Some(2));
+        let pingfang = faces(&[&["PingFang SC"], &["PingFang TC"], &["PingFang HK"]]);
+        assert_eq!(super::cjk_face_index(&pingfang, true), Some(1));
+        assert_eq!(super::cjk_face_index(&pingfang, false), Some(0));
+        // msjh.ttc-style records: the localised name first, the Latin name after it. The
+        // Traditional face is found through its later record (and its Chinese one), the
+        // Simplified face likewise, and neither script claims the other's face.
+        let microsoft = faces(&[&["微軟雅黑", "Microsoft YaHei"], &["微軟正黑體", "Microsoft JhengHei"]]);
+        assert_eq!(super::cjk_face_index(&microsoft, true), Some(1));
+        assert_eq!(super::cjk_face_index(&microsoft, false), Some(0));
+        assert_eq!(super::cjk_face_index(&faces(&[&["微軟正黑體", "Microsoft JhengHei"]]), true), Some(0));
+        assert_eq!(super::cjk_face_index(&faces(&[&["WenQuanYi Micro Hei"]]), true), None);
+        assert_eq!(super::cjk_face_index(&faces(&[&[]]), false), None);
+    }
+
     /// What the gate asks of the table: an embedded face of the script stands in for an installed
     /// font, which the web build never has. The default (no `CRAFT_FONTS_DIR`) table answers no,
     /// leaving the installed-font answer the gate had before.
@@ -1298,6 +1741,7 @@ mod tests {
         assert!(super::any_script(&[face("Noto Sans Tamil", &["Taml"])], "Taml") && !super::any_script(&faces, "Taml"));
         assert_eq!(super::can_show("ta"), super::tamil_font().is_some() || super::embedded_script("Taml"));
         assert_eq!(super::can_show("bn"), super::bangla_font().is_some() || super::embedded_script("Beng"));
+        assert_eq!(super::can_show("th"), super::thai_font().is_some() || super::embedded_script("Thai"));
         assert!(super::can_show("en") && super::can_show("uk"));
     }
 
@@ -1404,6 +1848,149 @@ mod tests {
                     }
                 }
             });
+        }
+    }
+
+    /// On-demand web UI fonts resolve Devanagari ("हिन्दी देवनागरी") and other Indic scripts
+    /// through `UiFonts::served_faces` without embedding them in the wasm binary.
+    #[test]
+    fn indic_text_resolves_via_served_faces() {
+        let served = |family: &'static str, scripts: &'static [&'static str], start: u32, end: u32| {
+            let coverage: &'static [u8] = Box::leak(craft_fonts_build::coverage::encode(&[(start, end)]).into_boxed_slice());
+            craft_fonts_build::ServedFace { family, style: "Regular", scripts, index: 0, url: "fonts/ui/test.ttf", size: 1, integrity: "", coverage }
+        };
+        let faces = [
+            served("Noto Sans Devanagari", &["Deva"], 0x0900, 0x097F),
+            served("Noto Sans Bengali", &["Beng"], 0x0980, 0x09FF),
+            served("Noto Sans Gurmukhi", &["Guru"], 0x0A00, 0x0A7F),
+            served("Noto Sans Gujarati", &["Gujr"], 0x0A80, 0x0AFF),
+            served("Noto Sans Oriya", &["Orya"], 0x0B00, 0x0B7F),
+            served("Noto Sans Telugu", &["Telu"], 0x0C00, 0x0C7F),
+            served("Noto Sans Kannada", &["Knda"], 0x0C80, 0x0CFF),
+            served("Noto Sans Malayalam", &["Mlym"], 0x0D00, 0x0D7F),
+        ];
+        let stack = super::web_ui_fonts("en", &faces, None).stack();
+        let prop = craft_ui::fonts::FontRef::proportional();
+        for c in "हिन्दी देवनागरी".chars().filter(|c| !c.is_whitespace()) {
+            let downloads = stack.downloads_for(&prop, c);
+            assert!(
+                downloads.iter().any(|f| f.family == "Noto Sans Devanagari"),
+                "Devanagari U+{:04X} did not resolve to Noto Sans Devanagari: {downloads:?}",
+                c as u32
+            );
+        }
+        for (sample, expected) in [
+            ('ব', "Noto Sans Bengali"),
+            ('ਪ', "Noto Sans Gurmukhi"),
+            ('ગ', "Noto Sans Gujarati"),
+            ('ଓ', "Noto Sans Oriya"),
+            ('త', "Noto Sans Telugu"),
+            ('ಕ', "Noto Sans Kannada"),
+            ('മ', "Noto Sans Malayalam"),
+        ] {
+            let downloads = stack.downloads_for(&prop, sample);
+            assert!(downloads.iter().any(|f| f.family == expected), "Indic U+{:04X} did not resolve to {expected}: {downloads:?}", sample as u32);
+        }
+    }
+    /// Han characters that a Japanese face and a Chinese face both draw, in code point order.
+    const SHARED_HAN: [char; 4] = ['\u{5236}', '\u{5716}', '\u{590D}', '\u{5C64}'];
+
+    /// A synthetic font with one square glyph per character of [`SHARED_HAN`], named `family`.
+    fn han_font(family: &str) -> Vec<u8> {
+        use super::sfnt_support as sfnt;
+        let square = vec![(0, 0), (100, 0), (100, 100), (0, 100)];
+        let mut glyphs = vec![sfnt::notdef()];
+        let mut cmap = Vec::new();
+        for (index, c) in SHARED_HAN.iter().enumerate() {
+            glyphs.push(sfnt::glyph(std::slice::from_ref(&square)));
+            cmap.push((*c as u16, *c as u16, (index as i32 + 1 - *c as i32) as i16));
+        }
+        sfnt::bytes(&sfnt::Sfnt {
+            glyphs: &glyphs,
+            cmap: &cmap,
+            advance: 1000,
+            lsb: 0,
+            metrics: glyphs.len(),
+            fs_type: 0,
+            ink_box: [0, 0, 100, 100],
+            family: Some(family),
+        })
+    }
+
+    /// The interface font stack for `language` in a build that embedded a Japanese face (as the
+    /// release builds do: BIZ UDPGothic) and on a computer with a Chinese face installed. Both are
+    /// synthetic and draw the same Han characters, so the stack's order alone decides which one
+    /// draws them. `with_installed` leaves the installed face out.
+    fn stack_with_embedded_japanese(language: &str, with_installed: bool) -> craft_ui::fonts::Stack {
+        let japanese: &'static [u8] = Box::leak(han_font("BIZ UDPGothic").into_boxed_slice());
+        let embedded = craft_ui::fonts::EmbeddedFace::new("BIZ UDPGothic", "Regular", &["Jpan", "Latn"], japanese);
+        let stack = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts).craft_faces(&[embedded]).ui_language(language).stack();
+        let installed = with_installed.then(|| egui::FontData::from_owned(han_font("Installed Chinese")));
+        super::finish_font_stack(stack, language, installed, &["BIZ UDPGothic Regular".to_owned()])
+    }
+
+    /// The face that draws `c` first in `family` once `stack` is installed on a headless context.
+    fn first_face_for(stack: &craft_ui::fonts::Stack, family: &egui::FontFamily, c: char) -> Option<String> {
+        let ctx = egui::Context::default();
+        stack.install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        ctx.fonts_mut(|view| view.characters(family).get(&c).and_then(|names| names.first().cloned()))
+    }
+
+    /// With craft-fonts embedded, the Japanese faces also draw Han. A Chinese interface must still
+    /// draw its Han characters with the installed Chinese face, as it did before the on-demand
+    /// loader (#3886): the loader only supplies characters no face of the stack has, and the
+    /// Japanese faces have most of them.
+    #[test]
+    fn an_installed_chinese_font_precedes_embedded_japanese_faces() {
+        // Every language and family is checked, so a failure reports all of them.
+        let mut wrong = Vec::new();
+        for language in ["zh-TW", "zh"] {
+            let stack = stack_with_embedded_japanese(language, true);
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                for c in SHARED_HAN {
+                    let first = first_face_for(&stack, &family, c);
+                    if first.as_deref() != Some("system-han") {
+                        wrong.push(format!("{language} {family:?} U+{:04X}: first face is {first:?}", c as u32));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "the installed Chinese face is not first:\n{}", wrong.join("\n"));
+
+        // It sits on the Latin baseline, as the faces the on-demand loader adds do.
+        let definitions = stack_with_embedded_japanese("zh", true).flat_definitions();
+        let tweak = &definitions.font_data["system-han"].tweak;
+        assert!(matches!(tweak.fallback_align, egui::epaint::text::FallbackAlign::Baseline), "{:?}", tweak.fallback_align);
+    }
+
+    /// The other interfaces keep the order they have: an installed Chinese face is not put before the
+    /// embedded face for them, so Japanese keeps BIZ UDPGothic first.
+    #[test]
+    fn languages_other_than_chinese_keep_their_embedded_face_first() {
+        for language in crate::i18n::LANGUAGES.iter().map(|entry| entry.code).filter(|code| !code.starts_with("zh")) {
+            let without = stack_with_embedded_japanese(language, false);
+            let with = stack_with_embedded_japanese(language, true);
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                for c in SHARED_HAN {
+                    let expected = first_face_for(&without, &family, c);
+                    assert!(expected.is_some(), "{language} {family:?} U+{:04X}: no face draws it", c as u32);
+                    assert_eq!(first_face_for(&with, &family, c), expected, "{language} {family:?} U+{:04X}", c as u32);
+                }
+            }
+        }
+    }
+
+    /// With no embedded face that draws Han (a build without craft-fonts), the installed face is not
+    /// added to the chain: the on-demand loader supplies the Han characters.
+    #[test]
+    fn no_installed_face_is_added_when_no_embedded_face_draws_han() {
+        let stack = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts).ui_language("zh").stack();
+        let installed = Some(egui::FontData::from_owned(han_font("Installed Chinese")));
+        let stack = super::finish_font_stack(stack, "zh", installed, &[]);
+        for family in [craft_ui::fonts::FontRef::proportional(), craft_ui::fonts::FontRef::monospace()] {
+            assert!(!stack.chain(&family).iter().any(|name| name == "system-han"));
         }
     }
 }
