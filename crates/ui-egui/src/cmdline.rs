@@ -817,7 +817,11 @@ pub fn submit(app: &mut CadApp) {
         let done = crate::dyninput::parse(&app.cmd.buffer, &f).and_then(|e| {
             // A held entry is completed as the preview shows it: at TK, from the point before the
             // run held it. Completed from the run, the lock would be applied a second time.
-            let from = if crate::dyninput::holds_cursor(&e, app.cmd.second_locked()) { app.canvas.before_run(cursor) } else { cursor };
+            let from = if crate::dyninput::holds_cursor(&e, app.cmd.second_locked()) {
+                app.canvas.before_run(app.session.tracking_run(cursor).map(|(from, _)| from), cursor)
+            } else {
+                cursor
+            };
             crate::dyninput::complete(&e, &f, from, last)
         });
         if let Some(text) = done {

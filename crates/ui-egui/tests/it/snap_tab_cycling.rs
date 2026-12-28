@@ -157,6 +157,29 @@ fn enter_at_tk_with_one_value_locked_ends_where_the_cursor_shows() {
     }
 }
 
+/// The point the pointer was at before TK held it on its run is for that run only: once Enter has
+/// ended TK, the pointer outside the drawing leaves the next entry completed from the cursor that
+/// stayed, on the run's axis.
+#[test]
+fn a_point_saved_at_tk_is_not_used_after_the_run_ends() {
+    let mut h = at_tk([-20.0, -20.0], [-30.0, -20.0], 0, "");
+    h.state_mut().session.settings.dynmode = true;
+    hover(&mut h, Vec2::new(15.0, 3.0));
+    h.event(Event::PointerGone);
+    h.run_steps(3);
+    assert!(h.state().canvas.cursor.is_none());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().session.tracking_run(Vec2::new(15.0, 3.0)).is_none(), "TK has ended");
+    assert!(h.state().session.last_point.near(Vec2::new(10.0, 0.0), 1e-9), "{:?}", h.state().session.last_point);
+    h.event(Event::Text("0,".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let got = h.state().session.last_point;
+    assert!(got.near(Vec2::new(10.0, 0.0), 1e-9), "entered {got:?}, not on the axis of the run");
+}
+
 /// Three endpoints near 10,0: 10,0 (the nearest to the cursor), 10.03,0 and 9.95,0. Endpoint is
 /// the only running snap, so every candidate is an endpoint.
 fn three_ends() -> Harness<'static, CadApp> {

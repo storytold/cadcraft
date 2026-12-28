@@ -174,9 +174,9 @@ pub struct CanvasState {
     pub snap: Option<SnapHit>,
     /// Effective cursor point after snaps/ortho/polar.
     pub cursor: Option<Vec2>,
-    /// While a TK run waits: the cursor last tracked, and the point before the run held it on its
-    /// axis (see [`CanvasState::before_run`]).
-    off_run: Option<(Vec2, Vec2)>,
+    /// While a TK run waits: the run's last point, the cursor last tracked, and the point before
+    /// the run held it on its axis (see [`CanvasState::before_run`]).
+    off_run: Option<(Vec2, Vec2, Vec2)>,
     /// The polar or object snap tracking path(s) the cursor is on.
     pub track: Option<snap::tracking::Track>,
     /// The grid point snap mode holds the cursor on at a point prompt: where the crosshair is
@@ -270,9 +270,12 @@ type CycleKey = (Option<String>, Option<String>, u64, u64, Vec2, f64);
 impl CanvasState {
     /// The point `shown` was before TK's run held it on its axis: `shown` itself without a run, or
     /// once something else has moved the cursor since it was tracked.
-    pub(crate) fn before_run(&self, shown: Vec2) -> Vec2 {
+    ///
+    /// `run_from` is the last point of the TK run that waits now (`None` with no run): the point
+    /// saved is only the one of that run, not of one that has ended since.
+    pub(crate) fn before_run(&self, run_from: Option<Vec2>, shown: Vec2) -> Vec2 {
         match self.off_run {
-            Some((tracked, before)) if tracked == shown => before,
+            Some((from, tracked, before)) if run_from == Some(from) && tracked == shown => before,
             _ => shown,
         }
     }
@@ -1608,7 +1611,7 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
             app.canvas.track = None;
         }
         app.canvas.cursor = Some(eff);
-        app.canvas.off_run = off_run.map(|p| (eff, p));
+        app.canvas.off_run = off_run.zip(app.session.tracking_run(w)).map(|(p, (from, _))| (from, eff, p));
         app.session.cursor = eff;
         app.session.cursor_deferred = app.canvas.snap.and_then(|h| h.deferred);
         // Typed or menu snap overrides (END, NON…) and Tab cycling; a locked Dynamic Input value wins.
