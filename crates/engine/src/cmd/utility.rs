@@ -541,6 +541,9 @@ struct MeasureM {
 }
 
 impl Interactive for MeasureM {
+    fn holds_point(&self) -> bool {
+        self.inner.as_ref().is_some_and(|m| m.holds_point())
+    }
     fn name(&self) -> &'static str {
         "MEASUREGEOM"
     }

@@ -377,6 +377,11 @@ fn a_command_that_keeps_no_pick_goes_on_when_the_space_changes() {
         "GCPARALLEL 900,900\n",
         "GEOMCONSTRAINT Parallel 900,900\n",
         "DCALIGNED 900,900\n",
+        "MEASUREGEOM Radius 900,900\n",
+        "MEASUREGEOM Angle 900,900\n",
+        "DIMLINEAR\n\n900,900\n",
+        "DIMALIGNED Multiple 500,500 510,500 505,505\n",
+        "HATCHPICK Points 900,900\n",
     ] {
         show(&mut s, "Layout1");
         s.script(begun).unwrap();
@@ -385,7 +390,7 @@ fn a_command_that_keeps_no_pick_goes_on_when_the_space_changes() {
         assert!(s.running.is_some(), "{begun}: goes on");
         s.cancel();
     }
-    for begun in ["MVIEW OFF 50,50\n", "MVIEW P 900,900\n"] {
+    for begun in ["MVIEW OFF 50,50\n", "MVIEW P 900,900\n", "MEASUREGEOM ARea 900,900\n", "DIMLINEAR 900,900\n", "HATCHPICK TileRect 900,900\n"] {
         show(&mut s, "Layout1");
         s.script(begun).unwrap();
         show(&mut s, "Layout2");

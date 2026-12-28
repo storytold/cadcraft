@@ -130,6 +130,9 @@ impl HatchPickM {
 }
 
 impl Interactive for HatchPickM {
+    fn holds_point(&self) -> bool {
+        !self.picks.is_empty()
+    }
     fn name(&self) -> &'static str {
         "HATCHPICK"
     }
