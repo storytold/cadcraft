@@ -1234,7 +1234,7 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
             b.name.clone_from(key);
         }
         // As BLOCK: a block being edited in place isn't redefined until REFCLOSE.
-        if d.refedit.as_ref().is_some_and(|r| r.block == b.name) {
+        if crate::cmd::blocks::refedit::holds_block(d, &b.name) {
             return Value::Nil;
         }
     }

@@ -201,6 +201,11 @@ pub fn refusal(d: &Drawing, name: &str) -> Option<String> {
     if b.anonymous || b.name.starts_with('*') {
         return Some(format!("\"{}\" is an anonymous block made by another object; it can't be edited in the Block Editor.", b.name));
     }
+    // Its save would put objects in the xref's block that REFCLOSE Save can't tell from another file's.
+    // Block names are case-insensitive, but the file can hold `TAG` and `tag` as two blocks: compare table keys.
+    if d.refedit.as_ref().is_some_and(|r| r.xref.is_some() && crate::cmd::blocks::block_entry(d, name).is_some_and(|(key, _)| *key == r.block)) {
+        return Some(format!("Block \"{}\" is being edited in place; finish with REFCLOSE first.", b.name));
+    }
     None
 }
 
