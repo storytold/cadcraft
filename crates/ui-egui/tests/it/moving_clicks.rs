@@ -215,13 +215,13 @@ fn shift_click_and_shift_drag_subtract_on_canvas() {
     drag_with_mods(&mut h, Vec2::new(25.0, 50.0), Vec2::new(25.0, 50.0), Modifiers::SHIFT, Modifiers::SHIFT, 1);
     assert_eq!(h.state().session.selection(), vec![ids[1]], "idle Shift+click subtracts ids[0]");
 
-    // Idle Shift+drag: even if Shift is released just before pointer-up, press-down Shift subtracts ids[0].
+    // Idle drag released with Shift held subtracts ids[0] (starting a drag with Shift held is Zoom Window).
     h.state_mut().session.set_selection(ids.clone());
     h.run_steps(1);
-    drag_with_mods(&mut h, Vec2::new(15.0, 40.0), Vec2::new(45.0, 60.0), Modifiers::SHIFT, Modifiers::NONE, 30);
-    assert_eq!(h.state().session.selection(), vec![ids[1]], "idle Shift+drag subtracts ids[0]");
+    drag_with_mods(&mut h, Vec2::new(15.0, 40.0), Vec2::new(45.0, 60.0), Modifiers::NONE, Modifiers::SHIFT, 30);
+    assert_eq!(h.state().session.selection(), vec![ids[1]], "idle drag with Shift on release subtracts ids[0]");
 
-    // In-command MOVE "Select objects:": Shift+click and Shift+drag subtract without clearing unrelated items.
+    // In-command MOVE "Select objects:": Shift+click and drag released with Shift subtract without clearing unrelated items.
     h.state_mut().session.set_selection(Vec::new());
     h.state_mut().start("move");
     h.run_steps(2);
@@ -232,8 +232,8 @@ fn shift_click_and_shift_drag_subtract_on_canvas() {
     assert_eq!(h.state().session.selection(), vec![ids[1]], "MOVE Shift+click subtracts ids[0]");
     drag_with_mods(&mut h, Vec2::new(25.0, 50.0), Vec2::new(25.0, 50.0), Modifiers::NONE, Modifiers::NONE, 1);
     assert_eq!(h.state().session.selection(), vec![ids[1], ids[0]]);
-    drag_with_mods(&mut h, Vec2::new(70.0, 20.0), Vec2::new(90.0, 80.0), Modifiers::SHIFT, Modifiers::SHIFT, 30);
-    assert_eq!(h.state().session.selection(), vec![ids[0]], "MOVE Shift+drag subtracts ids[1]");
+    drag_with_mods(&mut h, Vec2::new(70.0, 20.0), Vec2::new(90.0, 80.0), Modifiers::NONE, Modifiers::SHIFT, 30);
+    assert_eq!(h.state().session.selection(), vec![ids[0]], "MOVE drag with Shift on release subtracts ids[1]");
 }
 
 #[test]

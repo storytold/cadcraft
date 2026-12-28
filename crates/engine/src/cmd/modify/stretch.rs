@@ -3,30 +3,14 @@ use super::{
     Accept, Entity, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelectKind, SelectMode, Session, Step, Value, Vec2, bad, json,
     line, points_param,
 };
+use crate::select::SelectArea;
 use cadcraft_geom::Arc;
-
-/// An area whose vertices STRETCH moves: a window's box, or a polygon closed back to its first
-/// point.
-#[derive(Clone)]
-enum StretchArea {
-    Box(cadcraft_geom::Bounds2),
-    Polygon(Vec<Vec2>),
-}
-
-impl StretchArea {
-    fn contains(&self, p: Vec2) -> bool {
-        match self {
-            StretchArea::Box(bx) => bx.contains(p),
-            StretchArea::Polygon(poly) => cadcraft_geom::point_in_polygon(poly, p),
-        }
-    }
-}
 
 /// Add to `hs` the multilines in the edit space that a selection can take there (visible, and
 /// inside an MSPACE viewport not on a layer frozen in it) with a control vertex inside `area`. A
 /// crossing selection tests the drawn element lines, which sit away from the control vertices by
 /// the multiline's scale, so a small area around a vertex alone would miss them.
-fn add_mline_vertex_hits(s: &Session, area: &StretchArea, hs: &mut Vec<Handle>) {
+fn add_mline_vertex_hits(s: &Session, area: &SelectArea, hs: &mut Vec<Handle>) {
     let Some(d) = s.try_doc() else { return };
     let space = s.space();
     let Some(store) = d.space(&space) else { return };
@@ -55,7 +39,7 @@ fn keep_height(bulge: f64, old_chord: f64, new_chord: f64) -> f64 {
 }
 
 /// Move the vertices of `e` that lie inside any of the areas `wins` by `d` (STRETCH).
-fn stretch_entity(e: &mut Entity, wins: &[&StretchArea], d: Vec2) {
+fn stretch_entity(e: &mut Entity, wins: &[&SelectArea], d: Vec2) {
     let inside = |p: Vec2| wins.iter().any(|a| a.contains(p));
     let mv = |p: &mut cadcraft_geom::Vec3| {
         if inside(p.xy()) {
@@ -157,12 +141,12 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({ "stretched": moved.len() }));
     }
     let (mut hs, area) = if let Some(poly) = listed("polygon", 3)? {
-        (crate::select::select_polygon_in(&*s.pick_doc()?, &space, s.viewport_frozen(), &poly, true), StretchArea::Polygon(poly))
+        (crate::select::select_polygon_in(&*s.pick_doc()?, &space, s.viewport_frozen(), &poly, true), SelectArea::Polygon(poly))
     } else {
         let w = points_param(p, "window").ok_or_else(|| bad("stretch", "`window` [[x,y],[x,y]], `polygon` or `fence` is required"))?;
         let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return Err(bad("stretch", "window needs 2 corners")) };
         let bx = cadcraft_geom::Bounds2::new(*a, *b);
-        (crate::select::select_window_in(&*s.pick_doc()?, &space, s.viewport_frozen(), bx, true), StretchArea::Box(bx))
+        (crate::select::select_window_in(&*s.pick_doc()?, &space, s.viewport_frozen(), bx, true), SelectArea::Box(bx))
     };
     if d == Vec2::ZERO {
         return Ok(json!({ "stretched": 0 }));
@@ -203,7 +187,7 @@ enum StretchPhase {
 /// A selection window or polygon and the entities it selected in STRETCH.
 #[derive(Clone)]
 struct StretchWindow {
-    area: std::sync::Arc<StretchArea>,
+    area: std::sync::Arc<SelectArea>,
     handles: Vec<Handle>,
 }
 
@@ -212,7 +196,9 @@ const MAX_STRETCH_HISTORY: usize = 64;
 /// STRETCH: "Select objects" repeats until Enter. Crossing windows (implied right to left, or after
 /// `C`), windows (left to right, or after `W`) and polygons (`CP`, `WP`) select objects and mark
 /// the area whose vertices move; objects picked one at a time (or by a fence, `F`, or
-/// All/Last/Previous) move whole. Then the base point or Displacement, and the second point.
+/// All/Last/Previous) move whole. A pickfirst selection skips "Select objects": the windows that
+/// selected it with no command running mark the area, and its picked objects move whole. Then
+/// the base point or Displacement, and the second point.
 #[derive(Default)]
 pub(super) struct StretchM {
     phase: StretchPhase,
@@ -245,11 +231,11 @@ impl StretchM {
         self.removing || (s.shift_down && s.person_input())
     }
 
-    fn areas_for(&self, h: Handle) -> Vec<&StretchArea> {
+    fn areas_for(&self, h: Handle) -> Vec<&SelectArea> {
         self.windows.iter().filter(|w| w.handles.contains(&h)).map(|w| w.area.as_ref()).collect()
     }
 
-    fn add(&mut self, s: &mut Session, hs: Vec<Handle>, whole: bool, area: Option<StretchArea>) {
+    fn add(&mut self, s: &mut Session, hs: Vec<Handle>, whole: bool, area: Option<SelectArea>) {
         let removing = self.is_removing(s);
         let n = hs.len();
         let prev = (self.objs.clone(), self.whole.clone(), self.windows.clone());
@@ -308,10 +294,8 @@ impl StretchM {
             _ => false,
         };
         let area = match (m.kind, m.pts.first().zip(m.pts.get(1))) {
-            (SelectKind::WPolygon | SelectKind::CPolygon, _) => Some(StretchArea::Polygon(m.pts)),
-            (SelectKind::Window | SelectKind::Crossing | SelectKind::Box, Some((a, b))) => {
-                Some(StretchArea::Box(cadcraft_geom::Bounds2::new(*a, *b)))
-            }
+            (SelectKind::WPolygon | SelectKind::CPolygon, _) => Some(SelectArea::Polygon(m.pts)),
+            (SelectKind::Window | SelectKind::Crossing | SelectKind::Box, Some((a, b))) => Some(SelectArea::Box(cadcraft_geom::Bounds2::new(*a, *b))),
             // A fence marks no area: what it crosses moves whole.
             _ => None,
         };
@@ -356,9 +340,9 @@ impl StretchM {
                     let crossing = p.x < c.x;
                     let mut hs = crate::select::select_window_in(&*s.pick_doc()?, &space, s.viewport_frozen(), bx, crossing);
                     if crossing {
-                        add_mline_vertex_hits(s, &StretchArea::Box(bx), &mut hs);
+                        add_mline_vertex_hits(s, &SelectArea::Box(bx), &mut hs);
                     }
-                    self.add(s, hs, false, Some(StretchArea::Box(bx)));
+                    self.add(s, hs, false, Some(SelectArea::Box(bx)));
                 }
                 None => {
                     let aperture = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
@@ -488,6 +472,26 @@ impl Interactive for StretchM {
         "STRETCH"
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        // A pickfirst selection is stretched at once: the vertices inside the windows that
+        // selected its objects move, and objects picked one at a time move whole (#832).
+        let pre = s.selection();
+        // Windows drawn before the drawing changed don't say what to stretch: select again.
+        if !pre.is_empty()
+            && s.settings.pickfirst
+            && let Some(windows) = s.selection_windows()
+        {
+            for (area, hs) in windows {
+                if !hs.is_empty() {
+                    self.windows.push(StretchWindow { area: std::sync::Arc::new(area), handles: hs });
+                }
+            }
+            self.whole = pre.iter().copied().filter(|h| !self.windows.iter().any(|w| w.handles.contains(h))).collect();
+            self.objs = pre;
+            s.remember_selection(&self.objs);
+            s.echo(format!("{} found", self.objs.len()));
+            self.phase = StretchPhase::Base;
+            return Ok(Step::Continue);
+        }
         s.set_selection(Vec::new());
         s.echo("Select objects to stretch by crossing-window or crossing-polygon...");
         Ok(Step::Continue)
