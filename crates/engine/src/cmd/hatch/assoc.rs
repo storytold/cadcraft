@@ -150,8 +150,8 @@ pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, St
 }
 
 /// After the layers `merged` (lower case) took in others: check that the hatches traced without
-/// one of them still come out as they are, since parts they do use may be on it. One that doesn't is
-/// traced with the whole objects when that gives its loops, or loses its link. A hatch that comes
+/// one of them still come out as they are, since parts they do use may be on it. If needed, drop
+/// just the merged names, then try the whole objects before unlinking the hatch. A hatch that comes
 /// out as it is with every layer on and thawed stays too: a layer hidden just now is not the merge's
 /// doing. Returns the messages to show.
 pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<String> {
@@ -159,7 +159,7 @@ pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<S
     let mut shown: Option<Drawing> = None;
     for e in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).flat_map(|s| s.iter()) {
         let EntityKind::Hatch(h) = &e.kind else { continue };
-        let kept = traced_without(e);
+        let mut kept = traced_without(e);
         if !h.associative || !kept.iter().any(|l| merged.contains(&l.to_ascii_lowercase())) {
             continue;
         }
@@ -168,10 +168,13 @@ pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<S
             continue;
         }
         let shown = shown.get_or_insert_with(|| with_layers_shown(d));
-        if traced_layers(shown, &loops, &[&kept]).is_none() {
-            let whole = |d: &Drawing| traced_layers(d, &loops, &[&[]]).is_some();
-            found.push((e.handle, (whole(d) || whole(shown)).then(Vec::new)));
+        if traced_layers(shown, &loops, &[&kept]).is_some() {
+            continue;
         }
+        let fits = |layers: &[String]| traced_layers(d, &loops, &[layers]).is_some() || traced_layers(shown, &loops, &[layers]).is_some();
+        kept.retain(|l| !merged.contains(&l.to_ascii_lowercase()));
+        let way = if !kept.is_empty() && fits(&kept) { Some(kept) } else { fits(&[]).then(Vec::new) };
+        found.push((e.handle, way));
     }
     let mut notes = Vec::new();
     for (handle, way) in found {

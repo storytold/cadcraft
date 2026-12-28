@@ -22,17 +22,33 @@ fn handle(v: &Value) -> Handle {
 }
 
 fn drawn() -> Drawn {
+    draw_part(false)
+}
+
+fn draw_part(with_spare: bool) -> Drawn {
     let mut s = Session::new();
     let mut square = |a: f64, b: f64| s.execute("rectang", &json!({ "p1": [a, a], "p2": [b, b] })).unwrap()["handle"].clone();
     let (outer, inner) = (square(0.0, 20.0), square(5.0, 15.0));
     s.execute("layer.new", &json!({ "name": "Hidden" })).unwrap();
     s.execute("properties.set", &json!({ "handles": [inner], "layer": "Hidden" })).unwrap();
-    s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [outer, inner] })).unwrap();
+    let mut parts = vec![outer, inner];
+    let mut frozen = vec!["Hidden"];
+    if with_spare {
+        for name in ["Walls", "Spare"] {
+            s.execute("layer.new", &json!({ "name": name })).unwrap();
+        }
+        s.execute("properties.set", &json!({ "handles": [parts[0]], "layer": "Walls" })).unwrap();
+        let line = s.execute("line", &json!({ "points": [[30, 0], [30, 10]] })).unwrap()["handles"][0].clone();
+        s.execute("properties.set", &json!({ "handles": [line], "layer": "Spare" })).unwrap();
+        parts.push(line);
+        frozen.push("Spare");
+    }
+    s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": parts })).unwrap();
     let block = s.doc().unwrap().model.iter().next().unwrap().handle;
     s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
     let r = s.execute("mview", &json!({ "count": 2, "p1": [20, 20], "p2": [220, 120] })).unwrap();
     let (freezes, shows) = (r["viewports"][0].clone(), r["viewports"][1].clone());
-    s.execute("vplayer", &json!({ "handles": [freezes], "freeze": ["Hidden"] })).unwrap();
+    s.execute("vplayer", &json!({ "handles": [freezes], "freeze": frozen })).unwrap();
     s.execute("mspace", &json!({ "handle": freezes })).unwrap();
     let hatch = handle(&s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap()["handle"]);
     let d = Drawn { s, freezes, shows, block, hatch };
@@ -186,6 +202,24 @@ fn merging_the_frozen_layer_with_one_the_hatch_uses_unlinks_it_as_it_is() {
         let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
         assert_eq!((h.associative, b.min.x.round(), b.width().round()), (false, 0.0, 20.0), "{from} into {to}");
     }
+}
+
+#[test]
+fn merging_spare_into_walls_keeps_the_outer_fill_linked() {
+    let mut d = draw_part(true);
+    d.run("laymrg", json!({ "from": "Spare", "to": "Walls" }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0));
+}
+
+#[test]
+fn merging_spare_into_walls_while_hidden_is_frozen_keeps_it_excluded_after_thaw() {
+    let mut d = draw_part(true);
+    d.run("layer.set", json!({ "name": "Hidden", "frozen": true }));
+    d.run("laymrg", json!({ "from": "Spare", "to": "Walls" }));
+    d.run("layer.set", json!({ "name": "Hidden", "frozen": false }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0));
 }
 
 /// The layer that bounds the hatch is frozen, or off, in the whole drawing while other layers are
