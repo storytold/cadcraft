@@ -289,11 +289,79 @@ pub(super) struct FilletM {
     multiple: bool,
     /// Undo: the drawing before each fillet/chamfer made in this command.
     undo: OwnUndo<()>,
+    /// Reuse a private drawing for the two picked objects. No copy of the user's
+    /// drawing, undo history or references is needed while moving the cursor.
+    scratch: std::cell::RefCell<Option<Box<Session>>>,
 }
 
 impl FilletM {
     pub(super) fn new(_s: &Session, chamfer: bool) -> Self {
-        FilletM { chamfer, first: None, asking: 0, polyline: false, ask: None, multiple: false, undo: OwnUndo::default() }
+        FilletM {
+            chamfer,
+            first: None,
+            asking: 0,
+            polyline: false,
+            ask: None,
+            multiple: false,
+            undo: OwnUndo::default(),
+            scratch: Default::default(),
+        }
+    }
+
+    fn pick(s: &Session, p: Vec2) -> Result<Option<Handle>> {
+        let aperture = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
+        s.pick_object(&s.space(), p, aperture)
+    }
+
+    fn settings(&self, s: &Session) -> Result<(f64, Option<ChamferCut>, bool)> {
+        let radius = s.doc()?.header.f64("FILLETRAD", 0.0);
+        let cut = if self.chamfer { Some(chamfer_cut(s)?) } else { None };
+        Ok((radius, cut, trim_mode(s)))
+    }
+
+    /// Try exactly the edit a second pick would make. This also covers a pair of
+    /// segments on the same polyline and a corner that turns two objects into one.
+    fn preview_corner(&self, s: &Session, cursor: Vec2) -> Option<Vec<EntityKind>> {
+        let (first, p) = self.first?;
+        if self.asking != 0 || self.ask.is_some() || self.polyline || !cursor.is_finite() {
+            return None;
+        }
+        let doc = s.doc().ok()?;
+        let second = Self::pick(s, cursor).ok()??;
+        if doc.space_of(first)? != s.space() || crate::cmd::curves::is_locked(s, first) || crate::cmd::curves::is_locked(s, second) {
+            return None;
+        }
+        let (one, two) = (&doc.entity(first)?.kind, &doc.entity(second)?.kind);
+        if first == second && !matches!(one, EntityKind::LwPolyline(_)) {
+            return None;
+        }
+        let (radius, cut, trim) = self.settings(s).ok()?;
+        let mut slot = self.scratch.try_borrow_mut().ok()?;
+        let work = slot.get_or_insert_with(Box::default);
+        let d = work.doc_mut().ok()?;
+        // A corner leaves at most three objects. Keep the store's indexes
+        // allocated for the next pointer move.
+        while let Some(h) = d.model.last().map(|e| e.handle) {
+            d.model.remove(h)?;
+        }
+        let mut copy = |k: &EntityKind| match k {
+            EntityKind::Line(_)
+            | EntityKind::XLine(_)
+            | EntityKind::Ray(_)
+            | EntityKind::LwPolyline(_)
+            | EntityKind::Arc(_)
+            | EntityKind::Circle(_)
+            | EntityKind::Ellipse(_)
+            | EntityKind::Spline(_) => d.add(&cadcraft_doc::Space::Model, Default::default(), k.clone()).ok(),
+            _ => None,
+        };
+        let a = copy(one)?;
+        let b = if first == second { a } else { copy(two)? };
+        fillet_corner(work, a, p, b, cursor, radius, cut, trim).ok()?;
+        // No trim leaves both inputs untouched. Parallel lines can also keep
+        // one of the originals. Draw just what changes and the new corner.
+        let changed = work.doc().ok()?.model.iter().filter(|e| (e.handle != a || e.kind != *one) && (e.handle != b || e.kind != *two));
+        Some(changed.map(|e| e.kind.clone()).collect())
     }
 
     /// One fillet/chamfer done: carry on in Multiple mode, else finish.
@@ -396,6 +464,9 @@ impl Interactive for FilletM {
     fn after_input(&mut self, s: &Session) {
         self.undo.leave(s);
     }
+    fn preview(&self, s: &Session, cursor: Vec2) -> Vec<EntityKind> {
+        self.preview_corner(s, cursor).unwrap_or_default()
+    }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.asking > 0 {
             // Enter keeps the default.
@@ -472,9 +543,7 @@ impl Interactive for FilletM {
                 Ok(Step::Continue)
             }
             Input::Point(p) => {
-                let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
-                let space = s.space();
-                let Some(h) = s.pick_object(&space, p, ap)? else {
+                let Some(h) = Self::pick(s, p)? else {
                     s.echo("*Invalid selection*");
                     return Ok(Step::Continue);
                 };
@@ -497,10 +566,8 @@ impl Interactive for FilletM {
                         Ok(Step::Continue)
                     }
                     Some((h1, p1)) => {
-                        let r = s.doc()?.header.f64("FILLETRAD", 0.0);
-                        let cut = if self.chamfer { Some(chamfer_cut(s)?) } else { None };
+                        let (r, cut, trim) = self.settings(s)?;
                         let before = s.state()?.doc.clone();
-                        let trim = trim_mode(s);
                         match fillet_corner(s, h1, p1, h, p, r, cut, trim) {
                             Ok(_) => Ok(self.next(s, before)),
                             Err(e) => {
