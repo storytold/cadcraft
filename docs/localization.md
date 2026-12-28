@@ -251,8 +251,9 @@ for the same glyph coverage, not taken on its script tag alone. Only the Japanes
 installs that font up front, so the picker shows **日本語** there and **Japanese** in every
 other language. Without a Japanese font the saved `ja` choice is kept, the interface stays
 in English, and choosing Japanese — in the language picker, in Options, or through
-`ui.language` / `ui.set` — reports that a Japanese font is needed. The web build embeds no
-Japanese face of its own, so there the command points to the desktop app instead.
+`ui.language` / `ui.set` — reports that a Japanese font is needed. On the web, where no
+installed font can be loaded, the interface likewise stays in English unless the build
+embeds a `Jpan` face covering the catalog.
 
 ## Hebrew (`he`) interface
 

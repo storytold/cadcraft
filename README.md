@@ -351,6 +351,12 @@ brew install --cask cadcraft    # the app
 brew install cadcraft-cli       # the command-line tool
 ```
 
+The desktop app checks for a newer release at startup and from **Help ▸ Check for Updates…**. A
+custom build that carries unreleased changes can be started with `CADCRAFT_DISABLE_UPDATES=1` (or
+`on`, `true`, `yes`): neither check runs, so the app does not replace itself with a release, and
+Check for Updates says that updates are turned off for this build. Unset, or with any other value,
+updates work as usual.
+
 ### Windows
 
 | Build | Installer | Portable |
