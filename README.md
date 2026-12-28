@@ -23,6 +23,13 @@
   Windows, Linux and FreeBSD, and in the browser via WebAssembly.<br>
 
 
+### تخفيف الملف وتنظيفه / Lightening and cleaning up files
+
+بعد استخدام الملف بكثرة يمكن تخفيفه لتسهيل نقله ومشاركته، باستخدام أوامر **Cleanup** مثل **Purge** و**Overkill** و**Audit** و**Flatten**.
+
+After heavy use, a file can be lightened to make it easier to transfer and share, using **Cleanup** commands such as **Purge**, **Overkill**, **Audit** and **Flatten**.
+
+
 ### ليسبات الكهرباء والتصميم والحصر / Electrical, design and quantity LISP tools
 
 تتضمن النسخة ليسبات للكهرباء والتصميم والحصر، مثل **ELEC** و**QTY** و**BOQ** لحصر الكميات والمستلزمات وأطوال الكابلات والمواسير والأسلاك، و**SLDGEN / SG** لإنشاء المخطط الأحادي (Single Line Diagram)، و**LAYL** لتوزيع الإضاءة. تُحمَّل الليسبات بأمر **APPLOAD**.
