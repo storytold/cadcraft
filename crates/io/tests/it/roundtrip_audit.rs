@@ -905,6 +905,85 @@ fn an_xdata_handle_to_no_object_is_saved_as_read() {
     }
 }
 
+/// An xdata handle (1005) to an attribute whose reference is erased since is saved as read, like one
+/// to any erased object (#4177): only a table record or a block that is gone becomes the null handle.
+#[test]
+fn an_xdata_handle_to_an_erased_attribute_is_saved_as_read() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 80000
+        0 ENDSEC
+        0 SECTION
+        2 BLOCKS
+        0 BLOCK
+        5 20
+        8 0
+        2 B
+        70 0
+        10 0
+        20 0
+        30 0
+        0 ENDBLK
+        5 21
+        8 0
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 50
+        0 INSERT
+        5 40
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockReference
+        66 1
+        2 B
+        10 0
+        20 0
+        30 0
+        0 ATTRIB
+        5 50
+        100 AcDbEntity
+        8 0
+        100 AcDbText
+        10 0
+        20 0
+        30 0
+        40 1
+        1 V
+        100 AcDbAttribute
+        2 TAG
+        70 0
+        0 SEQEND
+        5 51
+        0 ENDSEC
+        0 EOF
+    ");
+    let mut d = read_dxf(src.as_bytes()).expect("read");
+    let line = cadcraft_doc::Handle::parse_hex("2A").expect("handle");
+    let insert = cadcraft_doc::Handle::parse_hex("40").expect("handle");
+    d.remove_entity(insert).expect("erase the reference");
+    let read = vec![(1005, "50".to_string())];
+    let o = Out::new(&write_dxf(&d));
+    assert!(o.handle("40").is_none(), "the reference is erased");
+    assert_eq!(xdata(o.handle(&line.hex()).expect("line").1, "APP"), read);
+}
+
 /// Arbitrary handles (320–329) in an XRECORD are the application's data, "taken as is" by the DXF
 /// reference: one to no object of the file is saved as read, even above the file's own handles, and
 /// one to an object of the file follows it (#4374).
