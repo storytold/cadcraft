@@ -625,6 +625,14 @@ impl MviewM {
 }
 
 impl Interactive for MviewM {
+    fn holds_point(&self) -> bool {
+        match &self.stage {
+            Stage::Object => false,
+            Stage::Polygon(pi) => !pi.vs.is_empty(),
+            Stage::Select { picked, .. } => !picked.is_empty(),
+            _ => true,
+        }
+    }
     fn name(&self) -> &'static str {
         "MVIEW"
     }
@@ -865,6 +873,12 @@ pub(super) struct VpclipM {
 }
 
 impl Interactive for VpclipM {
+    fn holds_point(&self) -> bool {
+        !matches!(self.stage, ClipStage::Viewport)
+    }
+    fn holds_object(&self) -> bool {
+        !matches!(self.stage, ClipStage::Viewport)
+    }
     fn name(&self) -> &'static str {
         "VPCLIP"
     }

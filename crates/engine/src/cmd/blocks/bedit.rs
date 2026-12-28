@@ -247,7 +247,7 @@ fn run_bedit(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_bsave(s: &mut Session, _p: &Value) -> Result<Value> {
-    s.state_mut()?.save_block_editor(None)?;
+    s.saving_block(|st| st.save_block_editor(None))?;
     let name = s.state()?.block_editor().unwrap_or_default().to_string();
     s.echo(format!("Block \"{name}\" saved."));
     Ok(json!({ "block": name }))
@@ -272,7 +272,7 @@ fn check_save_as(s: &Session, name: &str, replace: bool) -> Result<()> {
 fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("bsaveas", "`name` is required"))?.trim().to_string();
     check_save_as(s, &name, bool_or(p, "replace", false))?;
-    s.state_mut()?.save_block_editor(Some(&name))?;
+    s.saving_block(|st| st.save_block_editor(Some(&name)))?;
     // DIMCONTINUE and DIMBASELINE go on from the last dimension.
     let last = s.last_dim.and_then(|h| Some(s.state().ok()?.block_edit.as_ref()?.handle_now(h)));
     s.last_dim = last;
@@ -285,6 +285,9 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();
+    if saved {
+        s.saving_block(|st| st.save_block_editor(None))?;
+    }
     let st = s.state_mut()?;
     st.close_block_editor(save)?;
     // The drawing is back: its room labels take the block's new sample at once.

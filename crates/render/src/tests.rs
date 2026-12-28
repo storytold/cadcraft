@@ -1407,6 +1407,7 @@ fn insert_built_within(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &std::sync::atomic::AtomicUsize::new(0),
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims,
@@ -1846,6 +1847,64 @@ fn small_filled_text_on_screen_is_simplified_but_plots_keep_full_detail() {
         tiny.bounds,
         plot.bounds
     );
+}
+
+/// A plot draws small stroke-font text with fewer points, within its chord tolerance of the whole
+/// strokes, and is fitted to the same extents, turned with the view or not: small text has no use
+/// for the points the font's round letters have, and enough of it spent the point budget, so the
+/// rest was left out. Wide slanted text brings the ends of an open stroke within the tolerance.
+#[test]
+fn small_stroke_text_plots_with_the_points_its_tolerance_needs() {
+    let mut slanted = text_doc("CADCraft Stroke", "S");
+    let h = slanted.model.iter().next().unwrap().handle;
+    slanted.model.modify(h, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            (t.width_factor, t.oblique) = (2.0, -std::f64::consts::FRAC_PI_4);
+        }
+    });
+    let strokes = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).to_vec()).collect::<Vec<_>>();
+    let points = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).len()).sum::<usize>();
+    for (d, view_twist) in [(text_doc("CADCraft Stroke", "BOa8."), 0.0), (text_doc("CADCraft Stroke", "O"), 0.8), (slanted, 0.0)] {
+        let plot = |thin_text| build_plot(&d, &Space::Model, &Options { thin_text, view_twist, ..Options::default() });
+        let whole = plot(None);
+        // The text is one unit high.
+        for tolerance in [1.0e-6, 0.02, 0.1, 0.9, 10.0] {
+            let plot = plot(Some(tolerance));
+            assert_eq!((plot.bounds.min, plot.bounds.max), (whole.bounds.min, whole.bounds.max), "at {tolerance}");
+            assert_eq!(plot.prims.len(), whole.prims.len(), "at {tolerance}: every stroke is drawn");
+            for (kept, stroke) in strokes(&plot).iter().zip(strokes(&whole)) {
+                let off = |q: Vec2| kept.windows(2).map(|w| cadcraft_geom::Line::new(w[0], w[1]).dist(q)).fold(f64::INFINITY, f64::min);
+                assert!(stroke.iter().all(|q| off(*q) <= tolerance * (1.0 + 1e-9)), "at {tolerance}: {stroke:?} drawn as {kept:?}");
+                let size = |v: &[Vec2]| v.iter().map(|q| q.dist(v[0])).fold(0.0, f64::max);
+                assert!(size(kept) > 0.0 || size(&stroke) == 0.0, "at {tolerance}: a stroke became a dot");
+            }
+            if tolerance >= 0.02 {
+                assert!(points(&plot) < points(&whole), "at {tolerance}: {} points of {}", points(&plot), points(&whole));
+            }
+        }
+    }
+}
+
+/// The points a plot reads to thin its text have a limit too: text that keeps few of its points
+/// would otherwise be worked through long after the point budget meant the build to end. Past it
+/// the build stops and says so; up to it all the text is drawn.
+#[test]
+fn text_read_for_a_plot_stops_at_a_limit_of_its_own_and_says_so() {
+    // The stroke of the font with the most points for the two it keeps.
+    let d = text_doc("CADCraft Stroke", &"&".repeat(200));
+    let plot = |max_points, thin_text| {
+        let opts = Options { thin_text, ..Options::default() };
+        crate::pipeline::build_space_within(&d, &Space::Model, &opts, true, max_points, crate::MAX_DISPLAY_PRIMS, crate::MAX_DASH_ELEMENTS)
+    };
+    let whole = plot(crate::MAX_DISPLAY_POINTS, Some(10.0));
+    let read = points(&plot(crate::MAX_DISPLAY_POINTS, None));
+    let enough = read.div_ceil(crate::THINNED_PER_POINT);
+    let few = points(&whole) + 1;
+    assert!(few < enough, "{few} points hold the thinned text, {enough} allow reading it");
+    let fits = plot(enough, Some(10.0));
+    assert!(!fits.truncated && fits.prims.len() == whole.prims.len());
+    let cut = plot(few, Some(10.0));
+    assert!(cut.truncated && !cut.prims.is_empty() && cut.prims.len() < whole.prims.len(), "{} strokes", cut.prims.len());
 }
 
 #[test]
@@ -2363,6 +2422,23 @@ fn big_hatch_seen_through_a_wide_view_is_drawn() {
 }
 
 #[test]
+fn a_plot_view_keeps_the_whole_hatch_line_quota() {
+    // A window plot limits hatch generation to the window, but keeps the whole-hatch family
+    // bound: past it the family is left out as on a full plot rather than spending the list on
+    // up to 100,000 on-screen lines and dropping entities after it (#4293).
+    let mut d = drawing_with(pattern_hatch("ANSI31", 1.0, (-1e5, -1e5, 1e5, 1e5)));
+    d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(-10.0, -10.0, 0.0), b: Vec3::new(10.0, 10.0, 0.0) }))
+        .unwrap();
+    let view = Some(Bounds2::new(Vec2::new(-1500.0, -1500.0), Vec2::new(1500.0, 1500.0)));
+    let plot = build_plot(&d, &Space::Model, &Options { view, ..Default::default() });
+    assert_eq!(plot.prims.len(), 1, "the dense hatch family is left out, the line after it stays: {}", plot.prims.len());
+    assert!(!plot.truncated, "leaving the family out is not a truncation");
+    // On screen the same view still draws the family with the higher view bound.
+    let screen = build(&d, &Space::Model, &Options { view, on_screen: true, ..Default::default() });
+    assert!(screen.prims.len() > 20_000, "{}", screen.prims.len());
+}
+
+#[test]
 fn hatch_in_a_squashed_block_keeps_lines_that_show() {
     // A block hatch inserted 100x wider than tall: along x its lines are spread far apart on
     // screen, so it is drawn with lines, not merged into a fill.
@@ -2812,8 +2888,8 @@ fn cancelled_build_stops_early() {
     let h = pattern_hatch("ANSI31", 1.0, (0.0, 0.0, 6.0, 4.0));
     let loops = loops_of(&h);
     let drawing = cadcraft_doc::Drawing::new_imperial();
-    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, None).runs.is_empty());
-    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, set.as_deref()).runs.is_empty());
+    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, true, None).runs.is_empty());
+    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, true, set.as_deref()).runs.is_empty());
 }
 
 // ---------- locked-layer fade ----------
@@ -2882,20 +2958,10 @@ fn refedit_fades_objects_built_on_all_cores() {
     let paper = Space::Paper("Layout1".into());
     d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 100.0, 100.0, Vec2::new(5.0, 30.0), 100.0, 2))).unwrap();
     let working = working.unwrap();
-    d.refedit = Some(cadcraft_doc::RefEdit {
-        instance: 1,
-        block: "B".into(),
-        insert: cadcraft_doc::Handle(0xFFFF),
-        insert_was_visible: true,
-        space: Space::Model,
-        to_world: cadcraft_geom::Mat3::IDENTITY,
-        items: vec![cadcraft_doc::WorkItem { copy: working, source: None, imported: true, attached: false }],
-        ghosts: Vec::new(),
-        released: Vec::new(),
-        unlocked_images: Vec::new(),
-        path: Vec::new(),
-        xref: None,
-    });
+    let mut edit = cadcraft_doc::RefEdit::begin(&d, 1, "B".into(), cadcraft_doc::Handle(0xFFFF), Space::Model, cadcraft_geom::Mat3::IDENTITY);
+    edit.insert_was_visible = true;
+    edit.items = vec![cadcraft_doc::WorkItem { copy: working, source: None, imported: true, attached: false }];
+    d.refedit = Some(edit);
     let model = build(&d, &Space::Model, &on_screen(Options::default()));
     assert_eq!(model.prims.len(), 600);
     for (p, want) in model.prims.iter().zip((0..600).map(|k| if k == 300 { 0 } else { 50 })) {

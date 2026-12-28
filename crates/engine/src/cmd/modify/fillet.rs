@@ -322,6 +322,9 @@ fn chamfer_cut(s: &Session) -> Result<ChamferCut> {
 }
 
 impl Interactive for FilletM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some()
+    }
     fn name(&self) -> &'static str {
         if self.chamfer { "CHAMFER" } else { "FILLET" }
     }
