@@ -222,20 +222,22 @@ fn texts_between_two_points_are_ordered_as_they_are_drawn() {
             }
             s.execute("txt2mtxt", &json!({"handles": hs})).unwrap();
             let got = &mtexts(&s)[0].1.contents;
-            assert!(got.find("ONE") < got.find("TWO"), "{halign:?} {starts:?}, reversed {reversed}: {got}");
+            let (one, two) = (got.find("ONE"), got.find("TWO"));
+            assert!(one.is_some() && one < two, "{halign:?} {starts:?}, reversed {reversed}: {got}");
         }
     }
 }
 
-/// The order does not depend on the order of selection, also for texts with their middles level or
-/// turned a hair apart.
+/// The order does not depend on the order of selection, also for texts with their middles level,
+/// turned a hair apart or in one place.
 #[test]
 fn the_order_from_the_top_down_does_not_depend_on_the_selection() {
     let quarter = 90.0;
     let hair = 4e-5;
     let level = [(10.0, 4.5, 1.0, 0.0), (0.0, -2.0, 10.0, 0.0), (20.0, 2.5, 1.0, 0.0)];
     let turned = [(0.0, 0.0, 1.0, quarter), (0.0, 10.0, 1.0, quarter - hair), (0.0, 20.0, 1.0, quarter + hair)];
-    for texts in [level, turned] {
+    let same = [(0.0, 0.0, 1.0, 0.0); 3];
+    for texts in [level, turned, same] {
         let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]].map(|order| {
             let mut s = Session::new();
             let hs: Vec<_> = texts
@@ -253,6 +255,24 @@ fn the_order_from_the_top_down_does_not_depend_on_the_selection() {
     }
 }
 
+/// Among texts turned differently, one turned upside down is drawn below its baseline: a text above
+/// that baseline comes first.
+#[test]
+fn a_text_above_an_upside_down_one_comes_first() {
+    let mut s = Session::new();
+    let hs: Vec<_> = [([0.0, 0.0], "upside", 3.0, 180.0), ([10.0, 1.2], "upper", 0.1, 0.0)]
+        .iter()
+        .map(|(at, text, height, rotation)| {
+            let r = s.execute("text", &json!({"at": at, "text": text, "height": height, "rotation": rotation}));
+            r.unwrap()["handle"].clone()
+        })
+        .collect();
+    s.execute("txt2mtxt", &json!({"handles": hs})).unwrap();
+    let got = &mtexts(&s)[0].1.contents;
+    let (upper, upside) = (got.find("upper"), got.find("upside"));
+    assert!(upper.is_some() && upper < upside, "{got}");
+}
+
 /// An MTEXT is ordered by its first line, whichever corner it is attached by.
 #[test]
 fn an_mtext_is_on_the_line_of_the_text_beside_its_first_line() {
@@ -266,6 +286,23 @@ fn an_mtext_is_on_the_line_of_the_text_beside_its_first_line() {
         s.execute("justifytext", &json!({"handles": [two], "justify": attach})).unwrap();
         s.execute("txt2mtxt", &json!({"handles": [low, two, one]})).unwrap();
         assert_eq!(mtexts(&s)[0].1.contents, "one\\Ptwo\\Pthree\\Plow", "{attach}");
+    }
+}
+
+/// The first line of an MTEXT is as high as its own height codes make it: a text below that line
+/// is not beside it.
+#[test]
+fn an_mtext_whose_first_line_has_its_own_height_is_ordered_by_that_line() {
+    for attach in ["TL", "BL"] {
+        let mut s = Session::new();
+        let h = |r: serde_json::Value| r["handle"].as_str().unwrap().to_string();
+        let small = h(s.execute("mtext", &json!({"at": [20, 10], "text": "{\\H1;M}", "height": 4})).unwrap());
+        let low = h(s.execute("text", &json!({"at": [0, 7], "text": "low", "height": 1})).unwrap());
+        s.execute("justifytext", &json!({"handles": [small], "justify": attach})).unwrap();
+        s.execute("txt2mtxt", &json!({"handles": [low, small]})).unwrap();
+        let got = &mtexts(&s)[0].1.contents;
+        let (m, low) = (got.find('M'), got.find("low"));
+        assert!(m.is_some() && m < low, "{attach}: {got}");
     }
 }
 

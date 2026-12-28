@@ -812,6 +812,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
             Bounds2::from_points([Vec2::new(x0, top), Vec2::new(x0 + col_w, top), Vec2::new(x0 + col_w, top - h), Vec2::new(x0, top - h)].map(xf))
         })
         .collect();
+    out.first_line_height = lines.first().map_or(height, |line| if line.max_h > 0.0 { line.max_h } else { height });
     out
 }
 
@@ -838,6 +839,7 @@ mod tests {
             for (x, y) in plain.strokes.iter().flatten().zip(para.strokes.iter().flatten()) {
                 assert!(x.dist(*y) < 1e-9, "{s}: {x:?} vs {y:?}");
             }
+            assert!((plain.first_line_height - para.first_line_height).abs() < 1e-9, "{s}");
             assert!(plain.bounds.min.dist(para.bounds.min) < 1e-9 && plain.bounds.max.dist(para.bounds.max) < 1e-9, "{s}");
         }
     }

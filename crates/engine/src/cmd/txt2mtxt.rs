@@ -134,8 +134,11 @@ fn top_down(d: &Drawing, items: Vec<Item>) -> Vec<Item> {
         && texts.iter().all(|t| Vec2::from_angle(t.rotation).dist(Vec2::from_angle(turn)) < 1e-6)
     {
         texts.iter_mut().for_each(|t| t.start = t.start.rotate(-turn));
+    } else {
+        // A text turned past the vertical is drawn below its baseline.
+        texts.iter_mut().for_each(|t| t.start.y += t.height * t.rotation.cos().min(0.0));
     }
-    texts.sort_by(|a, b| b.middle().total_cmp(&a.middle()).then(a.start.x.total_cmp(&b.start.x)));
+    texts.sort_by(|a, b| b.middle().total_cmp(&a.middle()).then(a.start.x.total_cmp(&b.start.x)).then(a.item.0.cmp(&b.item.0)));
     // One text at a time: it is on the line of those before it when it is beside them all.
     let mut lines: Vec<Vec<Placed>> = Vec::new();
     for t in texts {
@@ -148,7 +151,7 @@ fn top_down(d: &Drawing, items: Vec<Item>) -> Vec<Item> {
     lines.into_iter().flatten().map(|t| t.item).collect()
 }
 
-/// A text with where the baseline of its first line starts, and the height and rotation it is
+/// A text with where the baseline of its first line starts (`top_down` turns or lowers it), and the height and rotation it is
 /// drawn with.
 struct Placed {
     start: Vec2,
@@ -179,7 +182,8 @@ fn placed(d: &Drawing, item: Item) -> Placed {
         EntityKind::Text(t) => super::text_justify::text_drawn(d, &Text { rotation: drawn(t.rotation), ..t.clone() }),
         EntityKind::MText(m) => {
             let m = MText { rotation: drawn(m.rotation), ..m.clone() };
-            (super::text_justify::mtext_start(d, &m), d.mtext_height(&m), m.rotation)
+            let (start, height) = super::text_justify::mtext_start(d, &m);
+            (start, height, m.rotation)
         }
         _ => (Vec2::ZERO, 0.0, 0.0),
     };
