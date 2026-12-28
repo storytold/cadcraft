@@ -1188,12 +1188,12 @@ mod first_drawing_tests {
     }
 }
 
-/// The blank drawing that stands in while a launch file is read goes away once the file is open,
-/// unless it was used (#2148).
 #[cfg(test)]
 #[path = "../../../crates/ui-egui/tests/support/temp_dir.rs"]
 mod temp_dir;
 
+/// The blank drawing that stands in while a launch file is read goes away once the file is open,
+/// unless it was used (#2148).
 #[cfg(test)]
 mod stand_in_tests {
     use super::temp_dir::TempDir;
