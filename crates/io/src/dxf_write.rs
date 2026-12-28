@@ -423,12 +423,22 @@ fn bridge_markers(tags: &mut [Tag]) {
 fn action_param_markers(tags: &mut [Tag]) {
     // Not inside an application's `102 {NAME` group, whose text is its own.
     let mut in_group = false;
+    let mut in_xrecord = false;
     for i in 0..tags.len() {
         let Some([t, marker, next]) = tags.get_mut(i..).and_then(|rest| rest.first_chunk_mut::<3>()) else { return };
         match t.code {
-            0 => in_group = false,
+            0 => {
+                in_group = false;
+                in_xrecord = t.str().trim().eq_ignore_ascii_case("XRECORD");
+            }
             102 => in_group = t.str().trim().starts_with('{'),
-            100 if !in_group && t.str().trim() == "AcDbAssocActionParam" && marker.code == 90 && marker.i64() == 0 && next.code == 1 => {
+            100 if !in_xrecord
+                && !in_group
+                && t.str().trim() == "AcDbAssocActionParam"
+                && marker.code == 90
+                && marker.i64() == 0
+                && next.code == 1 =>
+            {
                 *marker = Tag::i(90, 1);
             }
             _ => {}

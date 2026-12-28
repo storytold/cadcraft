@@ -67,3 +67,14 @@ fn an_array_parameter_in_an_unknown_layout_is_left_as_it_is() {
         assert_eq!(marker.to_string(), groups.lines().nth(1).unwrap());
     }
 }
+
+#[test]
+fn an_xrecord_keeps_application_data_that_looks_like_a_parameter() {
+    // Synthetic dictionary and application data for this test.
+    let dxf = b"0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nTEST\n350\n20\n\
+0\nXRECORD\n5\n20\n330\nC\n100\nAcDbXrecord\n280\n1\n100\nAcDbAssocActionParam\n90\n0\n1\nname\n0\nENDSEC\n0\nEOF\n";
+    let drawing = read(dxf, "a.dxf").unwrap();
+    let saved = read(&save(&drawing, Version::R2018), "a.dwg").unwrap();
+    let record = saved.foreign.objects.iter().find(|o| o.kind == "XRECORD" && o.tags.iter().any(|t| t.code == 1 && t.value == "name")).unwrap();
+    assert_eq!(record.tags.iter().find(|t| t.code == 90).unwrap().value, "0");
+}
