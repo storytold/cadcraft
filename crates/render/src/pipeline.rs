@@ -37,8 +37,9 @@ pub struct Options {
     /// on paper.
     pub plot_scale: f64,
     /// The area being looked at (world units of the space being built), for on-screen builds:
-    /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, most picks;
-    /// a pick near a point of a huge block reference sets it, [`build_entities_near`]).
+    /// hatch patterns are only generated inside it. `None` = everywhere (non-window plots, exports,
+    /// most picks; a pick near a point of a huge block reference sets it, [`build_entities_near`]);
+    /// a PDF window plot passes the window.
     pub view: Option<Bounds2>,
     /// Draw objects with their transparency ([`DPrim::transparency`]). Off by default: the screen
     /// follows TRANSPARENCYDISPLAY, plots the page setup's "Plot transparency".
@@ -62,6 +63,10 @@ pub struct Options {
     pub view_twist: f64,
     /// Centre of the view-twist rotation, in the space being built.
     pub view_center: Vec2,
+    /// Plots only: draw stroke-font text (SHX too) with only the points this chord tolerance needs
+    /// (world units; curves follow `tolerance`). For a picture shown at the scale it was chosen
+    /// for; `None`, the default, keeps every point.
+    pub thin_text: Option<f64>,
 }
 
 impl Options {
@@ -92,6 +97,7 @@ impl Default for Options {
             clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
+            thin_text: None,
         }
     }
 }
@@ -170,6 +176,7 @@ pub(crate) fn build_space_within(
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -183,6 +190,7 @@ pub(crate) fn build_space_within(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points,
         prims: &prims,
         max_prims,
@@ -226,6 +234,7 @@ pub(crate) fn build_space_within(
         pen::apply_within(&mut b.list, sheet.unit_mm * opts.plot_scale, b.max_points);
     }
     twist_view(&mut b.list, opts);
+    b.list.thinned = thinned.load(std::sync::atomic::Ordering::Relaxed) > 0;
     if *space == Space::Model {
         b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
     }
@@ -309,8 +318,8 @@ pub(crate) const PARALLEL_CHUNK: usize = 256;
 fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]) {
     use rayon::prelude::*;
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+        (b.opts, b.plotting, b.straight, b.points, b.thinned, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
         .par_chunks(PARALLEL_CHUNK)
         .map(|chunk| {
@@ -325,6 +334,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]
                 transparency: 0,
                 own_transparency: 0,
                 points,
+                thinned,
                 max_points,
                 prims,
                 max_prims,
@@ -353,6 +363,7 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
     let opts = &with_point_view(d, &Space::Model, opts);
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -366,6 +377,7 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims: MAX_DISPLAY_PRIMS,
@@ -486,6 +498,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     };
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -499,6 +512,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims: MAX_DISPLAY_PRIMS,
