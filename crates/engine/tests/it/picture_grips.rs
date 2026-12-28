@@ -420,3 +420,49 @@ fn two_hot_grips_at_one_point_end_on_the_corner_the_picture_has() {
     assert!((l.b.xy() - corner).len() < 1e-9, "the line ends on the picture's corner: {:?} / {corner:?}", l.b);
     assert!(corner.x > 10.0 && corner != Vec2::new(13.0, 20.0), "the corner moved along the diagonal, not with the drag");
 }
+
+/// A file can give a frame's corners in any order; each grip stays on its own corner all the same,
+/// so a connected line goes where that corner lands.
+#[test]
+fn a_frame_with_its_corners_in_another_order_keeps_each_grip_on_its_corner() {
+    let mut frame = ole();
+    let EntityKind::Unknown(u) = &mut frame else { unreachable!() };
+    for (tag, v) in u.tags.iter_mut().zip(["10", "20", "18", "24"]) {
+        tag.value = v.into();
+    }
+    assert_eq!(corners(&frame), corners(&ole()));
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), frame).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(18.0, 20.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 1]], "delta": [8, -4], "handles": [pic.hex(), line.hex()] })).unwrap();
+    let doc = s.doc().unwrap();
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert_eq!((l.b.xy(), corners(&doc.entity(pic).unwrap().kind)[1]), (Vec2::new(26.0, 16.0), Vec2::new(26.0, 16.0)));
+}
+
+/// The picture decides where a shared point goes, whichever of the hot grips there comes first:
+/// also for a line that is only connected.
+#[test]
+fn a_connected_line_ends_on_the_picture_corner_whichever_hot_grip_comes_first() {
+    for picture_first in [true, false] {
+        let mut d = Drawing::new_imperial();
+        let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+        let (hot, connected) = (line_ending_at(&mut d, Vec2::new(10.0, 20.0)), line_ending_at(&mut d, Vec2::new(10.0, 20.0)));
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let mut grips = vec![json!([pic.hex(), 0]), json!([hot.hex(), 2])];
+        if !picture_first {
+            grips.reverse();
+        }
+        let handles = [hot.hex(), connected.hex(), pic.hex()];
+        s.execute("grip.stretch", &json!({ "grips": grips, "delta": [3, 0], "handles": handles })).unwrap();
+        let doc = s.doc().unwrap();
+        let corner = corners(&doc.entity(pic).unwrap().kind)[0];
+        for line in [hot, connected] {
+            let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+            assert!(l.b.xy().near(corner, 1e-9), "picture first: {picture_first}: {:?} / {corner:?}", l.b);
+        }
+    }
+}

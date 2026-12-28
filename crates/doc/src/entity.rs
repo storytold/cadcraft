@@ -694,11 +694,11 @@ impl EntityKind {
             EntityKind::Wipeout(w) => w.vertices().to_vec(),
             EntityKind::Table(t) => vec![t.insert.xy()],
             EntityKind::Tolerance(t) => vec![t.insert.xy()],
-            // An OLE object has its frame's corners; its content has none.
-            EntityKind::Unknown(u) if u.is_ole_frame() => match crate::ole_frame(&u.tags) {
-                Some([ul, ur, lr, ll, _]) => picture_grips([ll, lr, ur, ul]),
-                None => Vec::new(),
-            },
+            // An OLE object has its frame's corners, in this order whichever two the file gives; its
+            // content has none.
+            EntityKind::Unknown(u) if u.is_ole_frame() => {
+                crate::ole_frame(&u.tags).map_or_else(Vec::new, |f| picture_grips(Bounds2::from_points(f).corners()))
+            }
             EntityKind::Unknown(_) => Vec::new(),
         }
     }

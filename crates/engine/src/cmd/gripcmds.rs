@@ -322,6 +322,8 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
     }
     // First pass: the hot objects, edited one grip after the other.
     let mut out: Vec<(Handle, Entity)> = Vec::new();
+    // The hot grips on the boundary of each clipped reference, edited last.
+    let mut boundaries: Vec<(Handle, Vec<(usize, Vec2)>)> = Vec::new();
     for (h, mv) in groups {
         if curves::is_locked(s, h) {
             continue;
@@ -340,7 +342,8 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             continue;
         }
         // A clipped reference's boundary grips come after its own: they move together, against the
-        // boundary as it is. The targets are where the grips end up, so a reference moved in the same edit keeps them.
+        // boundary as it is. The targets are where the grips end up, so a reference moved in the same edit, by its own
+        // grip or a connected one, keeps them: they come after both passes.
         let own = e.kind.grips().len();
         let (boundary, mv): (Vec<_>, Vec<_>) = mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
         for (i, to) in mv {
@@ -354,11 +357,8 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
                 None => {}
             }
         }
-        if !boundary.is_empty()
-            && let Some(n) = crate::grips::stretch_boundary_grips(d, &ne, &boundary.iter().map(|(i, to)| (i - own, *to)).collect::<Vec<_>>())
-        {
-            ne = n;
-            changed = true;
+        if !boundary.is_empty() {
+            boundaries.push((h, boundary.into_iter().map(|(i, to)| (i - own, to)).collect()));
         }
         if changed {
             out.push((h, ne));
@@ -371,7 +371,10 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
     let mut connected: Vec<(Handle, usize, Vec2)> = Vec::new();
     // The grips already moving or sent to a point: each is recorded once, the first target found.
     let mut taken: std::collections::HashSet<(Handle, usize)> = hot.iter().copied().collect();
-    for &(h, i) in hot {
+    // Pictures first: they decide where a point they share with another hot grip goes.
+    let picture = |h: Handle| d.entity(h).is_some_and(|e| e.kind.is_picture());
+    let (pictures, rest): (Vec<_>, Vec<_>) = hot.iter().copied().partition(|(h, _)| picture(*h));
+    for (h, i) in pictures.into_iter().chain(rest) {
         // A locked object did not move, so nothing follows its grip.
         if curves::is_locked(s, h) {
             continue;
@@ -436,6 +439,15 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         }
     }
     out.retain(|(o, _)| !off.contains(o) || edited.contains(o));
+    for (h, moves) in boundaries {
+        let at = out.iter_mut().find(|(x, _)| *x == h).map(|(_, e)| e);
+        let Some(cur) = at.as_deref().or_else(|| d.entity(h).map(|e| &**e)) else { continue };
+        let Some(n) = crate::grips::stretch_boundary_grips(d, cur, &moves) else { continue };
+        match at {
+            Some(e) => *e = n,
+            None => out.push((h, n)),
+        }
+    }
     out
 }
 
