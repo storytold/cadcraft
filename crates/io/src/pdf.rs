@@ -561,9 +561,33 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         let mut undashed = 0usize;
         for (s, po) in items {
             let mut page = sheet(drawn, s, po)?;
-            // Layers that start hidden and have no group: `marks` leaves their marks out, so
-            // planning must know it too and not spend the probe's font budget on their glyphs.
-            let ungrouped_off = |groups: &Groups| -> std::collections::HashSet<u32> {
+            // Why: a page with PDF layers off (`po.layers`) in a file that draws its off layers
+            // still gives those layers a hidden group, as the first page that uses them would: the
+            // marks then start hidden whatever page reaches the layer first, or are left out at the
+            // layer cap, never written ungrouped (#4293). Other layers it uses keep the groups
+            // earlier pages made.
+            let off_only;
+            let planned = if o.layers && o.include_off_layers && !po.layers {
+                off_only = PdfOptions { layers: true, ..po.clone() };
+                &off_only
+            } else {
+                po
+            };
+            let only_off = !std::ptr::eq(planned, po);
+            let keep_off = |page: &mut SheetPage| {
+                if only_off {
+                    page.layers.retain(|l| d.layers.get(*l as usize).is_some_and(|layer| !layer.on));
+                }
+            };
+            page.plan(drawn, planned, &fonts, &std::collections::HashSet::new());
+            keep_off(&mut page);
+            let doc = writer.document_mut();
+            // Groups are added to the document, so they must exist before the page starts.
+            groups.add(doc, d, &page.layers);
+            // Why: when the layer cap is spent, a layer that starts hidden and gets no group is
+            // skipped by `marks`; planning must know that so it does not spend the probe's font
+            // budget on glyphs the writer will skip (#4293).
+            let skipped_layers: std::collections::HashSet<u32> = if groups.ids.len() >= MAX_LAYERS {
                 d.layers
                     .iter()
                     .enumerate()
@@ -572,21 +596,12 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
                         (!l.on && !groups.ids.contains_key(&id)).then_some(id)
                     })
                     .collect()
+            } else {
+                std::collections::HashSet::new()
             };
-            // Why: a page that finds no PDF layers of its own (`po.layers` off) can only use the
-            // groups earlier pages made. An off layer without one is not written: unmarked, its
-            // marks would show at open although the layer starts hidden (#4293).
-            let first_skip = if o.layers && o.include_off_layers && !po.layers { ungrouped_off(&groups) } else { std::collections::HashSet::new() };
-            page.plan(drawn, po, &fonts, &first_skip);
-            let doc = writer.document_mut();
-            // Groups are added to the document, so they must exist before the page starts.
-            groups.add(doc, d, &page.layers);
-            // Why: when the layer cap is spent, a layer that starts hidden and gets no group is
-            // skipped by `marks`; planning must know that so it does not spend the probe's font
-            // budget on glyphs the writer will skip (#4293).
-            let skipped_layers = if groups.ids.len() >= MAX_LAYERS { ungrouped_off(&groups) } else { std::collections::HashSet::new() };
             if !skipped_layers.is_empty() {
-                page.plan(drawn, po, &fonts, &skipped_layers);
+                page.plan(drawn, planned, &fonts, &skipped_layers);
+                keep_off(&mut page);
                 // Planning may reveal new visible layers; give them groups before writing too.
                 groups.add(doc, d, &page.layers);
             }

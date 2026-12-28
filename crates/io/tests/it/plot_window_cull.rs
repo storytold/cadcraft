@@ -357,11 +357,11 @@ fn a_non_window_plot_keeps_layers_outside_the_page() {
     assert_eq!(marks, 4, "both lines are still written");
 }
 
-/// A page that finds no PDF layers of its own (`layers` off for that sheet) in a file that draws
-/// its off layers: an off layer an earlier window page left out has no group, so the page leaves
-/// its marks out rather than writing them where they show at open (#4293).
+/// A page with PDF layers off, in a file that draws its off layers, still gives an off layer no
+/// earlier page grouped a hidden group (there is room for it): the layer's marks are written,
+/// inside that group, so the recipient can switch it on (#4293).
 #[test]
-fn a_page_without_layers_leaves_out_an_off_layer_no_earlier_page_grouped() {
+fn a_page_without_layers_gives_an_ungrouped_off_layer_a_hidden_group() {
     let mut d = Drawing::new_metric();
     d.layers.push(Layer { name: "Off".into(), on: false, ..Layer::default() });
     let line = |a: (f64, f64), b: (f64, f64)| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
@@ -376,7 +376,38 @@ fn a_page_without_layers_leaves_out_an_off_layer_no_earlier_page_grouped() {
     let items = [page(json!([[200, 200], [260, 300]]), true), page(json!([[0, 0], [60, 100]]), false)];
     let file = cadcraft_io::PdfOptions { compress: false, include_off_layers: true, ..cadcraft_io::PdfOptions::default() };
     let doc = crate::pdf_read::read(&cadcraft_io::pdf::pdf_items(&d, &items, &file).unwrap());
-    assert!(doc.ocgs.iter().all(|g| g.name != "Off"), "the culled off layer got a group");
-    let second = crate::pdf_read::drawn(&doc.pages[1].content).iter().filter(|o| o.op == "m").count();
-    assert_eq!(second, 1, "the off layer's line is written ungrouped, visible at open: {}", doc.pages[1].content);
+    let off: Vec<&str> = doc.ocgs.iter().filter(|g| g.off).map(|g| g.name.as_str()).collect();
+    assert_eq!(off, ["Off"], "the off layer starts hidden in a group of its own");
+    let content = &doc.pages[1].content;
+    assert_eq!(crate::pdf_read::drawn(content).iter().filter(|o| o.op == "m").count(), 2, "both lines are written: {content}");
+    assert!(doc.pages[1].properties.iter().any(|(_, g)| g == "Off"), "the off layer's line is inside its group");
+}
+
+/// At the layer cap a page with PDF layers off cannot give an off layer no earlier page grouped a
+/// hidden group, so it leaves the layer's marks out rather than write them where they show at
+/// open (#4293).
+#[test]
+fn a_page_without_layers_leaves_out_an_off_layer_no_earlier_page_grouped() {
+    let mut d = Drawing::new_metric();
+    let line = |a: (f64, f64), b: (f64, f64)| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
+    // The first page's window shows 4096 drawing layers: every PDF layer the file may have.
+    for i in 0..4096 {
+        let name = format!("L{i}");
+        d.layers.push(Layer { name: name.clone(), ..Layer::default() });
+        let y = 210.0 + f64::from(i) * 0.01;
+        d.add(&Space::Model, Common { layer: name, ..Common::default() }, line((210.0, y), (250.0, y))).unwrap();
+    }
+    d.layers.push(Layer { name: "Off".into(), on: false, ..Layer::default() });
+    d.add(&Space::Model, Common { layer: "Off".into(), ..Common::default() }, line((10.0, 50.0), (50.0, 50.0))).unwrap();
+    let page = |window: serde_json::Value, layers: bool| {
+        let o = json!({"compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": window, "layers": layers});
+        (Space::Model, cadcraft_io::PdfOptions::from_json(&o))
+    };
+    // The second page shows only the off layer's line, and has no layers of its own.
+    let items = [page(json!([[200, 200], [260, 260]]), true), page(json!([[0, 0], [60, 100]]), false)];
+    let file = cadcraft_io::PdfOptions { compress: false, include_off_layers: true, ..cadcraft_io::PdfOptions::default() };
+    let doc = crate::pdf_read::read(&cadcraft_io::pdf::pdf_items(&d, &items, &file).unwrap());
+    assert!(doc.ocgs.iter().all(|g| g.name != "Off"), "no PDF layer is left for the off layer");
+    let content = &doc.pages[1].content;
+    assert_eq!(crate::pdf_read::drawn(content).iter().filter(|o| o.op == "m").count(), 0, "the off layer's line is written ungrouped: {content}");
 }
