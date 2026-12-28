@@ -391,6 +391,45 @@ fn reset_brings_back_hidden_menu_bar_toolbar_and_status_bar() {
 }
 
 #[test]
+fn zoom_on_open_is_a_keyboard_setting_kept_with_the_profile() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut a = app();
+    a.ui.dialog = Some("options:files".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(3);
+    let label = "Zoom to model extents on open";
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
+    let previous = "Automatic save file location";
+    h.get_by_role_and_label(Role::TextInput, previous).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, previous).accesskit_node().is_focused());
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().is_focused());
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+    if let Ok(directory) = std::env::var("CRAFT_UI_VISUAL_DIR") {
+        std::fs::create_dir_all(&directory).unwrap();
+        h.render().unwrap().save(format!("{directory}/cad-zoom-on-open.png")).unwrap();
+    }
+    let mut restored = app();
+    restored.load_profile(&h.state().profile_json());
+    assert_eq!(restored.run("options", json!({})).unwrap()["ZOOMONOPEN"], 1);
+    assert!(restored.run("options", json!({"ZOOMONOPEN": 2})).is_err());
+}
+
+#[test]
 fn the_open_and_save_tab_sets_what_proxy_objects_become_through_the_options_command() {
     let mut a = app();
     let ctx = egui::Context::default();

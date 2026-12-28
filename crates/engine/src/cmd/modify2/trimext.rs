@@ -81,6 +81,166 @@ fn touches(eval: &dyn Fn(f64) -> Vec2, deriv: &dyn Fn(f64) -> Vec2, ts: &[f64], 
     out
 }
 
+/// Parameters where the spline `sp` meets the cutting segments: from its samples ([`sample_cuts`])
+/// and from the exact solver. The solver finds two crossings between two samples, but stops after
+/// very many; the samples miss those, but none where the spline ends up on the other side. The
+/// solver also returns near misses within its wider tolerance, so only its hits where the spline
+/// changes side of the segment count.
+fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline, cut: &[Segment]) -> Vec<f64> {
+    let (lo, hi) = sp.domain();
+    let eval = |t: f64| curve.eval(t);
+    let step = 1e-7 * (hi - lo);
+    let n = 512;
+    let mut ts: Vec<f64> = (0..=n).map(|i| lo + (hi - lo) * i as f64 / n as f64).collect();
+    ts.extend(sp.knots.iter().filter(|k| **k > lo && **k < hi));
+    ts.sort_by(f64::total_cmp);
+    ts.dedup();
+    let pts: Vec<Vec2> = ts.iter().map(|t| eval(*t)).collect();
+    let size = pts.iter().fold(0.0_f64, |m, p| m.max(p.dist(eval(lo))));
+    let mut out = Vec::new();
+    for c in cut {
+        let finer = samples_off(&eval, (&ts, &pts), size, sp.degree, c);
+        let (ts, pts) = finer.as_ref().map_or((&ts, &pts), |(t, p)| (t, p));
+        let crosses = |t: f64| side_of(c, eval((t - step).max(lo))) * side_of(c, eval((t + step).min(hi))) < 0.0;
+        let rests = rests_on(ts, pts, size, c);
+        let mut found = sample_cuts(&eval, &|t| curve.derivative(t), (ts, pts), size, &rests, c);
+        for (t, p) in curve.intersect_segment_in_box(c, None, &mut { usize::MAX }) {
+            let resting = rests.get(rests.partition_point(|r| r.to < t)).is_some_and(|r| r.from <= t);
+            let known = || found.iter().any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
+            if on_segment(c, p) && !resting && crosses(t) && !known() {
+                found.push(t);
+            }
+        }
+        out.extend(found);
+    }
+    out
+}
+
+/// The samples `ts`, `pts` of a spline of `degree` with more of them where two in a row are on `c`
+/// but the spline leaves it in between, so that a run of samples on `c` is a stretch along it; none
+/// if there is no such place. Between two knots a spline meets a line at most `degree` times and a
+/// circle at most twice as often, unless it runs along it, so that many points tell; for a high
+/// degree 16 do.
+fn samples_off(eval: &dyn Fn(f64) -> Vec2, (ts, pts): (&[f64], &[Vec2]), size: f64, degree: usize, c: &Segment) -> Option<(Vec<f64>, Vec<Vec2>)> {
+    let on = |p: &Vec2| side_of(c, *p).abs() <= touch_tol(size, *p);
+    let n = (2 * degree).min(16);
+    let mut more: Vec<(f64, Vec2)> = Vec::new();
+    for ((a, p), (b, q)) in ts.iter().zip(pts).zip(ts.iter().zip(pts).skip(1)) {
+        if on(p) && on(q) {
+            let inner = (1..n).map(|i| a + (b - a) * i as f64 / n as f64).map(|t| (t, eval(t)));
+            more.extend(inner.filter(|(t, p)| a < t && t < b && !on(p)));
+        }
+    }
+    if more.is_empty() {
+        return None;
+    }
+    more.extend(ts.iter().copied().zip(pts.iter().copied()));
+    more.sort_by(|x, y| x.0.total_cmp(&y.0));
+    Some(more.into_iter().unzip())
+}
+
+/// A run of samples within rounding of a cutting segment's line or circle.
+struct Rest {
+    /// Parameters of its first and last sample.
+    from: f64,
+    to: f64,
+    /// The samples just before and after it, off the segment; none at an end of the curve.
+    before: Option<usize>,
+    after: Option<usize>,
+    /// Whether the samples are all at one place: a touch or a crossing, not a stretch along it.
+    spot: bool,
+}
+
+/// The [`Rest`]s of the sampled curve of size `size` on `c`, in order.
+fn rests_on(ts: &[f64], pts: &[Vec2], size: f64, c: &Segment) -> Vec<Rest> {
+    let on = |p: &Vec2| side_of(c, *p).abs() <= touch_tol(size, *p);
+    let mut out = Vec::new();
+    let mut next = 0;
+    while let Some(first) = pts.iter().skip(next).position(on).map(|i| next + i) {
+        let run = pts.iter().skip(first).take_while(|p| on(p)).count();
+        next = first + run;
+        let (Some(start), Some(from), Some(to)) = (pts.get(first), ts.get(first), ts.get(next - 1)) else { break };
+        let spot = pts.iter().skip(first).take(run).all(|p| p.dist(*start) <= 1e-9 * size);
+        out.push(Rest { from: *from, to: *to, before: first.checked_sub(1), after: (next < pts.len()).then_some(next), spot });
+    }
+    out
+}
+
+/// Parameters where the sampled curve meets `c`, as far as its samples show: where it changes side
+/// between two of them, where it passes through a circle between two, where it touches `c` without
+/// crossing it, and at its `rests` on `c`. A rest at one place is one cut. One along `c` is cut
+/// where the curve comes to `c` and where it leaves, as a polyline is: a curve only leaves a line or
+/// circle it runs along at a knot, and those are samples. An end of the curve that rests on `c` is no cut.
+/// Between a rest and the sample beside it the curve can pass through a circle and cross it again.
+fn sample_cuts(
+    eval: &dyn Fn(f64) -> Vec2,
+    deriv: &dyn Fn(f64) -> Vec2,
+    (ts, pts): (&[f64], &[Vec2]),
+    size: f64,
+    rests: &[Rest],
+    c: &Segment,
+) -> Vec<f64> {
+    // The parameter in `a..b` where the curve changes side, if it does.
+    let change = |a: f64, b: f64| (side_of(c, eval(a)) * side_of(c, eval(b)) < 0.0).then(|| refine_hit(eval, c, a, b, a));
+    let mut out = Vec::new();
+    let mut ahead = rests.iter().peekable();
+    for ((a, p), (b, q)) in ts.iter().zip(pts).zip(ts.iter().zip(pts).skip(1)) {
+        // A sample at a rest is on neither side.
+        while ahead.next_if(|r| r.to < *a).is_some() {}
+        let within = || inside_between(eval, (*a, *p), (*b, *q), size, c);
+        match ahead.peek() {
+            // One end rests on `c` and the other is off it: only the crossing away from the rest
+            // is looked for, as the rest is cut below.
+            Some(r) if r.from <= *b => {
+                if r.from > *a {
+                    out.extend(within().and_then(|m| change(*a, m)));
+                } else if r.to < *b {
+                    out.extend(within().and_then(|m| change(m, *b)));
+                }
+            }
+            _ => {
+                if let Some(m) = within() {
+                    out.extend(change(*a, m));
+                    out.extend(change(m, *b));
+                } else {
+                    out.extend(change(*a, *b));
+                }
+            }
+        }
+    }
+    let mut touch = touches(eval, deriv, ts, pts, c);
+    touch.sort_by(f64::total_cmp);
+    // Rounding makes touches of a stretch along `c`: those are none.
+    let mut stray = vec![false; touch.len()];
+    for r in rests {
+        let (before, after) = (r.before.and_then(|i| ts.get(i)), r.after.and_then(|i| ts.get(i)));
+        let near = touch.partition_point(|t| before.is_some_and(|b| t <= b))..touch.partition_point(|t| after.is_none_or(|a| t < a));
+        if !r.spot {
+            stray.iter_mut().take(near.end).skip(near.start).for_each(|s| *s = true);
+            out.extend(before.map(|_| r.from));
+            out.extend(after.map(|_| r.to));
+        } else if let (Some(b), Some(a)) = (before, after)
+            && near.is_empty()
+        {
+            out.push(change(*b, *a).unwrap_or(r.from));
+        }
+    }
+    out.retain(|t| on_segment(c, eval(*t)));
+    out.extend(touch.into_iter().zip(stray).filter(|(_, stray)| !stray).map(|(t, _)| t));
+    out
+}
+
+/// A parameter between two samples, neither inside the circle of `c`, where the curve is inside it,
+/// if their chord passes through the circle.
+fn inside_between(eval: &dyn Fn(f64) -> Vec2, (a, p): (f64, Vec2), (b, q): (f64, Vec2), size: f64, c: &Segment) -> Option<f64> {
+    let Segment::Arc { arc, .. } = c else { return None };
+    let d = q - p;
+    let f = (arc.center - p).dot(d) / d.len2();
+    let t = a + (b - a) * f;
+    let inside = |x: Vec2| side_of(c, x) < -touch_tol(size, x);
+    (f > 0.0 && f < 1.0 && !inside(p) && !inside(q) && inside(p + d * f) && inside(eval(t))).then_some(t)
+}
+
 /// d/dt of [`side_of`] along a curve at a point `p` with derivative `dp`.
 fn slope_of(c: &Segment, p: Vec2, dp: Vec2) -> f64 {
     match c {
@@ -214,14 +374,11 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             if !sp.is_valid() {
                 return Err(other("Invalid spline."));
             }
+            // Not "does not intersect": Quick mode erases an object on that answer.
+            let Some(curve) = cadcraft_geom::PreparedSpline::new(sp) else { return Err(other("Invalid spline.")) };
             let (lo_d, hi_d) = sp.domain();
-            let n = 512;
-            let params: Vec<f64> = (0..=n).map(|i| lo_d + (hi_d - lo_d) * i as f64 / n as f64).collect();
-            let eval = |t: f64| sp.eval(t);
-            let mut ts: Vec<f64> = hits_on(&eval, &|t| sp.derivative(t), &params, cut)
-                .into_iter()
-                .filter(|t| *t > lo_d + 1e-9 * (hi_d - lo_d) && *t < hi_d - 1e-9 * (hi_d - lo_d))
-                .collect();
+            let mut ts: Vec<f64> =
+                spline_hits(sp, &curve, cut).into_iter().filter(|t| *t > lo_d + 1e-9 * (hi_d - lo_d) && *t < hi_d - 1e-9 * (hi_d - lo_d)).collect();
             ts.sort_by(f64::total_cmp);
             ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
             let tp = curves::spline_param_of(sp, pick);

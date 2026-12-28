@@ -675,6 +675,7 @@ fn attrib_text_styles(a: &cadcraft_doc::Attrib) -> impl Iterator<Item = String> 
 fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let from = str_param(p, "from").ok_or_else(|| bad("style.rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("style.rename", "`to` is required"))?.to_string();
+    super::blocks::refedit::check_rename(s.doc()?, "style.rename", &from)?;
     let d = s.doc_mut()?;
     if from.eq_ignore_ascii_case("Standard") {
         return Err(bad("style.rename", "the Standard style cannot be renamed"));
@@ -921,6 +922,7 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let from = str_param(p, "from").ok_or_else(|| bad("dimstyle.rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("dimstyle.rename", "`to` is required"))?.to_string();
     let to = super::dimstyle_cli::check_name(&to).map_err(|_| bad("dimstyle.rename", "bad style name"))?;
+    super::blocks::refedit::check_rename(s.doc()?, "dimstyle.rename", &from)?;
     let d = s.doc_mut()?;
     if from.eq_ignore_ascii_case("Standard") {
         return Err(bad("dimstyle.rename", "the Standard style cannot be renamed"));
@@ -1143,6 +1145,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let table = str_param(p, "table").unwrap_or("layer").to_ascii_lowercase();
     let from = str_param(p, "from").ok_or_else(|| bad("rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").ok_or_else(|| bad("rename", "`to` is required"))?.to_string();
+    super::blocks::refedit::check_rename(s.doc()?, "rename", &from)?;
     match table.as_str() {
         "layer" => {
             // The command body, not `execute`: RENAME records the one undo step.
@@ -1176,35 +1179,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             let st = d.linetypes.by_name_mut(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
             st.name = to.clone();
             cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LTYPE"], &from, &to);
-            // References follow the new name.
-            let fix = |n: &mut String| {
-                if n.eq_ignore_ascii_case(&from) {
-                    *n = to.clone();
-                }
-            };
-            d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
-            d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
-            super::layer::rename_linetype_in_copies(d, &from, &to);
-            if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
-                d.header.set_str("CELTYPE", &to);
-            }
-            let users = |st: &cadcraft_doc::EntityStore| -> Vec<cadcraft_doc::Handle> {
-                st.iter().filter(|e| e.common.linetype.eq_ignore_ascii_case(&from)).map(|e| e.handle).collect()
-            };
-            let mut hs = users(&d.model);
-            hs.extend(d.layouts.iter().flat_map(|l| users(&l.entities)));
-            for h in hs {
-                d.modify_entity(h, |e| fix(&mut e.common.linetype))?;
-            }
-            for block in d.blocks.values_mut() {
-                let hs = users(&block.entities);
-                if !hs.is_empty() {
-                    let b = std::sync::Arc::make_mut(block);
-                    for h in hs {
-                        b.entities.modify(h, |e| fix(&mut e.common.linetype));
-                    }
-                }
-            }
+            rename::linetype_uses(d, &from, &to)?;
             d.rename_proxy_linetype(&from, &to);
         }
         _ => return Err(bad("rename", "unsupported table")),

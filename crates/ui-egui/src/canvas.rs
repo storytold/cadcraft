@@ -28,7 +28,7 @@ mod viewport;
 mod widgets;
 
 use area_fill::{AreaPreviewCache, area_preview_fill};
-use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
+use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, on_run, override_cursor};
 use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 use draw::{
     CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill,
@@ -174,6 +174,9 @@ pub struct CanvasState {
     pub snap: Option<SnapHit>,
     /// Effective cursor point after snaps/ortho/polar.
     pub cursor: Option<Vec2>,
+    /// While a TK run waits: the run's last point, the cursor last tracked, and the point before
+    /// the run held it on its axis (see [`CanvasState::before_run`]).
+    off_run: Option<(Vec2, Vec2, Vec2)>,
     /// The polar or object snap tracking path(s) the cursor is on.
     pub track: Option<snap::tracking::Track>,
     /// The grid point snap mode holds the cursor on at a point prompt: where the crosshair is
@@ -203,7 +206,8 @@ pub struct CanvasState {
     /// This pass's Esc closed the selection cycling list or a list grip's choices. Both close
     /// before the command line reads the key, so it can't see them open (#3830).
     pub(crate) esc_used: bool,
-    /// Zoom to extents once the canvas size is known (after opening a drawing).
+    /// Explicit zoom on the next canvas paint. File opens keep their own fits
+    /// on the drawing so another tab can't consume them.
     pub zoom_pending: bool,
     pub build_ms: f64,
     pub draw_ms: f64,
@@ -265,6 +269,18 @@ pub struct CanvasState {
 type CycleKey = (Option<String>, Option<String>, u64, u64, Vec2, f64);
 
 impl CanvasState {
+    /// The point `shown` was before TK's run held it on its axis: `shown` itself without a run, or
+    /// once something else has moved the cursor since it was tracked.
+    ///
+    /// `run_from` is the last point of the TK run that waits now (`None` with no run): the point
+    /// saved is only the one of that run, not of one that has ended since.
+    pub(crate) fn before_run(&self, run_from: Option<Vec2>, shown: Vec2) -> Vec2 {
+        match self.off_run {
+            Some((from, tracked, before)) if run_from == Some(from) && tracked == shown => before,
+            _ => shown,
+        }
+    }
+
     /// The active MSPACE viewport's contents when they are drawn apart from the layout's list
     /// (see [`VpContent`]): where they are on paper at the viewport's current view, and how many
     /// times they have been built.
@@ -765,7 +781,14 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     let hover_pos = frame.hover_pos;
     let view = frame.view;
     // Acquired tracking points and the polar / tracking paths under the cursor.
-    if app.canvas.cursor.is_some() {
+    if let Some(cursor) = app.canvas.cursor {
+        if let Some((from, to)) = app.session.tracking_run(cursor)
+            && let Some((from, to)) = cadcraft_render::clip::clip_segment(from, to, &xf.world_bounds())
+        {
+            // Clipped first: every dot of the line is made, on screen or not, and the last tracking
+            // point can be any distance away.
+            painter.extend(Shape::dotted_line(&[xf.to_screen(from), xf.to_screen(to)], t.snap, 6.0, 1.0));
+        }
         draw_tracking(painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0, app.session.input_ucs().rotation());
     }
     if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
@@ -1354,7 +1377,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
     app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
-    if app.canvas.zoom_pending {
+    if app.canvas.zoom_pending || app.session.state().is_ok_and(|st| st.first_frame_fit_pending()) {
         app.canvas.zoom_pending = false;
         let _ = app.session.fit_on_first_frame();
     }
@@ -1557,14 +1580,27 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 /// Dynamic Input value and typed grip dimensions applied (`app.canvas.cursor`, `.snap`, `.track`).
 fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Context, dyn_frame: Option<crate::dyninput::Frame>, shift: bool) {
     if let Some(w) = raw {
-        let mut eff = effective_point(app, w, xf, ctx, shift);
+        let (mut eff, mut off_run) = effective_point(app, w, xf, ctx, shift);
+        // A typed snap (`END`) at TK's "Next point" looks for its point under the pointer, not where
+        // the run is: a click that misses there must not find another one on the run.
+        if app.session.snap_override().is_some_and(|mode| mode != 0) && app.session.tracking_run(w).is_some() {
+            eff = w;
+            off_run = None;
+            app.canvas.track = None;
+        }
         // A locked Dynamic Input value (`40,` or `40<` typed, or a Tab-locked second value) holds the
         // cursor and overrides snaps.
         if let Some(f) = dyn_frame
             && let Some(e) = crate::dyninput::parse(&app.cmd.buffer, &f)
             && crate::dyninput::holds_cursor(&e, app.cmd.second_locked())
         {
-            eff = crate::dyninput::constrain(&e, &f, eff, app.cmd.second_locked());
+            // At TK the lock applies to the point before the run holds it, so the free value
+            // follows the pointer.
+            eff = crate::dyninput::constrain(&e, &f, off_run.unwrap_or(eff), app.cmd.second_locked());
+            // At TK the click carries the run along its axis, whatever angle is locked.
+            if app.session.snap_override().is_none_or(|mode| mode == 0) {
+                eff = on_run(app, eff);
+            }
             app.canvas.snap = None;
             app.canvas.track = None;
         }
@@ -1576,6 +1612,7 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
             app.canvas.track = None;
         }
         app.canvas.cursor = Some(eff);
+        app.canvas.off_run = off_run.zip(app.session.tracking_run(w)).map(|(p, (from, _))| (from, eff, p));
         app.session.cursor = eff;
         app.session.cursor_deferred = app.canvas.snap.and_then(|h| h.deferred);
         // Typed or menu snap overrides (END, NON…) and Tab cycling; a locked Dynamic Input value wins.
