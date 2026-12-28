@@ -1,10 +1,12 @@
 //! Layers: LAYER (programmatic sub-ids, -LAYER prompts), layer tools (LAYMCUR, LAYISO, LAYOFF, LAYFRZ…).
 
 mod copy_to_layer;
+mod invert;
 mod matching;
 mod prompts;
 mod setbylayer;
 mod state_prompts;
+pub(crate) mod walk;
 
 use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Layer, Lineweight};
@@ -17,6 +19,8 @@ use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        CommandSpec::new("layer.invertothers", "Invert Other Layer States", invert::run)
+            .params("{name, property: on|frozen|locked} → {changed, currentLayerSkipped}; current layer is not frozen"),
         CommandSpec::new("layer", "Layers", run_list)
             .menu(&["Format", "Layers"])
             .alias(&["la", "layers", "-layer"])
@@ -24,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(prompts::LayerM::default()))),
         CommandSpec::new("layer.new", "New Layer", run_new).params("{name, color?, linetype?, lineweight? (mm), current?: bool}"),
         CommandSpec::new("layer.set", "Set Layer Properties", run_set)
-            .params("{name, on?, frozen?, locked?, plot?, color?, linetype?, lineweight?, transparency?, description?, newVpFreeze?, plotStyle? (named plot style), newName?}"),
+            .params("{name, on?, frozen?, locked?, plot? (never true for Defpoints), color?, linetype?, lineweight?, transparency?, description?, newVpFreeze?, plotStyle? (named plot style), newName?}"),
         CommandSpec::new("layer.current", "Make Current", run_current)
             .menu(&["Format", "Layer Tools", "Make Current"])
             .alias(&["clayer"])
@@ -50,8 +54,16 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Modify", "Change to ByLayer"])
             .params("{handles?, properties?: [color, linetype, lineweight, transparency, plotStyle] (default all), byBlock?: bool (default true: ByBlock values too), includeBlocks?: bool (default true: the definitions of selected block references too; changing a shared definition also changes every instance of it, including instances that were not selected)}")
             .interactive(|_| Ok(Box::new(setbylayer::SetByLayer::default()))),
-        CommandSpec::new("layiso", "Isolate Layer", run_layiso).menu(&["Format", "Layer Tools", "Isolate Layer"]).params("{handles?}"),
+        CommandSpec::new("layiso", "Isolate Layer", run_layiso)
+            .menu(&["Format", "Layer Tools", "Isolate Layer"])
+            .params("{handles?}")
+            .interactive(|_| Ok(Box::new(SelectRun::new("layiso", "LAYISO")))),
         CommandSpec::new("layuniso", "Unisolate Layer", run_layuniso).menu(&["Format", "Layer Tools", "Unisolate Layer"]),
+        CommandSpec::new("laywalk", "Browse Layers...", walk::run_laywalk)
+            .alias(&["-laywalk"])
+            .menu(&["Format", "Layer Tools", "Browse Layers..."])
+            .params("{layers?: name, pattern such as A-*, or a list of them (these stay on, the other layers go off; without it nothing changes)} → {shown, changed} or {layers: [{name, objects, shown}]}")
+            .interactive(|_| Ok(Box::new(walk::Walk::default()))),
         CommandSpec::new("layfrz", "Freeze Layer", |s, p| set_obj_layers(s, p, |l| l.frozen = true))
             .menu(&["Format", "Layer Tools", "Freeze Layer"])
             .params("{handles?}")
@@ -150,6 +162,8 @@ pub(super) fn parse_lw(v: &Value) -> Option<Lineweight> {
     }
 }
 
+const NEVER_PLOTS: &str = "layer Defpoints cannot be plotted";
+
 fn apply(l: &mut Layer, p: &Value) -> Result<()> {
     if let Some(v) = p.get("on").and_then(Value::as_bool) {
         l.on = v;
@@ -161,6 +175,9 @@ fn apply(l: &mut Layer, p: &Value) -> Result<()> {
         l.locked = v;
     }
     if let Some(v) = p.get("plot").and_then(Value::as_bool) {
+        if v && Layer::never_plots(&l.name) {
+            return Err(bad("layer", NEVER_PLOTS));
+        }
         l.plot = v;
     }
     if let Some(v) = str_param(p, "plotStyle").map(str::trim) {
@@ -218,9 +235,11 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     if !valid_name(&name) {
         return Err(bad("layer.new", "invalid layer name"));
     }
-    let d = s.doc_mut()?;
-    if d.layer(&name).is_some() {
-        return Err(bad("layer.new", format!("layer `{name}` already exists")));
+    // Validate before borrowing the drawing mutably, so a refused call records no undo step
+    // and keeps what can be redone.
+    let d = s.doc()?;
+    if let Some(l) = d.layers.colliding(&name) {
+        return Err(bad("layer.new", format!("layer `{}` already exists", l.name)));
     }
     let lt = loaded_linetype(d, "layer.new", p)?;
     let mut l = Layer::new(&name);
@@ -228,6 +247,7 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(lt) = lt {
         l.linetype = lt;
     }
+    let d = s.doc_mut()?;
     d.layers.push(l);
     if bool_or(p, "current", false) {
         d.header.set_str("CLAYER", &name);
@@ -236,13 +256,19 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
+    set(s, p, &mut false)
+}
+
+/// `layer.set` as one step of a command: see [`prev_push_once`] for `kept`.
+pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.set", "`name` is required"))?.to_string();
     let new_name = str_param(p, "newName").map(str::to_string);
     // Validate on a copy before borrowing the drawing mutably, so a rejected call
     // leaves the layer untouched and records no undo step.
     let d = s.doc()?;
     let cur = d.header.str("CLAYER", "0");
-    let mut updated = d.layer(&name).cloned().ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
+    let layer = d.layer(&name).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
+    let mut updated = layer.clone();
     let old = updated.name.clone();
     let lt = loaded_linetype(d, "layer.set", p)?;
     apply(&mut updated, p)?;
@@ -252,6 +278,9 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("frozen").and_then(Value::as_bool) == Some(true) && old.eq_ignore_ascii_case(&cur) {
         return Err(bad("layer.set", "cannot freeze the current layer"));
     }
+    // A new name alone is no change for LAYERP, which leaves names as they are; nor is the plotting
+    // that a layer renamed to Defpoints loses, as LAYERP can't give it back.
+    let changes_settings = *layer != updated;
     if let Some(nn) = &new_name {
         if old == "0" || old.eq_ignore_ascii_case("Defpoints") {
             return Err(bad("layer.set", "cannot rename layer 0 or Defpoints"));
@@ -259,11 +288,26 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         if !valid_name(nn) {
             return Err(bad("layer.set", "invalid layer name"));
         }
-        if !nn.eq_ignore_ascii_case(&old) && d.layer(nn).is_some() {
-            return Err(bad("layer.set", format!("layer `{nn}` already exists")));
+        if let Some(l) = d.layers.colliding_on_rename(&old, nn) {
+            return Err(bad("layer.set", format!("layer `{}` already exists", l.name)));
+        }
+        // A layer that becomes Defpoints stops plotting.
+        if Layer::never_plots(nn) {
+            if p.get("plot").and_then(Value::as_bool) == Some(true) {
+                return Err(bad("layer.set", NEVER_PLOTS));
+            }
+            updated.plot = false;
         }
     }
+    if new_name.as_deref().is_none_or(|nn| nn == old.as_str()) && !changes_settings {
+        return ok();
+    }
+    let stops_plotting = new_name.as_deref().is_some_and(Layer::never_plots) && d.layer(&old).is_some_and(|l| l.plot);
+    let mut notes = Vec::new();
     let d = s.doc_mut()?;
+    if changes_settings {
+        prev_push_once(d, kept);
+    }
     let l = d.layer_mut(&old).ok_or_else(|| bad("layer.set", format!("no layer `{name}`")))?;
     *l = updated;
     if let Some(nn) = new_name {
@@ -280,10 +324,17 @@ fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         merge::rename_in_viewports(d, &old, &nn);
+        let renames = std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]);
+        rename_in_states(d, &renames);
+        notes = super::hatch::rename_traced_layers(d, &renames);
         d.rename_proxy_layer(&old, &nn);
         if cur.eq_ignore_ascii_case(&old) {
             d.header.set_str("CLAYER", &nn);
         }
+    }
+    notes.into_iter().for_each(|n| s.echo(n));
+    if stops_plotting {
+        s.echo("Layer Defpoints cannot be plotted: plotting is now off.");
     }
     ok()
 }
@@ -296,41 +347,114 @@ fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
 }
 
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
+    make_current(s, p, &mut false)
+}
+
+/// `layer.current` as one step of a command: see [`prev_push_once`] for `kept`.
+fn make_current(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.current", "`name` is required"))?.to_string();
+    let d = s.doc()?;
+    let l = d.layer(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
+    // A frozen layer still has to be thawed, even if it is already current.
+    if !l.frozen && d.header.str("CLAYER", "0") == l.name {
+        return ok();
+    }
+    let thaws = l.frozen;
     let d = s.doc_mut()?;
+    // LAYERP doesn't bring the old current layer back, so only a thaw needs the copy.
+    if thaws {
+        prev_push_once(d, kept);
+    }
     let l = d.layer_mut(&name).ok_or_else(|| bad("layer.current", format!("no layer `{name}`")))?;
     l.frozen = false;
     let n = l.name.clone();
-    prev_push(d);
     d.header.set_str("CLAYER", &n);
     ok()
 }
 
+/// The header variables that keep a copy of layers, as JSON: LAYERP's of all of them, and
+/// LAYUNISO's of those LAYISO turned off.
+const LAYERP: &str = "CADCRAFT_LAYERP";
+const LAYISO: &str = "CADCRAFT_LAYISO";
+/// The header variable that keeps the current layer of [`LAYERP`]'s copy.
+const LAYERP_CURRENT: &str = "CADCRAFT_LAYERPCURRENT";
+/// The header variable that says [`LAYERP`]'s copy is of a LAYWALK Keep, after which LAYERP keeps the
+/// current layer on when that turned it on. Any other copy leaves it empty.
+const LAYERP_KEEP: &str = "CADCRAFT_LAYERPKEEP";
+
 fn prev_push(d: &mut cadcraft_doc::Drawing) {
     let snap = serde_json::to_string(&d.layers).unwrap_or_default();
-    d.header.set_str("CADCRAFT_LAYERP", &snap);
+    d.header.set_str(LAYERP, &snap);
+    let current = d.header.str("CLAYER", "0");
+    d.header.set_str(LAYERP_CURRENT, &current);
+    d.header.set_str(LAYERP_KEEP, "");
+}
+
+/// [`prev_push`] for a LAYWALK Keep.
+fn prev_push_keep(d: &mut cadcraft_doc::Drawing) {
+    prev_push(d);
+    d.header.set_str(LAYERP_KEEP, "1");
+}
+
+/// Keep the layers for LAYERP before the first change a command makes. LAYERP undoes the whole
+/// command, so one that changes layers in several steps passes the same `kept` to each of them.
+fn prev_push_once(d: &mut cadcraft_doc::Drawing, kept: &mut bool) {
+    if !std::mem::replace(kept, true) {
+        prev_push(d);
+    }
 }
 
 fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
-    let snap = d.header.str("CADCRAFT_LAYERP", "");
-    let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layerp", "No previous layer state."))?;
-    d.layers = layers.into();
+    let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
+    // The current layer can't be frozen, and what is drawn on one that is off isn't seen. So one that
+    // was so then gives way to the layer that was current then (LAYWALK shows a layer and makes it
+    // current), or, after a LAYWALK Keep that turned it on, stays in view when there is no such layer
+    // to go back to: none was kept, it is the layer that is current now, or the copy has dropped it
+    // (deleted since) or has it off. A layer of that name made later is another layer. After any
+    // other command, and for a current layer that is off now, the layers are put back as the copy
+    // has them, as any other layer.
+    let hidden = |name: &str| layers.iter().any(|l| !l.visible() && l.name.eq_ignore_ascii_case(name));
+    let was_shown = |name: &str| layers.iter().any(|l| l.visible() && l.name.eq_ignore_ascii_case(name));
+    let (now, then) = (d.header.str("CLAYER", "0"), d.header.str(LAYERP_CURRENT, ""));
+    let keeps_on = d.layer(&now).is_some_and(Layer::visible) && !d.header.str(LAYERP_KEEP, "").is_empty();
+    let mut stays = false;
+    if hidden(&now) {
+        let back = Some(&then).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(&now)).and_then(|t| d.layer(t));
+        match back.map(|l| l.name.clone()).filter(|n| was_shown(n)) {
+            Some(name) => d.header.set_str("CLAYER", &name),
+            None => stays = keeps_on,
+        }
+    }
+    // The settings of the layers the drawing has, not the table as it was: a layer keeps the name it
+    // was given since, one added since stays and one deleted since doesn't come back.
+    restore_layers(d, layers);
+    if stays && let Some(l) = d.layer_mut(&now) {
+        l.on = true;
+        return Ok(json!({ "message": format!("Restored previous layer states. {now} is the current layer and stays on.") }));
+    }
     Ok(json!({"message": "Restored previous layer states."}))
 }
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
+    delete(s, &name)?;
+    forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    ok()
+}
+
+/// `layer.delete` but for [`forget_in_copies`], which a caller deleting many layers does once.
+pub(crate) fn delete(s: &mut Session, name: &str) -> Result<()> {
     let d = s.doc_mut()?;
-    if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {
+    if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(name) {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
     }
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
         return Err(bad("layer.delete", "layer has objects on it"));
     }
-    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&name));
+    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(name));
     merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
-    ok()
+    Ok(())
 }
 
 fn obj_layers(s: &Session, p: &Value) -> Result<Vec<String>> {
@@ -352,22 +476,34 @@ fn run_laymcur(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_laymch(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let layer = str_param(p, "layer").ok_or_else(|| bad("laymch", "`layer` is required"))?.to_string();
-    let d = s.doc_mut()?;
-    d.ensure_layer(&layer);
-    for h in &hs {
-        d.modify_entity(*h, |e| e.common.layer = layer.clone())?;
+    let d = s.doc()?;
+    if let Some(other) = d.layers.colliding(&layer).filter(|_| d.layer(&layer).is_none()) {
+        return Err(bad("laymch", format!("layer `{}` already exists", other.name)));
     }
-    Ok(json!({ "changed": hs.len() }))
+    move_to_layer(s, hs, &layer)
+}
+
+/// Put `hs` on `layer` (LAYMCH, LAYCUR), leaving the ones that can't be edited as they are and
+/// saying how many those were.
+fn move_to_layer(s: &mut Session, hs: Vec<cadcraft_doc::Handle>, layer: &str) -> Result<Value> {
+    let (hs, left_out) = super::props::LeftOut::split(s, hs)?;
+    // Nothing to move adds no layer and no undo step.
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        d.ensure_layer(layer);
+        for h in &hs {
+            d.modify_entity(*h, |e| e.common.layer = layer.to_string())?;
+        }
+    }
+    let mut r = json!({ "changed": hs.len() });
+    left_out.add_to(&mut r, hs.len());
+    Ok(r)
 }
 
 fn run_laycur(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let d = s.doc_mut()?;
-    let cur = d.header.str("CLAYER", "0");
-    for h in &hs {
-        d.modify_entity(*h, |e| e.common.layer = cur.clone())?;
-    }
-    Ok(json!({ "changed": hs.len() }))
+    let cur = s.doc()?.header.str("CLAYER", "0");
+    move_to_layer(s, hs, &cur)
 }
 
 fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
@@ -377,23 +513,43 @@ fn run_layiso(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let d = s.doc_mut()?;
     prev_push(d);
-    d.header.set_str("CADCRAFT_LAYISO", &serde_json::to_string(&d.layers).unwrap_or_default());
+    let mut hidden: Vec<Layer> = Vec::new();
     for l in &mut d.layers {
-        if !keep.iter().any(|k| k.eq_ignore_ascii_case(&l.name)) {
+        if l.on && !keep.iter().any(|k| k.eq_ignore_ascii_case(&l.name)) {
+            hidden.push(l.clone());
             l.on = false;
         }
     }
+    d.header.set_str(LAYISO, &serde_json::to_string(&hidden).unwrap_or_default());
     if let Some(k) = keep.first() {
         d.header.set_str("CLAYER", k);
     }
     Ok(json!({ "message": format!("Layer(s) {} have been isolated.", keep.join(", ")) }))
 }
 
+/// Turns on the layers LAYISO turned off, and nothing else: any other change made to a layer since
+/// stays. A file can bring the variable in with layers that were off: those stay off.
 fn run_layuniso(s: &mut Session, _p: &Value) -> Result<Value> {
+    let d = s.doc()?;
+    let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYISO, "")).map_err(|_| bad("layuniso", "No isolated layers."))?;
+    let index = layer_index(d);
+    let off: Vec<usize> = layers
+        .iter()
+        .filter(|l| l.on)
+        .filter_map(|saved| index.get(&saved.name.to_ascii_lowercase()).copied())
+        .filter(|&i| d.layers.get(i).is_some_and(|l| !l.on))
+        .collect();
+    // With all of them on again there is nothing to change, nor to undo.
+    if off.is_empty() {
+        return ok();
+    }
     let d = s.doc_mut()?;
-    let snap = d.header.str("CADCRAFT_LAYISO", "");
-    let layers: Vec<Layer> = serde_json::from_str(&snap).map_err(|_| bad("layuniso", "No isolated layers."))?;
-    d.layers = layers.into();
+    prev_push(d);
+    for i in off {
+        if let Some(l) = d.layers.get_mut(i) {
+            l.on = true;
+        }
+    }
     ok()
 }
 
@@ -462,10 +618,25 @@ pub(super) fn state_index(d: &cadcraft_doc::Drawing, name: &str) -> Option<usize
 }
 
 fn run_state_restore(s: &mut Session, p: &Value) -> Result<Value> {
+    state_restore(s, p, &mut false)
+}
+
+/// `layerstate.restore` as one step of a command: see [`prev_push_once`] for `kept`.
+fn state_restore(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layerstate.restore", "`name` is required"))?;
     let d = s.doc_mut()?;
     let st = state_index(d, name).and_then(|i| d.layer_states.get(i)).cloned().ok_or_else(|| bad("layerstate.restore", "no such layer state"))?;
+    let before = (d.layers.clone(), d.header.str("CLAYER", "0"));
     restore_state(d, &st);
+    if d.layers != before.0 {
+        // LAYERP goes back to the layers and to the current layer from before the state.
+        let restored = (std::mem::replace(&mut d.layers, before.0), d.header.str("CLAYER", "0"));
+        d.header.set_str("CLAYER", &before.1);
+        prev_push_once(d, kept);
+        d.layers = restored.0;
+        d.header.set_str("CLAYER", &restored.1);
+    }
+    s.state_mut()?.restored_layer_state = Some(st.name);
     ok()
 }
 
@@ -497,7 +668,7 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
             l.locked = saved.locked;
         }
         if has(S::PLOT) {
-            l.plot = saved.plot;
+            l.plot = saved.plot && !Layer::never_plots(&l.name);
         }
         if has(S::VP_FREEZE_NEW) {
             l.vp_freeze_new = saved.vp_freeze_new;
@@ -520,14 +691,137 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
     }
 }
 
+/// Whether the drawing already looks as [`restore_state`] would leave it: each layer the state
+/// names (without regard to case) has the properties the state's mask covers, and a layer the
+/// drawing no longer has is skipped, as in the restore. A frozen layer is judged against the
+/// current layer the restore would set; whether the current layer itself changes is not compared.
+/// A state with no layers, or none of whose property bits are set (bit 512 is no property), matches
+/// nothing.
+pub fn state_is_applied(d: &cadcraft_doc::Drawing, st: &cadcraft_doc::LayerState) -> bool {
+    use cadcraft_doc::LayerState as S;
+    const PROPERTIES: u32 = S::ALL & !512;
+    let has = |bit: u32| st.mask & bit != 0;
+    // The current layer after a restore, worked out as `restore_state` does.
+    let thaws = |l: &Layer| has(S::FROZEN) && st.layers.iter().any(|saved| saved.name.eq_ignore_ascii_case(&l.name));
+    let mut current = d.header.str("CLAYER", "0");
+    if let Some(l) = d.layer(&st.current).filter(|l| !l.frozen || thaws(l)) {
+        current.clone_from(&l.name);
+    }
+    let mut compared = false;
+    // Entries naming one layer (without regard to case) all land on it in the restore, so only
+    // the last of them counts: walk from the end and skip a name already seen.
+    let mut seen = std::collections::HashSet::new();
+    for saved in st.layers.iter().rev() {
+        if !seen.insert(saved.name.to_ascii_lowercase()) {
+            continue;
+        }
+        let Some(l) = d.layer(&saved.name) else { continue };
+        compared = true;
+        let same = (!has(S::ON) || l.on == saved.on)
+            && (!has(S::FROZEN) || l.frozen == (saved.frozen && !l.name.eq_ignore_ascii_case(&current)))
+            && (!has(S::LOCKED) || l.locked == saved.locked)
+            && (!has(S::PLOT) || l.plot == (saved.plot && !Layer::never_plots(&l.name)))
+            && (!has(S::VP_FREEZE_NEW) || l.vp_freeze_new == saved.vp_freeze_new)
+            && (!has(S::COLOR) || l.color == saved.color)
+            && (!has(S::LINETYPE) || l.linetype == saved.linetype)
+            && (!has(S::LINEWEIGHT) || l.lineweight == saved.lineweight)
+            && (!has(S::PLOT_STYLE) || l.plot_style == saved.plot_style)
+            && (!has(S::TRANSPARENCY) || l.transparency == saved.transparency);
+        if !same {
+            return false;
+        }
+    }
+    compared && st.mask & PROPERTIES != 0
+}
+
+/// Point every saved layer state, view snapshots included, and the layers LAYERP and LAYUNISO bring
+/// back at renamed layers: `renames` holds the new names by lower-case old name. AutoCAD's states
+/// hold layers by handle, so they follow a rename. An entry that already has a new name is of a
+/// layer the drawing no longer has, as a layer can't be renamed to a name in use: it goes, or it
+/// would set the renamed layer.
+pub(crate) fn rename_in_states(d: &mut cadcraft_doc::Drawing, renames: &std::collections::HashMap<String, String>) {
+    let new_names: std::collections::HashSet<String> = renames.values().map(|n| n.to_ascii_lowercase()).collect();
+    let follow = |l: &mut Layer| {
+        let name = l.name.to_ascii_lowercase();
+        if let Some(new) = renames.get(&name) {
+            l.name.clone_from(new);
+            return true;
+        }
+        !new_names.contains(&name)
+    };
+    for key in [LAYERP, LAYISO] {
+        if let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) {
+            layers.retain_mut(follow);
+            d.header.set_str(key, &serde_json::to_string(&layers).unwrap_or_default());
+        }
+    }
+    if let Some(new) = renames.get(&d.header.str(LAYERP_CURRENT, "").to_ascii_lowercase()) {
+        d.header.set_str(LAYERP_CURRENT, new);
+    }
+    for st in &mut d.layer_states {
+        st.layers.retain_mut(follow);
+        let current = st.current.to_ascii_lowercase();
+        if let Some(new) = renames.get(&current) {
+            st.current.clone_from(new);
+        } else if new_names.contains(&current) {
+            st.current.clear();
+        }
+    }
+}
+
+/// Drop deleted layers from the copies LAYERP and LAYUNISO keep: a layer made later with the name of
+/// one of them is another layer, and must not get its settings.
+pub(crate) fn forget_in_copies(d: &mut cadcraft_doc::Drawing, deleted: impl Fn(&str) -> bool) {
+    for key in [LAYERP, LAYISO] {
+        let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) else { continue };
+        let before = layers.len();
+        layers.retain(|l| !deleted(&l.name));
+        if layers.len() != before
+            && let Ok(text) = serde_json::to_string(&layers)
+        {
+            d.header.set_str(key, &text);
+        }
+    }
+}
+
+/// The copy of the layers LAYERP keeps follows a renamed linetype, as the layers and the saved
+/// layer states do: put back as it was, it gave a layer a linetype the drawing no longer has
+/// (#4776). LAYUNISO's copy follows too, though LAYUNISO sets no linetype. A copy that names it
+/// nowhere, or does not read, stays as it is.
+pub(crate) fn rename_linetype_in_copies(d: &mut cadcraft_doc::Drawing, from: &str, to: &str) {
+    rename_linetypes_in_copies(d, |name| name.eq_ignore_ascii_case(from).then(|| to.to_string()));
+}
+
+/// [`rename_linetype_in_copies`] for any number of linetypes, with each copy read once:
+/// `renamed` gives the new name of a linetype, and nothing for one that keeps its name.
+pub(crate) fn rename_linetypes_in_copies(d: &mut cadcraft_doc::Drawing, renamed: impl Fn(&str) -> Option<String>) {
+    for key in [LAYERP, LAYISO] {
+        let Ok(mut layers) = serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")) else { continue };
+        let mut changed = false;
+        for l in &mut layers {
+            if let Some(to) = renamed(&l.linetype) {
+                l.linetype = to;
+                changed = true;
+            }
+        }
+        if changed && let Ok(text) = serde_json::to_string(&layers) {
+            d.header.set_str(key, &text);
+        }
+    }
+}
+
 /// Put the saved layers back over the drawing's layers of the same name (without regard to case);
-/// saved layers the drawing no longer has are skipped. Both lists can come from a file, so the
-/// drawing's layers are looked up in an index rather than scanned per saved layer.
+/// saved layers the drawing no longer has are skipped, and the current layer is never frozen. Both
+/// lists can come from a file, so the drawing's layers are looked up in an index rather than
+/// scanned per saved layer.
 pub(crate) fn restore_layers(d: &mut cadcraft_doc::Drawing, saved: Vec<Layer>) {
+    let current = d.header.str("CLAYER", "0");
     let index = layer_index(d);
-    for layer in saved {
+    for mut layer in saved {
         if let Some(l) = index.get(&layer.name.to_ascii_lowercase()).and_then(|&i| d.layers.get_mut(i)) {
+            layer.frozen &= !l.name.eq_ignore_ascii_case(&current);
             *l = layer;
+            l.plot &= !Layer::never_plots(&l.name);
         }
     }
 }
@@ -557,7 +851,11 @@ fn run_state_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layerstate.delete", "`name` is required"))?;
     let d = s.doc_mut()?;
     let i = state_index(d, name).ok_or_else(|| bad("layerstate.delete", "no such layer state"))?;
-    d.layer_states.remove(i);
+    let removed = d.layer_states.remove(i).name;
+    let st = s.state_mut()?;
+    if st.restored_layer_state.as_deref() == Some(removed.as_str()) {
+        st.restored_layer_state = None;
+    }
     ok()
 }
 
@@ -574,12 +872,17 @@ fn run_state_rename(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layerstate.rename", format!("layer state `{to}` already exists")));
     }
     let st = state_index(d, from).and_then(|i| d.layer_states.get_mut(i)).ok_or_else(|| bad("layerstate.rename", "no such layer state"))?;
-    st.name = to;
+    let old = std::mem::replace(&mut st.name, to.clone());
+    let doc = s.state_mut()?;
+    if doc.restored_layer_state.as_deref() == Some(old.as_str()) {
+        doc.restored_layer_state = Some(to);
+    }
     ok()
 }
 
 // LAYMRG and LAYDEL.
 mod merge;
+pub(crate) use merge::bind_in_viewports;
 
 #[cfg(test)]
 mod tests {
@@ -624,6 +927,97 @@ mod tests {
         let v = s.execute("layer", &json!({})).unwrap();
         let used: Vec<bool> = v["layers"].as_array().unwrap().iter().map(|l| l["used"].as_bool().unwrap()).collect();
         assert!(used.contains(&true) && used.contains(&false));
+    }
+
+    /// The state last restored is remembered with the drawing, follows a rename of it and goes
+    /// with a delete of it; a failed restore leaves it as it was.
+    #[test]
+    fn the_last_restored_layer_state_follows_rename_and_delete() {
+        let mut s = Session::new();
+        s.execute("layerstate.save", &json!({ "name": "one" })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "two" })).unwrap();
+        let restored = |s: &Session| s.state().unwrap().restored_layer_state.clone();
+        assert_eq!(restored(&s), None);
+        s.execute("layerstate.restore", &json!({ "name": "TWO" })).unwrap();
+        assert_eq!(restored(&s).as_deref(), Some("two"), "the state's own spelling");
+        assert!(s.execute("layerstate.restore", &json!({ "name": "none" })).is_err());
+        assert_eq!(restored(&s).as_deref(), Some("two"));
+        s.execute("layerstate.rename", &json!({ "from": "one", "to": "uno" })).unwrap();
+        assert_eq!(restored(&s).as_deref(), Some("two"), "another state's rename leaves it");
+        s.execute("layerstate.rename", &json!({ "from": "two", "to": "dos" })).unwrap();
+        assert_eq!(restored(&s).as_deref(), Some("dos"));
+        s.execute("layerstate.delete", &json!({ "name": "uno" })).unwrap();
+        assert_eq!(restored(&s).as_deref(), Some("dos"));
+        s.execute("layerstate.delete", &json!({ "name": "dos" })).unwrap();
+        assert_eq!(restored(&s), None);
+    }
+
+    /// `state_is_applied` agrees with what a restore would leave (#4361): a state with no property
+    /// bit (only bit 512, as `mask: 0` is saved) is never in force, and a frozen layer is judged
+    /// against the current layer the restore would set, not the one that is current now.
+    #[test]
+    fn layer_state_is_applied_mirrors_the_restore() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A", "current": true })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "none", "mask": 0 })).unwrap();
+        s.execute("layer.set", &json!({ "name": "B", "frozen": true })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "frozenb" })).unwrap();
+        let applied = |s: &Session, name: &str| {
+            let d = s.doc().unwrap();
+            super::state_is_applied(d, d.layer_states.iter().find(|st| st.name == name).unwrap())
+        };
+        assert!(!applied(&s, "none"));
+        assert!(applied(&s, "frozenb"));
+        // B thawed and current: a restore would make A current and freeze B again.
+        s.execute("layer.current", &json!({ "name": "B" })).unwrap();
+        assert!(!s.doc().unwrap().layer("B").unwrap().frozen);
+        assert!(!applied(&s, "frozenb"));
+        s.execute("layerstate.restore", &json!({ "name": "frozenb" })).unwrap();
+        assert!(applied(&s, "frozenb"));
+    }
+
+    #[test]
+    fn layer_state_is_applied_expects_defpoints_to_stay_unplotted() {
+        use cadcraft_doc::{Layer, LayerState};
+        let mut s = Session::new();
+        // A state that says Defpoints plots: the restore keeps it unplotted.
+        let mut saved = Layer::new("Defpoints");
+        saved.plot = true;
+        let d = s.doc_mut().unwrap();
+        d.layer_states.push(LayerState::new("plots", vec![saved], ""));
+        s.execute("layerstate.restore", &json!({ "name": "plots" })).unwrap();
+        let d = s.doc().unwrap();
+        assert!(!d.layer("Defpoints").unwrap().plot);
+        assert!(super::state_is_applied(d, &d.layer_states[0]), "the restored state is the one in force");
+    }
+
+    /// A state read from a file can name one layer twice (names differing only in case): the
+    /// restore writes both entries to the same layer, so the last one wins and is what the
+    /// comparison must check.
+    #[test]
+    fn layer_state_is_applied_judges_the_last_entry_of_a_repeated_name() {
+        use cadcraft_doc::LayerState;
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+        let mut off = s.doc().unwrap().layer("Walls").unwrap().clone();
+        off.on = false;
+        let mut on = off.clone();
+        on.name = "walls".into();
+        on.on = true;
+        let mut st = LayerState::new("dup", vec![off, on], "");
+        st.mask = LayerState::ON | 512;
+        s.doc_mut().unwrap().layer_states.push(st);
+        // Walls starts on, which is also what the restore writes: turn it off first, so a restore
+        // that does nothing fails here.
+        s.execute("layer.set", &json!({ "name": "Walls", "on": false })).unwrap();
+        let d = s.doc().unwrap();
+        assert!(!d.layer("Walls").unwrap().on);
+        assert!(!super::state_is_applied(d, &d.layer_states[0]));
+        s.execute("layerstate.restore", &json!({ "name": "dup" })).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.layer("Walls").unwrap().on);
+        assert!(super::state_is_applied(d, &d.layer_states[0]));
     }
 
     /// Restoring follows AutoCAD 2024 (measured with -LAYER stAte and states written into a DXF):
@@ -782,6 +1176,37 @@ mod tests {
         // A valid colour-only edit of the current layer still applies.
         s.execute("layer.set", &json!({ "name": "0", "color": 3 })).unwrap();
         assert_ne!(s.doc().unwrap().layer("0").unwrap(), &before);
+    }
+
+    /// Names that differ only in the case of a letter, accented ones included, are one layer to a
+    /// reader of the saved file: the second is refused wherever a layer is named (#4392).
+    #[test]
+    fn a_layer_name_that_differs_only_in_case_is_refused() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "Étage", "color": 1 })).unwrap();
+        s.execute("layer.new", &json!({ "name": "Other" })).unwrap();
+        let line = s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap()["handles"][0].clone();
+        let before = s.doc().unwrap().layers.clone();
+        for (cmd, p) in [
+            ("layer.new", json!({ "name": "étage", "color": 5 })),
+            ("layer.set", json!({ "name": "Other", "newName": "étage" })),
+            ("copytolayer", json!({ "handles": [line], "layer": "étage", "create": true })),
+            ("properties.set", json!({ "handles": [line], "layer": "étage" })),
+            ("laymch", json!({ "handles": [line], "layer": "étage" })),
+        ] {
+            // Something to redo, which a refused call leaves there.
+            s.execute("line", &json!({ "points": [[5, 0], [6, 1]] })).unwrap();
+            s.undo().unwrap();
+            let e = s.execute(cmd, &p).unwrap_err().to_string();
+            assert!(e.contains("Étage"), "{cmd}: {e}");
+            assert_eq!(*s.doc().unwrap().layers, *before, "{cmd}");
+            assert_eq!(s.state().unwrap().redo.len(), 1, "{cmd} is no step of its own");
+        }
+        // The layer itself may change its case, unless the drawing has another of that name already.
+        s.execute("layer.set", &json!({ "name": "Étage", "newName": "étage" })).unwrap();
+        assert!(s.doc().unwrap().layer("étage").is_some_and(|l| l.color == cadcraft_color::Color::Index(1)));
+        s.doc_mut().unwrap().layers.push(cadcraft_doc::Layer::new("Étage"));
+        s.execute("layer.set", &json!({ "name": "étage", "newName": "ÉTAGE" })).unwrap_err();
     }
 
     #[test]

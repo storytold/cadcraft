@@ -8,7 +8,7 @@
 //! row and cell styles and the formulas go into CADCraft xdata (`TABLEX`, JSON).
 
 use cadcraft_color::Color;
-use cadcraft_doc::{CellBorder, CellStyle, DataLink, Lineweight, MAX_CELL_STYLES, MAX_TABLE_PARTS, Table, TableBreak, TableStyle};
+use cadcraft_doc::{CellBorder, CellStyle, DataLink, Lineweight, MAX_CELL_STYLES, MAX_TABLE_PARTS, RawTag, Table, TableBreak, TableStyle};
 use craft_dxf::Tag;
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +60,11 @@ fn payload(tags: &[Tag], marker: &str) -> Option<String> {
 #[derive(Serialize, Deserialize)]
 struct CellStylesPayload {
     v: u32,
+    /// The style's own text height, which the cell styles not listed follow. Only when the Data
+    /// style has another, which is then the one in the group; else the group holds the style's own,
+    /// and another program may have changed it since. Absent in older files.
+    #[serde(default, rename = "textHeight", skip_serializing_if = "Option::is_none")]
+    text_height: Option<f64>,
     styles: Vec<CellStyle>,
 }
 
@@ -68,7 +73,9 @@ pub(crate) fn cell_styles_xdata(s: &TableStyle) -> Vec<String> {
     if s.cell_styles.is_empty() {
         return Vec::new();
     }
-    let Ok(json) = serde_json::to_string(&CellStylesPayload { v: 1, styles: s.cell_styles.clone() }) else { return Vec::new() };
+    let text_height = (s.cell_style(CellStyle::DATA).text_height != s.text_height).then_some(s.text_height);
+    let payload = CellStylesPayload { v: 1, text_height, styles: s.cell_styles.clone() };
+    let Ok(json) = serde_json::to_string(&payload) else { return Vec::new() };
     std::iter::once(CELLSTYLES.to_string()).chain(chunks(&json)).collect()
 }
 
@@ -146,6 +153,7 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
     // Our own complete cell styles replace what the groups could say.
     if let Some(p) = payload(tags, CELLSTYLES).and_then(|j| serde_json::from_str::<CellStylesPayload>(&j).ok()).filter(|p| p.v == 1) {
         st.cell_styles.clear();
+        st.text_height = p.text_height.filter(|h| h.is_finite() && *h > 0.0).unwrap_or(st.text_height);
         for cs in p.styles.into_iter().take(MAX_CELL_STYLES) {
             if !cs.name.trim().is_empty() {
                 st.set_cell_style(cs);
@@ -153,6 +161,125 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
         }
     }
     st
+}
+
+/// Whether a table itself suppresses its title and its header row (groups 280 and 281 after its
+/// override flags, 93); `None`: as its table style says.
+pub(crate) type RowsOff = (Option<bool>, Option<bool>);
+
+/// The groups of an ACAD_TABLE from its override flags (93) to its first cell. The 280 before the
+/// flags is the version of the record.
+fn table_overrides(tags: &[Tag]) -> Vec<&Tag> {
+    let own = tags.iter().skip_while(|t| t.code != 100 || t.str() != "AcDbTable").take_while(|t| t.code != 171);
+    own.skip_while(|t| t.code != 93).collect()
+}
+
+/// The text heights an ACAD_TABLE itself gives its title, header and data rows (groups 140, one
+/// for each that its override flags name); `None`: as its table style says. The flags are those of
+/// the Open Design Specification for .dwg files 5.4.1, page 224, which calls these heights row
+/// heights: 0x100000 title, 0x200000 header, 0x400000 data.
+pub(crate) fn own_row_text_heights(tags: &[Tag]) -> [Option<f64>; 3] {
+    let overrides = table_overrides(tags);
+    let flags = overrides.first().map_or(0, |t| t.i64());
+    let mut heights = overrides.iter().filter(|t| t.code == 140).map(|t| t.f64());
+    [0x10_0000, 0x20_0000, 0x40_0000]
+        .map(|bit| if flags & bit != 0 { heights.next() } else { None }.filter(|h| h.is_finite() && *h > 0.0 && *h < 1e9))
+}
+
+/// Give the cells without a text height of their own the one the table gives their row
+/// ([`own_row_text_heights`]).
+pub(crate) fn set_row_text_heights(t: &mut Table, [title, header, data]: [Option<f64>; 3]) {
+    let of_row = |t: &Table, row: usize| match t.row_style(row) {
+        CellStyle::TITLE => title,
+        CellStyle::HEADER => header,
+        CellStyle::DATA => data,
+        _ => None,
+    };
+    for row in 0..t.cells.len() {
+        let Some(height) = of_row(t, row) else { continue };
+        for cell in t.cells.get_mut(row).into_iter().flatten() {
+            cell.text_height.get_or_insert(height);
+        }
+    }
+}
+
+/// The groups of a table read from another program's file, with the text height of each cell in the
+/// cell itself, for a DWG since 2010: it has none for whole kinds of rows ([`own_row_text_heights`]).
+/// They replace the cells' own, which can be unusable (0).
+pub(crate) fn with_cell_text_heights(groups: &[RawTag], t: &Table) -> Vec<RawTag> {
+    let mut cells = (0..t.row_heights.len()).flat_map(|r| (0..t.col_widths.len()).map(move |c| t.cells.get(r)?.get(c)?.text_height));
+    let mut out = Vec::with_capacity(groups.len());
+    let (mut height, mut in_value) = (None, false);
+    for g in groups {
+        match g.code {
+            // A cell starts at its 171; in its value (301 … 304) a 140 is a number.
+            171 => (height, in_value) = (cells.next().flatten(), false),
+            301 => in_value = true,
+            304 => in_value = false,
+            140 if height.is_some() && !in_value => continue,
+            _ => {}
+        }
+        out.push(g.clone());
+        if let (171, Some(height)) = (g.code, height) {
+            out.push(RawTag { code: 140, value: craft_dxf::format_real(height) });
+        }
+    }
+    out
+}
+
+/// [`RowsOff`] of an ACAD_TABLE's groups.
+pub(crate) fn rows_off(tags: &[Tag]) -> RowsOff {
+    let overrides = table_overrides(tags);
+    let flag = |code: i32| overrides.iter().find(|t| t.code == code).map(|t| t.i64() != 0);
+    (flag(280), flag(281))
+}
+
+/// The cell style number of each row of a TABLECONTENT object: 1 title, 2 header, 3 data, others
+/// are cell styles of the user or none.
+pub(crate) fn content_row_styles(tags: &[Tag]) -> Vec<i64> {
+    let mut out = Vec::new();
+    let mut in_row = false;
+    for t in tags {
+        match t.code {
+            1 => in_row = t.str() == "TABLEROW_BEGIN",
+            90 if std::mem::take(&mut in_row) => out.push(t.i64()),
+            // The number comes right after the mark; a name or a text that reads the same has none.
+            _ => in_row = false,
+        }
+    }
+    out
+}
+
+/// Give a table of another program its title and header rows: from the cell style number of each
+/// row (`rows`, see [`content_row_styles`]) when the file has them, else the first row and the next
+/// one unless they are `suppressed`.
+pub(crate) fn set_row_kinds(t: &mut Table, rows: &[i64], suppressed: (bool, bool)) {
+    // A file that gives no row a cell style says nothing about them.
+    let known = rows.len() == t.row_heights.len() && rows.iter().any(|n| (1..=3).contains(n) || *n > 100);
+    let rows = if known { rows } else { &[] };
+    let kind = |row: usize| match rows.get(row) {
+        Some(1) => Some(CellStyle::TITLE),
+        Some(2) => Some(CellStyle::HEADER),
+        Some(3) => Some(CellStyle::DATA),
+        _ => None,
+    };
+    if let Some(first) = kind(0) {
+        t.title = first == CellStyle::TITLE;
+    }
+    t.header = match kind(usize::from(t.title)) {
+        Some(k) => k == CellStyle::HEADER,
+        // A cell style of the user, or no second row.
+        None if known => false,
+        // The reader takes a first row merged across the table for a title. Where that and the
+        // flags disagree, the header row is not known.
+        None => !suppressed.1 && t.title != suppressed.0,
+    };
+    let own: Vec<String> = (0..t.row_heights.len())
+        .map(|r| kind(r).filter(|k| *k != cadcraft_doc::positional_cell_style(r, t.title, t.header)).unwrap_or_default().to_string())
+        .collect();
+    if let Some(last) = own.iter().rposition(|s| !s.is_empty()) {
+        t.row_styles = own[..=last].to_vec();
+    }
 }
 
 /// The groups of one documented cell type of a TABLESTYLE, in file order.
@@ -235,5 +362,23 @@ mod tests {
         let c = chunks(&s);
         assert!(c.iter().all(|x| x.len() <= 250));
         assert_eq!(c.concat(), s);
+    }
+
+    #[test]
+    fn cell_text_heights_leave_the_numbers_in_cell_values() {
+        let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+        let cell_with_number = |own: Option<&str>| {
+            let mut g = vec![tag(171, "1")];
+            g.extend(own.map(|h| tag(140, h)));
+            g.extend([tag(301, "CELL_VALUE"), tag(140, "12.5"), tag(304, "ACVALUE_END")]);
+            g
+        };
+        // A cell with a height of 0 in its groups and one with none.
+        let groups: Vec<RawTag> = [cell_with_number(Some("0")), cell_with_number(None)].concat();
+        let cell = |text_height| cadcraft_doc::TableCell { text_height, ..Default::default() };
+        let t = Table { row_heights: vec![0.4], col_widths: vec![2.0; 2], cells: vec![vec![cell(Some(0.3)), cell(None)]], ..Table::default() };
+        let expected: Vec<RawTag> =
+            [vec![tag(171, "1"), tag(140, &craft_dxf::format_real(0.3))], cell_with_number(None).split_off(1), cell_with_number(None)].concat();
+        assert_eq!(with_cell_text_heights(&groups, &t), expected);
     }
 }

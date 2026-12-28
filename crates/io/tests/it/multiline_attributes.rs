@@ -5,7 +5,7 @@
 //! The fixture is synthetic, laid out as the DXF Reference describes these attributes: block TAG
 //! with a multiline definition LABEL, and a reference whose LABEL attribute has its own text.
 
-use cadcraft_doc::{Drawing, EntityKind};
+use cadcraft_doc::{Drawing, EntityKind, MTextBackground};
 use cadcraft_io::{SaveOptions, Version, read_dxf};
 
 /// DXF text from lines of `code value` (the value may be empty).
@@ -295,6 +295,31 @@ fn multiline_attributes_survive_a_save() {
     assert_eq!(reference(&again).attribs[0], reference(&d).attribs[0]);
     assert_eq!(definition(&again), definition(&d));
     assert!(!definition(&again).text.upside_down && !reference(&again).attribs[0].text.backwards);
+}
+
+/// The background masks of the definition's and the attribute's multiline text.
+fn masks(d: &Drawing) -> [Option<MTextBackground>; 2] {
+    [definition(d), &reference(d).attribs[0]].map(|a| a.multiline.as_ref().and_then(|m| m.mtext.background.clone()))
+}
+
+/// [`FIXTURE`] with a mask in both embedded texts, where AutoCAD writes it: indexed colour, true
+/// colour, and the drawing's background colour, each with a border offset of its own.
+fn masked() -> [Drawing; 3] {
+    ["90 1\n63 2\n45 1.25", "90 1\n63 5\n421 1193046\n45 2", "90 3\n45 1.75"].map(|mask| {
+        let d = read_dxf(dxf(&FIXTURE.replace("73 1\n44 1\n", &format!("73 1\n44 1\n{mask}\n"))).as_bytes()).unwrap();
+        assert!(masks(&d).iter().all(Option::is_some), "the fixture has both masks: {mask:?}");
+        d
+    })
+}
+
+#[test]
+fn a_background_mask_survives_a_dxf_save() {
+    for d in masked() {
+        for version in [Version::R2007, Version::R2018] {
+            let out = cadcraft_io::write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary: false }).unwrap();
+            assert_eq!(masks(&read_dxf(&out).unwrap()), masks(&d), "{version:?}");
+        }
+    }
 }
 
 #[test]

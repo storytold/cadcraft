@@ -246,7 +246,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let shown: Vec<Layer> = layers
         .into_iter()
         .filter(|l| st.filter == 0 || used.contains(&l.name.to_ascii_lowercase()))
-        .filter(|l| q.is_empty() || crate_wild(&q, &l.name.to_lowercase()))
+        .filter(|l| q.is_empty() || matches_filter(&q, &l.name.to_lowercase()))
         .collect();
     let title = match &vp {
         Some(_) => "Layer Properties Manager — current viewport",
@@ -433,19 +433,31 @@ struct LayerRow<'a> {
     actions: &'a mut Vec<(&'static str, Value)>,
 }
 
+pub(crate) fn state_button(ui: &mut egui::Ui, icon: Icon, size: f32, tip: &str, selected: bool) -> egui::Response {
+    icons::button_bare(ui, icon, size, tip, selected).on_hover_text(format!(
+        "{}\n{}",
+        crate::i18n::t(tip),
+        crate::tl!("Shift-click: invert this state on all other layers")
+    ))
+}
+
+pub(crate) fn state_action(shift: bool, name: &str, property: &str, value: bool) -> (&'static str, Value) {
+    if shift { ("layer.invertothers", json!({"name":name,"property":property})) } else { ("layer.set", json!({"name":name,property:value})) }
+}
+
 fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     let LayerRow { layer: l, current: cur, used, viewport: vp, linetypes, library, state: st, actions } = args;
     let t = Tokens::get();
     let name = layer_identity(ui, l, cur, used, st, actions);
     // On / Freeze / Lock / Plot.
-    if icons::button(ui, if l.on { Icon::Bulb } else { Icon::BulbOff }, 20.0, "On/Off", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "on": !l.on })));
+    if state_button(ui, if l.on { Icon::Bulb } else { Icon::BulbOff }, 20.0, "On/Off", false).clicked() {
+        actions.push(state_action(ui.input(|i| i.modifiers.shift), &name, "on", !l.on));
     }
-    if icons::button(ui, if l.frozen { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in all viewports", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "frozen": !l.frozen })));
+    if state_button(ui, if l.frozen { Icon::Snowflake } else { Icon::Sun }, 20.0, "Freeze/Thaw in all viewports", false).clicked() {
+        actions.push(state_action(ui.input(|i| i.modifiers.shift), &name, "frozen", !l.frozen));
     }
-    if icons::button(ui, if l.locked { Icon::Lock } else { Icon::Unlock }, 20.0, "Lock/Unlock", false).clicked() {
-        actions.push(("layer.set", json!({ "name": name, "locked": !l.locked })));
+    if state_button(ui, if l.locked { Icon::Lock } else { Icon::Unlock }, 20.0, "Lock/Unlock", false).clicked() {
+        actions.push(state_action(ui.input(|i| i.modifiers.shift), &name, "locked", !l.locked));
     }
     let pr = icons::button(ui, Icon::Plot, 20.0, if l.plot { "Plot (click: do not plot)" } else { "Do not plot (click: plot)" }, false);
     if !l.plot {
@@ -496,7 +508,7 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             }
             if !library.is_empty() {
                 ui.separator();
-                ui.menu_button("Load...", |ui| {
+                ui.menu_button(crate::tl!("Load..."), |ui| {
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         for n in library {
                             if ui.button(n).clicked() {
@@ -729,23 +741,25 @@ fn used_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String> {
 }
 
 /// Layer search: plain text matches anywhere; `*` / `?` are wildcards.
-fn crate_wild(q: &str, name: &str) -> bool {
+/// Whether a lower-case layer name holds the lower-case text `q`, or is what the pattern `q` (with
+/// `*` or `?`) stands for: what the layer lists' search fields keep.
+pub(crate) fn matches_filter(q: &str, name: &str) -> bool {
     if !q.contains('*') && !q.contains('?') {
         return name.contains(q);
     }
-    wild(q.as_bytes(), name.as_bytes())
+    wild(&q.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>())
 }
 
-fn wild(p: &[u8], t: &[u8]) -> bool {
+fn wild(p: &[char], t: &[char]) -> bool {
     let (mut pi, mut ti, mut star, mut mark) = (0usize, 0usize, None::<usize>, 0usize);
     while ti < t.len() {
         match p.get(pi) {
-            Some(b'*') => {
+            Some('*') => {
                 star = Some(pi);
                 pi += 1;
                 mark = ti;
             }
-            Some(&c) if c == b'?' || Some(&c) == t.get(ti) => {
+            Some(&c) if c == '?' || Some(&c) == t.get(ti) => {
                 pi += 1;
                 ti += 1;
             }
@@ -759,7 +773,7 @@ fn wild(p: &[u8], t: &[u8]) -> bool {
             },
         }
     }
-    p.iter().skip(pi).all(|c| *c == b'*')
+    p.iter().skip(pi).all(|c| *c == '*')
 }
 
 #[cfg(test)]
@@ -791,10 +805,11 @@ mod tests {
 
     #[test]
     fn layer_search() {
-        assert!(crate_wild("wal", "walls"));
-        assert!(crate_wild("w*s", "walls"));
-        assert!(crate_wild("?alls", "walls"));
-        assert!(!crate_wild("x*", "walls"));
+        assert!(matches_filter("wal", "walls"));
+        assert!(matches_filter("w*s", "walls"));
+        assert!(matches_filter("?alls", "walls"));
+        assert!(matches_filter("a-?", "a-墙") && !matches_filter("a-??", "a-墙"), "a character, not a byte");
+        assert!(!matches_filter("x*", "walls"));
     }
 
     /// Issue #29: just opening the dialog must not grow its window frame after frame.

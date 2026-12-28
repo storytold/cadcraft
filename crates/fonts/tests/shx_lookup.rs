@@ -50,6 +50,17 @@ fn fonts_are_found_where_the_drawing_and_the_app_keep_them() {
     assert!(shx::find("cadcraft-old").is_some());
     shx::set_font_map("");
 
+    // Aliases can find the reserved bundled shape, but mapping or registering the reserved
+    // name itself cannot substitute a different font for it.
+    let name = "cadcraft-soft-insulation-loop.shx";
+    let embedded = shx::find(name).unwrap();
+    shx::register(name, &bytes).unwrap();
+    shx::set_font_map("cadcraft-insulation-alias.shx;cadcraft-soft-insulation-loop.shx\ncadcraft-soft-insulation-loop.shx;cadcraft-onpath.shx");
+    assert!(Arc::ptr_eq(&embedded, &shx::find("CADCRAFT-INSULATION-ALIAS").unwrap()));
+    assert!(Arc::ptr_eq(&embedded, &shx::find(name).unwrap()));
+    shx::set_font_map("");
+    shx::clear_registered();
+
     // An app's provider (the web build's file store).
     assert!(shx::find("cadcraft-provided.shx").is_none());
     shx::set_provider(Some(Arc::new(Provider)));

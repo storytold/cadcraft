@@ -385,3 +385,30 @@ fn polygonal_viewport_menu_item_asks_for_points() {
     s.execute("mview.polygonal", &json!({"points": [[120, 10], [200, 10], [160, 80]]})).unwrap();
     assert_eq!(layout_viewports(&s).len(), 2);
 }
+
+/// #4399: the copy of a layout has its own boundary, so it stays clipped without the source layout.
+#[test]
+fn a_copied_layout_keeps_its_viewport_clipped_by_its_own_boundary() {
+    let mut s = session();
+    let r = s.execute("mview", &json!({"option": "polygonal", "points": L})).unwrap();
+    s.execute("layout.copy", &json!({"from": "Layout1", "to": "Copy"})).unwrap();
+    let clip_on_copy = |s: &Session| {
+        let copy = s.doc().unwrap().layout("Copy").unwrap();
+        let clip = copy.entities.iter().find_map(|e| match &e.kind {
+            EntityKind::Viewport(v) if v.id != 1 => Some(v.clip),
+            _ => None,
+        });
+        let clip = clip.flatten().expect("a clipped viewport");
+        assert!(copy.entities.iter().any(|e| e.handle == clip && matches!(e.kind, EntityKind::LwPolyline(_))), "its boundary is on the copy");
+        clip
+    };
+    let clip = clip_on_copy(&s);
+    assert_ne!(clip.hex(), r["boundary"].as_str().unwrap());
+    s.execute("layout.delete", &json!({"name": "Layout1"})).unwrap();
+    assert_eq!(clip_on_copy(&s), clip);
+    // Nothing shows in the notch of the outline.
+    let d = s.doc().unwrap();
+    let l = cadcraft_render::build(d, &Space::Paper("Copy".into()), &cadcraft_render::Options::default());
+    let pts: Vec<Vec2> = l.prims.iter().filter(|p| p.handle == cadcraft_render::VIEWPORT_CONTENT).flat_map(|p| l.points(p).to_vec()).collect();
+    assert!(!pts.is_empty() && pts.iter().all(|p| !(p.x > 60.0 + 1e-6 && p.y > 60.0 + 1e-6)), "content in the notch");
+}
