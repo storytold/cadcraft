@@ -189,6 +189,204 @@ fn new_layout_ends_if_another_tab_is_shown_while_picking() {
     assert_eq!(s.doc().unwrap().layouts.len(), before, "no layout was added");
 }
 
+/// MVIEW New makes the viewport as large as the window at the scale, locked, in one undo step.
+#[test]
+fn mview_new_is_the_window_at_the_scale() {
+    let mut s = session_with_model();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let before = viewports(&s, "Layout1").len();
+    // The scale is a name from the drawing's list, a ratio or a number.
+    s.doc_mut().unwrap().scales.push(cadcraft_doc::AnnoScale { name: "Detail".into(), paper_units: 1.0, drawing_units: 20.0 });
+    for (scale, factor) in [(json!("1:20"), 0.05), (json!("detail"), 0.05), (json!("1:25"), 0.04), (json!(0.1), 0.1)] {
+        let r = s.execute("mview", &json!({"option": "new", "window": [[10, 40], [50, 10]], "scale": scale, "at": [5, 4]})).unwrap();
+        let v = viewports(&s, "Layout1").pop().unwrap().1;
+        assert!((v.width - 40.0 * factor).abs() < 1e-9 && (v.height - 30.0 * factor).abs() < 1e-9, "{scale}: {} x {}", v.width, v.height);
+        assert!((v.height / v.view_height - factor).abs() < 1e-9, "{scale}: {}", v.height / v.view_height);
+        assert!(v.view_center.near(Vec2::new(30.0, 25.0), 1e-9) && v.center.xy().near(Vec2::new(5.0, 4.0), 1e-9));
+        assert!(v.locked && v.id >= 2);
+        assert_eq!((&r["locked"], &r["onSheet"]), (&json!(true), &json!(true)), "{r}");
+        s.undo().unwrap();
+        assert_eq!(viewports(&s, "Layout1").len(), before, "one undo step");
+    }
+    // Partly off the printable area it is still made, and the result says so.
+    let r = s.execute("mview", &json!({"option": "new", "window": [[0, 0], [100, 50]], "scale": 1, "locked": false})).unwrap();
+    assert_eq!((&r["locked"], &r["onSheet"]), (&json!(false), &json!(false)), "{r}");
+    assert!(!viewports(&s, "Layout1").pop().unwrap().1.locked);
+}
+
+/// Without a scale MVIEW New takes the largest of the drawing's scales at which the window fits on
+/// the sheet, and a smaller round one when the list has none.
+#[test]
+fn mview_new_defaults_to_the_largest_scale_that_fits() {
+    let mut s = session_with_model();
+    let sheet = cadcraft_render::sheet(s.doc().unwrap(), "Layout1").unwrap().printable;
+    let listed: Vec<f64> = s.doc().unwrap().scales.iter().map(|x| x.paper_units / x.drawing_units).collect();
+    let smallest = listed.iter().copied().fold(f64::MAX, f64::min);
+    let fits = |w: f64, h: f64, scale: f64| w * scale <= sheet.width() && h * scale <= sheet.height();
+    for (w, h) in [(100.0, 45.0), (3.0, 40.0), (0.5, 0.25), (sheet.width() / smallest * 7.0, 10.0), (10.0, sheet.height() / smallest * 5000.0)] {
+        let r = s.execute("mview", &json!({"option": "new", "layout": "Layout1", "window": [[0, 0], [w, h]]})).unwrap();
+        let scale = r["scale"].as_f64().unwrap();
+        assert!(fits(w, h, scale) && r["onSheet"] == true, "{w} x {h}: {r}");
+        if fits(w, h, smallest) {
+            assert!(listed.contains(&scale), "{w} x {h}: {r}");
+            assert!(listed.iter().all(|x| *x <= scale || !fits(w, h, *x)), "{w} x {h}: a larger scale fits: {r}");
+        } else {
+            assert!(!fits(w, h, scale * 3.0), "{w} x {h}: not much smaller than needed: {r}");
+            assert!(r["scaleName"].as_str().unwrap().starts_with("1:"), "{r}");
+        }
+    }
+}
+
+#[test]
+fn a_bad_mview_new_adds_no_viewport() {
+    let mut s = session_with_model();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let before = viewports(&s, "Layout1").len();
+    let window = json!([[0, 0], [10, 5]]);
+    for p in [
+        json!({}),
+        json!({"window": [[1, 1], [1, 9]]}),
+        json!({"window": [[1, 1]]}),
+        json!({"window": window, "scale": 0}),
+        json!({"window": window, "scale": "1:0"}),
+        json!({"window": window, "scale": "big"}),
+        json!({"window": window, "scale": 1e300}),
+        json!({"window": window, "scale": 1e-300}),
+        json!({"window": window, "at": [1]}),
+        json!({"window": window, "at": "here"}),
+        json!({"window": window, "locked": "yes"}),
+        json!({"window": window, "layout": "Nowhere"}),
+    ] {
+        let mut p = p;
+        p["option"] = json!("new");
+        assert!(s.execute("mview", &p).is_err(), "{p}");
+        assert_eq!(viewports(&s, "Layout1").len(), before, "{p}");
+    }
+}
+
+/// Typed MVIEW New: the area is picked in the Model tab, then the viewport is placed in the layout.
+#[test]
+fn mview_new_picks_the_area_in_the_model_tab_then_the_place() {
+    let mut s = session_with_model();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let layout = Space::Paper("Layout1".into());
+    let before = viewports(&s, "Layout1").len();
+    let asks = |s: &Session, text: &str| s.current_prompt().is_some_and(|p| p.message.contains(text));
+    s.start("mview").unwrap();
+    s.cmdline("new").unwrap();
+    assert_eq!(s.space(), Space::Model, "the Model tab is shown to pick the area");
+    // An area without width asks for the first corner again.
+    s.cmdline("10,10").unwrap();
+    s.cmdline("10,40").unwrap();
+    assert!(asks(&s, "first corner of the model area") && s.space() == Space::Model);
+    s.cmdline("10,10").unwrap();
+    s.cmdline("50,40").unwrap();
+    assert!(s.space() == layout && asks(&s, "center of the viewport"));
+    // Another scale: a wrong one asks again, and the viewport at the cursor follows the new one.
+    s.cmdline("scale").unwrap();
+    let _ = s.cmdline("big");
+    assert!(asks(&s, "viewport scale"));
+    s.cmdline("?").unwrap();
+    assert!(asks(&s, "viewport scale"), "the list asks again");
+    s.cmdline("1:20").unwrap();
+    assert!(asks(&s, "center of the viewport"));
+    let shown = s.preview(Vec2::new(3.0, 3.0));
+    let Some(EntityKind::LwPolyline(outline)) = shown.first().map(|e| &e.kind) else { panic!("{shown:?}") };
+    let corners = Bounds2::from_points(outline.vertices.iter().map(|v| v.p));
+    assert!(corners.min.near(Vec2::new(2.0, 2.25), 1e-9) && corners.max.near(Vec2::new(4.0, 3.75), 1e-9), "{corners:?}");
+    s.cmdline("5,4").unwrap();
+    assert!(s.running.is_none() && s.space() == layout);
+    let v = viewports(&s, "Layout1").pop().unwrap().1;
+    assert!((v.width - 2.0).abs() < 1e-9 && (v.height - 1.5).abs() < 1e-9 && v.locked, "{} x {}", v.width, v.height);
+    assert!(v.center.xy().near(Vec2::new(5.0, 4.0), 1e-9) && v.view_center.near(Vec2::new(30.0, 25.0), 1e-9));
+    s.undo().unwrap();
+    assert_eq!(viewports(&s, "Layout1").len(), before, "one undo step");
+    // Enter puts it in the middle of the printable area.
+    for text in ["mview", "new", "10,10", "50,40", ""] {
+        s.cmdline(text).unwrap();
+    }
+    let sheet = cadcraft_render::sheet(s.doc().unwrap(), "Layout1").unwrap().printable;
+    assert!(s.running.is_none() && viewports(&s, "Layout1").pop().unwrap().1.center.xy().near(sheet.center(), 1e-9));
+}
+
+/// The size MVIEW New gives is in the sheet's units, whatever units the drawing shows lengths in, and
+/// a size no viewport can have asks for another scale.
+#[test]
+fn mview_new_tells_the_size_in_paper_units() {
+    let mut s = session_with_model();
+    s.execute("pagesetup", &json!({"layout": "Layout1", "paper": "A3", "landscape": true})).unwrap();
+    s.execute("units", &json!({"lunits": 4})).unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    for text in ["mview", "new", "0,0", "3000,2000", "scale", "1:50"] {
+        s.cmdline(text).unwrap();
+    }
+    assert!(s.log.last().is_some_and(|l| l.contains("60 x 40 mm")), "{:?}", s.log.last());
+    s.cancel();
+    for text in ["mview", "new", "0,0", "3000,0.000001"] {
+        s.cmdline(text).unwrap();
+    }
+    assert!(s.current_prompt().is_some_and(|p| p.message == "Enter viewport scale"), "{:?}", s.log.last());
+    s.cmdline("1").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none() && viewports(&s, "Layout1").pop().is_some_and(|(_, v)| v.width == 3000.0));
+    assert!(s.log.last().is_some_and(|l| l.contains("outside the printable area")), "{:?}", s.log.last());
+}
+
+/// Cancelling MVIEW New shows the layout again; a tab shown meanwhile ends it and stays.
+#[test]
+fn mview_new_returns_to_the_layout_unless_another_tab_is_shown() {
+    let mut s = session_with_model();
+    let before = [viewports(&s, "Layout1").len(), viewports(&s, "Layout2").len()];
+    for (tab, steps) in [("Layout1", &["10,10"][..]), ("Layout2", &["10,10"]), ("Layout2", &["10,10", "50,40"])] {
+        s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+        s.start("mview").unwrap();
+        s.cmdline("new").unwrap();
+        for text in steps {
+            s.cmdline(text).unwrap();
+        }
+        if tab == "Layout1" {
+            s.cancel();
+        } else {
+            s.execute("layout.set", &json!({"name": tab})).unwrap();
+            s.cmdline("5,4").unwrap();
+        }
+        assert!(s.running.is_none(), "{tab} {steps:?}");
+        assert_eq!(s.space(), Space::Paper(tab.into()), "{tab} {steps:?}");
+        assert_eq!([viewports(&s, "Layout1").len(), viewports(&s, "Layout2").len()], before, "{tab} {steps:?}");
+    }
+    // Another tab and back is not the same stay in the Model tab: the first corner is not kept, and
+    // the tab that was chosen stays.
+    for escape in [false, true] {
+        s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+        for text in ["mview", "new", "10,10"] {
+            s.cmdline(text).unwrap();
+        }
+        s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+        s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+        if escape {
+            s.cancel()
+        } else {
+            s.cmdline("50,40").unwrap()
+        };
+        assert!(s.running.is_none() && s.space() == Space::Model, "escape {escape}");
+        assert_eq!([viewports(&s, "Layout1").len(), viewports(&s, "Layout2").len()], before, "escape {escape}");
+    }
+    // With the layout gone the command ends too.
+    s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+    for text in ["mview", "new", "10,10"] {
+        s.cmdline(text).unwrap();
+    }
+    s.execute("layout.delete", &json!({"name": "Layout2"})).unwrap();
+    s.cmdline("50,40").unwrap();
+    assert!(s.running.is_none());
+    // With the Model tab shown before New there is no layout to place it in.
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.start("mview").unwrap();
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    let _ = s.cmdline("new");
+    assert!(s.current_prompt().is_some_and(|p| p.message == "Specify corner of viewport"), "no area is asked for");
+}
+
 /// The opposite-corner prompt is a window corner, so ortho does not bend it.
 #[test]
 fn the_opposite_corner_is_not_bent_by_ortho() {

@@ -624,8 +624,8 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     };
     app.dock.specs = specs;
     // Keys typed in a floating panel's own OS window run the main window's shortcuts and command line; while one of that
-    // window's widgets has the keyboard, only the keyboard zoom and the restore key read them. Files dropped on one open like files dropped
-    // on the main window.
+    // window's widgets has the keyboard, only the keyboard zoom and the restore key read them.
+    // Files dropped on one open like files dropped on the main window.
     let ctx = ui.ctx().clone();
     for (_, viewport) in &output.windows {
         if *viewport == egui::ViewportId::ROOT {

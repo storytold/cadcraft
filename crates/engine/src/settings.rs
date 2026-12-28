@@ -95,6 +95,9 @@ pub struct Settings {
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
+    /// MBUTTONPAN: the middle button pans the view and a double middle click zooms to the
+    /// extents (1); off (0), a middle click opens the object snap menu at the cursor instead.
+    pub mbuttonpan: bool,
     /// PICKDESELECT: with no command running and objects selected, a click on empty space clears
     /// the selection (true, 1) instead of starting a selection window (false, 0). CADCraft only.
     pub pickdeselect: bool,
@@ -215,6 +218,7 @@ impl Default for Settings {
             copymode: false,
             proxy_objects_import: 0,
             pickdrag: true,
+            mbuttonpan: true,
             pickdeselect: false,
             pickstyle: 1,
             groupdisplaymode: 2,

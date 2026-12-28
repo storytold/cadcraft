@@ -256,7 +256,12 @@ impl QDimM {
             ask: Ask::Position,
         }
     }
-    fn params(&self, at: Vec2) -> Value {
+    /// The datum point: the picked one, or in Ordinate mode [`Session::ordinate_datum`], as
+    /// DIMORDINATE measures. Placement and preview share it, so the preview shows the values placed.
+    fn effective_datum(&self, s: &Session) -> Option<Vec2> {
+        self.datum.or_else(|| (self.mode == Mode::Ordinate).then(|| s.ordinate_datum()))
+    }
+    fn params(&self, s: &Session, at: Vec2) -> Value {
         let pts = |v: &[Vec2]| v.iter().map(|q| json!([q.x, q.y])).collect::<Vec<_>>();
         let mut p = json!({
             "handles": self.objs.iter().map(|h| h.hex()).collect::<Vec<_>>(),
@@ -266,7 +271,7 @@ impl QDimM {
             "remove": pts(&self.remove),
             "tolerance": self.tol,
         });
-        if let (Some(dp), Some(o)) = (self.datum, p.as_object_mut()) {
+        if let (Some(dp), Some(o)) = (self.effective_datum(s), p.as_object_mut()) {
             o.insert("datum".into(), json!([dp.x, dp.y]));
         }
         p
@@ -311,7 +316,7 @@ impl Interactive for QDimM {
         }
         match (self.ask, i) {
             (Ask::Position, Input::Point(at)) => {
-                let r = run(s, &self.params(at))?;
+                let r = run(s, &self.params(s, at))?;
                 let n = r.get("handles").and_then(Value::as_array).map_or(0, Vec::len);
                 s.echo(format!("{n} dimension(s) created."));
                 s.set_selection(Vec::new());
@@ -359,6 +364,6 @@ impl Interactive for QDimM {
                 pts.swap_remove(i);
             }
         }
-        plan(s, &pts, &circles, self.mode, c, None, self.datum).unwrap_or_default()
+        plan(s, &pts, &circles, self.mode, c, None, self.effective_datum(s)).unwrap_or_default()
     }
 }

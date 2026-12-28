@@ -11,7 +11,7 @@ use cadcraft_doc::{Block, Drawing, EntityKind, Handle, STANDARD_MLINE_STYLE};
 use serde_json::{Map, Value, json};
 
 use super::super::qselect::wildcard;
-use super::super::{bad, find_command, str_param};
+use super::super::{bad, find_command, layer, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// The named objects PURGE can remove. `USAGE` runs the same scan.
@@ -174,7 +174,7 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
 /// replacement blocks an associative array's parameters name.
 pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>> {
     let mut used = HashSet::new();
-    let mut frontier: Vec<String> = Vec::new();
+    let mut frontier: Vec<String> = crate::blockedit::needed(d);
     for st in &d.dim_styles {
         frontier.extend(
             [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block]
@@ -229,24 +229,32 @@ fn is(name: &str, list: &[&str]) -> bool {
     list.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
+/// The header's variables that name a linetype for new dimensions.
+pub(in crate::cmd) const DIM_LINETYPE_VARS: [&str; 3] = ["DIMLTYPE", "DIMLTEX1", "DIMLTEX2"];
+
+/// Whether a dimension override is one of the linetypes (DIMLTYPE, DIMLTEX1, DIMLTEX2).
+pub(in crate::cmd) fn is_linetype_override(key: &str) -> bool {
+    cadcraft_doc::DimStyle::field_name(key).is_some_and(|f| matches!(f, "dimLinetype" | "extLinetype1" | "extLinetype2"))
+}
+
 /// The linetypes an object names besides its own: its attributes' overrides, its dimension
-/// overrides, and the copy of its style a multiline keeps.
-fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
+/// overrides (a leader has them too), and the copy of its style a multiline keeps.
+pub(in crate::cmd) fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
+    let in_overrides = |o: &serde_json::Map<String, Value>| -> Vec<String> {
+        o.iter().filter(|(k, _)| is_linetype_override(k)).filter_map(|(_, v)| override_name(v)).collect()
+    };
     let mut out: Vec<String> = super::object_attribs(e).iter().filter_map(|a| a.props.linetype.clone()).collect();
     match &e.kind {
-        EntityKind::Dimension(dm) => out.extend(
-            dm.overrides
-                .iter()
-                .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k).is_some_and(|f| matches!(f, "dimLinetype" | "extLinetype1" | "extLinetype2")))
-                .filter_map(|(_, v)| override_name(v)),
-        ),
+        EntityKind::Dimension(dm) => out.extend(in_overrides(&dm.overrides)),
+        EntityKind::Leader(l) => out.extend(in_overrides(&l.overrides)),
         EntityKind::MLine(m) => out.extend(m.def.elements.iter().map(|e| e.linetype.clone())),
         _ => {}
     }
     out
 }
 
-/// The linetypes named by objects, layers, dimension styles and multiline styles, and the ones
+/// The linetypes named by objects, layers, dimension styles, the header's dimension variables
+/// (new dimensions take those on) and multiline styles, and the ones
 /// proxy graphics draw with (as for layers: saving names them by their index in the table).
 fn linetypes_in_use(d: &Drawing) -> impl Iterator<Item = String> + '_ {
     let objects = entities(d).map(|e| e.common.linetype.clone());
@@ -257,8 +265,9 @@ fn linetypes_in_use(d: &Drawing) -> impl Iterator<Item = String> + '_ {
     let inside = entities(d).flat_map(|e| linetypes_inside(e));
     let layers = d.layers.iter().map(|l| l.linetype.clone());
     let dims = d.dim_styles.iter().flat_map(|t| [t.dim_linetype.clone(), t.ext_linetype1.clone(), t.ext_linetype2.clone()]);
+    let vars = DIM_LINETYPE_VARS.iter().map(|v| d.header.str(v, ""));
     let mlines = d.mline_styles.iter().flat_map(|t| t.elements.iter().map(|e| e.linetype.clone()));
-    objects.chain(graphics).chain(inside).chain(layers).chain(dims).chain(mlines)
+    objects.chain(graphics).chain(inside).chain(layers).chain(dims).chain(vars).chain(mlines)
 }
 
 /// Names of the unused objects of a named kind, in table order. This is PURGE's scan; `USAGE`
@@ -271,7 +280,7 @@ pub(in crate::cmd) fn candidates(d: &Drawing, kind: Kind) -> Vec<String> {
             d.blocks.keys().filter(|k| !used.contains(&k.to_ascii_uppercase())).cloned().collect()
         }
         Kind::Layers => {
-            let used = super::super::layer::used_layers(d);
+            let used = layer::used_layers(d);
             let cur = d.header.str("CLAYER", "0");
             d.layers
                 .iter()
@@ -490,6 +499,18 @@ fn purge_kind(s: &mut Session, kind: Kind, names: &str, r: &mut Report) -> Resul
                 if d.remove_entity(h).is_some() {
                     r.add(kind, &h.hex());
                 }
+            }
+        }
+        Kind::Layers => {
+            let mut gone = HashSet::new();
+            for n in matching(s.doc()?, kind, names) {
+                if layer::delete(s, &n).is_ok() {
+                    r.add(kind, &n);
+                    gone.insert(n.to_ascii_lowercase());
+                }
+            }
+            if !gone.is_empty() {
+                layer::forget_in_copies(s.doc_mut()?, |l| gone.contains(&l.to_ascii_lowercase()));
             }
         }
         _ => {

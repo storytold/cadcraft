@@ -116,8 +116,8 @@ islands; a pick point searches only the curves whose outlines reach into a windo
 grown until nothing outside it can change the boundary found (`engine/src/cmd/hatch/window.rs`),
 so a boundary that settles in a window is not limited by the drawing's size; when none settles,
 the last try is the whole drawing under the same cap, and a window over the cap before any
-settles answers "Too many objects", after one try of the smallest window that holds the
-boundary the window before it found (#1014). Gap tolerance (HPGAPTOL)
+settles answers "Too many objects", after up to five sizes between it and the window before,
+when that one found a boundary (#1014, #4225). Gap tolerance (HPGAPTOL)
 bridges gaps between open curve ends only (`build_gap`). Each
 traced edge keeps the input polyline it came from, so the circular runs of a loop traced around a
 point become arcs again with their corners on the exact curves (`engine/src/cmd/hatch/arcs.rs`,

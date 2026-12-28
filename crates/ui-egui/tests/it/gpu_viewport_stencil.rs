@@ -229,3 +229,35 @@ fn a_layouts_lines_widen_with_the_zoom_and_end_round() {
     assert_eq!(gpu::layer_uploads(&rs, LAYER_DRAWING), 1, "zooming uploads nothing");
     assert_eq!(faults.take(), None);
 }
+
+/// A line of lineweight 0 in front of a wide one shows on a layout, as it plots.
+#[test]
+fn a_layouts_hairline_shows_in_front_of_a_wide_line() {
+    let rs = crate::software_gpu::render_state();
+    let faults = Arc::new(GpuFaults::default());
+    gpu::install(&rs, &faults, Some(STENCIL));
+    let verts = vec![Vec2::new(8.0, 32.0), Vec2::new(56.0, 32.0)];
+    let line = |shade, lw| DPrim {
+        handle: Handle(1),
+        color: cadcraft_color::Rgb(shade, shade, shade),
+        aci7: false,
+        lw,
+        transparency: 0,
+        kind: Kind::Polyline,
+        start: 0,
+        len: 2,
+    };
+    let black_rows = |key, prims| {
+        let list = DisplayList { prims, bounds: Bounds2::from_points(verts.iter().copied()), verts: verts.clone(), ..Default::default() };
+        let slot: MeshSlot = Arc::default();
+        *slot.lock().unwrap() = Some(gpu::build_mesh(&list, Vec2::ZERO, cadcraft_color::Rgb(255, 255, 255), Weights::Paper(5.0)));
+        let px = render(&rs, &[CanvasCallback { slot, points_per_mm: 5.0, ..callback(&list, LAYER_DRAWING, key, Stencil::Off) }]);
+        (0..SIZE).filter(|y| dark(&px, 32, *y)).count()
+    };
+    let (wide, white_hairline) = (line(0, 2.0), line(255, 0.0));
+    let alone = black_rows(1, vec![wide]);
+    assert!(alone > 2);
+    assert_eq!(black_rows(2, vec![wide, white_hairline]), alone - 1, "the hairline is drawn over the wide line");
+    assert_eq!(black_rows(3, vec![white_hairline, wide]), alone, "and under it when it is behind");
+    assert_eq!(faults.take(), None);
+}

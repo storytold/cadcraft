@@ -190,6 +190,31 @@ fn an_unrelated_line_does_not_flatten_a_sloped_join() {
     assert_eq!(objects(&s), before);
 }
 
+/// #4780: an arc or a polyline picked with the lines, also one that meets them, is left
+/// alone as an unrelated line is.
+#[test]
+fn an_arc_or_a_polyline_does_not_flatten_a_sloped_join() {
+    let far: fn(&mut Session) -> Handle = |s| arc(s, [50.0, 150.0], 5.0, 0.0, 90.0);
+    let meets: fn(&mut Session) -> Handle = |s| arc(s, [-5.0, 100.0], 5.0, 0.0, 90.0);
+    let open: fn(&mut Session) -> Handle = |s| pline(s, &[(6.0, 100.0, 0.0, 0.0, 0.0), (20.0, 100.0, 0.0, 0.0, 0.0)]);
+    for (name, other) in [("far", far), ("meets the start", meets), ("polyline", open)] {
+        let mut s = Session::new();
+        let a = line3(&mut s, [0.0, 100.0, 0.0], [3.0, 100.0, 4.0]);
+        let o = other(&mut s);
+        let b = line3(&mut s, [3.0, 100.0, 4.0], [6.0, 100.0, 8.0]);
+        let kept = s.doc().unwrap().entity(o).unwrap().kind.clone();
+        let mark = s.log_mark();
+        assert_eq!(join(&mut s, &[a, o, b]), a, "{name}");
+        assert!(s.log_since(mark).iter().any(|m| m == "JOIN: 1 joined to source; 1 left unchanged."), "{name}");
+        let after = objects(&s);
+        assert_eq!(after.len(), 2, "{name}: {after:?}");
+        let d = s.doc().unwrap();
+        assert_eq!(d.entity(o).unwrap().kind, kept, "{name}");
+        let EntityKind::Line(l) = &d.entity(a).unwrap().kind else { panic!("{name}: flattened: {after:?}") };
+        assert!(near(l.a.z, 0.0) && near(l.b.x, 6.0) && near(l.b.z, 8.0), "{name}: {l:?}");
+    }
+}
+
 #[test]
 fn a_level_line_source_with_an_unrelated_line_still_uses_the_polyline_fallback() {
     let mut s = Session::new();

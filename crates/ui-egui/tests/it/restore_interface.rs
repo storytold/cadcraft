@@ -10,7 +10,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 /// The keys of the saved interface state that say which bars and panels show, and how.
-const LAYOUT: [&str; 13] = [
+const LAYOUT: [&str; 14] = [
     "docking",
     "showToolsets",
     "showPalettes",
@@ -18,6 +18,7 @@ const LAYOUT: [&str; 13] = [
     "showFileTabs",
     "showStatusBar",
     "showCommandLine",
+    "cmdlineWidth",
     "showViewcube",
     "showLayerList",
     "toolsetTab",
@@ -60,6 +61,7 @@ fn hide_everything(h: &mut Harness<'_, CadApp>) {
     app.run("ui.toggle.statusbar", json!({"on": false})).unwrap();
     app.run("ui.toggle.cmdline", json!({"on": false})).unwrap();
     app.run("ui.toggle.viewcube", json!({"on": false})).unwrap();
+    app.ui.cmdline_width = Some(1000.0);
     app.ui.hidden_tools = vec!["line".into()];
     app.ui.collapsed_groups = vec!["Draw".into()];
     app.ui.toolset_tab = "Modeling".into();
@@ -81,6 +83,7 @@ fn assert_restored(app: &CadApp) {
     assert!(ui.show_status_bar && ui.show_command_line && ui.show_viewcube);
     assert_eq!(ui.show_layer_list, d.show_layer_list);
     assert_eq!(ui.toolset_tab, d.toolset_tab);
+    assert_eq!(ui.cmdline_width, d.cmdline_width);
     assert!(ui.hidden_tools.is_empty() && ui.collapsed_groups.is_empty());
     let expected = docking::default_workspace();
     assert_eq!(ui.docking.layout(), expected.layout());
@@ -291,6 +294,44 @@ fn the_key_closes_every_palette_opened_on_request() {
     }
     press(&mut h);
     assert_restored(h.state());
+}
+
+/// Each layer as the drawing area shows it: name, on, frozen.
+fn layer_states(app: &CadApp) -> Vec<(String, bool, bool)> {
+    app.session.shown_doc().unwrap().layers.iter().map(|l| (l.name.clone(), l.on, l.frozen)).collect()
+}
+
+/// Browse Layers is a window on a running command: restoring leaves both open, and Esc still ends
+/// the walk and takes the window with it.
+#[test]
+fn the_key_leaves_browse_layers_open_and_it_still_closes() {
+    let mut h = harness();
+    for (name, on) in [("shown", true), ("off", false)] {
+        h.state_mut().run("layer.new", json!({"name": name})).unwrap();
+        h.state_mut().run("layer.set", json!({"name": name, "on": on})).unwrap();
+    }
+    hide_everything(&mut h);
+    let drawing = h.state().session.doc().unwrap().clone();
+    let before = layer_states(h.state());
+    h.state_mut().run("laywalk", Value::Null).unwrap();
+    h.run_steps(4);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    let walking = layer_states(h.state());
+    assert_ne!(walking, before, "the walk is showing one layer");
+    press(&mut h);
+    assert_restored(h.state());
+    assert_eq!(layer_states(h.state()), walking);
+    assert!(h.state().lay_walk.is_some() && h.state().session.layer_walk().is_some());
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("laywalk"));
+    for _ in 0..3 {
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
+    let app = h.state();
+    assert!(app.lay_walk.is_none() && app.session.running.is_none() && app.ui.dialog.is_none());
+    assert_eq!(layer_states(app), before);
+    assert_eq!(app.session.doc().unwrap(), &drawing);
 }
 
 #[test]
