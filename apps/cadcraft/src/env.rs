@@ -15,6 +15,7 @@ const STENCIL: &str = "CADCRAFT_STENCIL";
 const X11: &str = "CADCRAFT_X11";
 const NO_NATIVE_MENU: &str = "CADCRAFT_NO_NATIVE_MENU";
 const SYSTEM_CURSOR: &str = "CADCRAFT_SYSTEM_CURSOR";
+const DISABLE_UPDATES: &str = "CADCRAFT_DISABLE_UPDATES";
 const FONTALT: &str = "CADCRAFT_FONTALT";
 const FONTFALLBACK: &str = "CADCRAFT_FONTFALLBACK";
 
@@ -30,6 +31,7 @@ pub(crate) const VARS: &[(&str, &str)] = &[
     (X11, "1 runs through XWayland instead of the native Wayland backend, as a fallback, when the X11 libraries load; 0 or unset is off"),
     (NO_NATIVE_MENU, "macOS: 1 keeps the menus inside the window; 0 or unset is off"),
     (SYSTEM_CURSOR, "1 uses the system cursor instead of the drawn crosshair; 0 or unset is off"),
+    (DISABLE_UPDATES, "1 turns off the app's own update checks, for a custom build that a release must not replace; 0 or unset is off"),
     (FONTALT, "the font that replaces a missing one"),
     (FONTFALLBACK, "the fonts tried, in order, for characters a font lacks"),
 ];
@@ -62,6 +64,8 @@ pub(crate) struct Env {
     pub(crate) no_native_menu: Switch,
     /// Use the system cursor instead of the drawn crosshair.
     pub(crate) system_cursor: Switch,
+    /// Turn off the app's own update checks, at startup and from the Help menu.
+    pub(crate) disable_updates: Switch,
     /// FONTALT at startup.
     pub(crate) font_alt: Option<String>,
     /// FONTFALLBACK at startup.
@@ -124,6 +128,7 @@ impl Env {
             x11: switch(X11),
             no_native_menu: switch(NO_NATIVE_MENU),
             system_cursor: switch(SYSTEM_CURSOR),
+            disable_updates: switch(DISABLE_UPDATES),
             font_alt: text(FONTALT),
             font_fallback: text(FONTFALLBACK),
         }
@@ -226,6 +231,7 @@ mod tests {
             (X11, "0"),
             (NO_NATIVE_MENU, "yes"),
             (SYSTEM_CURSOR, "maybe"),
+            (DISABLE_UPDATES, "TRUE "),
             (FONTALT, "Noto Sans"),
             (FONTFALLBACK, "Vazirmatn, msjh.ttc"),
         ];
@@ -241,6 +247,7 @@ mod tests {
                 x11: Switch::Off,
                 no_native_menu: Switch::On,
                 system_cursor: Switch::Default,
+                disable_updates: Switch::On,
                 font_alt: Some("Noto Sans".into()),
                 font_fallback: Some("Vazirmatn, msjh.ttc".into()),
             }
@@ -249,7 +256,20 @@ mod tests {
         let read = Env::from_vars(env(&blank));
         assert_eq!(read.config_dir, None, "an empty variable means no directory, not the working directory");
         assert_eq!((read.locale, read.font_alt, read.font_fallback), (None, None, None));
-        assert_eq!([read.vsync, read.stencil, read.x11, read.no_native_menu, read.system_cursor], [Switch::Default; 5]);
+        assert_eq!([read.vsync, read.stencil, read.x11, read.no_native_menu, read.system_cursor, read.disable_updates], [Switch::Default; 6]);
+    }
+
+    /// Release packages keep updating unless the user asks for the opposite.
+    #[test]
+    fn updates_are_turned_off_only_on_request() {
+        let read = |vars: &[(&str, &str)]| Env::from_vars(env(vars)).disable_updates;
+        for on in ["1", "true", "1 ", "YES"] {
+            assert_eq!(read(&[(DISABLE_UPDATES, on)]), Switch::On, "{on:?}");
+        }
+        for other in ["0", "off", "", "later"] {
+            assert_ne!(read(&[(DISABLE_UPDATES, other)]), Switch::On, "{other:?}");
+        }
+        assert_ne!(read(&[]), Switch::On);
     }
 
     #[test]

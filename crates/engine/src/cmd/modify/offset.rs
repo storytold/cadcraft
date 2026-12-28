@@ -2,6 +2,7 @@ use super::{
     Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Polyline, Prompt, Result, Segment, Session, Step,
     Value, Vec2, arc, bad, bool_or, ccw_sweep, circle, f64_req, intersect_ext, json, line, lwpoly, number, point_req, str_param, targets, v3,
 };
+use crate::cmd::own_undo::OwnUndo;
 
 /// How far the offset copy of a spline of this `size` may be from the exact parallel curve at
 /// `dist`: a hundredth of the distance, within what can be told apart at the size of the copy.
@@ -25,14 +26,21 @@ fn offsettable(k: &EntityKind) -> bool {
     )
 }
 
+/// `ln` moved by `dist` towards `side`. `None` for a line without a direction seen from above, an
+/// upright one: its copy would land on it.
+fn offset_line(ln: &Line, dist: f64, side: Vec2) -> Option<Line> {
+    if (ln.b - ln.a).normalized() == Vec2::ZERO {
+        return None;
+    }
+    Some(ln.offset(if ln.side(side) >= 0.0 { dist } else { -dist }))
+}
+
 /// Offset an entity by `dist` towards `side`. Returns the new geometry.
 /// `gap` is OFFSETGAPTYPE, used by polylines only.
 pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Option<EntityKind> {
     match k {
         EntityKind::Line(l) => {
-            let ln = Line::new(l.a.xy(), l.b.xy());
-            let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
-            let o = ln.offset(dist * sgn);
+            let o = offset_line(&Line::new(l.a.xy(), l.b.xy()), dist, side)?;
             Some(line(o.a, o.b))
         }
         EntityKind::Circle(c) => {
@@ -91,9 +99,7 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
             ))
         }
         EntityKind::XLine(r) | EntityKind::Ray(r) => {
-            let ln = Line::new(r.base.xy(), r.base.xy() + r.dir.xy());
-            let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
-            let o = ln.offset(dist * sgn);
+            let o = offset_line(&Line::new(r.base.xy(), r.base.xy() + r.dir.xy()), dist, side)?;
             let rl = cadcraft_doc::RayLine { base: v3(o.a), dir: r.dir };
             Some(if matches!(k, EntityKind::XLine(_)) { EntityKind::XLine(rl) } else { EntityKind::Ray(rl) })
         }
@@ -392,13 +398,13 @@ pub(super) struct OffsetM {
     /// Multiple mode: each side point offsets the newest copy again, until Enter.
     multiple: bool,
     /// Undo: the drawing before each offset, with the object picked then.
-    undo: Vec<(std::sync::Arc<cadcraft_doc::Drawing>, Option<Handle>)>,
+    undo: OwnUndo<Option<Handle>>,
 }
 
 impl OffsetM {
     pub(super) fn new(s: &Session) -> Self {
         let _ = s;
-        OffsetM { dist: None, distance_first: None, through: false, picked: None, ask: None, multiple: false, undo: Vec::new() }
+        OffsetM { dist: None, distance_first: None, through: false, picked: None, ask: None, multiple: false, undo: OwnUndo::default() }
     }
 
     fn set_distance(&mut self, s: &mut Session, distance: f64) -> Result<()> {
@@ -490,6 +496,12 @@ impl Interactive for OffsetM {
             (true, Some(_)) => Prompt::new("Specify point on side to offset", Accept::POINT).kw(&["Exit", "Multiple", "Undo"]).default("Exit"),
         }
     }
+    fn before_input(&mut self, s: &Session) {
+        self.undo.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.undo.leave(s);
+    }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(ask) = self.ask {
             let word = match &i {
@@ -557,19 +569,15 @@ impl Interactive for OffsetM {
             }
             (_, Input::Keyword(k)) if k == "Undo" => {
                 match self.undo.pop() {
-                    Some((doc, picked)) => {
-                        // Settings changed meanwhile stay. The drawing put back is an earlier
-                        // one: names of INSERT records end with it.
-                        let header = s.doc()?.header.clone();
-                        s.state_mut()?.restore_drawing(doc);
-                        s.doc_mut()?.header = header;
+                    Ok((doc, picked)) => {
+                        crate::cmd::own_undo::put_back(s, doc)?;
                         self.picked = if self.multiple { picked } else { None };
                         if self.picked.is_none() {
                             self.multiple = false;
                         }
                         s.set_selection(self.picked.into_iter().collect());
                     }
-                    None => s.echo("Nothing to undo."),
+                    Err(why) => s.echo(why),
                 }
                 Ok(Step::Continue)
             }
@@ -619,7 +627,7 @@ impl Interactive for OffsetM {
                             let before = s.state()?.doc.clone();
                             let (erase, current) = offset_options(s);
                             made = Some(add_offset(s, &e, k, current, erase)?);
-                            self.undo.push((before, Some(h)));
+                            self.undo.push(before, Some(h));
                         }
                         None => s.echo("Cannot offset that object."),
                     }

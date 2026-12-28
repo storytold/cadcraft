@@ -138,6 +138,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.dialog.commands", "Command Reference", &["Help", "CADCraft Help"], Some("F1")),
     ("ui.toggle.history", "Command History", &["Window", "Command History"], Some("F2")),
     ("ui.cmdline.lines", "Command Line History Lines", &[], None),
+    ("ui.cmdline.width", "Command Line Width", &[], None),
     ("ui.cmdline.clear", "Clear Command History", &[], None),
     ("ui.dialog.language", "Interface Language", &["Edit", "Interface Language"], None),
     ("ui.dialog.find", "Find and Replace", &[], Some("Cmd+F")),
@@ -485,6 +486,50 @@ fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String>
     Ok(Value::Null)
 }
 
+/// Typed or menu-invoked (no parameters), these open or close their dialogs; with parameters they
+/// are not handled here, and the engine runs the command.
+fn run_typed_dialog_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let r = match id {
+        "units" | "un" if params.is_null() => {
+            app.ui.dialog = Some("units".into());
+            Ok(Value::Null)
+        }
+        "parameters" | "par" if params.is_null() => {
+            app.ui.dialog = Some("parameters".into());
+            Ok(Value::Null)
+        }
+        "parametersclose" if params.is_null() => {
+            if app.ui.dialog.as_deref() == Some("parameters") {
+                app.ui.dialog = None;
+            }
+            Ok(Value::Null)
+        }
+        "dsettings" | "ds" | "se" if params.is_null() => {
+            app.ui.dialog = Some("dsettings".into());
+            Ok(Value::Null)
+        }
+        // Typed or from a menu (no parameters): the Hatch and Gradient dialog (HPDLGMODE 1) and the
+        // Hatch Edit dialog. -HATCH, -HATCHEDIT and JSON calls keep the command line and the JSON form.
+        "hatch" | "h" | "bh" | "gradient" | "gd" if params.is_null() && crate::hatchdlg::dialog_on(app) => {
+            crate::hatchdlg::open_create(app, matches!(id, "gradient" | "gd"));
+            Ok(Value::Null)
+        }
+        // Typed or from a menu (no parameters): ARRAYRECT and ARRAYPOLAR start the real command and
+        // open the Array window on it. ARRAY and -ARRAY stay on the command line, and JSON calls
+        // keep the JSON form.
+        "arrayrect" if params.is_null() && app.session.state().is_ok() => {
+            crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Rectangular);
+            Ok(Value::Null)
+        }
+        "arraypolar" if params.is_null() && app.session.state().is_ok() => {
+            crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Polar);
+            Ok(Value::Null)
+        }
+        _ => return None,
+    };
+    Some(r)
+}
+
 fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if let Some(result) = route_ui_subsystems(app, id, params) {
         return Some(result);
@@ -631,6 +676,18 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             }
             Ok(json!({ "lines": app.ui.history_lines }))
         }
+        // The floating command line's width in points; null: it follows the drawing area's.
+        "ui.cmdline.width" => {
+            match params.get("width") {
+                Some(Value::Null) => app.ui.cmdline_width = None,
+                Some(w) => match w.as_f64().and_then(crate::cmdline::valid_width) {
+                    Some(w) => app.ui.cmdline_width = Some(w),
+                    None => return Some(Err("width must be a number or null".into())),
+                },
+                None => {}
+            }
+            Ok(json!({ "width": app.ui.cmdline_width }))
+        }
         "ui.cmdline.clear" => {
             app.session.log.clear();
             Ok(Value::Null)
@@ -670,41 +727,6 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             app.ui.dialog = Some("qselect".into());
             Ok(Value::Null)
         }
-        "units" | "un" if params.is_null() => {
-            app.ui.dialog = Some("units".into());
-            Ok(Value::Null)
-        }
-        "parameters" | "par" if params.is_null() => {
-            app.ui.dialog = Some("parameters".into());
-            Ok(Value::Null)
-        }
-        "parametersclose" if params.is_null() => {
-            if app.ui.dialog.as_deref() == Some("parameters") {
-                app.ui.dialog = None;
-            }
-            Ok(Value::Null)
-        }
-        "dsettings" | "ds" | "se" if params.is_null() => {
-            app.ui.dialog = Some("dsettings".into());
-            Ok(Value::Null)
-        }
-        // Typed or from a menu (no parameters): the Hatch and Gradient dialog (HPDLGMODE 1) and the
-        // Hatch Edit dialog. -HATCH, -HATCHEDIT and JSON calls keep the command line and the JSON form.
-        "hatch" | "h" | "bh" | "gradient" | "gd" if params.is_null() && crate::hatchdlg::dialog_on(app) => {
-            crate::hatchdlg::open_create(app, matches!(id, "gradient" | "gd"));
-            Ok(Value::Null)
-        }
-        // Typed or from a menu (no parameters): ARRAYRECT and ARRAYPOLAR start the real command and
-        // open the Array window on it. ARRAY and -ARRAY stay on the command line, and JSON calls
-        // keep the JSON form.
-        "arrayrect" if params.is_null() && app.session.state().is_ok() => {
-            crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Rectangular);
-            Ok(Value::Null)
-        }
-        "arraypolar" if params.is_null() && app.session.state().is_ok() => {
-            crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Polar);
-            Ok(Value::Null)
-        }
         // Typed or from a menu (no parameters): ARRAYEDIT starts the command and opens the Array
         // window on it (edit mode: only Exit). JSON calls keep the JSON form.
         "arrayedit" if params.is_null() && app.session.state().is_ok() => {
@@ -734,7 +756,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         "properties" | "pr" | "props" | "ch" if params.is_null() => {
             crate::docking::command(app, false, &json!({"operation":"open", "panel":"properties"}))
         }
-        _ => return None,
+        _ => return run_typed_dialog_command(app, id, params),
     };
     Some(r)
 }

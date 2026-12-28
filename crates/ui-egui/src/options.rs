@@ -25,10 +25,16 @@
 //! | `systemCursor` | keep the system cursor visible over the drawing area |
 //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
 //! | `historyLines` | command-line history lines, 0–12 |
+//! | `commandLineWidth` | the floating command line's width in points, 360–8192; `null`: it follows the drawing area's (default) |
 //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
 //! | `selectionColor` | the colour selected objects are highlighted in: `"#rrggbb"`, or `null` for the theme's |
 //! | `snapMarkerSize` | object snap marker size in points, 5–31 |
 //! | `interfaceScale` | the interface's size, 0.5–3 (1: the system's own) |
+//! | `dimStyle` | `{"DIMDEC": 2, "DIMDSEP": ","}`: dimension variables ([`DIM_OPTION_VARS`]) set on the current dimension style of the open drawing and kept for the drawings made from now on; reported as the current style's values |
+//! | `dimDefaults` | the same kind of object, kept for new drawings only (`null` or `{}` forgets them) |
+//! | `QNEWTEMPLATE` | the template file new drawings are made from (`""`: none) |
+//! | `FONTALT` | the font that replaces a text style font that can't be found (`""`: the built-in one) |
+//! | `FONTFALLBACK` | fonts searched for characters a text's font lacks, separated by commas |
 //!
 //! SAVETIME, SAVEFILEPATH and ISAVEBAK are the engine's save settings, kept with the autosave state
 //! rather than in the profile.
@@ -37,7 +43,10 @@
 //! restarts: the host saves [`CadApp::profile_json`] under [`PROFILE_KEY`] next to the interface
 //! prefs and restores it with [`CadApp::load_profile`].
 
+mod advanced;
 mod dialog;
+mod dimensions;
+mod locations;
 
 pub use dialog::dialog;
 
@@ -70,6 +79,37 @@ pub const SNAP_MARKER_SIZES: std::ops::RangeInclusive<f32> = 5.0..=31.0;
 
 /// Interface scales the JSON form accepts (1: the system's own size).
 pub const INTERFACE_SCALES: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+
+/// The dimension variables the Options dialog and the `dimStyle` / `dimDefaults` JSON keys edit:
+/// units and precision, the decimal separator, zero suppression, rounding, prefix and suffix,
+/// angular units, text and arrow sizes.
+pub const DIM_OPTION_VARS: &[&str] = &[
+    "DIMLUNIT", "DIMDEC", "DIMDSEP", "DIMZIN", "DIMRND", "DIMLFAC", "DIMPOST", "DIMAUNIT", "DIMADEC", "DIMAZIN", "DIMFRAC", "DIMTXT", "DIMGAP",
+    "DIMTAD", "DIMASZ", "DIMEXO", "DIMEXE", "DIMSCALE",
+];
+
+/// A `dimStyle` / `dimDefaults` object, checked: only [`DIM_OPTION_VARS`] (any case), and values a
+/// dimension style takes. `null` is an empty object.
+fn dim_map(key: &str, v: &Value) -> Result<Map<String, Value>, String> {
+    let obj = match v {
+        Value::Null => return Ok(Map::new()),
+        Value::Object(o) => o,
+        _ => return Err(format!("{key} must be an object of dimension variables")),
+    };
+    let mut out = Map::new();
+    for (name, value) in obj {
+        let n = name.trim().to_ascii_uppercase();
+        if !DIM_OPTION_VARS.contains(&n.as_str()) {
+            return Err(format!("{key}: {name} is not a dimension option ({})", DIM_OPTION_VARS.join(", ")));
+        }
+        out.insert(n, value.clone());
+    }
+    let rejected = cadcraft_engine::doc::DimStyle::default().apply_fields(&out);
+    if !rejected.is_empty() {
+        return Err(format!("{key}: invalid value for {}", rejected.join(", ")));
+    }
+    Ok(out)
+}
 
 /// How long a right-click may be held before it opens the menu, in milliseconds.
 pub const RIGHT_CLICK_DURATIONS: std::ops::RangeInclusive<u32> = 100..=2000;
@@ -242,6 +282,7 @@ struct UiChanges {
     system_cursor: Option<bool>,
     system_title_bar: Option<bool>,
     history_lines: Option<usize>,
+    cmdline_width: Option<Option<f32>>,
     model_background: Option<Option<Color32>>,
     paper_background: Option<Option<Color32>>,
     selection_color: Option<Option<Color32>>,
@@ -258,9 +299,14 @@ struct UiChanges {
     right_click_edit: Option<IdleClick>,
     right_click_command: Option<CommandClick>,
     interface_scale: Option<f32>,
+    dim_style: Option<Map<String, Value>>,
+    dim_defaults: Option<Map<String, Value>>,
+    font_alt: Option<String>,
+    font_fallback: Option<String>,
     check_updates_at_start: Option<bool>,
 }
 
+/// A colour setting of the JSON form: `"#rrggbb"`, or null for the theme's own.
 fn color_param(key: &str, v: &Value) -> Result<Option<Color32>, String> {
     match v {
         Value::Null => Ok(None),
@@ -269,6 +315,8 @@ fn color_param(key: &str, v: &Value) -> Result<Option<Color32>, String> {
     }
 }
 
+/// Read one interface key of the OPTIONS JSON form into `c`: `Ok(true)` when it is one, `Ok(false)`
+/// for a key that belongs to the engine, an error for a bad value.
 fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
     let text = || v.as_str().ok_or_else(|| format!("{key} must be text"));
     match key {
@@ -286,6 +334,17 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
             let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
             c.history_lines = Some(n as usize);
         }
+        "commandLineWidth" => {
+            c.cmdline_width = Some(match v {
+                Value::Null => None,
+                _ => Some(
+                    v.as_f64()
+                        .map(|n| n as f32)
+                        .filter(|n| crate::cmdline::BAR_WIDTHS.contains(n))
+                        .ok_or("commandLineWidth must be from 360 to 8192, or null")?,
+                ),
+            });
+        }
         "modelBackground" => c.model_background = Some(color_param(key, v)?),
         "paperBackground" => c.paper_background = Some(color_param(key, v)?),
         "selectionColor" => c.selection_color = Some(color_param(key, v)?),
@@ -302,6 +361,8 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
             c.save_version = Some(crate::SaveVersion::parse(name.trim()).ok_or("saveVersion must be 2000, 2004, 2007, 2010, 2013 or 2018")?);
         }
         "timeSensitiveRightClick" => c.time_sensitive_right_click = Some(v.as_bool().ok_or("timeSensitiveRightClick must be true or false")?),
+        "dimStyle" => c.dim_style = Some(dim_map(key, v)?),
+        "dimDefaults" => c.dim_defaults = Some(dim_map(key, v)?),
         "dockCommandLine" => c.dock_command_line = Some(v.as_bool().ok_or("dockCommandLine must be true or false")?),
         "hoverDetails" => c.hover_details = Some(v.as_bool().ok_or("hoverDetails must be true or false")?),
         "rightClickDuration" => {
@@ -324,6 +385,14 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
                 .ok_or_else(|| format!("SAVETIME must be from 0 to {max} minutes"))?;
             c.savetime = Some(n.round() as u32);
         }
+        // The engine's own setting (OPTIONS keeps it in the profile); checked here as the other
+        // file settings are, then passed on.
+        k if k.eq_ignore_ascii_case("QNEWTEMPLATE") => {
+            setting_text(key, v)?;
+            return Ok(false);
+        }
+        k if k.eq_ignore_ascii_case("FONTALT") => c.font_alt = Some(setting_text(key, v)?),
+        k if k.eq_ignore_ascii_case("FONTFALLBACK") => c.font_fallback = Some(setting_text(key, v)?),
         k if k.eq_ignore_ascii_case("SAVEFILEPATH") => {
             let p = v.as_str().map(str::trim).filter(|p| p.chars().count() <= MAX_PATH_CHARS && !p.chars().any(char::is_control));
             c.savefilepath = Some(p.ok_or("SAVEFILEPATH must be a folder path")?.to_string());
@@ -337,6 +406,15 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
     Ok(true)
 }
 
+/// A file path or font names: text of at most [`MAX_PATH_CHARS`] characters, no control characters.
+fn setting_text(key: &str, v: &Value) -> Result<String, String> {
+    v.as_str()
+        .map(str::trim)
+        .filter(|p| p.chars().count() <= MAX_PATH_CHARS && !p.chars().any(char::is_control))
+        .map(str::to_string)
+        .ok_or_else(|| format!("{} must be text of at most {MAX_PATH_CHARS} characters", key.to_ascii_uppercase()))
+}
+
 /// The interface preferences as the JSON form reports them.
 fn ui_json(app: &CadApp) -> Map<String, Value> {
     let o = &app.options;
@@ -348,6 +426,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("systemCursor".into(), json!(app.ui.system_cursor));
     m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
     m.insert("historyLines".into(), json!(app.ui.history_lines));
+    m.insert("commandLineWidth".into(), json!(app.ui.cmdline_width));
     m.insert("modelBackground".into(), color_json(o.model_background));
     m.insert("paperBackground".into(), color_json(o.paper_background));
     m.insert("selectionColor".into(), color_json(o.selection_color));
@@ -358,6 +437,10 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("SAVEFILEPATH".into(), json!(cadcraft_engine::autosave::savefilepath()));
     m.insert("ISAVEBAK".into(), json!(i32::from(cadcraft_engine::autosave::isavebak())));
     m.insert("timeSensitiveRightClick".into(), json!(o.time_sensitive_right_click));
+    m.insert("dimStyle".into(), Value::Object(current_dim_style(app)));
+    m.insert("dimDefaults".into(), Value::Object(app.session.dim_defaults.clone()));
+    m.insert("FONTALT".into(), json!(cadcraft_fonts::ttf::font_alt()));
+    m.insert("FONTFALLBACK".into(), json!(cadcraft_fonts::ttf::fallback_fonts()));
     m.insert("hoverDetails".into(), json!(o.hover_details));
     m.insert("dockCommandLine".into(), json!(o.dock_command_line));
     m.insert("rightClickDuration".into(), json!(o.right_click_hold_ms));
@@ -366,6 +449,24 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("rightClickCommand".into(), json!(o.right_click_command.as_str()));
     m.insert("checkUpdatesAtStart".into(), json!(o.check_updates_at_start));
     m
+}
+
+/// The name of the open drawing's current dimension style.
+pub fn current_dim_style_name(app: &CadApp) -> Option<String> {
+    app.session.doc().ok().map(|d| d.header.str("DIMSTYLE", "Standard"))
+}
+
+/// [`DIM_OPTION_VARS`] as the open drawing's current dimension style has them (empty with no
+/// drawing).
+pub fn current_dim_style(app: &CadApp) -> Map<String, Value> {
+    let Ok(d) = app.session.doc() else { return Map::new() };
+    let Some(style) = d.dim_style(&d.header.str("DIMSTYLE", "Standard")) else { return Map::new() };
+    let fields = serde_json::to_value(style).unwrap_or(Value::Null);
+    cadcraft_engine::doc::DIMVARS
+        .iter()
+        .filter(|(var, _)| DIM_OPTION_VARS.contains(var))
+        .filter_map(|(var, field)| fields.get(*field).map(|v| ((*var).to_string(), v.clone())))
+        .collect()
 }
 
 /// Every preference: the interface's and the engine's profile variables.
@@ -388,11 +489,35 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
         }
     }
     let reset = engine.get("reset").and_then(Value::as_bool) == Some(true);
-    // The engine checks its part (and refuses unknown names) before anything here changes.
-    app.session.execute("options", &Value::Object(engine)).map_err(|e| e.to_string())?;
+    // The drawing's style before everything else: the drawing can refuse it (a bad value, or a
+    // dimension outside REFEDIT's working set), and then nothing at all was applied. The engine
+    // checks its part (and refuses unknown names) next; if it refuses, the drawing is put back as
+    // it was, with its undo and redo steps and those of a waiting command or routine (not by
+    // Undo: with UNDO Control None no step was recorded, and an undone step would stay on the
+    // redo stack).
+    let kept = match &ui.dim_style {
+        Some(style) if !style.is_empty() => app.session.checkpoint(),
+        _ => None,
+    };
+    let put_back = |app: &mut CadApp| {
+        if let Some(kept) = kept {
+            app.session.restore_checkpoint(kept);
+        }
+    };
+    if let Some(style) = &ui.dim_style
+        && let Err(e) = set_current_dim_style(app, style)
+    {
+        put_back(app);
+        return Err(e);
+    }
+    if let Err(e) = app.session.execute("options", &Value::Object(engine)) {
+        put_back(app);
+        return Err(e.to_string());
+    }
     if reset {
         reset_ui(app);
     }
+    app.apply_file_settings(&ui);
     if let Some(t) = ui.theme {
         app.ui.theme = t;
     }
@@ -413,6 +538,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     }
     if let Some(n) = ui.history_lines {
         app.ui.history_lines = n;
+    }
+    if let Some(w) = ui.cmdline_width {
+        app.ui.cmdline_width = w;
     }
     if let Some(c) = ui.model_background {
         app.options.model_background = c;
@@ -454,7 +582,35 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if let Some(b) = ui.check_updates_at_start {
         app.options.check_updates_at_start = b;
     }
+    // `dimDefaults` replaces the defaults for new drawings, then `dimStyle` is merged in.
+    if let Some(defaults) = ui.dim_defaults {
+        app.session.set_dim_defaults(defaults);
+    }
+    if let Some(style) = ui.dim_style {
+        let mut defaults = app.session.dim_defaults.clone();
+        defaults.extend(style);
+        app.session.set_dim_defaults(defaults);
+    }
     Ok(report(app))
+}
+
+/// Set `style` on the open drawing's current dimension style: a value the drawing refuses is an
+/// error, with the drawing possibly changed ([`run_json`] puts it back).
+fn set_current_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result<(), String> {
+    if style.is_empty() {
+        return Ok(());
+    }
+    if let Some(name) = current_dim_style_name(app) {
+        let mut params = style.clone();
+        params.insert("name".into(), json!(name));
+        params.insert("current".into(), json!(true));
+        let r = app.session.execute("dimstyle", &Value::Object(params)).map_err(|e| e.to_string())?;
+        if let Some(ignored) = r.get("ignored").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+            let names: Vec<String> = ignored.iter().map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).collect();
+            return Err(format!("dimStyle: invalid value for {}", names.join(", ")));
+        }
+    }
+    Ok(())
 }
 
 /// Right-Click Customization's settings (the time-sensitive switch aside) from `c`.
@@ -498,6 +654,11 @@ fn reset_ui(app: &mut CadApp) {
     // Where the host has no native menu bar the in-window one is the only menu: the reset must
     // leave it in place (#1240).
     app.ui.in_window_menu = !app.native_menus;
+    // The Dimensions and Files tabs' settings go back to theirs: no saved dimension defaults
+    // for new drawings, no alternate or fallback font (the engine's reset clears the template).
+    app.session.set_dim_defaults(Map::new());
+    let none = || Some(String::new());
+    app.apply_file_settings(&UiChanges { font_alt: none(), font_fallback: none(), ..UiChanges::default() });
     app.ui.system_cursor = app.system_cursor_default;
     app.options = UiOptions::default();
 }
@@ -525,6 +686,9 @@ impl CadApp {
             "rightClickEdit": self.options.right_click_edit.as_str(),
             "rightClickCommand": self.options.right_click_command.as_str(),
             "interfaceScale": self.options.interface_scale,
+            "dimDefaults": self.session.dim_defaults,
+            "FONTALT": cadcraft_fonts::ttf::font_alt(),
+            "FONTFALLBACK": cadcraft_fonts::ttf::fallback_fonts(),
             "checkUpdatesAtStart": self.options.check_updates_at_start,
         })
         .to_string()
@@ -539,6 +703,11 @@ impl CadApp {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
         if let Some(vars) = v.get("sysvars") {
             cadcraft_engine::cmd::options::restore(&mut self.session, vars);
+        }
+        // A profile from before QNEWTEMPLATE was an engine setting kept it at the top level.
+        let in_sysvars = v.get("sysvars").and_then(Value::as_object).is_some_and(|m| m.keys().any(|k| k.eq_ignore_ascii_case("QNEWTEMPLATE")));
+        if !in_sysvars && let Some(t) = v.get("QNEWTEMPLATE").and_then(|t| setting_text("QNEWTEMPLATE", t).ok()) {
+            cadcraft_engine::cmd::options::restore(&mut self.session, &json!({ "QNEWTEMPLATE": t }));
         }
         // The user's aliases (ALIASEDIT) are settings, not drawing data; a malformed section is
         // skipped by the engine without touching the aliases already in use.
@@ -560,6 +729,9 @@ impl CadApp {
             "rightClickEdit",
             "rightClickCommand",
             "interfaceScale",
+            "dimDefaults",
+            "FONTALT",
+            "FONTFALLBACK",
             "checkUpdatesAtStart",
         ] {
             if let Some(value) = v.get(key) {
@@ -597,6 +769,24 @@ impl CadApp {
         }
         if let Some(b) = c.check_updates_at_start {
             self.options.check_updates_at_start = b;
+        }
+        self.apply_file_settings(&c);
+        if let Some(defaults) = c.dim_defaults {
+            self.session.restore_dim_defaults(defaults);
+        }
+    }
+
+    /// The Files tab's settings (process-wide): the default template and the font substitutes. A
+    /// font change redraws the text.
+    fn apply_file_settings(&mut self, c: &UiChanges) {
+        if let Some(name) = &c.font_alt {
+            cadcraft_fonts::ttf::set_font_alt(name);
+        }
+        if let Some(list) = &c.font_fallback {
+            cadcraft_fonts::ttf::set_fallback_fonts(list);
+        }
+        if c.font_alt.is_some() || c.font_fallback.is_some() {
+            self.session.touch();
         }
     }
 }
