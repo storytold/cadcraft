@@ -1578,7 +1578,7 @@ fn current_scale(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
 /// The current table style, kept beside `CANNOSCALE`, brought up to date the same way: a DWG has
 /// it nowhere else. A record that another variable of the dictionary names too is left as it is,
 /// so the style never takes the value of another setting.
-fn current_table_style(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
+pub(crate) fn current_table_style(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
     drawing_variable(f, "CTABLESTYLE", d.header.str("CTABLESTYLE", "Standard"), true)
 }
 
