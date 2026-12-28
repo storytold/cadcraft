@@ -156,7 +156,6 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         // Fitted to the extents, the scale is only known once the list is built: pens stay 1:1.
         plot_scale: if fit && window.is_none() { 1.0 } else { est },
         transparency,
-        thin_text: true,
         ..cadcraft_render::Options::default()
     };
     if let Some((t, c)) = twist {
@@ -369,6 +368,25 @@ mod tests {
             let bytes = |d: &Drawing| plot(d, &Space::Model, &json!({ "output": device, "resolution": 100 })).unwrap();
             assert!(bytes(&far) == bytes(&near), "{device}: the far line changed the plot");
         }
+    }
+
+    /// Review of #5170: the second build gave curves more points too, so a plot that was complete
+    /// could reach the point limit and lose objects. Only the text needs the finer tolerance.
+    #[test]
+    fn the_second_build_of_a_plot_refines_its_text_and_leaves_curves_as_they_were() {
+        let text = lettered();
+        let mut both = text.clone();
+        let circle = cadcraft_doc::Circle { center: Vec3::new(20.0, 20.0, 0.0), radius: 5.0 };
+        both.add(&Space::Model, Common::default(), EntityKind::Circle(circle)).unwrap();
+        let opts = |tolerance| cadcraft_render::Options { tolerance, thin_text: Some(tolerance), ..Default::default() };
+        let points = |l: &cadcraft_render::DisplayList| l.prims.iter().map(|p| l.points(p).len()).collect::<Vec<_>>();
+        let once = |d: &Drawing, tolerance| points(&cadcraft_render::build_plot(d, &Space::Model, &opts(tolerance)));
+        let (coarse, fine) = (0.5, 0.005);
+        let twice = points(&pdf::build_to_scale(&both, &Space::Model, opts(coarse), |_| fine));
+        let (circle, letters) = twice.split_last().unwrap();
+        assert_eq!(Some(circle), once(&both, coarse).last(), "the circle took other points than in the first build");
+        assert_eq!(letters, once(&text, fine), "the letters are not drawn at the finer tolerance");
+        assert_ne!(letters, once(&text, coarse), "the finer tolerance makes no difference to these letters");
     }
 
     /// An SVG is drawn as large as its viewer shows it, whatever scale the plot asks for: at 1:100

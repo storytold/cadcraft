@@ -61,9 +61,10 @@ pub struct Options {
     pub view_twist: f64,
     /// Centre of the view-twist rotation, in the space being built.
     pub view_center: Vec2,
-    /// Plots only: draw stroke-font text (SHX too) with only the points `tolerance` needs. For a
-    /// picture shown at the scale `tolerance` was chosen for; off by default, every point is kept.
-    pub thin_text: bool,
+    /// Plots only: draw stroke-font text (SHX too) with only the points this chord tolerance needs
+    /// (world units; curves follow `tolerance`). For a picture shown at the scale it was chosen
+    /// for; `None`, the default, keeps every point.
+    pub thin_text: Option<f64>,
 }
 
 impl Options {
@@ -94,7 +95,7 @@ impl Default for Options {
             clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
-            thin_text: false,
+            thin_text: None,
         }
     }
 }
@@ -231,6 +232,7 @@ pub(crate) fn build_space_within(
         pen::apply_within(&mut b.list, sheet.unit_mm * opts.plot_scale, b.max_points);
     }
     twist_view(&mut b.list, opts);
+    b.list.thinned = thinned.load(std::sync::atomic::Ordering::Relaxed) > 0;
     if *space == Space::Model {
         b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
     }

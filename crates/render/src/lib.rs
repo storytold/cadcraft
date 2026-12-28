@@ -809,10 +809,10 @@ impl<'a> Builder<'a> {
         self.list.truncated |= !whole;
         tris
     }
-    /// A stroke of a stroke font as plotted: without the points the chord tolerance has no use for.
+    /// A stroke of a stroke font as plotted: without the points `tolerance` has no use for.
     /// Reading the whole stroke is work the points it keeps don't show, with a limit of its own
     /// ([`THINNED_PER_POINT`]): past it the build is spent.
-    fn plotted_stroke(&mut self, ctx: &Ctx, color: Ink, lw: f32, stroke: &[Vec2]) {
+    fn plotted_stroke(&mut self, ctx: &Ctx, color: Ink, lw: f32, stroke: &[Vec2], tolerance: f64) {
         let read = self.thinned.fetch_add(stroke.len(), std::sync::atomic::Ordering::Relaxed).saturating_add(stroke.len());
         if self.spent() || read > self.max_points.saturating_mul(THINNED_PER_POINT) {
             self.spend();
@@ -820,7 +820,7 @@ impl<'a> Builder<'a> {
         }
         let placed: Vec<Vec2> = stroke.iter().map(|p| ctx.xf.apply(*p)).collect();
         let prims = self.list.prims.len();
-        match crate::text::plotted_stroke(stroke, &placed, self.opts.tolerance, self.opts.view_twist) {
+        match crate::text::plotted_stroke(stroke, &placed, tolerance, self.opts.view_twist) {
             Some(kept) => self.polyline(ctx, color, lw, &kept),
             None => self.polyline(ctx, color, lw, stroke),
         }
@@ -834,10 +834,9 @@ impl<'a> Builder<'a> {
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
     fn shaped(&mut self, ctx: &Ctx, color: Ink, lw: f32, sh: &cadcraft_fonts::Shaped) {
         for s in &sh.strokes {
-            if self.plotting && self.opts.thin_text {
-                self.plotted_stroke(ctx, color, lw, s);
-            } else {
-                self.polyline(ctx, color, lw, s);
+            match self.opts.thin_text.filter(|_| self.plotting) {
+                Some(tolerance) => self.plotted_stroke(ctx, color, lw, s, tolerance),
+                None => self.polyline(ctx, color, lw, s),
             }
         }
         if sh.glyphs.is_empty() {

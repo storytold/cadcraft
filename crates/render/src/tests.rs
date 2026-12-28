@@ -1864,11 +1864,11 @@ fn small_stroke_text_plots_with_the_points_its_tolerance_needs() {
     let strokes = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).to_vec()).collect::<Vec<_>>();
     let points = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).len()).sum::<usize>();
     for (d, view_twist) in [(text_doc("CADCraft Stroke", "BOa8."), 0.0), (text_doc("CADCraft Stroke", "O"), 0.8), (slanted, 0.0)] {
-        let plot = |tolerance, thin_text| build_plot(&d, &Space::Model, &Options { tolerance, thin_text, view_twist, ..Options::default() });
-        let whole = plot(1.0, false);
+        let plot = |thin_text| build_plot(&d, &Space::Model, &Options { thin_text, view_twist, ..Options::default() });
+        let whole = plot(None);
         // The text is one unit high.
         for tolerance in [1.0e-6, 0.02, 0.1, 0.9, 10.0] {
-            let plot = plot(tolerance, true);
+            let plot = plot(Some(tolerance));
             assert_eq!((plot.bounds.min, plot.bounds.max), (whole.bounds.min, whole.bounds.max), "at {tolerance}");
             assert_eq!(plot.prims.len(), whole.prims.len(), "at {tolerance}: every stroke is drawn");
             for (kept, stroke) in strokes(&plot).iter().zip(strokes(&whole)) {
@@ -1892,17 +1892,17 @@ fn text_read_for_a_plot_stops_at_a_limit_of_its_own_and_says_so() {
     // The stroke of the font with the most points for the two it keeps.
     let d = text_doc("CADCraft Stroke", &"&".repeat(200));
     let plot = |max_points, thin_text| {
-        let opts = Options { tolerance: 10.0, thin_text, ..Options::default() };
+        let opts = Options { thin_text, ..Options::default() };
         crate::pipeline::build_space_within(&d, &Space::Model, &opts, true, max_points, crate::MAX_DISPLAY_PRIMS, crate::MAX_DASH_ELEMENTS)
     };
-    let whole = plot(crate::MAX_DISPLAY_POINTS, true);
-    let read = points(&plot(crate::MAX_DISPLAY_POINTS, false));
+    let whole = plot(crate::MAX_DISPLAY_POINTS, Some(10.0));
+    let read = points(&plot(crate::MAX_DISPLAY_POINTS, None));
     let enough = read.div_ceil(crate::THINNED_PER_POINT);
     let few = points(&whole) + 1;
     assert!(few < enough, "{few} points hold the thinned text, {enough} allow reading it");
-    let fits = plot(enough, true);
+    let fits = plot(enough, Some(10.0));
     assert!(!fits.truncated && fits.prims.len() == whole.prims.len());
-    let cut = plot(few, true);
+    let cut = plot(few, Some(10.0));
     assert!(cut.truncated && !cut.prims.is_empty() && cut.prims.len() < whole.prims.len(), "{} strokes", cut.prims.len());
 }
 

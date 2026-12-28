@@ -673,24 +673,27 @@ pub(crate) fn turned_bounds(b: Bounds2, twist: Option<(f64, Vec2)>) -> Bounds2 {
     }
 }
 
-/// Build a plot whose chord tolerance was chosen from the drawing's extents. Those count objects on
-/// layers that don't plot: with one far away, the sheet is fitted to much less, drawn much larger,
-/// and the tolerance shows. `needed` is the tolerance for the bounds of what plots; when that is
-/// much finer, the plot is built once more with it.
+/// Build a plot whose chord tolerance was chosen from the drawing's extents, for its text too.
+/// Those count objects on layers that don't plot: with one far away, the sheet is fitted to much
+/// less, drawn much larger, and small letters lose their shape. `needed` is the tolerance for the
+/// bounds of what plots; when that is much finer, the plot is built once more with it for the text.
+/// Curves keep the first one: with more points each, they could reach the point limit and objects
+/// the first list had would be left out.
 pub(crate) fn build_to_scale(
     d: &Drawing,
     space: &Space,
     mut opts: cadcraft_render::Options,
     needed: impl Fn(&Bounds2) -> f64,
 ) -> cadcraft_render::DisplayList {
+    opts.thin_text = Some(opts.tolerance);
     let list = cadcraft_render::build_plot(d, space, &opts);
     let fine = needed(&list.bounds);
-    if !(fine > 0.0 && opts.tolerance > 2.0 * fine) {
+    if !(list.thinned && fine > 0.0 && opts.tolerance > 2.0 * fine) {
         return list;
     }
     // Two lists of a large drawing may not fit in memory.
     drop(list);
-    opts.tolerance = fine;
+    opts.thin_text = Some(fine);
     cadcraft_render::build_plot(d, space, &opts)
 }
 
@@ -727,7 +730,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         clip_frames: false,
         view_twist: 0.0,
         view_center: Vec2::ZERO,
-        thin_text: true,
+        thin_text: None,
     };
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
     let twist = if matches!(space, Space::Model) { plot_view_twist(d, o) } else { None };
