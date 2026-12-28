@@ -42,7 +42,12 @@ as `mcp --connect` sends it: a file is `app.open`, `--metric` is `new {"metric":
 `--script` or `--script-file` is `cmdline.script`, a `--cmd` or an entry of a `--commands` file is
 `engine.execute`, and `--save` is `app.save` (the app's Save As: the drawing takes the new name, but
 not that of an image). `--export` writes a copy and the drawing keeps its name: `app.save` for an
-image, the `export` command for a drawing file. To save the open drawing to its own file, use `--save`.
+image; for a drawing file, `document.bytes`, whose reply `run` writes to the file itself (a reply holds
+at most 256 MiB, about 190 MiB of drawing). To save the open drawing to its own file, use `--save`.
+With the Block Editor open, a drawing file holds the drawing and an image shows the block, as headless.
+The app doesn't report changes BSAVE hasn't saved or a reference edit that is still open, so unlike
+headless, `run` can't warn that a drawing file leaves the first out, nor refuse an `--export` during
+the second: run BSAVE or REFCLOSE first.
 Without a file or `--metric` the steps act on the drawing the app has open. Before the first
 request, paths are made absolute, script files are read, a `--commands` file and its parameters are
 checked, drawing files are checked to be readable regular files, `--save` and `--export` must name a

@@ -249,6 +249,9 @@ impl Background {
   FILE opens in the app and --metric starts a new metric drawing there; without either, the
   steps act on the drawing the app has open. --save is the app's Save As: the drawing takes
   the new name (not that of an image). --export writes a copy and the drawing keeps its name.
+  The app doesn't report block changes not saved by BSAVE or an open reference edit, so run
+  BSAVE or REFCLOSE first: the notes and the refusal described above for a drawing file are
+  headless only (--save is still refused during a reference edit).
   Before anything is sent, paths are made absolute, script files are read and drawing files
   are checked to be readable. A --script's output goes to stderr, as headless, and so does
   what the app says a file left out.

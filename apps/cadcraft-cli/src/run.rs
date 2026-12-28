@@ -1,7 +1,9 @@
 use super::args::{Background, CmdStep, Drawing, RunArgs, Step};
 use super::error::{CliError, Result};
 use super::open;
-use super::output::{Streams, empty_model_layouts_message, export, export_framed, export_window, model_views, undrawn_message};
+use super::output::{
+    Streams, empty_model_layouts_message, export, export_framed, export_window, model_views, report_new_folder, undrawn_message, write_atomic,
+};
 use super::template::{
     self, BindingSpec, Budget, BudgetExceeded, FileCmd, LAST_HANDLE, LoadError, MAX_RESOLVED_BYTES, ResolvedValue, handle_group_json_len,
     handle_json_len, string_len, value_len,
@@ -579,8 +581,9 @@ fn report_opened(r: &Value, io: &mut Streams) {
     }
 }
 
-/// What the app's reply to `app.save` or `export` says about the file at `path`: a folder it had to
-/// make, the objects the format left out (`notSaved`) and the fonts AutoCAD on Windows doesn't have.
+/// What the app's reply to `app.save` or `document.bytes` says about the file at `path`: a folder it
+/// had to make, the objects the format left out (`notSaved`) and the fonts AutoCAD on Windows doesn't
+/// have.
 /// The app shows these on its own command line; the run must not print only "saved".
 fn report_saved(path: &str, r: &Value, io: &mut Streams) {
     if let Some(folder) = r.get("createdFolder").and_then(Value::as_str) {
@@ -714,6 +717,16 @@ impl Remembered {
     }
 }
 
+/// How a connected run writes an output file.
+enum Output<'a> {
+    /// The app writes it: Save As for a drawing file, an export for an image.
+    AppSave,
+    /// The app sends the drawing (`document.bytes`) and this process writes `file`. Save As would
+    /// give the open drawing the copy's name, and EXPORT writes the block while the Block Editor is
+    /// open.
+    Copy { file: &'a Path, format: &'static str },
+}
+
 /// `run --connect`: the same drawings and steps, sent to the running app's control channel on one
 /// connection ([`App`]). Script files are read, drawings checked to be readable and every path
 /// resolved before the first request, so a bad argument changes nothing in the open drawing.
@@ -757,20 +770,15 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
     }
     let mut outputs = Vec::new();
     if let Some(p) = &a.save {
-        let path = app_path(p)?;
-        outputs.push(("app.save", json!({"path": path}), path));
+        outputs.push((app_path(p)?, Output::AppSave));
     }
     if let Some(p) = &a.export {
-        let path = app_path(p)?;
-        outputs.push(match Format::from_path(p).filter(|f| f.is_drawing()) {
-            // Not Save As: the open drawing would take the copy's name, and its next save the copy.
-            // EXPORT doesn't know the template extension; a template is a DWG file.
-            Some(f) => {
-                let format = if f == Format::Dxf { "dxf" } else { "dwg" };
-                ("engine.execute", json!({"command": "export", "params": {"path": path, "format": format}}), path)
-            }
-            None => ("app.save", json!({"path": path}), path),
-        });
+        let output = match Format::from_path(p).filter(|f| f.is_drawing()) {
+            // A template is a DWG file.
+            Some(f) => Output::Copy { file: p, format: if f == Format::Dxf { "dxf" } else { "dwg" } },
+            None => Output::AppSave,
+        };
+        outputs.push((app_path(p)?, output));
     }
 
     let remote = cadcraft_mcp::Remote::connect(addr).map_err(|source| RunError::NotReachable { addr: addr.to_string(), source })?;
@@ -846,8 +854,22 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
             kept.last = Some((*h, of));
         }
     }
-    for (method, params, path) in outputs {
-        let r = app.call(&format!("save {path}"), method, params)?;
+    for (path, output) in outputs {
+        let step = format!("save {path}");
+        let r = match output {
+            Output::AppSave => app.call(&step, "app.save", json!({"path": path}))?,
+            Output::Copy { file, format } => {
+                let r = app.call(&step, "engine.execute", json!({"command": "document.bytes", "params": {"format": format}}))?;
+                let bytes = r
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .and_then(cadcraft_engine::cmd::file::base64_decode)
+                    .filter(|b| !b.is_empty())
+                    .ok_or_else(|| RunError::Remote { step, message: "the app's reply holds no drawing".into() })?;
+                report_new_folder(write_atomic(file, &bytes)?, io);
+                r
+            }
+        };
         io.errln(format_args!("saved {path} (in the app at {addr})"));
         report_saved(&path, &r, io);
     }

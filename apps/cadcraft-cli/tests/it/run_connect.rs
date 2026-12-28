@@ -416,24 +416,108 @@ fn an_output_of_an_unsupported_type_fails_before_connecting() {
     }
 }
 
+/// A folder in the temp folder, removed when dropped.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("run-connect-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).expect("create the folder");
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_str().expect("utf-8 temp dir").to_string()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// `--export` writes a copy: Save As would give the open drawing the copy's name.
 #[test]
 fn an_exported_drawing_file_is_not_a_save_as() {
-    let cwd = std::env::current_dir().expect("cwd");
-    let path = |name: &str| cwd.join(name).to_str().expect("utf-8 cwd").to_string();
-    for (name, format) in [("copy.dxf", Some("dxf")), ("copy.DWG", Some("dwg")), ("copy.dwt", Some("dwg")), ("copy", Some("dxf")), ("copy.png", None)]
-    {
-        let (addr, rx) = fake_app(|_| json!({"result": {"bytes": 10, "notSaved": {"WIPEOUT": 3}}}));
-        let out = run(&["--connect", &addr, "--save", "plan.dxf", "--export", name]);
+    let dir = Folder::new("copy");
+    let plan = dir.path("plan.dxf");
+    for (name, format) in [("a.dxf", Some("dxf")), ("b.DWG", Some("dwg")), ("c.dwt", Some("dwg")), ("d", Some("dxf")), ("e.png", None)] {
+        let path = dir.path(name);
+        let (addr, rx) = fake_app(|_| json!({"result": {"data": "Y29weQ==", "bytes": 4, "notSaved": {"WIPEOUT": 3}}}));
+        let out = run(&["--connect", &addr, "--save", &plan, "--export", &path]);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{name}: {stderr}");
-        assert!(stderr.contains(&format!("not saved in {}", path(name))), "{name}: {stderr}");
+        assert!(stderr.contains(&format!("not saved in {path}")), "{name}: {stderr}");
         let sent: Vec<Value> = requests(&rx).iter().map(|r| json!([r["method"], r["params"]])).collect();
         let export = match format {
-            Some(f) => json!(["engine.execute", {"command": "export", "params": {"path": path(name), "format": f}}]),
-            None => json!(["app.save", {"path": path(name)}]),
+            Some(f) => json!(["engine.execute", {"command": "document.bytes", "params": {"format": f}}]),
+            None => json!(["app.save", {"path": path}]),
         };
-        assert_eq!(sent, [json!(["app.save", {"path": path("plan.dxf")}]), export], "{name}");
+        assert_eq!(sent, [json!(["app.save", {"path": plan}]), export], "{name}");
+        assert_eq!(std::fs::read(&path).ok().as_deref(), format.map(|_| &b"copy"[..]), "{name}: the bytes the app sent");
+    }
+}
+
+/// A reply without the drawing fails the run and leaves the file that was there.
+#[test]
+fn an_export_the_app_sends_no_drawing_for_keeps_the_old_file() {
+    let dir = Folder::new("no-data");
+    let path = dir.path("copy.dxf");
+    std::fs::write(&path, "old").expect("write the old file");
+    let (addr, _rx) = fake_app(|_| json!({"result": {"bytes": 4}}));
+    let out = run(&["--connect", &addr, "--export", &path]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("copy.dxf") && !stderr.contains("saved"), "{stderr}");
+    assert_eq!(std::fs::read(&path).expect("read the file"), b"old");
+}
+
+/// With the Block Editor open a drawing file holds the drawing, not the block, as headless. The app
+/// here answers from a real engine session.
+#[test]
+fn an_exported_drawing_file_holds_the_drawing_while_a_block_is_edited() {
+    use cadcraft_engine::cmd::file::{IoHooks, set_io};
+    set_io(IoHooks {
+        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
+        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
+        plot: None,
+    });
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = Folder::new("block-editor");
+    // The DWG writer needs craft-dwg's bridge.
+    let dwg = !cfg!(all(target_os = "freebsd", target_arch = "aarch64"));
+    for name in ["copy.dxf", "copy.dwg"].into_iter().filter(|n| dwg || !n.ends_with("dwg")) {
+        let mut s = cadcraft_engine::Session::new();
+        let mut exec = |id: &str, p: Value| s.execute(id, &p).expect(id);
+        let line = exec("line", json!({"points": [[2, 12], [8, 12]]}))["handles"][0].clone();
+        exec("block", json!({"name": "Rail", "base": [2, 12], "handles": [line]}));
+        exec("circle", json!({"center": [20, 15], "radius": 3}));
+        exec("bedit", json!({"name": "Rail"}));
+        let title = s.state().expect("a drawing").title.clone();
+        let host = |d: &cadcraft_engine::doc::Drawing| d.model.iter().map(|e| e.kind.type_name()).collect::<Vec<_>>();
+        let state = s.state().expect("a drawing");
+        let expected = host(state.drawing());
+        assert_ne!(host(&state.shown_drawing()), expected, "the editor shows the block");
+        let s = Arc::new(std::sync::Mutex::new(s));
+        let app = Arc::clone(&s);
+        let (addr, _rx) = fake_app(move |req| {
+            assert_eq!(req["method"], "engine.execute");
+            let id = req["params"]["command"].as_str().expect("a command");
+            match app.lock().expect("the session").execute(id, &req["params"]["params"]) {
+                Ok(r) => json!({"result": r}),
+                Err(e) => json!({"error": e.to_string()}),
+            }
+        });
+        let path = dir.path(name);
+        let out = run(&["--connect", &addr, "--export", &path]);
+        assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        let copy = cadcraft_io::read(&std::fs::read(&path).expect("read the copy"), name).expect("open the copy");
+        assert_eq!(host(&copy), expected, "{name}");
+        let s = s.lock().expect("the session");
+        let state = s.state().expect("a drawing");
+        assert_eq!((state.title.as_str(), state.block_editor().is_some()), (title.as_str(), true), "{name}: the open drawing is left as it was");
     }
 }
 
