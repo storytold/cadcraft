@@ -200,6 +200,8 @@ pub struct CanvasState {
     grip_dismissed: Option<(Handle, usize)>,
     /// This pass's Esc closed the hover grip menu: the command line leaves it alone.
     pub(crate) esc_taken: bool,
+    /// The drawing (`DocState::uid`) the grip menus and their timer belong to.
+    grip_doc: u64,
     /// Dynamic block grips of the selection (cached), the one being dragged, and the list grip
     /// whose choices are open (and whether it opened this frame).
     pub(crate) dyn_grips: crate::dyngrips::Cache,
@@ -1283,6 +1285,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
     let xf = Xf { rect, center: view.center, scale, twist: view.twist };
     app.canvas.xf = Some(xf);
+    grips::drop_grip_menus_of_another_drawing(&mut app.canvas, &resp, st.uid);
 
     // ---------- input ----------
     let pointer = ui.input(|i| PointerInput {

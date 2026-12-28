@@ -142,6 +142,20 @@ pub(super) fn grip_menu(app: &mut CadApp, resp: &egui::Response) {
     }
 }
 
+/// A grip menu belongs to the drawing it opened over. Handles are counted per drawing, so once
+/// another drawing is active (Ctrl+Tab, a close) the same handle and grip index can name an object
+/// there: both menus, the hover timer and an Esc's memory are dropped.
+pub(super) fn drop_grip_menus_of_another_drawing(canvas: &mut super::CanvasState, drawing: &egui::Response, uid: u64) {
+    if std::mem::replace(&mut canvas.grip_doc, uid) == uid {
+        return;
+    }
+    (canvas.grip_tip, canvas.grip_rest, canvas.grip_dismissed) = (None, None, None);
+    if canvas.grip_menu.take().is_some() {
+        // The right-click menu's popup would stay up and show the drawing's shortcut menu.
+        egui::Popup::close_id(&drawing.ctx, egui::Popup::default_response_id(drawing));
+    }
+}
+
 /// How long the cursor rests on a multifunctional grip before its menu opens. AutoCAD documents
 /// no value for it (GRIPMULTIFUNCTIONAL only turns the menu on); this is egui's tooltip delay.
 const GRIP_MENU_DELAY: f64 = 0.5;

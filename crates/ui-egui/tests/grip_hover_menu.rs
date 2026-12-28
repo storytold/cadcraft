@@ -235,3 +235,95 @@ fn an_open_menu_closes_while_a_button_is_held() {
     h.run_steps(2);
     assert!(!menu_open(&h), "panning from the grip shows no menu");
 }
+
+/// Two drawings with the same polyline under the same handle, both selected; the second is current.
+fn two_drawings() -> Harness<'static, CadApp> {
+    let mut h = harness();
+    let first = h.state().session.doc().unwrap().model.handles();
+    let app = h.state_mut();
+    app.session.open_drawing(cadcraft_engine::doc::Drawing::new_imperial(), "Second", None);
+    app.session.execute("view.set", &json!({"center":[50,50],"height":100})).unwrap();
+    app.run("pline", json!({ "vertices": [[20, 50], [50, 50], [80, 70]] })).unwrap();
+    let second = app.session.doc().unwrap().model.handles();
+    assert_eq!(first, second, "handles are counted per drawing");
+    app.session.set_selection(second);
+    app.canvas.zoom_pending = false;
+    h.run_steps(5);
+    h
+}
+
+fn switch_drawing(h: &mut Harness<'_, CadApp>) {
+    let before = h.state().session.active;
+    let ctrl = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
+    h.key_press_modifiers(ctrl, egui::Key::Tab);
+    h.run_steps(3);
+    assert_ne!(h.state().session.active, before, "Ctrl+Tab moved to the other drawing");
+}
+
+#[test]
+fn switching_drawings_closes_the_hover_menu() {
+    let mut h = two_drawings();
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    let item = h.get_by_label("Add Vertex").rect().center();
+    h.event(Event::PointerMoved(item));
+    h.run_steps(2);
+    assert!(menu_open(&h), "the pointer is on the menu");
+    switch_drawing(&mut h);
+    assert!(!menu_open(&h), "the menu belonged to the other drawing");
+}
+
+#[test]
+fn switching_drawings_closes_the_right_click_grip_menu() {
+    let mut h = two_drawings();
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(3);
+    assert!(menu_open(&h));
+    switch_drawing(&mut h);
+    assert!(!menu_open(&h), "the menu belonged to the other drawing");
+    assert!(!egui::Popup::is_any_open(&h.ctx), "no other menu takes its place");
+}
+
+#[test]
+fn a_menu_closed_with_esc_still_opens_in_another_drawing() {
+    let mut h = two_drawings();
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    for pressed in [true, false] {
+        h.event(Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(2);
+    assert!(!menu_open(&h));
+    switch_drawing(&mut h);
+    wait(&mut h, 1.0);
+    assert!(menu_open(&h), "that Esc was for the other drawing's grip");
+}
+
+/// Open the hover menu, then send `line`, Enter and `more` keys in one batch.
+fn enter_line_over_the_menu(more: &[egui::Key]) -> Harness<'static, CadApp> {
+    let mut h = harness();
+    let at = grip(&h);
+    h.event(Event::PointerMoved(at));
+    wait(&mut h, 1.0);
+    assert!(menu_open(&h));
+    // One frame for all of it, as keys typed quickly arrive.
+    h.input_mut().events.push(Event::Text("line".into()));
+    for key in [egui::Key::Enter].iter().chain(more) {
+        h.input_mut().events.push(Event::Key { key: *key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn esc_after_an_enter_that_started_a_command_cancels_it() {
+    assert!(enter_line_over_the_menu(&[]).state().session.running.is_some(), "Enter starts the command");
+    let h = enter_line_over_the_menu(&[egui::Key::Escape]);
+    assert!(h.state().session.running.is_none(), "Esc cancels the command Enter started");
+}
