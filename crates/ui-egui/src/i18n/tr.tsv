@@ -1350,6 +1350,8 @@ menu	View	Görünüm
 	Check for Updates…	Güncellemeleri denetle…
 	CADCraft is up to date.	CADCraft güncel.
 	Could not check for updates.	Güncellemeler denetlenemedi.
+	Check for Updates	Güncellemeleri denetle
+	Release updates are disabled for this development build.	Bu geliştirme derlemesinde sürüm güncellemeleri devre dışı.
 	Add a drawing file as a block library	Çizim dosyasını blok kitaplığı olarak ekle
 	Add a folder of drawings or a drawing file to use its blocks.	Bloklarını kullanmak için çizim içeren bir klasör veya bir çizim dosyası ekleyin.
 	Block Libraries	Blok Kitaplıkları
