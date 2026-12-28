@@ -534,6 +534,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         Some(p) => p,
         None => {
             let p = Preview { generation, shown: render(app, ctx) };
+            // The first pass measures the preview and its footer in the host.
+            ctx.request_discard("Plot Preview content changed");
             ctx.data_mut(|d| d.insert_temp(id, p.clone()));
             p
         }
