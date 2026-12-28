@@ -534,13 +534,15 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
-/// Area of what a hatch fills, as drawn, and the length of its loops; `None` when comparing every
-/// loop with every other would take more than `max_work` (loops × vertices).
+const HATCH_AREA_LIMIT: &str = "Too many hatch islands to measure the filled area.";
+
+/// Area of what a hatch fills according to its island style, and the length of its loops; `None` when comparing every
+/// loop with every other would take more than `max_work` (loops × vertices) or the island style could not be applied.
 pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
     // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
     // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
     // that are the same boundary cancel), each measured exactly with its arcs.
-    let kept = cadcraft_render::hatch_fill_loop_indices(h, 1e-3);
+    let kept = super::hatch::styled_loops(h, 1e-3)?;
     let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
     if kept.len().saturating_mul(vertices) > max_work {
         return None;
@@ -589,7 +591,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
-        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", "object has no area"))?,
+        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", HATCH_AREA_LIMIT))?,
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.
         EntityKind::Spline(sp) if sp.is_valid() => {
@@ -1319,6 +1321,7 @@ impl AreaM {
                                 break;
                             }
                         }
+                        Err(crate::EngineError::BadParams { msg, .. }) if msg == HATCH_AREA_LIMIT => s.echo(msg),
                         Err(_) => s.echo("The selected object has no area."),
                     }
                 }

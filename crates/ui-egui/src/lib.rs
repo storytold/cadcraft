@@ -814,6 +814,9 @@ impl CadApp {
         // MENUBAR or TOOLBAR request applied at once.
         self.sync_bars();
         let r = self.session.execute(id, &params).map_err(|error| match &error {
+            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "area" && msg == "Too many hatch islands to measure the filled area." => {
+                crate::tl!("Too many hatch islands to measure the filled area.").to_owned()
+            }
             cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "hatch.capture" => match msg.as_str() {
                 "Pick two opposite corners for the tile" => crate::tl!("Pick two opposite corners for the tile").to_owned(),
                 "A segment is too small for the tile capture precision." => {

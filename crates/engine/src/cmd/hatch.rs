@@ -1176,6 +1176,41 @@ const MAX_FILL_TEST_WORK: usize = 50_000_000;
 /// to be applied.
 const MAX_TOL_GROWTHS: usize = 4;
 
+/// AREA needs the island style. As in FillArea, retry with flatter arcs
+/// when the sampled loops were too large to classify.
+pub(super) fn styled_loops(h: &Hatch, mut tol: f64) -> Option<Vec<(usize, Vec<Vec2>)>> {
+    if !matches!(h.style, 1 | 2) {
+        return Some(cadcraft_render::hatch_fill_loop_indices(h, tol));
+    }
+    // An arc sampled as one chord can leave an island with no interior, so the retries stay well
+    // under the rise of the flattest arc. The first pass keeps the caller's tolerance.
+    let limit = h
+        .loops
+        .iter()
+        .flat_map(|l| l.vertices.iter().zip(l.vertices.iter().cycle().skip(1)))
+        .map(|(a, b)| a.bulge.abs() * a.p.dist(b.p) / 2.0 / 8.0)
+        .filter(|rise| *rise > 0.0)
+        .reduce(f64::min);
+    let Some(limit) = limit else {
+        let (loops, styled) = cadcraft_render::hatch_styled_loops(h, tol);
+        return styled.then_some(loops);
+    };
+    for _ in 0..=MAX_TOL_GROWTHS {
+        // Exhausting the shared point budget also turns later arcs into chords.
+        if !spends_budget(h, tol) {
+            let (loops, styled) = cadcraft_render::hatch_styled_loops(h, tol);
+            if styled {
+                return Some(loops);
+            }
+        }
+        if tol >= limit {
+            break;
+        }
+        tol = (tol * 4.0).min(limit);
+    }
+    None
+}
+
 /// The area a hatch fills, without the islands its style leaves empty.
 struct FillArea {
     /// The edges of all the loops, curved ones as they are.
@@ -2209,18 +2244,100 @@ mod tests {
         assert!(!fill.reaches(&Bounds2 { min: Vec2::new(0.4, 0.4), max: Vec2::new(0.5, 0.5) }));
     }
 
+    fn ignored_round_islands(count: i32) -> Hatch {
+        let at = |x: f64, y: f64| PolyVertex::new(Vec2::new(x, y));
+        let end = 3.0 * f64::from(count);
+        let mut h = hatch_of_circles(&(0..count).map(|i| (Vec2::new(3.0 * f64::from(i), 0.0), 1.0)).collect::<Vec<_>>());
+        let outline = vec![at(-5.0, -5.0), at(end, -5.0), at(end, 5.0), at(-5.0, 5.0)];
+        h.loops.push(HatchLoop { vertices: outline, outer: true, boundary_flags: None, sources: Vec::new() });
+        h.style = 2;
+        h
+    }
+
+    #[test]
+    fn area_ignores_many_round_islands() {
+        let mut h = ignored_round_islands(550);
+        let measured = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        h.loops.retain(|l| l.vertices.len() > 2);
+        assert_eq!(measured, crate::cmd::hatch_area(&h, usize::MAX).unwrap());
+    }
+
+    #[test]
+    fn area_declines_unclassified_islands() {
+        let mut h = ignored_round_islands(2000);
+        for style in [1, 2] {
+            h.style = style;
+            assert!(crate::cmd::hatch_area(&h, usize::MAX).is_none());
+        }
+    }
+
+    #[test]
+    fn area_does_not_count_collapsed_round_islands() {
+        for (count, radius) in [(500, 100.0), (2500, 0.2)] {
+            let mut h = ignored_round_islands(count);
+            for l in &mut h.loops {
+                for v in &mut l.vertices {
+                    v.p = v.p * radius + Vec2::Y * 10.0;
+                }
+            }
+            if radius > 1.0 {
+                h.loops.extend(hatch_of_circles(&[(Vec2::new(150.0, 10.0), 0.2)]).loops);
+            }
+            if let Some(measured) = crate::cmd::hatch_area(&h, usize::MAX) {
+                h.loops.retain(|l| l.vertices.len() > 2);
+                assert_eq!(measured, crate::cmd::hatch_area(&h, usize::MAX).unwrap());
+            }
+        }
+    }
+
+    /// Flat arcs collapse at a tolerance far below their radius.
+    #[test]
+    fn area_does_not_count_collapsed_flat_islands() {
+        let mut h = ignored_round_islands(500);
+        for v in h.loops.iter_mut().flat_map(|l| &mut l.vertices) {
+            v.p = v.p * 100.0;
+        }
+        let lens = [-10.0, 10.0].map(|x| PolyVertex { bulge: 0.01, ..PolyVertex::new(Vec2::new(150.0 + x, 0.0)) });
+        h.loops.push(HatchLoop { vertices: lens.to_vec(), outer: false, boundary_flags: None, sources: Vec::new() });
+        if let Some(measured) = crate::cmd::hatch_area(&h, usize::MAX) {
+            h.loops.retain(|l| l.vertices.len() > 2);
+            assert_eq!(measured, crate::cmd::hatch_area(&h, usize::MAX).unwrap());
+        }
+    }
+
+    /// A tiny fillet does not make a hatch that fits at the first tolerance too large.
+    #[test]
+    fn area_measures_an_outline_with_a_tiny_fillet() {
+        let mut h = ignored_round_islands(110);
+        for v in h.loops.iter_mut().flat_map(|l| &mut l.vertices) {
+            v.p = v.p * 100.0;
+        }
+        let outline = &mut h.loops.last_mut().unwrap().vertices;
+        let corner = outline[0].p;
+        outline[0] = PolyVertex { bulge: 0.4, ..PolyVertex::new(corner + Vec2::Y * 1e-3) };
+        outline.insert(1, PolyVertex::new(corner + Vec2::X * 1e-3));
+        assert!(crate::cmd::hatch_area(&h, usize::MAX).is_some());
+    }
+
+    #[test]
+    fn area_object_reports_unclassified_islands() {
+        for commands in [&["area"][..], &["measuregeom", "ar"]] {
+            let mut s = Session::new();
+            s.doc_mut().unwrap().add(&Space::Model, Default::default(), EntityKind::Hatch(ignored_round_islands(2000))).unwrap();
+            for cmd in commands.iter().copied().chain(["o", "-5,-5"]) {
+                s.cmdline(cmd).unwrap();
+            }
+            assert!(s.log.iter().any(|line| line.contains("Too many hatch islands")), "{:?}", s.log);
+        }
+    }
+
     /// Ignore leaves one outline with many round islands filled whole. At the first tolerance they
     /// are too many points to apply the style to.
     #[test]
     fn fill_area_applies_the_island_style_to_many_round_islands() {
         // (islands, the style can be applied at a coarser tolerance)
         for (count, applied) in [(400, true), (2000, false)] {
-            let at = |x: f64, y: f64| PolyVertex::new(Vec2::new(x, y));
-            let end = 3.0 * f64::from(count);
-            let mut h = hatch_of_circles(&(0..count).map(|i| (Vec2::new(3.0 * f64::from(i), 0.0), 1.0)).collect::<Vec<_>>());
-            let outline = vec![at(-5.0, -5.0), at(end, -5.0), at(end, 5.0), at(-5.0, 5.0)];
-            h.loops.push(HatchLoop { vertices: outline, outer: true, boundary_flags: None, sources: Vec::new() });
-            h.style = 2;
+            let h = ignored_round_islands(count);
             let fill = FillArea::of(&h);
             assert_eq!(fill.exact, applied, "{count} islands");
             // In the first island.
