@@ -151,19 +151,26 @@ pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, St
 
 /// After the layers `merged` (lower case) took in others: check that the hatches traced without
 /// one of them still come out as they are, since parts they do use may be on it. One that doesn't is
-/// traced with the whole objects when that gives its loops, or loses its link. Returns the messages
-/// to show.
+/// traced with the whole objects when that gives its loops, or loses its link. A hatch that comes
+/// out as it is with every layer on and thawed stays too: a layer hidden just now is not the merge's
+/// doing. Returns the messages to show.
 pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<String> {
     let mut found = Vec::new();
+    let mut shown: Option<Drawing> = None;
     for e in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).flat_map(|s| s.iter()) {
         let EntityKind::Hatch(h) = &e.kind else { continue };
         let kept = traced_without(e);
         if !h.associative || !kept.iter().any(|l| merged.contains(&l.to_ascii_lowercase())) {
             continue;
         }
-        let way = traced_layers(d, &sourced(h), &[&kept, &[]]).map(<[String]>::to_vec);
-        if way.as_ref() != Some(&kept) {
-            found.push((e.handle, way));
+        let loops = sourced(h);
+        if traced_layers(d, &loops, &[&kept]).is_some() {
+            continue;
+        }
+        let shown = shown.get_or_insert_with(|| with_layers_shown(d));
+        if traced_layers(shown, &loops, &[&kept]).is_none() {
+            let whole = |d: &Drawing| traced_layers(d, &loops, &[&[]]).is_some();
+            found.push((e.handle, (whole(d) || whole(shown)).then(Vec::new)));
         }
     }
     let mut notes = Vec::new();
@@ -178,6 +185,16 @@ pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<S
         });
     }
     notes
+}
+
+/// `d` with every layer on and thawed.
+fn with_layers_shown(d: &Drawing) -> Drawing {
+    let mut d = d.clone();
+    for l in d.layers.iter_mut() {
+        l.on = true;
+        l.frozen = false;
+    }
+    d
 }
 
 /// The message for a hatch that loses its link: `why` says what its boundary did.

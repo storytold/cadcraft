@@ -188,6 +188,31 @@ fn merging_the_frozen_layer_with_one_the_hatch_uses_unlinks_it_as_it_is() {
     }
 }
 
+/// The layer that bounds the hatch is frozen, or off, in the whole drawing while other layers are
+/// merged into the one the hatch is traced without. The hatch can't be traced just then, but no
+/// part it uses moved: it is still linked once the layer shows again.
+#[test]
+fn a_merge_while_the_boundary_layer_is_hidden_keeps_the_link() {
+    for (hide, show) in [(json!({ "frozen": true }), json!({ "frozen": false })), (json!({ "on": false }), json!({ "on": true }))] {
+        let mut d = drawn();
+        let set = |d: &mut Drawn, mut p: Value| {
+            p["name"] = json!("Walls");
+            d.run("layer.set", p);
+        };
+        for name in ["Walls", "Spare"] {
+            d.run("layer.new", json!({ "name": name }));
+        }
+        let outer = d.s.doc().unwrap().block("PART").unwrap().entities.iter().find(|e| e.common.layer == "0").unwrap().handle;
+        let part = std::sync::Arc::make_mut(d.s.doc_mut().unwrap().blocks.get_mut("PART").unwrap());
+        part.entities.modify(outer, |e| e.common.layer = "Walls".into());
+        set(&mut d, hide.clone());
+        d.run("laymrg", json!({ "from": "Spare", "to": "Hidden" }));
+        set(&mut d, show);
+        d.move_block(100.0);
+        assert_eq!(d.fill(), (100.0, 20.0), "{hide}: {:?}", d.s.log);
+    }
+}
+
 /// A hatch made where the whole block is drawn still follows the whole block.
 #[test]
 fn a_hatch_of_the_whole_block_follows_the_whole_block() {
