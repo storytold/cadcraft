@@ -19,6 +19,7 @@ use craft_dxf::{Tag, Version};
 use crate::dxf_ext::{self, DimVal, K};
 
 mod assoc;
+mod block_names;
 mod blocks;
 mod common;
 #[cfg(test)]
@@ -299,8 +300,11 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 
 /// The R2000 DXF the DWG bridge converts to a `dwg` version DWG: its entity types are the DWG
 /// version's (MULTILEADER from 2007), and its linetypes have at most
-/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
+/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements, and no two of its blocks have names that differ only
+/// in case ([`block_names`]).
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
+    let renamed = block_names::apart(d);
+    let d = renamed.as_ref().unwrap_or(d);
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
     crate::dxf_table::table_json_to_bridge(&mut tags, dwg);
@@ -362,11 +366,17 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
     fixed
 }
 
-/// What a DWG of `version` keeps of `d` only in part, as notes for the user: one counting the
-/// linetypes with more dash elements than a DWG counts, which it saves with their first
-/// [`DWG_MAX_LINETYPE_ELEMENTS`], and one naming the tables whose formulas and styles it leaves
-/// out. Empty when the DWG keeps them all whole.
+/// What a DWG of `version` keeps of `d` otherwise than `d` has it, as notes for the user: one on the
+/// blocks it saves under another name ([`block_names`]), one counting the linetypes with more dash
+/// elements than a DWG counts, which it saves with their first [`DWG_MAX_LINETYPE_ELEMENTS`], and
+/// one naming the tables whose formulas and styles it leaves out. Empty when the DWG keeps every
+/// block name, every linetype and every table whole.
 pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
+    block_names::note(d).into_iter().chain(cut_data_notes(d, version)).collect()
+}
+
+/// The notes of [`dwg_notes`] on the linetypes and tables a DWG of `version` cuts.
+fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
     let max = DWG_MAX_LINETYPE_ELEMENTS;
     let long_linetypes = d.linetypes.iter().any(|l| l.pattern.len() > max);
     let large_tables = crate::dxf_raw::all_entities(d).any(|e| matches!(&e.kind, EntityKind::Table(t) if crate::dxf_table::may_exceed_dwg(t)));
@@ -444,7 +454,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
         reactors: HashMap::new(),
         xdicts: HashMap::new(),
     };
-    let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
+    let cx = Ctx { target: Version::R2018, legacy_columns: true, edge_fit_counts: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));
     entity(&mut w, d, e, "0", paper, &cx);
     let mut tags = w.t.into_iter();
