@@ -35,7 +35,7 @@ use solid::{SolidM, run_solid};
 pub(super) use spline::SplineM;
 use spline::run_spline;
 use text::{MTextM, TextM, run_mtext, run_text};
-pub(crate) use text::{baseline_end, fixed_height, justify, justify_prompt, spans_baseline, styled_width};
+pub(crate) use text::{baseline_end, fixed_height, justify, justify_prompt, make_text, spans_baseline, styled_width};
 
 /// Every draw command's spec: JSON parameters, menu path, aliases and the interactive prompt
 /// machine each command starts.

@@ -14,6 +14,8 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Rotate Text in Place** (`TORIENT`) and **Fit Text** (`TEXTFIT`, 24 December 2026). Both say what the command does in ordinary words. “Upright” is left out of the first: it is another company's feature name. BricsCAD, ZWCAD and nanoCAD use “fit” for text set between two points. A web search for the names together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
 
+**Contours from Surface** (`SURFACECONTOURS`, 28 December 2026). It says what the command does in ordinary words; “contours” is the general surveying and mapping term. No trademark register was searched.
+
 ## Compatibility boundary
 
 Command IDs, aliases, prompts, drawing data, DXF/DWG identifiers and interoperability references are unchanged. No assets, attribution, dependencies or rendering behavior change.

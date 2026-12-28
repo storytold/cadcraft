@@ -58,6 +58,7 @@ mod qselect;
 mod selecttools;
 mod settings;
 mod spline_opts;
+mod surface_contours;
 pub mod table;
 mod text_contents;
 mod text_justify;
@@ -256,6 +257,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(txt2mtxt::specs());
         v.extend(text_justify::specs());
         v.extend(text_contents::specs());
+        v.extend(surface_contours::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
         v
