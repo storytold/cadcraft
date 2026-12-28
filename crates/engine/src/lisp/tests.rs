@@ -1044,18 +1044,24 @@ fn entmod_keeps_the_plot_style_unless_the_list_gives_one() {
     ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0)))"#);
     let h = s.doc().unwrap().model.iter().last().unwrap().handle;
     let style = |s: &Session| s.doc().unwrap().entity(h).unwrap().common.plot_style.clone();
-    for was in ["Screened", "ByBlock"] {
+    for (was, end) in [("Screened", 9.0), ("ByBlock", 12.0)] {
         s.doc_mut().unwrap().modify_entity(h, |e| e.common.plot_style = was.into()).unwrap();
-        ok(&mut s, "(entmod (subst '(8 . \"Walls\") (assoc 8 (setq d (entget (entlast)))) d))");
+        assert_ne!(ok(&mut s, "(entmod (subst '(8 . \"Walls\") (assoc 8 (setq d (entget (entlast)))) d))"), "nil");
+        assert_eq!(s.doc().unwrap().entity(h).unwrap().common.layer, "Walls");
         assert_eq!(style(&s), was);
         // A list without the property leaves it too.
-        ok(&mut s, "(entmod (list (assoc -1 d) '(0 . \"LINE\") '(10 0.0 0.0) '(11 9.0 0.0)))");
+        let edit = format!("(entmod (list (assoc -1 d) '(0 . \"LINE\") '(10 0.0 0.0) '(11 {end} 0.0)))");
+        assert_ne!(ok(&mut s, &edit), "nil");
+        let cadcraft_doc::EntityKind::Line(line) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("expected a line") };
+        assert_eq!(line.b, cadcraft_geom::Vec3::new(end, 0.0, 0.0));
         assert_eq!(style(&s), was);
     }
     ok(&mut s, "(entmod (append (entget (entlast)) '((380 . 0))))");
     assert_eq!(style(&s), "ByLayer");
     ok(&mut s, "(entmod (append (entget (entlast)) '((380 . 1))))");
     assert_eq!(style(&s), "ByBlock");
+    assert_ne!(ok(&mut s, "(entmod (cons '(380 . 0) (entget (entlast))))"), "nil");
+    assert_eq!(style(&s), "ByLayer");
 }
 
 /// `entmake` of an entity's own list makes a copy with its ByBlock plot style (#5269).
