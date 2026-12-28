@@ -189,10 +189,41 @@ fn arc_through(a: Pick, b: Pick, q: Vec2) -> Option<Arc> {
         .map(|x| x.1)
 }
 
+/// Between two parallel lines, or two concentric circles, the circle of radius `r` that fills the
+/// gap, or none. It fits anywhere along them, so the picks say where: midway. `None` for other
+/// objects.
+fn between(a: Pick, b: Pick, r: f64) -> Option<Vec<Circle>> {
+    let m = a.1.lerp(b.1, 0.5);
+    // How far rounding moves a point of the drawing.
+    let rounding = |p: &[Vec2]| p.iter().fold(0.0, |s: f64, q| s.max(q.x.abs()).max(q.y.abs())) * 8.0 * f64::EPSILON;
+    let center = match (a.0, b.0) {
+        (TanObj::Line(l), TanObj::Line(k)) => {
+            let turned = (l.b - l.a).normalized().cross((k.b - k.a).normalized()).abs();
+            if turned > (rounding(&[l.a, l.b, k.a, k.b]) / l.len().min(k.len())).max(1e-9) {
+                return None;
+            }
+            l.project(m).lerp(k.project(m), 0.5)
+        }
+        (TanObj::Circle(x), TanObj::Circle(y)) if x.center.near(y.center, (1e-9 * x.radius.max(y.radius)).max(rounding(&[x.center, y.center]))) => {
+            x.center + (m - x.center).normalized() * ((x.radius + y.radius) / 2.0)
+        }
+        _ => return None,
+    };
+    let c = Circle::new(center, r);
+    let touches = |o: &TanObj| (o.touch(&c).dist(center) - r).abs() <= 1e-6 * r;
+    Some(if touches(&a.0) && touches(&b.0) { vec![c] } else { Vec::new() })
+}
+
+/// The circles of radius `r` tangent to both objects. Parallel lines are left to `between`: where
+/// rounding makes them cross, `circles_of_radius` finds circles very far away.
+fn circles_of(a: Pick, b: Pick, r: f64) -> Vec<Circle> {
+    between(a, b, r).unwrap_or_else(|| curves::circles_of_radius(a.0, b.0, r))
+}
+
 /// The arc of radius `r` tangent to both objects passing nearest to `side`, both parts of every
 /// tangent circle of that radius being arcs to choose from.
 fn arc_beside(a: Pick, b: Pick, r: f64, side: Vec2) -> Option<Arc> {
-    curves::circles_of_radius(a.0, b.0, r)
+    circles_of(a, b, r)
         .into_iter()
         .flat_map(|c| {
             let score = from_picks(a, b, &c);
@@ -209,12 +240,10 @@ fn arc_beside(a: Pick, b: Pick, r: f64, side: Vec2) -> Option<Arc> {
 /// The arc of radius `r` when no point says which: the shorter arc of the circle nearest the
 /// picks, chosen as `circle.ttr` does among those that leave an arc.
 fn arc_by_picks(a: Pick, b: Pick, r: f64) -> Option<Arc> {
-    let [one, other] = curves::circles_of_radius(a.0, b.0, r)
-        .into_iter()
-        .filter_map(|c| Some((parts(a, b, c)?, from_picks(a, b, &c))))
-        .min_by(|x, y| x.1.total_cmp(&y.1))?
-        .0;
-    Some(if one.sweep() <= other.sweep() { one } else { other })
+    let [one, other] =
+        circles_of(a, b, r).into_iter().filter_map(|c| Some((parts(a, b, c)?, from_picks(a, b, &c)))).min_by(|x, y| x.1.total_cmp(&y.1))?.0;
+    // Two half circles are equally long but for rounding.
+    Some(if one.sweep() <= other.sweep() + 1e-9 { one } else { other })
 }
 
 /// `p[key]` as a point: `None` when absent, an error when it is something else.

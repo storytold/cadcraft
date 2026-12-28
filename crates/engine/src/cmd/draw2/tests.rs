@@ -381,6 +381,55 @@ fn arc_ttr_to_lines_and_a_circle() {
     assert!(again.center.near(arc.center, 1e-6) && (again.sweep() - arc.sweep()).abs() < 1e-6, "{again:?}");
 }
 
+/// The end of a slot: a radius that fills the gap of two parallel lines, or of two concentric
+/// circles, fits anywhere along them, so the arc lies midway between the picks.
+#[test]
+fn arc_ttr_fills_the_gap_of_a_slot() {
+    let mut s = Session::new();
+    // A slot 10 wide along (4, 3), whose sides are computed, and the lines drawn opposite ways.
+    let (along, across) = (Vec2::new(0.8, 0.6), Vec2::new(-0.6, 0.8));
+    let at = |x: f64, y: f64| Vec2::new(1000.0, 500.0) + along * x + across * y;
+    let xy = |p: Vec2| json!([p.x, p.y]);
+    let one = line_h(&mut s, json!([xy(at(0.0, 0.0)), xy(at(40.0, 0.0))]));
+    let two = line_h(&mut s, json!([xy(at(40.0, 10.0)), xy(at(0.0, 10.0))]));
+    let p = json!({"h1": one, "p1": xy(at(39.0, 0.0)), "h2": two, "p2": xy(at(41.0, 10.0)), "radius": 5});
+    let center = at(40.0, 5.0);
+    for (side, bulge) in [(at(60.0, 5.0), at(45.0, 5.0)), (at(20.0, 7.0), at(35.0, 5.0))] {
+        s.execute("arc.ttr", &with(&p, "side", xy(side))).unwrap();
+        let arc = as_arc(&last(&s));
+        assert!(arc.center.near(center, 1e-9) && arc.radius == 5.0 && arc.mid_point().near(bulge, 1e-9), "{arc:?}");
+        let mut ends = [arc.start_point(), arc.end_point()].map(|e| (e - at(40.0, 0.0)).dot(across));
+        ends.sort_by(f64::total_cmp);
+        assert!(ends[0].abs() < 1e-9 && (ends[1] - 10.0).abs() < 1e-9, "{ends:?}");
+    }
+    s.execute("arc.ttr", &p).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(center, 1e-9) && (arc.sweep() - std::f64::consts::PI).abs() < 1e-9, "{arc:?}");
+    // No other radius fits between them.
+    for r in [4.99, 5.01] {
+        assert!(s.execute("arc.ttr", &with(&p, "radius", json!(r))).is_err(), "{r}");
+    }
+    // Far from the origin rounding makes the parallel sides cross, billions of units away.
+    let one = line_h(&mut s, json!([[600000, 1200000], [600005.6, 1200004.2]]));
+    let two = line_h(&mut s, json!([[599994.8, 1200008.6], [599997.2, 1200010.4]]));
+    let p = json!({"h1": one, "p1": [600004, 1200003], "h2": two, "p2": [599997.2, 1200010.4], "radius": 5});
+    for r in [3, 4, 6] {
+        assert!(s.execute("arc.ttr", &with(&p, "radius", json!(r))).is_err(), "{r}");
+    }
+    s.execute("arc.ttr", &p).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(600000.6, 1200006.7), 1e-6), "{arc:?}");
+    // Two concentric circles: a curved slot 10 wide, ended at the top.
+    let mut ring = |r: f64| h(&s.execute("circle", &json!({"center": [0, 0], "radius": r})).unwrap());
+    let (inner, outer) = (ring(20.0), ring(30.0));
+    let p = json!({"h1": inner, "p1": [0, 20], "h2": outer, "p2": [0, 30], "radius": 5});
+    for (side, x) in [([50, 25], 5.0), ([-50, 25], -5.0)] {
+        s.execute("arc.ttr", &with(&p, "side", json!(side))).unwrap();
+        let arc = as_arc(&last(&s));
+        assert!(arc.center.near(Vec2::new(0.0, 25.0), 1e-9) && arc.mid_point().near(Vec2::new(x, 25.0), 1e-9), "{arc:?}");
+    }
+}
+
 #[test]
 fn arc_ttr_draws_no_arc_too_small_to_see() {
     let mut s = Session::new();
