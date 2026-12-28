@@ -152,6 +152,38 @@ fn the_new_name_is_not_one_a_reference_waits_for() -> TestResult {
     Ok(())
 }
 
+/// A standard arrowhead is known by its letters and digits: its second block keeps its kind.
+#[test]
+fn a_standard_arrowhead_is_still_the_same_arrowhead_under_its_new_name() -> TestResult {
+    use cadcraft_render::Arrowhead;
+    let mut d = Drawing::new_metric();
+    // Two blocks of another program, `_DOT` first and `_Dot` second, and the same for `_ORIGIN`.
+    for (upper, mixed) in [("_DOT", "_Dot"), ("_ORIGIN", "_Origin")] {
+        define(&mut d, upper, [line()]);
+        define(&mut d, mixed, [circle()]);
+    }
+    d.dim_styles.push(DimStyle { name: "ARROWS".into(), arrow_block: "_Dot".into(), leader_arrow_block: "_Origin".into(), ..DimStyle::default() });
+    let overrides = serde_json::json!({ "DIMLDRBLK": "_Dot" }).as_object().cloned().unwrap_or_default();
+    let vertices = vec![Vec3::ZERO, Vec3::new(40.0, 40.0, 0.0)];
+    let leader = Leader { vertices, arrow: true, spline: false, style: "ARROWS".into(), overrides };
+    d.add(&Space::Model, Common::default(), EntityKind::Leader(leader))?;
+    for version in [Version::R2000, Version::R2018] {
+        let back = through_dwg(&d, version)?;
+        let style = back.dim_style("ARROWS").ok_or("no style")?;
+        assert_eq!(Arrowhead::parse(&style.arrow_block), Arrowhead::Dot, "{version:?}: {:?}", style.arrow_block);
+        assert_eq!(Arrowhead::parse(&style.leader_arrow_block), Arrowhead::Origin, "{version:?}: {:?}", style.leader_arrow_block);
+        assert_eq!([&style.arrow_block, &style.leader_arrow_block].map(|n| drawn(&back, n)), ["circle", "circle"], "{version:?}");
+        let named = back.model.iter().find_map(|e| match &e.kind {
+            EntityKind::Leader(l) => l.overrides.values().find_map(|v| v.as_str()).map(str::to_string),
+            _ => None,
+        });
+        let named = named.ok_or("no leader override")?;
+        assert_eq!(Arrowhead::parse(&named), Arrowhead::Dot, "{version:?}: {named:?}");
+        assert_eq!(drawn(&back, &named), "circle", "{version:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn the_new_name_is_free_and_noted() -> TestResult {
     let mut d = siblings();

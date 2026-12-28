@@ -4,7 +4,8 @@
 //! `tag`): a DXF of another program can, and each reference draws the one it spells. A DWG finds
 //! a block by its name without case, so it would keep one of the two, and every reference to the
 //! other would draw the wrong block. The DWG gets the second under a free name (`tag_2`), and the
-//! references to it follow. The open drawing keeps its names.
+//! references to it follow; a standard arrowhead (`_Dot`) gets underscores instead of a number
+//! (`_Dot_`), as it is known by its letters and digits. The open drawing keeps its names.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -74,9 +75,22 @@ pub(super) fn renames(d: &Drawing) -> BTreeMap<String, String> {
         let generated = name.starts_with('*');
         let base = if generated { name.trim_end_matches(|c: char| c.is_ascii_digit()) } else { name };
         let base = &base[..base.floor_char_boundary(MAX_BASE)];
+        // A standard arrowhead is known by its letters and digits (`Arrowhead::parse`), so a number
+        // would make it another one (`_Dot_2` is not `_Dot`, `_Origin_2` is `_Origin2`): its new
+        // name only adds underscores (`_Dot_`, `_Dot__`).
+        let arrow = !generated && crate::dxf_ext::arrow_block_name(name).is_some();
         let number = next.entry(folded(base)).or_insert(2);
         let to = loop {
-            let to = if generated { format!("{base}{number}") } else { format!("{base}_{number}") };
+            let to = if generated {
+                format!("{base}{number}")
+            } else if arrow {
+                let added = *number - 1;
+                // The name stays within the 255 bytes; only its letters and digits count.
+                let kept = if name.len() + added <= 255 { name.clone() } else { name.chars().filter(char::is_ascii_alphanumeric).collect() };
+                format!("{kept}{}", "_".repeat(added))
+            } else {
+                format!("{base}_{number}")
+            };
             *number += 1;
             if taken.insert(folded(&to)) {
                 break to;
