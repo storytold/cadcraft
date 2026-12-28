@@ -107,3 +107,19 @@ fn a_2013_drawing_exports_and_saves_as_a_2000_dwg() {
     s.execute("open", &json!({ "path": copy })).unwrap();
     assert_eq!(radii(&s), [5.0]);
 }
+
+#[test]
+fn a_2013_drawing_saves_as_a_2000_dwt() {
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("dwt-version");
+    let (file, tmpl) = (dir.path_str("plan.dxf"), dir.path_str("plan-2000.dwt"));
+    let mut s = Session::new();
+    s.cmdline("circle 0,0 5").unwrap();
+    s.execute("saveas", &json!({ "path": file, "version": "2013" })).unwrap();
+    s.execute("open", &json!({ "path": file })).unwrap();
+
+    let r = s.execute("saveas", &json!({ "path": tmpl, "version": "2000" })).unwrap();
+    assert_eq!(r["version"], json!("2000"));
+    assert_eq!(dwg_version(&std::fs::read(&tmpl).unwrap()), "AC1015");
+}

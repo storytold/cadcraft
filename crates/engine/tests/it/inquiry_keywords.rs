@@ -483,3 +483,43 @@ fn check_parallel_json_takes_handles_or_points() {
     assert_eq!(s.execute("parallel.check", &with(json!(0))).unwrap()["parallel"], false);
     assert_eq!(s.execute("parallel.check", &with(Value::Null)).unwrap()["parallel"], true);
 }
+
+/// Issue #1956: with architectural units the area is square inches and square feet, never a
+/// feet-and-inches length; the perimeter stays a length.
+#[test]
+fn area_in_architectural_units_is_square_inches_and_feet() {
+    let (_, log) = run(&["setvar lunits 4", "area", "0,0", "240,0", "240,120", "0,120", ""]);
+    assert!(has(&log, "Area = 28800.0000 sq in (200.0000 sq ft), Perimeter = 60'"), "{log:?}");
+    assert!(!log.iter().any(|l| l.contains("Area = 2400'")), "{log:?}");
+}
+
+/// #1956: the running total of Add and Subtract area is an area too.
+#[test]
+fn area_running_totals_in_architectural_units_are_areas() {
+    let (_, log) = run(&["setvar lunits 4", "rectang 0,0 24,12", "rectang 0,0 12,12", "area", "a", "o", "24,6", "", "s", "o", "12,6", "", ""]);
+    assert!(has(&log, "Total area = 288.0000 sq in (2.0000 sq ft)"), "{log:?}");
+    assert!(has(&log, "Total area = 144.0000 sq in (1.0000 sq ft)"), "{log:?}");
+    // Rounded as the app's other numbers are: 0.03125 goes up, away from zero.
+    let (_, log) = run(&["setvar lunits 4", "area", "0,0", "4.5,0", "4.5,1", "0,1", ""]);
+    assert!(has(&log, "Area = 4.5000 sq in (0.0313 sq ft)"), "{log:?}");
+}
+
+/// #1956: LIST shows the area of a circle and of a closed polyline as an area; their lengths stay
+/// feet and inches.
+#[test]
+fn list_areas_in_architectural_and_engineering_units_are_areas() {
+    for units in ["setvar lunits 4", "setvar lunits 3"] {
+        let mut s = Session::new();
+        s.cmdline(units).unwrap();
+        for (command, params, area) in [
+            ("circle", json!({"center": [0, 0], "radius": 12}), "452.3893 sq in (3.1416 sq ft)"),
+            ("pline", json!({"vertices": [[0, 0], [24, 0], [24, 12], [0, 12]], "closed": true}), "288.0000 sq in (2.0000 sq ft)"),
+        ] {
+            let r = s.execute(command, &params).unwrap();
+            let list = s.execute("list", &json!({"handles": [r["handle"]]})).unwrap();
+            let text = list["message"].as_str().unwrap();
+            // A circle and a polyline pad the label differently.
+            assert!(text.lines().any(|l| l.trim().strip_prefix("area").is_some_and(|v| v.trim() == area)), "{units} {command}: {text}");
+        }
+    }
+}

@@ -91,69 +91,6 @@ fn templates_report_what_dwg_does_not_keep() {
     assert!(!drops_unknown("a.dxf"));
 }
 
-/// Saving a drawing whose raw dimension class names a `*D` block nothing modelled claims writes
-/// a file that holds the record but not the block: SAVEAS says which references dangle instead
-/// of passing the broken file silently. The save still happens; the warning is the pipeline's
-/// to act on (the drawing keeps the block).
-#[test]
-fn saveas_reports_dangling_block_references() {
-    use cadcraft_engine::cmd::file::set_dangling_blocks;
-
-    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"0\nEOF\n".to_vec()), plot: None });
-    // The real writer's report (io is a lower layer; the app installs it with the writer).
-    set_dangling_blocks(|d| {
-        serde_json::json!(
-            cadcraft_io::dangling_block_refs(d)
-                .iter()
-                .map(|x| serde_json::json!({ "code": "DANGLING_BLOCK_REF", "handle": x.handle, "entity": x.entity, "block": x.block }))
-                .collect::<Vec<_>>()
-        )
-    });
-    let mut d = Drawing::new_imperial();
-    let mut b = Block::new("*D500");
-    let h = d.new_handle();
-    b.entities.push(cadcraft_engine::doc::Entity {
-        handle: h,
-        common: Common::default(),
-        kind: EntityKind::Line(cadcraft_engine::doc::Line {
-            a: cadcraft_engine::geom::Vec3::ZERO,
-            b: cadcraft_engine::geom::Vec3::new(1.0, 0.0, 0.0),
-        }),
-    });
-    d.blocks.insert("*D500".into(), std::sync::Arc::new(b));
-    let raw = d
-        .add(
-            &Space::Model,
-            Common::default(),
-            EntityKind::Unknown(Unknown {
-                dxf_type: "LARGE_RADIAL_DIMENSION".into(),
-                tags: vec![RawTag { code: 2, value: "*D500".into() }, RawTag { code: 8, value: "0".into() }],
-                graphics: Vec::new(),
-            }),
-        )
-        .unwrap()
-        .hex();
-    let mut s = Session::empty();
-    s.open_drawing(d, "dangling.dxf", None);
-
-    let dxf = std::env::temp_dir().join(format!("cadcraft-dangling-{}.dxf", std::process::id()));
-    let r = s.execute("saveas", &json!({ "path": dxf.to_string_lossy() })).unwrap();
-    let _ = std::fs::remove_file(&dxf);
-    assert_eq!(
-        r["danglingBlockRefs"],
-        json!([{ "code": "DANGLING_BLOCK_REF", "handle": raw, "entity": "LARGE_RADIAL_DIMENSION", "block": "*D500" }])
-    );
-    assert!(s.log.iter().any(|l| l.starts_with("The saved DXF holds 1 dangling block reference(s)")), "{:?}", s.log);
-
-    // A drawing nothing dangles in: no field, nothing said.
-    s.open_drawing(Drawing::new_imperial(), "plain.dxf", None);
-    let n = s.log.len();
-    let plain = std::env::temp_dir().join(format!("cadcraft-dangling-plain-{}.dxf", std::process::id()));
-    let r = s.execute("saveas", &json!({ "path": plain.to_string_lossy() })).unwrap();
-    let _ = std::fs::remove_file(&plain);
-    assert!(r.get("danglingBlockRefs").is_none() && s.log.len() == n);
-}
-
 #[test]
 fn solids_whose_geometry_the_data_store_keeps_are_not_reported_from_2013() {
     use cadcraft_engine::cmd::file::{Version, not_saved_as};
@@ -279,6 +216,25 @@ fn saving_sat_text_solids_as_dxf_2013_reports_them() {
     assert!(r.get("notSaved").is_none() && s.log.len() == n);
 }
 
+/// LAYOUT SAveas says what a DXF leaves out, as SAVEAS does, not only what a DWG does (#4933).
+#[test]
+fn a_layout_saved_as_a_dxf_reports_what_it_leaves_out() {
+    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"0\nEOF\n".to_vec()), plot: None });
+    let path = std::env::temp_dir().join(format!("cadcraft-layout-note-{}.dxf", std::process::id()));
+    for (version, lost) in [("AC1032", Some(json!({ "REGION": 1 }))), ("AC1024", None)] {
+        let mut d = Drawing::new_imperial();
+        d.header.set_str("ACADVER", version);
+        let sat = Unknown { dxf_type: "REGION".into(), tags: vec![RawTag { code: 1, value: "400 1 1 0".into() }], graphics: Vec::new() };
+        d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Unknown(sat)).unwrap();
+        let mut s = Session::empty();
+        s.open_drawing(d, "region.dxf", None);
+        let r = s.execute("layout.saveas", &json!({ "name": "Layout1", "path": path.to_string_lossy() })).unwrap();
+        assert_eq!(r.get("notSaved"), lost.as_ref(), "{version}");
+        assert_eq!(s.log.iter().any(|l| l.contains("Not saved in the DXF file")), lost.is_some(), "{version}: {:?}", s.log);
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
 /// The interactive save asks with the same list, and EXPORT reports it, so overwriting a 2013+
 /// DXF never drops solids on a command-line note alone (#2334).
 #[test]
@@ -337,6 +293,33 @@ fn the_note_counts_the_host_drawing_while_a_block_is_edited() {
     assert_eq!(r["notSaved"], json!({ "REGION": 1 }));
 }
 
+/// REFEDIT puts a working copy of the block's objects in the drawing, which no file holds: an
+/// export while it is open lists the block's object once.
+#[test]
+fn an_export_during_refedit_does_not_count_the_working_copies() {
+    use cadcraft_engine::cmd::file::left_out_message;
+    let mut d = Drawing::new_imperial();
+    let mut b = Block::new("Part");
+    let h = d.new_handle();
+    b.entities.push(cadcraft_engine::doc::Entity { handle: h, common: Common::default(), kind: unknown("MLINE") });
+    d.blocks.insert("Part".into(), std::sync::Arc::new(b));
+    let mut s = Session::empty();
+    s.open_drawing(d, "part.dwg", None);
+    s.execute("insert", &json!({ "name": "Part", "at": [0, 0] })).unwrap();
+    let before = left_out_message(s.doc().unwrap(), "part.dwg");
+    assert!(before.as_ref().is_some_and(|m| m.contains("1 MLINE")), "{before:?}");
+    s.execute("refedit", &json!({ "name": "Part" })).unwrap();
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Unknown(_))), "a working copy is in the drawing");
+    assert_eq!(left_out_message(s.doc().unwrap(), "part.dwg"), before);
+
+    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"x".to_vec()), plot: None });
+    set_write_as(|_, _, _: &SaveAs| Ok(b"x".to_vec()));
+    let path = std::env::temp_dir().join(format!("cadcraft-refedit-export-{}.dwg", std::process::id()));
+    let r = s.execute("export", &json!({ "path": path.to_string_lossy() }));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(r.unwrap()["notSaved"], json!({ "MLINE": 1 }));
+}
+
 /// A DWG before 2013 writes a solid's SAT text of ACIS 7.0 and later, so a save there doesn't list
 /// a solid that holds it; from 2013 the geometry must be in the data store and SAT text alone is
 /// lost, so the save lists it. Older SAT (ACIS 4.0) and a solid with neither are always listed
@@ -358,6 +341,32 @@ fn a_dwg_keeps_sat_text_solids_only_before_2013() {
     assert_eq!(not_saved_as(&d, Version::R2010), [("3DSOLID".to_string(), 2)].into_iter().collect(), "encoded ACIS 7.0 SAT is kept");
     d.add(&Space::Model, Common::default(), solid(vec![tag(100, "AcDbModelerGeometry"), tag(1, "koo gj n o")])).unwrap();
     assert_eq!(not_saved_as(&d, Version::R2010), [("3DSOLID".to_string(), 3)].into_iter().collect(), "encoded ACIS 4.0 SAT is listed");
+}
+
+/// A DWG saved from the Block Editor holds the host drawing too, so the question before the save,
+/// the save's note and `document.bytes` list what the host loses, and nothing of the open block.
+#[test]
+fn a_dwg_lists_what_the_host_drawing_loses_while_a_block_is_edited() {
+    use cadcraft_engine::cmd::file::loss_on_save;
+    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"x".to_vec()), plot: None });
+    set_write_as(|_, _, _: &SaveAs| Ok(b"x".to_vec()));
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), unknown("MLINE")).unwrap();
+    d.blocks.insert("Door".into(), std::sync::Arc::new(Block::new("Door")));
+    let mut s = Session::empty();
+    s.open_drawing(d, "host.dwg", None);
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    let st = s.state_mut().unwrap();
+    std::sync::Arc::make_mut(&mut st.doc).add(&Space::Model, Common::default(), unknown("ACAD_TABLE_X")).unwrap();
+
+    let host: std::collections::BTreeMap<_, _> = [("MLINE".to_string(), 1)].into_iter().collect();
+    assert_eq!(loss_on_save(&s, "host.dwg"), host, "the question");
+    let bytes = s.execute("document.bytes", &json!({ "format": "dwg" })).unwrap();
+    assert_eq!(bytes["notSaved"], json!(host), "document.bytes");
+    let path = std::env::temp_dir().join(format!("cadcraft-bedit-loss-{}.dwg", std::process::id()));
+    let r = s.execute("saveas", &json!({ "path": path.to_string_lossy() }));
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(r.unwrap()["notSaved"], json!(host), "the save");
 }
 
 /// The DWG bridge writes OLE objects (`ole2frame_roundtrip` in the io tests), so saving one as
@@ -516,51 +525,4 @@ fn exporting_a_dxf_before_2007_reports_the_proxies_it_leaves_out() {
     s.open_drawing(drawing("AC1021"), "proxy.dxf", None);
     let r = s.execute("export", &json!({ "format": "dxf" })).unwrap();
     assert!(r.get("notSaved").is_none(), "2007 keeps it");
-}
-
-#[test]
-fn the_dangling_report_counts_the_host_drawing_while_a_block_is_edited() {
-    use cadcraft_engine::cmd::file::set_dangling_blocks;
-
-    set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"0\nEOF\n".to_vec()), plot: None });
-    set_write_as(|_, _, _: &SaveAs| Ok(b"0\nEOF\n".to_vec()));
-    set_dangling_blocks(|d| {
-        serde_json::json!(
-            cadcraft_io::dangling_block_refs(d)
-                .iter()
-                .map(|x| serde_json::json!({ "code": "DANGLING_BLOCK_REF", "handle": x.handle, "entity": x.entity, "block": x.block }))
-                .collect::<Vec<_>>()
-        )
-    });
-    let mut d = Drawing::new_imperial();
-    let mut b = Block::new("*D500");
-    let h = d.new_handle();
-    b.entities.push(cadcraft_engine::doc::Entity {
-        handle: h,
-        common: Common::default(),
-        kind: EntityKind::Line(cadcraft_engine::doc::Line {
-            a: cadcraft_engine::geom::Vec3::ZERO,
-            b: cadcraft_engine::geom::Vec3::new(1.0, 0.0, 0.0),
-        }),
-    });
-    d.blocks.insert("*D500".into(), std::sync::Arc::new(b));
-    d.add(
-        &Space::Model,
-        Common::default(),
-        EntityKind::Unknown(Unknown {
-            dxf_type: "LARGE_RADIAL_DIMENSION".into(),
-            tags: vec![RawTag { code: 2, value: "*D500".into() }, RawTag { code: 8, value: "0".into() }],
-            graphics: Vec::new(),
-        }),
-    )
-    .unwrap();
-    d.blocks.insert("Door".into(), std::sync::Arc::new(Block::new("Door")));
-    let mut s = Session::empty();
-    s.open_drawing(d, "dangling-edit.dxf", None);
-    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
-
-    // document.bytes writes the drawing itself, which waits in the editor while `doc` is the
-    // editor's copy: the report reads the drawing the file holds, editor or not.
-    let r = s.execute("document.bytes", &json!({ "format": "dxf" })).unwrap();
-    assert_eq!(r["danglingBlockRefs"][0]["block"], json!("*D500"), "{r}");
 }

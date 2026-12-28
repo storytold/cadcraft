@@ -54,6 +54,25 @@ fn combines_texts_top_down_into_one_mtext_with_the_first_ones_properties() {
     assert_eq!(kinds, ["Text", "Text", "Text"], "one undo step brings the three texts back");
 }
 
+/// The MTEXT is in the plane of the texts, which can be above the drawing's XY plane.
+#[test]
+fn the_mtext_keeps_the_elevation_of_the_texts() {
+    for (combine, count) in [(true, 1), (false, 3)] {
+        let mut s = Session::new();
+        let hs = three_lines(&mut s);
+        for h in handles(&hs) {
+            let raise = |e: &mut cadcraft_doc::Entity| {
+                let EntityKind::Text(t) = &mut e.kind else { panic!("a TEXT") };
+                t.insert.z = 7.0;
+            };
+            s.doc_mut().unwrap().modify_entity(h, raise).unwrap();
+        }
+        s.execute("txt2mtxt", &json!({"handles": hs, "combine": combine})).unwrap();
+        let z: Vec<_> = mtexts(&s).iter().map(|(_, m)| m.insert.z).collect();
+        assert_eq!(z, vec![7.0; count], "combine: {combine}");
+    }
+}
+
 #[test]
 fn selection_order_wrap_and_one_mtext_per_text() {
     let mut s = Session::new();
@@ -163,4 +182,33 @@ fn combined_lines_keep_their_own_heights() {
     let mut got: Vec<(String, f64)> = mtexts(&s).into_iter().map(|(_, m)| (m.contents, m.height)).collect();
     got.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(got, [("LOW".to_string(), 3.5), ("MID".to_string(), 3.5), ("TOP".to_string(), 5.0)]);
+}
+
+/// The combined MTEXT's top left is the top of the topmost text's frame, not of the ink its box
+/// allows for above the frame or past its sides.
+#[test]
+fn combining_keeps_the_top_left_of_the_topmost_mtext() {
+    for contents in ["A", "{\\Q-20;A}"] {
+        let mut s = Session::new();
+        let top = MText {
+            insert: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0),
+            height: 1.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: contents.into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        let common = s.current_common();
+        let a = s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, common, EntityKind::MText(top)).unwrap();
+        let b = s.execute("text", &json!({"at": [0, -5], "text": "B", "height": 1})).unwrap();
+        s.execute("txt2mtxt", &json!({"handles": [a.hex(), b["handle"]]})).unwrap();
+        let ms = mtexts(&s);
+        let [(_, m)] = &ms[..] else { panic!("one MTEXT: {ms:?}") };
+        assert!(m.insert.x.abs() < 1e-9 && m.insert.y.abs() < 1e-9, "{contents}: {:?}", m.insert);
+    }
 }
