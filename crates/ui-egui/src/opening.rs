@@ -529,11 +529,10 @@ mod tests {
         let refused = "open: big.dxf: the drawing has more than 50000000 group codes";
         app.open_failed(refused);
         // Drawn in the order the app draws them.
-        let mut h = Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 600.0)).build_ui_state(
             |ui, app: &mut CadApp| {
-                let ctx = ui.ctx().clone();
-                crate::closing::prompt(app, &ctx);
-                super::failed_alert(app, &ctx);
+                crate::closing::prompt(app, ui);
+                super::failed_alert(app, ui.ctx());
             },
             app,
         );

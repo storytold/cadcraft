@@ -22,7 +22,6 @@ use serde_json::{Map, Value, json};
 
 use crate::CadApp;
 use crate::parametric::expr_field;
-use crate::theme::Tokens;
 
 /// The current style's overrides in the list.
 const OVERRIDES: &str = "<style overrides>";
