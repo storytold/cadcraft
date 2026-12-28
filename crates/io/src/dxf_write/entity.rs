@@ -615,7 +615,8 @@ fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.s(100, "AcDbTable");
         if let Some(k) = cx.kept_table(d, e, t) {
             // As read, but for the handles of the style and the block, which are this file's.
-            for g in &k.groups {
+            let in_cells = (cx.bridge && cx.target >= Version::R2010).then(|| crate::dxf_table::with_cell_text_heights(&k.groups, t));
+            for g in in_cells.as_ref().unwrap_or(&k.groups) {
                 match g.code {
                     342 => w.s(342, cx.table_style(&t.style)),
                     343 => w.s(343, brh),
