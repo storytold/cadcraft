@@ -1,6 +1,6 @@
 use super::{
-    Accept, Circle, Handle, Input, Interactive, Prompt, Result, Session, Step, TanObj, Value, Vec2, added, bad, circle, curves, f64_req, number,
-    other, point_param, point_req, raised,
+    Accept, Circle, EntityKind, Handle, Input, Interactive, Prompt, Result, Session, Step, TanObj, Value, Vec2, added, bad, circle, curves, f64_req,
+    line, number, other, point_param, point_req, raised,
 };
 
 pub(super) fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
@@ -24,12 +24,12 @@ pub(super) fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------------- tangent circles ----------------
 
-fn tan_obj(s: &Session, h: Handle, pick: Vec2) -> Result<TanObj> {
+pub(super) fn tan_obj(s: &Session, h: Handle, pick: Vec2) -> Result<TanObj> {
     let e = curves::entity(s, h)?;
     TanObj::from_kind(&e.kind, pick).ok_or_else(|| other("Select a line, circle, arc or polyline segment."))
 }
 
-fn pick_pair(cmd: &str, p: &Value, hk: &str, pk: &str) -> Result<(Handle, Vec2)> {
+pub(super) fn pick_pair(cmd: &str, p: &Value, hk: &str, pk: &str) -> Result<(Handle, Vec2)> {
     let h = curves::handle_param(p, hk).ok_or_else(|| bad(cmd, format!("`{hk}` is required")))?;
     let q = point_req(cmd, p, pk)?;
     Ok((h, q))
@@ -141,5 +141,18 @@ impl Interactive for TanCircleM {
                 Ok(Step::Done)
             }
         }
+    }
+    /// While the radius is open: the circle a click at the cursor would draw, and the line from
+    /// the second pick whose length is its radius.
+    fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
+        if !self.radius_mode {
+            return Vec::new();
+        }
+        let (Some(&(o1, p1)), Some(&(o2, p2))) = (self.picks.first(), self.picks.get(1)) else {
+            return Vec::new();
+        };
+        let mut out = vec![line(p2, c)];
+        out.extend(curves::ttr(o1, p1, o2, p2, p2.dist(c)).map(|k| circle(k.center, k.radius)));
+        out
     }
 }

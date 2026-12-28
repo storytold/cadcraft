@@ -184,6 +184,7 @@ pub const NO_FILES: &[&str] = &[
     "arc.csa",
     "arc.csl",
     "arc.continue",
+    "arc.ttr",
     "circle.cd",
     "circle.2p",
     "circle.3p",

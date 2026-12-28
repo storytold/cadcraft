@@ -1,0 +1,337 @@
+//! ARC tangent, tangent, radius: an arc from one object to another, tangent to both.
+//!
+//! The arc is the part of a tangent circle between its two tangent points. A point says which
+//! arc is meant: given in place of the radius, the arc runs through it; given after a typed
+//! radius, the arc of that radius passing nearest to it is taken.
+
+use super::tancircle::{pick_pair, tan_obj};
+use super::{
+    Accept, Arc, Circle, EntityKind, Input, Interactive, Prompt, Result, Session, Step, TanObj, Value, Vec2, added, arc, bad, curves, number, other,
+    point_value, raised, size_param,
+};
+
+/// An object and the point it was picked at.
+type Pick = (TanObj, Vec2);
+
+const NO_ARC_RADIUS: &str = "No arc of that radius touches both objects.";
+const NO_ARC_POINT: &str = "No arc through that point touches both objects.";
+
+/// The two arcs of `c` between its tangent points with `a` and `b`. `None` when the two objects
+/// are touched at one point, which leaves no arc.
+fn parts(a: Pick, b: Pick, c: Circle) -> Option<[Arc; 2]> {
+    if !(c.center.is_finite() && c.radius.is_finite()) {
+        return None;
+    }
+    let (t1, t2) = (a.0.touch(&c), b.0.touch(&c));
+    // Rounding parts the two tangent points where the objects touch each other. Such an arc is no
+    // higher over its chord than rounding, while its length can be far more.
+    let height = 256.0 * f64::EPSILON * c.center.x.abs().max(c.center.y.abs()).max(c.radius);
+    if t1.dist(t2) <= (8.0 * c.radius).sqrt() * height.sqrt() {
+        return None;
+    }
+    let (a1, a2) = (c.center.angle_to(t1), c.center.angle_to(t2));
+    Some([Arc::new(c.center, c.radius, a1, a2), Arc::new(c.center, c.radius, a2, a1)])
+}
+
+/// How far the tangent points of `c` lie from the picks.
+fn from_picks(a: Pick, b: Pick, c: &Circle) -> f64 {
+    a.0.touch(c).dist(a.1) + b.0.touch(c).dist(b.1)
+}
+
+/// Whether `c` goes around the circle `o`, holding it inside. `None` for a line.
+fn goes_around(o: &TanObj, c: &Circle) -> Option<bool> {
+    match o {
+        TanObj::Line(_) => None,
+        TanObj::Circle(k) => {
+            // Touching from inside, the centres are `r - R` apart; from outside, `r + R`.
+            let apart = c.center.dist(k.center);
+            Some(c.radius > k.radius && (apart - (c.radius - k.radius)).abs() < (apart - (c.radius + k.radius)).abs())
+        }
+    }
+}
+
+/// Whether `c` goes around one of two circles and not the other.
+fn mixed(a: &TanObj, b: &TanObj, c: &Circle) -> bool {
+    matches!((goes_around(a, c), goes_around(b, c)), (Some(x), Some(y)) if x != y)
+}
+
+/// The circles through `q` tangent to both objects. Inverting about `q` turns each of them into a
+/// straight line tangent to the images of the two objects, which solves them exactly.
+fn circles_through(a: &TanObj, b: &TanObj, q: Vec2) -> Vec<Circle> {
+    // The size of the figure, to work near 1 and to judge what "on the object" means.
+    let size = |o: &TanObj| match o {
+        TanObj::Line(l) => l.project(q).dist(q).max(l.len()),
+        TanObj::Circle(k) => k.center.dist(q).max(k.radius),
+    };
+    let s = size(a).max(size(b));
+    if !(s.is_finite() && s > 0.0) {
+        return Vec::new();
+    }
+    // A smaller circle is only rounding, as at a point where the two objects cross.
+    let smallest = (1e-9 * s).max(64.0 * f64::EPSILON * q.x.abs().max(q.y.abs()));
+    let gap = |o: &TanObj| match o {
+        TanObj::Line(l) => l.project(q).dist(q),
+        TanObj::Circle(k) => (q.dist(k.center) - k.radius).abs(),
+    };
+    // Where the two objects cross, no circle but a point touches both.
+    if gap(a) <= smallest && gap(b) <= smallest {
+        return Vec::new();
+    }
+    // A point on one of the objects has no image for it: the circles there touch that object at
+    // the point itself.
+    for (on, to) in [(a, b), (b, a)] {
+        if gap(on) <= 1e-9 * s {
+            let normal = match on {
+                TanObj::Line(l) => (l.b - l.a).normalized().perp(),
+                TanObj::Circle(k) => (q - k.center).normalized(),
+            };
+            return keep_tangent(a, b, touching_at(q, normal, to), smallest);
+        }
+    }
+    // The image of an object, as a circle relative to `q` in units of `s`.
+    let image = |o: &TanObj| -> (Vec2, f64) {
+        match o {
+            TanObj::Line(l) => {
+                let n = (l.b - l.a).normalized().perp();
+                let h = n.dot(l.a - q) / s;
+                (n / (2.0 * h), 1.0 / (2.0 * h.abs()))
+            }
+            TanObj::Circle(k) => {
+                let v = (k.center - q) / s;
+                let (d, r) = (v.len(), k.radius / s);
+                let power = (d - r) * (d + r);
+                (v / power, r / power.abs())
+            }
+        }
+    };
+    let ((c1, r1), (c2, r2)) = (image(a), image(b));
+    let v = c1 - c2;
+    let apart = v.len();
+    if !(apart.is_finite() && apart > 0.0) {
+        return Vec::new();
+    }
+    let u = v / apart;
+    let mut found = Vec::new();
+    // Lines n·x = k at signed distance r1 from c1 and ±r2 from c2.
+    for side in [1.0, -1.0] {
+        let cos = (r1 - side * r2) / apart;
+        if cos.is_nan() || cos.abs() > 1.0 + 1e-12 {
+            continue;
+        }
+        let cos = cos.clamp(-1.0, 1.0);
+        let sin = (1.0 - cos * cos).sqrt();
+        for turn in [1.0, -1.0] {
+            let n = u * cos + u.perp() * (sin * turn);
+            let k = n.dot(c1) - r1;
+            // A line through the origin inverts to a straight line, not a circle.
+            if k.abs() < 1e-12 {
+                continue;
+            }
+            found.push(Circle::new(q + n * (s / (2.0 * k)), s / (2.0 * k.abs())));
+        }
+    }
+    keep_tangent(a, b, found, smallest)
+}
+
+/// The circles through `q` with their centres on `q + normal` (so touching there the object that
+/// `normal` is square to) that also touch `other`.
+fn touching_at(q: Vec2, normal: Vec2, other: &TanObj) -> Vec<Circle> {
+    // The signed distance `t` from `q` to the centre: two solutions.
+    let at = |t: f64| Circle::new(q + normal * t, t.abs());
+    match other {
+        TanObj::Line(l) => {
+            let n = (l.b - l.a).normalized().perp();
+            let h = n.dot(q - l.a);
+            [1.0, -1.0].into_iter().map(|e| at(h / (e - n.dot(normal)))).collect()
+        }
+        TanObj::Circle(k) => {
+            let v = q - k.center;
+            let power = (k.radius - v.len()) * (k.radius + v.len());
+            [1.0, -1.0].into_iter().map(|e| at(power / (2.0 * (normal.dot(v) + e * k.radius)))).collect()
+        }
+    }
+}
+
+/// The finite circles of `found` larger than `smallest` that touch both objects, each once.
+fn keep_tangent(a: &TanObj, b: &TanObj, found: Vec<Circle>, smallest: f64) -> Vec<Circle> {
+    let mut out: Vec<Circle> = Vec::new();
+    for c in found {
+        let touches = |o: &TanObj| (o.touch(&c).dist(c.center) - c.radius).abs() <= 1e-6 * c.radius.max(1.0);
+        if c.center.is_finite()
+            && c.radius.is_finite()
+            && c.radius > smallest
+            && touches(a)
+            && touches(b)
+            && !out.iter().any(|x| x.center.near(c.center, 1e-9 * c.radius))
+        {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The arc through `q` tangent to both objects. Of several, one that does not go around just one
+/// of two circles comes first, then the one turning through the smallest angle, then the one
+/// nearest the picks.
+fn arc_through(a: Pick, b: Pick, q: Vec2) -> Option<Arc> {
+    circles_through(&a.0, &b.0, q)
+        .into_iter()
+        .flat_map(|c| {
+            let (odd, score) = (mixed(&a.0, &b.0, &c), from_picks(a, b, &c));
+            // Where `q` is a tangent point, both parts of the circle run through it.
+            let near = 1e-7 * c.radius;
+            parts(a, b, c).into_iter().flatten().filter(move |x| x.closest(q).dist(q) <= near).map(move |x| (odd, x, score))
+        })
+        .min_by(|x, y| {
+            let turn = if (x.1.sweep() - y.1.sweep()).abs() > 1e-9 { x.1.sweep().total_cmp(&y.1.sweep()) } else { std::cmp::Ordering::Equal };
+            x.0.cmp(&y.0).then(turn).then(x.2.total_cmp(&y.2))
+        })
+        .map(|x| x.1)
+}
+
+/// The arc of radius `r` tangent to both objects passing nearest to `side`, both parts of every
+/// tangent circle of that radius being arcs to choose from.
+fn arc_beside(a: Pick, b: Pick, r: f64, side: Vec2) -> Option<Arc> {
+    curves::circles_of_radius(a.0, b.0, r)
+        .into_iter()
+        .flat_map(|c| {
+            let score = from_picks(a, b, &c);
+            parts(a, b, c).into_iter().flatten().map(move |x| (x, score))
+        })
+        .min_by(|x, y| {
+            let (dx, dy) = (x.0.closest(side).dist(side), y.0.closest(side).dist(side));
+            let near = if (dx - dy).abs() > 1e-9 * r { dx.total_cmp(&dy) } else { std::cmp::Ordering::Equal };
+            near.then(x.1.total_cmp(&y.1)).then(x.0.sweep().total_cmp(&y.0.sweep()))
+        })
+        .map(|x| x.0)
+}
+
+/// The arc of radius `r` when no point says which: the shorter arc of the circle nearest the
+/// picks, chosen as `circle.ttr` does among those that leave an arc.
+fn arc_by_picks(a: Pick, b: Pick, r: f64) -> Option<Arc> {
+    let [one, other] = curves::circles_of_radius(a.0, b.0, r)
+        .into_iter()
+        .filter_map(|c| Some((parts(a, b, c)?, from_picks(a, b, &c))))
+        .min_by(|x, y| x.1.total_cmp(&y.1))?
+        .0;
+    Some(if one.sweep() <= other.sweep() { one } else { other })
+}
+
+/// `p[key]` as a point: `None` when absent, an error when it is something else.
+fn optional_point(p: &Value, key: &str) -> Result<Option<Vec2>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => point_value(v).map(Some).ok_or_else(|| bad("arc.ttr", format!("`{key}` must be a point [x, y]"))),
+    }
+}
+
+pub(super) fn run_arc_ttr(s: &mut Session, p: &Value) -> Result<Value> {
+    let (h1, p1) = pick_pair("arc.ttr", p, "h1", "p1")?;
+    let (h2, p2) = pick_pair("arc.ttr", p, "h2", "p2")?;
+    let radius = size_param("arc.ttr", p, "radius", false)?;
+    let side = optional_point(p, "side")?;
+    let through = optional_point(p, "through")?;
+    let a = (tan_obj(s, h1, p1)?, p1);
+    let b = (tan_obj(s, h2, p2)?, p2);
+    let found = match (radius, through) {
+        (Some(r), None) => match side {
+            Some(q) => arc_beside(a, b, r, q),
+            None => arc_by_picks(a, b, r),
+        }
+        .ok_or_else(|| other(NO_ARC_RADIUS))?,
+        (None, Some(q)) if side.is_none() => arc_through(a, b, q).ok_or_else(|| other(NO_ARC_POINT))?,
+        _ => return Err(bad("arc.ttr", "give `radius` (with an optional `side`) or `through`")),
+    };
+    added(s.add_entity(arc(&found))?)
+}
+
+/// The prompts: two objects, then the radius or a point on the arc; a typed radius is followed by
+/// a point on the side of the arc.
+#[derive(Default)]
+pub(crate) struct ArcTtrM {
+    picks: Vec<Pick>,
+    radius: Option<f64>,
+    /// The Z of the first pick, which the arc lies at.
+    z: f64,
+}
+
+impl ArcTtrM {
+    fn pair(&self) -> Option<(Pick, Pick)> {
+        Some((*self.picks.first()?, *self.picks.get(1)?))
+    }
+
+    /// The arc the point `q` stands for: previewed at the cursor and drawn on a click.
+    fn arc_at(&self, q: Vec2) -> Option<Arc> {
+        let (a, b) = self.pair()?;
+        match self.radius {
+            Some(r) => arc_beside(a, b, r, q),
+            None => arc_through(a, b, q),
+        }
+    }
+
+    fn draw(&self, s: &mut Session, found: &Arc) -> Result<Step> {
+        s.add_entity(raised(arc(found), self.z))?;
+        Ok(Step::Done)
+    }
+}
+
+impl Interactive for ArcTtrM {
+    fn name(&self) -> &'static str {
+        "ARC"
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        match (self.picks.len(), self.radius) {
+            (0, _) => Prompt::new("Specify point on object for first tangent of arc", Accept::POINT),
+            (1, _) => Prompt::new("Specify point on object for second tangent of arc", Accept::POINT),
+            (_, None) => Prompt::new("Specify radius of arc or a point on it", Accept::POINT_OR_NUMBER),
+            (_, Some(_)) => Prompt::new("Specify point on the side of the arc, or press Enter for the shorter one", Accept::POINT),
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if self.picks.len() < 2 {
+            return match i {
+                Input::Point(p) => {
+                    let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
+                    let o = tan_obj(s, h, p)?;
+                    if self.picks.first().is_some_and(|x| x.0 == o) {
+                        return Err(other("Select a different object."));
+                    }
+                    if self.picks.is_empty() {
+                        self.z = s.point_z();
+                    }
+                    self.picks.push((o, p));
+                    Ok(Step::Continue)
+                }
+                Input::Enter => Ok(Step::Cancel),
+                _ => Err(other("Select an object.")),
+            };
+        }
+        let Some((a, b)) = self.pair() else { return Ok(Step::Cancel) };
+        match (i, self.radius) {
+            (Input::Point(q), r) => {
+                let found = self.arc_at(q).ok_or_else(|| other(if r.is_some() { NO_ARC_RADIUS } else { NO_ARC_POINT }))?;
+                self.draw(s, &found)
+            }
+            (Input::Text(t), None) => {
+                let r = number(&t).ok_or_else(|| other("Requires numeric distance or a point."))?;
+                if r.is_nan() || r <= 0.0 {
+                    return Err(other("Value must be positive and nonzero."));
+                }
+                if arc_beside(a, b, r, a.1).is_none() {
+                    return Err(other(NO_ARC_RADIUS));
+                }
+                self.radius = Some(r);
+                Ok(Step::Continue)
+            }
+            (Input::Enter, Some(r)) => match arc_by_picks(a, b, r) {
+                Some(found) => self.draw(s, &found),
+                None => Err(other(NO_ARC_RADIUS)),
+            },
+            (Input::Enter, None) => Ok(Step::Cancel),
+            _ => Err(other("Point required.")),
+        }
+    }
+    fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
+        self.arc_at(c).map(|a| vec![arc(&a)]).unwrap_or_default()
+    }
+}
