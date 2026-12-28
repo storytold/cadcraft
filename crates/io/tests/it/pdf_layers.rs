@@ -236,6 +236,23 @@ fn hyperlinks_become_link_annotations() {
     assert!(v[0] >= 0.0 && v[2] <= 841.9 && v[1] >= 0.0 && v[3] <= 595.3 && v[2] - v[0] > 100.0, "{v:?}");
 }
 
+/// A linked line on a layer that starts hidden shows nothing at open, so it gets no link area;
+/// a linked line on a shown layer still does (#4293).
+#[test]
+fn a_linked_mark_on_a_layer_that_starts_hidden_has_no_link_area() {
+    let mut d = layered();
+    let shown = add_line(&mut d, &Space::Model, "Walls", (0.0, 50.0), (100.0, 50.0));
+    let hidden = add_line(&mut d, &Space::Model, "Notes", (0.0, 60.0), (100.0, 60.0));
+    let links = json!([
+        {"handle": shown.hex(), "url": "https://example.com/shown"},
+        {"handle": hidden.hex(), "url": "https://example.com/hidden"},
+    ]);
+    let doc = read(&plot(&d, &Space::Model, &raw(json!({"offLayers": true, "links": links}))).unwrap());
+    let uris: Vec<&str> = doc.pages[0].links.iter().map(|l| l.uri.as_str()).collect();
+    assert_eq!(uris, ["https://example.com/shown"], "link areas of the shown mark only");
+    assert!(doc.ocgs.iter().any(|g| g.name == "Notes" && g.off), "the hidden layer is still written, hidden");
+}
+
 fn unusual_names() -> Drawing {
     let mut d = Drawing::new_metric();
     for name in ["a(b)\\c", "Wände", "日本"] {

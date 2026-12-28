@@ -611,7 +611,15 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
             // nor for a page `write_page` turns onto portrait media: it writes no annotations, so
             // they must not spend the file's budget.
             if annotations_left > 0 && !turned_page(page.media, o.portrait_media) {
-                page.links = link_annotations(&page.list, &page.map, &page.clip_pt, page.clip_poly.as_deref(), &links, &page.visible);
+                // A mark on a layer that starts hidden shows nothing at open, so it leaves no
+                // clickable area either: the annotation sits outside optional content.
+                let shown: Vec<bool> = page
+                    .visible
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| *v && !page.list.prim_layers.get(i).is_some_and(|l| groups.hidden.contains(l)))
+                    .collect();
+                page.links = link_annotations(&page.list, &page.map, &page.clip_pt, page.clip_poly.as_deref(), &links, &shown);
                 // Only targets `write_page` accepts count against the budget.
                 page.links.retain(|(_, url)| uri(url).is_some());
                 page.links.truncate(annotations_left);
@@ -1009,7 +1017,8 @@ fn pe_url(xdata: &[cadcraft_doc::RawTag]) -> Option<String> {
 }
 
 /// Link annotation rectangles: the area (in points) each linked entity covers on the sheet,
-/// clipped to the plot area, from the marks that emit there (`visible`); under a twisted window
+/// clipped to the plot area, from the marks that emit there (`visible`: not culled, and on a layer
+/// that is shown at open); under a twisted window
 /// also dropped when it lies outside the window's rotated polygon (`clip_poly`).
 fn link_annotations(
     list: &cadcraft_render::DisplayList,
