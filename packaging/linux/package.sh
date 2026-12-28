@@ -260,6 +260,10 @@ CLI_WRAPPER
   sed "${DROP_LIB_TREE}${DROP_CLI_DOCS}${DROP_MIME}s|\${STAGE}|$NFPM_STAGE|g;s|\${NFPM_BIN}|$NFPM_BIN|g;s|\${NFPM_CLI}|$NFPM_CLI|g;s|\${NFPM_APP_ID}|$NFPM_APP_ID|g;s|\${NFPM_NAME}|$NFPM_NAME|g" "$HERE/nfpm.yaml" >"$WORK/nfpm.yaml"
   # RPM gives a scriptlet a count, not a package name. Stamp only the staged install
   # hook. The removal hook and direct, unstamped RPM builds refresh desktop caches only.
+  if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$VERSION" =~ (^|\.)0[0-9] ]]; then
+    echo "error: stable package version components must not have leading zeros: $VERSION" >&2
+    exit 2
+  fi
   package_id=skip
   if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$NFPM_NAME" != *-nightly ]]; then
     package_id="${NFPM_NAME}-$VERSION-1.$ARCH"
