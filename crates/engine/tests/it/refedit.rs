@@ -52,6 +52,36 @@ fn model_len(s: &Session) -> usize {
     s.doc().unwrap().model.len()
 }
 
+/// REFCLOSE finishes the edit on the editor's copy. Until BSAVE, writing the host would lose the move.
+#[test]
+fn save_after_refclose_in_block_editor_waits_for_bsave() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("refclose-save");
+    let path = dir.path_str("host.dxf");
+    let (mut s, a, _) = setup();
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let work = handles(&s.execute("refedit", &json!({ "handle": a })).unwrap());
+    s.execute("move", &json!({ "handles": work, "delta": [0, 5] })).unwrap();
+    s.execute("bedit", &json!({ "name": "<Current Drawing>" })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+
+    let st = s.state().unwrap();
+    let (editor, host) = (st.doc.clone(), st.drawing().clone());
+    let moved = block_lines(&editor, "B");
+    assert_ne!(moved, block_lines(&host, "B"));
+    let err = s.execute("qsave", &json!({})).unwrap_err();
+    assert!(err.to_string().contains("BSAVE"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let st = s.state().unwrap();
+    assert!(Arc::ptr_eq(&editor, &st.doc) && Arc::ptr_eq(&host, st.drawing()));
+
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("qsave", &json!({})).unwrap();
+    let reopened = cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap();
+    assert_eq!(block_lines(&reopened, "B"), moved);
+}
+
 #[test]
 fn edit_and_save_updates_every_reference() {
     let (mut s, a, c) = setup();

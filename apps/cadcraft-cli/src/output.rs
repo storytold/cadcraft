@@ -79,8 +79,6 @@ impl<'a> Streams<'a> {
 pub(crate) enum OutputError {
     #[error("--view current: the drawing has no model-space view")]
     NoModelView,
-    #[error("A block reference is being edited in place. Finish with REFCLOSE (Save or Discard) before saving.")]
-    ReferenceEditOpen,
     #[error("{}: {source}", path.display())]
     Write { path: PathBuf, source: std::io::Error },
 }
@@ -152,11 +150,6 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, ba
     // Both flags accept drawings and images. Only images show the Block Editor's work in progress.
     let is_drawing = Format::from_path(out).is_some_and(Format::is_drawing);
     let (drawing, label_notes) = if is_drawing {
-        // The drawing written is the host's, so a reference edit left open there counts too: a
-        // REFCLOSE inside the Block Editor ends it only in the editor's copy.
-        if state.doc.refedit.is_some() || state.drawing().refedit.is_some() {
-            return Err(OutputError::ReferenceEditOpen.into());
-        }
         // As SAVE does, the room labels first: a BSAVE leaves them for BCLOSE to bring up to date.
         cadcraft_engine::cmd::file::drawing_for_output(s)?
     } else {
