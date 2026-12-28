@@ -191,6 +191,10 @@ pub struct Session {
     /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
     /// restored around each slice of a routine, so nesting keeps the outer answer.
     program_input: bool,
+    /// A LISP routine started the command running now, which may outlive the routine: the points
+    /// given to it without a Z stay on the UCS plane ([`Session::point_z`]). A transparent command
+    /// run inside it goes by it too.
+    lisp_command: bool,
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
@@ -366,6 +370,7 @@ impl Session {
             last_finished: None,
             in_script: false,
             program_input: false,
+            lisp_command: false,
             suspended: None,
             suspended_input: session::PendingInput::default(),
             cal_answer: None,

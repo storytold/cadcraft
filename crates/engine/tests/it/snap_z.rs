@@ -261,6 +261,51 @@ fn a_routines_points_without_a_z_are_level_in_a_raised_ucs() {
     assert_eq!(lines(&s), flat, "plain picks");
 }
 
+/// A command a routine leaves running keeps the UCS plane for points without a Z until it ends,
+/// however they are given. The next command, started by hand, has them at world Z 0 again.
+#[test]
+fn a_command_left_running_by_a_routine_stays_level_in_a_raised_ucs() {
+    let pick = |s: &mut Session, x: f64| s.input(cadcraft_engine::Input::Point(Vec2::new(x, 0.0))).unwrap();
+    let flat = (Vec3::new(0.0, 0.0, 5.0), Vec3::new(5.0, 0.0, 5.0));
+    let by_hand = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(5.0, 0.0, 0.0));
+    for given in ["5,0", "@5,0", "a pick", "a typed point after 'ID", "Esc"] {
+        let mut s = Session::new();
+        s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+        s.cmdline(r#"(command "_.LINE" '(0 0))"#).unwrap();
+        match given {
+            "a pick" => pick(&mut s, 5.0),
+            "a typed point after 'ID" => {
+                for t in ["'id", "9,9", "5,0"] {
+                    s.cmdline(t).unwrap();
+                }
+            }
+            "Esc" => {
+                s.cmdline("5,0").unwrap();
+                s.cancel();
+            }
+            t => s.cmdline(t).unwrap(),
+        }
+        if given != "Esc" {
+            s.cmdline("").unwrap();
+        }
+        assert!(s.running.is_none(), "{given}");
+        assert_eq!(lines(&s), vec![flat], "{given}");
+        for t in ["line", "0,0", "5,0", ""] {
+            s.cmdline(t).unwrap();
+        }
+        assert_eq!(lines(&s), vec![flat, by_hand], "by hand after {given}");
+    }
+    // A command typed over the one the routine left takes its place, and its points are typed ones.
+    let mut s = Session::new();
+    s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+    s.cmdline(r#"(command "_.LINE" '(0 0))"#).unwrap();
+    s.start("line").unwrap();
+    for t in ["0,0", "5,0", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(lines(&s), vec![by_hand]);
+}
+
 /// A LINE started with a deferred tangent keeps the Z typed for its next point, and the
 /// segment after it starts there.
 #[test]

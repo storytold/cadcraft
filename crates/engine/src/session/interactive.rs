@@ -84,6 +84,7 @@ impl Session {
         }
         self.echo(format!("Command: {}", id.to_ascii_uppercase()));
         let guarded = guard::Guarded::wrap(machine);
+        self.lisp_command = self.program_input;
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
@@ -409,6 +410,8 @@ impl Session {
                 if nested {
                     self.suspended = self.running.take();
                     self.suspended_input = self.take_pending_input(spec.id);
+                } else {
+                    self.lisp_command = self.program_input;
                 }
                 self.running = Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid });
                 self.pending_window = None;
@@ -494,10 +497,11 @@ impl Session {
     /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
-    /// While a LISP routine runs, a point given without a Z is on the current UCS's XY plane, as
-    /// its point lists are, so that the points of one routine agree.
+    /// While a LISP routine runs, and then until the command it left running ends, a point given
+    /// without a Z is on the current UCS's XY plane, as the routine's point lists are, so that the
+    /// points of one command agree.
     pub fn point_z(&self) -> f64 {
-        self.point_z.unwrap_or_else(|| if self.lisp_groups_undo() { self.input_ucs().origin.z } else { 0.0 })
+        self.point_z.unwrap_or_else(|| if self.lisp_groups_undo() || self.lisp_command { self.input_ucs().origin.z } else { 0.0 })
     }
 
     /// The Z of the point being given as LISP sees it, measured from the current UCS's XY plane:
@@ -992,6 +996,9 @@ impl Session {
             self.pending_window = pending.window;
             self.select_mode = pending.select_mode;
             self.select_single = pending.select_single;
+        } else if self.running.is_none() {
+            // Every way out of a command comes here; the one that ended may have started another.
+            self.lisp_command = false;
         }
     }
 
