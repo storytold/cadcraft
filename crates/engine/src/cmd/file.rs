@@ -639,7 +639,12 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
             let bytes = crate::capped_read::read_capped_with(path, MAX_DRAWING_BYTES, control).map_err(|e| {
                 if control.cancelled() && e.kind() == std::io::ErrorKind::Interrupted { cancelled() } else { bad("open", format!("{shown}: {e}")) }
             })?;
-            read_bytes_with(&bytes, text_path, Some(text_path.to_string()), given).map_err(|e| if control.cancelled() { cancelled() } else { e })
+            read_bytes_with(&bytes, text_path, Some(text_path.to_string()), given).map_err(|e| {
+                if control.cancelled() {
+                    return cancelled();
+                }
+                naming(e, text_path)
+            })
         });
         match r {
             Ok(r) => r.map_err(|e| e.to_string()),
@@ -673,6 +678,17 @@ pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
     Ok(opened(s, i, true))
 }
 
+/// `e` with the file `name` in front of its message, unless the message names it. A format
+/// reader's error ("no sections found") doesn't say which file it read: with several files opened
+/// at once (a path, or the contents of a web upload), the alert for the failures has to say which
+/// one failed.
+fn naming(e: EngineError, name: &str) -> EngineError {
+    match e {
+        EngineError::BadParams { cmd, msg } if !msg.contains(name) => bad(&cmd, format!("{name}: {msg}")),
+        e => e,
+    }
+}
+
 /// Whether a drawing read from `bytes` has the file `path` as its own, which QSAVE writes again. A
 /// file that isn't a drawing (an SVG, or a PDF whatever its name) was imported: the drawing has no
 /// file yet, and QSAVE asks where to save instead of writing over the original.
@@ -681,8 +697,9 @@ pub fn keeps_file(path: &str, bytes: &[u8]) -> bool {
 }
 
 /// Parse a drawing's bytes, and search its folder for fonts where the automation roots allow.
+/// A failure names the file `name`.
 fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile> {
-    read_bytes_with(bytes, name, path, None)
+    read_bytes_with(bytes, name, path, None).map_err(|e| naming(e, name))
 }
 
 /// [`read_bytes`] with a [`ReadControl`] (`given`), passed to the [`ControlledRead`] when one is
@@ -1027,6 +1044,16 @@ fn refresh_output(s: &mut Session, path: &str) -> Result<()> {
     let notes = super::blocks::roomtag::refresh(s.state_mut()?.drawing_arc_mut()).notes();
     notes.into_iter().for_each(|n| s.echo(n));
     Ok(())
+}
+
+/// The drawing a drawing file is written from (outside the Block Editor's changes while it is
+/// open), with its room labels up to date as [`save_as`] leaves them, and what to tell the user
+/// about labels that lost their area or link. The session is left as it is: only the copy
+/// returned has the labels brought up to date.
+pub fn drawing_for_output(s: &Session) -> Result<(std::sync::Arc<Drawing>, Vec<String>)> {
+    let mut d = s.state()?.drawing().clone();
+    let notes = super::blocks::roomtag::refresh(&mut d).notes();
+    Ok((d, notes))
 }
 
 /// Refresh room labels before a command writes or copies their shown text, even inside a LISP routine.
@@ -1599,9 +1626,7 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
 /// block while the Block Editor is open) at version `asked` (else its own), left out.
-pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
-    let Ok(d) = s.state().map(crate::DocState::shown_drawing) else { return };
-    let d = &*d;
+pub(super) fn report_loss(s: &mut Session, r: &mut Value, d: &Drawing, path: &str, asked: Option<Version>) {
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
     let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };

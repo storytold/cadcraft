@@ -1,9 +1,12 @@
 //! WBLOCK gives the written objects new handles: associative dimensions and hatches follow the
-//! written copies of their objects, and let go of objects that are not written (#4500).
+//! written copies of their objects, and let go of objects that are not written (#4500). So do pasted
+//! ones, in another drawing and in the same one.
+
+use std::collections::BTreeSet;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::assoc::def_point;
-use cadcraft_engine::doc::{Block, Dimension, Drawing, EntityKind, Handle, Hatch};
+use cadcraft_engine::doc::{AssocSnap, Block, Dimension, Drawing, Entity, EntityKind, Handle, Hatch};
 use serde_json::{Value, json};
 
 use crate::temp_dir::TempDir;
@@ -99,6 +102,44 @@ fn written_objects_keep_the_data_of_other_programs() {
     }
 }
 
+/// Xdata of a written object, and of an object in a block written with it, can name a layer. That of
+/// the first can also name its own extension dictionary and a record there. All are in the file,
+/// under other handles.
+#[test]
+fn links_in_xdata_to_a_layer_and_to_the_objects_own_records_are_kept() {
+    let mut s = session();
+    with_kept_data(&mut s, None);
+    let doc = s.doc().unwrap();
+    let layer = doc.foreign.targets.iter().find(|(_, k)| (k.0.as_str(), k.1.as_str()) == ("LAYER", "0")).unwrap().0.hex();
+    // A layer of the file that nothing uses: WBLOCK leaves it out.
+    s.execute("layer.new", &json!({ "name": "UNUSED", "current": false })).unwrap();
+    let unused = Handle(0x90);
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign).targets.insert(unused, ("LAYER".into(), "UNUSED".into()));
+    let part = line(&mut s, [0.0, 0.0], [4.0, 0.0]);
+    s.execute("properties.set", &json!({ "handles": [part], "xdata": { "ACME": [[1005, layer]] } })).unwrap();
+    s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [part] })).unwrap();
+    let insert = s.execute("insert", &json!({ "name": "PART", "at": [0, 0] })).unwrap()["handle"].clone();
+    // 203 is the state of a dynamic block, which stays behind, and 102 a line that is not written.
+    let named = json!([[1005, layer], [1005, "201"], [1005, "202"], [1005, "203"], [1005, "102"], [1005, unused.hex()]]);
+    s.execute("properties.set", &json!({ "handles": ["100"], "xdata": { "ACME": named } })).unwrap();
+    for (from, d) in written(&mut s, &json!({ "handles": ["100", insert] })) {
+        let links = |e: &Entity| -> Vec<Handle> {
+            e.common.xdata.iter().filter(|t| t.code == 1005).map(|t| Handle::parse_hex(&t.value).unwrap_or_default()).collect()
+        };
+        let is_layer = |h: Handle| d.foreign.targets.get(&h).is_some_and(|k| *k == ("LAYER".to_string(), "0".to_string()));
+        let object = |h: Handle| d.foreign.objects.iter().find(|o| o.handle == h);
+        assert!(d.layer("UNUSED").is_none(), "{from}: purged");
+        let e = d.model.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap();
+        let named = links(e);
+        assert!(is_layer(named[0]), "{from}: the layer, {named:?}");
+        assert_eq!(Some(named[1]), d.foreign.entities[&e.handle].xdict, "{from}: its dictionary");
+        assert!(object(named[2]).is_some_and(|o| o.tags.iter().any(|t| t.value == "KEEP_ME")), "{from}: the record");
+        assert_eq!(named[3..], [Handle(0); 3], "{from}: what is not written");
+        let member = d.block("PART").unwrap().entities.iter().next().unwrap();
+        assert!(is_layer(links(member)[0]), "{from}: the layer, from the block");
+    }
+}
+
 fn dimension(d: &Drawing) -> &Dimension {
     d.model.iter().find_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm) } else { None }).unwrap()
 }
@@ -180,4 +221,143 @@ fn a_hatch_follows_the_written_boundary_or_is_unlinked() {
             assert!(sources.iter().all(|x| d.entity(*x).is_some_and(|e| matches!(e.kind, EntityKind::Line(_)))), "{from}");
         }
     }
+}
+
+/// A handle in xdata (group 1005) names the written copy; saved as 0, the link was lost, and
+/// -WBLOCK erases the original.
+#[test]
+fn a_link_in_xdata_follows_the_written_line() {
+    let mut s = session();
+    // The written copies get other handles than these.
+    line(&mut s, [0.0, 0.0], [9.0, 0.0]);
+    let [first, second, third] = [1.0, 2.0, 3.0].map(|length| line(&mut s, [0.0, 0.0], [length, 0.0]));
+    s.execute("properties.set", &json!({ "handles": [first], "xdata": { "ACME": [[1005, second], [1005, third]] } })).unwrap();
+    for (from, d) in written(&mut s, &json!({ "handles": [first, second] })) {
+        let length = |h| if let Some(EntityKind::Line(l)) = d.entity(h).map(|e| &e.kind) { Some((l.b - l.a).len().round()) } else { None };
+        let linked = d.model.iter().find(|e| length(e.handle) == Some(1.0)).unwrap();
+        let named = linked.common.xdata.iter().filter(|t| t.code == 1005).map(|t| length(Handle::parse_hex(&t.value).unwrap()));
+        assert_eq!(named.collect::<Vec<_>>(), [Some(2.0), None], "{from}");
+    }
+}
+
+/// A square of four lines and an associative hatch in it: the hatch, then the lines.
+fn hatched_square(s: &mut Session) -> Vec<Value> {
+    let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+    let sides: Vec<Value> = corners.windows(2).map(|c| line(s, c[0], c[1])).collect();
+    let h = s.execute("hatch", &json!({ "points": [[5, 5]] })).unwrap()["handle"].clone();
+    std::iter::once(h).chain(sides).collect()
+}
+
+/// A drawing with only the objects `cmd` pastes of `handles`, after `others` lines were drawn in it.
+/// They come from `s` over the clipboard, or with `text` as the text for another program.
+fn pasted(s: &mut Session, handles: &[Value], cmd: &str, others: usize, text: bool) -> Drawing {
+    s.execute("copyclip", &json!({ "handles": handles })).unwrap();
+    if text {
+        let t = cadcraft_engine::cmd::clipboard::system_text(s).unwrap();
+        assert!(cadcraft_engine::cmd::clipboard::load_system_text(s, &t));
+    }
+    let from = s.active;
+    s.new_drawing(true);
+    let own: Vec<Value> = (0..others).map(|i| line(s, [i as f64, -50.0], [i as f64, -40.0])).collect();
+    s.execute(cmd, &json!({})).unwrap();
+    if !own.is_empty() {
+        s.execute("erase", &json!({ "handles": own })).unwrap();
+    }
+    let mut d = s.doc().unwrap().clone();
+    s.active = from;
+    if cmd == "pasteblock" {
+        let b = d.blocks.values().find(|b| b.name.starts_with("A$C")).unwrap().clone();
+        d.model = b.entities.clone();
+    }
+    d
+}
+
+#[test]
+fn pasted_dimensions_and_hatches_follow_the_pasted_objects() {
+    for (cmd, others, text) in [("pasteorig", 0, false), ("pasteorig", 30, false), ("pasteblock", 30, false), ("pasteorig", 30, true)] {
+        let from = format!("{cmd}, {others} lines there before, text {text}");
+        let mut s = session();
+        let objects = dimensioned_lines(&mut s);
+        assert_attached(&pasted(&mut s, &objects, cmd, others, text), &["p13", "p14"], &from);
+        // Without the second line only the end on the first stays attached.
+        assert_attached(&pasted(&mut s, &objects[..2], cmd, others, text), &["p13"], &from);
+
+        let mut s = session();
+        let objects = hatched_square(&mut s);
+        for missing in [false, true] {
+            let d = pasted(&mut s, &objects[..objects.len() - usize::from(missing)], cmd, others, text);
+            let sources: Vec<Handle> = hatch(&d).loops.iter().flat_map(|l| l.sources.iter().copied()).collect();
+            assert_eq!(hatch(&d).associative, !missing, "{from}");
+            assert_eq!(sources.len(), if missing { 0 } else { 4 }, "{from}: its boundary objects");
+            assert!(sources.iter().all(|x| d.entity(*x).is_some_and(|e| matches!(e.kind, EntityKind::Line(_)))), "{from}");
+        }
+    }
+}
+
+/// The width of the hatch `h` in the active drawing.
+fn extent(s: &Session, h: &Value) -> f64 {
+    let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(h) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("no hatch") };
+    let xs = || h.loops.iter().flat_map(|l| &l.vertices).map(|v| v.p.x);
+    xs().fold(f64::MIN, f64::max) - xs().fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn a_hatch_pasted_beside_the_original_follows_its_own_boundary() {
+    let mut s = session();
+    let objects = hatched_square(&mut s);
+    s.execute("copyclip", &json!({ "handles": objects })).unwrap();
+    let new = s.execute("pasteclip", &json!({ "at": [100, 0] })).unwrap()["handles"].as_array().unwrap().clone();
+    let before = extent(&s, &new[0]);
+    // The right side of the pasted square is moved outwards.
+    s.execute("stretch", &json!({ "window": [[105, -5], [115, 15]], "delta": [5, 0] })).unwrap();
+    assert!(extent(&s, &new[0]) > before + 1.0, "the pasted hatch fills the wider square");
+    assert!((extent(&s, &objects[0]) - before).abs() < 1e-6, "the original stays");
+}
+
+#[test]
+fn a_hatch_pasted_alone_in_place_still_follows_its_boundary() {
+    for cmd in ["cutbase", "copybase"] {
+        for (at, follows) in [([0, 0], true), ([100, 0], false)] {
+            let mut s = session();
+            let objects = hatched_square(&mut s);
+            s.execute(cmd, &json!({ "handles": [objects[0]], "base": [0, 0] })).unwrap();
+            let new = s.execute("pasteclip", &json!({ "at": at })).unwrap()["handles"][0].clone();
+            let before = extent(&s, &new);
+            s.execute("scale", &json!({ "handles": objects[1..], "base": [0, 0], "factor": 2 })).unwrap();
+            assert_eq!(extent(&s, &new) > before + 1.0, follows, "{cmd}, pasted at {at:?}");
+        }
+    }
+}
+
+#[test]
+fn links_inside_a_pasted_block_follow_the_objects_of_its_copy() {
+    let mut s = session();
+    let square = hatched_square(&mut s);
+    let [first, dim, second] = dimensioned_lines(&mut s);
+    let other = Handle::parse_hex(second.as_str().unwrap()).unwrap();
+    let doc = s.doc_mut().unwrap();
+    let mut part = Block::new("PART");
+    for h in square.into_iter().chain([first, dim, second]) {
+        let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+        let mut e = (**doc.entity(h).unwrap()).clone();
+        // One point is attached where its line meets the other.
+        if let EntityKind::Dimension(dm) = &mut e.kind {
+            dm.assoc[0].snap = AssocSnap::Intersection { other };
+        }
+        part.entities.push(e);
+        doc.remove_entity(h);
+    }
+    doc.blocks.insert("PART".into(), std::sync::Arc::new(part));
+    let insert = s.execute("insert", &json!({ "name": "PART", "at": [0, 0] })).unwrap()["handle"].clone();
+    let mut d = pasted(&mut s, &[insert], "pasteorig", 30, false);
+    d.model = d.block("PART").unwrap().entities.clone();
+    // The block holds six lines, so a link must name its own: only the sides of the square are 10 long.
+    let is_side = |h: &Handle| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Line(l)) if (l.a.xy().dist(l.b.xy()) - 10.0).abs() < 1e-6);
+    let sources: BTreeSet<Handle> = hatch(&d).loops.iter().flat_map(|l| l.sources.iter().copied()).collect();
+    assert!(hatch(&d).associative && sources.len() == 4 && sources.iter().all(is_side), "the hatch");
+    assert_attached(&d, &["p13", "p14"], "in a pasted block");
+    // The other line of the intersection is the second one, which the second point is attached to.
+    let assoc = &dimension(&d).assoc;
+    assert!(matches!(assoc[0].snap, AssocSnap::Intersection { other } if other == assoc[1].handle), "the other line");
 }

@@ -493,6 +493,8 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = d.layouts.iter_mut().find(|l| l.name == from) {
         l.name = to.clone();
     }
+    // Kept objects of other programs that link to the layout find it under its new name.
+    cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["NOD/ACAD_LAYOUT"], &from, &to);
     if d.active_layout.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(&from)) {
         d.active_layout = Some(to.clone());
     }
@@ -503,8 +505,15 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             *sp = new.clone();
         }
     }
+    let uid = st.uid;
     if st.space == old {
-        st.space = new;
+        st.space = new.clone();
+    }
+    // The points of a waiting command are still in this layout.
+    for run in [&mut s.running, &mut s.suspended].into_iter().flatten() {
+        for points_in in [&mut run.points_in, &mut run.mods_in].into_iter().flatten().filter(|p| p.0 == uid && p.2 == old) {
+            points_in.2 = new.clone();
+        }
     }
     s.touch();
     Ok(json!({ "from": from, "to": to }))

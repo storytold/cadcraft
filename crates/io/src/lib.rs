@@ -11,6 +11,7 @@ mod dxf_anno;
 mod dxf_clip;
 mod dxf_ext;
 mod dxf_image;
+mod dxf_kept;
 mod dxf_layer_states;
 mod dxf_mleader;
 mod dxf_read;

@@ -57,6 +57,9 @@ pub(super) struct WipeoutM {
 }
 
 impl Interactive for WipeoutM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty() || self.poly.is_some()
+    }
     fn name(&self) -> &'static str {
         "WIPEOUT"
     }
