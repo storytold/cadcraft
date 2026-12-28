@@ -1064,7 +1064,7 @@ fn entmod_keeps_the_plot_style_unless_the_list_gives_one() {
     assert_eq!(style(&s), "ByLayer");
     // A value other than 0 or 1, a fraction included, is ignored: the style stays.
     s.doc_mut().unwrap().modify_entity(h, |e| e.common.plot_style = "ByBlock".into()).unwrap();
-    for value in ["1.5", "0.5", "-0.5", "2"] {
+    for value in ["1.5", "0.5", "-0.5", "2", "\"0\""] {
         assert_ne!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '((380 . {value}))))")), "nil", "{value}");
         assert_eq!(style(&s), "ByBlock", "{value}");
     }
@@ -1081,10 +1081,13 @@ fn entmake_gives_the_byblock_plot_style_its_list_has() {
     let copy = s.doc().unwrap().model.iter().last().unwrap();
     assert_ne!(copy.handle, h);
     assert_eq!(copy.common.plot_style, "ByBlock");
-    // A fraction is neither 0 nor 1: the entity is made ByLayer, not cut to an integer.
-    for value in ["1.5", "0.5", "-0.5"] {
-        ok(&mut s, &format!(r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0) (380 . {value})))"#));
+    // A fraction or a text is neither 0 nor 1: the entity is made ByLayer, not cut to an integer
+    // or read from the text.
+    for value in ["1.5", "0.5", "-0.5", "\"1\""] {
+        let before = s.doc().unwrap().model.iter().last().unwrap().handle;
+        assert_ne!(ok(&mut s, &format!(r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0) (380 . {value})))"#)), "nil", "{value}");
         let made = s.doc().unwrap().model.iter().last().unwrap();
+        assert_ne!(made.handle, before, "{value}");
         assert_eq!(made.common.plot_style, "ByLayer", "{value}");
     }
 }
