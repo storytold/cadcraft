@@ -803,6 +803,38 @@ fn pasting_case_variants_does_not_supply_an_unrelated_missing_block() {
     }
 }
 
+#[test]
+fn pasting_case_variants_leaves_current_arrowheads_missing() {
+    use cadcraft_doc::HVal;
+
+    let mut s = Session::new();
+    let mut src = library();
+    src.header.set("DIMBLK1", HVal::Str("TAG_3".into()));
+    src.header.set("DIMBLK2", HVal::Str("TAG_4".into()));
+    s.open_drawing(src, "library", None);
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.execute("copyclip", &json!({"handles":[h.hex()]})).unwrap();
+    let mut host = Drawing::new_metric();
+    host.header.set("DIMBLK", HVal::Str("TAG_2".into()));
+    host.header.set("DIMLDRBLK", HVal::Str("TAG_5".into()));
+    s.open_drawing(host, "host", None);
+    s.execute("pasteorig", &json!({})).unwrap();
+    s.execute("dimlinear", &json!({"p1":[0,0],"p2":[10,0],"at":[5,3]})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Dimension(dm)
+        if dm.overrides["arrowBlock"] == "TAG_2" && dm.overrides["leaderArrowBlock"] == "TAG_5")));
+
+    let bytes = cadcraft_io::write(d, "out.dxf").unwrap();
+    let saved = cadcraft_io::read(&bytes, "out.dxf").unwrap();
+    assert!(saved.model.iter().any(|e| matches!(&e.kind, EntityKind::Dimension(_))));
+    for drawing in [&saved, d] {
+        let name = assert_both_drawn(drawing, "pasteorig");
+        for missing in ["TAG_2", "TAG_3", "TAG_4", "TAG_5"] {
+            assert!(drawing.block(missing).is_none(), "{name} supplied {missing}");
+        }
+    }
+}
+
 /// A dimension kept as it was read names its picture too, whose name can be another spelling of a block that
 /// comes along.
 #[test]

@@ -631,8 +631,11 @@ mod tests {
             s.doc_mut().unwrap().layouts.push(second);
             let d = if incoming { &mut src } else { s.doc_mut().unwrap() };
             d.model.push(reference(0x903, "B1"));
+            d.header.set("DIMSTYLE", cadcraft_doc::HVal::Str("Missing".into()));
+            d.header.set("DIMLDRBLK", cadcraft_doc::HVal::Str("b2".into()));
             let (defined, _) = define_from(&mut s, &src, "B", false, None).unwrap();
             assert_ne!(defined, "B1", "incoming={incoming}");
+            assert!(s.doc().unwrap().block("B2").is_none(), "incoming={incoming}: the leader arrow is still missing");
             assert!(s.doc().unwrap().block("B1").is_none(), "incoming={incoming}: the missing block is still missing");
         }
     }

@@ -181,6 +181,15 @@ pub(crate) fn reserved_names(d: &Drawing, src: &Drawing, clipboard: &[cadcraft_d
         let styles = styles.chain(x.mleader_styles.iter().map(|t| &t.name)).chain(x.table_styles.iter().map(|t| &t.name));
         avoid.extend(symbols.chain(styles).filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
 
+        // New dimensions and leaders take their arrows from the header. Read it directly:
+        // the clipboard can omit the current style, in which case dim_overrides() is empty.
+        for var in ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
+            if let Some(value) = x.header.get(var)
+                && let Some(name) = super::blocks::purge::override_name(&serde_json::json!(value))
+            {
+                avoid.insert(name.to_ascii_uppercase());
+            }
+        }
         for st in &x.dim_styles {
             let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
             avoid.extend(arrows.into_iter().map(|n| n.trim().to_ascii_uppercase()));
