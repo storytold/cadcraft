@@ -59,8 +59,8 @@ fn dimordinate_datum_and_text_options() {
     let d = last_dim(&s);
     assert_eq!(d.kind, DimKind::Ordinate { x_type: true });
     assert_eq!(d.text, "A <>");
-    // The command goes on to the next feature until Enter ends it.
-    s.script("\n").unwrap();
+    // A plain call made one dimension and ended: the next line starts a command of its own.
+    assert!(s.running.is_none());
     s.script("dimordinate 0,0 y a 90 2,10\n").unwrap();
     let d = last_dim(&s);
     assert_eq!(d.kind, DimKind::Ordinate { x_type: false });
@@ -72,9 +72,21 @@ fn dimension_count(s: &Session) -> usize {
 }
 
 #[test]
-fn dimordinate_goes_on_to_the_next_feature_until_enter() {
+fn a_plain_dimordinate_makes_one_dimension_and_the_next_command_runs() {
     let mut s = Session::new();
-    s.script("dimordinate 0,0 2,5\n").unwrap();
+    // A script written for one dimension per call: what follows is the next command, not another feature.
+    // (LINE goes on for more points until Enter, so the script ends it.)
+    s.script("dimordinate 0,0 2,5\nline 0,0 10,10\n\n").unwrap();
+    assert_eq!(dimension_count(&s), 1, "the line's points did not become a dimension");
+    let lines = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
+    assert_eq!(lines, 1, "the next command was run");
+    assert!(s.running.is_none());
+}
+
+#[test]
+fn dimordinate_with_an_origin_goes_on_to_the_next_feature_until_enter() {
+    let mut s = Session::new();
+    s.script("dimordinate o 0,0 2,5 2,8\n").unwrap();
     assert_eq!(dimension_count(&s), 1);
     assert!(s.running.is_some(), "the command waits for the next feature");
     // Neither the datum nor the text of the first dimension carries over to the next one.
@@ -87,18 +99,18 @@ fn dimordinate_goes_on_to_the_next_feature_until_enter() {
 }
 
 #[test]
-fn dimordinate_measures_from_the_ucs_origin_and_a_given_origin_wins() {
+fn dimordinate_measures_from_the_ucs_origin_through_the_prompts_and_a_given_origin_wins() {
     use serde_json::json;
     let mut s = Session::new();
     s.execute("dimordinate", &json!({ "feature": [103, 58], "leader": [103, 70] })).unwrap();
     assert_eq!(last_dim(&s).defpt.xy(), Vec2::ZERO, "the World UCS: from 0,0");
     s.execute("ucs", &json!({ "option": "origin", "origin": [100, 50] })).unwrap();
     s.execute("dimordinate", &json!({ "feature": [103, 58], "leader": [103, 70] })).unwrap();
-    assert_eq!(last_dim(&s).defpt.xy(), Vec2::new(100.0, 50.0), "from the UCS origin");
+    assert_eq!(last_dim(&s).defpt.xy(), Vec2::ZERO, "the JSON form takes world coordinates: from 0,0 whatever the UCS");
     s.execute("dimordinate", &json!({ "feature": [103, 58], "leader": [103, 70], "origin": [90, 40] })).unwrap();
     assert_eq!(last_dim(&s).defpt.xy(), Vec2::new(90.0, 40.0), "an origin in the call is used as given");
     // Through the prompts, the same: the origin of the UCS (typed points are in the UCS).
-    s.script("dimordinate 103,58 103,70\n\n").unwrap();
+    s.script("dimordinate 103,58 103,70\n").unwrap();
     assert_eq!(last_dim(&s).defpt.xy(), Vec2::new(100.0, 50.0), "the origin of the UCS");
 }
 
@@ -191,7 +203,8 @@ fn dimordinate_origin_and_select_set_where_the_values_start() {
     // A new command starts over from its first feature; Select takes the origin of a dimension drawn.
     s.script("dimordinate 1,1 1,5\n").unwrap();
     assert_eq!(last_dim(&s).defpt.xy(), Vec2::ZERO, "a command of its own starts from the UCS origin again");
-    s.script("s\n").unwrap();
+    assert!(s.running.is_none());
+    s.script("dimordinate s\n").unwrap();
     s.input(Input::Pick(vec![first])).unwrap();
     s.script("30,0 30,10\n").unwrap();
     assert_eq!(last_dim(&s).defpt.xy(), Vec2::new(5.0, 7.0), "the origin of the dimension that was selected");
@@ -238,7 +251,7 @@ fn dimordinate_zero_replaces_an_origin_chosen_before_it() {
 #[test]
 fn dimordinate_next_dimensions_run_the_same_way_as_the_one_that_marks_the_zero() {
     let mut s = Session::new();
-    s.script("dimordinate 10,10 10,20\n").unwrap();
+    s.script("dimordinate o 0,0 10,10 10,20\n").unwrap();
     assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: true });
     // A leader pointed sideways would make a Y dimension on its own; the next ones follow the first.
     s.script("14,13 25,14\n").unwrap();

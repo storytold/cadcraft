@@ -27,7 +27,8 @@ pub(super) fn run_ordinate(s: &mut Session, p: &Value) -> Result<Value> {
     let f = point_req("dimordinate", p, "feature")?;
     let l = point_req("dimordinate", p, "leader")?;
     let xtype = p.get("xtype").and_then(Value::as_bool).unwrap_or((l - f).y.abs() > (l - f).x.abs());
-    let origin = point_param(p, "origin").unwrap_or_else(|| ordinate_origin(s));
+    // `feature` and `leader` are world coordinates here, so without an `origin` the values are measured from 0,0.
+    let origin = point_param(p, "origin").unwrap_or(Vec2::ZERO);
     let k = dim(s, DimKind::Ordinate { x_type: xtype }, origin, f, l, Vec2::ZERO, "");
     Ok(json!({ "handle": add_dim(s, k)?.hex() }))
 }
@@ -428,6 +429,12 @@ impl OrdinateM {
                 }
                 let axis = self.is_x(f, l);
                 add_dim(s, self.kind(s, f, l))?;
+                // A plain call makes one dimension and ends, so a script or routine written for one dimension per call
+                // goes on with the next command. With an origin chosen (Origin, Select or Zero) the command stays for a row of
+                // dimensions from it.
+                if self.origin.is_none() {
+                    return Ok(Step::Done);
+                }
                 // Ready for the next feature: the text options are asked again, the origin and the
                 // ordinate type stay, and Enter at the feature prompt ends the command.
                 *self = OrdinateM { origin: self.origin, axis: Some(axis), ..OrdinateM::default() };
