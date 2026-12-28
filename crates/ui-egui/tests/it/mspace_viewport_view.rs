@@ -160,6 +160,28 @@ fn panning_moves_the_contents() {
 }
 
 #[test]
+fn panning_after_a_selection_window_reuses_the_viewport_contents() {
+    with_steady_fonts(|| {
+        let mut h = harness(false);
+        let s = &mut h.state_mut().session;
+        s.idle_click(Vec2::new(22.0, 2.0), false).unwrap();
+        s.idle_click(Vec2::new(18.0, -2.0), false).unwrap();
+        assert_eq!(s.selection().len(), 1);
+        assert!(s.selection_windows().is_some_and(|w| !w.is_empty()));
+
+        pan(&mut h, 1.0);
+        h.run_steps(2);
+        let (_, builds) = content(&h);
+        for _ in 0..3 {
+            pan(&mut h, 1.0);
+            h.run_steps(2);
+            assert_eq!(content(&h).1, builds, "a selection window should not force a rebuild");
+        }
+        assert!(h.state().session.selection_windows().is_some_and(|w| !w.is_empty()));
+    });
+}
+
+#[test]
 fn zooming_inside_the_active_viewport_rebuilds_per_2x_and_once_it_settles() {
     with_steady_fonts(zooming_rebuilds_the_contents);
 }

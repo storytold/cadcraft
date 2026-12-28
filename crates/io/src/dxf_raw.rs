@@ -482,7 +482,7 @@ fn vertex_ids(tags: &[Tag]) -> Vec<VertexId> {
 }
 
 /// Every entity of the drawing (model space, layouts, blocks).
-fn all_entities(d: &Drawing) -> impl Iterator<Item = &Entity> {
+pub(crate) fn all_entities(d: &Drawing) -> impl Iterator<Item = &Entity> {
     std::iter::once(&d.model)
         .chain(d.layouts.iter().map(|l| &l.entities))
         .chain(d.blocks.values().map(|b| &b.entities))
