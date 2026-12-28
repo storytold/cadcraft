@@ -143,6 +143,7 @@ mod insert_attrib_entry;
 mod insert_attribute_prompts;
 mod insert_enter;
 mod insert_prompts;
+mod insert_z;
 mod isometric;
 mod join_close;
 mod join_on_source;
