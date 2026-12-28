@@ -2,7 +2,7 @@
 //! resizes it in proportion about the opposite corner, the centre moves it.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Image, RawTag, Space, Unknown};
+use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Image, Line, RawTag, Space, Unknown};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::grips::stretch_grip;
 use serde_json::json;
@@ -504,4 +504,64 @@ fn a_connected_line_keeps_its_end_on_the_picture_when_its_middle_is_dragged_else
     s.execute("grip.stretch", &json!({ "grips": grips, "delta": [3, 0], "handles": [pic.hex(), dragged.hex(), connected.hex()] })).unwrap();
     let corner = corners(&s.doc().unwrap().entity(pic).unwrap().kind)[0];
     assert!(ends(&s, connected).1.near(corner, 1e-9), "{:?} / {corner:?}", ends(&s, connected).1);
+}
+
+fn line(d: &mut Drawing, a: Vec2, b: Vec2) -> cadcraft_engine::doc::Handle {
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: a.to3(0.0), b: b.to3(0.0) })).unwrap()
+}
+
+/// One line ends on the middle of another, and both that end and an end of the other are dragged: the other line moves
+/// whole first, so its dragged end is where it was sent. No picture is needed for this.
+#[test]
+fn a_dragged_line_end_goes_where_it_was_sent_when_its_middle_is_connected_to_another_dragged_end() {
+    for reversed in [false, true] {
+        let mut d = Drawing::new_imperial();
+        let carried = line(&mut d, Vec2::ZERO, Vec2::new(10.0, 0.0));
+        let joined = line(&mut d, Vec2::new(5.0, 5.0), Vec2::new(5.0, 0.0));
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let mut grips = vec![json!([joined.hex(), 2]), json!([carried.hex(), 0])];
+        if reversed {
+            grips.reverse();
+        }
+        s.execute("grip.stretch", &json!({ "grips": grips, "delta": [0, -4], "handles": [carried.hex(), joined.hex()] })).unwrap();
+        let (a, b) = ends(&s, carried);
+        assert!(a.near(Vec2::new(0.0, -4.0), 1e-9), "reversed {reversed}: the dragged end is at {a:?}");
+        assert!(ends(&s, joined).1.near((a + b) * 0.5, 1e-9), "reversed {reversed}: the lines stay joined: {a:?} {b:?}");
+    }
+}
+
+#[test]
+fn a_circle_carried_by_its_centre_keeps_its_radius_when_its_edge_is_dragged_along() {
+    for reversed in [false, true] {
+        let mut d = Drawing::new_imperial();
+        let circle = d.add(&Space::Model, Common::default(), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 5.0 })).unwrap();
+        let joined = line(&mut d, Vec2::new(0.0, 20.0), Vec2::ZERO);
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let mut grips = vec![json!([joined.hex(), 2]), json!([circle.hex(), 1])];
+        if reversed {
+            grips.reverse();
+        }
+        s.execute("grip.stretch", &json!({ "grips": grips, "delta": [3, 0], "handles": [circle.hex(), joined.hex()] })).unwrap();
+        let EntityKind::Circle(c) = &s.doc().unwrap().entity(circle).unwrap().kind else { panic!("a circle") };
+        assert!((c.radius - 5.0).abs() < 1e-9, "reversed {reversed}: radius {}", c.radius);
+        assert!(ends(&s, joined).1.near(c.center.xy(), 1e-9), "reversed {reversed}: the line stays on the centre");
+    }
+}
+
+/// The dragged end of a line whose middle is on the picture's corner: the end is where it was sent, and a line joined
+/// to it goes there too.
+#[test]
+fn a_line_joined_to_a_dragged_end_stays_joined_when_the_picture_carries_that_line_by_its_middle() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let (dragged, joined) = (line_ending_at(&mut d, Vec2::new(20.0, 40.0)), line_ending_at(&mut d, Vec2::new(20.0, 40.0)));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let grips = json!([[pic.hex(), 0], [dragged.hex(), 2]]);
+    s.execute("grip.stretch", &json!({ "grips": grips, "delta": [3, 0], "handles": [pic.hex(), dragged.hex(), joined.hex()] })).unwrap();
+    let end = ends(&s, dragged).1;
+    assert!(end.near(Vec2::new(23.0, 40.0), 1e-9), "the dragged end is at {end:?}");
+    assert!(ends(&s, joined).1.near(end, 1e-9), "{:?} / {end:?}", ends(&s, joined).1);
 }
