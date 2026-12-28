@@ -222,7 +222,8 @@ impl Background {
 /// text is "{last}" or "{ref:name}".
 ///
 /// With the Block Editor open, --save and --export use the host drawing for DXF, DWG and DWT
-/// and the edited block for images. Use BSAVE to include block changes in the drawing.
+/// and the edited block for images. Use BSAVE to include block changes in the drawing: a drawing
+/// file written with changes not saved by BSAVE leaves them out and says so on stderr.
 /// Finish an in-place reference edit with REFCLOSE before writing a drawing file.
 ///
 /// An image --export (png 2400x1600, svg, pdf) shows model space:

@@ -1046,6 +1046,16 @@ fn refresh_output(s: &mut Session, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// The drawing a drawing file is written from (outside the Block Editor's changes while it is
+/// open), with its room labels up to date as [`save_as`] leaves them, and what to tell the user
+/// about labels that lost their area or link. The session is left as it is: only the copy
+/// returned has the labels brought up to date.
+pub fn drawing_for_output(s: &Session) -> Result<(std::sync::Arc<Drawing>, Vec<String>)> {
+    let mut d = s.state()?.drawing().clone();
+    let notes = super::blocks::roomtag::refresh(&mut d).notes();
+    Ok((d, notes))
+}
+
 /// Refresh room labels before a command writes or copies their shown text, even inside a LISP routine.
 pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
     let notes = super::blocks::roomtag::refresh(&mut s.state_mut()?.doc).notes();

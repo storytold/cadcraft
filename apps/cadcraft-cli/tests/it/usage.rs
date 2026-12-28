@@ -922,6 +922,26 @@ fn drawing_output_in_block_editor_keeps_the_host() {
     assert_eq!(model(&copy), before, "--export");
 }
 
+/// Block changes BSAVE has not saved are not in the drawing written; the run says so, and says
+/// nothing once BSAVE has put them in.
+#[test]
+fn drawing_output_says_when_block_changes_are_left_out() {
+    let s = Scratch::new("bedit-unsaved");
+    let host = drawing_with_block(&s);
+    let edit = r#"circle {"center":[1,1],"radius":1}"#;
+    for (bsave, flag) in [(false, "--save"), (false, "--export"), (true, "--save"), (true, "--export")] {
+        let out = s.expand("{dir}/out.dxf");
+        let mut args = vec!["run", &host, "--cmd", r#"bedit {"name":"Rail"}"#, "--cmd", edit];
+        if bsave {
+            args.extend(["--cmd", "bsave {}"]);
+        }
+        args.extend([flag, &out]);
+        let r = invoke(&args);
+        assert_eq!(r.code, 0, "{flag}: {}", r.stderr);
+        assert_eq!(r.stderr.contains("changes that are not in this file"), !bsave, "{flag}, bsave {bsave}: {}", r.stderr);
+    }
+}
+
 #[test]
 fn drawing_output_during_refedit_leaves_input_untouched() {
     let s = Scratch::new("refedit");

@@ -150,15 +150,17 @@ pub(crate) fn export(s: &Session, out: &Path, background: SvgBackground, io: &mu
 pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, background: SvgBackground, io: &mut Streams) -> Result {
     let state = s.state()?;
     // Both flags accept drawings and images. Only images show the Block Editor's work in progress.
-    let drawing = if Format::from_path(out).is_some_and(Format::is_drawing) {
+    let is_drawing = Format::from_path(out).is_some_and(Format::is_drawing);
+    let (drawing, label_notes) = if is_drawing {
         // The drawing written is the host's, so a reference edit left open there counts too: a
         // REFCLOSE inside the Block Editor ends it only in the editor's copy.
         if state.doc.refedit.is_some() || state.drawing().refedit.is_some() {
             return Err(OutputError::ReferenceEditOpen.into());
         }
-        state.drawing().clone()
+        // As SAVE does, the room labels first: a BSAVE leaves them for BCLOSE to bring up to date.
+        cadcraft_engine::cmd::file::drawing_for_output(s)?
     } else {
-        state.shown_drawing()
+        (state.shown_drawing(), Vec::new())
     };
     let d = drawing.as_ref();
     let (bytes, notes) = cadcraft_io::write_framed_noted_with_background(d, out, window, background)?;
@@ -176,6 +178,13 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, ba
         for note in cadcraft_engine::cmd::file::dwg_notes(d) {
             io.errln(format_args!("{note}"));
         }
+    }
+    for note in label_notes {
+        io.errln(format_args!("{note}"));
+    }
+    // The run ends with the session, so changes the file leaves out would be lost.
+    if is_drawing && state.block_unsaved() {
+        io.errln(format_args!("The Block Editor has changes that are not in this file; run BSAVE first to include them."));
     }
     Ok(())
 }
