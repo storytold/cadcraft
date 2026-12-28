@@ -665,6 +665,7 @@ struct Refusal {
     state_seen: Option<(u64, u64)>,
     pass: u64,
     why: String,
+    delete_held: bool,
 }
 
 /// The Parameters Manager (PARAMETERS): name / expression / value; edit, add, delete.
@@ -683,15 +684,17 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
     // the edit that had the keyboard, so the two are kept apart and both run.
     let mut action: Option<(&str, Value)> = None;
     let mut delete: Option<(&str, Value)> = None;
+    let mut delete_held = false;
     // A refusal is shown until the next command, until the drawing changes, or until a pass goes
     // by without this window, however it was closed.
     let refusal_id = egui::Id::unique("par_refusal");
     let state_seen = app.session.state().map(|st| (st.uid, st.revision)).ok();
     let pass = ctx.cumulative_pass_nr();
     let refusal = ctx.data_mut(|d| d.get_temp::<Refusal>(refusal_id)).filter(|r| r.state_seen == state_seen && r.pass + 1 >= pass);
+    let held = ctx.input(|i| i.pointer.primary_down());
     ctx.data_mut(|d| match &refusal {
         Some(r) => {
-            d.insert_temp(refusal_id, Refusal { pass, ..r.clone() });
+            d.insert_temp(refusal_id, Refusal { pass, delete_held: r.delete_held && held, ..r.clone() });
         }
         None => {
             d.remove::<Refusal>(refusal_id);
@@ -784,6 +787,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                                 .show(ui)
                                 .response
                                 .accessible_name(format!("{} {}", crate::tl!("Delete"), r.name));
+                            delete_held |= button.is_pointer_button_down_on();
                             if button.clicked() {
                                 delete = Some(match r.constraint {
                                     Some(id) => ("delconstraint", json!({ "ids": [id] })),
@@ -809,6 +813,13 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
     if commands.iter().any(Option::is_some) {
         // Every refusal of this pass: an edit's is not lost to that of the Delete after it.
         let mut why = Vec::new();
+        // Craft finishes the edit on pointer press, then Delete runs on release.
+        // Keep both refusals from this click together, even across frames.
+        if commands[1].is_some()
+            && let Some(r) = refusal.filter(|r| r.delete_held)
+        {
+            why.push(r.why);
+        }
         // The old and new name of a row renamed just now: a Delete clicked on it follows.
         let mut renamed: Option<(Value, Value)> = None;
         for (command, mut p) in commands.into_iter().flatten() {
@@ -828,7 +839,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
             if why.is_empty() {
                 d.remove::<Refusal>(refusal_id);
             } else {
-                d.insert_temp(refusal_id, Refusal { state_seen, pass, why: why.join("; ") });
+                d.insert_temp(refusal_id, Refusal { state_seen, pass, why: why.join("; "), delete_held });
             }
         });
         // The refusal is drawn on the next frame, which nothing else may ask for.
@@ -845,7 +856,9 @@ fn rename_field(ui: &mut egui::Ui, id: egui::Id, old: &str, buf: &mut String, op
         field = field.request_focus(FocusRequest::Take);
     }
     let resp = field.show(ui);
-    if resp.submitted {
+    // A held Delete button takes focus before the Enter that arrives on its release.
+    let enter = resp.text_lost_focus && ui.input(|i| i.pointer.primary_released() && i.key_pressed(egui::Key::Enter));
+    if resp.submitted || enter {
         Some(buf.trim().to_owned())
     } else if resp.escaped || resp.text_lost_focus {
         Some(String::new())
