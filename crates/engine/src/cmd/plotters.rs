@@ -538,8 +538,9 @@ pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
 /// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
 /// png, jpg or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
-/// `width`/`height`/`margins` (mm) and, when not given, the device's orientation. Plots
-/// without a device are unchanged.
+/// `width`/`height`/`margins` (mm) and, when not given, the device's orientation. Without a
+/// device the call's options pass through, except `output`: PLOT's path extension names it, and
+/// EXPORTPDF's is always pdf.
 pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let given = str_param(p, "device").map(str::trim);
     // The sheet plotted: `layout`, else the one sheet `layouts` names, else the current tab.
