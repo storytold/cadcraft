@@ -276,8 +276,9 @@ fn keys_go_to_the_save_prompt_over_the_dialog() {
     app.qleader_dlg.as_mut().unwrap().draft.underline = true;
     assert!(app.request_quit());
     assert!(app.close_prompt().is_some());
-    // Enter is not the dialog's OK while the prompt is up.
+    // A bare Enter neither saves the drawing nor confirms the dialog underneath.
     key(&mut app, egui::Key::Enter);
+    assert!(app.close_prompt().is_some());
     assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline));
     assert!(!app.session.last_used.qleader.underline);
     // Escape cancels the prompt only: the dialog keeps its draft and QLEADER still waits on it.
