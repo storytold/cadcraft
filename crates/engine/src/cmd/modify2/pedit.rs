@@ -1243,6 +1243,8 @@ impl Interactive for PeditM {
                             {
                                 self.history.push((k, links));
                                 s.echo("Nothing to undo.");
+                                // Nothing was undone: the drawing stays as it is, constraints that wait for an Undo too.
+                                return Ok(Step::Continue);
                             } else {
                                 set_kind(s, h, k)?;
                                 crate::assoc::restore_links(s.doc_mut()?, links);
