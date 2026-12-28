@@ -1167,7 +1167,7 @@ impl DrawOrder {
     }
 }
 
-/// Vertex visits the parity tests of one [`FillArea`] may make before it counts every box that
+/// Edge visits the parity tests of one [`FillArea`] may make before it counts every box that
 /// overlaps the bounds of the fill as filled.
 const MAX_FILL_TEST_WORK: usize = 50_000_000;
 
@@ -1177,20 +1177,18 @@ const MAX_TOL_GROWTHS: usize = 4;
 
 /// The area a hatch fills, without the islands its style leaves empty.
 struct FillArea {
-    loops: Vec<Vec<Vec2>>,
+    /// The edges of all the loops, curved ones as they are.
+    edges: Vec<FillEdge>,
     bounds: Bounds2,
     /// Overlaps up to this wide and high are a touch.
     gap: Vec2,
-    /// Whether the loops are tessellated as the tolerance asks. Not when even the coarsest
-    /// tolerance tried spends the point budget, which turns the later arcs into chords.
+    /// Whether the loops the style keeps were told from loops tessellated as the tolerance asks. Not
+    /// when even the coarsest tolerance tried spends the point budget, which turns the later arcs
+    /// into chords.
     exact: bool,
-    /// How far from an edge the fill is sampled, and how far another edge may lie to count as
-    /// the same. Curves are flattened to `tol` and two loops that share part of one are cut at
-    /// other points, so their chords lie up to `tol` apart: the sliver between them is not fill.
-    /// Without curves, only what float rounding of the coordinates leaves.
+    /// How far from an edge the fill is sampled, and how far a vertex may lie from an edge to count
+    /// as on it: what float rounding of the coordinates leaves.
     side: f64,
-    /// Vertices of all the loops: what one parity test visits.
-    verts: usize,
     /// What the parity tests may still visit.
     work: std::cell::Cell<usize>,
 }
@@ -1205,7 +1203,7 @@ impl FillArea {
         let mut tol = 1e-4 * or_zero(least(|b| b.width().max(b.height())));
         let gap = Vec2::new(or_zero(least(Bounds2::width)), or_zero(least(Bounds2::height))) * 1e-6;
         // Many large curves next to a small loop could spend the budget the loops share: a coarser
-        // tolerance keeps the arcs that come later round enough to test.
+        // tolerance keeps the arcs that come later round enough to tell the loops apart.
         let mut exact = true;
         if tol > 0.0 {
             let mut growths = 0;
@@ -1218,19 +1216,26 @@ impl FillArea {
                 tol *= 4.0;
             }
         }
-        let loops = cadcraft_render::hatch_fill_loops(h, tol);
-        let verts = loops.iter().map(Vec::len).sum();
-        let curved = h.loops.iter().any(|l| l.vertices.iter().any(|v| v.bulge != 0.0));
+        let edges = cadcraft_render::hatch_fill_loop_indices(h, tol)
+            .into_iter()
+            .filter_map(|(i, _)| h.loops.get(i))
+            .flat_map(|l| l.vertices.iter().zip(l.vertices.iter().cycle().skip(1)))
+            .filter(|(v, w)| v.p != w.p)
+            .map(|(v, w)| {
+                let curved = cadcraft_geom::bulge_to_arc(v.p, w.p, v.bulge).is_some();
+                FillEdge { a: v.p, b: w.p, bulge: if curved { v.bulge } else { 0.0 } }
+            })
+            .collect();
         let scale = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y].into_iter().map(|v| or_zero(v.abs())).fold(0.0, f64::max);
         // Not more than a quarter of the touch `gap`, which a loop of the hatch may be as small as.
-        let side = if curved { 2.5 * tol } else { (1e-9 * scale).min(gap.x.min(gap.y) * 0.25) };
-        Self { loops, bounds, gap, exact, side, verts, work: std::cell::Cell::new(MAX_FILL_TEST_WORK) }
+        let side = (1e-9 * scale).min(gap.x.min(gap.y) * 0.25);
+        Self { edges, bounds, gap, exact, side, work: std::cell::Cell::new(MAX_FILL_TEST_WORK) }
     }
 
     /// Whether `p` is in the filled area (odd parity), or `None` when the work left is spent.
     fn filled(&self, p: Vec2) -> Option<bool> {
-        self.work.set(self.work.get().checked_sub(self.verts)?);
-        Some(self.loops.iter().filter(|l| point_in_polygon(l, p)).count() % 2 == 1)
+        self.work.set(self.work.get().checked_sub(self.edges.len())?);
+        Some(self.edges.iter().filter(|e| e.crosses_ray(p)).count() % 2 == 1)
     }
 
     /// Whether some of the box `b` is filled. A box that only touches the fill, such as that of the
@@ -1246,17 +1251,31 @@ impl FillArea {
         if !overlap {
             return false;
         }
-        // The loops are not the fill: the best guess is the box of the fill.
+        // The loops kept may not be those of the fill: the best guess is the box of the fill.
         if !self.exact {
             return true;
         }
         let inner = Bounds2 { min: min + gap * 0.5, max: max - gap * 0.5 };
         let area = Bounds2 { min, max };
-        for (p, q) in self.edges() {
-            let Some((a, c)) = cadcraft_render::clip::clip_segment(*p, *q, &inner) else { continue };
-            // Filled next to it, or the work is spent: count it.
-            if self.borders_fill(a, c, &area).unwrap_or(true) {
-                return true;
+        let corners = [inner.min, Vec2::new(inner.max.x, inner.min.y), inner.max, Vec2::new(inner.min.x, inner.max.y)];
+        let sides: Vec<FillEdge> = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(a, b)| FillEdge { a: *a, b: *b, bulge: 0.0 }).collect();
+        for e in &self.edges {
+            if e.bulge == 0.0 && cadcraft_render::clip::clip_segment(e.a, e.b, &inner).is_none() {
+                continue;
+            }
+            // The pieces of the edge in the box: cut where it meets the lines of the box's sides.
+            let mut ts = vec![0.0, 1.0];
+            ts.extend(sides.iter().flat_map(|s| e.meets(s)).flatten().map(|p| e.place(p)));
+            ts.retain(|t| (0.0..=1.0).contains(t));
+            ts.sort_by(f64::total_cmp);
+            for w in ts.windows(2) {
+                // Filled next to it, or the work is spent: count it.
+                if let [t0, t1] = *w
+                    && inner.contains(e.point((t0 + t1) / 2.0))
+                    && self.borders_fill(e, t0, t1, &area).unwrap_or(true)
+                {
+                    return true;
+                }
             }
         }
         // No edge in the box has filled area beside it, so the box is filled as a whole or not at
@@ -1264,31 +1283,24 @@ impl FillArea {
         self.filled(inner.center()).unwrap_or(true)
     }
 
-    /// The edges of all the loops, each closed.
-    fn edges(&self) -> impl Iterator<Item = (&Vec2, &Vec2)> {
-        self.loops.iter().flat_map(|l| l.iter().zip(l.iter().cycle().skip(1)))
-    }
-
-    /// Whether the piece `a`..`c` of an edge, in the box `area`, has filled area beside it, or `None`
-    /// when the work is spent. Sampled at the middle of the piece first. An edge that cancels with
-    /// others under odd parity (it is shared with another loop) borders no fill where it is shared,
-    /// but may elsewhere along it, so then each stretch between the points where other edges meet or
-    /// leave it is sampled in the middle.
-    fn borders_fill(&self, a: Vec2, c: Vec2, area: &Bounds2) -> Option<bool> {
-        let d = c - a;
-        let len = d.len();
+    /// Whether the piece from `t0` to `t1` of the edge `e`, in the box `area`, has filled area beside
+    /// it, or `None` when the work is spent. Sampled at the middle of the piece first. An edge that
+    /// cancels with others under odd parity (it is shared with another loop) borders no fill where it
+    /// is shared, but may elsewhere along it, so then each stretch between the points where other
+    /// edges meet or leave it is sampled in the middle.
+    fn borders_fill(&self, e: &FillEdge, t0: f64, t1: f64, area: &Bounds2) -> Option<bool> {
+        let len = e.len();
         // A point of an edge only, such as one that touches the box.
-        if len.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        if ((t1 - t0) * len).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             return Some(false);
         }
         let side = self.side;
         if side.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             return Some(true);
         }
-        let n = d.perp() * (side / len);
-        // Filled beside the edge at `t` of the piece, on a side inside the box.
+        // Filled beside the edge at `t` of it, on a side inside the box.
         let at = |t: f64| -> Option<bool> {
-            let m = a + d * t;
+            let (m, n) = (e.point(t), e.normal(t) * side);
             for p in [m + n, m - n] {
                 if area.contains(p) && self.filled(p)? {
                     return Some(true);
@@ -1296,37 +1308,152 @@ impl FillArea {
             }
             Some(false)
         };
-        if at(0.5)? {
+        if at((t0 + t1) / 2.0)? {
             return Some(true);
         }
-        self.work.set(self.work.get().checked_sub(self.verts)?);
-        let mut ts = vec![0.0, 1.0];
-        for (u, v) in self.edges() {
-            let (e, w) = (*v - *u, *u - a);
-            let cross = d.cross(e);
-            if cross.abs() > 1e-12 * len * e.len() {
-                // Crosses the line of the piece at `t` of it and `s` of the other edge.
-                let (t, s) = (w.cross(e) / cross, w.cross(d) / cross);
-                if (0.0..=1.0).contains(&s) {
-                    ts.push(t);
-                }
-            } else if w.cross(d).abs() / len <= side {
-                // On its line: where it begins and ends along the piece.
-                ts.extend([w, *v - a].map(|x| x.dot(d) / (len * len)));
-            }
+        self.work.set(self.work.get().checked_sub(self.edges.len())?);
+        let mut ts = vec![t0, t1];
+        for f in &self.edges {
+            // Where the other edge crosses this one, and where it begins or ends on it.
+            let crossings = e.meets(f).into_iter().flatten().filter(|p| (0.0..=1.0).contains(&f.place(*p)));
+            let ends = [f.a, f.b].into_iter().filter(|p| e.point(e.place(*p).clamp(0.0, 1.0)).dist(*p) <= side);
+            ts.extend(crossings.chain(ends).map(|p| e.place(p)));
         }
-        ts.retain(|t| (0.0..=1.0).contains(t));
+        ts.retain(|t| (t0..=t1).contains(t));
         ts.sort_by(f64::total_cmp);
         for w in ts.windows(2) {
             // Not the stretch that is shorter than the distance sampled at.
-            if let [t0, t1] = *w
-                && (t1 - t0) * len > 2.0 * side
-                && at((t0 + t1) / 2.0)?
+            if let [s0, s1] = *w
+                && (s1 - s0) * len > 2.0 * side
+                && at((s0 + s1) / 2.0)?
             {
                 return Some(true);
             }
         }
         Some(false)
+    }
+}
+
+/// An edge of a fill loop: the ends and the bulge of a polyline segment. A curved one is worked out
+/// from its ends, not from its centre, which is far off and inexact for a flat arc.
+#[derive(Clone, Copy)]
+struct FillEdge {
+    a: Vec2,
+    b: Vec2,
+    /// 0 for a straight edge.
+    bulge: f64,
+}
+
+impl FillEdge {
+    /// Half the angle the edge turns through, positive counter-clockwise.
+    fn half_sweep(&self) -> f64 {
+        2.0 * self.bulge.atan()
+    }
+
+    fn len(&self) -> f64 {
+        let (chord, half) = (self.a.dist(self.b), self.half_sweep());
+        if half == 0.0 { chord } else { chord * half / half.sin() }
+    }
+
+    /// The point `t` of the way along the edge.
+    fn point(&self, t: f64) -> Vec2 {
+        let (d, half) = (self.b - self.a, self.half_sweep());
+        if half == 0.0 {
+            return self.a + d * t;
+        }
+        let along = (half * (2.0 * t - 1.0)).sin() / (2.0 * half.sin());
+        let out = (half * t).sin() * (half * (1.0 - t)).sin() / half.sin();
+        self.a.mid(self.b) + d * along - d.perp() * out
+    }
+
+    /// The unit normal at `t`: that of the chord, turned as far as the edge has turned there.
+    fn normal(&self, t: f64) -> Vec2 {
+        let n = (self.b - self.a).perp().normalized();
+        let (sin, cos) = (self.half_sweep() * (2.0 * t - 1.0)).sin_cos();
+        n * cos + n.perp() * sin
+    }
+
+    /// How far along the edge `p` is, for a `p` on or next to its line or circle: below 0 or above 1
+    /// when past its ends.
+    fn place(&self, p: Vec2) -> f64 {
+        let (d, half) = (self.b - self.a, self.half_sweep());
+        if half == 0.0 {
+            return (p - self.a).dot(d) / d.len2();
+        }
+        // By the angle at the farther end, between the chord and the line to `p`.
+        if p.dist(self.a) < p.dist(self.b) {
+            let (chord, to) = (self.a - self.b, p - self.b);
+            chord.cross(to).atan2(chord.dot(to)) / half
+        } else {
+            let to = p - self.a;
+            1.0 + d.cross(to).atan2(d.dot(to)) / half
+        }
+    }
+
+    /// `(k, n, c)` of `k·|p|² + n·p + c = 0`, the circle or line the edge lies on, for `p` relative
+    /// to `origin`.
+    fn curve(&self, origin: Vec2) -> (f64, Vec2, f64) {
+        let (a, b, d, bulge) = (self.a - origin, self.b - origin, self.b - self.a, self.bulge);
+        let rest = 1.0 - bulge * bulge;
+        (2.0 * bulge, (a + b) * (-2.0 * bulge) - d.perp() * rest, 2.0 * bulge * a.dot(b) + rest * d.cross(a))
+    }
+
+    /// Where the circles or lines the two edges lie on meet: up to two points.
+    fn meets(&self, other: &Self) -> [Option<Vec2>; 2] {
+        let origin = self.a;
+        let ((k1, n1, c1), (k2, n2, c2)) = (self.curve(origin), other.curve(origin));
+        if k1 == 0.0 && k2 == 0.0 {
+            let det = n1.cross(n2);
+            let apart = det.abs() > 1e-12 * n1.len() * n2.len();
+            return [apart.then(|| origin + Vec2::new(c2 * n1.y - c1 * n2.y, c1 * n2.x - c2 * n1.x) * (1.0 / det)), None];
+        }
+        // A line through the points both are on, and a circle of the two.
+        let (n, c) = if k1 == 0.0 {
+            (n1, c1)
+        } else if k2 == 0.0 {
+            (n2, c2)
+        } else {
+            (n1 * k2 - n2 * k1, c1 * k2 - c2 * k1)
+        };
+        let (k, m, e) = if k1 == 0.0 { (k2, n2, c2) } else { (k1, n1, c1) };
+        if n.len2().partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return [None, None];
+        }
+        let (foot, along) = (n * (-c / n.len2()), n.perp().normalized());
+        // `k·s² + lin·s + rest = 0` for the points `foot + along·s`.
+        let (lin, rest) = (m.dot(along), k * foot.len2() + m.dot(foot) + e);
+        let disc = lin * lin - 4.0 * k * rest;
+        if disc.partial_cmp(&0.0).is_none_or(std::cmp::Ordering::is_lt) {
+            return [None, None];
+        }
+        let w = -0.5 * (lin + disc.sqrt().copysign(lin));
+        let at = |s: f64| s.is_finite().then(|| origin + foot + along * s);
+        [at(w / k), at(rest / w)]
+    }
+
+    /// Whether a ray from `p` towards +x crosses the edge an odd number of times. A curved edge is
+    /// its chord with the circular segment between the two toggled. A `p` on the line of a chord
+    /// counts as just beside it, the same side for the chord and the segment.
+    fn crosses_ray(&self, p: Vec2) -> bool {
+        let (a, b) = (self.a, self.b);
+        // From the lower end, so that two edges of one chord agree to the bit.
+        let flipped = (a.y, a.x) > (b.y, b.x);
+        let (lo, hi) = if flipped { (b, a) } else { (a, b) };
+        let turn = (hi - lo).cross(p - lo);
+        // Of `lo` to `hi`: on the line is +x of a sloped one, and +y of a level one.
+        let left = if turn == 0.0 { lo.y == hi.y } else { turn > 0.0 };
+        let chord = (lo.y > p.y) != (hi.y > p.y) && left;
+        if self.bulge == 0.0 {
+            return chord;
+        }
+        // The arc is right of `a` to `b` when counter-clockwise; inside its circle, the chord is seen
+        // at a wider angle than from the arc.
+        let arc_side = (left != flipped) == (self.bulge < 0.0);
+        let (u, v) = (a - p, b - p);
+        let (cross, dot, both) = (u.cross(v).abs(), u.dot(v), u.len() * v.len());
+        let bulge = self.bulge.abs();
+        let within = if dot > 0.0 { both + dot < bulge * cross } else { cross < bulge * (both - dot) };
+        chord != (arc_side && within)
     }
 }
 
@@ -2033,6 +2160,25 @@ mod tests {
         // The chord has the fill beside it, and so has the middle of the circle.
         assert!(fill.reaches(&over(40.0, 60.0)));
         assert!(fill.reaches(&over(-10.0, 10.0)));
+    }
+
+    /// Curved edges are tested where they are, not where their tessellation puts them: fill far
+    /// narrower than the tolerance is found.
+    #[test]
+    fn fill_area_finds_a_narrow_ring_and_a_small_box_across_an_arc() {
+        let fill = FillArea::of(&hatch_of_circles(&[(Vec2::ZERO, 10_000.0), (Vec2::ZERO, 9998.0)]));
+        let around = |radius: f64, angle: f64, half: f64| {
+            let (c, h) = (Vec2::polar(Vec2::ZERO, radius, angle), Vec2::new(half, half));
+            Bounds2 { min: c - h, max: c + h }
+        };
+        for angle in [0.0, 0.3, 2.0, 4.5] {
+            assert!(fill.reaches(&around(10_000.0, angle, 50.0)), "over the ring at {angle}");
+            // Small, centred outside the fill and across one of its circles.
+            assert!(fill.reaches(&around(10_000.02, angle, 0.1)), "across the outer circle at {angle}");
+            assert!(fill.reaches(&around(9997.98, angle, 0.1)), "across the inner circle at {angle}");
+            assert!(!fill.reaches(&around(10_000.5, angle, 0.1)), "outside at {angle}");
+            assert!(!fill.reaches(&around(9997.5, angle, 0.1)), "in the hole at {angle}");
+        }
     }
 
     #[test]
