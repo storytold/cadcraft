@@ -85,6 +85,8 @@ impl Session {
         // The drawing this edit started from, so a command that has not changed the drawing yet
         // does not later record this step as its own when it is cancelled.
         let started = before.as_ref().map(|(doc, _, uid)| (Arc::clone(doc), *uid));
+        let started_for_outer = started.clone();
+        let edited_uid = started.as_ref().map(|(_, uid)| *uid);
         // This command already changed the drawing. Park that baseline under the new edit, or
         // finishing would undo both as one step.
         let parked = (!grouped && spec.undoable)
@@ -133,6 +135,20 @@ impl Session {
             // The undo baseline follows this edit. The drawing the command opened on stays put,
             // so the passes after it still see what it did before this edit.
             run.before = Arc::clone(&st.doc);
+        }
+        // A command a transparent one interrupts has not changed the drawing either, when its
+        // baseline is the drawing this edit started from: the edit is not its own.
+        if recorded
+            && let Some((doc, uid)) = started_for_outer
+            && let Some(outer) = self.suspended.as_mut()
+            && outer.doc_uid == uid
+            && Arc::ptr_eq(&outer.before, &doc)
+            && let Some(st) = self.docs.iter().find(|d| d.uid == uid)
+        {
+            outer.before = Arc::clone(&st.doc);
+        }
+        if recorded && let Some(uid) = edited_uid {
+            self.notify_doc_edited(uid);
         }
         if let Some(snap) = in_routine {
             self.lisp_record_step(snap);

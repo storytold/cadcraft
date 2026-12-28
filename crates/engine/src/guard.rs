@@ -232,6 +232,11 @@ impl Interactive for Guarded {
             self.broken.set(Some("panic in prompt"));
         }
     }
+    fn doc_edited(&mut self, s: &mut Session) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.doc_edited(s))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
+    }
     fn attribute_entry(&self) -> Option<crate::prompt::AttribEntry> {
         if self.broken.get().is_some() {
             return None;

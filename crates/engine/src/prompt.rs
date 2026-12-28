@@ -490,6 +490,10 @@ pub trait Interactive: Send {
     /// Show `chosen` (lower-case layer names; `None`: the drawing as it is) and the `held` layers,
     /// as LAYWALK's window sets them. Other commands ignore it.
     fn set_layer_walk(&mut self, _s: &mut Session, _chosen: Option<std::collections::HashSet<String>>, _held: std::collections::HashSet<String>) {}
+    /// A program's edit changed the drawing while the command waits, also while a transparent
+    /// command runs over it (LAYWALK drops the layers it had chosen that the drawing no longer has,
+    /// so a layer made later under the same name is not taken for them).
+    fn doc_edited(&mut self, _s: &mut Session) {}
     /// The attribute values the command waits for, all at once, when the UI should ask for them
     /// in the Edit Attributes dialog (INSERT with ATTDIA 1). Typed answers still work.
     fn attribute_entry(&self) -> Option<AttribEntry> {

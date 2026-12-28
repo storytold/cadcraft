@@ -319,6 +319,65 @@ fn previous_layer_does_not_go_to_a_new_layer_of_the_old_current_name() {
     assert!(d.layer("B").unwrap().visible());
 }
 
+/// A layer a program deletes while the walk waits is no longer chosen or held, and one made later
+/// under its name is another layer: Keep leaves it as it comes.
+#[test]
+fn a_layer_made_again_under_a_chosen_name_is_not_chosen() {
+    for held in [false, true] {
+        let mut s = session();
+        s.cmdline("LAYWALK").unwrap();
+        s.cmdline("B-TEXT").unwrap();
+        if held {
+            s.cmdline("H").unwrap();
+            s.cmdline("0").unwrap();
+        } else {
+            s.cmdline("0,B-TEXT").unwrap();
+        }
+        s.execute("layer.delete", &json!({ "name": "B-TEXT" })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B-TEXT" })).unwrap();
+        assert_eq!(shown(&s), ["0"], "held: {held}");
+        s.cmdline("K").unwrap();
+        assert_eq!(visible(&doc(&s)), ["0"], "held: {held}");
+        assert!(!doc(&s).layer("B-TEXT").unwrap().on, "held: {held}");
+    }
+}
+
+/// A program's edit while a transparent command has the walk waiting is not the walk's: Keep after
+/// it is one undo step of its own.
+#[test]
+fn an_edit_while_a_transparent_command_runs_is_not_the_walks() {
+    let mut s = session();
+    let undo = s.state().unwrap().undo.len();
+    let on = visible(&doc(&s)).len();
+    s.cmdline("LAYWALK").unwrap();
+    s.cmdline("'ZOOM").unwrap();
+    s.execute("layer.new", &json!({ "name": "C-NEW" })).unwrap();
+    for t in ["W", "-5,-5", "15,15"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("laywalk"));
+    s.cmdline("0").unwrap();
+    s.cmdline("K").unwrap();
+    assert_eq!(s.state().unwrap().undo.len(), undo + 2);
+    s.undo().unwrap();
+    assert_eq!(visible(&doc(&s)).len(), on + 1);
+    assert!(doc(&s).layer("C-NEW").is_some());
+}
+
+/// Previous Layer keeps the current layer in view when it is the layer that was current and was off
+/// before Keep turned it on.
+#[test]
+fn previous_layer_keeps_a_current_layer_that_was_off_in_view() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "X", "current": true })).unwrap();
+    s.execute("layer.set", &json!({ "name": "X", "on": false })).unwrap();
+    s.execute("laywalk", &json!({ "layers": ["X"] })).unwrap();
+    assert!(doc(&s).layer("X").unwrap().visible());
+    s.execute("layerp", &json!({})).unwrap();
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "X");
+    assert!(doc(&s).layer("X").unwrap().visible());
+}
+
 /// A name can start with a space; typed after a comma, a space is only between names.
 #[test]
 fn a_name_is_looked_up_as_it_is_first() {

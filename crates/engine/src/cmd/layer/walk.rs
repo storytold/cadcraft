@@ -425,4 +425,17 @@ impl Interactive for Walk {
     fn set_layer_walk(&mut self, s: &mut Session, chosen: Option<HashSet<String>>, held: HashSet<String>) {
         self.choose(s, chosen, held);
     }
+
+    /// A layer a program deleted or renamed leaves the choice, so one made later under its name is
+    /// another layer and is not shown or kept unless it is chosen again.
+    fn doc_edited(&mut self, s: &mut Session) {
+        let Some(layers) = self.layers(s) else { return };
+        let keys: HashSet<String> = layers.iter().map(WalkLayer::key).collect();
+        let kept = |set: &HashSet<String>| set.iter().filter(|k| keys.contains(*k)).cloned().collect::<HashSet<String>>();
+        let chosen = self.chosen.as_ref().map(kept);
+        let held = kept(&self.held);
+        if chosen.as_ref().map_or(0, HashSet::len) != self.chosen.as_ref().map_or(0, HashSet::len) || held.len() != self.held.len() {
+            self.choose(s, chosen, held);
+        }
+    }
 }
