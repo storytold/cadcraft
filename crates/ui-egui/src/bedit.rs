@@ -121,12 +121,15 @@ fn preview(app: &mut CadApp, name: &str) -> Option<Arc<DisplayList>> {
     }
     // The drawing itself shows its model space.
     let entities = if name.eq_ignore_ascii_case(CURRENT_DRAWING) { &st.doc.model } else { &st.doc.block(name)?.entities };
-    let rough = cadcraft_render::build_entities(&st.doc, entities.iter().map(|e| e.as_ref()), &cadcraft_render::Options::default());
+    // As the block editor shows them, in model space.
+    let build = |opts: &cadcraft_render::Options| {
+        cadcraft_render::build_entities_in(&st.doc, &cadcraft_doc::Space::Model, entities.iter().map(|e| e.as_ref()), opts)
+    };
+    let rough = build(&cadcraft_render::Options::default());
     let size = rough.bounds.width().max(rough.bounds.height());
     // About half a pixel of the preview's 200 points.
     let opts = cadcraft_render::Options { tolerance: (size / 400.0).max(1e-9), ..Default::default() };
-    let list =
-        Arc::new(if rough.bounds.is_empty() { rough } else { cadcraft_render::build_entities(&st.doc, entities.iter().map(|e| e.as_ref()), &opts) });
+    let list = Arc::new(if rough.bounds.is_empty() { rough } else { build(&opts) });
     app.bedit.preview = Some((key, list.clone()));
     Some(list)
 }

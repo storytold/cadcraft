@@ -148,6 +148,33 @@ fn anno_others_follow_a_viewport_zoom() {
     assert_ne!(others.key, before);
 }
 
+/// The faded other scales of a selected annotative block have the dashes model space draws, which
+/// MSLTSCALE scales by the current annotation scale.
+#[test]
+fn anno_others_have_the_linetype_scale_of_model_space() {
+    use serde_json::json;
+    let mut s = cadcraft_engine::Session::new();
+    let d = s.doc_mut().unwrap();
+    d.linetypes.retain(|l| l.name != "DASHED");
+    d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|l| l.name == "DASHED"));
+    let common = cadcraft_doc::Common { linetype: "DASHED".into(), ..Default::default() };
+    let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(1000.0, 0.0, 0.0) };
+    let h = d.add(&cadcraft_doc::Space::Model, common, cadcraft_doc::EntityKind::Line(line)).unwrap();
+    s.execute("block", &json!({ "name": "TAG", "base": [0, 0], "handles": [h.hex()], "annotative": true })).unwrap();
+    let ins = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("objectscale", &json!({ "handles": [ins], "add": "1:50" })).unwrap();
+    s.execute("select", &json!({ "handles": [ins] })).unwrap();
+    let d = s.doc_mut().unwrap();
+    d.header.set_str("CANNOSCALE", "1:50");
+    d.header.set_i64("MSLTSCALE", 1);
+    let sel = s.selection();
+    // The copy at 1:1, with the pattern's 0.5 dash 50 times as long.
+    let mut others = AnnoOthers::default();
+    let list = others.update(&s, &sel, 1.0);
+    let dash = list.prims.iter().map(|p| list.points(p).windows(2).map(|w| w[0].dist(w[1])).sum::<f64>()).fold(0.0, f64::max);
+    assert!((dash - 25.0).abs() < 1e-6, "dash {dash}");
+}
+
 /// A dragged object keeps its transparency in the GPU preview when TRANSPARENCYDISPLAY is
 /// on, and is opaque when it is off.
 #[test]
@@ -163,7 +190,7 @@ fn dragged_objects_keep_their_transparency() {
     // One canvas across the toggle: the cached drag mesh must be rebuilt.
     let mut c = CanvasState::default();
     let mut alpha = |transparency: bool| {
-        draw_drag_gpu(&mut c, &painter, &xf, &d, &drag, (&[], 0), Rgb(0, 0, 0), transparency);
+        draw_drag_gpu(&mut c, &painter, &xf, (&d, &cadcraft_doc::Space::Model), &drag, (&[], 0), Rgb(0, 0, 0), transparency);
         let mesh = c.drag_slot.lock().unwrap().take().unwrap();
         // The first line vertex's colour alpha (after its 2 × f32 position).
         mesh.lines[11]
@@ -193,7 +220,7 @@ fn rebuilt_previews_stay_opaque_on_a_transparent_current_layer() {
     // Built with transparency, the preview would take CLAYER's 40 %.
     let with = cadcraft_render::build_entities(doc, ents.iter(), &cadcraft_render::Options { transparency: true, ..preview_options(1.0) });
     assert!(with.prims.iter().all(|p| p.transparency == 40));
-    let list = rebuilt_preview(doc, ents.iter(), 1.0);
+    let list = rebuilt_preview((doc, &cadcraft_doc::Space::Model), ents.iter(), 1.0);
     assert!(!list.prims.is_empty() && list.prims.iter().all(|p| p.transparency == 0));
     s.cancel();
     // MOVE's base-to-cursor rubber band (a drag extra).
@@ -204,7 +231,7 @@ fn rebuilt_previews_stay_opaque_on_a_transparent_current_layer() {
     s.cmdline("0,0").unwrap();
     let (_, extra) = s.drag(Vec2::new(4.0, 4.0)).unwrap();
     assert!(!extra.is_empty());
-    let list = rebuilt_preview(s.doc().unwrap(), extra.iter(), 1.0);
+    let list = rebuilt_preview((s.doc().unwrap(), &cadcraft_doc::Space::Model), extra.iter(), 1.0);
     assert!(!list.prims.is_empty() && list.prims.iter().all(|p| p.transparency == 0));
 }
 
