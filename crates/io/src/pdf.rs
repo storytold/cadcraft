@@ -1448,8 +1448,8 @@ fn krilla_failure(e: KrillaError) -> Failure {
 }
 
 /// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
-/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, styles and
-/// `LWDEFAULT` are all scanned, so the view margin follows the drawing's own lineweights rather
+/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, the lineweights
+/// layout viewports set for layers, styles and `LWDEFAULT` are all scanned, so the view margin follows the drawing's own lineweights rather
 /// than one fixed width; pen-style fills use this full width even though PDF strokes are clamped
 /// separately by [`stroke_width_pt`] at [`MAX_STROKE_PT`].
 fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadcraft_doc::PlotStyleTable>) -> f64 {
@@ -1465,6 +1465,10 @@ fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadc
         if let cadcraft_doc::Lineweight::Mm100(v) = l.lineweight {
             max = max.max(f64::from(v) / 100.0);
         }
+    }
+    // A layout viewport can give a layer a lineweight of its own, wider than the layer's.
+    if let Some(w) = cadcraft_doc::vp_layers::widest_lineweight_override(d) {
+        max = max.max(f64::from(w) / 100.0);
     }
     if let Some(t) = table {
         for s in &t.styles {
@@ -2360,6 +2364,26 @@ mod saved_setup_tests {
         assert!((max_plotted_lineweight_mm(&d, true, None) - 5.0).abs() < 1e-12);
         d.layers[0].lineweight = Lineweight::Mm100(10000);
         assert!((max_plotted_lineweight_mm(&d, true, None) - 100.0).abs() < 1e-12);
+    }
+
+    /// A layer lineweight a layout viewport overrides widens the hatch-generation margin too: the
+    /// layer's own and the entities' lineweights alone would leave a thick line's edge ink out.
+    #[test]
+    fn the_widest_plotted_lineweight_counts_viewport_layer_overrides() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut d = Drawing::new_metric();
+        let raw = |code, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        let [dictionary, record, owner, viewport] = std::array::from_fn(|_| d.new_handle());
+        let kept = std::sync::Arc::make_mut(&mut d.foreign);
+        let role = ("LAYER".to_string(), "0".to_string());
+        kept.records.insert(role.clone(), ForeignExtra { xdict: Some(dictionary), ..ForeignExtra::default() });
+        kept.targets.insert(owner, role);
+        let tags = vec![raw(5, &dictionary.hex()), raw(3, "ADSK_XREC_LAYER_LINEWT_OVR"), raw(360, &record.hex())];
+        kept.objects.push(ForeignObject { handle: dictionary, kind: "DICTIONARY".into(), tags });
+        let tags = vec![raw(5, &record.hex()), raw(102, "{ADSK_LYR_LINEWT_OVERRIDE"), raw(335, &viewport.hex()), raw(91, "211"), raw(102, "}")];
+        kept.objects.push(ForeignObject { handle: record, kind: "XRECORD".into(), tags });
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 2.11).abs() < 1e-12, "the viewport's wider lineweight");
+        assert_eq!(max_plotted_lineweight_mm(&d, false, None), 0.0, "lineweights off");
     }
 
     /// An explicit `scale` beats a saved scale to fit, in the PDF as in the preview.
