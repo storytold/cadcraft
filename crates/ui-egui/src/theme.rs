@@ -391,13 +391,66 @@ fn web_ui_fonts<'a>(
 /// Monospace keeps Hack first, followed by the same system face.
 fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
     #[cfg(target_arch = "wasm32")]
-    let mut stack = web_ui_fonts(language, cadcraft_fonts::SERVED_FONTS, WEB_FONT_FETCHER.get().cloned()).stack();
+    let stack = web_ui_fonts(language, cadcraft_fonts::SERVED_FONTS, WEB_FONT_FETCHER.get().cloned()).stack();
     #[cfg(not(target_arch = "wasm32"))]
-    let mut stack = ui_fonts().ui_language(language).stack();
+    let stack = ui_fonts().ui_language(language).stack();
+    #[cfg(not(target_arch = "wasm32"))]
+    let installed_han = installed_han_face(language);
+    #[cfg(target_arch = "wasm32")]
+    let installed_han = None;
+    finish_font_stack(stack, language, installed_han, &embedded_han_faces())
+}
+
+/// The names, in the stack, of the embedded faces that draw Han characters (the Japanese faces are
+/// tagged `Jpan`, which craft-ui treats as covering Han).
+fn embedded_han_faces() -> Vec<String> {
+    cadcraft_fonts::CRAFT_FONTS
+        .iter()
+        .filter(|f| f.scripts.iter().any(|s| matches!(*s, "Jpan" | "Hans" | "Hant" | "Hant-HK")))
+        .map(|f| format!("{} {}", f.family, f.style))
+        .collect()
+}
+
+/// The installed Chinese face for the zh and zh-TW interfaces, none for the others: the face
+/// [`cjk_face_for`] picks (the right one of a collection), read once.
+#[cfg(not(target_arch = "wasm32"))]
+fn installed_han_face(language: &str) -> Option<egui::FontData> {
+    if !language.starts_with("zh") {
+        return None;
+    }
+    cjk_face_for(language).map(|face| egui::FontData::from_blob(face.bytes.clone(), face.index))
+}
+
+/// The rest of [`build_font_stack`] on a stack `craft-ui` built from the embedded faces:
+/// `installed_han` is the installed Chinese face for `language`, when there is one, and
+/// `embedded_han` the names of the embedded faces that also draw Han. Split out so a test can give
+/// it synthetic embedded and installed faces.
+fn finish_font_stack(
+    mut stack: craft_ui::fonts::Stack,
+    language: &str,
+    installed_han: Option<egui::FontData>,
+    embedded_han: &[String],
+) -> craft_ui::fonts::Stack {
     let defaults = craft_ui::fonts::deflated_default_definitions();
     let proportional = craft_ui::fonts::FontRef::proportional();
     let monospace = craft_ui::fonts::FontRef::monospace();
 
+    // The Chinese interfaces draw Han with the installed Chinese face, not the embedded Japanese
+    // ones: egui only asks the on-demand loader for a character no face of the chain has, and the
+    // Japanese faces have most of them. It goes ahead of the first embedded face that draws Han, so
+    // the Latin faces before them still draw Latin. Without an embedded Han face nothing is
+    // inserted: the loader then supplies the Han characters itself.
+    if language.starts_with("zh")
+        && let Some(mut data) = installed_han
+    {
+        // Like the loader's faces: Han sits on the Latin baseline.
+        data.tweak.set_baseline_fallback(true);
+        for family in [&proportional, &monospace] {
+            if let Some(at) = stack.chain(family).iter().position(|name| embedded_han.contains(name)) {
+                stack.insert(family, at, "system-han", data.clone());
+            }
+        }
+    }
     // Append cross-family fallbacks for shortcut symbols (⇧) and Greek (Δ).
     if let Some(hack) = defaults.font_data.get("Hack") {
         stack.insert(&proportional, usize::MAX, "Hack", (**hack).clone());
@@ -1299,6 +1352,11 @@ pub fn apply(ctx: &egui::Context, theme: Theme, follow_system: bool) {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../fonts/tests/support/sfnt.rs"]
+mod sfnt_support;
+
+#[cfg(test)]
 mod tests {
 
     /// An empty font file found first doesn't hide a readable one after it: the CJK, Arabic and
@@ -1832,6 +1890,107 @@ mod tests {
         ] {
             let downloads = stack.downloads_for(&prop, sample);
             assert!(downloads.iter().any(|f| f.family == expected), "Indic U+{:04X} did not resolve to {expected}: {downloads:?}", sample as u32);
+        }
+    }
+    /// Han characters that a Japanese face and a Chinese face both draw, in code point order.
+    const SHARED_HAN: [char; 4] = ['\u{5236}', '\u{5716}', '\u{590D}', '\u{5C64}'];
+
+    /// A synthetic font with one square glyph per character of [`SHARED_HAN`], named `family`.
+    fn han_font(family: &str) -> Vec<u8> {
+        use super::sfnt_support as sfnt;
+        let square = vec![(0, 0), (100, 0), (100, 100), (0, 100)];
+        let mut glyphs = vec![sfnt::notdef()];
+        let mut cmap = Vec::new();
+        for (index, c) in SHARED_HAN.iter().enumerate() {
+            glyphs.push(sfnt::glyph(std::slice::from_ref(&square)));
+            cmap.push((*c as u16, *c as u16, (index as i32 + 1 - *c as i32) as i16));
+        }
+        sfnt::bytes(&sfnt::Sfnt {
+            glyphs: &glyphs,
+            cmap: &cmap,
+            advance: 1000,
+            lsb: 0,
+            metrics: glyphs.len(),
+            fs_type: 0,
+            ink_box: [0, 0, 100, 100],
+            family: Some(family),
+        })
+    }
+
+    /// The interface font stack for `language` in a build that embedded a Japanese face (as the
+    /// release builds do: BIZ UDPGothic) and on a computer with a Chinese face installed. Both are
+    /// synthetic and draw the same Han characters, so the stack's order alone decides which one
+    /// draws them. `with_installed` leaves the installed face out.
+    fn stack_with_embedded_japanese(language: &str, with_installed: bool) -> craft_ui::fonts::Stack {
+        let japanese: &'static [u8] = Box::leak(han_font("BIZ UDPGothic").into_boxed_slice());
+        let embedded = craft_ui::fonts::EmbeddedFace::new("BIZ UDPGothic", "Regular", &["Jpan", "Latn"], japanese);
+        let stack = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts).craft_faces(&[embedded]).ui_language(language).stack();
+        let installed = with_installed.then(|| egui::FontData::from_owned(han_font("Installed Chinese")));
+        super::finish_font_stack(stack, language, installed, &["BIZ UDPGothic Regular".to_owned()])
+    }
+
+    /// The face that draws `c` first in `family` once `stack` is installed on a headless context.
+    fn first_face_for(stack: &craft_ui::fonts::Stack, family: &egui::FontFamily, c: char) -> Option<String> {
+        let ctx = egui::Context::default();
+        stack.install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        ctx.fonts_mut(|view| view.characters(family).get(&c).and_then(|names| names.first().cloned()))
+    }
+
+    /// With craft-fonts embedded, the Japanese faces also draw Han. A Chinese interface must still
+    /// draw its Han characters with the installed Chinese face, as it did before the on-demand
+    /// loader (#3886): the loader only supplies characters no face of the stack has, and the
+    /// Japanese faces have most of them.
+    #[test]
+    fn an_installed_chinese_font_precedes_embedded_japanese_faces() {
+        // Every language and family is checked, so a failure reports all of them.
+        let mut wrong = Vec::new();
+        for language in ["zh-TW", "zh"] {
+            let stack = stack_with_embedded_japanese(language, true);
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                for c in SHARED_HAN {
+                    let first = first_face_for(&stack, &family, c);
+                    if first.as_deref() != Some("system-han") {
+                        wrong.push(format!("{language} {family:?} U+{:04X}: first face is {first:?}", c as u32));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "the installed Chinese face is not first:\n{}", wrong.join("\n"));
+
+        // It sits on the Latin baseline, as the faces the on-demand loader adds do.
+        let definitions = stack_with_embedded_japanese("zh", true).flat_definitions();
+        let tweak = &definitions.font_data["system-han"].tweak;
+        assert!(matches!(tweak.fallback_align, egui::epaint::text::FallbackAlign::Baseline), "{:?}", tweak.fallback_align);
+    }
+
+    /// The other interfaces keep the order they have: an installed Chinese face is not put before the
+    /// embedded face for them, so Japanese keeps BIZ UDPGothic first.
+    #[test]
+    fn languages_other_than_chinese_keep_their_embedded_face_first() {
+        for language in crate::i18n::LANGUAGES.iter().map(|entry| entry.code).filter(|code| !code.starts_with("zh")) {
+            let without = stack_with_embedded_japanese(language, false);
+            let with = stack_with_embedded_japanese(language, true);
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                for c in SHARED_HAN {
+                    let expected = first_face_for(&without, &family, c);
+                    assert!(expected.is_some(), "{language} {family:?} U+{:04X}: no face draws it", c as u32);
+                    assert_eq!(first_face_for(&with, &family, c), expected, "{language} {family:?} U+{:04X}", c as u32);
+                }
+            }
+        }
+    }
+
+    /// With no embedded face that draws Han (a build without craft-fonts), the installed face is not
+    /// added to the chain: the on-demand loader supplies the Han characters.
+    #[test]
+    fn no_installed_face_is_added_when_no_embedded_face_draws_han() {
+        let stack = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts).ui_language("zh").stack();
+        let installed = Some(egui::FontData::from_owned(han_font("Installed Chinese")));
+        let stack = super::finish_font_stack(stack, "zh", installed, &[]);
+        for family in [craft_ui::fonts::FontRef::proportional(), craft_ui::fonts::FontRef::monospace()] {
+            assert!(!stack.chain(&family).iter().any(|name| name == "system-han"));
         }
     }
 }
