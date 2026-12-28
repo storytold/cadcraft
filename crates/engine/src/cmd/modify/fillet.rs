@@ -331,8 +331,8 @@ impl FilletM {
         if doc.space_of(first)? != s.space() || crate::cmd::curves::is_locked(s, first) || crate::cmd::curves::is_locked(s, second) {
             return None;
         }
-        let (one, two) = (&doc.entity(first)?.kind, &doc.entity(second)?.kind);
-        if first == second && !matches!(one, EntityKind::LwPolyline(_)) {
+        let (one, two) = (doc.entity(first)?, doc.entity(second)?);
+        if first == second && !matches!(one.kind, EntityKind::LwPolyline(_)) {
             return None;
         }
         let (radius, cut, trim) = self.settings(s).ok()?;
@@ -344,7 +344,7 @@ impl FilletM {
         while let Some(h) = d.model.last().map(|e| e.handle) {
             d.model.remove(h)?;
         }
-        let mut copy = |k: &EntityKind| match k {
+        let mut copy = |e: &Entity| match &e.kind {
             EntityKind::Line(_)
             | EntityKind::XLine(_)
             | EntityKind::Ray(_)
@@ -352,7 +352,11 @@ impl FilletM {
             | EntityKind::Arc(_)
             | EntityKind::Circle(_)
             | EntityKind::Ellipse(_)
-            | EntityKind::Spline(_) => d.add(&cadcraft_doc::Space::Model, Default::default(), k.clone()).ok(),
+            | EntityKind::Spline(_) => {
+                // A polyline's elevation is measured along its extrusion.
+                let common = cadcraft_doc::Common { extrusion: e.common.extrusion, ..Default::default() };
+                d.add(&cadcraft_doc::Space::Model, common, e.kind.clone()).ok()
+            }
             _ => None,
         };
         let a = copy(one)?;
@@ -360,7 +364,7 @@ impl FilletM {
         fillet_corner(work, a, p, b, cursor, radius, cut, trim).ok()?;
         // No trim leaves both inputs untouched. Parallel lines can also keep
         // one of the originals. Draw just what changes and the new corner.
-        let changed = work.doc().ok()?.model.iter().filter(|e| (e.handle != a || e.kind != *one) && (e.handle != b || e.kind != *two));
+        let changed = work.doc().ok()?.model.iter().filter(|e| (e.handle != a || e.kind != one.kind) && (e.handle != b || e.kind != two.kind));
         Some(changed.map(|e| e.kind.clone()).collect())
     }
 
