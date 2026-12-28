@@ -82,6 +82,8 @@ pub struct MTextLayout {
     pub bounds: Bounds2,
     /// How far the baseline of the first line is below the top: the height of the tallest text in it.
     pub first_line_height: f64,
+    /// Start of the first baseline in drawing coordinates, after alignment and rotation.
+    pub first_line_start: Vec2,
     /// The box of each column, in the order the text flows through them, measured like `bounds`
     /// but without the gutters and to each column's own height. One column: `bounds`.
     pub column_bounds: Vec<Bounds2>,
@@ -1223,12 +1225,16 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     let xf = |q: Vec2| insert + q.rotate(rotation);
     let mut out = MTextLayout { lines: lines.iter().map(|l| l.text.clone()).collect(), ..Default::default() };
     let mut allowance = Allowance::new();
-    for (l, base_y) in lines.iter().zip(baselines) {
+    for (i, (l, base_y)) in lines.iter().zip(baselines).enumerate() {
         let x0 = match col {
             0 => 0.0,
             1 => -l.width / 2.0,
             _ => -l.width,
         };
+        let off = Vec2::new(x0, top + base_y);
+        if i == 0 {
+            out.first_line_start = xf(off);
+        }
         for it in &l.items {
             let Some(sg) = &it.seg else { continue };
             let fm = fmt(it.fmt);
@@ -1241,7 +1247,6 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
                 out.truncated = true;
                 continue;
             }
-            let off = Vec2::new(x0, top + base_y);
             sh.map(|q| xf(q + off));
             match out.pieces.last_mut() {
                 Some(pc) if pc.color == fm.color => pc.shaped.extend(sh),

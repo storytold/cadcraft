@@ -273,6 +273,17 @@ fn a_text_above_an_upside_down_one_comes_first() {
     assert!(upper.is_some() && upper < upside, "{got}");
 }
 
+#[test]
+fn wide_mtext_sorts_by_the_start_of_its_first_line() {
+    for (justify, at, contents) in [("BC", 15, "ab"), ("BR", 15, "ab"), ("BL", 0, "\\pqc;ab"), ("BL", 0, "\\pqr;ab"), ("BL", 0, "\\pxl10;ab")] {
+        let mut s = Session::new();
+        let m = s.execute("mtext", &json!({"at": [at, 9], "width": 30, "height": 1, "justify": justify, "text": contents})).unwrap();
+        let x = s.execute("text", &json!({"at": [5, 9], "height": 1, "text": "x"})).unwrap();
+        s.execute("txt2mtxt", &json!({"handles": [m["handle"], x["handle"]]})).unwrap();
+        assert_eq!(mtexts(&s)[0].1.contents, format!("x\\P{contents}"), "{justify}");
+    }
+}
+
 /// An MTEXT is ordered by its first line, whichever corner it is attached by.
 #[test]
 fn an_mtext_is_on_the_line_of_the_text_beside_its_first_line() {

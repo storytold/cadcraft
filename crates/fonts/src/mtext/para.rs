@@ -760,7 +760,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let xf = |point: Vec2| insert + point.rotate(rotation);
     let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), ..Default::default() };
     let mut allowance = super::Allowance::new();
-    for (line, (column, base_y)) in lines.iter().zip(placed) {
+    for (i, (line, (column, base_y))) in lines.iter().zip(placed).enumerate() {
         let pp = paragraphs.props(line.para);
         let slot = if reversed { n_cols.saturating_sub(1).saturating_sub(column) } else { column };
         let col_x = box_x0 + slot as f64 * (col_w + gutter);
@@ -778,6 +778,11 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
             _ if spread => (0.0, free / line.gaps as f64),
             _ => (0.0, 0.0),
         };
+        let offset = |gap: usize| Vec2::new(col_x + shift + per_gap * gap as f64, top + base_y);
+        if i == 0 {
+            let start = line.items.first().map_or_else(|| offset(0), |item| offset(item.gap) + Vec2::new(item.x, 0.0));
+            out.first_line_start = xf(start);
+        }
         for item in &line.items {
             let fm = fmt(item.fmt);
             if !allowance.left() {
@@ -789,7 +794,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
                 out.truncated = true;
                 continue;
             }
-            let off = Vec2::new(col_x + shift + per_gap * item.gap as f64, top + base_y);
+            let off = offset(item.gap);
             sh.map(|point| xf(point + off));
             match out.pieces.last_mut() {
                 Some(pc) if pc.color == fm.color => pc.shaped.extend(sh),

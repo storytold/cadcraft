@@ -140,14 +140,10 @@ pub(super) fn text_drawn(d: &Drawing, t: &Text) -> (Vec2, f64, f64) {
     (f.start, f.height, f.rot)
 }
 
-/// Where the baseline of the first line of `m` starts, whatever corner it is attached by, and the
-/// height of that line, which can have a height code of its own: it is that far below the top left.
+/// The first baseline starts inside the frame for a short centred or right-aligned line.
 pub(super) fn mtext_start(d: &Drawing, m: &MText) -> (Vec2, f64) {
-    let probe = MText { insert: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), rotation: 0.0, ..m.clone() };
-    let laid = cadcraft_render::layout_mtext_entity(d, &probe);
-    let line = laid.first_line_height;
-    let start = Vec2::new(laid.bounds.min.x, laid.bounds.max.y - line);
-    (m.insert.xy() + start.rotate(m.rotation), line)
+    let laid = cadcraft_render::layout_mtext_entity(d, m);
+    (laid.first_line_start, laid.first_line_height)
 }
 
 /// Where the text would be placed by justification `to` (not aligned or fit) for it to draw
