@@ -343,6 +343,64 @@ fn plain_title_and_header_in_older_cadcraft_files_remain_implicit() {
     assert_eq!(read.cell_style(CellStyle::HEADER).text_height, st.cell_style(CellStyle::TITLE).text_height);
 }
 
+/// The groups of the table style `name` in the file of `d`, whose styles are written in order.
+fn style_tags<'a>(tags: &'a mut [craft_dxf::Tag], d: &Drawing, name: &str) -> &'a mut [craft_dxf::Tag] {
+    let at = d.table_styles.iter().position(|s| s.name == name).unwrap();
+    let mut styles = tags.split_mut(|t| t.code == 0).filter(|r| r.iter().any(|t| t.code == 100 && t.str() == "AcDbTableStyle"));
+    styles.nth(at).unwrap()
+}
+
+/// The file of `d` with its table style `name` as older CADCraft versions wrote it: the header's
+/// groups before the title's, and no mark of the order.
+fn older_dxf(d: &Drawing, name: &str) -> Vec<craft_dxf::Tag> {
+    let mut tags = craft_dxf::parse(&cadcraft_io::write(d, "t.dxf").unwrap()).unwrap();
+    let style = style_tags(&mut tags, d, name);
+    let starts: Vec<usize> = (0..style.len()).filter(|i| style[*i].code == 7).collect();
+    let [_, title, header] = starts[..] else { panic!("{} cell types", starts.len()) };
+    style[title..header + (header - title)].rotate_left(header - title);
+    tags.retain(|t| !(t.code == 1000 && t.str() == "TITLEFIRST"));
+    tags
+}
+
+/// The groups of an older file are read in its order when its cell styles can't be (#5231).
+#[test]
+fn an_older_file_with_damaged_cell_styles_keeps_its_title_and_header() {
+    let (mut d, _) = sample();
+    let st = d.table_styles.iter_mut().find(|s| s.name == "Costs").unwrap();
+    st.set_cell_style(CellStyle { text_height: 0.5, align: 4, ..st.cell_style(CellStyle::TITLE) });
+    let st = st.clone();
+    let current = craft_dxf::parse(&cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    for (tags, file) in [(older_dxf(&d, "Costs"), "older"), (current, "current")] {
+        let damaged = craft_dxf::write_ascii(&tags).replace("{\"v\":1,", "{\"v\":1;");
+        let back = cadcraft_io::read_dxf(damaged.as_bytes()).unwrap();
+        let read = back.table_styles.iter().find(|s| s.name == "Costs").unwrap();
+        assert!(!read.has_cell_style("Totals"), "{file}: the cell styles were still read");
+        for kind in [CellStyle::TITLE, CellStyle::HEADER] {
+            let look = |s: &TableStyle| {
+                let c = s.cell_style(kind);
+                (c.text_height, c.align, c.fill, c.text_color, c.borders)
+            };
+            assert_eq!(look(read), look(&st), "{file}: {kind}");
+        }
+    }
+}
+
+/// A plain style of an older file that another program changed since still has its rows in the
+/// older order: the change stays on its row, and the other row stays implicit (#5231).
+#[test]
+fn a_plain_style_of_an_older_file_keeps_a_later_change_on_its_row() {
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "NOTES".into(), ..Default::default() });
+    let st = d.table_styles.iter().find(|s| s.name == "Standard").unwrap();
+    let mut tags = older_dxf(&d, "Standard");
+    let style = style_tags(&mut tags, &d, "Standard");
+    *style.iter_mut().filter(|t| t.code == 7).nth(2).unwrap() = craft_dxf::Tag::s(7, "NOTES");
+    let back = cadcraft_io::read_dxf(craft_dxf::write_ascii(&tags).as_bytes()).unwrap();
+    let read = back.table_styles.iter().find(|s| s.name == "Standard").unwrap();
+    let title = CellStyle { text_style: "NOTES".into(), ..st.cell_style(CellStyle::TITLE) };
+    assert_eq!(read.cell_styles, [title]);
+}
+
 #[test]
 fn documented_groups_carry_the_builtin_styles() {
     let (d, _) = sample();
