@@ -243,6 +243,8 @@ fn services() -> Services {
         start_pick: None,
         // APPLOAD: AutoLISP routines only, starting where the last one was loaded from.
         pick_lisp: Some(Box::new(|dir: &str| file_dialog(&Pick::Lisp(dir.into())).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        // IMAGEATTACH: raster images.
+        pick_image: Some(Box::new(|| file_dialog(&Pick::Image).pick_file().map(|p| p.to_string_lossy().to_string()))),
         no_file_system: false,
         pick_pgp: Some(Box::new(|dir: Option<&str>| {
             file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
@@ -292,6 +294,10 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
         }
         Pick::Lisp(_) => vec![(i18n::t("AutoLISP (LSP)"), vec!["lsp"]), (i18n::t("All files"), vec!["*"])],
         Pick::Pgp(_) => vec![(i18n::t("Alias files (PGP)"), vec!["pgp"])],
+        Pick::Image => vec![
+            (i18n::t("Raster images (PNG, JPEG, BMP, TIFF)"), vec!["png", "jpg", "jpeg", "bmp", "tif", "tiff"]),
+            (i18n::t("All files"), vec!["*"]),
+        ],
     }
 }
 
@@ -793,6 +799,9 @@ fn main() -> eframe::Result {
                 app.ui = ui;
             }
             app.set_system_cursor_default(vars.system_cursor == Switch::On);
+            if vars.disable_updates == Switch::On {
+                app.disable_updates();
+            }
             // Native Wayland answers a clipboard request asynchronously; every other backend in the
             // next frame (egui-winit).
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -936,7 +945,8 @@ fn main() -> eframe::Result {
 /// a template that cannot be read leaves a blank drawing and says why. While a file named on the
 /// launch line is still being read, no template is read first: a slow template (a network path)
 /// would keep the window from appearing, and the file is the drawing the launch asked for. The
-/// blank drawing in the units the profile asks for (MEASUREINIT) stands in until it arrives.
+/// blank drawing in the units the profile asks for (MEASUREINIT) stands in until it arrives, and
+/// is closed then unless it was used.
 fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<String>) {
     if app.session.docs.is_empty()
         && !app.opening.busy()
@@ -951,6 +961,7 @@ fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<Stri
     if app.session.docs.is_empty() {
         let metric = app.session.settings.measureinit;
         app.session.new_drawing(metric);
+        app.mark_stand_in();
     }
 }
 
@@ -1183,5 +1194,136 @@ mod first_drawing_tests {
         first_drawing(&mut app, None);
         assert_eq!(app.session.docs.len(), 1, "a blank drawing when the template cannot be read");
         assert!(app.status.is_some(), "the unreadable template is reported");
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../crates/ui-egui/tests/support/temp_dir.rs"]
+mod temp_dir;
+
+/// The blank drawing that stands in while a launch file is read goes away once the file is open,
+/// unless it was used (#2148).
+#[cfg(test)]
+mod stand_in_tests {
+    use super::temp_dir::TempDir;
+    use super::{first_drawing, install_io};
+    use cadcraft_engine::{Session, View};
+    use cadcraft_ui_egui::{CadApp, Services};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    /// A folder of this test's own, removed when the test ends.
+    fn folder(tag: &str) -> TempDir {
+        TempDir::new(&format!("stand-in-{tag}"))
+    }
+
+    /// An empty DXF drawing on disk.
+    fn drawing_file(dir: &Path, name: &str) -> PathBuf {
+        install_io();
+        let path = dir.join(name);
+        let bytes = cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), &path).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// The app as a start with `file` leaves it before the read is taken in.
+    fn launched(file: &Path) -> CadApp {
+        let mut app = CadApp::new(Session::empty(), Services::default());
+        app.open_path(file);
+        first_drawing(&mut app, None);
+        assert_eq!(app.session.docs.len(), 1, "the stand-in");
+        app
+    }
+
+    fn finish(app: &mut CadApp) {
+        let started = Instant::now();
+        while app.opening.busy() && started.elapsed() < Duration::from_secs(30) {
+            app.finish_opening();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(!app.opening.busy(), "the read finishes");
+    }
+
+    fn paths(app: &CadApp) -> Vec<Option<String>> {
+        app.session.docs.iter().map(|d| d.path.clone()).collect()
+    }
+
+    #[test]
+    fn a_start_with_a_file_leaves_that_drawing_alone_in_the_window() {
+        let dir = folder("alone");
+        let file = drawing_file(&dir, "plan.dxf");
+        let lisp = dir.join("start.lsp");
+        std::fs::write(&lisp, "(command \"_.line\" \"0,0\" \"1,1\" \"\")").unwrap();
+        let mut app = launched(&file);
+        app.open_lisp_files_after_reads([lisp]);
+        finish(&mut app);
+        assert_eq!(paths(&app), [Some(file.to_string_lossy().into_owned())]);
+        assert_eq!(app.session.state().unwrap().doc.entity_count(), 1, "the launch LISP file ran in the file");
+    }
+
+    #[test]
+    fn a_stand_in_that_was_used_is_kept() {
+        let dir = folder("used");
+        let file = drawing_file(&dir, "plan.dxf");
+        let uses: [(&str, fn(&mut CadApp)); 8] = [
+            ("drawn in", |app| {
+                app.session.execute("line", &serde_json::json!({ "points": [[0, 0], [1, 1]] })).unwrap();
+            }),
+            ("a setting changed", |app| {
+                app.session.execute("layer.new", &serde_json::json!({ "name": "A" })).unwrap();
+            }),
+            ("LISP run in it", |app| {
+                app.session.execute("lisp", &serde_json::json!({ "code": "(setq a 1)" })).unwrap();
+            }),
+            ("a command waiting", |app| app.session.start("line").unwrap()),
+            ("the view changed", |app| {
+                let view = app.session.state().unwrap().view();
+                assert!(app.session.state_mut().unwrap().set_view(View { height: view.height * 2.0, ..view }));
+            }),
+            ("something typed", |app| app.cmd.buffer = "LI".into()),
+            ("a line entered", |app| app.cmd.history.push("(setq a 1)".into())),
+            ("a dialog open", |app| app.ui.dialog = Some("options".into())),
+        ];
+        for (what, use_it) in uses {
+            let mut app = launched(&file);
+            use_it(&mut app);
+            finish(&mut app);
+            assert_eq!(app.session.docs.len(), 2, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_stand_in_stays_when_the_read_fails_or_is_cancelled() {
+        let dir = folder("unread");
+        let file = drawing_file(&dir, "plan.dxf");
+        let missing = dir.join("missing.dxf");
+
+        let mut failed = launched(&missing);
+        finish(&mut failed);
+        assert_eq!(paths(&failed), [None], "nothing else is open");
+
+        let mut cancelled = launched(&file);
+        assert!(cancelled.cancel_opening());
+        assert_eq!(paths(&cancelled), [None]);
+
+        // A file opened later does not take it: it is an ordinary drawing by then.
+        for mut app in [failed, cancelled] {
+            app.open_path(&file);
+            finish(&mut app);
+            assert_eq!(app.session.docs.len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_drawing_made_with_new_is_kept_when_another_file_arrives() {
+        let dir = folder("new");
+        let first = drawing_file(&dir, "first.dxf");
+        let second = drawing_file(&dir, "second.dxf");
+        let mut app = launched(&first);
+        finish(&mut app);
+        app.session.execute("new", &serde_json::json!({})).unwrap();
+        app.open_path(&second);
+        finish(&mut app);
+        assert_eq!(app.session.docs.len(), 3);
     }
 }

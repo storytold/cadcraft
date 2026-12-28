@@ -2,6 +2,7 @@
 //! (TRIMEXTENDMODE), cutting/boundary edges, Fence, Crossing, Project (PROJMODE), Edge (EDGEMODE),
 //! eRase and Undo. The geometry of one trim or extend is in modify.rs.
 
+use crate::cmd::own_undo::OwnUndo;
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -405,7 +406,7 @@ pub(crate) struct TrimM {
     edges: Option<Vec<Handle>>,
     stage: Stage,
     /// The drawing before each trim, extend or erase, for Undo.
-    undo: Vec<Arc<Drawing>>,
+    undo: OwnUndo<()>,
     /// The edges of the object under the cursor, for the rollover highlight ([`CutCache`]).
     cut: RefCell<Option<CutCache>>,
 }
@@ -424,7 +425,7 @@ struct CutCache {
 
 impl TrimM {
     pub(crate) fn new(extend: bool) -> Self {
-        TrimM { extend, edges: None, stage: Stage::Pick, undo: Vec::new(), cut: RefCell::new(None) }
+        TrimM { extend, edges: None, stage: Stage::Pick, undo: OwnUndo::default(), cut: RefCell::new(None) }
     }
     /// What a click on `h` at `cursor` changes: the piece a trim removes (the whole object when a
     /// Quick-mode trim erases it), or the stretch an extend adds. `None` when the click would
@@ -486,7 +487,7 @@ impl TrimM {
         let before = s.state()?.doc.clone();
         let r = f(self, s);
         if !Arc::ptr_eq(&before, &s.state()?.doc) {
-            self.undo.push(before);
+            self.undo.push(before, ());
         }
         r
     }
@@ -542,6 +543,13 @@ impl TrimM {
 }
 
 impl Interactive for TrimM {
+    fn holds_point(&self) -> bool {
+        match &self.stage {
+            Stage::Fence(pts) => !pts.is_empty(),
+            Stage::QuickFence(_) | Stage::Crossing(Some(_)) => true,
+            _ => false,
+        }
+    }
     fn name(&self) -> &'static str {
         if self.extend { "EXTEND" } else { "TRIM" }
     }
@@ -618,6 +626,12 @@ impl Interactive for TrimM {
                 "No extend"
             }),
         }
+    }
+    fn before_input(&mut self, s: &Session) {
+        self.undo.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.undo.leave(s);
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         // The edges may change (picked again, Undo): gather them afresh for the highlight.
@@ -754,14 +768,10 @@ impl Interactive for TrimM {
                             self.stage = Stage::Erase(Vec::new());
                         }
                         "Undo" => match self.undo.pop() {
-                            Some(doc) => {
-                                // Settings changed meanwhile stay. The drawing put back is an
-                                // earlier one: names of INSERT records end with it.
-                                let header = s.doc()?.header.clone();
-                                s.state_mut()?.restore_drawing(doc);
-                                s.doc_mut()?.header = header;
+                            Ok((doc, ())) => {
+                                crate::cmd::own_undo::put_back(s, doc)?;
                             }
-                            None => s.echo("Nothing to undo."),
+                            Err(why) => s.echo(why),
                         },
                         _ => {}
                     }

@@ -5,7 +5,7 @@
 //! left of their extents and at the elevation of the first. Otherwise each TEXT becomes its own
 //! MTEXT, attached at the point it is justified by.
 
-use cadcraft_doc::{EntityKind, HAlign, Handle, MText, Text, VAlign, entity_bounds, mtext_literal};
+use cadcraft_doc::{EntityKind, HAlign, Handle, MText, Text, VAlign, frame_bounds, mtext_literal};
 use cadcraft_geom::Bounds2;
 use serde_json::{Value, json};
 
@@ -61,7 +61,7 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
             locked += 1;
             continue;
         }
-        items.push((*h, e.kind.clone(), entity_bounds(d, e, 0)));
+        items.push((*h, e.kind.clone(), frame_bounds(d, e)));
     }
     if !o.combine {
         let mut made = Vec::new();
