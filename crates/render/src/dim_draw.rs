@@ -259,17 +259,21 @@ pub(crate) fn dim_text_fill(b: &mut Builder, ctx: &Ctx, e: &Entity, style: &cadc
     }
 }
 
-/// A dimension block's text, or a line that is a segment of one of the text's marks in `g`
-/// (as the `*D` block writer splits them): where the background goes.
+/// A dimension block's text, or one of the text's marks in `g` as the `*D` block writer makes
+/// them: where the background goes. A mark is a line or, of several pieces, one open polyline;
+/// blocks of earlier versions have a line for each piece.
 pub(crate) fn starts_text_marks(be: &Entity, g: &DimGeometry) -> bool {
+    let near = |p: Vec2, q: Vec2| p.dist(q) < 1e-6;
+    let mut marks = g.text_marks.iter().filter_map(|i| g.lines.get(*i));
     match &be.kind {
         EntityKind::MText(_) | EntityKind::Text(_) => true,
         EntityKind::Line(l) => {
             let (a, b) = (l.a.xy(), l.b.xy());
-            g.text_marks
-                .iter()
-                .filter_map(|i| g.lines.get(*i))
-                .any(|m| m.windows(2).any(|w| matches!(w, [p, q] if p.dist(a) < 1e-6 && q.dist(b) < 1e-6)))
+            marks.any(|m| m.windows(2).any(|w| matches!(w, [p, q] if near(*p, a) && near(*q, b))))
+        }
+        // The whole of a mark, point by point: a dimension line that is an arc is a polyline too.
+        EntityKind::LwPolyline(l) if !l.closed => {
+            marks.any(|m| m.len() == l.vertices.len() && m.iter().zip(&l.vertices).all(|(p, v)| v.bulge == 0.0 && near(*p, v.p)))
         }
         _ => false,
     }
