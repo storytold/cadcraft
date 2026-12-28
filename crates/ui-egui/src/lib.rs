@@ -80,6 +80,7 @@ pub mod palettes;
 pub mod parametric;
 pub mod plotstyles;
 pub mod quick;
+mod save_behind;
 pub mod save_changed;
 pub mod save_loss;
 pub mod saveas;
@@ -374,6 +375,8 @@ pub struct CadApp {
     open_error: Option<String>,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
+    /// What waits for the file being written on a worker thread ([`save_behind`]).
+    pub(crate) then: Option<save_behind::Then>,
     /// The Save As dialog's choices while it is open ([`saveas`]).
     pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
@@ -559,6 +562,7 @@ impl CadApp {
             status: None,
             open_error: None,
             opening: opening::Opening::default(),
+            then: None,
             saveas: None,
             launch_lisp: LaunchLisp::default(),
             integrated_titlebar: false,
@@ -1486,6 +1490,7 @@ impl CadApp {
         self.drain_control(ctx);
         self.finish_pick(ctx);
         self.finish_opening();
+        self.save_tick(ctx);
         // Finishing an open switches to the new drawing.
         capture::note_identity(self, ctx);
         capture::drain(self, ctx);
@@ -1518,7 +1523,7 @@ impl CadApp {
         if !self.synthetic.is_empty() || self.synthetic_injected {
             request_paint_while_hidden(ctx);
         }
-        if self.session.lisp_busy() || self.opening.busy() {
+        if self.session.lisp_busy() || self.opening.busy() || self.session.saving().is_some() {
             request_paint_while_hidden(ctx);
         }
         capture::request_hidden_paint(self, ctx);
