@@ -57,6 +57,11 @@ impl Styler {
         Styler { table, linetypes, shapes_lines, decorated_linetypes, rgb_indices }
     }
 
+    /// The table the styles come from.
+    pub(crate) fn table(&self) -> &PlotStyleTable {
+        &self.table
+    }
+
     /// Whether some style can make an object draw past its geometric box: line ends or joins
     /// (a wide line's outline), or a linetype with text or shapes in place of the object's.
     pub(crate) fn may_draw_past_box(&self) -> bool {

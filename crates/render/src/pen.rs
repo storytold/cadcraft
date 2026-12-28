@@ -17,7 +17,7 @@
 //! This geometry is made after the build, outside its budgets, so the list stops at the build's
 //! point limit, [`MAX_DISPLAY_POINTS`] (see [`apply`]).
 
-use cadcraft_doc::{EndStyle, FillStyle, JoinStyle};
+use cadcraft_doc::{Drawing, EndStyle, FillStyle, JoinStyle};
 use cadcraft_geom::Vec2;
 
 use crate::display::DPrim;
@@ -55,9 +55,58 @@ impl Pen {
 /// small to see.
 pub const WIDE_MM: f32 = 0.25;
 
-/// An outline is at most this wide on paper (mm), the widest lineweight there is
-/// ([`cadcraft_doc::Lineweight`]): how far a pen reaches around its line is known before it is drawn.
-pub(crate) const MAX_OUTLINE_MM: f32 = 2.11;
+/// Widest pen-generated fill a drawing can carry, in millimetres: `Lineweight::Mm100` holds
+/// hundredths of a millimetre in a `u16`, so pen-style strokes turned into fills can reach this
+/// far even though PDF strokes are clamped narrower. Keeps the hatch-generation margin
+/// bounded by the lineweight representation instead of the PDF stroke cap.
+const MAX_PEN_LINEWEIGHT_MM: f64 = 655.35;
+
+/// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
+/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, the lineweights
+/// layout viewports set for layers, styles and `LWDEFAULT` are all scanned, so the margin a window
+/// plot or a viewport keeps follows the drawing's own lineweights rather than one fixed width;
+/// pen-style fills use this full width even though PDF strokes are clamped separately.
+pub fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadcraft_doc::PlotStyleTable>) -> f64 {
+    if !lineweights {
+        return 0.0;
+    }
+    let default = match d.header.i64("LWDEFAULT", 25) {
+        v @ 0..=211 => v as f64 / 100.0,
+        _ => 0.25,
+    };
+    let mut max = default;
+    for l in d.layers.iter() {
+        if let cadcraft_doc::Lineweight::Mm100(v) = l.lineweight {
+            max = max.max(f64::from(v) / 100.0);
+        }
+    }
+    // A layout viewport can give a layer a lineweight of its own, wider than the layer's.
+    if let Some(w) = cadcraft_doc::vp_layers::widest_lineweight_override(d) {
+        max = max.max(f64::from(w) / 100.0);
+    }
+    if let Some(t) = table {
+        for s in &t.styles {
+            if let Some(w) = s.lineweight {
+                max = max.max(f64::from(w) / 100.0);
+            }
+        }
+    }
+    let scan = |store: &cadcraft_doc::EntityStore, max: &mut f64| {
+        for e in store.iter() {
+            if let cadcraft_doc::Lineweight::Mm100(v) = e.common.lineweight {
+                *max = max.max(f64::from(v) / 100.0);
+            }
+        }
+    };
+    scan(&d.model, &mut max);
+    for l in d.layouts.iter() {
+        scan(&l.entities, &mut max);
+    }
+    for b in d.blocks.values() {
+        scan(&b.entities, &mut max);
+    }
+    max.min(MAX_PEN_LINEWEIGHT_MM)
+}
 
 /// Repeat distance of the fill patterns on paper (mm).
 pub const PATTERN_MM: f64 = 1.0;
@@ -136,7 +185,7 @@ pub(crate) fn geometry(list: &DisplayList, p: &DPrim, pen: &Pen, mm_per_unit: f6
     }
     match p.kind {
         Kind::Polyline => {
-            let hw = f64::from(p.lw.min(MAX_OUTLINE_MM)) / 2.0 / mm_per_unit;
+            let hw = f64::from(p.lw) / 2.0 / mm_per_unit;
             Some(stroke_within(list.points(p), hw, pen.end, pen.join, max))
         }
         Kind::Tris => pattern_within(list.points(p), pen.fill, PATTERN_MM / mm_per_unit, budget, max),
@@ -484,18 +533,6 @@ mod tests {
             pens: pens.to_vec(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn an_outline_is_no_wider_than_the_widest_lineweight() {
-        // A viewport picks what it shows by how far an outline can reach (#3963).
-        let butt = Pen { end: EndStyle::Butt, ..Default::default() };
-        let mut l = styled([butt, butt, Pen::default(), Pen::default()]);
-        l.prims[0].lw = MAX_OUTLINE_MM;
-        l.prims[1].lw = 5.0;
-        apply(&mut l, 1.0);
-        let (widest, wider) = (area(l.points(&l.prims[0])), area(l.points(&l.prims[1])));
-        assert!(widest > 0.0 && (wider - widest).abs() < 1e-9, "{widest} {wider}");
     }
 
     #[test]

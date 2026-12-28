@@ -4391,6 +4391,47 @@ fn a_pen_reaching_into_a_viewport_from_a_line_beside_it_is_drawn() {
 }
 
 #[test]
+fn a_viewport_reaches_for_the_drawings_own_widest_lineweight() {
+    // A file can hold lineweights over 2.11 mm (#4293): the outline of a 30 mm line 14 mm below the
+    // viewport reaches 1 mm into it.
+    let square = cadcraft_doc::PlotStyleTable::color_dependent("square.ctb", "", |_| {
+        Some(cadcraft_doc::PlotStyle { end: cadcraft_doc::EndStyle::Square, ..cadcraft_doc::PlotStyle::object("x") })
+    });
+    let paper = Space::Paper("Layout1".into());
+    let mut d = Drawing::new_metric();
+    let line = cadcraft_doc::Line { a: Vec3::new(-4.0, -18.0, 0.0), b: Vec3::new(4.0, -18.0, 0.0) };
+    let wide = Common { lineweight: Lineweight::Mm100(3000), ..Default::default() };
+    d.add(&Space::Model, wide, EntityKind::Line(line)).unwrap();
+    let mid = Vec2::new(4.0, 4.0);
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(mid, 8.0, 8.0, Vec2::ZERO, 8.0, 2))).unwrap();
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(square)), lineweights: true, ..Default::default() };
+    let l = build_plot(&d, &paper, &opts);
+    assert!(l.prims.iter().any(|p| p.handle == VIEWPORT_CONTENT && p.kind == Kind::Tris && !l.points(p).is_empty()));
+}
+
+#[test]
+fn a_viewport_reaches_for_a_lineweight_inside_proxy_graphics() {
+    // The widest pen is in the proxy's graphics alone: its sharp corner, 3 mm below the viewport,
+    // reaches in with its miter.
+    let miter = cadcraft_doc::PlotStyleTable::color_dependent("miter.ctb", "", |_| {
+        Some(cadcraft_doc::PlotStyle { join: cadcraft_doc::JoinStyle::Miter, ..cadcraft_doc::PlotStyle::object("x") })
+    });
+    let paper = Space::Paper("Layout1".into());
+    let mut d = Drawing::new_metric();
+    let vertices = [(-1.0, -14.0), (0.0, -7.0), (1.0, -14.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+    let corner = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+    let wide = Common { lineweight: Lineweight::Mm100(100), ..Default::default() };
+    let graphics = vec![block_entity(10, wide, EntityKind::LwPolyline(corner))];
+    let proxy = EntityKind::Unknown(cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+    d.add(&Space::Model, Common::default(), proxy).unwrap();
+    let mid = Vec2::new(4.0, 4.0);
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(mid, 8.0, 8.0, Vec2::ZERO, 8.0, 2))).unwrap();
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(miter)), lineweights: true, ..Default::default() };
+    let l = build_plot(&d, &paper, &opts);
+    assert!(l.prims.iter().any(|p| p.handle == VIEWPORT_CONTENT && p.kind == Kind::Tris && !l.points(p).is_empty()));
+}
+
+#[test]
 fn viewport_outlines_stop_at_the_room_the_layout_has_left() {
     // Viewport contents get their plot style outlines before they are clipped into the layout's
     // list, which already holds the objects drawn before the viewport. Outlines made within the
