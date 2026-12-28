@@ -507,11 +507,12 @@ fn run_minsert(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// INSERT's and MINSERT's JSON form.
 fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Value> {
+    // Before `file` defines its block: a refused point or scale must leave the drawing as it was.
+    let at = p.get("at").map(|v| point3_value(cmd, "at", v)).transpose()?.flatten().ok_or_else(|| bad(cmd, "`at` ([x, y]) is required"))?;
+    let scale = scale_param(cmd, p)?;
     let (p, cleared) = insert_file::json_params(s, p)?;
     let p = &p;
     let name = str_param(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
-    let at = p.get("at").map(|v| point3_value(cmd, "at", v)).transpose()?.flatten().ok_or_else(|| bad(cmd, "`at` ([x, y]) is required"))?;
-    let scale = scale_param(cmd, p)?;
     let rot = f64_or(p, "rotation", 0.0).to_radians();
     let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
     let h = insert_scaled(s, &name, at, scale, rot, point_param(p, "basePoint"), &|_, ad| attedit::value_for(&vals, &ad.tag), grid)?;

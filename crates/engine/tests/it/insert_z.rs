@@ -9,6 +9,8 @@ use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::snap::{self, mode};
 use serde_json::{Value, json};
 
+use crate::temp_dir::TempDir;
+
 /// Block `B`: a line from the origin and, at (1, 0), the attribute `TAG`.
 fn session() -> Session {
     let mut s = Session::new();
@@ -106,6 +108,28 @@ fn json_at_takes_a_height() {
     let mut s = session();
     assert!(s.execute("insert", &json!({ "name": "B", "at": [0, 0, "high"] })).is_err());
     assert_eq!(references(&s), vec![]);
+}
+
+/// `file` defines its block in the drawing, so the point and the scale are checked first.
+#[test]
+fn a_refused_point_or_scale_does_not_bring_in_the_file() {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("insert-z-file");
+    let mut source = Session::new();
+    source.execute("line", &json!({ "points": [[0, 0], [2, 0]] })).unwrap();
+    let path = dir.file("part.dxf", cadcraft_io::write_dxf(source.doc().unwrap()));
+    for cmd in ["insert", "minsert"] {
+        let mut s = session();
+        for refused in [json!({ "at": [0, 0, null] }), json!({ "at": [0, 0, 1, 2] }), json!({}), json!({ "at": [0, 0], "scale": 0 })] {
+            let mut p = refused.clone();
+            p["file"] = json!(path);
+            assert!(s.execute(cmd, &p).is_err(), "{cmd} {refused}");
+            assert!(s.doc().unwrap().block("part").is_none(), "{cmd} {refused}");
+        }
+        s.execute(cmd, &json!({ "file": path, "at": [0, 0, 7] })).unwrap();
+        assert!(s.doc().unwrap().block("part").is_some());
+        assert_eq!(references(&s), vec![(Vec3::new(0.0, 0.0, 7.0), vec![])]);
+    }
 }
 
 #[test]
