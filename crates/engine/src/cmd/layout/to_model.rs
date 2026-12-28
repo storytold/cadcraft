@@ -423,7 +423,7 @@ fn bind_all(d: &mut Drawing) -> Vec<String> {
     let mut bound = Vec::new();
     while let Some(name) = names.pop() {
         let mut tried = d.clone();
-        if xref::bind::bind(&mut tried, &name, false).is_err() {
+        if xref::bind::bind(&mut tried, std::slice::from_ref(&name), false).is_err() {
             continue;
         }
         *d = tried;

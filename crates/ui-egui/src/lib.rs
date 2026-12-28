@@ -40,6 +40,7 @@ pub mod docking;
 mod drawing_fonts;
 pub mod fault;
 pub mod framework;
+pub mod qleaderdlg;
 // The Find and Replace window behind the FIND command.
 pub mod arraydlg;
 pub mod finddlg;
@@ -70,6 +71,7 @@ pub mod keys;
 pub mod layers;
 pub mod layout_mode;
 pub mod layout_template;
+pub mod laywalkdlg;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -480,6 +482,8 @@ pub struct CadApp {
     pub fault: fault::UiFault,
     /// The notice shown while autosave fails (see [`autosave::failure_notice`]).
     pub autosave_notice: Option<autosave::AutosaveNotice>,
+    /// The Leader Settings dialog's draft while QLEADER waits on it ([`qleaderdlg`]).
+    pub qleader_dlg: Option<qleaderdlg::QLeaderDlgState>,
     /// The Command Aliases dialog while open ([`aliasdlg`]).
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
@@ -491,6 +495,8 @@ pub struct CadApp {
     pub image_dlg: bool,
     /// Which command (`Session::last_command_number`) last asked for that window.
     pub image_dlg_started: Option<u64>,
+    /// The Browse Layers window while open ([`laywalkdlg`]).
+    pub lay_walk: Option<laywalkdlg::State>,
     /// The Edit Attributes dialog ([`attedit`]).
     pub attedit: attedit::State,
     /// The Edit Block Definition dialog ([`bedit`]).
@@ -617,12 +623,14 @@ impl CadApp {
             gpu_notice: None,
             fault: fault::UiFault::default(),
             autosave_notice: None,
+            qleader_dlg: None,
             alias_dlg: None,
             hatch_dlg: None,
             rename_dlg: None,
             array_dlg: None,
             image_dlg: false,
             image_dlg_started: None,
+            lay_walk: None,
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
@@ -750,7 +758,7 @@ impl CadApp {
             }
             Ok(Some(path)) => {
                 if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
-                    && let Err(e) = self.make_active(doc, &path).and_then(|()| then(self, path))
+                    && let Err(e) = i18n::with_language(self.language(), || self.make_active(doc, &path).and_then(|()| then(self, path)))
                 {
                     self.set_status(e);
                 }
@@ -828,6 +836,24 @@ impl CadApp {
             self.session.echo(e.clone());
         }
         r
+    }
+
+    /// Change interface state fields by name (`ui.set` and the Options dialog's All settings tab):
+    /// `patch` is merged into [`UiState`]'s JSON and the result must still be a valid state, or
+    /// nothing changes.
+    pub fn set_ui_state(&mut self, patch: &serde_json::Map<String, Value>) -> Result<(), String> {
+        let mut cur = serde_json::to_value(&self.ui).map_err(|e| e.to_string())?;
+        if let Some(o) = cur.as_object_mut() {
+            for (k, v) in patch {
+                o.insert(k.clone(), v.clone());
+            }
+        }
+        let mut u: UiState = serde_json::from_value(cur).map_err(|e| e.to_string())?;
+        // Shortcuts are checked as the preferences check them.
+        u.shortcuts = keys::from_prefs(&serde_json::json!(u.shortcuts));
+        docking::validate(&u.docking).map_err(|e| e.to_string())?;
+        self.ui = u;
+        Ok(())
     }
 
     /// Start a command as if typed (interactive when it has prompts).
@@ -920,7 +946,7 @@ impl CadApp {
             && !self.session.prompting()
             && self.session.repeat_routine().is_none()
             && let Some(name) = self.session.repeat_command().map(str::to_string)
-            && (arraydlg::owns_repeat(&name) || (name == "imageadjust" && imagedlg::owns_repeat(self)))
+            && (arraydlg::owns_repeat(&name) || name == laywalkdlg::DIALOG || (name == "imageadjust" && imagedlg::owns_repeat(self)))
         {
             return self.start_or_error(&name);
         }
@@ -1138,9 +1164,9 @@ impl CadApp {
         // PDFIMPORT takes its path as text: a name that is not Unicode is refused as opening it is.
         let Some(text) = path.to_str() else { return self.open_path(path) };
         // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
-        // INSERT's Edit Attributes, or the options of a PDF dropped just before, stays.
+        // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
         let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some();
-        if busy || self.session.attribute_entry().is_some() {
+        if busy || canvas::command_dialog_up(self) {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
         }
@@ -1750,6 +1776,7 @@ impl CadApp {
                 chrome::start_page(self, ui);
             }
         });
+        chrome::options_button(self, ui.ctx());
         if !has_doc {
             cmdline::start_page_escape(self, ui.ctx());
         }

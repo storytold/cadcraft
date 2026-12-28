@@ -425,6 +425,12 @@ fn offset_options(s: &Session) -> (bool, bool) {
 }
 
 impl Interactive for OffsetM {
+    fn holds_object(&self) -> bool {
+        self.picked.is_some()
+    }
+    fn holds_point(&self) -> bool {
+        self.picked.is_some() || (self.distance_first.is_some() && self.dist.is_none())
+    }
     fn name(&self) -> &'static str {
         "OFFSET"
     }
