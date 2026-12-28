@@ -200,10 +200,12 @@ pub struct CanvasState {
     pub(crate) dyn_menu_fresh: bool,
     /// Layout mode: the rectangles of the model areas the layouts show ([`crate::layout_mode`]).
     pub layout: crate::layout_mode::LayoutMode,
-    /// This pass's Esc closed the selection cycling list or a list grip's choices, which close
-    /// before the command line reads the key, so it can't see them open (#3830); or the drawing
-    /// had something to cancel with it, so a window over the drawing leaves it alone.
+    /// This pass's Esc closed the selection cycling list or a list grip's choices. Both close
+    /// before the command line reads the key, so it can't see them open (#3830).
     pub(crate) esc_used: bool,
+    /// The command line had something to cancel with this pass's Esc, so a window over the drawing
+    /// that closes on Esc leaves this one alone.
+    pub(crate) esc_cancelled: bool,
     /// Zoom to extents once the canvas size is known (after opening a drawing).
     pub zoom_pending: bool,
     pub build_ms: f64,

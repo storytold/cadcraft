@@ -1768,6 +1768,7 @@ impl CadApp {
             palettes::toolsets_strip(self, ui);
         }
         self.canvas.esc_used = false;
+        self.canvas.esc_cancelled = false;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
             if has_doc {
                 docking::show(self, ui);

@@ -437,7 +437,8 @@ fn window_colors(app: &CadApp, ctx: &egui::Context, opened: bool, changes: &mut 
     ei = ei.min(elements.len().saturating_sub(1));
     let shown = |key: &str| app.options.color(key).unwrap_or_else(|| element_default(app, key));
     // An open colour picker takes Escape first, and so does the drawing when it had something to cancel with it.
-    let mut close = !egui::Popup::is_any_open(ctx) && !app.canvas.esc_used && crate::framework::take_escape(ctx);
+    let used = app.canvas.esc_used || app.canvas.esc_cancelled || egui::Popup::is_any_open(ctx);
+    let mut close = !used && crate::framework::take_escape(ctx);
     let mut open = true;
     egui::Window::new(crate::tl!("Drawing Window Colors"))
         .id(egui::Id::unique("cc_window_colors"))

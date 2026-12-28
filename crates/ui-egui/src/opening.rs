@@ -823,6 +823,49 @@ mod tests {
         egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }
     }
 
+    /// Two presses in one pass are two: the first cancels LINE and the second the open.
+    #[test]
+    fn a_second_escape_in_the_same_pass_cancels_the_open() {
+        let dir = temp("esc-twice");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app_frame(&mut app, &ctx, Vec::new());
+        ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+        app_frame(&mut app, &ctx, Vec::new());
+        app.opening.start_with(&a, slow);
+        let _ = app.cmdline("line");
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false), esc_key(true), esc_key(false)]);
+        assert!(!app.session.prompting(), "the first cancelled LINE");
+        assert!(!app.opening.busy(), "the second cancelled the open");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Drawing Window Colors (Options) leaves the drawing the Esc that cancels an open, and closes on the next one.
+    #[test]
+    fn the_escape_that_cancels_the_open_leaves_the_colors_window() {
+        let dir = temp("esc-colors");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app_frame(&mut app, &ctx, Vec::new());
+        app.ui.dialog = Some("options:display".into());
+        let window = egui::Id::unique("cc_options_window_colors");
+        ctx.data_mut(|d| d.insert_temp(window, true));
+        app_frame(&mut app, &ctx, Vec::new());
+        app.opening.start_with(&a, slow);
+        let shown = || ctx.data(|d| d.get_temp::<bool>(window)).unwrap_or(false);
+        assert!(shown());
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(!app.opening.busy(), "Esc cancelled the open");
+        assert!(shown(), "and left the window");
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+        assert!(!shown(), "the next one closed it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The Esc that closes one of the app's dialogs that read it (plain windows, not modals) or
     /// stops recording a shortcut is theirs: the open keeps going. A dialog that doesn't read Esc
     /// (Find) leaves it to the open.
