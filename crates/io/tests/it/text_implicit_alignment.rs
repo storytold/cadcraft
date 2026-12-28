@@ -278,20 +278,11 @@ fn uncommitted_refedit_objects_do_not_block_export() {
     d.blocks.insert(block.name.clone(), Arc::new(block));
     let handle = d.add(&Space::Model, Common { visible: false, ..Default::default() }, EntityKind::Insert(insert("Tag"))).unwrap();
     let copy = d.add(&Space::Model, Common::default(), EntityKind::Text(text(HAlign::Fit, VAlign::Baseline))).unwrap();
-    d.refedit = Some(cadcraft_doc::RefEdit {
-        instance: 0,
-        block: "Tag".into(),
-        insert: handle,
-        insert_was_visible: true,
-        space: Space::Model,
-        to_world: Mat3::IDENTITY,
-        items: vec![cadcraft_doc::WorkItem { copy, source: Some(original), imported: false, attached: false }],
-        ghosts: vec![],
-        released: vec![],
-        unlocked_images: vec![],
-        path: vec![],
-        xref: None,
-    });
+    let mut edit = cadcraft_doc::RefEdit::begin(&d, 0, "Tag".into(), handle, Space::Model, Mat3::IDENTITY);
+    // The reference was added hidden already, as an edit in place hides it.
+    edit.insert_was_visible = true;
+    edit.items = vec![cadcraft_doc::WorkItem { copy, source: Some(original), imported: false, attached: false }];
+    d.refedit = Some(edit);
     for version in Version::ALL {
         let back = reopen(&d, "during-edit.dwg", version, false);
         assert!(back.model.get(copy).is_none());

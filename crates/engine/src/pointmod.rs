@@ -272,6 +272,10 @@ impl Session {
                 _ => {}
             }
             self.point_mods.push(f);
+            // An angle override is measured from a point it already has.
+            if f.has_point() && !self.points_left_behind() {
+                self.note_modifier_space();
+            }
             return Some(Ok(()));
         }
         // A distance at "Next point" of TK: straight across or up from the last tracking point,
@@ -299,9 +303,14 @@ impl Session {
                 return None;
             }
             if let Some(d) = crate::units::parse_distance(t) {
-                self.point_mods.pop();
                 let to = self.input_target();
-                let (r, taken) = self.give_modifier_point(base + dir * d);
+                // The override counts as a point of its space only while it waits, so this comes before it is taken.
+                let (r, taken) = if self.points_left_behind() {
+                    (self.end_left_behind(), Some(0))
+                } else {
+                    self.point_mods.pop();
+                    self.give_modifier_point(base + dir * d)
+                };
                 // This is no `Session::input`, which lets a routine paused for the point carry on.
                 self.lisp_after_command_input(to, taken);
                 return Some(r);
@@ -313,6 +322,10 @@ impl Session {
     /// An input while modifiers are pending, and what took it: 0 for the command, or how many modifiers were pending
     /// up to the one that kept it. `None` when nothing did, or when it went on as an input of its own.
     pub(crate) fn modifier_input(&mut self, input: Input) -> (Result<()>, Option<usize>) {
+        // The points the modifiers wait with lie in another space: the command ends (#5072).
+        if input != Input::Cancel && self.points_left_behind() {
+            return (self.end_left_behind(), Some(0));
+        }
         // An angle override only constrains a point: anything else goes to the prompt below it.
         if let Some(Frame::Angle { .. }) = self.point_mods.last()
             && !matches!(input, Input::Point(_) | Input::Deferred(_))
@@ -359,12 +372,19 @@ impl Session {
     /// point, hand that to the frame (or command) below. Also says what took the point, as
     /// [`Self::modifier_input`] counts it.
     fn give_modifier_point(&mut self, p: Vec2) -> (Result<()>, Option<usize>) {
+        // The points the modifiers wait with lie in another space: the command ends (#5072).
+        if self.points_left_behind() {
+            return (self.end_left_behind(), Some(0));
+        }
         // The frames below may give the point another Z (a snap's, a midpoint's); the next
         // point starts from the Z it comes with.
         let z = self.point_z;
         let result = match self.modifier_point_frames(p) {
             Ok(Took::Command(p)) => (self.feed(Some(Input::Point(p))), Some(0)),
-            Ok(Took::Modifier(depth)) => (Ok(()), Some(depth)),
+            Ok(Took::Modifier(depth)) => {
+                self.note_modifier_space();
+                (Ok(()), Some(depth))
+            }
             Ok(Took::Nothing) => (Ok(()), None),
             Err(e) => (Err(e), None),
         };

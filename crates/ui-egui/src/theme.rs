@@ -1385,14 +1385,15 @@ pub fn apply(ctx: &egui::Context, theme: Theme, follow_system: bool) {
 
 // The synthetic TrueType file the render and PDF tests build too: the fonts layer's test-only
 // helper, inlined rather than published or depended on.
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "../../fonts/tests/support/sfnt.rs"]
-mod sfnt;
-
 #[cfg(test)]
 #[allow(dead_code)]
 #[path = "../../fonts/tests/support/sfnt.rs"]
 mod sfnt_support;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sfnt {
+    pub use super::sfnt_support::*;
+}
 
 #[cfg(test)]
 mod tests {
