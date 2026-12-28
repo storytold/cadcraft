@@ -1229,9 +1229,8 @@ impl Interactive for PeditM {
                         {
                             return Err(other("An object that was joined cannot come back, so the Join is kept."));
                         }
-                        if at == 0 && self.outdated {
-                            s.echo(REFUSED);
-                        }
+                        // Every step was given up because of an outside edit: said below, as a refusal.
+                        let refused = at == 0 && self.outdated;
                         self.undo_split(s)?;
                         if let (Some(h), Some((k, links))) = (self.h, self.history.pop()) {
                             let spline = matches!(k, EntityKind::Spline(_));
@@ -1258,6 +1257,11 @@ impl Interactive for PeditM {
                         // With no step left to undo too: another command may have put back what they need.
                         if !self.pending.0.is_empty() {
                             self.pending.bring_back(s.doc_mut()?);
+                        }
+                        // A refused input: the command stays open, the caller is told, and a LISP
+                        // routine asks again instead of going on as if Undo had happened.
+                        if refused {
+                            return Err(other(REFUSED));
                         }
                     }
                     _ => return Err(other("Invalid option keyword.")),

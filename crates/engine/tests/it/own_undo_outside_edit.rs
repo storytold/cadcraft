@@ -286,6 +286,22 @@ fn pedit_undo_does_not_take_back_an_edit_by_an_expression_at_its_prompt() {
     assert!(s.log.iter().any(|l| l.starts_with("Cannot undo")), "{:?}", s.log);
 }
 
+/// The refused Undo is reported as a refused input, which automation and LISP routines see.
+#[test]
+fn pedit_undo_after_an_outside_edit_is_a_refused_input() {
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "F");
+    move_up(&mut s, h);
+    let _ = s.take_refusal();
+    s.cmdline("U").unwrap();
+    let said = s.take_refusal();
+    assert!(said.is_some_and(|m| m.starts_with("Cannot undo")), "{:?}", s.log);
+    assert!(s.running.is_some(), "the command keeps running");
+    // Asking again at the same boundary is refused again.
+    s.cmdline("U").unwrap();
+    assert!(s.take_refusal().is_some_and(|m| m.starts_with("Cannot undo")), "{:?}", s.log);
+}
+
 #[test]
 fn pedit_undo_goes_on_after_a_transparent_command() {
     let mut s = session(&[]);
