@@ -24,6 +24,22 @@ fn text_id() -> egui::Id {
 }
 
 const LOCAL_COPY_PREFIX: &str = "CADCraft clipboard (local drawing objects): ";
+const MARKER_PREFIX: &str = "CADCraft clipboard (";
+const MARKER_SUFFIX: &str = " objects)";
+
+fn is_marker(text: &str) -> bool {
+    let Some(rest) = text.trim().strip_prefix(MARKER_PREFIX) else { return false };
+    let Some((count, tag)) = rest.split_once(MARKER_SUFFIX) else { return false };
+    if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    // Older windows wrote only the count; current ones append the unique copy identity.
+    tag.is_empty()
+        || tag.strip_prefix(": ").is_some_and(|id| {
+            let Some((time, sequence)) = id.split_once('-') else { return false };
+            !time.is_empty() && !sequence.is_empty() && time.bytes().all(|b| b.is_ascii_digit()) && sequence.bytes().all(|b| b.is_ascii_digit())
+        })
+}
 
 #[derive(Clone)]
 struct LocalCopy {
@@ -36,11 +52,19 @@ fn local_copy_id() -> egui::Id {
 }
 
 impl LocalCopy {
-    fn new(serial: u64) -> Self {
+    fn unique_id() -> String {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
         let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        Self { serial, marker: format!("{LOCAL_COPY_PREFIX}{time}-{sequence}") }
+        format!("{time}-{sequence}")
+    }
+
+    fn new(serial: u64) -> Self {
+        Self { serial, marker: format!("{LOCAL_COPY_PREFIX}{}", Self::unique_id()) }
+    }
+
+    fn fallback(serial: u64, count: usize) -> Self {
+        Self { serial, marker: format!("{MARKER_PREFIX}{count}{MARKER_SUFFIX}: {}", Self::unique_id()) }
     }
 
     /// Identify our copy even if the clipboard transport truncates the DXF. A DXF group 999
@@ -81,7 +105,9 @@ fn hash(text: &str) -> u64 {
 }
 
 /// Put a new copy (COPYCLIP, CUTCLIP, COPYBASE from anywhere) on the system clipboard, once.
-pub fn mirror(app: &CadApp, ctx: &egui::Context) {
+/// When the selection exceeds `system_text` bounds (or DXF encoding fails), a lightweight marker
+/// is mirrored so `Ctrl+V` still arrives cleanly and pastes from the in-memory session clipboard.
+pub fn mirror(app: &mut CadApp, ctx: &egui::Context) {
     let Some(src) = &app.session.clipboard_source else { return };
     if src.uid.is_none() || ctx.data(|d| d.get_temp::<u64>(serial_id())) == Some(src.serial) {
         return;
@@ -96,14 +122,24 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
         });
         ctx.copy_text(text);
     } else if !app.session.clipboard.is_empty() {
-        // If DXF encoding is unavailable, replace the old OS text with a marker for this copy.
-        // Unlike a sticky fallback flag, the marker cannot swallow text copied in another app.
-        let copy = LocalCopy::new(src.serial);
-        ctx.copy_text(copy.marker.clone());
+        let count = app.session.clipboard.len();
+        let copy = LocalCopy::fallback(src.serial, count);
+        let h = hash(&copy.marker);
+        let marker = copy.marker.clone();
         ctx.data_mut(|d| {
-            d.remove::<u64>(text_id());
             d.insert_temp(local_copy_id(), copy);
+            d.insert_temp(text_id(), h);
         });
+        ctx.copy_text(marker);
+        if count > clipboard::MAX_SYSTEM_OBJECTS {
+            app.session.echo(crate::tf!(
+                "Copied {count} objects to this window's clipboard only (over the {limit}-object system clipboard limit).",
+                count = count,
+                limit = clipboard::MAX_SYSTEM_OBJECTS
+            ));
+        } else {
+            app.session.echo(crate::tl!("Copied to this window's clipboard only (could not write DXF to the system clipboard)."));
+        }
     }
 }
 
@@ -168,7 +204,12 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     recover_incomplete_dxf(app, local_copy.as_ref(), &text, answered, held, paste_cmd(), &mut out);
                     continue;
                 }
-                let drawing_payload = if text.starts_with(LOCAL_COPY_PREFIX) {
+                let drawing_payload = if is_marker(&text) {
+                    let Some(payload) = marker_drawing_payload(app, local_copy.as_ref(), &text, held.as_ref(), answered) else {
+                        continue;
+                    };
+                    payload
+                } else if text.starts_with(LOCAL_COPY_PREFIX) {
                     if held.is_none() && answered.is_some() {
                         continue;
                     }
@@ -299,6 +340,37 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
         ctx.data_mut(|d| d.insert_temp(text_id(), h));
     }
     out
+}
+
+/// Whether a pasted large-copy marker should paste this window's clipboard; `None` when the
+/// event must be consumed without pasting (a stale answer, or a marker from another window or an
+/// older copy with nothing copied here). `held` is the paste command this event answers, if any.
+fn marker_drawing_payload(
+    app: &mut CadApp,
+    local_copy: Option<&LocalCopy>,
+    text: &str,
+    held: Option<&Pending>,
+    answered: Option<u64>,
+) -> Option<bool> {
+    if held.is_none() && answered.is_some() {
+        return None;
+    }
+    let from_marker = local_copy.is_some_and(|copy| copy.marker == text && copy.matches_session(&app.session));
+    if from_marker {
+        if app.session.clipboard.is_empty() {
+            return None;
+        }
+        app.session.echo(crate::tl!("Pasting from this window's in-memory clipboard."));
+        return Some(true);
+    }
+    if app.session.clipboard.is_empty() {
+        app.session
+            .echo(crate::tl!("The system clipboard holds a large-copy marker from another CADCraft window, which cannot be pasted across windows."));
+        return None;
+    }
+    app.session
+        .echo(crate::tl!("The system clipboard holds a large-copy marker from another CADCraft window; using this window's own clipboard instead."));
+    Some(true)
 }
 
 /// Whether a paste prompt is open, running or suspended under a transparent command.

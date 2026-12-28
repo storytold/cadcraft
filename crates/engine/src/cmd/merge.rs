@@ -16,20 +16,37 @@ use cadcraft_doc::{Drawing, Handle};
 #[derive(Default)]
 pub(crate) struct Renames {
     pub(crate) exact: BTreeMap<String, String>,
-    upper: BTreeMap<String, String>,
+    /// The first spelling of each source name, mapped to its new name; `None` when that
+    /// source block was not copied (so references keep the destination's definition).
+    upper: BTreeMap<String, Option<String>>,
 }
 
 impl Renames {
     pub(crate) fn new(exact: BTreeMap<String, String>) -> Self {
         let mut upper = BTreeMap::new();
         for (from, to) in &exact {
-            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
+            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| Some(to.clone()));
+        }
+        Renames { exact, upper }
+    }
+
+    /// Like [`Renames::new`], but the case-insensitive lookup takes the first spelling of every
+    /// block in `source`, including blocks that were not copied: a reference spelled differently
+    /// from a skipped source block must keep the destination's block instead of falling through to
+    /// another source block that was renamed under the same case-insensitive name (clipboard).
+    pub(crate) fn from_source(exact: BTreeMap<String, String>, source: &Drawing) -> Self {
+        let mut upper = BTreeMap::new();
+        for name in source.blocks.keys() {
+            upper.entry(name.to_ascii_uppercase()).or_insert_with(|| exact.get(name).cloned());
+        }
+        for (from, to) in &exact {
+            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| Some(to.clone()));
         }
         Renames { exact, upper }
     }
 
     pub(crate) fn get(&self, name: &str) -> Option<&String> {
-        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
+        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()).and_then(Option::as_ref))
     }
 
     /// For the command line: each block that got a free name because the source has another one
