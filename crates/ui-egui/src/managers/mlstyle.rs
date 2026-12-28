@@ -26,6 +26,8 @@ struct State {
     after_ok: Option<String>,
     /// Why the last command or typed value was refused.
     error: Option<String>,
+    /// The field lost focus on a pointer press and refused the edit.
+    refused_on_press: bool,
     /// The drawing the pages were opened on ([`cadcraft_engine::DocState::uid`]).
     doc: u64,
 }
@@ -293,7 +295,8 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
     });
     ui.separator();
     // A click on OK also leaves the field being typed in: a value refused then keeps the page open.
-    let refused = matches!(typed, Some(Err(_)));
+    let refused = matches!(typed, Some(Err(_))) || st.refused_on_press;
+    st.refused_on_press = refused && ui.input(|i| i.pointer.primary_down());
     if let Some(r) = typed {
         st.error = r.err();
     }
