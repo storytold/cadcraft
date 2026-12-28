@@ -396,6 +396,7 @@ impl Session {
         }
         match spec.interactive {
             Some(factory) => {
+                cmd::file::before_command(self, spec.id);
                 // A command can refuse here too (VERTEXEDIT with nothing selected).
                 let machine = guard::Guarded::create(spec.id, factory, self)?;
                 if counts {
