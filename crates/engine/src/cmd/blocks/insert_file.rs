@@ -206,7 +206,10 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     super::wblock::relink(&mut ents, &objects);
     // For an exploded insertion: in the block itself the links end.
     super::roomtag::relink_objects(&mut ents, &objects);
-    if references_block(&d, &ents, &name) {
+    // An array's source or replacement block named like the block defined here is not copied (the
+    // name is the new block's): the array would take the new block for its source.
+    let array_roots: Vec<String> = array_blocks(&b).chain(copied.iter().filter_map(|c| d.block(&c.to)).flat_map(|blk| array_blocks(blk))).collect();
+    if references_block(&d, &ents, &name) || super::blocks_reach(&d, array_roots, &name) {
         return Err(bad("insert", format!("Block \"{name}\" references itself.")));
     }
     for e in ents {
@@ -685,6 +688,30 @@ mod tests {
         let replaced = &a.replaced[0].block;
         assert_ne!(replaced, "*U1", "the drawing's own *U1 is not taken for the replacement");
         assert_eq!(d.block(replaced).unwrap().description, "from the file");
+    }
+
+    /// A picked array block can't take the name of its own source block: the array would use itself
+    /// as its source, so the import is refused and the drawing stays as it was.
+    #[test]
+    fn a_picked_array_block_refuses_the_name_of_its_source() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray};
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("Source".into(), Arc::new(Block::new("Source")));
+        let mut array = Block::new("Grid");
+        let rect = RectArray { cols: 2, rows: 2, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 };
+        array.array = Some(ArrayParams {
+            source: "Source".into(),
+            kind: ArrayKind::Rect(rect),
+            levels: 1,
+            level_spacing: 0.0,
+            replaced: Vec::new(),
+            editing: None,
+        });
+        src.blocks.insert("Grid".into(), Arc::new(array));
+        let mut s = Session::new();
+        let err = define_from(&mut s, &src, "Source", true, Some("Grid")).unwrap_err();
+        assert!(err.to_string().contains("references itself"), "{err}");
+        assert!(s.doc().unwrap().block("Source").is_none(), "nothing is defined");
     }
 
     /// A block that only an unused dimension style's arrowhead needs is copied, then dropped with
