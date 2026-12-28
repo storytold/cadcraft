@@ -7,6 +7,7 @@ mod dim_negative_dimlfac;
 mod dim_post_tolerance;
 mod dim_text_fill;
 mod dim_text_format;
+mod dimension_room;
 mod hatch_fill;
 mod linetype_text;
 mod lwdefault;
