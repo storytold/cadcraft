@@ -74,6 +74,19 @@ A modified version aimed at ease of use: lightweight, and helpful for opening ol
 - Coordinates with the **COR** command, with **Center / Corners / Total** options.
 - Drawing cleanup with **Purge / Overkill**.
 - Selection properties and **DIMSTYLE** settings.
+
+
+### كيفية إضافة خطوط / How to add fonts
+
+1. أنشئ أو افتح مجلدًا باسم `fonts` بجوار ملف البرنامج التنفيذي.
+2. انسخ إليه ملفات الخطوط بامتدادات `.ttf` أو `.otf` أو `.ttc` أو `.otc` أو `.shx`.
+3. أعد تشغيل البرنامج ليقرأ الخطوط الجديدة.
+4. اختر الخط من **Text Style**.
+
+1. Create or open a folder named `fonts` next to the program executable file.
+2. Copy font files with `.ttf`, `.otf`, `.ttc`, `.otc` or `.shx` extensions into it.
+3. Restart the program so it reads the new fonts.
+4. Choose the font from **Text Style**.
 - Arabic and English font support.
 - **Side by Side** view for comparing drawings.
 
