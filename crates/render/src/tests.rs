@@ -4925,6 +4925,61 @@ fn mtext_background_mask_takes_the_text_transparency() {
     assert_eq!(mask(&Options::default()), 0);
 }
 
+#[test]
+fn an_array_draws_its_attributes_at_every_copy() {
+    // #4393: a 2 × 3 array of a turned block draws the visible attribute six times, each cut by its
+    // own copy's clip, and the invisible one nowhere.
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("XCLIPFRAME", 0);
+    d.blocks.insert("K".into(), std::sync::Arc::new(cadcraft_doc::Block::new("K")));
+    let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
+    (ins.insert, ins.rotation) = (Vec3::new(100.0, 120.0, 0.0), 0.5);
+    (ins.col_spacing, ins.row_spacing) = (20.0, 15.0);
+    let mut a = attrib("V");
+    a.text.insert = ins.insert;
+    ins.attribs = vec![a.clone()];
+    let hidden = cadcraft_doc::Attrib { invisible: true, ..a };
+    let half = cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-50.0, -50.0), Vec2::new(0.8, 50.0)]);
+    let mut widths = Vec::new();
+    for clip in [None, Some(half)] {
+        let points = |rows, cols| {
+            let mut d = d.clone();
+            let mut ins = cadcraft_doc::Insert { rows, cols, clip: clip.clone(), ..ins.clone() };
+            if rows > 1 {
+                ins.attribs.push(hidden.clone());
+            }
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+            let l = build(&d, &Space::Model, &Options::default());
+            l.prims.iter().flat_map(|p| l.points(p).iter().copied()).collect::<Vec<Vec2>>()
+        };
+        let (one, all) = (points(1, 1), points(2, 3));
+        assert!(!one.is_empty());
+        widths.push(cadcraft_geom::Bounds2::from_points(one.iter().map(|p| p.rotate(-ins.rotation))).width());
+        assert_eq!(all.len(), 6 * one.len());
+        for (i, copy) in all.chunks(one.len()).enumerate() {
+            let off = ins.copy_offset(i as u32 / 3, i as u32 % 3);
+            assert!(copy.iter().zip(&one).all(|(p, q)| p.near(*q + off, 1e-6)), "copy {i}");
+        }
+    }
+    assert!(widths[1] < widths[0], "the clip cuts the attribute: {widths:?}");
+}
+
+/// A build without text (a fence that asks for straight edges) spends nothing on the attributes of
+/// an array, so what comes after it in a block is still reached.
+#[test]
+fn an_arrays_attributes_cost_nothing_without_text() {
+    let expanded = |attribs: usize, text: bool| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("K".into(), std::sync::Arc::new(cadcraft_doc::Block::new("K")));
+        let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
+        (ins.rows, ins.cols, ins.attribs) = (4, 5, vec![attrib("V"); attribs]);
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        build(&d, &Space::Model, &Options { text, ..Options::default() }).expanded
+    };
+    assert_eq!(expanded(3, false), expanded(0, false));
+    assert!(expanded(3, true) > expanded(0, true));
+}
+
 /// A block of `objects` placed by a reference at the origin, and that reference.
 fn block_drawing(objects: Vec<EntityKind>) -> (Drawing, Entity) {
     let mut d = Drawing::new_metric();
@@ -5115,6 +5170,94 @@ fn a_build_near_a_point_visits_only_the_objects_there() {
     for list in [first, next] {
         assert_eq!(drawn_points(&list), [Vec2::new(3_210.0, 50.0), Vec2::new(3_210.0, 51.0)]);
     }
+}
+
+/// Near a point only the copies of an array whose attribute reaches it draw it: drawing it on each
+/// of 30,000 copies made every move of the cursor over the array ten times slower.
+#[test]
+fn a_build_near_a_point_draws_the_attributes_of_the_copies_there() {
+    let (d, mut e) = block_drawing(Vec::new());
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    ins.attribs.push(attrib("TAG"));
+    let mut kept = BlockBoxes::default();
+    let everywhere = Bounds2::new(Vec2::ZERO, Vec2::ZERO).expand(1e6);
+    let one = drawn_points(&near(&d, &e, everywhere, &mut kept));
+    assert!(!one.is_empty(), "the attribute is drawn");
+    let at = Bounds2::from_points(one.iter().copied());
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    (ins.rows, ins.cols, ins.row_spacing, ins.col_spacing) = (20, 30, 1_000.0, 1_000.0);
+    ins.rotation = 0.5;
+    let ins = ins.clone();
+    for (row, col) in [(0, 0), (0, 1), (7, 11), (19, 29)] {
+        let off = ins.copy_offset(row, col);
+        let win = Bounds2::new(at.min + off, at.max + off);
+        let there = drawn_points(&near(&d, &e, win, &mut kept));
+        assert_eq!(there.iter().filter(|p| win.contains(**p)).count(), one.len(), "copy {row}, {col} is drawn whole");
+        assert_eq!(there.len(), one.len(), "and no other ({row}, {col})");
+    }
+}
+
+/// A drawing with a 20 by 30 array of a block with one attribute in a filled font, and the box
+/// its first copy's label fills.
+fn filled_label_array() -> (Drawing, Entity, Bounds2) {
+    let (mut d, mut e) = block_drawing(Vec::new());
+    d.text_styles.iter_mut().for_each(|s| s.font = fixture_font().into());
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    let mut label = attrib("TAG");
+    label.text.value = "OO".into();
+    ins.attribs.push(label);
+    let one = build_entities(&d, std::iter::once(&e), &Options::default());
+    let at = Bounds2::from_points(drawn_points(&one));
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    (ins.rows, ins.cols, ins.row_spacing, ins.col_spacing) = (20, 30, 1_000.0, 1_000.0);
+    d.model.replace(e.clone());
+    (d, e, at)
+}
+
+/// Filled glyphs outside the area being looked at are left out, so what the first copy of an
+/// array draws says nothing about where the labels of the others are, nor does a part of it: the
+/// labels of a copy in that area are drawn, near a point and through a layout viewport.
+#[test]
+fn a_filled_label_of_a_further_copy_is_drawn_where_the_first_is_out_of_view() {
+    let (d, e, at) = filled_label_array();
+    let EntityKind::Insert(ins) = &e.kind else { panic!("a reference") };
+    let ins = ins.clone();
+    let inside = |list: &DisplayList, win: &Bounds2| drawn_points(list).into_iter().filter(|p| win.contains(*p)).count();
+    for (row, col) in [(0, 0), (0, 1), (7, 11), (19, 29)] {
+        let off = ins.copy_offset(row, col);
+        let win = Bounds2::new(at.min + off, at.max + off).expand(0.01);
+        let opts = Options { linetypes: false, view: Some(win), ..Default::default() };
+        let there = build_entities_near(&d, std::iter::once(&e), &opts, &[], win, &mut BlockBoxes::default());
+        let drawn = inside(&there, &win);
+        assert!(drawn > 0, "copy {row}, {col} is drawn near it");
+        assert_eq!(drawn, drawn_points(&there).len(), "and no other ({row}, {col})");
+
+        // The same copy in the middle of a viewport at 1:1, the area looked at just round it.
+        let mut d = d.clone();
+        let paper = Space::Paper("Layout1".into());
+        let middle = (win.min + win.max) * 0.5;
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::ZERO, 40.0, 40.0, middle, 40.0, 2))).unwrap();
+        let sheet = Bounds2::new(win.min - middle, win.max - middle);
+        let shown = build(&d, &paper, &Options { view: Some(sheet), ..Default::default() });
+        assert_eq!(inside(&shown, &sheet), drawn, "copy {row}, {col} is drawn through the viewport");
+    }
+}
+
+/// The area looked at can reach the end of the first copy's label only: the others are still
+/// known by the whole label.
+#[test]
+fn a_filled_label_is_drawn_whole_where_only_a_part_of_the_first_is_in_view() {
+    let (d, mut e, at) = filled_label_array();
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    // The second copy starts where the first ends, so the start of its label is what the area
+    // reaches, together with the end of the first.
+    (ins.rows, ins.cols, ins.col_spacing) = (1, 2, at.width());
+    let seam = Vec2::new(at.max.x, (at.min.y + at.max.y) * 0.5);
+    let win = Bounds2::new(seam, seam).expand(at.width() * 0.1);
+    let opts = Options { linetypes: false, view: Some(win), ..Default::default() };
+    let there = drawn_points(&build_entities_near(&d, std::iter::once(&e), &opts, &[], win, &mut BlockBoxes::default()));
+    assert!(there.iter().any(|p| p.x < seam.x - at.width() * 0.05), "the end of the first is drawn");
+    assert!(there.iter().any(|p| p.x > seam.x + at.width() * 0.05), "and the start of the second");
 }
 
 /// `count` blocks of a thousand lines each, named by their number, with a reference to each.
