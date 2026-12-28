@@ -1090,7 +1090,10 @@ pub fn set_font_alt(name: &str) {
 /// name is looked up among the fonts CADCraft found, as SHX fonts are, and nothing is read from
 /// the path itself, which a script or an AutoLISP routine can set to any folder.
 pub(crate) fn find_alt(name: &str) -> Option<Face> {
-    find(name).or_else(|| file_name(name).and_then(find))
+    let native = std::path::Path::new(name).file_name().and_then(|n| n.to_str());
+    find(name)
+        .or_else(|| native.filter(|&file| file != name).and_then(find))
+        .or_else(|| file_name(name).filter(|&file| Some(file) != native).and_then(find))
 }
 
 /// The file name of `name` when it is a path, of any system.
@@ -1151,7 +1154,7 @@ fn fallback_shared(c: char) -> Option<Face> {
         let p = prefs();
         (p.fallback.clone(), p.alt.clone())
     };
-    if let Some(f) = list.iter().filter_map(|n| find(n)).chain(find_alt(&alt)).find(|f| f.has_glyph(c)) {
+    if let Some(f) = list.iter().filter_map(|n| find(n)).chain(std::iter::once_with(|| find_alt(&alt)).flatten()).find(|f| f.has_glyph(c)) {
         return Some(f);
     }
     let mut g = lock();

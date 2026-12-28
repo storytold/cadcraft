@@ -423,7 +423,8 @@ pub fn format_angle_list(angles: &[f64]) -> String {
 
 /// What to tell the user about the value `name` was just given, when it is kept but can't take effect.
 pub(crate) fn warning(name: &str) -> Option<String> {
-    if bare_name(name) != "FONTALT" {
+    // As with style.fonts, automation under roots must not query installed fonts.
+    if bare_name(name) != "FONTALT" || crate::file_access::current().is_some() {
         return None;
     }
     let missing = cadcraft_fonts::ttf::missing_font_alt();

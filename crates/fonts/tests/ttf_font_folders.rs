@@ -58,6 +58,15 @@ fn a_font_in_a_user_folder_is_found_listed_and_dropped_with_the_folder() {
         ttf::set_font_alt(&path);
         assert!(TextFont::resolve("cadcraft-missing.shx").is_outline(), "{path} replaces a missing font");
         assert!(ttf::missing_font_alt().is_empty());
+        #[cfg(unix)]
+        {
+            let file = r"cadcraft\literal.ttf";
+            ttf::register(file, names::font_with_names("CADCraft Literal Face", "Regular"));
+            ttf::set_font_alt(&picked.join(file).to_string_lossy());
+            assert!(ttf::missing_font_alt().is_empty());
+            ttf::set_font_alt(r"C:\Fonts\cadcraft-picker-face.ttf");
+            assert!(ttf::missing_font_alt().is_empty());
+        }
         let absent = picked.join("cadcraft-absent-face.ttf").to_string_lossy().to_string();
         ttf::set_font_alt(&absent);
         assert!(!TextFont::resolve("cadcraft-missing.shx").is_outline());
