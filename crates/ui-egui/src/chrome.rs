@@ -67,8 +67,7 @@ const OPTIONS_BUTTON_SIZE: f32 = 26.0;
 pub fn options_button(app: &mut CadApp, ctx: &egui::Context) {
     // On macOS the window buttons are at the left of the title row, so the gear sits in it. Where
     // the framework draws the title row with Close at its right end (GNOME on Wayland), it goes below.
-    let title_h = title_height(app, ctx);
-    let top = if ctx.os().is_mac() && title_h > 0.0 { (MAC_TITLE_BAR - OPTIONS_BUTTON_SIZE) / 2.0 } else { title_h + 4.0 };
+    let top = options_button_top(app, ctx);
     let mut clicked = false;
     egui::Area::new(egui::Id::unique("cc_options_button")).order(egui::Order::Foreground).anchor(egui::Align2::RIGHT_TOP, vec2(-8.0, top)).show(
         ctx,
@@ -83,6 +82,23 @@ pub fn options_button(app: &mut CadApp, ctx: &egui::Context) {
     if clicked {
         app.start("options");
     }
+}
+
+/// Distance from the window's top edge to the Options button.
+fn options_button_top(app: &CadApp, ctx: &egui::Context) -> f32 {
+    let title_h = title_height(app, ctx);
+    if ctx.os().is_mac() && title_h > 0.0 { (MAC_TITLE_BAR - OPTIONS_BUTTON_SIZE) / 2.0 } else { title_h + 4.0 }
+}
+
+/// Width a row spanning `bar` leaves free at its right end for the Options button: [`OPTIONS_BUTTON_RESERVE`] where the
+/// button lies over the row (the Tool Bar row, or the next one down when the Tool Bar is hidden), else 0. The button is a
+/// foreground area that takes clicks before the row under it.
+fn options_button_reserve(app: &CadApp, ctx: &egui::Context, bar: Rect) -> f32 {
+    let content = ctx.content_rect();
+    let top = options_button_top(app, ctx);
+    let button =
+        Rect::from_min_size(pos2(content.right() - 8.0 - OPTIONS_BUTTON_SIZE, content.top() + top), vec2(OPTIONS_BUTTON_SIZE, OPTIONS_BUTTON_SIZE));
+    if button.intersects(bar) { OPTIONS_BUTTON_RESERVE } else { 0.0 }
 }
 
 /// The height of the title row the app draws itself: 0 where the desktop draws the window's frame.
@@ -312,7 +328,8 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
         // that still don't fit are reached through the drawing list at the right end (#4427). The
         // current drawing is brought into view whenever it changes (a click, Ctrl+Tab, Window > Next
         // Drawing, `document.switch`); only the scroll arrows move the run away from it.
-        let bar_right = r.right() - 4.0;
+        // Where the Options button lies over this bar (the Tool Bar is hidden), the bar stops short of it.
+        let bar_right = r.right() - 4.0 - options_button_reserve(app, ui.ctx(), r);
         // Where the run of tabs starts, which drawing (by its `uid`, not its index) was current when it
         // was laid out, and whether the scroll arrows moved the run since. The run stays where it is
         // (so clicking a tab doesn't move the tabs under the pointer); the current drawing is kept in

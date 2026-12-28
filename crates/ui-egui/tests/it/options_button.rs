@@ -84,3 +84,30 @@ fn the_options_button_is_below_a_title_row_with_window_buttons() {
     assert!(below >= plain + 38.0, "{plain} -> {below}");
     click_options(&mut h);
 }
+
+/// Review of #2166: with the Tool Bar and the in-window menu bar hidden, the file tab bar is the top
+/// row and runs under the gear. Its drawing list button stays clear of the gear and opens the list.
+#[test]
+fn the_drawing_list_button_is_clear_of_the_gear() {
+    let mut h = harness(1600.0);
+    for i in 0..30 {
+        h.state_mut().session.open_drawing(Drawing::new_metric(), &format!("Plan {i:02}.dwg"), None);
+    }
+    {
+        let ui = &mut h.state_mut().ui;
+        ui.show_toolbar = false;
+        ui.in_window_menu = false;
+        ui.start_tab = false;
+    }
+    h.run_steps(5);
+    let gear = h.get_by_role_and_label(Role::Button, "Options").rect();
+    let list = h.get_by_label("Drawing list").rect();
+    assert!(!gear.intersects(list), "the gear {gear:?} covers the drawing list button {list:?}");
+    let last = h.get_by_role_and_label(Role::Tab, "Plan 29.dwg").rect();
+    assert!(last.right() <= gear.left(), "the last tab {last:?} runs under the gear {gear:?}");
+    h.state_mut().ui.dialog = None;
+    h.get_by_label("Drawing list").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog, None, "the click went to the gear");
+    assert!(h.get_all_by_role_and_label(Role::Button, "Plan 00.dwg").count() > 0, "the drawing list did not open");
+}
