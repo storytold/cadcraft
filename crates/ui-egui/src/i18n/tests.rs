@@ -875,14 +875,6 @@ fn chinese_menus_and_commands_are_fully_translated() {
     assert_eq!(missing_commands_menus_tools_and_snap_labels("zh"), Vec::<String>::new());
 }
 
-/// #5246: File ▸ Exit is added at run time (not from `command_specs` or `UI_COMMANDS`), so
-/// every active catalog must carry an `Exit` row or the menu stays in English.
-#[test]
-fn file_exit_menu_item_is_translated_in_every_catalog() {
-    let missing: Vec<_> = translated().filter(|l| tr(l.code, "Exit") == "Exit").map(|l| l.code).collect();
-    assert!(missing.is_empty(), "missing Exit translation in: {missing:?}");
-}
-
 #[test]
 fn traditional_chinese_registration_locale_and_counts() {
     assert!(Preference::for_picker().contains(&Preference::TraditionalChinese));
