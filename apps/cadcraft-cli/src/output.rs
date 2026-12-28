@@ -175,7 +175,8 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, ba
         io.errln(format_args!("{m}"));
     }
     if cadcraft_engine::cmd::file::drops_unknown(out) {
-        for note in cadcraft_engine::cmd::file::dwg_notes(d) {
+        let version = cadcraft_engine::cmd::file::own_version(d, &out.to_string_lossy());
+        for note in cadcraft_engine::cmd::file::dwg_notes(d, version) {
             io.errln(format_args!("{note}"));
         }
     }

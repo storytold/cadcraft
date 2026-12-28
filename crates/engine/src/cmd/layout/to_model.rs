@@ -925,7 +925,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let lost = lost_writing(&new, &path, version);
     report_lost(s, &mut r, &path, version, &lost);
     if drops_unknown(&path) {
-        report_dwg_notes(s, &mut r, dwg_notes(&new));
+        report_dwg_notes(s, &mut r, dwg_notes(&new, version));
     }
     Ok(r)
 }
