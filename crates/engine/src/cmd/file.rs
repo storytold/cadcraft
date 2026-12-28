@@ -97,7 +97,7 @@ pub struct ImageOptions {
     pub true_size: Option<f64>,
 }
 
-/// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, SVG, PDF) draws
+/// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, JPEG, SVG, PDF) draws
 /// short of the drawing because of a render limit, one note each, such as dashed lines drawn
 /// continuous past the dash limit (installed by the app with the image writers, a lower layer;
 /// see `cadcraft_io::write_framed_noted` and `cadcraft_io::plotter::plot_noted`). EXPORT, QSAVE
@@ -284,7 +284,7 @@ pub(crate) fn recovery_writer() -> Option<RecoveryWrite> {
 /// Notes on what a DWG keeps of a drawing only in part, such as a linetype with more dash
 /// elements than a DWG can count (installed by the app with the DWG writer, a lower layer; see
 /// `cadcraft_io::dwg_notes`).
-pub type DwgNotes = fn(&Drawing) -> Vec<String>;
+pub type DwgNotes = fn(&Drawing, Version) -> Vec<String>;
 
 static DWG_NOTES: OnceLock<DwgNotes> = OnceLock::new();
 
@@ -292,9 +292,9 @@ pub fn set_dwg_notes(f: DwgNotes) {
     let _ = DWG_NOTES.set(f);
 }
 
-/// The [`DwgNotes`] of `d`, the drawing a DWG save writes: none without the hook.
-pub fn dwg_notes(d: &Drawing) -> Vec<String> {
-    DWG_NOTES.get().map(|f| f(d)).unwrap_or_default()
+/// The [`DwgNotes`] of `d`, the drawing a DWG save writes at `version`: none without the hook.
+pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
+    DWG_NOTES.get().map(|f| f(d, version)).unwrap_or_default()
 }
 
 /// Say on the command line what the DWG just written keeps only in part (`notes`, from
@@ -483,7 +483,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("open", "Open...", run_open)
             .menu(&["File", "Open..."])
             .key("Cmd+O")
-            .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out, view_refused: too large to fit in a view}")
+            .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out, saved_view: kept the file's view (ZOOMONOPEN=1 fits Model when possible), view_refused: too large to fit in a view}")
             .enabled(always)
             .noundo(),
         CommandSpec::new("whohas", "Who Has", run_whohas)
@@ -664,8 +664,16 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
 pub(super) fn load_referenced(s: &mut Session, i: usize) {
     super::blocks::xref::after_open(s, i);
     super::image::after_open(s, i);
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(st) = s.docs.get(i) {
+    if let Some(st) = s.docs.get_mut(i) {
+        // All OPEN routes, including the control channel, and RECOVER end here.
+        // Only now do we know which views came from the file and which were fitted.
+        if !opened_on_a_view(st) && !st.view_refused() {
+            st.request_first_frame_fit();
+        }
+        if st.zoom_on_open && st.space != cadcraft_doc::Space::Model && st.open_model_view == crate::doc_state::OpenModelView::Fit {
+            st.first_frame_fits.push(cadcraft_doc::Space::Model);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = crate::spatial::warm(&st.doc);
     }
 }
@@ -799,8 +807,9 @@ pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option
 /// canvas size, which is stale before the first canvas is shown, so a viewer fits it again on
 /// its first frame, as for a Model tab with no saved view.
 pub(crate) fn opened_on_a_view(st: &crate::DocState) -> bool {
+    use crate::doc_state::OpenModelView;
     match &st.space {
-        cadcraft_doc::Space::Model => crate::view::saved_view(&st.doc).is_some(),
+        cadcraft_doc::Space::Model => matches!(st.open_model_view, OpenModelView::Saved | OpenModelView::Fallback),
         cadcraft_doc::Space::Paper(name) => st.doc.layout(name).is_some_and(|l| crate::view::sheet_view(l).is_some()),
     }
 }
@@ -1345,7 +1354,7 @@ pub(crate) fn backup(path: &std::path::Path) -> std::io::Result<bool> {
 /// Store the bytes, then mark the drawing saved under `path`. If storing fails the drawing keeps
 /// its unsaved changes, file name and title. On the web a started download counts as saved: the
 /// browser owns the file from there (we can't see whether the user keeps it), and the name stays so
-/// a later QSAVE downloads the drawing again under it. An image or PDF export (SVG, PNG, PDF) only
+/// a later QSAVE downloads the drawing again under it. An image or PDF export (SVG, PNG, JPEG, PDF) only
 /// stores the file: the drawing keeps its name, title and unsaved changes, so closing still asks.
 fn commit_save(s: &mut Session, path: &str, bytes: &[u8], store: impl FnOnce(&str, &[u8]) -> Result<()>) -> Result<usize> {
     s.state()?;
@@ -1408,7 +1417,7 @@ pub fn drawing_version(s: &Session, path: &str) -> Version {
 
 /// The version `d` is saved in at `path` when none is asked for, as [`drawing_version`] says for
 /// the active drawing.
-pub(crate) fn own_version(d: &Drawing, path: &str) -> Version {
+pub fn own_version(d: &Drawing, path: &str) -> Version {
     let v = acadver(d).unwrap_or_default();
     if is_dxf(path) { v } else { v.max(Version::R2004) }
 }
@@ -1461,7 +1470,7 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     report_notes(s, &mut r, notes);
     if drops_unknown(format!("drawing.{fmt}")) {
         report_not_saved(s, &mut r, &lost);
-        let notes = s.try_state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
+        let notes = s.try_state().map(|st| dwg_notes(st.drawing(), version)).unwrap_or_default();
         report_dwg_notes(s, &mut r, notes);
     } else if is_dxf_file(format!("drawing.{fmt}")) {
         let lost = host_dxf_lost(s, version);
@@ -1629,7 +1638,7 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 pub(super) fn report_loss(s: &mut Session, r: &mut Value, d: &Drawing, path: &str, asked: Option<Version>) {
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
-    let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
+    let notes = if drops_unknown(path) { dwg_notes(d, version) } else { Vec::new() };
     report_lost(s, r, path, version, &lost);
     report_dwg_notes(s, r, notes);
 }
@@ -1755,7 +1764,7 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
     report_new_folder(s, &mut r, folder);
     if r.get("path").and_then(Value::as_str).is_some_and(drops_unknown) {
         report_not_saved(s, &mut r, &lost);
-        let notes = s.try_state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
+        let notes = s.try_state().map(|st| dwg_notes(st.drawing(), version)).unwrap_or_default();
         report_dwg_notes(s, &mut r, notes);
     } else if r.get("path").and_then(Value::as_str).is_some_and(is_dxf_file) {
         let lost = host_dxf_lost(s, version);
@@ -1823,6 +1832,75 @@ mod tests {
 
     use crate::Session;
     use crate::temp_dir::TempDir;
+
+    #[test]
+    fn zoom_on_open_fits_the_model_again_at_the_real_canvas_size_and_leaves_the_file_clean() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space};
+        use cadcraft_geom::{Vec2, Vec3};
+
+        let mut d = Drawing::new_metric();
+        let line = Line { a: Vec3::new(1e6, 20.0, 0.0), b: Vec3::new(1e6 + 900.0, 80.0, 0.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+        d.header.set_saved_view(Vec2::new(0.0, 0.0), 10.0);
+        let mut s = Session::new();
+        s.viewport_px = (1200.0, 400.0);
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let i = s.open_drawing(d.clone(), "far.dxf", None);
+        let reply = super::opened(&s, i, true);
+        assert_eq!(reply["saved_view"], false, "let the window fit the first frame");
+        let before = s.docs[i].view();
+        assert!(before.center.x > 1e6 && before.height * 3.0 >= 900.0, "{before:?}");
+
+        s.viewport_px = (400.0, 1200.0);
+        s.fit_on_first_frame().unwrap();
+        let fitted = s.docs[i].view();
+        assert!(fitted.height > before.height && fitted.height / 3.0 >= 900.0, "{fitted:?}");
+        assert!(!s.docs[i].is_dirty());
+        assert_eq!(s.docs[i].doc.header.saved_view(), d.header.saved_view());
+
+        s.execute("options", &json!({"ZOOMONOPEN": 0})).unwrap();
+        let j = s.open_drawing(d, "far.dxf", None);
+        assert_eq!(super::opened(&s, j, true)["saved_view"], true);
+        assert!(s.docs[j].view().center.x < 1e6);
+        assert_eq!(s.docs[i].view(), fitted, "the preference affects only later opens");
+    }
+
+    #[test]
+    fn zoom_on_open_keeps_a_blank_models_saved_view() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        let center = cadcraft_geom::Vec2::new(700.0, 900.0);
+        d.header.set_saved_view(center, 20.0);
+        let mut s = Session::new();
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let i = s.open_drawing(d, "blank.dxf", None);
+        assert_eq!(s.docs[i].view().center, center);
+        assert_eq!(super::opened(&s, i, true)["saved_view"], true);
+    }
+
+    #[test]
+    fn zoom_on_open_fits_the_model_behind_a_saved_layout_without_moving_the_sheet() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space, Viewport};
+        use cadcraft_geom::{Vec2, Vec3};
+
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        d.header.set_saved_view(Vec2::new(0.0, 0.0), 10.0);
+        let vp = Viewport { width: 90.0, height: 60.0, id: 1, ..Viewport::default() };
+        d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+        let line = Line { a: Vec3::new(1e6, 20.0, 0.0), b: Vec3::new(1e6 + 900.0, 80.0, 0.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+
+        let mut s = Session::new();
+        let original = s.open_drawing(d.clone(), "original.dwg", None);
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let fit = s.open_drawing(d, "fit.dwg", None);
+        assert_eq!(s.docs[fit].space, Space::Paper("A".into()));
+        assert_eq!(s.docs[fit].view(), s.docs[original].view());
+        assert_eq!(super::opened(&s, fit, true)["saved_view"], true);
+        assert!(s.docs[fit].model_view().center.x > 1e6);
+        assert!(!s.docs[fit].is_dirty());
+    }
 
     /// A drawing opened on a layout tab reports a saved view only when it was read from the file
     /// (the layout's sheet viewport): a fit made at open time used the session's stale canvas

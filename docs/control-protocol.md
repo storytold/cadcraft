@@ -98,6 +98,21 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `control.methods` | | Every method this server answers: `{method, params, description}`. Headless (`cadcraft-cli mcp`) lists only the methods it serves. |
 | `ping` | | Replies `"pong"`. A cheap health check. |
 
+To fit the entire model when opening drawings, call `engine.execute` with
+`{"command":"options","params":{"ZOOMONOPEN":1}}` before opening the file.
+Use `0` (the default) to restore the saved model view when available. With either value,
+a layout keeps its saved sheet view. When the file has no view for that sheet, OPEN
+reports `saved_view: false`. The desktop fits the visible content again when it knows
+the canvas size, unless you already changed the view.
+
+With the option on, the desktop fits Model at its actual canvas size the
+first time it is shown. If no model geometry has bounds after loading references or
+repairing the drawing, a usable saved view is kept. Saving writes the current view, so
+saving immediately after a fit replaces the previous saved view with the fitted one.
+Changing this setting leaves open drawings at their current zoom. NEW uses the template's
+starting view. Without one, it fits the model on the first frame. An empty template
+still opens on its drawing limits.
+
 To run a command listed by `engine.commands`, put its id in `params.command` and its arguments
 in the nested `params.params` object, using `engine.execute` as the top-level method. This
 includes `open` and `document.bytes`, and the UI commands in the desktop app's catalog.

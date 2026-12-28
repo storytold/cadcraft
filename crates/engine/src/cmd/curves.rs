@@ -706,10 +706,7 @@ pub fn prim_distance(pr: &Prim, p: Vec2) -> f64 {
         Prim::Seg(s) => s.closest(p).dist(p),
         Prim::Circle(c) => c.closest(p).dist(p),
         Prim::Ellipse(e) => e.closest(p).dist(p),
-        Prim::Spline(sp) => {
-            let pts = sp.tessellate(1e-3);
-            pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
-        }
+        Prim::Spline(sp) => sp.closest(p).map_or(f64::INFINITY, |q| q.dist(p)),
         Prim::Point(q) => q.dist(p),
         Prim::Infinite { base, dir, .. } => Line::new(*base, *base + *dir).project(p).dist(p),
         Prim::Fill(f) => {
@@ -731,10 +728,10 @@ pub fn sub_spline(sp: &Spline, a: f64, b: f64) -> Option<Spline> {
     sp.sub_between(a, b)
 }
 
-/// Parameter of the point on the spline nearest `p` ([`Spline::nearest_param`]: every knot span
+/// Parameter of the point on the spline nearest `p` ([`Spline::closest_param`]: every knot span
 /// is looked at, however short it is in parameter).
 pub fn spline_param_of(sp: &Spline, p: Vec2) -> f64 {
-    sp.nearest_param(p)
+    sp.closest_param(p).map(|(t, _)| t).unwrap_or_else(|| sp.domain().0)
 }
 
 /// Reverse a spline's direction (control, weights, fit points and knots).

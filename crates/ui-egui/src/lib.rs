@@ -50,6 +50,7 @@ mod mtext_editor;
 mod panel_state;
 mod renamedlg;
 pub mod spacemouse;
+mod stand_in;
 pub mod switch;
 mod tab_wheel;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
@@ -388,6 +389,8 @@ pub struct CadApp {
     pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
     launch_lisp: LaunchLisp,
+    /// The blank drawing standing in for files being read at launch ([`Self::mark_stand_in`]).
+    stand_in: Option<stand_in::StandIn>,
     pub integrated_titlebar: bool,
     /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
     title_bar: Option<title_bar::TitleBar>,
@@ -577,6 +580,7 @@ impl CadApp {
             opening: opening::Opening::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
+            stand_in: None,
             integrated_titlebar: false,
             title_bar: None,
             control_rx: None,
@@ -825,6 +829,10 @@ impl CadApp {
             _ => error.to_string(),
         });
         self.sync_bars();
+        if self.ui.start_tab && r.is_ok() && cadcraft_engine::cmd::find_command(id).is_some_and(|c| matches!(c.id, "open" | "recover")) {
+            // Control opens do not go through the file picker or its completion handler.
+            self.ui.start_tab = false;
+        }
         if let Ok(v) = &r
             && let Some(m) = v.get("message").and_then(Value::as_str)
         {
@@ -1223,7 +1231,7 @@ impl CadApp {
     /// A file leaves the queue when it is tried; while a routine runs (one of the files may wait
     /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on. They also
     /// stay queued while another drawing than their target is active with a command running, since
-    /// switching back would end it.
+    /// switching back would end it, and while a running command puts off the target's startup files.
     fn load_pending_lisp(&mut self) {
         if self.opening.busy() || self.launch_lisp.files.is_empty() || self.session.lisp_running() {
             return;
@@ -1240,17 +1248,25 @@ impl CadApp {
                     return;
                 }
             }
+            // The drawing selected is the target from here on: its startup files may make another.
+            self.launch_lisp.target = self.session.state().ok().map(|s| s.uid);
         }
         // The drawing's startup files come first, as they do before a routine of the first frame.
         self.session.lisp_tick();
-        if !started {
+        // With no launch drawing, the files go into the one the startup files leave active.
+        if self.launch_lisp.target.is_none() {
             self.launch_lisp.target = self.session.state().ok().map(|s| s.uid);
         }
-        let mut first = !started;
+        // Startup files put off by a running command still come first: the queue waits with them.
+        if self.launch_lisp.target.is_some_and(|uid| self.session.lisp_startup_pending(uid)) {
+            return;
+        }
+        let mut first = !started && self.launch_lisp.drawings.is_empty();
         while !self.session.lisp_running() && !self.launch_lisp.files.is_empty() {
             // The startup files above, or a file as it loaded, may have switched or closed drawings:
-            // every file but the launch's very first (whose target was just taken) goes into the
-            // target again, waits while a command runs elsewhere, or is not loaded once it is closed.
+            // every file but the very first of a launch without a drawing (whose target was just
+            // taken) goes into the target again, waits while a command runs elsewhere, or is not
+            // loaded once it is closed.
             if !first {
                 match self.select_launch_drawing() {
                     Some(true) => {}
@@ -1284,7 +1300,7 @@ impl CadApp {
     /// tried in, and before that the first drawing the launch named that is open. False when it is
     /// not open (it failed, was cancelled, or was closed since): `None`. `Some(false)` when another
     /// drawing is active and a command is running there, since the switch would end that command:
-    /// the caller waits and tries again. A command left running in the target itself does not wait.
+    /// the caller waits and tries again. A command left running in the target itself does not stop the switch.
     fn select_launch_drawing(&mut self) -> Option<bool> {
         let docs = &self.session.docs;
         let target = match self.launch_lisp.target {
@@ -1324,8 +1340,13 @@ impl CadApp {
         let unattended = self.opening.unattended_paths();
         for (path, outcome) in self.opening.poll() {
             self.opening.unattended = unattended.contains(&path);
+            // Asked before anything below changes what is active.
+            let spare = self.unused_stand_in(&path);
             // A drawing may have been opened or saved at this path while the read was pending.
             if self.select_open_drawing(&path) {
+                if let Some(uid) = spare {
+                    self.close_stand_in(uid);
+                }
                 continue;
             }
             // A recent file that is gone can never be opened again: drop it from the list. A path
@@ -1341,9 +1362,15 @@ impl CadApp {
             if let Err(e) = &r {
                 self.session.echo(e.clone());
             }
+            let read = r.is_ok();
             self.opened(r);
+            // After `opened`, which finds the new drawing by its index.
+            if let Some(uid) = spare.filter(|_| read) {
+                self.close_stand_in(uid);
+            }
         }
         self.opening.unattended = false;
+        self.forget_stand_in_once_read();
         self.load_pending_lisp();
     }
 
@@ -1353,6 +1380,7 @@ impl CadApp {
     pub fn cancel_opening(&mut self) -> bool {
         let cancelled = self.opening.cancel_all();
         let Some(first) = cancelled.first() else { return false };
+        self.forget_stand_in_once_read();
         let name = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().to_string();
         for p in &cancelled {
             self.session.echo(crate::tf!("Open cancelled: {file}", file = name(p)));
@@ -1480,10 +1508,6 @@ impl CadApp {
                 // The latest open succeeded: an earlier failure nobody read yet is not its result.
                 self.open_error = None;
                 self.ui.start_tab = false;
-                // A drawing that opened on the view it was saved at keeps it (#1626); one too large
-                // for a view keeps the view OPEN left, which already said so (#3812).
-                let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-                self.canvas.zoom_pending = !flag("saved_view") && !flag("view_refused");
                 let doc = v.get("index").and_then(Value::as_u64).and_then(|i| self.session.docs.get(usize::try_from(i).ok()?));
                 if let Some(path) = doc.and_then(|d| d.path.clone()) {
                     self.remember_recent(path);
