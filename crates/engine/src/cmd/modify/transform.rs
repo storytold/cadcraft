@@ -254,7 +254,10 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
     let spans = mirror_spans(s.doc()?, hs, m);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied()))
+    edit_entities(s, hs, copy, &pairs, |e| {
+        mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied());
+        e.common.transform_moves(m);
+    })
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
