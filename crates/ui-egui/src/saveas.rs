@@ -170,7 +170,7 @@ pub fn save(app: &mut CadApp) -> Option<bool> {
             if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
                 return Ok(Value::Null);
             }
-            app.run("saveas", params)
+            app.start_user_save("saveas", &params)
         });
         if let Err(e) = &r {
             app.session.echo(e.clone());
