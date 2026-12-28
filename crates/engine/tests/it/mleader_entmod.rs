@@ -222,3 +222,24 @@ fn entmod_refuses_a_leader_opened_inside_another() {
 fn entmod_refuses_a_context_that_is_not_closed() {
     assert_eq!(entmod_of_edited(&without_closer(301)), (json!("0"), true));
 }
+
+#[test]
+fn entmod_refuses_a_missing_context_opener_after_removing_the_last_leader() {
+    let mut s = session();
+    let m = s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
+    s.execute("mleaderedit.remove", &json!({"handle": m["handle"], "index": 0})).unwrap();
+    let before = last_mleader(&s);
+    assert!(before.leaders.is_empty());
+    put_back(&mut s);
+    assert_eq!(last_mleader(&s), before);
+    let code = "(setq e (entget (entlast))) (if (entmod (vl-remove (assoc 300 e) e)) 1 0)";
+    assert_eq!((lisp(&mut s, code), last_mleader(&s) == before), (json!("0"), true));
+}
+
+#[test]
+fn entmod_refuses_closing_groups_after_the_context() {
+    for code in [301, 303, 305] {
+        let edit = format!("(setq e (append e (list (cons {code} \"}}\"))))");
+        assert_eq!(entmod_of_edited(&edit), (json!("0"), true), "{code}");
+    }
+}
