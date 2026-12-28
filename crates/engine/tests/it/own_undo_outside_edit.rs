@@ -302,6 +302,34 @@ fn pedit_undo_after_an_outside_edit_is_a_refused_input() {
     assert!(s.take_refusal().is_some_and(|m| m.starts_with("Cannot undo")), "{:?}", s.log);
 }
 
+/// A refused Undo changes nothing: a constraint that waits for an Undo, and fits again, is not
+/// put back by it.
+#[test]
+fn pedit_refused_undo_does_not_put_back_a_waiting_constraint() {
+    let mut s = Session::new();
+    s.script("PLINE 0,0 10,0\n\nLINE 10,0 10,5\n\nLINE 10,5 20,5\n\n").unwrap();
+    let hs: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    s.execute("gccoincident", &json!({ "h1": hs[1].hex(), "p1": "end", "h2": hs[2].hex(), "p2": "start" })).unwrap();
+    let shift = |s: &mut Session, h: Handle, by: f64| s.execute("move", &json!({ "handles": [h.hex()], "from": [0, 0], "to": [0, by] })).unwrap();
+    s.set_selection(vec![hs[0]]);
+    typed(&mut s, &["PEDIT", "J"]);
+    s.input(cadcraft_engine::Input::Pick(vec![hs[1]])).unwrap();
+    typed(&mut s, &[""]);
+    // The Join is undone, but the constraint does not fit while the line is away.
+    shift(&mut s, hs[2], 100.0);
+    typed(&mut s, &["U"]);
+    assert!(s.doc().unwrap().constraints.is_empty());
+    // A step, then an edit of the polyline outside: the step is given up.
+    typed(&mut s, &["R"]);
+    shift(&mut s, hs[0], 100.0);
+    shift(&mut s, hs[2], -100.0);
+    let before = drawing(&s);
+    let _ = s.take_refusal();
+    typed(&mut s, &["U"]);
+    assert!(s.take_refusal().is_some_and(|m| m.starts_with("Cannot undo")), "{:?}", s.log);
+    assert!(drawing(&s) == before, "a refused Undo changes nothing: {:?}", s.log);
+}
+
 #[test]
 fn pedit_undo_goes_on_after_a_transparent_command() {
     let mut s = session(&[]);
