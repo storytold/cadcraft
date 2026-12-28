@@ -39,18 +39,24 @@ pub(super) fn justified_left(d: &Drawing, a: &Attrib) -> bool {
 
 /// `a`, which the reflection `m` took from `was`, reading along whichever mirrored direction is
 /// nearer its own. Reversed along its lines, left and right swap, which needs no width; turned over
-/// (`by`: [`turned_over_by`]), its points move across its lines. `justified_left` is what
+/// (`by`: [`turned_over_by`]), its points move across its lines. A multiline attribute is drawn by
+/// its multiline text, which its attachment keeps in place, so the point its single-line text is
+/// placed by, where the grip is, stays where `m` put it. `justified_left` is what
 /// [`justified_left`] found of `was`.
 pub(super) fn keep_readable(a: &mut Attrib, was: &Attrib, m: &Mat3, by: f64, justified_left: bool) {
     let t = &mut a.text;
+    let grip = t.justify_point();
     let (dir, forward) = direction(angle(&was.text), m);
     t.rotation = norm_angle(dir.angle());
     if forward {
-        let shift = dir.perp() * -by;
-        t.insert = t.insert + shift.to3(0.0);
-        t.align_pt = t.align_pt.map(|p| p + shift.to3(0.0));
+        move_by(t, dir.perp() * -by);
     } else {
         reverse(t);
+    }
+    if a.multiline.is_some() {
+        // Undoes the move across the lines, and keeps Aligned and Fit text placed from the same end.
+        let back = grip - t.justify_point();
+        move_by(t, back);
     }
     if let (Some(ml), Some(was)) = (&mut a.multiline, &was.multiline) {
         let (dir, forward) = direction(was.mtext.rotation, m);
@@ -82,6 +88,12 @@ fn direction(rotation: f64, m: &Mat3) -> (Vec2, bool) {
     let dir = Vec2::from_angle(rotation);
     let mirrored = m.apply_vec(dir).normalized();
     if mirrored.dot(dir) >= -1e-9 { (mirrored, true) } else { (mirrored * -1.0, false) }
+}
+
+/// Move both points of `t` by `by`.
+fn move_by(t: &mut Text, by: Vec2) {
+    t.insert = t.insert + by.to3(0.0);
+    t.align_pt = t.align_pt.map(|p| p + by.to3(0.0));
 }
 
 /// Swap the ends of `t`'s lines.

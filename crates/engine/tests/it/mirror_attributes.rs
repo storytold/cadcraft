@@ -165,20 +165,27 @@ fn a_mirror_at_45_degrees_to_the_text_takes_it_back_too() {
 
 #[test]
 fn a_multiline_attribute_reads_forward_too() {
-    let (mut s, h) = reference(json!({}));
-    make_multiline(&mut s, h);
-    let from = ink(&s, h);
-    // Across the text and along it.
-    for p2 in [[100.0, 200.0], [300.0, 0.0]] {
+    // Across the text and along it; aligned and fit text is placed by two points.
+    for (justify, p2) in ["L", "A", "F"].iter().flat_map(|j| [[100.0, 200.0], [300.0, 0.0]].map(|p| (*j, p))) {
+        let case = format!("{justify} about (100, 0) to {p2:?}");
+        let (mut s, h) = justified(justify);
+        make_multiline(&mut s, h);
+        let from = ink(&s, h);
+        // How far the grip is from the multiline text's insertion point.
+        let grip_off = |s: &Session, h: Handle| {
+            let a = insert(s, h).attribs.remove(0);
+            a.text.justify_point().dist(a.multiline_text().unwrap().insert.xy())
+        };
         let m = Mat3::mirror(Vec2::new(100.0, 0.0), Vec2::new(p2[0], p2[1]));
         let image = Bounds2::from_points([from.min, from.max].map(|p| m.apply(p)));
         let copy = mirrored(&mut s, h, p2);
+        assert!(near(grip_off(&s, copy), grip_off(&s, h), 1e-6), "{case}: the grip is {} off", grip_off(&s, copy));
         let t = insert(&s, copy).attribs[0].multiline_text().unwrap();
-        assert!(near(t.rotation.cos(), 1.0, 1e-9), "{p2:?}: turned to {}", t.rotation);
+        assert!(near(t.rotation.cos(), 1.0, 1e-9), "{case}: turned to {}", t.rotation);
         let to = ink(&s, copy);
         // Exact across the lines; along them the letters keep their own side bearings.
         let off = [to.min - image.min, to.max - image.max];
-        assert!(off.iter().all(|v| v.y.abs() < 1e-6 && v.x.abs() < from.width() * 0.05), "{p2:?}: {to:?}, its image is {image:?}");
+        assert!(off.iter().all(|v| v.y.abs() < 1e-6 && v.x.abs() < from.width() * 0.05), "{case}: {to:?}, its image is {image:?}");
     }
 }
 
