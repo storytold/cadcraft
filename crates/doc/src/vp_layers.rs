@@ -49,15 +49,16 @@ fn value_group(key: &str) -> Option<i32> {
     }
 }
 
-/// The values `viewport` sets: (layer, group code, value).
-fn overrides(d: &Drawing, viewport: Handle) -> Vec<(&str, i32, &str)> {
+/// The records of the layers' extension dictionaries that hold a viewport override: for each
+/// record, its layer and the group code that holds the value.
+fn override_records(d: &Drawing) -> BTreeMap<Handle, (&str, i32)> {
     let f = &d.foreign;
     let dictionaries: BTreeMap<Handle, &str> =
         f.records.iter().filter(|(k, _)| k.0 == "LAYER").filter_map(|(k, x)| Some((x.xdict?, k.1.as_str()))).collect();
-    if dictionaries.is_empty() {
-        return Vec::new();
-    }
     let mut records: BTreeMap<Handle, (&str, i32)> = BTreeMap::new();
+    if dictionaries.is_empty() {
+        return records;
+    }
     for o in &f.objects {
         let Some(&layer) = dictionaries.get(&o.handle) else { continue };
         for pair in o.tags.windows(2) {
@@ -70,15 +71,42 @@ fn overrides(d: &Drawing, viewport: Handle) -> Vec<(&str, i32, &str)> {
             }
         }
     }
+    records
+}
+
+/// The values `viewport` sets: (layer, group code, value).
+fn overrides(d: &Drawing, viewport: Handle) -> Vec<(&str, i32, &str)> {
     let mut out = Vec::new();
+    let records = override_records(d);
     if records.is_empty() {
         return out;
     }
-    for o in f.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("XRECORD")) {
+    for o in d.foreign.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("XRECORD")) {
         let Some((layer, code)) = records.get(&o.handle) else { continue };
         out.extend(values_for(&o.tags, *code, viewport).map(|v| (*layer, *code, v)));
     }
     out
+}
+
+/// The widest lineweight, in hundredths of a millimetre, that any viewport sets for a layer
+/// ([`seen_through`] gives a layer that width), or `None` when no viewport sets one. It counts
+/// the lineweight values of every viewport's override records, so it is never narrower than what
+/// one viewport shows.
+pub fn widest_lineweight_override(d: &Drawing) -> Option<u16> {
+    let records = override_records(d);
+    let mut widest: Option<u16> = None;
+    for o in d.foreign.objects.iter().filter(|o| o.kind.eq_ignore_ascii_case("XRECORD")) {
+        if !matches!(records.get(&o.handle), Some((_, 91))) {
+            continue;
+        }
+        for t in o.tags.iter().filter(|t| t.code == 91) {
+            let lw = t.value.trim().parse::<i64>().ok().and_then(|v| i16::try_from(v).ok()).map(Lineweight::from_dxf);
+            if let Some(Lineweight::Mm100(w)) = lw {
+                widest = Some(widest.map_or(w, |m| m.max(w)));
+            }
+        }
+    }
+    widest
 }
 
 /// The `code` values of the `102` groups in `tags` that name `viewport`.

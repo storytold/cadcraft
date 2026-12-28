@@ -169,6 +169,15 @@ pub struct Foreign {
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
+    /// Groups of MULTILEADER, HATCH and MTEXT entities that the model does not hold, by entity
+    /// handle (see [`KeptGroups`]). Not part of [`Foreign::is_empty`]: it is written only for
+    /// an entity that is still as read, and holds nothing for one that is not.
+    pub kept: BTreeMap<Handle, KeptGroups>,
+    /// The `$ACADVER` of the file whose groups are in [`Foreign::kept`]: hatch and multileader
+    /// ones, and an MTEXT's defined height, are written only to a version not older than it.
+    /// Separate from [`Foreign::version`], which the DWG writer reads as the version of every
+    /// kept object and is left as it was.
+    pub kept_version: Option<String>,
     /// Where each of [`Foreign::objects`] is by handle, built on the first field lookup
     /// ([`crate::field`]) and rebuilt when the list's shape (count, first and last handle)
     /// changes; a stale entry is checked against the object, so a hit never misleads. A miss is
@@ -327,6 +336,22 @@ impl PartialEq for ObjectIndex {
     fn eq(&self, _: &Self) -> bool {
         true
     }
+}
+
+/// The groups of one entity that the model does not hold, as the file gave them. They are
+/// written back only while the entity is as it was read (`fingerprint` is a hash of the model
+/// fields they depend on, taken when the file was read); an edited entity is written from the
+/// model, as any other.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptGroups {
+    /// Hash of the model fields the groups in `parts` describe.
+    pub fingerprint: u64,
+    /// Groups that stay valid whatever is edited (an MTEXT's drawing direction).
+    pub always: Vec<RawTag>,
+    /// Groups of the parts of the entity that the fingerprint guards, each with its place (a
+    /// multileader's one part holds all its own groups; a hatch's parts are its boundary
+    /// loops, by index; an MTEXT's holds its defined height and extents).
+    pub parts: Vec<(usize, Vec<RawTag>)>,
 }
 
 /// A block reference as read: its insertion point, rotation (radians) and scale, and each of its
