@@ -330,6 +330,30 @@ pub struct Session {
     /// The Attribute Definition dialog's answers for the ATTDEF it starts to pick the start point
     /// on screen (everything but the point); the command takes them when it begins.
     pub attdef_answers: Option<Value>,
+    /// The 3D view camera; `None` is the 2D plan view (3DORBIT / VIEW3D / PLAN).
+    pub view3d: Option<View3d>,
+    /// Projection, visual style, light and material controls for the active session's 3D view.
+    pub render3d: cadcraft_render::Render3dOptions,
+    /// The 3D cameras of the drawings that are not active, by [`DocState::uid`]; `view3d` is the
+    /// active drawing's own ([`Session::bump_doc_epoch`] swaps them when the active drawing changes).
+    cameras: std::collections::HashMap<u64, View3d>,
+    /// The drawing `view3d` belongs to.
+    camera_owner: Option<u64>,
+}
+
+/// A 3D view camera in radians: azimuth around Z, elevation above XY. `orbiting` means a
+/// primary-button drag in the canvas turns the camera (3DORBIT).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View3d {
+    pub azimuth: f64,
+    pub elevation: f64,
+    pub orbiting: bool,
+}
+
+impl Default for View3d {
+    fn default() -> Self {
+        View3d { azimuth: -std::f64::consts::FRAC_PI_4, elevation: std::f64::consts::FRAC_PI_6, orbiting: true }
+    }
 }
 
 impl Default for Session {
@@ -419,6 +443,10 @@ impl Session {
             bars_request: Default::default(),
             no_file_system: false,
             pick_hint: None,
+            view3d: None,
+            render3d: cadcraft_render::Render3dOptions::default(),
+            cameras: std::collections::HashMap::new(),
+            camera_owner: None,
             attdef_answers: None,
         }
     }

@@ -24,6 +24,7 @@ mod hover_details;
 mod list;
 mod pick;
 mod press;
+mod ucs;
 mod viewport;
 mod widgets;
 
@@ -109,6 +110,22 @@ fn same_content(a: &ListKey, b: &ListKey) -> bool {
 #[derive(Default)]
 pub struct CanvasState {
     pub list: Option<DisplayList>,
+    view3d_key: Option<(u64, u64, u64, u64, u64, u64, u64)>,
+    projection3d: Option<(cadcraft_render::Projection3d, u64)>,
+    projector3d_cache: Option<(u64, u64, u64, u64, u64, cadcraft_render::view3d::Projector3d)>,
+    snap3_index_cache: Option<(u64, u64, Option<ucs::Snap3Index>)>,
+    /// Open state for the native 3D projection, style, light and material controls.
+    pub(crate) view3d_settings_open: bool,
+    /// The last camera change came from dragging in the canvas (3DORBIT), not from a command.
+    pub(crate) orbit_dragged: bool,
+    /// Cursor point in WCS when a 3D point prompt intersects the active UCS plane.
+    cursor3d: Option<cadcraft_geom::Vec3>,
+    cursor3d_snap: Option<ucs::Snap3>,
+    scene3d: Option<cadcraft_render::depth3d::Scene>,
+    plan_view: Option<(u64, cadcraft_engine::View)>,
+    depth_image: Option<cadcraft_render::depth3d::Image>,
+    depth_texture: Option<egui::TextureHandle>,
+    depth_key: Option<(u64, u64, u64, u32, u32, u64, u64)>,
     /// AREA's fixed selected-edge validation, reused across cursor movements.
     area_preview_cache: AreaPreviewCache,
     /// The font set the list was drawn with ([`cadcraft_fonts::ttf::generation`] and
@@ -623,6 +640,12 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
             draw_list(painter, &xf_paper, list, bg, weights);
         }
     }
+    if let Some(texture) = &app.canvas.depth_texture {
+        painter.image(texture.id(), xf.rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    if showing_3d(app) {
+        return;
+    }
     if let Some(vp) = &active_vp {
         // The active viewport: a heavy border, highlights in model units clipped to it.
         let r = Rect::from_two_pos(
@@ -774,7 +797,11 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     draw_tiles(app, ui, tiles);
     // UCS icon, ViewCube and viewport label.
     if app.session.ucsicon_bits() & 1 != 0 {
-        let place = crate::viewcube::IconPlace::of(app, rect, xf.twist, |p| xf.to_screen(p));
+        let place = if showing_3d(app) {
+            crate::viewcube::IconPlace::of_3d(app, rect, crate::viewcube::camera(app))
+        } else {
+            crate::viewcube::IconPlace::of(app, rect, xf.twist, |p| xf.to_screen(p))
+        };
         draw_ucs_icon(painter, &place);
         // Clickable only at the Command prompt: while a command runs, a pick or a snap at the UCS
         // origin (where the icon may sit) reaches the drawing.
@@ -785,7 +812,9 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     if app.ui.show_viewcube && sheet.is_none() {
         draw_viewcube(app, ui, rect);
     }
-    viewport_label(painter, rect);
+    // Native render settings stay in a self-contained window and go through the VIEW3D command.
+    crate::view3d_controls::show(app, ui.ctx());
+    viewport_label(painter, rect, sheet.is_none().then_some(app.session.view3d).flatten(), Some(app.session.render3d));
     // Typing and Escape reach the command line even when its overlay is hidden, unless the
     // inline constraint editor already handled this frame's keys (Enter would otherwise repeat
     // `last_command`, e.g. immediately undoing the edit after Cmd+Z).
@@ -832,6 +861,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     }
     // Over the crosshair, so the row under the pointer reads clearly.
     cycle_list(app, painter);
+    ucs::draw_snap3_marker(painter, app.canvas.cursor3d_snap);
     // No continuous repaint while hovering: input events repaint by themselves. Repainting every
     // frame kept a vsync swapchain's queue full (every frame waited behind queued ones) and would
     // spin the CPU with the low-latency present mode (`gpu::surface_config`).
@@ -1073,6 +1103,132 @@ fn update_canvas_cursor(
     (raw_world, dyn_frame)
 }
 
+fn projector3d_for(
+    drawing: &cadcraft_doc::Drawing,
+    camera: cadcraft_render::view3d::Camera3d,
+    render: cadcraft_render::view3d::Render3dOptions,
+    options: &cadcraft_render::Options,
+) -> cadcraft_render::view3d::Projector3d {
+    // Match both the tessellation tolerance and bounds used by build_3d_with_options/Scene.
+    let planar = cadcraft_render::build(drawing, &cadcraft_doc::Space::Model, options);
+    cadcraft_render::view3d::Projector3d::with_planar_bounds(drawing, camera, render, planar.bounds)
+}
+
+fn point3_at_pointer(app: &mut CadApp, xf: &Xf, pointer: Pos2) -> Option<(cadcraft_geom::Vec3, Option<ucs::Snap3>)> {
+    let top = cadcraft_engine::View3d { azimuth: -std::f64::consts::FRAC_PI_2, elevation: std::f64::consts::FRAC_PI_2, orbiting: false };
+    let view = app.session.view3d.unwrap_or(top);
+    let camera = cadcraft_render::view3d::Camera3d { azimuth: view.azimuth, elevation: view.elevation };
+    let (uid, revision) = app.session.state().ok().map(|st| (st.uid, st.revision))?;
+    let render = app.session.render3d;
+    let options = list::preview_options(xf.scale);
+    let key = (uid, revision, render.fingerprint(), options.tolerance.to_bits(), options.min_dash.to_bits());
+    let projector = match app.canvas.projector3d_cache {
+        Some((cached_uid, cached_revision, cached_render, cached_tolerance, cached_min_dash, projector))
+            if (cached_uid, cached_revision, cached_render, cached_tolerance, cached_min_dash) == key =>
+        {
+            projector.with_camera(camera)
+        }
+        _ => {
+            let drawing = app.session.doc().ok()?;
+            projector3d_for(drawing, camera, render, &options)
+        }
+    };
+    app.canvas.projector3d_cache = Some((uid, revision, render.fingerprint(), options.tolerance.to_bits(), options.min_dash.to_bits(), projector));
+    let drawing = app.session.doc().ok()?;
+    if app.canvas.snap3_index_cache.as_ref().is_none_or(|(cached_uid, cached_revision, _)| (*cached_uid, *cached_revision) != (uid, revision)) {
+        let index = ucs::Snap3Index::build(drawing, &cadcraft_doc::Space::Model);
+        app.canvas.snap3_index_cache = Some((uid, revision, index));
+    }
+    let snap = app.canvas.snap3_index_cache.as_ref().and_then(|(_, _, index)| index.as_ref()).and_then(|index| {
+        ucs::snap3d(
+            index,
+            pointer,
+            xf,
+            projector,
+            render.projection == cadcraft_render::Projection3d::Perspective,
+            app.session.settings.osmode,
+            (app.session.settings.pickbox * 6.0) as f32,
+        )
+    });
+    if let Some(snap) = snap {
+        return Some((snap.point, Some(snap)));
+    }
+    let (ray_origin, ray_direction) = projector.ray(xf.to_world(pointer))?;
+    let point = ucs::intersect_plane(ray_origin, ray_direction, app.session.ucs())?;
+    Some((point, None))
+}
+
+/// Pointer picks at a 3D point prompt go through the view ray onto the UCS plane (with 3D
+/// snaps) only on the model tab, plan view included. A layout tab shows the 2D sheet, so a click
+/// there is the 2D point under the cursor, which 3D prompts take on the UCS plane like typed `x,y`.
+fn point3d_input(app: &CadApp) -> bool {
+    app.session.current_prompt().is_some_and(|p| p.point3d) && app.session.state().is_ok_and(|st| !st.space.is_paper())
+}
+
+/// The canvas shows the depth-tested 3D projection: a 3D camera is set and the model tab is
+/// displayed. The camera belongs to the drawing and stays set on a layout tab, which draws in
+/// 2D, so selection, hover, grips and window drags there take the 2D paths.
+pub(crate) fn showing_3d(app: &CadApp) -> bool {
+    app.session.view3d.is_some() && app.session.state().is_ok_and(|st| !st.space.is_paper())
+}
+
+/// The twist the canvas turns the view by. A 3D view is never twisted: its depth image fills the
+/// canvas upright, so the picks, grips and overlays have to stay on that frame.
+fn screen_twist(app: &CadApp, view: &cadcraft_engine::View) -> f64 {
+    if showing_3d(app) { 0.0 } else { view.twist }
+}
+
+fn depth_pick(canvas: &CanvasState, pos: Option<Pos2>) -> Option<Handle> {
+    let (image, xf, p) = (canvas.depth_image.as_ref()?, canvas.xf?, pos?);
+    if !xf.rect.contains(p) {
+        return None;
+    }
+    let x = ((p.x - xf.rect.left()) / xf.rect.width() * image.width as f32).floor() as u32;
+    let y = ((p.y - xf.rect.top()) / xf.rect.height() * image.height as f32).floor() as u32;
+    image.pick(x, y)
+}
+
+fn refresh_depth_image(app: &mut CadApp, ctx: &egui::Context, xf: &Xf) {
+    let Some(scene) = &app.canvas.scene3d else {
+        app.canvas.depth_image = None;
+        app.canvas.depth_texture = None;
+        app.canvas.depth_key = None;
+        return;
+    };
+    let ratio = (2048.0 / xf.rect.width().max(xf.rect.height()).max(1.0)).min(1.0);
+    let w = (xf.rect.width() * ratio).round().clamp(1.0, 2048.0) as u32;
+    let h = (xf.rect.height() * ratio).round().clamp(1.0, 2048.0) as u32;
+    use std::hash::{Hash, Hasher};
+    let selection = app.session.selection();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    selection.hash(&mut hasher);
+    app.canvas.hover.hash(&mut hasher);
+    let key = (xf.center.x.to_bits(), xf.center.y.to_bits(), xf.scale.to_bits(), w, h, app.canvas.list_gen, hasher.finish());
+    if app.canvas.depth_key == Some(key) {
+        return;
+    }
+    let view = cadcraft_render::raster::View {
+        center: xf.center,
+        scale: xf.scale * f64::from(h) / f64::from(xf.rect.height().max(1.0)),
+        width: w,
+        height: h,
+    };
+    if let Some(image) = scene.render(&view) {
+        let mut rgba = image.rgba.clone();
+        for (pixel, handle) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&image.handles) {
+            if handle.is_some_and(|h| selection.contains(&h) || app.canvas.hover == Some(h)) {
+                pixel[0] /= 2;
+                pixel[1] = pixel[1] / 2 + 90;
+                pixel[2] = pixel[2] / 2 + 127;
+            }
+        }
+        let color = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+        app.canvas.depth_texture = Some(ctx.load_texture("cadcraft-3d-depth", color, egui::TextureOptions::NEAREST));
+        app.canvas.depth_image = Some(image);
+        app.canvas.depth_key = Some(key);
+    }
+}
+
 /// How long after a wheel notch the pointer picks again what is under it, in seconds. A zoom about
 /// the pointer keeps the point under it and only shrinks or grows the aperture, while a pick at a
 /// new zoom may have to draw a large block again: one for each notch made zooming stutter.
@@ -1114,8 +1270,12 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         {
             let filter = app.session.settings.previewfilter;
             let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-            app.canvas.hover = cadcraft_engine::select::pick_in(&st.pick_doc(), &st.edit_space(), st.viewport_frozen(), w, ap)
-                .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
+            app.canvas.hover = if showing_3d(app) {
+                depth_pick(&app.canvas, hover_pos)
+            } else {
+                cadcraft_engine::select::pick_in(&st.pick_doc(), &st.edit_space(), st.viewport_frozen(), w, ap)
+            }
+            .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
             app.canvas.hover_at = hover_pos;
             app.canvas.hover_world = view;
         }
@@ -1137,7 +1297,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     }
     shift_space_cycle(app, ui, hover_pos.filter(|_| inside), raw_world);
     if inside && (hover_pos != app.canvas.cycle_badge_at || refrozen) {
-        app.canvas.cycle_badge = raw_world.is_some_and(|w| app.session.cycling_badge(w));
+        app.canvas.cycle_badge = raw_world.is_some_and(|w| !showing_3d(app) && app.session.cycling_badge(w));
         app.canvas.cycle_badge_at = hover_pos;
     } else if !inside {
         app.canvas.cycle_badge = false;
@@ -1155,8 +1315,9 @@ struct PressContext {
     /// double-click with no command running: that one opened the Hatch Edit dialog or did nothing,
     /// and must not also start a grip edit.
     grip_clicks: bool,
-    /// Layout mode is on: it takes the pointer, so no press picks or selects (see [`crate::layout_mode`]).
-    layout_mode: bool,
+    /// Layout mode ([`crate::layout_mode`]) or a 3D orbit is on: it takes the pointer, so no press
+    /// picks or selects.
+    pointer_taken: bool,
 }
 
 /// Clicks count when the button goes down, where it went down, however fast the mouse moves
@@ -1169,7 +1330,7 @@ struct PressContext {
 /// Presses while ZOOM Realtime runs are left to the clicks in [`show`]. Returns whether a press
 /// handled here was released this frame (its click must not count again).
 fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bool {
-    let PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode } = *context;
+    let PressContext { rect, xf, inside, middle_down, mods, grip_clicks, pointer_taken } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
     // A double-click is reported per frame, so only the last release of the frame can be its
     // second click: a slow frame can hold both clicks.
@@ -1179,7 +1340,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
         match step {
             press::Step::Down(pos, m) => {
                 app.canvas.press = None;
-                if !inside || !rect.contains(pos) || middle_down || layout_mode {
+                if !inside || !rect.contains(pos) || middle_down || pointer_taken {
                     continue;
                 }
                 // A press on the Dynamic Input options menu is the menu's (picked on release);
@@ -1340,6 +1501,52 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
 /// replaces the pointer over the drawing alone. A menu bar, an open menu (including its frame, not
 /// just its items), a tooltip or a floating palette above the canvas keeps the normal OS cursor
 /// visible (#1701), and so do the menus painted on the canvas itself (see [`over_canvas_menu`]).
+fn orbit_input(app: &mut CadApp, ui: &egui::Ui, resp: &egui::Response) {
+    if ui.input(|i| i.key_pressed(egui::Key::Escape))
+        && let Some(camera) = app.session.view3d.as_mut()
+    {
+        camera.orbiting = false;
+    }
+    // A layout tab draws in 2D: a drag there must not turn the model tab's camera.
+    let shown = showing_3d(app);
+    if let Some(camera) = app.session.view3d.as_mut()
+        && camera.orbiting
+        && shown
+        && resp.dragged_by(egui::PointerButton::Primary)
+    {
+        let delta = ui.input(|i| i.pointer.delta());
+        camera.azimuth -= f64::from(delta.x) * 0.01;
+        camera.elevation =
+            (camera.elevation + f64::from(delta.y) * 0.01).clamp(-std::f64::consts::FRAC_PI_2 + 0.001, std::f64::consts::FRAC_PI_2 - 0.001);
+        app.canvas.orbit_dragged = true;
+        ui.ctx().request_repaint();
+    }
+}
+
+fn select_depth(app: &mut CadApp, hover_pos: Option<Pos2>, shift: bool) {
+    if let Some(h) = depth_pick(&app.canvas, hover_pos) {
+        app.session.idle_pick(h, shift);
+    } else {
+        app.session.set_selection(Vec::new());
+    }
+}
+
+fn pick_dynamic_option(app: &mut CadApp, pressed: bool, hover: Option<egui::Pos2>) -> bool {
+    if !pressed || app.cmd.options.is_none() {
+        return false;
+    }
+    match hover.and_then(|h| app.cmd.option_at(h)) {
+        Some(k) => {
+            crate::cmdline::pick_option(app, k);
+            true
+        }
+        None => {
+            app.cmd.options = None;
+            false
+        }
+    }
+}
+
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let area = ui.available_rect_before_wrap();
@@ -1363,7 +1570,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let Ok(st) = app.session.state() else { return };
     let view = st.view();
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
-    let xf = Xf { rect, center: view.center, scale, twist: view.twist };
+    let xf = Xf { rect, center: view.center, scale, twist: screen_twist(app, &view) };
     app.canvas.xf = Some(xf);
 
     // ---------- input ----------
@@ -1377,6 +1584,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         dbl_middle: i.pointer.button_double_clicked(egui::PointerButton::Middle),
         dbl_primary: i.pointer.button_double_clicked(egui::PointerButton::Primary),
     });
+    orbit_input(app, ui, &resp);
     let navigation = Navigation { rect, tiles: &tiles, response: &resp, xf, pointer };
     let Some((inside, on_menu)) = navigate_canvas(app, ui, &navigation) else { return };
     // A dialog the running command waits on (QLEADER's Leader Settings, INSERT's Edit Attributes) is
@@ -1396,8 +1604,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // Re-read the view after navigation.
     let view = app.session.state().map(|s| s.view()).unwrap_or(view);
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
-    let xf = Xf { rect, center: view.center, scale, twist: view.twist };
+    let xf = Xf { rect, center: view.center, scale, twist: screen_twist(app, &view) };
     app.canvas.xf = Some(xf);
+    refresh_depth_image(app, ui.ctx(), &xf);
     // The paper (display) transform; equal to `xf` except inside an MSPACE viewport.
     let (xf_paper, active_vp) = match app.session.state() {
         Ok(st) => {
@@ -1428,6 +1637,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         return;
     };
 
+    // A 3DORBIT left on blocks clicks only where the 3D view is shown, not on a layout tab.
+    let orbiting = showing_3d(app) && app.session.view3d.is_some_and(|v| v.orbiting);
     // Selection cycling's list closes when the prompt, the drawing or the view changes.
     let key: CycleKey = (
         app.session.running.as_ref().map(|r| r.id.clone()),
@@ -1447,7 +1658,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let click_used = handle_presses(
         app,
         ui,
-        &PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode: app.canvas.layout.active(&app.session) },
+        &PressContext { rect, xf, inside, middle_down, mods, grip_clicks, pointer_taken: orbiting || app.canvas.layout.active(&app.session) },
     );
 
     let (raw_world, dyn_frame) = update_canvas_cursor(app, ui, &xf, inside, hover_pos);
@@ -1455,16 +1666,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let layout_mode = crate::layout_mode::interact(app, ui, &xf, inside);
 
     // A click on the Dynamic Input options menu picks the keyword; elsewhere it closes the menu.
-    let mut picked = false;
-    if pressed_primary && app.cmd.options.is_some() {
-        match hover_pos.and_then(|h| app.cmd.option_at(h)) {
-            Some(k) => {
-                crate::cmdline::pick_option(app, k);
-                picked = true;
-            }
-            None => app.cmd.options = None,
-        }
-    }
+    let picked = pick_dynamic_option(app, pressed_primary, hover_pos);
     // A double-click with no command running (on a layout viewport, say) leaves no selection
     // window behind; while a command asks for points, every click still counts (#815).
     let idle_dbl = dbl_primary && app.session.running.is_none();
@@ -1472,7 +1674,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.session.pending_window = None;
         app.canvas.press = None;
     }
-    let pressed_primary = pressed_primary && !picked && !hatch_dialog && !idle_dbl && !layout_mode;
+    let pressed_primary = pressed_primary && !picked && !hatch_dialog && !idle_dbl && !layout_mode && !orbiting;
     let cycled = pressed_primary && !click_used && !middle_down && cycle_click(app, &xf, hover_pos, raw_world.filter(|_| inside), mods.shift);
     // Clicks the presses above left alone: on grips, and during ZOOM Realtime.
     if inside
@@ -1487,10 +1689,15 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
                 let _ = app.session.input(Input::Keyword("Copy".into()));
             }
-            let result = pick_command_point(app, p, raw_world.unwrap_or(p), mods.shift, dyn_frame);
+            let result = match pick_3d(app, hover_pos, dyn_frame) {
+                Some(result) => result,
+                None => pick_command_point(app, p, raw_world.unwrap_or(p), mods.shift, dyn_frame),
+            };
             if let Err(e) = result {
                 app.session.echo(e.to_string());
             }
+        } else if showing_3d(app) {
+            select_depth(app, hover_pos, mods.shift);
         } else if let Some(g) = crate::dyngrips::at(app, &xf, hover_pos) {
             crate::dyngrips::click(app, g);
         } else if let Some(g) = grip_at(app, &xf, hover_pos) {
@@ -1556,8 +1763,25 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 /// Put the cursor at `raw` (world, `None` off the canvas): snaps, ortho and polar, a locked
 /// Dynamic Input value and typed grip dimensions applied (`app.canvas.cursor`, `.snap`, `.track`).
 fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Context, dyn_frame: Option<crate::dyninput::Frame>, shift: bool) {
+    let point3d_prompt = point3d_input(app);
+    app.canvas.cursor3d = None;
+    app.canvas.cursor3d_snap = None;
     if let Some(w) = raw {
-        let mut eff = effective_point(app, w, xf, ctx, shift);
+        let mut eff = if point3d_prompt {
+            app.canvas.snap = None;
+            app.canvas.track = None;
+            app.canvas.grid = None;
+            match point3_at_pointer(app, xf, xf.to_screen(w)) {
+                Some((point, snap)) => {
+                    app.canvas.cursor3d = Some(point);
+                    app.canvas.cursor3d_snap = snap;
+                    snap.map_or(w, |s| s.projected)
+                }
+                None => w,
+            }
+        } else {
+            effective_point(app, w, xf, ctx, shift)
+        };
         // A locked Dynamic Input value (`40,` or `40<` typed, or a Tab-locked second value) holds the
         // cursor and overrides snaps.
         if let Some(f) = dyn_frame
@@ -1569,7 +1793,7 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
             app.canvas.track = None;
         }
         // Grip dimensional input: typed lengths and angles hold the grip and override snaps.
-        let grip_held = crate::grip_dyn::constrain(app, eff);
+        let grip_held = if point3d_prompt { None } else { crate::grip_dyn::constrain(app, eff) };
         if let Some(q) = grip_held {
             eff = q;
             app.canvas.snap = None;
@@ -1579,9 +1803,10 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
         app.session.cursor = eff;
         app.session.cursor_deferred = app.canvas.snap.and_then(|h| h.deferred);
         // Typed or menu snap overrides (END, NON…) and Tab cycling; a locked Dynamic Input value wins.
-        if dyn_frame
-            .and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f))
-            .is_none_or(|e| !crate::dyninput::holds_cursor(&e, app.cmd.second_locked()))
+        if !point3d_prompt
+            && dyn_frame
+                .and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f))
+                .is_none_or(|e| !crate::dyninput::holds_cursor(&e, app.cmd.second_locked()))
         {
             override_cursor(app, w, xf);
         }
@@ -1633,6 +1858,30 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
 /// Shift+click there enters Toggle and picks the raw vertex under the pointer.
 fn vertex_toggle_offered(app: &CadApp) -> bool {
     app.session.active_command_id() == Some("vertexedit") && app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
+}
+
+/// What a click at `pos` gives the running command in the 3D view: the object seen there at a
+/// prompt that selects, or the 3D point under the cursor ([`track_cursor`]) at one that takes 3D
+/// points. `None` where the click is the plan view's ([`pick_command_point`]).
+fn pick_3d(app: &mut CadApp, pos: Option<Pos2>, frame: Option<crate::dyninput::Frame>) -> Option<cadcraft_engine::Result<()>> {
+    let input = if showing_3d(app) && app.session.current_prompt().is_some_and(|p| p.accept.select) {
+        Some(Input::Pick(depth_pick(&app.canvas, pos).into_iter().collect()))
+    } else if point3d_input(app) {
+        app.canvas.cursor3d.map(Input::Point3)
+    } else {
+        return None;
+    };
+    // The click answers the prompt; a value typed into the Dynamic Input boxes is used up.
+    if frame.is_some_and(|f| crate::dyninput::parse(&app.cmd.buffer, &f).is_some()) {
+        app.cmd.clear_entry();
+    }
+    Some(match input {
+        Some(input) => app.session.input(input),
+        None => {
+            app.session.echo("Cannot pick a 3D point: the camera ray is parallel to the active UCS plane. Change the view or UCS.");
+            Ok(())
+        }
+    })
 }
 
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
@@ -1699,10 +1948,15 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
             let _ = app.session.input(Input::Keyword("Copy".into()));
         }
-        let result = pick_command_point(app, p, raw, mods.shift, dyn_frame);
+        let result = match pick_3d(app, Some(pos), dyn_frame) {
+            Some(result) => result,
+            None => pick_command_point(app, p, raw, mods.shift, dyn_frame),
+        };
         if let Err(e) = result {
             app.session.echo(e.to_string());
         }
+    } else if showing_3d(app) {
+        select_depth(app, Some(pos), mods.shift);
     } else if let Err(e) = app.session.idle_press(raw, mods.shift) {
         app.session.echo(e.to_string());
     }
@@ -1760,6 +2014,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         (xf.world_bounds(), 1.0 / xf.scale)
     }));
     ensure_list(app, &xf_paper, &views, ui.ctx());
+    refresh_depth_image(app, ui.ctx(), &xf_paper);
     let sheet = app.canvas.list.as_ref().and_then(|l| l.sheet);
     let surround = crate::theme::SHEET_SURROUND;
     let (bg, paper_rect) = match sheet {
@@ -1780,7 +2035,9 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         }
         None => {
             blockedit::wash(app, painter, rect);
-            draw_grid(app, painter, &xf);
+            if !showing_3d(app) {
+                draw_grid(app, painter, &xf);
+            }
             (Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), None)
         }
     };
@@ -1826,13 +2083,15 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         .intersect(rect),
         None => rect,
     };
-    if sheet.is_none() || active_vp.is_some() {
+    // Constraint marks and vertex markers lie on the plan, which the 3D view does not show.
+    let plan = !showing_3d(app);
+    if plan && (sheet.is_none() || active_vp.is_some()) {
         let p = painter.with_clip_rect(clip);
         crate::parametric::draw_overlay(app, ui, &p, &xf);
     } else {
         crate::parametric::dismiss_inline(app, ui.ctx());
     }
-    if let Some(running) = &app.session.running {
+    if plan && let Some(running) = &app.session.running {
         let painter = painter.with_clip_rect(clip);
         for (point, selected) in running.machine.vertex_markers(&app.session) {
             let screen = xf.to_screen(point);

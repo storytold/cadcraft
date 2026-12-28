@@ -581,7 +581,11 @@ const HEADLESS_METHODS: &[(&str, &str, &str)] = &[
         "{entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}",
         "Drawing summary (counts, extents, list sizes, selection, undo); entities and each full list only when asked.",
     ),
-    ("ui.render", "{path?, width?, height?, fit?, window?, background?, plot_style?}", "Render the drawing; replies pngBase64."),
+    (
+        "ui.render",
+        "{path?, width?, height?, fit?, window?, background?, plot_style?}",
+        "Render the drawing (through the 3D camera after 3dorbit / view3d); replies pngBase64.",
+    ),
     ("app.open", "{path}", "Open a drawing."),
     ("app.save", "{path?}", "Save the drawing (Save As with a path)."),
     ("control.methods", "", "This list."),
@@ -703,12 +707,37 @@ impl Headless {
             }
             "drawing.inspect" | "document.inspect" => s.execute("drawing.inspect", p).map_err(|e| e.to_string()),
             "ui.render" => {
+                let side = |k: &str| p.get(k).and_then(Value::as_f64).map(|x| x.clamp(16.0, 8192.0) as u32);
                 let w = p.get("width").and_then(Value::as_f64).unwrap_or(1600.0).clamp(16.0, 8192.0) as u32;
                 let h = p.get("height").and_then(Value::as_f64).unwrap_or(1000.0).clamp(16.0, 8192.0) as u32;
                 let st = s.state().map_err(|e| e.to_string())?;
                 let window = render_window(p);
                 // `background` and `plot_style` (#803), read as the app reads them.
                 let look = cadcraft_engine::render_look::RenderLook::from_params(&st.doc, p)?;
+                // A 3D camera (3dorbit, view3d) draws model space with a depth test, fitted to the
+                // projected drawing; `window`, `fit` and `plot_style` have no meaning there, and a side over 2048
+                // pixels is scaled down (the reply says the size drawn).
+                if let (Some(v), cadcraft_engine::doc::Space::Model) = (s.view3d, &st.space) {
+                    let r = cadcraft_engine::cmd::view3d::render_png_on(
+                        &st.doc,
+                        v,
+                        s.render3d,
+                        side("width").unwrap_or(1600),
+                        side("height").unwrap_or(1000),
+                        &look.raster(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let mut reply = json!({"pngBase64": cadcraft_engine::cmd::file::base64_encode(&r.png), "width": r.width, "height": r.height, "truncated": r.truncated});
+                    if let Some(path) = str_p("path") {
+                        let file = std::path::Path::new(&path);
+                        let folder = cadcraft_engine::atomic_write::missing_folder(file);
+                        cadcraft_engine::atomic_write::write_atomic_making_folders(file, &r.png).map_err(|e| format!("{path}: {e}"))?;
+                        if let Some(folder) = folder {
+                            reply["createdFolder"] = json!(folder.display().to_string());
+                        }
+                    }
+                    return Ok(reply);
+                }
                 let opts = cadcraft_render::Options {
                     view: window,
                     transparency: s.settings.transparency_display,
@@ -717,7 +746,6 @@ impl Headless {
                 };
                 let list = cadcraft_render::build(&st.doc, &st.space, &opts);
                 let fit = p.get("fit").and_then(Value::as_bool).unwrap_or(true);
-                let side = |k: &str| p.get(k).and_then(Value::as_f64).map(|x| x as u32);
                 let view = if let Some(win) = &window {
                     cadcraft_render::raster::View::of_window(win, side("width"), side("height"))
                 } else if fit {

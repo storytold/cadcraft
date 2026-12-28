@@ -44,7 +44,8 @@ pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world:
         }
         return true;
     }
-    let (Some(hp), Some(w)) = (hover, world) else { return false };
+    // The 3D view picks the one object seen under the pointer.
+    let (Some(hp), Some(w), false) = (hover, world, super::showing_3d(app)) else { return false };
     if crate::dyngrips::at(app, xf, hover).is_some() || crate::clipgrips::at(app, xf, hover).is_some() || grip_at(app, xf, hover).is_some() {
         return false;
     }
@@ -64,7 +65,7 @@ pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world:
 /// pick box where it started ends it.
 pub(super) fn shift_space_cycle(app: &mut CadApp, ui: &egui::Ui, hover: Option<Pos2>, world: Option<Vec2>) {
     let pick_px = (app.session.settings.pickbox.max(1.0) * 1.5) as f32;
-    let (Some(hp), Some(w)) = (hover, world) else {
+    let (Some(hp), Some(w), false) = (hover, world, super::showing_3d(app)) else {
         app.canvas.hover_cycle = None;
         return;
     };

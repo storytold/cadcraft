@@ -283,6 +283,14 @@ fn params_load_error(path: &Path, e: LoadError) -> CliError {
     }
 }
 
+/// Turn on the 3D view `--view3d` asks for.
+fn set_camera(s: &mut Session, view3d: Option<&serde_json::Value>) -> Result {
+    if let Some(v) = view3d {
+        s.execute("view3d", v)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     // Parse and validate --params-file and --commands before opening any drawing or running any
     // step, so a bad file never leaves a half-run drawing or a written output (RFC-0018). A file
@@ -330,6 +338,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
         s.new_drawing(false);
     }
     let before = model_views(&s);
+    set_camera(&mut s, a.view3d.as_ref())?;
     let mut last_handle: Option<Handle> = None;
     let mut bindings: Bindings = Bindings::new();
     let mut binding_budget = Budget::default();

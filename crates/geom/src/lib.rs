@@ -9,10 +9,14 @@
 
 pub mod bool2d;
 mod bounds;
+pub mod brep;
 mod curve;
 mod fillet;
 mod intersect;
 mod mat;
+mod mesh;
+mod mesh_boolean;
+pub mod mesh_slice;
 mod mtext_text;
 mod nurbs;
 pub mod region;
@@ -28,6 +32,7 @@ pub use curve::{
 pub use fillet::{CornerFit, TanCurve, tangent_circles};
 pub use intersect::{circle_circle, intersect_ext, intersect_segments, line_circle, line_line, line_line_infinite};
 pub use mat::{Mat3, Mat4};
+pub use mesh::{Mesh3, MeshError};
 pub use mtext_text::{MTextSetting, MTextSize, is_blank_mtext, is_wide, mtext_size, plain_mtext, wrap_advance};
 pub use spline::{MAX_DEGREE as MAX_SPLINE_DEGREE, Spline};
 pub use spline_fit::{FitOptions, KnotParam, MAX_INTERP_POINTS};

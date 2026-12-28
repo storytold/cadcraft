@@ -347,7 +347,7 @@ fn exists(d: &Drawing, name: &str) -> bool {
 
 /// Save the current UCS as `name` (replacing a UCS of that name only with `replace`); it is then
 /// the current UCS's name.
-fn save(s: &mut Session, name: &str, replace: bool) -> std::result::Result<(), String> {
+pub(super) fn save(s: &mut Session, name: &str, replace: bool) -> std::result::Result<(), String> {
     let n = check_name(name)?;
     let frame = s.ucs();
     // Refused before the drawing is touched, so a refused save leaves it unmodified.

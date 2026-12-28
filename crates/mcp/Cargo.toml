@@ -26,6 +26,8 @@ hmac = "0.13"
 sha2 = "0.11"
 
 [dev-dependencies]
+# The real file hooks, for the 3D import and export tests.
+cadcraft-io = { workspace = true }
 # Reads the pixels of rendered PNGs in the tests.
 tiny-skia = { workspace = true }
 [target.'cfg(unix)'.dependencies]

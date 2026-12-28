@@ -143,7 +143,8 @@ pub(crate) fn draw(app: &mut CadApp, painter: &Painter, xf: &Xf, rect: Rect, hov
 
 /// The dynamic grip under `hover`, if any: (reference, grip).
 pub(crate) fn at(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Handle, DynGrip)> {
-    let p = hover?;
+    // The 3D view shows no grips.
+    let p = hover.filter(|_| !crate::canvas::showing_3d(app))?;
     let gs = app.session.settings.gripsize as f32;
     of_selection(app).iter().find(|(_, g)| hit(xf, g, gs, p)).cloned()
 }

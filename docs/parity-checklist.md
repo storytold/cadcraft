@@ -1,26 +1,26 @@
 # Parity checklist
 
-> **Generated:** 2026-12-27 by `cargo xtask parity`. Do not edit by hand.
+> **Generated:** 2026-12-28 by `cargo xtask parity`. Do not edit by hand.
 
 Menu-breadth parity: a reference menu item counts as covered when a CADCraft command is registered under the same menu label. It measures breadth, not depth; see [target-app-parity.md](target-app-parity.md) for the weighted assessment.
 
-**Menu breadth: 309 / 491 items (63%)** · 514 registered commands.
+**Menu breadth: 332 / 491 items (68%)** · 538 registered commands.
 
 | Menu | Items | Covered | % |
 |---|---|---|---|
 | File | 22 | 13 | 59% |
 | Edit | 13 | 12 | 92% |
-| View | 75 | 38 | 51% |
+| View | 75 | 39 | 52% |
 | Insert | 11 | 7 | 64% |
 | Format | 27 | 26 | 96% |
 | Tools | 85 | 71 | 84% |
-| Draw | 87 | 56 | 64% |
+| Draw | 87 | 72 | 83% |
 | Dimension | 28 | 28 | 100% |
-| Modify | 113 | 55 | 49% |
+| Modify | 113 | 61 | 54% |
 | Window | 22 | 3 | 14% |
 | Help | 8 | 0 | 0% |
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 309 yes, 182 no (window 32, os 6, engine-gap 144), 0 partial, 0 unknown.**
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 332 yes, 159 no (window 31, os 6, engine-gap 122), 0 partial, 0 unknown.**
 
 A covered item is `headless: yes`: the command that covers it is in the engine registry that `cadcraft-cli` and the MCP server load. An item not covered carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
 
@@ -37,7 +37,6 @@ A covered item is `headless: yes`: the command that covers it is in the engine r
 - File > Share...: headless: no, reach: os (an online sharing service)
 - Edit > Undo Group of commands: headless: no, reach: engine-gap (undo groups could be a command)
 - View > Pan > Point: headless: no, reach: window (drags the desktop view)
-- View > Orbit > Constrained Orbit: headless: no, reach: window (drags the desktop view)
 - View > Orbit > Free Orbit: headless: no, reach: window (drags the desktop view)
 - View > Camera > Adjust Distance: headless: no, reach: engine-gap (cameras could be created by a command)
 - View > Camera > Swivel: headless: no, reach: engine-gap (cameras could be created by a command)
@@ -93,28 +92,12 @@ A covered item is `headless: yes`: the command that covers it is in the engine r
 - Tools > Express Tools > Super Hatch > Xref...: headless: no, reach: engine-gap (image and reference hatches could be commands)
 - Tools > Express Tools > Super Hatch > Select Existing Object: headless: no, reach: window (picks an object in the desktop view)
 - Draw > 3D Modeling > Polysolid: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Box: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Wedge: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Cone: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Sphere: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Cylinder: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Torus: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Pyramid: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Extrude: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Revolve: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Sweep: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Loft: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Section Plane: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Surfaces > Planar: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Surfaces > Network: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Surfaces > Patch: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Meshes > Primitives > Box: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Meshes > Primitives > Wedge: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Meshes > Primitives > Cone: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Meshes > Primitives > Sphere: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Meshes > Primitives > Cylinder: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Meshes > Primitives > Torus: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
-- Draw > 3D Modeling > Meshes > Primitives > Pyramid: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Meshes > Smooth Mesh: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Meshes > 3D Face: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Meshes > Meshes, Revolved Surface: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
@@ -128,21 +111,16 @@ A covered item is `headless: yes`: the command that covers it is in the engine r
 - Modify > Object > Image > Transparency: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Frame: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Clip > Image: headless: no, reach: engine-gap (clipping an image could be a command)
-- Modify > 3D Operations > 3D Move: headless: no, reach: engine-gap (3D operations could be commands)
-- Modify > 3D Operations > 3D Rotate: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > 3D Operations > 3D Align: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > 3D Operations > 3D Mirror: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > 3D Operations > 3D Array: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > 3D Operations > Interference Checking: headless: no, reach: engine-gap (3D operations could be commands)
-- Modify > 3D Operations > Slice: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > 3D Operations > Thicken: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > 3D Operations > Convert to Solid: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > 3D Operations > Convert to Surface: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > 3D Operations > Extract Edges: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > 3D Operations > Extract Isolines: headless: no, reach: engine-gap (3D operations could be commands)
 - Modify > Solid Editing > Imprint Edges: headless: no, reach: engine-gap (solid editing could be commands)
-- Modify > Solid Editing > Fillet edges: headless: no, reach: engine-gap (solid editing could be commands)
-- Modify > Solid Editing > Chamfer edges: headless: no, reach: engine-gap (solid editing could be commands)
 - Modify > Solid Editing > Color edges: headless: no, reach: engine-gap (solid editing could be commands)
 - Modify > Solid Editing > Copy edges: headless: no, reach: engine-gap (solid editing could be commands)
 - Modify > Solid Editing > Extrude faces: headless: no, reach: engine-gap (solid editing could be commands)
@@ -155,7 +133,6 @@ A covered item is `headless: yes`: the command that covers it is in the engine r
 - Modify > Solid Editing > Copy faces: headless: no, reach: engine-gap (solid editing could be commands)
 - Modify > Solid Editing > Clean: headless: no, reach: engine-gap (solid editing could be commands)
 - Modify > Solid Editing > Separate: headless: no, reach: engine-gap (solid editing could be commands)
-- Modify > Solid Editing > Shell: headless: no, reach: engine-gap (solid editing could be commands)
 - Modify > Solid Editing > Check: headless: no, reach: engine-gap (solid editing could be commands)
 - Modify > Surface Editing > Untrim: headless: no, reach: engine-gap (surface editing could be commands)
 - Modify > Surface Editing > Sculpt: headless: no, reach: engine-gap (surface editing could be commands)

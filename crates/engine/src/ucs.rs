@@ -284,6 +284,20 @@ impl Session {
         crate::prompt::parse_point3_in(text, last, &self.angle_settings(), &self.input_ucs())
     }
 
+    /// A point typed at a 3D prompt ([`crate::Prompt::point3d`]), as a world point. It is read in
+    /// the current UCS itself, a tilted one included: `x,y,z`, `x,y` and `d<a` (both on the UCS XY
+    /// plane), `@` forms from LASTPOINT (keeping its height above that plane) and `*` for world
+    /// coordinates.
+    pub(crate) fn parse_typed_point3d(&self, text: &str) -> Option<Vec3> {
+        let t = text.trim();
+        // `*x,y,z`, `*@dx,dy,dz` and `@*dx,dy,dz` are all in world coordinates.
+        let world = t.trim_start_matches('@').trim_start().starts_with('*');
+        let frame = if world { UcsFrame::WORLD } else { self.ucs() };
+        // Read in the UCS's own coordinates, where it is the World UCS, then placed in the world.
+        let local = crate::prompt::parse_point3_in(t, frame.to_ucs3(self.last_point3()), &self.angle_settings().world(), &UcsFrame::WORLD)?;
+        Some(frame.to_wcs3(local)).filter(|p| p.is_finite())
+    }
+
     /// A world point in the coordinates shown to the user (the current UCS).
     pub fn ucs_point(&self, p: Vec2) -> Vec2 {
         self.input_ucs().to_ucs(p)

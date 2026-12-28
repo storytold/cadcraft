@@ -14,7 +14,7 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
         app.canvas.dyn_hot = None;
     }
     app.canvas.grip_editing = grip_edit;
-    if !(!app.session.prompting() || grip_edit) || !app.session.shows_grips(sel.len()) {
+    if !(!app.session.prompting() || grip_edit) || !app.session.shows_grips(sel.len()) || super::showing_3d(app) {
         return;
     }
     let Ok(st) = app.session.state() else { return };
@@ -170,9 +170,10 @@ pub(super) fn grip_rect(kind: &cadcraft_doc::EntityKind, count: usize, index: us
     Rect::from_center_size(center, vec2(size * 2.0, if midpoint { size } else { size * 2.0 }))
 }
 
-/// The grip of a selected object under the cursor, if any: (object, grip index).
+/// The grip of a selected object under the cursor, if any: (object, grip index). None in the 3D
+/// view, which shows no grips.
 pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Handle, usize)> {
-    let hp = hover?;
+    let hp = hover.filter(|_| !super::showing_3d(app))?;
     let st = app.session.state().ok()?;
     let gs = app.session.settings.gripsize as f32;
     let sel = app.session.selection();

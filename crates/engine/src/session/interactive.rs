@@ -665,6 +665,8 @@ impl Session {
             }
         }
         let space = self.space();
+        // A 3D point selects as the plan point below it does.
+        let input = if let Input::Point3(p) = input { Input::Point(p.xy()) } else { input };
 
         match input {
             Input::Point(p) => {
@@ -754,7 +756,7 @@ impl Session {
     }
 
     pub(crate) fn feed(&mut self, input: Option<Input>) -> Result<()> {
-        let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
+        let base = if matches!(input, Some(Input::Point(_) | Input::Point3(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
         let step = match input {
             Some(Input::Cancel) => {
@@ -782,6 +784,16 @@ impl Session {
                         self.last_segment = Some((b, *p));
                     }
                     // A temporary tracking point (TT) serves one point.
+                    self.tracking.release_temporary();
+                }
+                if let Input::Point3(p) = &i {
+                    if p.is_finite() {
+                        self.last_point = p.xy();
+                        self.last_point_z = (p.xy(), p.z);
+                        if self.suspended.is_none() {
+                            self.last_point_vec = None;
+                        }
+                    }
                     self.tracking.release_temporary();
                 }
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.machine.input(self, i)));

@@ -83,7 +83,8 @@ pub(crate) fn draw(app: &CadApp, painter: &Painter, xf: &Xf, rect: Rect, hover: 
 
 /// The reference whose invert arrow is under `hover`, if any.
 pub(crate) fn at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<Handle> {
-    let p = hover?;
+    // The 3D view shows no grips.
+    let p = hover.filter(|_| !crate::canvas::showing_3d(app))?;
     let gs = app.session.settings.gripsize as f32;
     // An arrow whose centre is off the canvas is not drawn, so it takes no click either.
     of_selection(app).into_iter().find(|(_, a)| xf.rect.contains(xf.to_screen(a.at)) && hit(xf, a, gs, p)).map(|(h, _)| h)

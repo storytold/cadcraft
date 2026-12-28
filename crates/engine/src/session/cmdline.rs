@@ -197,6 +197,13 @@ impl Session {
             return self.input(Input::Text(names));
         }
         if prompt.accept.point {
+            // A 3D prompt reads the point in the current UCS as it stands, tilted or not.
+            if prompt.point3d
+                && let Some(p) = self.parse_typed_point3d(tt)
+            {
+                self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
+                return self.input(Input::Point3(p));
+            }
             self.note_tilted_ucs();
             // A displacement is typed as the vector, not as a place the UCS origin is added to.
             if prompt.displacement

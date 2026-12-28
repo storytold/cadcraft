@@ -358,6 +358,7 @@ impl GripEdit {
                 s.echo(self.label());
                 Ok(Step::Continue)
             }
+            Input::Point3(_) => Err(other("Grip editing does not accept a 3D point.")),
             Input::Point(p) | Input::Deferred(crate::snap::Deferred { at: p, .. }) => {
                 if self.mode == GripMode::Scale {
                     self.edit_scale(s, self.drag_factor(p))

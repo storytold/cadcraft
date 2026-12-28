@@ -237,6 +237,10 @@ impl GetRequest {
                 let u = s.ucs_point(p);
                 self.point(s, [u.x, u.y, 0.0])
             }
+            Input::Point3(p) => {
+                let u = s.input_ucs().to_ucs3(p);
+                self.point(s, [u.x, u.y, u.z])
+            }
             // A deferred tangent/perpendicular snap is the point it was picked at here.
             Input::Deferred(d) => {
                 let u = s.ucs_point(d.at);

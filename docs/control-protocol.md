@@ -301,6 +301,9 @@ retained and the result's `shown` is `en`. `ui.set` also accepts
 Invalid choices leave the current language unchanged. Menus, command labels and prompt text
 returned by the control channel retain their English source text. See [localization.md](localization.md).
 
+`ui.inspect` includes `view3d` (null in plan mode, otherwise `azimuth` and `elevation`
+in degrees plus `orbiting`) so clients can inspect camera changes made through the ViewCube.
+
 ## 3D mouse
 
 The 3D Mouse settings (Tools ▸ 3D Mouse…) are read and changed with the UI command `ui.spacemouse`,

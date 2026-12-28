@@ -284,6 +284,8 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
         Pick::Open => vec![
             (i18n::t("Drawings (DWG, DXF)"), vec!["dwg", "dxf", "dwt"]),
             (i18n::t("SVG drawings (SVG, SVGZ)"), vec!["svg", "svgz"]),
+            (i18n::t("3D meshes (OBJ, STL, 3MF, glTF, GLB)"), vec!["obj", "stl", "3mf", "gltf", "glb"]),
+            (i18n::t("Exact 3D solids (STEP, IGES)"), vec!["step", "stp", "iges", "igs"]),
             (i18n::t("PDF files (PDF)"), vec!["pdf"]),
             (i18n::t("All files"), vec!["*"]),
         ],
@@ -344,9 +346,22 @@ fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) 
 /// filter's extension, and macOS accepts only listed extensions, replacing any other with the
 /// first one. DWG must be listed for a `.dwg` name to survive, and a drawing opened from DWG
 /// then defaults to DWG; other names keep DXF first.
-fn filters_for_save(name: &str) -> [(&'static str, &'static str); 6] {
-    let mut filters =
-        [("Drawing (DXF)", "dxf"), ("Drawing (DWG)", "dwg"), ("Drawing Template (DWT)", "dwt"), ("SVG", "svg"), ("PNG", "png"), ("PDF", "pdf")];
+fn filters_for_save(name: &str) -> [(&'static str, &'static str); 13] {
+    let mut filters = [
+        ("Drawing (DXF)", "dxf"),
+        ("Drawing (DWG)", "dwg"),
+        ("Drawing Template (DWT)", "dwt"),
+        ("SVG", "svg"),
+        ("PNG", "png"),
+        ("PDF", "pdf"),
+        ("Wavefront OBJ mesh", "obj"),
+        ("STL mesh", "stl"),
+        ("3MF mesh", "3mf"),
+        ("glTF JSON mesh", "gltf"),
+        ("glTF binary mesh", "glb"),
+        ("STEP exact solid", "step"),
+        ("IGES planar exact solid", "iges"),
+    ];
     let lower = name.to_ascii_lowercase();
     filters.sort_by_key(|(_, ext)| !lower.ends_with(&format!(".{ext}")));
     filters
@@ -965,19 +980,21 @@ fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
+    use super::{filters, filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
     use crate::renderer::STENCIL_BITS;
+    use cadcraft_ui_egui::Pick;
 
     /// PDFIMPORT's dialog lists PDF files first and keeps All files; OPEN's keeps its drawing
-    /// types first, with PDF third.
+    /// types first, with PDF after the 3D formats.
     #[test]
     fn the_pdf_dialog_lists_pdf_files_first_and_open_keeps_its_types() {
-        use cadcraft_ui_egui::Pick;
-        let kinds = |pick: &Pick| super::filters(pick).into_iter().map(|(_, exts)| exts).collect::<Vec<_>>();
+        let kinds = |pick: &Pick| filters(pick).into_iter().map(|(_, exts)| exts).collect::<Vec<_>>();
         let pdf = kinds(&Pick::Pdf);
         assert_eq!(pdf.first(), Some(&vec!["pdf"]));
         assert_eq!(pdf.last(), Some(&vec!["*"]));
-        assert_eq!(kinds(&Pick::Open), [vec!["dwg", "dxf", "dwt"], vec!["svg", "svgz"], vec!["pdf"], vec!["*"]]);
+        let open = kinds(&Pick::Open);
+        assert_eq!(open[..2], [vec!["dwg", "dxf", "dwt"], vec!["svg", "svgz"]]);
+        assert_eq!(open[open.len() - 2..], [vec!["pdf"], vec!["*"]]);
     }
 
     /// A Wayland desktop without the X11 libraries (libxkbcommon-x11 removed, or a package
@@ -1011,6 +1028,16 @@ mod tests {
         assert!(!set(None));
     }
 
+    /// File ▸ Open offers the 3D mesh and exact-solid formats this build imports, in the
+    /// blocking dialog and the macOS sheet alike (both read `filters`).
+    #[test]
+    fn open_offers_the_3d_formats() {
+        let exts: Vec<&str> = filters(&Pick::Open).into_iter().flat_map(|(_, e)| e).collect();
+        for ext in ["dwg", "dxf", "svg", "obj", "stl", "3mf", "gltf", "glb", "step", "stp", "iges", "igs"] {
+            assert!(exts.contains(&ext), "{ext} missing from {exts:?}");
+        }
+    }
+
     #[test]
     fn save_dialog_offers_dwg_with_the_drawing_format_first() {
         let first = |name: &str| filters_for_save(name)[0].1;
@@ -1024,6 +1051,19 @@ mod tests {
         for name in ["a.dwg", "b.dxf", "c"] {
             let exts: Vec<_> = filters_for_save(name).iter().map(|(_, e)| *e).collect();
             assert!(exts.contains(&"dwg") && exts.contains(&"dxf"), "{name}");
+            assert!(
+                exts.contains(&"obj")
+                    && exts.contains(&"stl")
+                    && exts.contains(&"gltf")
+                    && exts.contains(&"glb")
+                    && exts.contains(&"3mf")
+                    && exts.contains(&"step")
+                    && exts.contains(&"iges"),
+                "{name}"
+            );
+        }
+        for ext in ["obj", "stl", "gltf", "glb", "3mf", "step", "iges"] {
+            assert_eq!(first(&format!("part.{ext}")), ext);
         }
     }
 

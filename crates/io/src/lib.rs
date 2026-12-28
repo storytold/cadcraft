@@ -17,6 +17,9 @@ mod dxf_read;
 mod dxf_table;
 mod dxf_write;
 mod dxf_xref;
+mod gltf;
+mod iges;
+mod mesh;
 pub mod pdf;
 pub mod pdf_read;
 pub mod plotter;
@@ -26,8 +29,10 @@ pub mod printers;
 pub mod raster;
 /// Open → save → reopen comparison and the real-file corpus harness (gaps FF1, FF5).
 pub mod roundtrip;
+mod step;
 pub mod svg;
 mod svg_read;
+mod three_mf;
 
 /// Multilines and their styles (MLINE, MLINESTYLE).
 mod dxf_mline;
@@ -146,6 +151,12 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
         return Ok((d, Some(dxf)));
     }
     let d = match (Format::from_path(name), ext(name).as_str()) {
+        (_, "obj") => mesh::read_obj(bytes),
+        (_, "stl") => mesh::read_stl(bytes),
+        (_, "gltf" | "glb") => gltf::read(bytes),
+        (_, "3mf") => three_mf::read(bytes),
+        (_, "step" | "stp") => step::read(bytes),
+        (_, "iges" | "igs") => iges::read(bytes),
         (Some(Format::Svg | Format::Svgz), _) => svg_read::read(bytes),
         (Some(Format::Dxf), _) => dxf_read::read_with_origin(bytes, false, control),
         (_, e) if bytes.len() > 4 => dxf_read::read_with_origin(bytes, false, control).map_err(|err| match err {
@@ -263,6 +274,19 @@ pub fn write_framed_noted_with_svg(
     options: svg::SvgOptions,
 ) -> Result<(Vec<u8>, Vec<String>)> {
     let name = name.as_ref();
+    let model = match ext(name).as_str() {
+        "obj" => Some(mesh::write_obj(d)),
+        "stl" => Some(mesh::write_stl(d)),
+        "gltf" => Some(gltf::write(d, false)),
+        "glb" => Some(gltf::write(d, true)),
+        "3mf" => Some(three_mf::write(d)),
+        "step" | "stp" => Some(step::write(d)),
+        "iges" | "igs" => Some(iges::write(d)),
+        _ => None,
+    };
+    if let Some(bytes) = model {
+        return Ok((bytes?, Vec::new()));
+    }
     // A drawing template (.dwt) is DWG content.
     let format = Format::from_path(name);
     if format == Some(Format::Dwt) {

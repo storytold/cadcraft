@@ -52,6 +52,7 @@ pub use store::EntityStore;
 pub use tables::*;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
 
+pub mod brep;
 /// Handles at or above this are not followed: a file may name one (an object's handle, or its
 /// `$HANDSEED`), and the four billion handles above the limit stay free for the drawing's own
 /// growth. A file's handles keep their identity, however high they are (#913, #939).
