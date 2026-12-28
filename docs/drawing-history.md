@@ -15,10 +15,15 @@ the same code. See [control-protocol.md](control-protocol.md) for the JSON forms
 ## Two kinds of version
 
 - **A save that changes the drawing leaves one behind**, without being asked. `SAVE`, `QSAVE` and
-  `SAVEAS` write a version when the drawing differs from what its file held — the unsaved-changes
+  `SAVEAS` queue a version when the drawing differs from what its file held — the unsaved-changes
   flag is the test — so the history is a timeline of the saves you already make. Those are filed
   under the description `save`. A save of an unchanged drawing adds nothing, and neither does a save
   after an edit and its undo: the drawing comes back to what the newest version already holds.
+  The save hands the drawing's bytes to a background writer and returns at once; the writer
+  gzips and stores the version after the drawing's own file, one job at a time, in the order the
+  saves happened. A history command waits for the queue before it lists or restores, so a version
+  a save left is always listed, compared and restorable — and a save never waits for the
+  history's disk or CPU.
 - **`OMNI-SNAP` takes a named milestone** of the drawing as it is right now — unsaved changes
   included, the file on disk untouched — for a state you want to name and come back to.
 
@@ -64,9 +69,9 @@ rubber-banding the marker as you move.
 
 ```text
 Command: QSAVE
-[OMNI] Version saved: 20261014.083512_482_lab_save_plan.dxf.gz (21.4 kB → 2.3 kB).
 
 Command: OMNI-DIFF
+[OMNI] Version saved: 20261014.083512_482_lab_save_plan.dxf.gz (21.4 kB → 2.3 kB).
 [OMNI] Snapshot history (3 in C:\jobs\site\_OMNI_HISTORY):
 [  1] 2026-10-14T08:35:12.482Z    2.3 kB  save         20261014.083512_482_lab_save_plan.dxf.gz
 ...
@@ -102,6 +107,11 @@ Versions live in `_OMNI_HISTORY` in the drawing's folder, named:
 - **File** is the drawing's own name, which is why the drawing is recovered exactly however many
   separators the parts before it had.
 - **`.gz`** is the compression suffix; the extension before it says what the drawing inside is.
+
+The folder is shared by every drawing saved in the same place, and the drawing's name in each
+version's file name is what keeps them apart: each drawing reads only its own versions, so a
+neighbouring drawing's saves never enter this drawing's timeline, become its newest version or
+show up in a restore choice.
 
 `OMNI-LOG` reads what a name says without opening the version; a file in the folder that does not
 follow the pattern is still listed, with what its name didn't say left empty, and a version stored

@@ -14,6 +14,8 @@ use cadcraft_engine::doc::{Drawing, EntityKind, Layer, Line, XrefStatus};
 use serde_json::json;
 
 fn hooks() {
+    // DWG conversions in these tests run in-process (the CLI and the app configure the worker).
+    cadcraft_io::dwg_worker::allow_in_process();
     set_io(IoHooks {
         read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
@@ -602,6 +604,8 @@ fn a_version_is_read_only_and_save_as_gives_it_a_name_of_its_own() {
     open(&mut s, &plan_path);
     s.execute("circle", &json!({ "center": [0, 0], "radius": 4 })).unwrap();
     s.execute("qsave", &json!({})).unwrap();
+    // Saves queue their version on the background writer; a history command waits for the queue.
+    s.execute("omni-versions", &json!({})).unwrap();
     let version = snapshots(&dir).pop().unwrap();
     let stored = std::fs::read(history(&dir).join(&version)).unwrap();
 
@@ -804,4 +808,79 @@ fn two_versions_stamped_in_the_same_second_get_two_overlays() {
     let again = s.execute("omni-diff", &json!({ "snapshot": 1 })).unwrap();
     assert_eq!(again["overlay"].as_str().unwrap(), nb);
     assert_eq!(s.doc().unwrap().blocks.values().filter(|blk| blk.xref_path.is_some()).count(), 2, "two overlays, not three");
+}
+
+/// Two drawings in one folder share `_OMNI_HISTORY`. Each drawing's history is its own: a save of
+/// one never adds a version to the other's timeline, never becomes the other's newest (the `1`
+/// that OMNI-RESTORE and OMNI-DIFF mean), and is never offered for restoration into it.
+#[test]
+fn two_drawings_in_one_folder_keep_their_own_histories() {
+    hooks();
+    let dir = folder("two-drawings");
+    let plan_path = dir.join("plan.dxf");
+    let house_path = dir.join("house.dxf");
+    save(&plan(), &plan_path);
+    save(&plan(), &house_path);
+
+    let mut plan_s = Session::new();
+    open(&mut plan_s, &plan_path);
+    plan_s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    plan_s.execute("qsave", &json!({})).unwrap();
+    let r = plan_s.execute("omni-log", &json!({})).unwrap();
+    assert_eq!(r["count"], 1, "{r}");
+    let plan_version = r["snapshots"][0]["file"].as_str().unwrap().to_string();
+    assert_eq!(r["snapshots"][0]["drawing"], "plan.dxf");
+
+    let mut house_s = Session::new();
+    open(&mut house_s, &house_path);
+    house_s.execute("circle", &json!({ "center": [5, 5], "radius": 2 })).unwrap();
+    house_s.execute("qsave", &json!({})).unwrap();
+    let r = house_s.execute("omni-log", &json!({})).unwrap();
+    assert_eq!(r["count"], 1, "the house's own history holds its one save, not the plan's: {r}");
+    assert_eq!(r["snapshots"][0]["drawing"], "house.dxf");
+    let house_version = r["snapshots"][0]["file"].as_str().unwrap().to_string();
+
+    // Saving the house did not alter the plan's history: same count, same newest version.
+    let r = plan_s.execute("omni-log", &json!({})).unwrap();
+    assert_eq!(r["count"], 1, "{r}");
+    assert_eq!(r["snapshots"][0]["file"], json!(plan_version));
+    assert_eq!(r["snapshots"][0]["drawing"], "plan.dxf");
+
+    // `1` in each drawing is that drawing's own newest version, so a restore picks its own.
+    plan_s.execute("circle", &json!({ "center": [9, 9], "radius": 3 })).unwrap();
+    let r = plan_s.execute("omni-restore", &json!({ "snapshot": 1 })).unwrap();
+    assert_eq!(r["restored"], json!(plan_version), "the plan restores the plan's version");
+    assert_eq!(plan_s.doc().unwrap().model.len(), 2, "the wall and the first circle");
+    let r = house_s.execute("omni-restore", &json!({ "snapshot": 1 })).unwrap();
+    assert_eq!(r["restored"], json!(house_version), "the house restores the house's version");
+    assert_eq!(house_s.doc().unwrap().model.len(), 2, "the wall and the house's circle");
+}
+
+/// Saves hand their version to the background writer and return at once. The writer takes them
+/// one at a time, so back-to-back saves are written in save order: the newest version is the last
+/// save, and the one before it is the previous save.
+#[test]
+fn a_changed_save_leaves_its_version_in_save_order() {
+    hooks();
+    let dir = folder("save-order");
+    let plan_path = dir.join("plan.dxf");
+    save(&plan(), &plan_path);
+    let mut s = Session::new();
+    open(&mut s, &plan_path);
+
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    s.execute("qsave", &json!({})).unwrap();
+    s.execute("circle", &json!({ "center": [5, 5], "radius": 2 })).unwrap();
+    s.execute("qsave", &json!({})).unwrap();
+
+    // The history command waits for what the saves queued: both versions, newest first.
+    let r = s.execute("omni-log", &json!({})).unwrap();
+    assert_eq!(r["count"], 2, "two changed saves leave two versions: {r}");
+    assert_eq!(r["snapshots"][1]["description"], "save");
+    // 2 is the first save (the wall and one circle), 1 is the second (two circles).
+    let r = s.execute("omni-restore", &json!({ "snapshot": 2 })).unwrap();
+    assert_eq!(r["description"], "save");
+    assert_eq!(s.doc().unwrap().model.len(), 2, "the first save's drawing");
+    s.execute("omni-restore", &json!({ "snapshot": 1 })).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 3, "the second save's drawing");
 }

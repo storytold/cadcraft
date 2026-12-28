@@ -224,6 +224,7 @@ fn hostile_handle_seed_does_not_panic() {
 
 #[test]
 fn dwg_reopen_and_save_keeps_one_block_per_dimension() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let mut d = Drawing::new_metric();
     d.add(&Space::Model, Common::default(), EntityKind::Dimension(linear([0.0, 0.0], [10.0, 0.0], [5.0, 3.0]))).unwrap();
     let mut bytes = cadcraft_io::write(&d, "a.dwg").unwrap();
@@ -241,6 +242,7 @@ fn dwg_reopen_and_save_keeps_one_block_per_dimension() {
 #[test]
 fn an_unedited_dimension_keeps_the_block_it_was_read_with() {
     use cadcraft_doc::{Circle, Point};
+    cadcraft_io::dwg_worker::allow_in_process();
     let mut d = Drawing::new_metric();
     // The block another program drew: geometry CADCraft never generates (a circle) and the
     // definition point on Defpoints.
@@ -281,4 +283,157 @@ fn an_unedited_dimension_keeps_the_block_it_was_read_with() {
         .unwrap();
     let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&edited).as_bytes()).unwrap();
     assert_eq!(circles(&again).0, 0);
+}
+
+/// Other programs name a dimension's picture block as they like (DXF group 2 may name any
+/// block; some exporters write `DIMBLOCK1-<view>`). An unedited dimension keeps that block as
+/// read, under its own name, as a `*D` one does; no `*D` copy is made next to it (#3299).
+#[test]
+fn an_unedited_dimension_keeps_a_block_with_any_name() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    use cadcraft_doc::{Circle, Text};
+    const NAME: &str = "DIMBLOCK1-PLAN";
+    let mut d = Drawing::new_metric();
+    // The picture as the other program drew it: its own text format and a circle CADCraft never
+    // generates for a linear dimension.
+    let mut b = Block::new(NAME);
+    for kind in [
+        EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) }),
+        EntityKind::Circle(Circle { center: Vec3::new(5.0, 3.0, 0.0), radius: 0.25 }),
+        EntityKind::Text(Text {
+            insert: Vec3::new(5.0, 3.5, 0.0),
+            align_pt: None,
+            height: 2.5,
+            value: "10,00".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        }),
+    ] {
+        let h = d.new_handle();
+        b.entities.push(Entity::new(h, kind));
+    }
+    b.base = Vec3::new(1.0, 2.0, 0.0);
+    d.blocks.insert(NAME.into(), Arc::new(b));
+    let mut dm = linear([0.0, 0.0], [10.0, 0.0], [5.0, 3.0]);
+    dm.block = Some(NAME.into());
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+
+    // (block the dimension names, anonymous, base point, its circles, its texts)
+    let picture = |d: &Drawing| {
+        let Some(EntityKind::Dimension(dm)) = d.entity(h).map(|e| &e.kind) else { panic!("dimension lost") };
+        let name = dm.block.clone().unwrap_or_default();
+        let blk = d.block(&name).unwrap();
+        let circles = blk.entities.iter().filter(|e| matches!(e.kind, EntityKind::Circle(_))).count();
+        let texts: Vec<String> =
+            blk.entities.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.value.clone()) } else { None }).collect();
+        (name, blk.anonymous, blk.base, circles, texts)
+    };
+    let kept = (NAME.to_string(), false, Vec3::new(1.0, 2.0, 0.0), 1, vec!["10,00".to_string()]);
+    let dxf = cadcraft_io::write_dxf(&d);
+    assert_eq!(picture(&cadcraft_io::read_dxf(dxf.as_bytes()).unwrap()), kept, "DXF save");
+    assert!(dim_blocks(&dxf).is_empty(), "no *D copy is written: {:?}", dim_blocks(&dxf));
+    let dwg = cadcraft_io::read(&cadcraft_io::write(&d, "a.dwg").unwrap(), "a.dwg").unwrap();
+    assert_eq!(picture(&dwg), kept, "DWG save");
+
+    // Edited (edits drop the link): regenerated from the dimension, as before.
+    let mut edited = d.clone();
+    edited
+        .modify_entity(h, |e| {
+            if let EntityKind::Dimension(dm) = &mut e.kind {
+                dm.block = None;
+            }
+        })
+        .unwrap();
+    let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&edited).as_bytes()).unwrap();
+    let (name, _, _, circles, texts) = picture(&again);
+    assert!(name.starts_with("*D") && circles == 0 && !texts.contains(&"10,00".to_string()), "edited: {name} {circles} {texts:?}");
+}
+
+/// A block with another name that a dimension names keeps its record's properties and its
+/// description through a save; when it is empty the picture is regenerated in world coordinates,
+/// so the block is written at the origin, not at the read base point, which would shift it.
+#[test]
+fn a_kept_dimension_block_with_another_name_keeps_its_properties_and_an_empty_one_is_at_the_origin() {
+    const NAME: &str = "DIMBLOCK2-PLAN";
+    let build = |with_picture: bool| {
+        let mut d = Drawing::new_metric();
+        let mut b = Block::new(NAME);
+        if with_picture {
+            let h = d.new_handle();
+            b.entities.push(Entity::new(h, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) })));
+        }
+        b.base = Vec3::new(1.0, 2.0, 0.0);
+        b.description = "picture of a plan dimension".into();
+        b.units = 4;
+        b.explodable = false;
+        d.blocks.insert(NAME.into(), Arc::new(b));
+        let mut dm = linear([0.0, 0.0], [10.0, 0.0], [5.0, 3.0]);
+        dm.block = Some(NAME.into());
+        d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+        d
+    };
+    let back = |d: &Drawing| {
+        let read = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+        let b = read.block(NAME).expect("the named block is written").as_ref().clone();
+        (b.base, b.description, b.units, b.explodable, b.entities.is_empty())
+    };
+    let props = |base: Vec3| (base, "picture of a plan dimension".to_string(), 4u8, false, false);
+    assert_eq!(back(&build(true)), props(Vec3::new(1.0, 2.0, 0.0)), "kept picture");
+    assert_eq!(back(&build(false)), props(Vec3::ZERO), "regenerated picture");
+}
+
+/// The DIMENSION record's (group, value) pairs: its text midpoint (11, 21) and measurement (42).
+fn dimension_values(dxf: &str) -> (f64, f64, f64) {
+    let mut kind = String::new();
+    let (mut x, mut y, mut m) = (f64::NAN, f64::NAN, f64::NAN);
+    for (code, v) in pairs(dxf) {
+        if code == 0 {
+            kind = v;
+            continue;
+        }
+        if kind == "DIMENSION" {
+            match code {
+                11 => x = v.parse().unwrap(),
+                21 => y = v.parse().unwrap(),
+                42 => m = v.parse().unwrap(),
+                _ => {}
+            }
+        }
+    }
+    (x, y, m)
+}
+
+/// A dimension saved as it was read keeps the text midpoint and measurement its file gave it,
+/// as its block (written as read) still draws the text there with that value; the program that
+/// made the file placed them, and CADCraft's own placement would move them on every save.
+#[test]
+fn an_unchanged_dimension_keeps_its_stored_text_midpoint_and_measurement() {
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(linear([0.0, 0.0], [10.0, 0.0], [5.0, 3.0]))).unwrap();
+    let written = cadcraft_io::write_dxf(&d);
+    let (x, y, m) = dimension_values(&written);
+    assert!(x.is_finite() && y.is_finite() && m.is_finite());
+    // The file another program wrote: the text half a unit to the right, the value as it measured it.
+    let mut kind = String::new();
+    let mut lines: Vec<String> = written.lines().map(str::to_string).collect();
+    for i in (0..lines.len().saturating_sub(1)).step_by(2) {
+        let code: i32 = lines[i].trim().parse().unwrap_or(-1);
+        if code == 0 {
+            kind = lines[i + 1].trim().to_string();
+        } else if kind == "DIMENSION" && code == 11 {
+            lines[i + 1] = format!("{}", x + 0.5);
+        } else if kind == "DIMENSION" && code == 42 {
+            lines[i + 1] = "10.0004".to_string();
+        }
+    }
+    let file = lines.join("\n") + "\n";
+    let (sx, sy, sm) = dimension_values(&resave(&file));
+    assert!((sx - (x + 0.5)).abs() < 1e-9 && (sy - y).abs() < 1e-9, "text midpoint moved to {sx}, {sy}");
+    assert!((sm - 10.0004).abs() < 1e-9, "measurement rewritten as {sm}");
 }

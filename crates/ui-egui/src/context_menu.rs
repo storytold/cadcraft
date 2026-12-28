@@ -1,6 +1,7 @@
 //! The canvas's right-click menus, after AutoCAD's shortcut menus:
 //!
-//! - **No command running** ([`entries`]): Repeat the last command, Recent Commands, the
+//! - **No command running** ([`entries`], opened by holding the button: a quick right-click is
+//!   Enter, which repeats the last command): Repeat the last command, Recent Commands, the
 //!   Clipboard and Isolate; with a selection the editing commands, Draw Order, Group, the edit
 //!   commands of the selected object type, Select Similar and Deselect All; then Undo/Redo,
 //!   Pan/Zoom, Quick Select, Find, Properties and Options.
@@ -10,10 +11,11 @@
 //!   Preferences ▸ Right-Click Customization sets how long, `rightClickDuration`). With that turned
 //!   off (`timeSensitiveRightClick`), Command mode says what a right-click does
 //!   (`rightClickCommand`: the menu, Enter, or the menu only when the prompt has options).
-//!   `rightClickDefault` and `rightClickEdit` can make a right-click with no command running
-//!   repeat the last command instead of opening the menu.
-//! - **Shift/Ctrl+right-click** ([`snap_entries`]): the object snap menu. Its items type the point
-//!   modifiers and snap overrides (`_from`, `_endp`, `_non`…) at the current point prompt.
+//!   With it off, `rightClickDefault` and `rightClickEdit` can make a right-click with no command
+//!   running repeat the last command instead of opening the menu.
+//! - **Shift/Ctrl+right-click** ([`snap_entries`]), or a middle click with MBUTTONPAN 0
+//!   ([`middle_snap_menu`]): the object snap menu. Its items type the point modifiers and snap
+//!   overrides (`_from`, `_endp`, `_non`…) at the current point prompt.
 //!
 //! An item for a command appears only when that command is registered, so the menus pick up
 //! commands as they land. Choosing an item ([`choose`]) starts its command like the menu bar, or
@@ -55,6 +57,9 @@ pub const ENTER: &str = "key:enter";
 pub const CANCEL: &str = "key:cancel";
 /// Types the rest at the prompt (Recent Input, Pan/Zoom).
 pub const TYPE: &str = "type:";
+/// Prefix of the item that repeats a command the drawing's LISP defines: the name after it goes to
+/// [`CadApp::repeat`] as it is, so a routine named like another prefix (`type:line`) is still itself.
+pub const REPEAT_LISP: &str = "repeatlisp:";
 /// Gives the running command the keyword that follows.
 pub const KEYWORD: &str = "keyword:";
 /// An object snap menu item ([`choose_snap`]).
@@ -70,7 +75,7 @@ fn item(app: &CadApp, id: &str, label: Option<&str>) -> Option<Entry> {
         label: label.unwrap_or(spec.label).to_string(),
         id: id.to_string(),
         shortcut: spec.shortcut.map(str::to_string),
-        enabled: (spec.enabled)(&app.session).is_ok(),
+        enabled: crate::clipboard::offered(&app.session, spec),
     })
 }
 
@@ -94,16 +99,29 @@ fn push(groups: &mut Vec<Vec<Entry>>, group: Vec<Entry>) {
 pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
     let mut groups = Vec::new();
     let mut first = Vec::new();
-    if let Some(last) = app.session.last_command.as_deref().and_then(find_command) {
+    if let Some(last) = app.session.repeat_routine() {
+        // A command the drawing's LISP defines, also one named like an alias or a built-in command.
+        first.push(Entry::Item {
+            label: crate::tf!("Repeat {command}", command = last.to_uppercase()),
+            id: format!("{REPEAT_LISP}{last}"),
+            shortcut: None,
+            enabled: true,
+        });
+    } else if let Some(last) = app.session.repeat_command().and_then(find_command) {
         let label = crate::tf!("Repeat {command}", command = last.id.to_ascii_uppercase());
-        first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: (last.enabled)(&app.session).is_ok() });
+        first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: crate::clipboard::offered(&app.session, last) });
     }
     let recent: Vec<Entry> = app
         .session
         .recent_commands(RECENT)
         .iter()
         .filter_map(|id| find_command(id))
-        .map(|c| Entry::Item { label: c.id.to_ascii_uppercase(), id: c.id.to_string(), shortcut: None, enabled: (c.enabled)(&app.session).is_ok() })
+        .map(|c| Entry::Item {
+            label: c.id.to_ascii_uppercase(),
+            id: c.id.to_string(),
+            shortcut: None,
+            enabled: crate::clipboard::offered(&app.session, c),
+        })
         .collect();
     first.extend(sub("Recent Commands", recent));
     push(&mut groups, first);
@@ -132,8 +150,8 @@ pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
 }
 
 /// The edit commands of the selected objects' type (when they are all of one type), with their
-/// labels: Edit Text for text, Block Editor and Edit Attributes for block references, Hatch Edit,
-/// Polyline Edit, Spline Edit…
+/// labels: Edit Text for text, Block Editor and Edit Attributes for block references, Hatch Edit
+/// and Generate Boundary for hatches, Polyline Edit, Spline Edit…
 fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
     let Ok(d) = app.session.doc() else { return Vec::new() };
     let sel = app.session.selection();
@@ -147,18 +165,22 @@ fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
         EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) => vec![("textedit", None)],
         EntityKind::Insert(_) => {
             let mut v = vec![("bedit", None), ("refedit", None)];
-            if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if !i.attribs.is_empty())) {
+            if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.attribs.iter().any(|a| !a.constant))) {
                 v.push(("attedit", Some("Edit Attributes...")));
+            }
+            // A single selected associative array: ARRAYEDIT opens the live window on it.
+            if ents.len() == 1 && d.array_params(first).is_some() {
+                v.push(("arrayedit", None));
             }
             v
         }
-        EntityKind::Hatch(_) => vec![("hatchedit", None)],
+        EntityKind::Hatch(_) => vec![("hatchedit", None), ("hatchgenerateboundary", None)],
         EntityKind::LwPolyline(_) | EntityKind::Polyline3d(_) => vec![("pedit", Some("Polyline Edit"))],
         EntityKind::Spline(_) => vec![("splinedit", Some("Spline Edit"))],
         EntityKind::Dimension(_) => vec![("dimtedit", None)],
         EntityKind::MLeader(_) => vec![("mleaderedit", None)],
         EntityKind::Viewport(_) => vec![("vpclip", None)],
-        EntityKind::Image(_) => vec![("imageclip", None)],
+        EntityKind::Image(_) => vec![("imageadjust", Some("Adjust Image...")), ("imageclip", None)],
         _ => Vec::new(),
     }
 }
@@ -213,13 +235,14 @@ fn dimension_entries(app: &CadApp) -> Vec<Entry> {
         .collect();
     styles.extend(item(app, "dimstyle.saveas", None));
     out.extend(sub("Dimension Style", styles));
-    let precision = (0..=8usize)
-        .map(|n| Entry::Item {
-            label: if n == 0 { "0".into() } else { format!("0.{}", "0".repeat(n)) },
-            id: format!("{DIM_PRECISION}{n}"),
-            shortcut: None,
-            enabled: true,
-        })
+    // The precisions as samples in the selected dimensions' unit format when they share one:
+    // linear ones in DIMLUNIT, an angular dimension's in DIMAUNIT (#3691); else plain decimals.
+    let labels = crate::palettes::selected_precision_labels(d, &dims)
+        .unwrap_or_else(|| (0..=8usize).map(|n| if n == 0 { "0".to_string() } else { format!("0.{}", "0".repeat(n)) }).collect());
+    let precision = labels
+        .into_iter()
+        .enumerate()
+        .map(|(n, label)| Entry::Item { label, id: format!("{DIM_PRECISION}{n}"), shortcut: None, enabled: true })
         .collect();
     out.extend(sub("Precision", precision));
     // Available while some selected dimension overrides its style.
@@ -292,6 +315,9 @@ pub fn choose(app: &mut CadApp, id: &str) {
         app.cmdline("");
     } else if id == CANCEL {
         crate::cmdline::escape(app);
+    } else if let Some(name) = id.strip_prefix(REPEAT_LISP) {
+        app.cmd.buffer.clear();
+        app.repeat(name);
     } else if let Some(text) = id.strip_prefix(TYPE) {
         app.cmd.buffer.clear();
         app.cmdline(text);
@@ -310,6 +336,10 @@ pub fn choose(app: &mut CadApp, id: &str) {
         let _ = app.run("properties.set", json!({ "handles": hs, "dimStyle": name }));
     } else if let Some(n) = id.strip_prefix(DIM_PRECISION).and_then(|n| n.parse::<u8>().ok()) {
         set_precision(app, n.min(8));
+    } else if id == "arrayedit" {
+        // A single selected array: ARRAYEDIT (null params) and the live window on it.
+        app.cmd.buffer.clear();
+        crate::arraydlg::open_edit(app);
     } else {
         activate(app, id);
     }
@@ -342,7 +372,7 @@ const FILTERS: &[&str] = &[".X", ".Y", ".Z", ".XY", ".XZ", ".YZ"];
 /// The id of the Osnap Settings item (the Drafting Settings dialog).
 const OSNAP_SETTINGS: &str = "dsettings";
 
-/// The object snap menu (Shift/Ctrl+right-click): Temporary track point, From, Mid Between 2
+/// The object snap menu (Shift/Ctrl+right-click, or a middle click with MBUTTONPAN 0): Temporary track point, From, Mid Between 2
 /// Points, Point Filters, the snap modes, None and Osnap Settings. An item's id is the text it
 /// types; the modifiers are only available at a point prompt.
 pub fn snap_entries(app: &CadApp) -> Vec<Vec<Entry>> {
@@ -382,27 +412,42 @@ pub fn groups_ui(ui: &mut egui::Ui, groups: &[Vec<Entry>], clicked: &mut Option<
     }
 }
 
+/// A right-click menu of the drawing. Only real clicks open and close it: with the drawing focused, egui makes Enter and
+/// Space clicks of it, and those go to the command line.
+pub(crate) fn popup(drawing: &egui::Response) -> egui::Popup<'static> {
+    let open = if drawing.secondary_clicked() { Some(true) } else { drawing.clicked_by(egui::PointerButton::Primary).then_some(false) };
+    egui::Popup::context_menu(drawing).open_memory(open.map(egui::SetOpenCommand::Bool))
+}
+
 /// Attach the menu to the canvas response: it opens on a right-click, as the object snap menu
 /// when that click held Shift or Ctrl (`CanvasState::snap_menu`).
 pub fn show(app: &mut CadApp, resp: &egui::Response) {
     let mut clicked = None;
     let snap = app.canvas.snap_menu;
-    // Right-Click Customization: with nothing selected (Default mode) or a selection (Edit mode),
-    // a right-click may repeat the last command instead of opening the menu. With no last command
-    // yet, it opens the menu.
+    // Right-Click Customization: with the time-sensitive right-click off and nothing selected
+    // (Default mode) or a selection (Edit mode), a right-click may repeat the last command instead
+    // of opening the menu, and enters the text on the command line when there is some. With
+    // nothing typed and no last command yet, it opens the menu. With the time-sensitive
+    // right-click on, a quick click is already Enter ([`in_command`]) and a longer one is this
+    // menu, as in AutoCAD.
     let o = &app.options;
     let mode =
         if o.right_click_default == o.right_click_edit || app.session.selection().is_empty() { o.right_click_default } else { o.right_click_edit };
-    if !snap
-        && mode == crate::options::IdleClick::Repeat
-        && let Some(last) = app.session.last_command.clone()
-    {
-        if resp.secondary_clicked() {
-            app.start(&last);
+    if !snap && !o.time_sensitive_right_click && mode == crate::options::IdleClick::Repeat {
+        let clicked = resp.secondary_clicked();
+        // Text on the command line comes first: the click enters it, as the Enter key does.
+        if clicked && !app.cmd.buffer.trim().is_empty() {
+            crate::cmdline::submit(app);
+            return;
         }
-        return;
+        if let Some(last) = app.session.repeat_command().map(str::to_string) {
+            if clicked {
+                app.repeat(&last);
+            }
+            return;
+        }
     }
-    resp.context_menu(|ui| {
+    popup(resp).show(|ui| {
         let groups = if snap { snap_entries(app) } else { entries(app) };
         groups_ui(ui, &groups, &mut clicked);
     });
@@ -413,17 +458,34 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
     }
 }
 
+/// The object snap menu on the middle button (MBUTTONPAN 0), at the pointer. Call it every frame
+/// with whether a middle click on the canvas opens it; it also shows the menu while it is open.
+pub fn middle_snap_menu(app: &mut CadApp, ui: &egui::Ui, open: bool) {
+    let mut clicked = None;
+    egui::Popup::new(egui::Id::unique("cc_middle_snap_menu"), ui.ctx().clone(), egui::PopupAnchor::PointerFixed, ui.layer_id())
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
+        .show(|ui| groups_ui(ui, &snap_entries(app), &mut clicked));
+    if let Some(id) = clicked {
+        choose_snap(app, &id);
+    }
+}
+
 /// When the right button went down on the canvas: (time, position).
 #[derive(Clone, Copy, Default)]
 struct Press(f64, egui::Pos2);
 
-/// The canvas's right button while a command runs (Shift/Ctrl+right-click is the snap menu's): a
-/// quick click is Enter — returns `true` when the caller should send it — and a click held for
-/// OPTIONS `rightClickDuration` opens the command menu ([`command_entries`]) at the pointer. With
-/// the time-sensitive right-click turned off, `rightClickCommand` says whether a click opens the
-/// menu or is Enter. Call it every frame
-/// with whether the pointer is on the canvas and whether a right-click ended there; it also shows
-/// the menu while it is open.
+/// The canvas's right button (Shift/Ctrl+right-click is the snap menu's). With the time-sensitive
+/// right-click on, a quick click is Enter — returns `true` when the caller should send it; between
+/// commands that runs what was typed or repeats the last command — and while a command runs a
+/// click held for OPTIONS `rightClickDuration` opens the command menu ([`command_entries`]) at the
+/// pointer (between commands a held click is left to the caller's shortcut menu). With it turned
+/// off, `rightClickCommand` says whether a click while a command runs opens the menu or is Enter,
+/// and between commands the caller follows `rightClickDefault` and `rightClickEdit`. Call it every
+/// frame with whether the pointer is on the canvas and whether a right-click ended there; it also
+/// shows the menu while it is open.
 pub fn in_command(app: &mut CadApp, ui: &egui::Ui, inside: bool, right_clicked: bool) -> bool {
     let ctx = ui.ctx().clone();
     let press_id = egui::Id::unique("cc_command_menu_press");
@@ -448,15 +510,21 @@ pub fn in_command(app: &mut CadApp, ui: &egui::Ui, inside: bool, right_clicked: 
     };
     let hold = f64::from(o.right_click_hold_ms) / 1000.0;
     let mut open = false;
+    let mut quick = false;
     if released && let Some(Press(t0, p0)) = ctx.data_mut(|d| d.remove_temp::<Press>(press_id)) {
         // A drag isn't a click; a click held long enough asks for the menu.
         let still = pos.is_some_and(|p| p.distance(p0) <= 6.0);
         let held = if timed { now - t0 >= hold } else { menu };
         open = running && still && held;
+        quick = !held;
     }
     let enter = running && inside && right_clicked && !open && (timed || !menu);
     if !running {
-        return false;
+        // Between commands a quick click is Enter too (as in AutoCAD): it runs the typed command,
+        // or repeats the last one; held, it opens the shortcut menu. A grip with options keeps
+        // its menu.
+        let something = !app.cmd.buffer.trim().is_empty() || app.session.repeat_command().is_some();
+        return timed && quick && inside && right_clicked && !app.canvas.snap_menu && app.canvas.grip_menu.is_none() && something;
     }
     let mut clicked = None;
     let popup = egui::Popup::new(popup_id, ctx, egui::PopupAnchor::PointerFixed, ui.layer_id())

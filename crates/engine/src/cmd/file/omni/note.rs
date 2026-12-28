@@ -26,8 +26,9 @@ pub(super) fn run_note(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("omni-note", format!("\"{layer}\" is not a valid layer name")));
     }
     // Both objects are built before the drawing is borrowed mutably (the text style comes from it).
+    let style = s.doc()?.header.str("TEXTSTYLE", "Standard");
     let marker = circle(at, radius);
-    let label = make_text(s, at, &value, height, 0.0, (cadcraft_doc::HAlign::Left, cadcraft_doc::VAlign::Baseline));
+    let label = make_text(s, &style, at, &value, height, 0.0, (cadcraft_doc::HAlign::Left, cadcraft_doc::VAlign::Baseline));
     let space = s.space();
     let common = Common { layer: layer.clone(), ..Common::default() };
     let d = s.doc_mut()?;

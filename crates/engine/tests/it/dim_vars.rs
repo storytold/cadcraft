@@ -101,6 +101,24 @@ fn new_variables_are_style_overrides_and_read_back() {
 }
 
 #[test]
+fn setvar_dimension_variables_are_saved_with_the_drawing() {
+    // The drawing is the test's own, so it is converted in this process.
+    cadcraft_io::dwg_worker::allow_in_process();
+    // DIMSCALE was kept and DIMTIH, DIMDEC and DIMTAD were not (#3100).
+    let mut s = Session::new();
+    for (name, v) in [("DIMSCALE", json!(2.5)), ("DIMTIH", json!(0)), ("DIMDEC", json!(2)), ("DIMTAD", json!(1))] {
+        set(&mut s, name, v);
+    }
+    let want = s.doc().unwrap().dim_overrides();
+    for file in ["out.dxf", "out.dwg"] {
+        let bytes = cadcraft_io::write(s.doc().unwrap(), file).unwrap();
+        let back = cadcraft_io::read(&bytes, file).unwrap();
+        assert_eq!(back.dim_overrides(), want, "{file}");
+        assert_eq!(back.header.get("DIMTAD").and_then(|h| h.as_i64()), Some(1), "{file}");
+    }
+}
+
+#[test]
 fn text_fill_variables_are_style_overrides() {
     let mut s = Session::new();
     set(&mut s, "DIMTFILL", json!(2));
@@ -299,6 +317,23 @@ fn tolerance_justification_angular_zeros_and_arc_symbol() {
     assert_eq!(dim_lines(&g1).len(), dim_lines(&g2).len() + 1, "the symbol drawn over the text");
 }
 
+/// DIMPOST frames the angle too, as AutoCAD 2026 does to its own angular dimensions (#1653).
+#[test]
+fn dimpost_applies_to_angular_dimensions() {
+    let mut s = Session::new();
+    set(&mut s, "DIMPOST", json!("<> m"));
+    set(&mut s, "DIMADEC", json!(1));
+    // Vertex and two points.
+    s.execute("dimangular", &json!({ "vertex": [0, 0], "p1": [10, 0], "p2": [0, 10], "at": [3, 3] })).unwrap();
+    assert_eq!(last_dim(&s).1.value, "90.0° m");
+    // Two lines picked: the same suffix.
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [5, 8.660254037844387]] })).unwrap();
+    let h: Vec<String> = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).map(|e| e.handle.hex()).collect();
+    s.execute("dimangular", &json!({ "lines": h, "at": [4, 1] })).unwrap();
+    assert_eq!(last_dim(&s).1.value, "60.0° m");
+}
+
 #[test]
 fn linetypes_and_lineweights_of_dimension_and_extension_lines() {
     let mut s = Session::new();
@@ -401,4 +436,22 @@ fn leaders_use_the_leader_arrow() {
         st.leader_arrow_block = "_DOT".into();
     }
     assert_eq!(tris(&s), 72, "a dot: 24 triangles");
+}
+
+/// DIMOVERRIDE with `text` answers how many dimensions took the text, as it does for the
+/// variables: an object among the targets that is no dimension is not counted.
+#[test]
+fn dimoverride_text_counts_the_dimensions_only() {
+    let mut s = Session::new();
+    linear(&mut s, 10.0);
+    let dim = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("line", &json!({ "points": [[0, 20], [10, 20]] })).unwrap();
+    let line = s.doc().unwrap().model.last().unwrap().handle.hex();
+    for (params, text) in [(json!({ "text": "about 10" }), "about 10"), (json!({ "text": "ten", "DIMDEC": 1 }), "ten")] {
+        let mut params = params;
+        params["handles"] = json!([dim, line]);
+        let r = s.execute("dimoverride", &params).unwrap();
+        assert_eq!(r["changed"], 1, "{params}: {r}");
+        assert_eq!(last_dim(&s).0.text, text);
+    }
 }

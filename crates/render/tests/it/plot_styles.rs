@@ -35,11 +35,13 @@ fn colours(l: &DisplayList) -> Vec<Rgb> {
 }
 
 #[test]
-fn monochrome_prints_every_colour_black() {
+fn monochrome_prints_every_index_colour_black() {
     let d = drawing(&Space::Model);
     let l = build_plot(&d, &Space::Model, &with_table(PlotStyleTable::builtin("monochrome.ctb").unwrap()));
     assert_eq!(l.prims.len(), 4);
-    assert!(l.prims.iter().all(|p| p.color == BLACK && !p.aci7), "{:?}", l.prims);
+    assert!(l.prims[..3].iter().all(|p| p.color == BLACK && !p.aci7), "{:?}", l.prims);
+    // The table's black is for index colours: the true orange keeps its colour.
+    assert_eq!(l.prims[3].color, Rgb(255, 128, 0));
     // Without a table the colours are the objects'.
     let plain = build_plot(&d, &Space::Model, &Options::default());
     assert_eq!(colours(&plain), [Rgb(255, 0, 0), Rgb(0, 255, 0), BLACK, Rgb(255, 128, 0)]);

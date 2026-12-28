@@ -11,6 +11,7 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 use super::super::io;
 use super::disk::{MAX_SNAPSHOTS, history_of, materialize, read_snap, size};
 use super::name::{Snap, chosen};
+use super::snap::echo_notes;
 use super::time::iso;
 /// OMNI-VERSIONS: what the Drawing History palette lists, without the command-line echo and with
 /// the kind filter the palette offers. A drawing that was never saved has no history — that is an
@@ -41,6 +42,9 @@ pub(super) fn run_versions(s: &mut Session, p: &Value) -> Result<Value> {
 /// step undoes like any other change, and the next save writes it and leaves a version of its own,
 /// so looking at an old revision costs nothing: the timeline carries on from it.
 pub(super) fn run_restore(s: &mut Session, p: &Value) -> Result<Value> {
+    // A save's version is written by the background writer: wait for it so the selection below
+    // sees what the saves queued, and show what the writes reported.
+    echo_notes(s);
     let want = p
         .get("snapshot")
         .filter(|v| !v.is_null())
@@ -108,6 +112,7 @@ fn open_snapshot(s: &mut Session, snap: &Snap) -> Result<Value> {
 
 /// OMNI-LOG: list the drawing's snapshots, and open one when asked to.
 pub(super) fn run_log(s: &mut Session, p: &Value) -> Result<Value> {
+    echo_notes(s);
     let (dir, list, capped) = history_of(s, "omni-log", p)?;
     let limit = p.get("limit").and_then(Value::as_u64).map(|l| l as usize).unwrap_or(list.len()).min(list.len());
     echo_list(s, &dir, &list, limit);

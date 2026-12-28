@@ -201,6 +201,7 @@
 	Drawing Limits	Zeichnungsgrenzen
 	Drawing Utilities	Zeichnungsdienstprogramme
 	Drawings (DWG, DXF)	Zeichnungen (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Rasterbilder (PNG, JPEG, BMP, TIFF)
 	Dynamic Dimensions	Dynamische Bemaßungen
 	Dynamic Input	Dynamische Eingabe
 	Dynamic Input (F12)	Dynamische Eingabe (F12)
@@ -1042,6 +1043,8 @@
 	Check for Updates…	Nach Updates suchen…
 	CADCraft is up to date.	CADCraft ist auf dem neuesten Stand.
 	Could not check for updates.	Die Suche nach Updates ist fehlgeschlagen.
+	Check for Updates	Nach Updates suchen
+	Release updates are disabled for this development build.	Release-Updates sind für diesen Entwicklungs-Build deaktiviert.
 	Add a drawing file as a block library	Zeichnungsdatei als Blockbibliothek hinzufügen
 	Add a folder of drawings or a drawing file to use its blocks.	Fügen Sie einen Ordner mit Zeichnungen oder eine Zeichnungsdatei hinzu, um deren Blöcke zu verwenden.
 	Block Libraries	Blockbibliotheken
@@ -1085,6 +1088,11 @@
 	Ctrl+Enter to apply	Ctrl+Enter to apply
 	Edit Text	Edit Text
 	The drawing changed. Close the window and open it again.	Die Zeichnung hat sich geändert. Schließen Sie das Fenster und öffnen Sie es erneut.
+	Use system title bar	System-Titelleiste verwenden
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Eine einfache Titelleiste für die Fensterknöpfe über der von CADCraft anzeigen. GNOME zeichnet für Apps keine Titelleisten, daher folgt diese nicht seinem Design.
 
 # ArtCraft feature naming
 	Additional Tools	Zusätzliche Werkzeuge
+	Drawing list	Zeichnungsliste
+	Scroll tabs left	Register nach links blättern
+	Scroll tabs right	Register nach rechts blättern

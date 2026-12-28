@@ -83,7 +83,10 @@ impl CadApp {
             saver.adopt(&self.session, uid, &item.path);
         }
         self.ui.start_tab = false;
-        self.canvas.zoom_pending = true;
+        // Fitted on the first frame, unless it opened on a view of its own or RECOVER already
+        // found it too large for a view.
+        let flag = |k: &str| r.get(k).and_then(Value::as_bool).unwrap_or(false);
+        self.canvas.zoom_pending = !flag("saved_view") && !flag("view_refused");
         Ok(())
     }
 
@@ -96,11 +99,18 @@ impl CadApp {
         }
     }
 
-    /// Every frame: autosave what is due, and wake up when the next one is.
+    /// Every frame: autosave what is due and keep the drawing locks, and wake up when the next
+    /// autosave or lock heartbeat is.
     pub fn autosave_tick(&mut self, _ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(wait) = self.autosave.as_mut().and_then(|s| s.tick(&self.session)) {
             _ctx.request_repaint_after(wait);
+        }
+        // A drawing someone else has open (its lock, `cadcraft_engine::drawlock`): say so.
+        #[cfg(not(target_arch = "wasm32"))]
+        for note in self.autosave.as_mut().map(|s| s.take_lock_notes()).unwrap_or_default() {
+            self.session.echo(note.clone());
+            self.set_status(note);
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -227,7 +237,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 later = true;
             }
         });
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if crate::framework::escape_pressed(ui.ctx()) {
             later = true;
         }
     });

@@ -7,8 +7,8 @@
 //! the text ([`ATOM_BASE`] + n) that [`Formatted::to_contents`] writes back as the original
 //! code, so opening and closing the editor never loses them.
 
-use cadcraft_fonts::ParaProps;
 pub use cadcraft_fonts::{ListStyle, MTextColor, ParaAlign, TabKind};
+use cadcraft_fonts::{ParaProps, swap_red_blue};
 
 /// Largest paragraph indent or tab stop, in drawing units.
 const MAX_INDENT: f64 = 1e6;
@@ -36,7 +36,7 @@ pub struct CharFmt {
     /// The inline height was set relative to the text's own (`\H2x;`): this multiplier, written
     /// back as it was so the part keeps scaling with the text's height.
     pub height_rel: Option<f64>,
-    /// Colour set inline (`\C`, `\c`); `None`: the entity's (ByLayer/ByBlock).
+    /// Colour set inline (`\C`, `\c`; `Aci(256)` is ByLayer); `None`: the entity's own colour.
     pub color: Option<MTextColor>,
 }
 
@@ -193,11 +193,11 @@ impl Formatted {
                                 'f' | 'F' => apply_font(&mut cur, &a),
                                 'H' => apply_height(&mut cur, &a, height),
                                 'C' => {
-                                    cur.color = a.trim().parse::<u16>().ok().and_then(|v| (v > 0 && v < 256).then_some(MTextColor::Aci(v)));
+                                    cur.color = a.trim().parse::<u16>().ok().and_then(|v| (v > 0 && v <= 256).then_some(MTextColor::Aci(v)));
                                 }
                                 'c' => {
                                     if let Ok(v) = a.trim().parse::<u32>() {
-                                        cur.color = Some(MTextColor::Rgb(v & 0xFF_FFFF));
+                                        cur.color = Some(MTextColor::Rgb(swap_red_blue(v)));
                                     }
                                 }
                                 _ => {
@@ -437,7 +437,7 @@ impl Formatted {
                 out.push_str("\\P");
             }
             if *props != emitted {
-                out.push_str(&props.code());
+                out.push_str(&props.code_after(&emitted));
                 emitted = props.clone();
             }
             let end = chars.iter().skip(i).position(|c| *c == '\n').map_or(chars.len(), |n| i + n);
@@ -493,7 +493,7 @@ impl Formatted {
         }
         match f.color {
             Some(MTextColor::Aci(v)) => s.push_str(&format!("\\C{v};")),
-            Some(MTextColor::Rgb(v)) => s.push_str(&format!("\\c{v};")),
+            Some(MTextColor::Rgb(v)) => s.push_str(&format!("\\c{};", swap_red_blue(v))),
             None => {}
         }
         s
@@ -570,6 +570,23 @@ mod tests {
         assert!(n.contains("\\H3x;b") && n.contains("\\H8;d"), "{n}");
         // With no height known it is still kept.
         assert!(Formatted::from_contents("{\\H2x;x}").to_contents().contains("\\H2x;x"));
+    }
+
+    #[test]
+    fn a_bylayer_colour_run_survives_an_edit() {
+        let f = Formatted::from_contents("{\\C256;layer}x");
+        assert_eq!(f.fmt_at(0).color, Some(MTextColor::Aci(256)));
+        assert!(f.to_contents().contains("\\C256;layer"), "{}", f.to_contents());
+        // ByBlock (0) and out-of-range values still carry no colour.
+        assert_eq!(Formatted::from_contents("{\\C257;a}").fmt_at(0).color, None);
+        assert_eq!(Formatted::from_contents("{\\C0;a}").fmt_at(0).color, None);
+    }
+
+    #[test]
+    fn a_true_colour_run_is_read_and_written_with_red_in_the_low_byte() {
+        let f = Formatted::from_contents("{\\c33023;orange}x");
+        assert_eq!(f.fmt_at(0).color, Some(MTextColor::Rgb(0x00FF_8000)));
+        assert_eq!(f.to_contents(), "{\\c33023;orange}x");
     }
 
     #[test]
@@ -663,5 +680,54 @@ mod tests {
         // Nesting past the 64 levels the editor keeps doesn't fit.
         assert!(Formatted::fits(&format!("{}a{}", "{".repeat(64), "}".repeat(64))));
         assert!(!Formatted::fits(&format!("{}a{}", "{".repeat(65), "}".repeat(65))));
+    }
+
+    #[test]
+    fn mixed_paragraph_line_spacing_reset_survives_textedit_roundtrip() {
+        let mut s = crate::Session::new();
+        let res = s
+            .execute(
+                "mtext",
+                &serde_json::json!({
+                    "at": [0.0, 0.0],
+                    "height": 0.2,
+                    "text": "\\pxsm1.5;First\\P\\pxs*;Second\\PThird",
+                }),
+            )
+            .unwrap();
+        let handle = res["handle"].as_str().unwrap().to_string();
+        let doc_handle = cadcraft_doc::Handle::parse_hex(&handle).unwrap();
+        let orig_contents = match &s.doc().unwrap().entity(doc_handle).unwrap().kind {
+            cadcraft_doc::EntityKind::MText(m) => m.contents.clone(),
+            _ => panic!("expected MText"),
+        };
+
+        let mut f = Formatted::from_contents_with_height(&orig_contents, Some(0.2));
+        assert!(f.set_text("First\nSecond edited\nThird", &CharFmt::default()));
+        let edited = f.to_contents();
+        s.execute("textedit", &serde_json::json!({"handle": handle, "text": edited})).unwrap();
+
+        let saved_contents = match &s.doc().unwrap().entity(doc_handle).unwrap().kind {
+            cadcraft_doc::EntityKind::MText(m) => m.contents.clone(),
+            _ => panic!("expected MText"),
+        };
+        let reopened = Formatted::from_contents_with_height(&saved_contents, Some(0.2));
+        assert_eq!(reopened.para(0).line_spacing, Some(cadcraft_fonts::ParaLineSpacing::Multiple(1.5)), "{saved_contents}");
+        assert_eq!(reopened.para(1).line_spacing, None, "{saved_contents}");
+        assert_eq!(reopened.para(2).line_spacing, None, "{saved_contents}");
+
+        let p_08 = cadcraft_fonts::MTextParams {
+            line_spacing: 0.8,
+            line_spacing_exact: false,
+            ..cadcraft_fonts::MTextParams::new(cadcraft_geom::Vec2::ZERO, 0.2)
+        };
+        let saved_layout = cadcraft_fonts::layout_mtext_with(&saved_contents, &p_08);
+        let all_15 = cadcraft_fonts::layout_mtext_with("\\pxsm1.5;First\\PSecond edited\\PThird", &p_08);
+        assert!(
+            saved_layout.bounds.height() < all_15.bounds.height() - 0.05,
+            "saved={:?} vs all_15={:?} ({saved_contents})",
+            saved_layout.bounds.height(),
+            all_15.bounds.height()
+        );
     }
 }

@@ -1,6 +1,6 @@
 use super::{
     Accept, EntityKind, Input, Interactive, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, added, bad, bool_or, curves, f64_or, lwpoly,
-    number, other, point_param, point_req, rect_with_corners, size_param,
+    number, other, point_param, point_req, rect_corners_fit, rect_with_corners, size_param,
 };
 use crate::last_used::RectangModes;
 
@@ -19,9 +19,30 @@ fn rect_kind(first: Vec2, (w, h): (f64, f64), rot: f64, fillet: f64, chamfer: (f
     k
 }
 
+/// The area a fillet's or chamfer's four corners take off the full rectangle (a fillet wins).
+fn corner_area(fillet: f64, chamfer: (f64, f64)) -> f64 {
+    if fillet > 0.0 {
+        (4.0 - std::f64::consts::PI) * fillet * fillet
+    } else if chamfer.0 > 0.0 && chamfer.1 > 0.0 {
+        2.0 * chamfer.0 * chamfer.1
+    } else {
+        0.0
+    }
+}
+
+/// The sides of the rectangle of `area` with one side `side`, its length (or with `breadth`,
+/// its width). AutoCAD sizes it so that the outline, corners cut, encloses the area: the corners'
+/// area is added back. When the corners then don't fit they stay square, and the area is the full
+/// rectangle's.
+fn area_sides(area: f64, side: f64, breadth: bool, fillet: f64, chamfer: (f64, f64)) -> (f64, f64) {
+    let sides = |a: f64| if breadth { (a / side, side) } else { (side, a / side) };
+    let (w, h) = sides(area + corner_area(fillet, chamfer));
+    if rect_corners_fit(Vec2::new(w, h), fillet, chamfer) { (w, h) } else { sides(area) }
+}
+
 /// The width and height of a rectangle from its `dimensions`, its `p2` corner, its `area` with
 /// `length` or `breadth`, or its second corner `p2`, rotated by `rot` about `a`.
-fn rect_size(p: &Value, a: Vec2, rot: f64, centered: bool) -> Result<(f64, f64)> {
+fn rect_size(p: &Value, a: Vec2, rot: f64, centered: bool, fillet: f64, chamfer: (f64, f64)) -> Result<(f64, f64)> {
     Ok(if let Some(d) = p.get("dimensions").and_then(Value::as_array) {
         let l = d.first().and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad("rectang", "dimensions: [length, width]"))?;
         let wd = d.get(1).and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad("rectang", "dimensions: [length, width]"))?;
@@ -38,8 +59,8 @@ fn rect_size(p: &Value, a: Vec2, rot: f64, centered: bool) -> Result<(f64, f64)>
             return Err(bad("rectang", "area must be positive"));
         }
         match (p.get("length").and_then(Value::as_f64), p.get("breadth").and_then(Value::as_f64)) {
-            (Some(l), _) if l.is_finite() && l > 0.0 => (l, area / l),
-            (_, Some(b)) if b.is_finite() && b > 0.0 => (area / b, b),
+            (Some(l), _) if l.is_finite() && l > 0.0 => area_sides(area, l, false, fillet, chamfer),
+            (_, Some(b)) if b.is_finite() && b > 0.0 => area_sides(area, b, true, fillet, chamfer),
             _ => return Err(bad("rectang", "area needs `length` or `breadth`")),
         }
     } else {
@@ -68,7 +89,7 @@ pub(crate) fn run_rectang2(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let fillet = size_param("rectang", p, "fillet", true)?.unwrap_or(0.0);
     let width = size_param("rectang", p, "width", true)?.unwrap_or(0.0);
-    let (w, h) = rect_size(p, a, rot, centered)?;
+    let (w, h) = rect_size(p, a, rot, centered, fillet, ch)?;
     if w.abs() < 1e-12 || h.abs() < 1e-12 || !w.is_finite() || !h.is_finite() {
         return Err(bad("rectang", "rectangle has no area"));
     }
@@ -103,6 +124,9 @@ enum RAsk {
 #[derive(Default)]
 pub(crate) struct RectM2 {
     first: Option<Vec2>,
+    /// The Z of the first point ([`Session::point_z`]). Unless it is 0, this rectangle lies at it
+    /// rather than at `elevation`, which stays as set for the next one.
+    first_z: f64,
     /// The first point is the rectangle's centre (the `Center` option), not a corner.
     center: bool,
     fillet: f64,
@@ -110,23 +134,34 @@ pub(crate) struct RectM2 {
     width: f64,
     elevation: f64,
     thickness: f64,
+    /// From the X axis of the current UCS.
     rotation: f64,
     dims: Option<(f64, f64)>,
     area: f64,
     asking: Option<RAsk>,
 }
 
-/// A rectangle's rotation as AutoCAD 2024 shows it: degrees from 0 to 360, two decimals.
-fn rotation_text(rotation: f64) -> String {
-    let t = format!("{:.2}", rotation.to_degrees().rem_euclid(360.0));
-    if t == "360.00" { "0.00".into() } else { t }
+/// The rotation two picked points show, from the UCS X axis: none along it, or when they are the
+/// same point.
+fn picked_rotation(s: &Session, from: Vec2, to: Vec2) -> f64 {
+    let rotation = from.angle_to(to) - s.input_ucs().rotation();
+    if from.near(to, 1e-12) || rotation.abs() < 1e-12 { 0.0 } else { rotation }
+}
+
+/// A rectangle's rotation (radians counterclockwise from the UCS X axis) as AutoCAD 2024 shows it: from
+/// ANGBASE in the ANGDIR sense, in the drawing's angle units, to two places. Rotation 30 typed
+/// with ANGBASE 90 and ANGDIR 1 shows as "120.00", and 30.5 in degrees/minutes/seconds as
+/// "30d30'".
+fn rotation_text(s: &Session, rotation: f64) -> String {
+    let au = s.angle_settings();
+    crate::units::format_angle(au.shown(rotation + s.input_ucs().rotation()), au.aunits, 2)
 }
 
 /// AutoCAD 2024's line listing the RECTANG modes that are set, `None` when none is ("Current
 /// rectangle modes:  Chamfer=2.2518 x 3.7663  Rotation=50.50"): distances in the drawing's
 /// units, the rotation as [`rotation_text`] shows it.
 fn modes_line(s: &Session, m: &RectangModes) -> Option<String> {
-    let (u, p) = s.doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    let (u, p) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     let d = |v: f64| crate::units::format_distance(v, u, p);
     let mut parts = Vec::new();
     if m.chamfer.0 > 0.0 || m.chamfer.1 > 0.0 {
@@ -144,9 +179,10 @@ fn modes_line(s: &Session, m: &RectangModes) -> Option<String> {
     if m.width > 0.0 {
         parts.push(format!("Width={}", d(m.width)));
     }
-    let rot = rotation_text(m.rotation);
-    if rot != "0.00" {
-        parts.push(format!("Rotation={rot}"));
+    // Listed when the rectangle is turned from +X at all, to two places, whatever ANGBASE says.
+    let turned = format!("{:.2}", m.rotation.to_degrees().rem_euclid(360.0));
+    if turned != "0.00" && turned != "360.00" {
+        parts.push(format!("Rotation={}", rotation_text(s, m.rotation)));
     }
     (!parts.is_empty()).then(|| format!("Current rectangle modes:  {}", parts.join("  ")))
 }
@@ -163,6 +199,10 @@ impl RectM2 {
             rotation: self.rotation,
         }
     }
+    /// The direction of its length: the UCS X axis turned by its rotation.
+    fn direction(&self, s: &Session) -> f64 {
+        self.rotation + s.input_ucs().rotation()
+    }
     /// Adds the rectangle of full size `w` × `h` with the collected options, drawing it from
     /// the centre when centre mode is on, then applies the requested thickness.
     fn make(&self, s: &mut Session, w: f64, h: f64) -> Result<Step> {
@@ -171,8 +211,10 @@ impl RectM2 {
         if w.abs() < 1e-12 || h.abs() < 1e-12 {
             return Err(other("The rectangle has no area."));
         }
-        let first = self.origin(w, h).unwrap_or(a);
-        let hd = s.add_entity(rect_kind(first, (w, h), self.rotation, self.fillet, self.chamfer, self.width, self.elevation))?;
+        let dir = self.direction(s);
+        let first = self.origin(w, h, dir).unwrap_or(a);
+        let elevation = if self.first_z == 0.0 { self.elevation } else { self.first_z };
+        let hd = s.add_entity(rect_kind(first, (w, h), dir, self.fillet, self.chamfer, self.width, elevation))?;
         // A rectangle has its own thickness option and does not take THICKNESS.
         let t = self.thickness;
         s.doc_mut()?.modify_entity(hd, |e| e.common.thickness = t)?;
@@ -180,22 +222,37 @@ impl RectM2 {
     }
     /// The rectangle's local origin (the corner `rect_kind` draws from) for a size: the first
     /// point itself as a corner, or the first point less half the size around the centre.
-    fn origin(&self, w: f64, h: f64) -> Option<Vec2> {
+    fn origin(&self, w: f64, h: f64, dir: f64) -> Option<Vec2> {
         let a = self.first?;
-        Some(if self.center { a - Vec2::new(w / 2.0, h / 2.0).rotate(self.rotation) } else { a })
+        Some(if self.center { a - Vec2::new(w / 2.0, h / 2.0).rotate(dir) } else { a })
     }
     /// The rectangle's signed full size implied by the picked point `p`: explicit `dims` only
     /// take their quadrant from `p`, otherwise `p` is a corner, doubled about the centre in
     /// centre mode.
-    fn other_corner(&self, p: Vec2) -> Option<(f64, f64)> {
+    fn other_corner(&self, p: Vec2, dir: f64) -> Option<(f64, f64)> {
         let a = self.first?;
-        let loc = (p - a).rotate(-self.rotation);
+        let loc = (p - a).rotate(-dir);
         Some(match self.dims {
             Some((l, w)) => (if loc.x < 0.0 { -l } else { l }, if loc.y < 0.0 { -w } else { w }),
-            // In centre mode the picked point is one corner, mirrored across the centre.
-            None if self.center => (2.0 * loc.x, 2.0 * loc.y),
-            None => (loc.x, loc.y),
+            None => self.free_size(p, dir)?,
         })
+    }
+    /// The signed full size with `p` as the other corner, ignoring any `dims`.
+    fn free_size(&self, p: Vec2, dir: f64) -> Option<(f64, f64)> {
+        let loc = (p - self.first?).rotate(-dir);
+        // In centre mode the picked point is one corner, mirrored across the centre.
+        Some(if self.center { (2.0 * loc.x, 2.0 * loc.y) } else { (loc.x, loc.y) })
+    }
+    /// The size the rubber band shows for the cursor at `c`: the other corner, or while the
+    /// Dimensions option asks for the length, the cursor's size, and while it asks for the
+    /// width, the length just entered with the cursor's width.
+    fn preview_size(&self, c: Vec2, dir: f64) -> Option<(f64, f64)> {
+        match self.asking {
+            None => self.other_corner(c, dir),
+            Some(RAsk::DimL) => self.free_size(c, dir),
+            Some(RAsk::DimW) => Some((self.other_corner(c, dir)?.0, self.free_size(c, dir)?.1)),
+            Some(_) => None,
+        }
     }
 }
 
@@ -219,7 +276,7 @@ impl Interactive for RectM2 {
     }
     /// Asks for the pending option's value, or for the first and second points; in centre mode
     /// the first prompt asks for the centre instead of a corner.
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         let num = |m: &str, d: f64| Prompt::new(m, Accept::NUMBER).default(format!("{d:.4}"));
         if let Some(a) = self.asking {
             return match a {
@@ -237,7 +294,7 @@ impl Interactive for RectM2 {
                 RAsk::DimW => num("Specify width for rectangles", self.dims.map(|d| d.1).unwrap_or(10.0)),
                 RAsk::Rotation => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER)
                     .kw(&["Pick points"])
-                    .default(rotation_text(self.rotation))
+                    .default(rotation_text(s, self.rotation))
                     .base_opt(self.first),
                 RAsk::RotPick1 => Prompt::new("Specify first point", Accept::POINT),
                 RAsk::RotPick2(b) => Prompt::new("Specify second point", Accept::POINT).base(b),
@@ -248,7 +305,7 @@ impl Interactive for RectM2 {
                 let msg = if self.center { "Specify center point for rectangle" } else { "Specify first corner point" };
                 Prompt::new(msg, Accept::POINT).kw(&["Chamfer", "CEnter", "Elevation", "Fillet", "Thickness", "Width"])
             }
-            Some(p) => Prompt::new("Specify other corner point", Accept::POINT).kw(&["Area", "Dimensions", "Rotation"]).corner(p),
+            Some(p) => Prompt::new("Specify other corner point", Accept::POINT).kw(&["Area", "Dimensions", "Rotation"]).corner(p).xy(),
         }
     }
     /// Consumes one input: option keywords (`Center` only switches the first point's meaning
@@ -299,7 +356,7 @@ impl Interactive for RectM2 {
                         self.asking = Some(a);
                         return Err(other("Value must be positive."));
                     }
-                    let (w, h) = if a == RAsk::AreaLength { (v, self.area / v) } else { (self.area / v, v) };
+                    let (w, h) = area_sides(self.area, v, a == RAsk::AreaWidth, self.fillet, self.chamfer);
                     return self.make(s, w, h);
                 }
                 RAsk::DimL => {
@@ -313,8 +370,9 @@ impl Interactive for RectM2 {
                 }
                 RAsk::Rotation => match i {
                     Input::Keyword(_) => self.asking = Some(RAsk::RotPick1),
-                    Input::Point(p) => self.rotation = self.first.map(|f| f.angle_to(p)).unwrap_or(0.0),
-                    Input::Text(t) => self.rotation = s.angle_settings().direction(&t).ok_or_else(|| other("Requires a valid angle."))?,
+                    Input::Point(p) => self.rotation = self.first.map_or(0.0, |f| picked_rotation(s, f, p)),
+                    // An amount turned in the ANGDIR sense from +X, ANGBASE aside, as AutoCAD takes it.
+                    Input::Text(t) => self.rotation = s.angle_settings().rotation(&t).ok_or_else(|| other("Requires a valid angle."))?,
                     _ => {}
                 },
                 RAsk::RotPick1 => {
@@ -324,7 +382,7 @@ impl Interactive for RectM2 {
                 }
                 RAsk::RotPick2(b) => {
                     if let Input::Point(p) = i {
-                        self.rotation = b.angle_to(p);
+                        self.rotation = picked_rotation(s, b, p);
                     }
                 }
             }
@@ -354,10 +412,11 @@ impl Interactive for RectM2 {
             Input::Point(p) => match self.first {
                 None => {
                     self.first = Some(p);
+                    self.first_z = s.point_z();
                     Ok(Step::Continue)
                 }
                 Some(_) => {
-                    let (w, h) = self.other_corner(p).ok_or_else(|| other("No first corner."))?;
+                    let (w, h) = self.other_corner(p, self.direction(s)).ok_or_else(|| other("No first corner."))?;
                     self.make(s, w, h)
                 }
             },
@@ -366,14 +425,13 @@ impl Interactive for RectM2 {
         }
     }
     /// The rubber-band rectangle for the cursor at `c`, mapped through the same size-and-origin
-    /// rules as the committed entity so centre mode previews where it will land.
-    fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
-        if self.asking.is_some() {
-            return Vec::new();
-        }
-        match self.other_corner(c).and_then(|(w, h)| self.origin(w, h).map(|a| (a, w, h))) {
+    /// rules as the committed entity so centre mode previews where it will land. It stays on
+    /// screen while the Dimensions option asks for the length and width.
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        let dir = self.direction(s);
+        match self.preview_size(c, dir).and_then(|(w, h)| self.origin(w, h, dir).map(|a| (a, w, h))) {
             Some((a, w, h)) if w.abs() > 1e-12 && h.abs() > 1e-12 => {
-                vec![rect_kind(a, (w, h), self.rotation, self.fillet, self.chamfer, self.width, self.elevation)]
+                vec![rect_kind(a, (w, h), dir, self.fillet, self.chamfer, self.width, self.elevation)]
             }
             _ => Vec::new(),
         }

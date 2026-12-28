@@ -48,6 +48,8 @@ fn text(at: Vec2, h: f64, s: &str) -> EntityKind {
         style: "Standard".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     })
 }
 
@@ -55,7 +57,7 @@ fn text(at: Vec2, h: f64, s: &str) -> EntityKind {
 /// centre lines, hidden lines, a section hatch and a title block. Units: inches.
 pub fn bracket() -> Drawing {
     let mut d = Drawing::new_imperial();
-    d.linetypes.extend(cadcraft_doc::library::standard_linetypes());
+    d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|lt| !cadcraft_doc::library::is_soft_insulation(lt)));
     d.layers.extend([
         layer("Outline", 7, "Continuous", 50),
         layer("Center", 1, "CENTER", 18),
@@ -139,7 +141,7 @@ pub fn bracket() -> Drawing {
         EntityKind::Hatch(Hatch {
             pattern: "ANSI31".into(),
             solid: false,
-            loops: vec![HatchLoop { vertices: rect_vertices(a, bb), outer: true, sources: Vec::new() }],
+            loops: vec![HatchLoop { vertices: rect_vertices(a, bb), outer: true, boundary_flags: None, sources: Vec::new() }],
             scale: 1.0,
             angle: 0.0,
             associative: false,
@@ -149,6 +151,7 @@ pub fn bracket() -> Drawing {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         })
     };
     add(on("Hatch"), hatch(Vec2::new(sx, c.y + 0.875), Vec2::new(sx + 0.5, y0 + h)));
@@ -214,7 +217,7 @@ pub fn bracket() -> Drawing {
     add(on("Notes"), text(Vec2::new(4.1, -0.3), 0.16, "FRONT VIEW"));
     add(
         on("Notes"),
-        EntityKind::MText(MText { insert: v3(Vec2::new(14.2, 6.2)), height: 0.12, width: 3.4, attach: 1, rotation: 0.0, style: "Standard".into(), contents: "NOTES:\\P1. MATERIAL: 6061-T6 ALUMINUM.\\P2. BREAK ALL SHARP EDGES 0.02 MAX.\\P3. BORE %%c1.750 THRU, H7.\\P4. FINISH: CLEAR ANODIZE.".into(), line_spacing: 1.0, line_spacing_exact: false, columns: None }),
+        EntityKind::MText(MText { insert: v3(Vec2::new(14.2, 6.2)), height: 0.12, width: 3.4, attach: 1, rotation: 0.0, style: "Standard".into(), contents: "NOTES:\\P1. MATERIAL: 6061-T6 ALUMINUM.\\P2. BREAK ALL SHARP EDGES 0.02 MAX.\\P3. BORE %%c1.750 THRU, H7.\\P4. FINISH: CLEAR ANODIZE.".into(), line_spacing: 1.0, line_spacing_exact: false, columns: None, background: None }),
     );
     let tb0 = Vec2::new(14.0, -0.5);
     add(on("Title"), lwpoly(rect_vertices(tb0, tb0 + Vec2::new(4.0, 2.0)), true));
@@ -234,7 +237,7 @@ pub fn bracket() -> Drawing {
 /// A small architectural floor plan (feet-inches, drawn in inches).
 pub fn floor_plan() -> Drawing {
     let mut d = Drawing::new_imperial();
-    d.linetypes.extend(cadcraft_doc::library::standard_linetypes());
+    d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|lt| !cadcraft_doc::library::is_soft_insulation(lt)));
     d.layers.extend([
         layer("A-WALL", 7, "Continuous", 50),
         layer("A-DOOR", 3, "Continuous", 25),
@@ -281,4 +284,14 @@ pub fn default_sample() -> Drawing {
 
 pub fn _unused() -> EntityKind {
     line(Vec2::ZERO, Vec2::X)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn samples_do_not_reference_the_external_insulation_shape() {
+        for d in [super::bracket(), super::floor_plan()] {
+            assert!(!d.linetypes.iter().any(cadcraft_doc::library::is_soft_insulation));
+        }
+    }
 }

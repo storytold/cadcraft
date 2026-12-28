@@ -1,11 +1,75 @@
+use std::ops::Range;
+
 use super::common::T;
 use super::{Color, EntityKind, Gradient, Handle, Hatch, HatchLoop, PolyVertex, Rgb, Spline, Tag, Vec2};
 
-pub(super) fn hatch(tags: &[Tag], t: &T) -> Option<EntityKind> {
+mod chain;
+
+/// Upper bound on the points the elliptic and spline edges of one HATCH's boundary are sampled
+/// into: the point budget the renderer gives one hatch's loops
+/// ([`cadcraft_geom::MAX_TESSELLATED_POINTS`]).
+const MAX_HATCH_CURVE_POINTS: usize = cadcraft_geom::MAX_TESSELLATED_POINTS;
+
+/// Upper bound on the points the elliptic and spline edges of all HATCH boundaries in one file
+/// are sampled into. Each such edge is a few groups in the file but up to about 4,000 points
+/// (40 bytes each) once read, so a file of many small hatches could otherwise need hundreds of
+/// gigabytes (#1922). 16 million points is 640 MB; a large real drawing (thousands of hatches
+/// bounded by curves, a few hundred points an edge) is expected to sample a few million.
+pub(super) const MAX_READ_CURVE_POINTS: usize = 16_000_000;
+
+/// The curve-point allowance of one read, shared by every HATCH in it.
+pub(super) struct CurvePoints {
+    /// Points still to be sampled.
+    pub(super) left: usize,
+    /// Hatches with an edge read coarsely because the allowance was spent.
+    pub(super) cut: usize,
+    /// Points sampled to check a loop flagged as not closed that the check then left out, and
+    /// given back to the allowance: the points the check sampled, all of them, not only what
+    /// the allowance had left for them. At most [`MAX_READ_CURVE_POINTS`] are given back in a
+    /// read, so a file of such loops can't make the reader sample without end; past that, a loop
+    /// left out keeps what its check took.
+    pub(super) given_back: usize,
+}
+
+impl Default for CurvePoints {
+    fn default() -> Self {
+        CurvePoints { left: MAX_READ_CURVE_POINTS, cut: 0, given_back: 0 }
+    }
+}
+
+/// The allowance of the hatch being read: what is left of the file's, at most
+/// [`MAX_HATCH_CURVE_POINTS`].
+struct EdgeBudget {
+    left: usize,
+    /// An edge was read coarsely.
+    cut: bool,
+    /// Points sampled so far, also those past what was left.
+    sampled: usize,
+}
+
+impl EdgeBudget {
+    /// Whether an edge may still be sampled in full; when not, it is read coarsely, from its
+    /// own groups only. Checked before each edge, so the last one sampled may pass the budget
+    /// by that one edge's points.
+    fn sample(&mut self) -> bool {
+        self.cut |= self.left == 0;
+        self.left > 0
+    }
+    fn spend(&mut self, n: usize) {
+        self.left = self.left.saturating_sub(n);
+        self.sampled = self.sampled.saturating_add(n);
+    }
+}
+
+pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<EntityKind> {
     let (origin, background) = hatch_xdata(tags);
     let pattern = t.s(2).unwrap_or_else(|| "SOLID".into());
     let solid = t.i(70).unwrap_or(0) == 1;
     let n_loops = t.i(91).unwrap_or(0).clamp(0, 100_000) as usize;
+    // A Derived (4) loop bit is only writable with the hatch's pixel size (group 47).
+    let has_pixel = t.f(47).is_some_and(|size| size.is_finite() && size > 0.0);
+    let mut budget = EdgeBudget { left: curves.left.min(MAX_HATCH_CURVE_POINTS), cut: false, sampled: 0 };
+    let start_left = budget.left;
     let mut loops = Vec::new();
     // Walk the boundary data after the 91 tag.
     let start = tags.iter().position(|x| x.code == 91).map(|i| i + 1)?;
@@ -19,19 +83,86 @@ pub(super) fn hatch(tags: &[Tag], t: &T) -> Option<EntityKind> {
         let flags = get(i)?.i64();
         i += 1;
         let outer = flags & 1 != 0;
-        let mut verts = if flags & 2 != 0 { polyline_boundary(tags, &mut i)? } else { edge_boundary(tags, &mut i)? };
+        // Bit 32 marks a loop that isn't closed (ObjectARX `kNotClosed`), such as edges that
+        // don't meet. It encloses nothing; joined into one polygon it would fill whatever lies
+        // between its edges. Its data is still consumed, but its curves are read coarsely from
+        // a spent allowance of their own, so they take nothing from the hatch's or the file's
+        // and don't count as a coarse read. Files also set the bit on loops whose edges do meet,
+        // and AutoCAD fills those (#4907): such a loop is read as any other.
+        let mut not_closed = flags & 32 != 0;
+        let mut discarded = EdgeBudget { left: 0, cut: false, sampled: 0 };
+        let (mut verts, sampled_curve) = if flags & 2 != 0 {
+            (polyline_boundary(tags, &mut i)?, false)
+        } else {
+            let from = i;
+            let mut path = boundary_edges(tags, &mut i, if not_closed { &mut discarded } else { &mut budget })?;
+            if not_closed {
+                not_closed = !chain::closes(&path.points, &path.edges, &path.splines);
+                // Its curves read in full: their coarse outline can reach far past them, and then
+                // passes for closed over a gap that they leave open. A curve that the allowance
+                // is too spent to sample can't show that, so the loop stays out then, as does one
+                // the check leaves out: its points go back to the allowance for the loops kept.
+                if !not_closed && path.sampled_curve {
+                    i = from;
+                    let (left, cut, sampled) = (budget.left, budget.cut, budget.sampled);
+                    budget.cut = false;
+                    path = boundary_edges(tags, &mut i, &mut budget)?;
+                    not_closed = budget.cut || !chain::closes(&path.points, &path.edges, &path.splines);
+                    if not_closed {
+                        // What was sampled, not what the allowance dropped by: the last edge may
+                        // pass what was left, and the allowance stops at 0.
+                        let spent = budget.sampled.saturating_sub(sampled);
+                        if curves.given_back.saturating_add(spent) <= MAX_READ_CURVE_POINTS {
+                            curves.given_back += spent;
+                            budget.left = left;
+                        }
+                    }
+                    budget.cut = cut;
+                }
+            }
+            let sampled_curve = path.sampled_curve;
+            (if not_closed { Vec::new() } else { chain::chain(&path.points, &path.edges) }, sampled_curve)
+        };
         if verts.len() > 1 && verts.first().map(|f| f.p).zip(verts.last().map(|l| l.p)).is_some_and(|(a, b)| a.near(b, 1e-9)) {
             verts.pop();
         }
         let sources = boundary_sources(tags, &mut i);
-        loops.push(HatchLoop { vertices: verts, outer, sources });
+        if not_closed {
+            continue;
+        }
+        // Stored as read (#4061), except Derived (4) cleared when the hatch brought
+        // no pixel size (group 47) with it — AutoCAD rejects the bit without one
+        // (observed, #3664), and the writer clears it too (#3972).
+        let stored = if has_pixel { flags } else { flags & !4 };
+        // Kept, the loop is closed.
+        let stored = stored & !32;
+        // An elliptic or spline edge was read as sampled points, not as the exact curve.
+        let stored = if sampled_curve { stored | HatchLoop::SAMPLED_CURVE } else { stored };
+        loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
+    }
+    curves.left = curves.left.saturating_sub(start_left.saturating_sub(budget.left));
+    if budget.cut {
+        curves.cut = curves.cut.saturating_add(1);
     }
     let solid = solid || pattern.eq_ignore_ascii_case("SOLID");
-    let (scale, angle) = (t.fd(41, 1.0), t.fd(52, 0.0).to_radians());
+    // Solid fills carry no angle or scale on write (AutoCAD rejects groups 52/41 there), so
+    // hold the defaults at read instead of showing the file's values and flipping on save.
+    let (scale, angle) = if solid { (1.0, 0.0) } else { (t.fd(41, 1.0), t.fd(52, 0.0).to_radians()) };
     // Keep the file's definition lines even for a name the library knows: the library's versions
     // of some patterns (AR-CONC) only approximate AutoCAD's, and drawing them at the file's scale
     // could be hundreds of times denser than the hatch the author saw.
-    let pattern_lines = if solid { Vec::new() } else { pattern_definition(tags, scale, angle, origin) };
+    let pattern_lines = if solid {
+        Vec::new()
+    } else {
+        let lines = pattern_definition(tags, scale, angle, origin);
+        // A file that lists no definition lines for a user-defined hatch (AutoCAD writes its own
+        // with 78 = 0) means its angle, spacing and double flag; build the families from those.
+        if lines.is_empty() && cadcraft_doc::library::is_user_pattern(&pattern) {
+            cadcraft_doc::library::user_defined_lines(t.i(77).unwrap_or(0) != 0)
+        } else {
+            lines
+        }
+    };
     Some(EntityKind::Hatch(Hatch {
         pattern: pattern.to_ascii_uppercase(),
         solid,
@@ -46,6 +177,9 @@ pub(super) fn hatch(tags: &[Tag], t: &T) -> Option<EntityKind> {
         origin,
         background,
         pattern_lines,
+        // A positive pixel size is what lets a derived path (92 bit 4) be written back (#3972).
+        // Zero, negative and non-finite sizes are dropped, so the bit stays off (#3664).
+        pixel_size: t.f(47).filter(|size| size.is_finite() && *size > 0.0),
     }))
 }
 
@@ -76,25 +210,47 @@ fn polyline_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>>
     Some(vertices)
 }
 
-fn edge_boundary(tags: &[Tag], index: &mut usize) -> Option<Vec<PolyVertex>> {
+/// The edges of an edge path, each read on its own: their points back to back, where each edge's
+/// are, and whether an elliptic or spline edge is among them. [`chain::chain`] joins them.
+struct EdgePath {
+    points: Vec<PolyVertex>,
+    edges: Vec<Range<usize>>,
+    /// Each edge's number: for a spline edge the [`spline_number`] of its definition, the same
+    /// whichever end it is listed from; 0 for the others. A spline read coarsely is its control
+    /// points, so two splines with the same ones can be different curves, which this tells apart.
+    splines: Vec<u64>,
+    sampled_curve: bool,
+}
+
+fn boundary_edges(tags: &[Tag], index: &mut usize, budget: &mut EdgeBudget) -> Option<EdgePath> {
     let get = |i: usize| tags.get(i);
     seek_code(tags, index, 93);
     let count = get(*index)?.i64().clamp(0, 1_000_000) as usize;
     *index += 1;
-    let mut vertices = Vec::new();
+    let (mut points, mut edges, mut splines) = (Vec::new(), Vec::new(), Vec::new());
+    let mut edge = Vec::new();
+    let mut sampled_curve = false;
     for _ in 0..count {
         seek_code(tags, index, 72);
         let kind = get(*index)?.i64();
         *index += 1;
+        let mut number = 0;
         match kind {
-            1 => line_edge(tags, index, &mut vertices),
-            2 => circular_edge(tags, index, &mut vertices),
-            3 => elliptic_edge(tags, index, &mut vertices),
-            4 => spline_edge(tags, index, &mut vertices),
+            1 => line_edge(tags, index, &mut edge),
+            2 => circular_edge(tags, index, &mut edge),
+            3 => elliptic_edge(tags, index, &mut edge, budget),
+            4 => number = spline_edge(tags, index, &mut edge, budget),
             _ => {}
         }
+        sampled_curve |= matches!(kind, 3 | 4) && !edge.is_empty();
+        if !edge.is_empty() {
+            let start = points.len();
+            points.append(&mut edge);
+            edges.push(start..points.len());
+            splines.push(number);
+        }
     }
-    Some(vertices)
+    Some(EdgePath { points, edges, splines, sampled_curve })
 }
 
 fn edge_value(tags: &[Tag], index: usize) -> f64 {
@@ -137,25 +293,47 @@ fn circular_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>
     vertices.push(PolyVertex::new(end_point));
 }
 
-fn elliptic_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>) {
+/// Most points an elliptic edge is read as once the curve-point allowance is spent: about as many
+/// as the edge has groups.
+const COARSE_ELLIPSE_POINTS: u32 = 8;
+
+/// HATCH groups 50/51 are circular ray angles; an ellipse uses eccentric parameters.
+/// Keep the same revolution so full turns and negative angles retain their sweep.
+fn ellipse_parameter(angle: f64, ratio: f64) -> f64 {
+    if ratio == 1.0 || !(ratio > 0.0 && ratio.is_finite() && angle.is_finite()) {
+        return angle;
+    }
+    let param = angle.sin().atan2(ratio * angle.cos());
+    param + ((angle - param) / std::f64::consts::TAU).round() * std::f64::consts::TAU
+}
+
+fn elliptic_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, budget: &mut EdgeBudget) {
     let center = Vec2::new(edge_value(tags, *index), edge_value(tags, *index + 1));
     let major = Vec2::new(edge_value(tags, *index + 2), edge_value(tags, *index + 3));
     let ratio = edge_value(tags, *index + 4);
-    let start_angle = edge_value(tags, *index + 5).to_radians();
-    let end_angle = edge_value(tags, *index + 6).to_radians();
+    let start_angle = ellipse_parameter(edge_value(tags, *index + 5).to_radians(), ratio);
+    let end_angle = ellipse_parameter(edge_value(tags, *index + 6).to_radians(), ratio);
     let ccw = tags.get(*index + 7).filter(|tag| tag.code == 73).map(Tag::i64).unwrap_or(1) != 0;
     *index += 8;
     let (start, end) = if ccw { (start_angle, end_angle) } else { (-end_angle, -start_angle) };
     let ellipse = cadcraft_geom::Ellipse { center, major, ratio, start, end };
     let mut points = Vec::new();
-    ellipse.tessellate(major.len() * 1e-3, &mut points);
+    if budget.sample() {
+        ellipse.tessellate(major.len() * 1e-3, &mut points);
+        budget.spend(points.len());
+    } else {
+        let sweep = ellipse.sweep();
+        points.extend((0..=COARSE_ELLIPSE_POINTS).map(|k| ellipse.at_param(start + sweep * f64::from(k) / f64::from(COARSE_ELLIPSE_POINTS))));
+    }
     if !ccw {
         points.reverse();
     }
-    vertices.extend(points.into_iter().map(PolyVertex::new));
+    let skip = usize::from(vertices.last().zip(points.first()).is_some_and(|(last, point)| last.p.near(*point, 1e-9)));
+    vertices.extend(points.into_iter().skip(skip).map(PolyVertex::new));
 }
 
-fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>) {
+/// Reads a spline edge into `vertices`; its number is that of [`spline_number`].
+fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, budget: &mut EdgeBudget) -> u64 {
     let get = |i: usize| tags.get(i);
     let mut degree = 3;
     let (mut knot_count, mut control_count) = (0, 0);
@@ -183,8 +361,13 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>) 
             *index += 1;
         }
     }
+    // Fit points are counted by a 97 only when 11-groups follow it (DXF 2010+).
+    // Before that the first 97 after the control points is the boundary-source
+    // count read by [`boundary_sources`]: consuming it here would lose the
+    // loop's sources (and with them, through the DWG bridge, its associativity).
     let mut fit = Vec::new();
-    if get(*index).is_some_and(|tag| tag.code == 97) {
+    let is_fit_count = get(*index).is_some_and(|tag| tag.code == 97) && matches!(get(*index + 1).map(|tag| tag.code), Some(11) | Some(97));
+    if is_fit_count {
         let count = get(*index).map(Tag::i64).unwrap_or(0).clamp(0, 100_000) as usize;
         *index += 1;
         while fit.len() < count && get(*index).is_some_and(|tag| tag.code == 11) {
@@ -195,7 +378,26 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>) 
     if weights.len() != control.len() {
         weights.clear();
     }
+    let number = spline_number(degree, &knots, &control, &weights, &fit);
     let spline = Spline { degree, knots, control, weights, ..Spline::default() };
+    // Past the allowance the edge is its control polygon (or fit points): no more points than
+    // the file gives. Its ends are the curve's own, which an unclamped knot vector takes off the
+    // first and last control point: whether the loop closes depends on them.
+    if !budget.sample() {
+        let ends = spline.is_valid().then(|| spline.domain()).map(|(from, to)| (spline.eval(from), spline.eval(to)));
+        let mut points = if spline.control.is_empty() { fit } else { spline.control };
+        if let Some((start, end)) = ends {
+            if let Some(first) = points.first_mut() {
+                *first = start;
+            }
+            if let Some(last) = points.last_mut() {
+                *last = end;
+            }
+        }
+        let skip = usize::from(vertices.last().zip(points.first()).is_some_and(|(last, point)| last.p.near(*point, 1e-9)));
+        vertices.extend(points.into_iter().skip(skip).map(PolyVertex::new));
+        return number;
+    }
     let spline = if spline.is_valid() {
         spline
     } else if spline.control.is_empty() && fit.len() > 1 {
@@ -204,8 +406,51 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>) 
         Spline::from_control(spline.control, degree)
     };
     let points = spline.tessellate(1e-3);
+    budget.spend(points.len());
     let skip = usize::from(vertices.last().zip(points.first()).is_some_and(|(last, point)| last.p.near(*point, 1e-9)));
     vertices.extend(points.into_iter().skip(skip).map(PolyVertex::new));
+    number
+}
+
+/// A number for a spline's definition (degree, knots, control points, weights, fit points) that
+/// is the same listed from either end: the definition of the same curve turned around (its
+/// points, weights and fit points in reverse order, its knots mirrored) has the same number.
+/// Two definitions with other weights or knots have different numbers. It is never 0, which is
+/// what an edge that is no spline has.
+///
+/// A knot is taken as its place in the curve's own parameter range (from the knot as many in as
+/// the degree to the one as many from the end), to a billionth of it. A file that lists a curve
+/// from its other end rounds its mirrored knots, so they are not the same bits, and a knot far
+/// outside the range can't blur the others: they are compared where the curve is.
+fn spline_number(degree: usize, knots: &[f64], control: &[Vec2], weights: &[f64], fit: &[Vec2]) -> u64 {
+    // Adding 0 makes one zero of 0 and -0.
+    let bits = |v: f64| (v + 0.0).to_bits();
+    let (low, high) = (knots.first().copied().unwrap_or(0.0), knots.last().copied().unwrap_or(0.0));
+    let (from, to) = match (knots.get(degree), knots.len().checked_sub(degree + 1).and_then(|last| knots.get(last))) {
+        (Some(&from), Some(&to)) if to > from => (from, to),
+        _ => (low, high),
+    };
+    let span = to - from;
+    let place = |knot: f64, turned: bool| {
+        let at = if span.is_finite() && span > 0.0 { (knot - from) / span } else { knot };
+        let at = if turned { 1.0 - at } else { at };
+        // Saturates for a knot far outside the range, and a NaN is 0.
+        (at * 1e9).round() as i64 as u64
+    };
+    let sequence = |turned: bool| {
+        let each = |len: usize| -> Vec<usize> { if turned { (0..len).rev().collect() } else { (0..len).collect() } };
+        let mut out = vec![degree as u64];
+        out.extend(each(knots.len()).into_iter().map(|k| place(knots[k], turned)));
+        for points in [control, fit] {
+            out.push(points.len() as u64);
+            out.extend(each(points.len()).into_iter().flat_map(|p| [bits(points[p].x), bits(points[p].y)]));
+        }
+        out.push(weights.len() as u64);
+        out.extend(each(weights.len()).into_iter().map(|w| bits(weights[w])));
+        out
+    };
+    let number = sequence(false).min(sequence(true)).into_iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, v| (hash ^ v).wrapping_mul(0x0100_0000_01b3));
+    number.max(1)
 }
 
 fn boundary_sources(tags: &[Tag], index: &mut usize) -> Vec<Handle> {
@@ -250,7 +495,7 @@ const MAX_PATTERN_DASHES: usize = 256;
 /// non-finite values are skipped.
 fn pattern_definition(tags: &[Tag], scale: f64, angle: f64, origin: Vec2) -> Vec<cadcraft_doc::library::PatternLine> {
     let Some(at) = tags.iter().position(|x| x.code == 78) else { return Vec::new() };
-    let scale = if scale.is_finite() && scale > 1e-9 { scale } else { 1.0 };
+    let scale = cadcraft_doc::library::effective_hatch_pattern_scale(scale);
     let angle = if angle.is_finite() { angle } else { 0.0 };
     // Raw lines: angle (degrees), base, offset, dashes.
     let mut raw: Vec<(f64, Vec2, Vec2, Vec<f64>)> = Vec::new();
@@ -281,14 +526,48 @@ fn pattern_definition(tags: &[Tag], scale: f64, angle: f64, origin: Vec2) -> Vec
         .map(|(a, base, offset, dashes)| {
             let local = (base - origin).rotate(-angle) * (1.0 / scale);
             let delta = offset.rotate(-a.to_radians()) * (1.0 / scale);
-            cadcraft_doc::library::PatternLine {
-                angle: a - angle.to_degrees(),
-                origin: (local.x, local.y),
-                delta: (delta.x, delta.y),
-                dashes: dashes.into_iter().map(|d| d / scale).collect(),
-            }
+            let derived_dashes: Vec<f64> = dashes.iter().map(|d| d / scale).collect();
+            let derived = (a - angle.to_degrees(), (local.x, local.y), (delta.x, delta.y), derived_dashes.clone());
+            // Remember the file's own numbers (#4586). A mirrored-OCS hatch edits the lines after
+            // this (`mirror_pattern_lines`) and clears them; its round trip still drifts.
+            let file = cadcraft_doc::library::FileLine {
+                angle_deg: a,
+                base: (base.x, base.y),
+                offset: (offset.x, offset.y),
+                dashes,
+                derived: derived.clone(),
+                hatch_angle: angle,
+                hatch_scale: scale,
+                hatch_origin: (origin.x, origin.y),
+            };
+            cadcraft_doc::library::PatternLine { angle: derived.0, origin: derived.1, delta: derived.2, dashes: derived_dashes, file: Some(file) }
         })
         .collect()
+}
+
+/// The pattern lines of a hatch read in a mirrored OCS (extrusion (0,0,-1)) turned into the world
+/// frame its boundary was mirrored into: each line as the file drew it (angle, base point and
+/// offset at hatch angle `ocs_angle`) is mirrored in x, then kept the library's way for the
+/// mirrored hatch angle `world_angle`. Without this, lines at an angle other than the hatch's
+/// kept their unmirrored direction and position against a mirrored boundary (issue #3120).
+pub(super) fn mirror_pattern_lines(lines: &mut [cadcraft_doc::library::PatternLine], origin: Vec2, scale: f64, ocs_angle: f64, world_angle: f64) {
+    // The same fallbacks as `pattern_definition` used when it stored the lines.
+    let scale = if scale.is_finite() && scale > 1e-9 { scale } else { 1.0 };
+    let ocs_angle = if ocs_angle.is_finite() { ocs_angle } else { 0.0 };
+    let world_angle = if world_angle.is_finite() { world_angle } else { 0.0 };
+    let mirror = |v: Vec2| Vec2::new(-v.x, v.y);
+    for line in lines {
+        let file_angle = line.angle.to_radians() + ocs_angle;
+        let base = mirror(origin + Vec2::new(line.origin.0, line.origin.1).rotate(ocs_angle) * scale);
+        let offset = mirror(Vec2::new(line.delta.0, line.delta.1).rotate(file_angle) * scale);
+        let angle = std::f64::consts::PI - file_angle;
+        let local = (base - origin).rotate(-world_angle) * (1.0 / scale);
+        let delta = offset.rotate(-angle) * (1.0 / scale);
+        line.angle = (angle - world_angle).to_degrees();
+        line.origin = (local.x, local.y);
+        line.delta = (delta.x, delta.y);
+        line.file = None;
+    }
 }
 
 /// Hatch origin and background colour from `CADCRAFT` xdata: `1000 HATCH`, `1011` origin,

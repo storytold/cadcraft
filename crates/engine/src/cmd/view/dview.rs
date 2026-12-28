@@ -112,6 +112,24 @@ pub(super) fn set_twist(s: &mut Session, target: Target, twist: f64) -> Result<(
     Ok(())
 }
 
+/// Whether ending `run` would record a layout viewport twist edit ([`record_viewport_edit`]),
+/// even though `dview` is marked `.noundo()`.
+pub(crate) fn will_record_viewport_edit(s: &Session, run: &crate::Running) -> bool {
+    if s.lisp_groups_undo() || crate::find_command(&run.id).is_none_or(|c| c.id != "dview") {
+        return false;
+    }
+    let Some(h) = run.machine.viewport_edit_target() else { return false };
+    let Ok(st) = s.state() else { return false };
+    if Arc::ptr_eq(&run.before, &st.doc) {
+        return false;
+    }
+    let old = run.before.entity(h).and_then(|e| match &e.kind {
+        EntityKind::Viewport(v) => Some(v.view_twist()),
+        _ => None,
+    });
+    old != viewport_twist(s, h)
+}
+
 /// Record a layout viewport's twist change as one undo step, `before` being the drawing (and
 /// selection) before it. Nothing when the twist did not change, and nothing inside a LISP routine
 /// (its own single step holds it).
@@ -237,7 +255,7 @@ impl DviewM {
             set_twist(s, t, twist)?;
         }
         if !s.state_mut()?.set_view(View { twist, ..v }) {
-            s.state_mut()?.doc = before;
+            s.state_mut()?.restore_drawing(before);
             return Err(EngineError::Other("The view is too large to show.".into()));
         }
         Ok(())
@@ -263,6 +281,12 @@ impl DviewM {
 impl Interactive for DviewM {
     fn name(&self) -> &'static str {
         "DVIEW"
+    }
+    fn viewport_edit_target(&self) -> Option<Handle> {
+        match self.target {
+            Some(Target::Viewport(h)) => Some(h),
+            _ => None,
+        }
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.target = Some(target(s)?);

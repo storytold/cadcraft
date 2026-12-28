@@ -108,4 +108,42 @@ fn a_file_cadcraft_wrote_skips_nothing() {
     d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Default::default(), b: cadcraft_geom::Vec3::new(1.0, 1.0, 0.0) })).unwrap();
     let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
     assert!(back.skipped_records.is_empty(), "{:?}", back.skipped_records);
+    assert!(back.read_notes.is_empty(), "{:?}", back.read_notes);
+}
+
+#[test]
+fn a_cut_between_complete_pairs_keeps_the_lines_before_it_and_warns_once() {
+    let first = "0 SECTION\n2 ENTITIES\n0 LINE\n10 1\n20 2\n11 3\n21 4\n";
+    let both = format!("{first}0 LINE\n10 5\n20 6\n11 7\n21 8\n0 ENDSEC\n0 EOF\n");
+    for (groups, lines) in [(both.as_str(), 2), (first, 1)] {
+        let ascii = dxf(groups);
+        let binary = craft_dxf::write_binary(&craft_dxf::parse(&ascii).unwrap(), true).unwrap();
+        for bytes in [ascii, binary] {
+            let d = cadcraft_io::read_dxf(&bytes).unwrap();
+            assert_eq!(d.model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count(), lines);
+            assert!(d.skipped_records.is_empty());
+            if lines == 2 {
+                assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
+            } else {
+                assert!(matches!(d.read_notes.as_slice(), [note] if note.contains("EOF")), "{:?}", d.read_notes);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_missing_section_end_or_file_end_is_reported_even_when_the_other_is_present() {
+    for (tail, missing) in [
+        ("0\nENDSEC\n999\nEOF\n", "EOF"),
+        ("0\nEOF\n", "ENDSEC"),
+        ("0\nSECTION\n2\nOBJECTS\n0\nENDSEC\n0\nEOF\n", "ENDSEC"),
+        ("0\nENDSEC  \n0\nEOF  \n", ""),
+    ] {
+        let d = cadcraft_io::read_dxf(format!("0\nSECTION\n2\nENTITIES\n{tail}").as_bytes()).unwrap();
+        if missing.is_empty() {
+            assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
+        } else {
+            assert!(matches!(d.read_notes.as_slice(), [note] if note.contains(missing)), "{tail:?}: {:?}", d.read_notes);
+        }
+    }
 }

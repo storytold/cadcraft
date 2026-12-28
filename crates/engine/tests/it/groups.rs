@@ -155,3 +155,118 @@ fn erased_members_leave_groups() {
     s.cmdline("").unwrap();
     assert_eq!(groups(&s).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["B"]);
 }
+
+#[test]
+fn copy_whole_group_replicates_group() {
+    let (mut s, hs) = three_lines();
+    s.execute("group", &json!({ "name": "Pair", "description": "two lines", "handles": hex(&hs[..2]) })).unwrap();
+    assert_eq!(s.doc().unwrap().groups.len(), 1);
+
+    // Copying both members with COPY creates a new unnamed group *A1.
+    let r = s.execute("copy", &json!({ "handles": hex(&hs[..2]), "delta": [0, 20] })).unwrap();
+    let copied: Vec<String> = r["handles"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    assert_eq!(copied.len(), 2);
+    let gs = groups(&s);
+    assert_eq!(gs.len(), 2, "a new group was created for the copied pair");
+    assert_eq!(gs[1].0, "*A1");
+    assert_eq!(gs[1].1, "two lines");
+    assert_eq!(hex(&gs[1].2), copied);
+
+    // Copying only ONE member of the group does not create another group.
+    s.execute("copy", &json!({ "handles": [hs[0].hex()], "delta": [0, 40] })).unwrap();
+    assert_eq!(s.doc().unwrap().groups.len(), 2, "partial copy does not replicate group");
+
+    // Copying to clipboard and pasting also replicates the whole group.
+    s.set_selection(vec![hs[0], hs[1]]);
+    s.execute("copyclip", &json!({})).unwrap();
+    let r = s.execute("pasteclip", &json!({ "at": [50, 50] })).unwrap();
+    let pasted: Vec<String> = r["handles"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    let gs = groups(&s);
+    assert_eq!(gs.len(), 3, "pasting whole group replicates it");
+    assert_eq!(gs[2].0, "*A2");
+    assert_eq!(hex(&gs[2].2), pasted);
+}
+
+#[test]
+fn a_group_cut_and_pasted_is_still_a_group() {
+    let (mut s, hs) = three_lines();
+    s.execute("group", &json!({ "name": "Pair", "description": "two lines", "handles": hex(&hs[..2]) })).unwrap();
+    s.execute("cutclip", &json!({ "handles": hex(&hs[..2]) })).unwrap();
+    assert!(groups(&s).is_empty(), "the cut objects took their group along");
+    let r = s.execute("pasteclip", &json!({ "at": [50, 50] })).unwrap();
+    let gs = groups(&s);
+    assert_eq!(gs.len(), 1);
+    assert_eq!(gs[0].1, "two lines");
+    assert_eq!(json!(hex(&gs[0].2)), r["handles"]);
+}
+
+/// The handles of the copied objects name other objects, or none, in the drawing they are pasted into.
+#[test]
+fn pasting_into_another_drawing_takes_the_groups_of_the_copied_objects_only() {
+    for others in [0, 1, 40] {
+        let (mut s, hs) = three_lines();
+        s.execute("group", &json!({ "name": "Pair", "handles": hex(&hs[1..]) })).unwrap();
+        let from = s.active;
+        s.new_drawing(true);
+        for x in 0..others {
+            s.execute("line", &json!({ "points": [[x, 0], [x, 10]] })).unwrap();
+        }
+        let own: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+        own.iter().for_each(|h| {
+            s.execute("group", &json!({ "handles": [h.hex()] })).unwrap();
+        });
+        let to = s.active;
+
+        // The grouped pair brings its group.
+        s.active = from;
+        s.execute("copyclip", &json!({ "handles": hex(&hs[1..]) })).unwrap();
+        s.active = to;
+        let r = s.execute("pasteorig", &json!({})).unwrap();
+        let gs = groups(&s);
+        assert_eq!(gs.len(), own.len() + 1, "{others} objects there before");
+        assert_eq!(json!(hex(&gs.last().unwrap().2)), r["handles"], "{others} objects there before");
+
+        // An object in no group stays in none, whatever has its old handle here.
+        s.active = from;
+        s.execute("copyclip", &json!({ "handles": [hs[0].hex()] })).unwrap();
+        s.active = to;
+        s.execute("pasteorig", &json!({})).unwrap();
+        assert_eq!(groups(&s), gs, "{others} objects there before");
+    }
+}
+
+/// Another window gets the objects as DXF text on the system clipboard, their groups included.
+#[test]
+fn the_clipboard_text_for_another_window_keeps_groups() {
+    use cadcraft_engine::cmd::clipboard::{load_system_text, system_text};
+    crate::refedit_xref::hooks();
+    let (mut s, hs) = three_lines();
+    s.execute("group", &json!({ "name": "Pair", "description": "two lines", "handles": hex(&hs[1..]) })).unwrap();
+    s.execute("copyclip", &json!({ "handles": hex(&hs) })).unwrap();
+    let text = system_text(&s).unwrap();
+
+    let mut other = Session::new();
+    other.execute("line", &json!({ "points": [[0, 0], [0, 10]] })).unwrap();
+    assert!(load_system_text(&mut other, &text));
+    let r = other.execute("pasteclip", &json!({})).unwrap();
+    let gs = groups(&other);
+    assert_eq!(gs.len(), 1);
+    assert_eq!(gs[0].1, "two lines");
+    assert_eq!(json!(hex(&gs[0].2)), json!(r["handles"].as_array().unwrap()[1..]));
+}
+
+#[test]
+fn groupdisplaymode_sysvar() {
+    let mut s = Session::new();
+    let v = s.execute("getvar", &json!({ "name": "GROUPDISPLAYMODE" })).unwrap();
+    assert_eq!(v["value"], 2, "GROUPDISPLAYMODE defaults to 2");
+
+    s.execute("setvar", &json!({ "name": "GROUPDISPLAYMODE", "value": 0 })).unwrap();
+    assert_eq!(s.settings.groupdisplaymode, 0);
+
+    s.execute("setvar", &json!({ "name": "GROUPDISPLAYMODE", "value": 1 })).unwrap();
+    assert_eq!(s.settings.groupdisplaymode, 1);
+
+    assert!(s.execute("setvar", &json!({ "name": "GROUPDISPLAYMODE", "value": 3 })).is_err());
+    assert!(s.execute("setvar", &json!({ "name": "GROUPDISPLAYMODE", "value": -1 })).is_err());
+}

@@ -77,15 +77,29 @@ pub(super) fn drawing_file(s: &Session, cmd: &str, p: &Value) -> Result<PathBuf>
     Ok(file)
 }
 
-/// The snapshots in `dir`, newest first — the name starts with a zero-padded UTC stamp, so a plain
-/// name sort is a chronological one. Returns whether the folder holds more than [`MAX_SNAPSHOTS`].
+/// Whether a version belongs to the drawing named `drawing` (its own file name). The folder is
+/// shared by every drawing saved in the same place, so each drawing reads only its own versions:
+/// comparing the file name the way the file system does (Windows and macOS fold case) keeps a
+/// neighbouring drawing's saves out of this drawing's timeline, its restore choices and its save
+/// de-duplication.
+fn belongs_to(snap: &Snap, drawing: &str) -> bool {
+    snap.drawing == drawing || snap.drawing.to_lowercase() == drawing.to_lowercase()
+}
+
+/// The snapshots of `drawing` in `dir`, newest first — the name starts with a zero-padded UTC
+/// stamp, so a plain name sort is a chronological one. Returns whether the drawing has more than
+/// [`MAX_SNAPSHOTS`] versions.
 ///
-/// Every version in the folder is collected before the sort: `read_dir` hands its entries over in
+/// Every version of the drawing is collected before the sort: `read_dir` hands its entries over in
 /// no defined order, so capping the loop itself would keep an arbitrary [`MAX_SNAPSHOTS`] of them
 /// and the "newest first" list, the `1` that OMNI-RESTORE and OMNI-DIFF mean by it, and the
 /// duplicate check in the save's version would all point at the wrong end of the timeline. The
 /// names are cheap to hold — nothing is read until a version is asked for.
-pub(super) fn snapshots(dir: &Path) -> (Vec<Snap>, bool) {
+///
+/// `_OMNI_HISTORY` sits beside every drawing in a folder, so its entries belong to whichever
+/// drawing their name names (`Snap.drawing`); a version of the other drawing in the same folder
+/// is not this drawing's history and is left out.
+pub(super) fn snapshots(dir: &Path, drawing: &str) -> (Vec<Snap>, bool) {
     let mut out: Vec<Snap> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
@@ -94,7 +108,10 @@ pub(super) fn snapshots(dir: &Path) -> (Vec<Snap>, bool) {
                 continue;
             }
             let bytes = e.metadata().map(|m| m.len()).unwrap_or(0);
-            out.push(parse(&file, dir.join(&file), bytes));
+            let snap = parse(&file, dir.join(&file), bytes);
+            if belongs_to(&snap, drawing) {
+                out.push(snap);
+            }
         }
     }
     // Newest first by the moment in the name, not by the name itself: a file in the folder whose
@@ -160,11 +177,16 @@ pub(super) fn size(n: u64) -> String {
     }
 }
 
-/// The history folder, its snapshots and whether the folder holds more than [`MAX_SNAPSHOTS`].
+/// The history folder, the drawing's own snapshots and whether it has more than [`MAX_SNAPSHOTS`]
+/// versions. Saves hand their versions to the background writer, so the queue is flushed first:
+/// what a save queued is already on disk for this listing, the selection that follows it and a
+/// restore.
 pub(super) fn history_of(s: &Session, cmd: &str, p: &Value) -> Result<(PathBuf, Vec<Snap>, bool)> {
+    super::snap::flush();
     let file = drawing_file(s, cmd, p)?;
     let dir = history_dir(&folder_of(&file));
-    let (list, capped) = snapshots(&dir);
+    let drawing = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (list, capped) = snapshots(&dir, &drawing);
     Ok((dir, list, capped))
 }
 
@@ -208,19 +230,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cadcraft-omni-stray-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // One version, and two drawings someone put in the folder (or renamed). Text order alone
-        // would list them first — and `1`, OMNI-DIFF's default, would then compare against one.
+        // This drawing's version, a copy of this drawing someone put in the folder (no stamp) and
+        // another drawing's file. Text order alone would list the copies first — and `1`,
+        // OMNI-DIFF's default, would then compare against one; the other drawing is not listed.
         std::fs::write(dir.join("20261014.083512_482_u_save_plan.dxf.gz"), b"").unwrap();
+        std::fs::write(dir.join("plan.dxf"), b"").unwrap();
         std::fs::write(dir.join("notes.dxf"), b"").unwrap();
-        std::fs::write(dir.join("zzz.dxf"), b"").unwrap();
-        let (list, _) = snapshots(&dir);
+        let (list, _) = snapshots(&dir, "plan.dxf");
         assert_eq!(
             list.first().map(|s| s.file.as_str()),
             Some("20261014.083512_482_u_save_plan.dxf.gz"),
             "{:?}",
             list.iter().map(|s| &s.file).collect::<Vec<_>>()
         );
-        assert_eq!(list.last().map(|s| s.file.as_str()), Some("notes.dxf"));
+        assert_eq!(list.last().map(|s| s.file.as_str()), Some("plan.dxf"));
+        assert_eq!(list.len(), 2, "the other drawing's file is not part of this history: {:?}", list.iter().map(|s| &s.file).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -229,17 +253,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("cadcraft-omni-cap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // One version more than a listing holds. The names sort the way versions do (a stamp
-        // first), and the loop writes them oldest first, so a cap applied while reading would keep
-        // the oldest [`MAX_SNAPSHOTS`] and lose the newest.
+        // One version more than a listing holds. The names carry one valid stamp and rising
+        // milliseconds, so the newest is the highest one, and the loop writes them oldest first:
+        // a cap applied while reading would keep the oldest [`MAX_SNAPSHOTS`] and lose the newest.
         for i in 0..=MAX_SNAPSHOTS {
-            let name = format!("{i:08}_000_u_save_plan.dxf.gz");
+            let name = format!("20260101.000000_{i:04}_u_save_plan.dxf.gz");
             std::fs::write(dir.join(name), b"").unwrap();
         }
-        let (list, capped) = snapshots(&dir);
-        assert!(capped, "the folder holds more than the listing does");
+        let (list, capped) = snapshots(&dir, "plan.dxf");
+        assert!(capped, "the drawing has more than the listing does");
         assert_eq!(list.len(), MAX_SNAPSHOTS);
-        let newest = format!("{MAX_SNAPSHOTS:08}_000_u_save_plan.dxf.gz");
+        let newest = format!("20260101.000000_{MAX_SNAPSHOTS:04}_u_save_plan.dxf.gz");
         assert_eq!(list.first().map(|s| s.file.as_str()), Some(newest.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
     }

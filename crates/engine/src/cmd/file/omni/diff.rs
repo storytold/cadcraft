@@ -95,16 +95,16 @@ pub(super) fn report(s: &Session, snap: &Snap) -> Result<Value> {
     let other = (hooks.read)(&bytes, &snap.inner).map_err(|e| bad("omni-diff", format!("{}: {e}", snap.file)))?;
     let st = s.state()?;
     let (cur, space) = (st.doc.clone(), st.space.clone());
-    let mut d = compare::diff(&cur, &other, &space);
+    let mut d = compare::diff(&cur, &other, &space, false);
     let (mine, theirs) = (overlay_handles(&cur, &space), overlay_handles(&other, &space));
     d.added.retain(|h| !mine.contains(h));
     d.removed.retain(|h| !theirs.contains(h));
-    d.changed.retain(|(a, b, _, _)| !mine.contains(a) && !theirs.contains(b));
+    d.changed.retain(|(a, b, ..)| !mine.contains(a) && !theirs.contains(b));
     let regions = compare::diff_regions(&cur, &other, &d);
     Ok(json!({
         "counts": { "added": d.added.len(), "removed": d.removed.len(), "changed": d.changed.len(), "common": d.common },
         "regions": regions.iter().map(|b| json!([[b.min.x, b.min.y], [b.max.x, b.max.y]])).collect::<Vec<_>>(),
-        "truncated": d.truncated,
+        "truncated": d.truncated.any(),
         "message": format!(
             "Compared with {}: {} only in this drawing, {} only in the snapshot, {} changed, {} the same{}.",
             snap.file,
@@ -112,7 +112,7 @@ pub(super) fn report(s: &Session, snap: &Snap) -> Result<Value> {
             d.removed.len(),
             d.changed.len(),
             d.common,
-            if d.truncated { " (the comparison stopped early: too many objects)" } else { "" }
+            if d.truncated.any() { " (the comparison stopped early: too many objects)" } else { "" }
         ),
     }))
 }
@@ -120,6 +120,7 @@ pub(super) fn report(s: &Session, snap: &Snap) -> Result<Value> {
 /// OMNI-DIFF: lay a snapshot under the drawing (an overlay reference, recoloured), report what
 /// changed between the two, or both.
 pub(super) fn run_diff(s: &mut Session, p: &Value) -> Result<Value> {
+    super::snap::echo_notes(s);
     let (dir, list, _) = history_of(s, "omni-diff", p)?;
     if list.is_empty() {
         return Err(bad("omni-diff", format!("no snapshots in {}: take one with OMNI-SNAP first", dir.display())));
@@ -171,6 +172,7 @@ impl Interactive for DiffM {
         "OMNI-DIFF"
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        super::snap::echo_notes(s);
         match history_of(s, "omni-diff", &json!({})) {
             Ok((dir, list, _)) => {
                 echo_list(s, &dir, &list, list.len());

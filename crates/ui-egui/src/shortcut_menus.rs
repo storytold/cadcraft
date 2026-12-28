@@ -51,7 +51,12 @@ pub fn command_line_entries(app: &CadApp) -> Vec<Vec<Entry>> {
         .recent_commands(RECENT)
         .iter()
         .filter_map(|id| find_command(id))
-        .map(|c| Entry::Item { label: c.id.to_ascii_uppercase(), id: c.id.to_string(), shortcut: None, enabled: (c.enabled)(&app.session).is_ok() })
+        .map(|c| Entry::Item {
+            label: c.id.to_ascii_uppercase(),
+            id: c.id.to_string(),
+            shortcut: None,
+            enabled: crate::clipboard::offered(&app.session, c),
+        })
         .collect();
     if !recent.is_empty() {
         groups.push(vec![Entry::Sub { label: "Recent Commands".into(), children: recent }]);
@@ -97,6 +102,7 @@ pub fn layout_tab_entries(app: &CadApp, name: &str) -> Vec<Vec<Entry>> {
     let layout = |op: &str, label: &str| action(label, format!("layout:{op}:{name}"), true);
     let mut groups = Vec::new();
     let mut new: Vec<Entry> = item(app, "layout.new", None).map(|_| layout("new", "New Layout")).into_iter().collect();
+    new.extend(item(app, "layout.newarea", None).map(|_| layout("newarea", "New Layout from Area...")));
     if find_command("layout").is_some() {
         new.push(layout("template", "From Template..."));
         if !model {
@@ -104,6 +110,10 @@ pub fn layout_tab_entries(app: &CadApp, name: &str) -> Vec<Vec<Entry>> {
         }
     }
     push(&mut groups, new);
+    // A layout opened from this tab gets its viewport by MVIEW (the starting layouts have none).
+    if !model && find_command("mview").is_some() {
+        push(&mut groups, vec![layout("viewport", "New Viewport")]);
+    }
     let out: Vec<Entry> = [("pagesetup", "Page Setup Manager..."), ("plot", "Print...")]
         .iter()
         .filter(|(id, _)| find_command(id).is_some())
@@ -188,18 +198,29 @@ fn drawing_action(app: &mut CadApp, ctx: &egui::Context, op: &str, index: usize)
 }
 
 /// Give the running command a keyword, then type `text` (a name; the prompt takes it whole).
-fn keyword_then(app: &mut CadApp, keyword: &str, text: Option<&str>) {
+fn keyword_then(app: &mut CadApp, keyword: &str, text: &str) {
     if let Err(e) = app.session.input(Input::Keyword(keyword.into())) {
         app.session.echo(e.to_string());
         return;
     }
-    if let Some(t) = text {
-        app.cmdline(t);
+    app.cmdline(text);
+}
+
+/// A new layout from the menu's "New Layout from Area...": the next free name is taken, then the
+/// command asks for the part of the model it shows (two corners picked in the Model tab, or Enter
+/// for the whole drawing) and ends in the new layout. Esc leaves things as they were.
+fn new_layout_from_area(app: &mut CadApp) {
+    app.start("layout.newarea");
+    if app.session.running.as_ref().is_some_and(|r| r.id == "layout.newarea")
+        && let Err(e) = app.session.input(Input::Enter)
+    {
+        app.session.echo(e.to_string());
     }
 }
 
 fn layout_action(app: &mut CadApp, op: &str, name: &str) {
     match op {
+        "newarea" => new_layout_from_area(app),
         "new" => {
             if let Ok(v) = app.run("layout.new", json!({}))
                 && let Some(n) = v.get("name").and_then(Value::as_str)
@@ -207,21 +228,27 @@ fn layout_action(app: &mut CadApp, op: &str, name: &str) {
                 let _ = app.run("layout.set", json!({ "name": n }));
             }
         }
+        // The layout opens and MVIEW asks for the viewport's corners there.
+        "viewport" => {
+            let _ = app.run("layout.set", json!({ "name": name }));
+            activate(app, "mview");
+        }
         "pagesetup" | "plot" => {
             let _ = app.run("layout.set", json!({ "name": name }));
             activate(app, op);
         }
-        // LAYOUT's options, as typed: Template asks for the file, Rename and Copy for the new name.
-        "template" | "delete" | "rename" | "copy" => {
+        // Asks for the file, then which of its layouts when it has several.
+        "template" => activate(app, "layout.template"),
+        // LAYOUT's options, as typed: Rename and Copy ask for the new name.
+        "delete" | "rename" | "copy" => {
             activate(app, "layout");
             if app.session.running.as_ref().is_some_and(|r| r.id == "layout") {
                 let keyword = match op {
-                    "template" => "Template",
                     "delete" => "Delete",
                     "rename" => "Rename",
                     _ => "Copy",
                 };
-                keyword_then(app, keyword, (op != "template").then_some(name));
+                keyword_then(app, keyword, name);
             }
         }
         _ => {}
