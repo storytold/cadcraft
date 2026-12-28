@@ -402,6 +402,10 @@ pub trait Interactive: Send {
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
+    /// Called just before and just after each [`Interactive::input`] of a running command: what
+    /// a command with its own Undo needs to notice that the drawing changed in between.
+    fn before_input(&mut self, _s: &Session) {}
+    fn after_input(&mut self, _s: &Session) {}
     /// Called once when the command starts (may finish at once, e.g. with a pickfirst selection).
     fn begin(&mut self, _s: &mut Session) -> Result<Step> {
         Ok(Step::Continue)
@@ -475,6 +479,11 @@ pub trait Interactive: Send {
     /// The attribute values the command waits for, all at once, when the UI should ask for them
     /// in the Edit Attributes dialog (INSERT with ATTDIA 1). Typed answers still work.
     fn attribute_entry(&self) -> Option<AttribEntry> {
+        None
+    }
+    /// The settings dialog the command waits on, by name (QLEADER's Settings: "qleader"): the UI
+    /// shows it and answers Enter when it closes. Typed answers still work.
+    fn settings_dialog(&self) -> Option<&'static str> {
         None
     }
     /// The images, values in common and values set of the running IMAGEADJUST, for the Adjust

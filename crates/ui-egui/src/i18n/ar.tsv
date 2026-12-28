@@ -3,6 +3,8 @@
 # Written from CADCraft's English strings; no proprietary translations were copied.
 # UTF-8: context<TAB>English source<TAB>Arabic (العربية) translation.
 # Empty context = ordinary label; @plural = zero|one|two|few|many|other forms with {n}.
+# "added as {name}" is wrapped in two invisible characters, U+2067 RIGHT-TO-LEFT ISOLATE and U+2069 POP
+# DIRECTIONAL ISOLATE: its line starts with a Latin paper name, and without them {name} is shown away from its words.
 # Command IDs, typed keywords, technology/product names and user data stay unchanged.
 	  Cancel  	  إلغاء  
 	  OK  	  موافق  
@@ -45,7 +47,7 @@
 	Add	إضافة
 	Add Current Scale	إضافة مقياس الرسم الحالي
 	Add Leader	إضافة خط إشارة
-	Add Vertex	إضافة رأس
+	Add Vertex	إضافة نقطة
 	Add/Delete Scales...	إضافة/حذف مقاييس الرسم...
 	Additional angles	زوايا إضافية
 	Align	محاذاة
@@ -181,7 +183,7 @@
 	Contents	المحتويات
 	Continue	متابعة
 	Contributors	المساهمون
-	Control Vertices	رؤوس التحكم
+	Control Vertices	نقاط التحكم
 	Convert	تحويل
 	Convert to Arc	تحويل إلى قوس
 	Convert to Line	تحويل إلى خط
@@ -277,6 +279,7 @@
 	Drawing Utilities	أدوات مساعدة للرسم
 	Drawing as bytes	الرسم كبايتات
 	Drawings (DWG, DXF)	رسومات (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	صور نقطية (PNG, JPEG, BMP, TIFF)
 	Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off.	تُحفظ الرسومات التي لا ملف لها بعد بالإصدار الافتراضي. 0 دقيقة تُوقف الحفظ التلقائي.
 	Dynamic	ديناميكي
 	Dynamic Dimensions	أبعاد ديناميكية
@@ -302,7 +305,7 @@
 	Enter Top, Zero or Bottom.	أدخل Top أو Zero أو Bottom.
 	Enter a fit data option	أدخل خيار بيانات الملاءمة
 	Enter a pattern name	أدخل اسم النقش
-	Enter a vertex editing option	أدخل خيار تحرير الرؤوس
+	Enter a vertex editing option	أدخل خيار تحرير النقاط
 	Enter an option	أدخل خياراً
 	Enter angle of xline	أدخل زاوية الخط الإرشادي
 	Enter angle of xline (0)	أدخل زاوية الخط الإرشادي (0)
@@ -782,7 +785,7 @@
 	Reload All	إعادة تحميل الكل
 	Remove	إزالة
 	Remove Leader	إزالة خط الإشارة
-	Remove Vertex	إزالة رأس
+	Remove Vertex	إزالة نقطة
 	Remove the viewport override	إزالة تجاوز نافذة العرض
 	Rename Dimension Style	إعادة تسمية نمط الأبعاد
 	Rename Layer	إعادة تسمية طبقة
@@ -1011,10 +1014,10 @@
 	Specify length of chord	حدد طول الوتر
 	Specify length of segment	حدد طول القطعة
 	Specify line width for rectangles	حدد عرض الخط للمستطيلات
-	Specify location for new vertex	حدد موضعاً لرأس جديد
+	Specify location for new vertex	حدد موضع النقطة الجديدة
 	Specify minimum length of arc	حدد الطول الأدنى للقوس
 	Specify new end point	حدد نقطة النهاية الجديدة
-	Specify new location for marked vertex	حدد الموضع الجديد للرأس المميز
+	Specify new location for marked vertex	حدد الموضع الجديد للنقطة المميزة
 	Specify new width for all segments	حدد عرضاً جديداً لكل القطع
 	Specify next point	حدد النقطة التالية
 	Specify offset distance	حدد مسافة الإزاحة
@@ -1085,7 +1088,7 @@
 	Status	الحالة
 	Status Bar	شريط الحالة
 	Stretch	تمطيط
-	Stretch Vertex	تمطيط رأس
+	Stretch Vertex	تمطيط نقطة
 	Style: Standard	النمط: Standard
 	Subtract	طرح
 	Sweep	كنس
@@ -1237,9 +1240,13 @@ menu	Modify	تعديل
 menu	View	عرض
 @plural	{n} commit	{n} إيداع|{n} إيداع|{n} إيداعان|{n} إيداعات|{n} إيداعاً|{n} إيداع
 @plural	{n} contributor	{n} مساهم|{n} مساهم|{n} مساهمان|{n} مساهمين|{n} مساهماً|{n} مساهم
+@plural	{n} layout of this name	عدد التخطيطات بهذا الاسم: {n}|عدد التخطيطات بهذا الاسم: {n}|عدد التخطيطات بهذا الاسم: {n}|عدد التخطيطات بهذا الاسم: {n}|عدد التخطيطات بهذا الاسم: {n}|عدد التخطيطات بهذا الاسم: {n}
+@plural	{n} viewport	عدد نوافذ العرض: {n}|عدد نوافذ العرض: {n}|عدد نوافذ العرض: {n}|عدد نوافذ العرض: {n}|عدد نوافذ العرض: {n}|عدد نوافذ العرض: {n}
 	Check for Updates…	التحقق من وجود تحديثات…
 	CADCraft is up to date.	لديك أحدث إصدار من CADCraft.
 	Could not check for updates.	تعذّر التحقق من وجود تحديثات.
+	Check for Updates	التحقق من وجود تحديثات
+	Release updates are disabled for this development build.	تحديثات الإصدارات معطّلة في نسخة التطوير هذه.
 	Add to Working Set	إضافة إلى مجموعة العمل
 	Add: Pick points	إضافة: النقر على نقاط
 	Add: Select objects	إضافة: تحديد عناصر
@@ -1536,7 +1543,7 @@ menu	View	عرض
 	Above text	فوق النص
 	Add a boundary to enable OK: use {pick} or {select}.	لتفعيل زر «موافق»، أضف حدوداً باستخدام «{pick}» أو «{select}».
 	Add line family	إضافة مجموعة خطوط
-	Add vertex	إضافة رأس
+	Add vertex	إضافة نقطة
 	Alias files (PGP)	ملفات الأسماء المختصرة (PGP)
 	Aliases are saved in your CADCraft profile and survive restarts.	تُحفظ الأسماء المختصرة في ملف تعريف CADCraft وتبقى بعد إعادة التشغيل.
 	Align below previous attribute definition	محاذاة تحت تعريف السمة السابق
@@ -1561,6 +1568,7 @@ menu	View	عرض
 	Angular zero suppression	إخفاء أصفار الزوايا
 	Annotation	توضيح
 	Annotative	توضيحي
+	Another command started while the file dialog was open; choose Layout from Template again.	بدأ أمر آخر أثناء فتح نافذة اختيار الملف؛ اختر «تخطيط من قالب» مرة أخرى.
 	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	حفظ برنامج أو شخص آخر هذا الملف بعد أن فتحته. الكتابة فوق الملف تضع هذا الرسم مكان تغييراته.
 	Arc length	طول القوس
 	Arc length symbol	رمز طول القوس
@@ -1712,8 +1720,8 @@ menu	View	عرض
 	Edit Attributes	تحرير السمات
 	Edit Mode	وضع التحرير
 	Edit Reference	تحرير المرجع
-	Edit Selected Vertices	تحرير الرؤوس المحددة
-	Edit Selected Vertices...	تحرير الرؤوس المحددة...
+	Edit Selected Vertices	تحرير نقاط الخطوط المحددة
+	Edit Selected Vertices...	تحرير نقاط الخطوط المحددة...
 	Edit attributes one at a time?	هل تريد تحرير كل سمة على حدة؟
 	Edit only attributes visible on screen?	هل تريد تحرير السمات الظاهرة على الشاشة فقط؟
 	Edit path for which xref(s)	أدخل المراجع الخارجية لتحرير مسارها
@@ -1968,6 +1976,7 @@ menu	View	عرض
 	Enter view name(s) to list	أدخل أسماء طرق العرض لسردها
 	Enter viewport arrangement	أدخل ترتيب نوافذ العرض
 	Enter viewport configuration name	أدخل اسم تكوين نوافذ العرض
+	Enter viewport scale	أدخل مقياس الرسم في نافذة العرض
 	Enter what to pick	أدخل ما تريد النقر عليه
 	Enter where to place the number	أدخل موضع الرقم
 	Enter xref(s) to list	أدخل أسماء المراجع الخارجية لسردها
@@ -1979,6 +1988,8 @@ menu	View	عرض
 	Exit	خروج
 	Export Attribute Values...	تصدير قيم السمات...
 	Export JSON...	تصدير JSON...
+	Export SVG	تصدير SVG
+	Export failed: {error}	فشل التصدير: {error}
 	Ext line 1 linetype	نوع خط الامتداد 1
 	Ext line 2 linetype	نوع خط الامتداد 2
 	Ext line color	لون خط الامتداد
@@ -2033,8 +2044,11 @@ menu	View	عرض
 	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	استيراد: لا توجد هنا نافذة لاختيار ملف؛ شغّل ALIASEDIT ومرر محتوى الملف عبر معامل النص.
 	Importing a file replaces your {n} aliases, and any changes not applied yet.	استيراد ملف يستبدل أسماءك المختصرة (عددها: {n}) وأي تغييرات لم يتم تطبيقها بعد.
 	Import…	استيراد…
+	In millimetres, without a margin, and only the layers that plot.	بالمليمتر، بدون هامش، والطبقات التي تُطبع فقط.
 	Include blocks? (Yes: every instance of a changed block shows the change, selected or not)	هل تريد تضمين الكتل؟ (Yes: يظهر التغيير في كل نسخة من الكتلة المعدلة، سواء كانت محددة أم لا)
 	Included angle	زاوية محصورة
+	Incomplete system clipboard DXF. Paste cancelled.	بيانات DXF في حافظة النظام غير مكتملة. أُلغي اللصق.
+	Incomplete system clipboard DXF. Using the original drawing copy.	بيانات DXF في حافظة النظام غير مكتملة. ستُستخدم النسخة الأصلية التي احتفظ بها البرنامج.
 	Indicate dimension point to add	حدد نقطة بُعد لإضافتها
 	Indicate dimension point to remove	حدد نقطة بُعد لإزالتها
 	Insertion Point	نقطة الإدراج
@@ -2063,8 +2077,11 @@ menu	View	عرض
 	Keyboard Shortcuts...	اختصارات لوحة المفاتيح...
 	Layout Areas	مناطق التخطيطات
 	Layout Mode	وضع التخطيط
+	Layout from Template	تخطيط من قالب
+	Layout from Template needs a file system; it is not available in the browser.	يحتاج «تخطيط من قالب» إلى نظام ملفات؛ فهو غير متاح في المتصفح.
 	Layout from Template...	تخطيط من قالب...
 	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	وضع التخطيط: انقر على مستطيل لاختياره، وانقر على مقبض ثم على موضعه الجديد، وانقر على نقطتين في مكان فارغ لإضافة تخطيط، وانقر نقراً مزدوجاً للفتح
+	Layouts to add from {file}:	تخطيطات الملف {file} التي ستُضاف:
 	Leader arrow	سهم خط الإشارة
 	Leading	أصفار البداية
 	Leave the default template empty to start from a blank drawing.	اترك القالب الافتراضي فارغاً للبدء من رسم فارغ.
@@ -2121,6 +2138,7 @@ menu	View	عرض
 	New...	جديد...
 	Next Drawing	الرسم التالي
 	Next point (Press ENTER to end tracking)	النقطة التالية (اضغط ENTER لإنهاء التعقب)
+	Next vertex	النقطة التالية
 	No complete line segments in the selected tile.	لا توجد قطع خطية كاملة في وحدة التكرار المحددة.
 	No drawing open.	لا يوجد رسم مفتوح.
 	No file picker available for export.	لا تتوفر نافذة لاختيار ملف للتصدير.
@@ -2207,6 +2225,7 @@ menu	View	عرض
 	Preview of: {style}	معاينة: {style}
 	Preview of: {style} (overrides)	معاينة: {style} (تجاوزات)
 	Previous Drawing	الرسم السابق
+	Previous vertex	النقطة السابقة
 	Primary Units	وحدات أساسية
 	Print in grayscale	طباعة بتدرج رمادي
 	Prompt	موجه
@@ -2229,7 +2248,7 @@ menu	View	عرض
 	Remove Style Overrides	إزالة تجاوزات النمط
 	Remove from Working Set	إزالة من مجموعة العمل
 	Remove objects	إزالة العناصر
-	Remove vertex	إزالة رأس
+	Remove vertex	إزالة نقطة
 	Rename	إعادة تسمية
 	Rename Drawing Objects...	إعادة تسمية عناصر الرسم...
 	Rename {name}	إعادة تسمية {name}
@@ -2294,6 +2313,7 @@ menu	View	عرض
 	Select a table	اختر جدولاً
 	Select a text object with the height to match	اختر عنصر نص لمطابقة ارتفاعه
 	Select a viewport	اختر نافذة عرض
+	Select all	تحديد الكل
 	Select all displayed styles	تحديد كل الأنماط المعروضة
 	Select an image directly	اختر صورة مباشرةً
 	Select an item in array to replace	اختر عنصراً في المصفوفة لاستبداله
@@ -2333,7 +2353,7 @@ menu	View	عرض
 	Select item in array	اختر عنصراً في المصفوفة
 	Select jog to remove	اختر التعرج لإزالته
 	Select mline	اختر خطاً متعدداً
-	Select more vertices or press Enter to move them	اختر المزيد من الرؤوس أو اضغط Enter لنقلها
+	Select more vertices or press Enter to move them	اختر المزيد من النقاط أو اضغط Enter لنقلها
 	Select multileader to align to or [Options]	اختر خط إشارة متعدداً للمحاذاة معه أو [Options]
 	Select nested objects to copy or	اختر عناصر متداخلة لنسخها أو
 	Select nesting level	اختر مستوى التداخل
@@ -2410,6 +2430,7 @@ menu	View	عرض
 	Specify candidate set for boundary	حدد مجموعة العناصر المرشحة للحدود
 	Specify center location override	حدد موضع المركز البديل
 	Specify center of isocircle	حدد مركز الدائرة متساوية القياس
+	Specify center of the viewport	حدد وسط نافذة العرض
 	Specify center of view box	حدد وسط مستطيل العرض
 	Specify center point	حدد نقطة المركز
 	Specify center point for rectangle	حدد نقطة وسط المستطيل
@@ -2429,7 +2450,7 @@ menu	View	عرض
 	Specify direction (first point)	حدد الاتجاه (النقطة الأولى)
 	Specify direction (second point)	حدد الاتجاه (النقطة الثانية)
 	Specify direction of chord for arc	حدد اتجاه وتر القوس
-	Specify direction of vertex tangent	حدد اتجاه مماس الرأس
+	Specify direction of vertex tangent	حدد اتجاه المماس عند النقطة
 	Specify displacement	حدد الإزاحة
 	Specify displacement base point	حدد نقطة أساس الإزاحة
 	Specify displacement destination	حدد وجهة الإزاحة
@@ -2441,8 +2462,9 @@ menu	View	عرض
 	Specify existing fit point <exit>	حدد نقطة ملاءمة موجودة <خروج>
 	Specify first break point	حدد نقطة الكسر الأولى
 	Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing	حدد الركن الأول من منطقة النموذج التي ستُعرض في التخطيط، أو اضغط ENTER لعرض الرسم كله
+	Specify first corner of the model area to show in the viewport	حدد الركن الأول من منطقة النموذج التي ستُعرض في نافذة العرض
 	Specify first corner of the unit cell	حدد الركن الأول لخلية الوحدة
-	Specify first corner of vertex window	حدد الركن الأول لنافذة الرؤوس
+	Specify first corner of vertex window	حدد الركن الأول لنافذة النقاط
 	Specify first endpoint of text baseline	حدد نقطة النهاية الأولى لخط أساس النص
 	Specify first fence point	حدد نقطة السياج الأولى
 	Specify first leader point,	حدد النقطة الأولى لخط الإشارة،
@@ -2495,13 +2517,13 @@ menu	View	عرض
 	Specify new rotation angle	حدد زاوية التدوير الجديدة
 	Specify new text insertion point	حدد نقطة الإدراج الجديدة للنص
 	Specify new thickness	حدد السماكة الجديدة
-	Specify new vertex point	حدد نقطة الرأس الجديدة
+	Specify new vertex point	حدد النقطة الجديدة
 	Specify next fence point	حدد نقطة السياج التالية
 	Specify number of columns	حدد عدد الأعمدة
 	Specify obliquing angle	حدد زاوية الميل
 	Specify offset distance or	حدد مسافة الإزاحة أو
 	Specify on-screen	تحديد على الشاشة
-	Specify opposite corner of vertex window	حدد الركن المقابل لنافذة الرؤوس
+	Specify opposite corner of vertex window	حدد الركن المقابل لنافذة النقاط
 	Specify origin of UCS	حدد نقطة أصل UCS
 	Specify other corner	حدد الركن الآخر
 	Specify paper text height	حدد ارتفاع النص على الورق
@@ -2557,7 +2579,7 @@ menu	View	عرض
 	Specify total width	حدد العرض الكلي
 	Specify upper right corner	حدد الركن الأيمن العلوي
 	Specify upper right corner of window	حدد الركن الأيمن العلوي للنافذة
-	Specify vertex to add or remove	حدد رأساً لإضافته أو إزالته
+	Specify vertex to add or remove	حدد نقطة لإضافتها إلى التحديد أو إزالتها منه
 	Specify view twist angle	حدد زاوية التفاف العرض
 	Specify width	حدد العرض
 	Specify width factor	حدد معامل العرض
@@ -2594,6 +2616,7 @@ menu	View	عرض
 	The attributes changed while this dialog was open. Review them and apply again.	تغيرت السمات أثناء فتح هذه النافذة. راجعها وطبقها مرة أخرى.
 	The attributes changed: the value was not applied.	تغيرت السمات: لم يتم تطبيق القيمة.
 	The changes were not applied: {reason}	لم يتم تطبيق التغييرات: {reason}
+	The drawing this window was opened for is closed; nothing was exported.	أُغلق الرسم الذي فُتحت له هذه النافذة؛ لم يتم تصدير أي شيء.
 	The drawing this window was opened for is closed; nothing was imported.	أُغلق الرسم الذي فُتحت له هذه النافذة؛ لم يتم استيراد أي شيء.
 	The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.	تعذرت قراءة الملف للتحقق مما إذا كان شخص آخر قد حفظه ({reason}). قد تؤدي الكتابة فوق الملف إلى فقدان تغييراته.
 	The file is removed from the plot styles folder. Undo doesn't bring it back. Drawings that keep a copy of the table still plot with it.	تتم إزالة الملف من مجلد أنماط الطباعة. لا يمكن استعادته بالتراجع. الرسومات التي تحتفظ بنسخة من الجدول تستمر في الطباعة به.
@@ -2621,6 +2644,8 @@ menu	View	عرض
 	Top center	أعلى الوسط
 	Top radius	نصف القطر العلوي
 	Trailing	أصفار النهاية
+	Transparent background	خلفية شفافة
+	True size for a laser cutter or CAM	الحجم الحقيقي للقطع بالليزر أو CAM
 	Turn on time-sensitive right-click	تشغيل النقر الأيمن الحساس للوقت
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	عند إيقافه، لا يعرض CADCraft أي تحديث تلقائياً؛ ويمكنك البحث من مساعدة ▸ التحقق من وجود تحديثات… في أي وقت.
 	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	عند إيقافه، يعمل النقر الأيمن أثناء تنفيذ أمر حسب ما يحدده تخصيص النقر الأيمن لوضع الأمر.
@@ -2649,6 +2674,10 @@ menu	View	عرض
 	Variable	متغير
 	Verify	تحقُّق
 	Verify each name to be purged?	هل تريد التحقق من كل اسم قبل تنظيفه؟
+	Vertex	النقطة
+	Vertex X	النقطة X
+	Vertex Y	النقطة Y
+	Vertex Z	النقطة Z
 	Vertical text isn't available yet.	النص العمودي غير متاح بعد.
 	Vertical?	هل تريد كتابة النص عمودياً؟
 	Viewport Configurations	تكوينات نوافذ العرض
@@ -2676,6 +2705,7 @@ menu	View	عرض
 	Xref Clip Frame	إطار اقتصاص المرجع الخارجي
 	Z	Z
 	Zero suppression	إخفاء الأصفار
+	added as {name}	⁧سيُضاف باسم {name}⁩
 	drawing	رسم
 	drawing units	وحدات الرسم
 	folder	مجلد
@@ -2690,6 +2720,7 @@ menu	View	عرض
 	{font} (not installed)	{font} (غير مثبت)
 	{name} changed on disk	تغير {name} على القرص
 	{name} could not be checked	تعذر التحقق من {name}
+	{name} was not imported: close the open window first.	لم يتم استيراد {name}: أغلق النافذة المفتوحة أولاً.
 	{name}: draw its area	{name}: ارسم منطقته
 	{name}: no area, click to give it one	{name}: بلا منطقة، انقر لتحديد منطقة له
 	{n} commits	عدد الإيداعات: {n}

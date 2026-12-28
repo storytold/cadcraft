@@ -265,6 +265,7 @@
 	Drawing Template (DWT)	Šablona výkresu (DWT)
 	Drawing Utilities	Nástroje výkresu
 	Drawings (DWG, DXF)	Výkresy (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Rastrové obrázky (PNG, JPEG, BMP, TIFF)
 	Dynamic	Dynamická
 	Dynamic Dimensions	Dynamické kóty
 	Dynamic Input	Dynamické zadávání
@@ -1408,6 +1409,8 @@ menu	Modify	Modifikace
 	Check for Updates…	Zkontrolovat aktualizace…
 	CADCraft is up to date.	CADCraft je aktuální.
 	Could not check for updates.	Aktualizace se nepodařilo zkontrolovat.
+	Check for Updates	Zkontrolovat aktualizace
+	Release updates are disabled for this development build.	Aktualizace vydání jsou pro toto vývojové sestavení vypnuté.
 	Edit Reference	Upravit referenci
 	Saving writes {file}	Při uložení se zapíše do souboru {file}
 	{n} in the working set	V pracovní sadě: {n}

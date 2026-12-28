@@ -1418,6 +1418,18 @@ pub(crate) fn undo_barrier(cur: &Drawing, snap: &Drawing) -> Option<String> {
     (now != x.stamp).then(|| format!("The reference edit was saved to {}, so it can't be undone; the drawing stays as saved.", x.file))
 }
 
+/// Whether the step from `snap` to `after`, the drawing it led to, is a REFCLOSE Save that wrote an
+/// xref's file. [`undo_barrier`] also stops at a step that reloads or detaches the xref during its
+/// edit, and at a Discard after one; those wrote nothing. A save ends its edit and changes the
+/// xref's stamp in one step. A LISP routine's steps come as one: when that one also detaches the
+/// xref, it counts as a save, since it may hold one.
+pub(crate) fn saves_xref(snap: &Drawing, after: &Drawing) -> bool {
+    let Some(x) = snap.refedit.as_ref().and_then(|r| r.xref.as_ref()) else { return false };
+    let still_open = after.refedit.as_ref().and_then(|r| r.xref.as_ref()).is_some_and(|now| now.xref == x.xref && now.stamp == x.stamp);
+    let stamp = |d: &Drawing| d.block(&x.xref).and_then(|b| b.xref_stamp);
+    !still_open && stamp(after) != stamp(snap) && undo_barrier(after, snap).is_some()
+}
+
 /// Whether `h` may not be edited because a reference is being edited and it is not in the working set.
 pub(crate) fn locked(d: &Drawing, h: Handle) -> bool {
     d.refedit.as_ref().is_some_and(|r| !r.is_working(h))

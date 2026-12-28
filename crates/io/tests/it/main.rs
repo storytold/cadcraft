@@ -30,6 +30,8 @@ mod dimtfill_roundtrip;
 mod drafting_spacing;
 mod dwg_active_layout;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_block_name_case;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod dwg_hatch_ellipse;
 #[cfg(not(target_arch = "wasm32"))]
 mod dwg_header_vars;
@@ -154,6 +156,7 @@ mod table_kept_roundtrip;
 mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
 mod text_left_justify;
+mod tilted_plane_save;
 mod tolerance_roundtrip;
 mod ucs_roundtrip;
 mod user_lin_pat_roundtrip;

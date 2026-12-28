@@ -25,6 +25,7 @@
 //! | `systemCursor` | keep the system cursor visible over the drawing area |
 //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
 //! | `historyLines` | command-line history lines, 0–12 |
+//! | `commandLineWidth` | the floating command line's width in points, 360–8192; `null`: it follows the drawing area's (default) |
 //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
 //! | `selectionColor` | the colour selected objects are highlighted in: `"#rrggbb"`, or `null` for the theme's |
 //! | `snapMarkerSize` | object snap marker size in points, 5–31 |
@@ -242,6 +243,7 @@ struct UiChanges {
     system_cursor: Option<bool>,
     system_title_bar: Option<bool>,
     history_lines: Option<usize>,
+    cmdline_width: Option<Option<f32>>,
     model_background: Option<Option<Color32>>,
     paper_background: Option<Option<Color32>>,
     selection_color: Option<Option<Color32>>,
@@ -285,6 +287,17 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
         "historyLines" => {
             let n = v.as_u64().filter(|n| *n <= crate::cmdline::MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")?;
             c.history_lines = Some(n as usize);
+        }
+        "commandLineWidth" => {
+            c.cmdline_width = Some(match v {
+                Value::Null => None,
+                _ => Some(
+                    v.as_f64()
+                        .map(|n| n as f32)
+                        .filter(|n| crate::cmdline::BAR_WIDTHS.contains(n))
+                        .ok_or("commandLineWidth must be from 360 to 8192, or null")?,
+                ),
+            });
         }
         "modelBackground" => c.model_background = Some(color_param(key, v)?),
         "paperBackground" => c.paper_background = Some(color_param(key, v)?),
@@ -348,6 +361,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("systemCursor".into(), json!(app.ui.system_cursor));
     m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
     m.insert("historyLines".into(), json!(app.ui.history_lines));
+    m.insert("commandLineWidth".into(), json!(app.ui.cmdline_width));
     m.insert("modelBackground".into(), color_json(o.model_background));
     m.insert("paperBackground".into(), color_json(o.paper_background));
     m.insert("selectionColor".into(), color_json(o.selection_color));
@@ -413,6 +427,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     }
     if let Some(n) = ui.history_lines {
         app.ui.history_lines = n;
+    }
+    if let Some(w) = ui.cmdline_width {
+        app.ui.cmdline_width = w;
     }
     if let Some(c) = ui.model_background {
         app.options.model_background = c;

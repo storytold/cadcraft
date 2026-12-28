@@ -37,6 +37,7 @@ pub(crate) enum Close {
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::mtext_editor::show(app, ctx);
     crate::attentry::show(app, ctx);
+    crate::qleaderdlg::show(app, ctx);
     crate::line_editor::show(app, ctx);
     crate::quick::quick_properties(app, ctx);
     let close = std::mem::take(&mut app.close_dialog);
