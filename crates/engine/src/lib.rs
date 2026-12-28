@@ -64,6 +64,7 @@ pub use cmd::blocks::WblockPicks;
 pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
+pub use cmd::{ImageAdjust, ImageSettings};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
 
 /// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
@@ -83,7 +84,9 @@ mod view;
 
 pub use doc_state::{DocState, Snapshot};
 pub use error::{EngineError, Result};
-pub use last_used::{LastUsed, LeaderOrder, LeaderType, MLeaderOptions};
+pub use last_used::{
+    LastUsed, LeaderOrder, LeaderType, MLeaderOptions, QLeaderAnnotation, QLeaderAttach, QLeaderReuse, QLeaderReused, QLeaderSettings,
+};
 pub use running::{PendingWindow, Running};
 pub use settings::Settings;
 pub use view::{ModelTile, ModelTiles, View};
@@ -127,8 +130,8 @@ pub struct Session {
     /// routine that waits for an answer while one starts does not take Repeat back at its end.
     person_starts: u64,
     /// The command the latest of those starts ran: Repeat goes back to it when a routine that
-    /// waited meanwhile ends.
-    person_last: Option<String>,
+    /// waited meanwhile ends. With its number in `commands_started`.
+    person_last: Option<(String, u64)>,
     /// The LISP command `last_command` names and the drawing that defines it: another drawing's
     /// routine of that name is not what Repeat runs ([`Session::repeat_command`]).
     repeat_lisp: Option<(String, u64)>,
@@ -171,6 +174,9 @@ pub struct Session {
     /// How many inputs a running command has refused, whoever gave them ([`Session::refuse`]).
     refusals: u64,
     pub last_command: Option<String>,
+    /// The number in `commands_started` of the start that set `last_command`: a command that was refused is counted
+    /// there too, but Enter does not repeat it.
+    pub last_command_number: u64,
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
     pub(crate) last_paste_table: Option<(String, Option<f64>)>,
@@ -325,6 +331,7 @@ impl Session {
             refusal: None,
             refusals: 0,
             last_command: None,
+            last_command_number: 0,
             last_paste_table: None,
             last_paste_image: None,
             last_point: Vec2::ZERO,
@@ -437,11 +444,35 @@ impl Session {
     pub(crate) fn stored_selection(&self) -> Vec<Handle> {
         self.state().map(|s| s.selection.clone()).unwrap_or_default()
     }
+    /// Select `sel` in place of what was selected, and forget the windows that picked that
+    /// ([`DocState::selection_windows`]).
     pub fn set_selection(&mut self, sel: Vec<Handle>) {
         if let Ok(st) = self.state_mut() {
+            st.forget_windows();
+        }
+        self.select_keeping_windows(sel);
+    }
+
+    /// [`Session::set_selection`] for a pick that adds to the selection or removes from it: the
+    /// windows stay for the objects that were and still are selected.
+    pub(crate) fn select_keeping_windows(&mut self, sel: Vec<Handle>) {
+        if let Ok(st) = self.state_mut() {
+            // Switching layouts empties the selection without going through here.
+            st.prune_windows();
             let mut seen = std::collections::HashSet::new();
             st.selection = sel.into_iter().filter(|h| seen.insert(*h)).collect();
+            st.prune_windows();
         }
+    }
+
+    /// The selection windows that picked the current selection's objects (see
+    /// [`DocState::selection_windows`]), or `None` when the drawing changed since they were drawn.
+    pub fn selection_windows(&self) -> Option<Vec<(select::SelectArea, Vec<Handle>)>> {
+        let Ok(st) = self.state() else { return Some(Vec::new()) };
+        if st.selection_windows.is_empty() {
+            return Some(Vec::new());
+        }
+        st.windows_apply().then(|| st.selection_windows.clone())
     }
 
     /// Message on the command line history.

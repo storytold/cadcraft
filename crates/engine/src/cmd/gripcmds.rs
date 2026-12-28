@@ -340,7 +340,8 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
     // `edit_entities`: a copy with infinite or undefined numbers is refused, the drawing untouched.
     if copy {
         let d = s.doc()?;
-        if let Some((h, _)) = edits.iter().find(|(_, ne)| !crate::finite::entity_is_finite(d, ne)) {
+        let mut cache = cadcraft_doc::BlockBoundsCache::default();
+        if let Some((h, _)) = edits.iter().find(|(_, ne)| !crate::finite::entity_is_finite(d, ne, &mut cache)) {
             return Err(crate::EngineError::Other(crate::finite::too_large(*h)));
         }
     }

@@ -2,6 +2,7 @@
 //! RENAME.
 
 mod change;
+pub(crate) use change::common_elevation;
 mod chprop;
 mod dash_units;
 mod matchprop;
@@ -14,7 +15,7 @@ pub(in crate::cmd) use set::LeftOut;
 use set::run_set;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{EntityKind, Lineweight, Transparency};
+use cadcraft_doc::{EntityKind, Lineweight, TableStyle, Transparency};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, bool_or, f64_req, find_command, ok, point_req, str_param, targets};
@@ -640,22 +641,28 @@ pub fn text_styles_in_use(d: &cadcraft_doc::Drawing) -> Vec<String> {
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     for st in stores {
         for e in st.iter() {
-            out.extend(super::blocks::object_attribs(e).iter().flat_map(attrib_text_styles));
-            match &e.kind {
-                EntityKind::Text(t) => out.push(t.style.clone()),
-                EntityKind::MText(t) => out.push(t.style.clone()),
-                EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
-                EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
-                // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
-                EntityKind::Dimension(dm) => out.extend(
-                    dm.overrides
-                        .iter()
-                        .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle"))
-                        .filter_map(|(_, v)| super::blocks::purge::override_name(v)),
-                ),
-                _ => {}
-            }
+            out.extend(object_text_styles(e));
         }
+    }
+    out
+}
+
+/// The text styles object `e` names itself, its attributes' and its overrides' included.
+pub(in crate::cmd) fn object_text_styles(e: &cadcraft_doc::Entity) -> Vec<String> {
+    let mut out: Vec<String> = super::blocks::object_attribs(e).iter().flat_map(attrib_text_styles).collect();
+    match &e.kind {
+        EntityKind::Text(t) => out.push(t.style.clone()),
+        EntityKind::MText(t) => out.push(t.style.clone()),
+        EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
+        EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
+        // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
+        EntityKind::Dimension(dm) => out.extend(
+            dm.overrides
+                .iter()
+                .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle"))
+                .filter_map(|(_, v)| super::blocks::purge::override_name(v)),
+        ),
+        _ => {}
     }
     out
 }
@@ -1044,38 +1051,28 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
     if let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
-        let idx = match d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
-            Some(i) => i,
-            None => {
-                d.table_styles.push(cadcraft_doc::TableStyle { name: name.to_string(), ..Default::default() });
-                d.table_styles.len() - 1
-            }
-        };
-        let before = d.table_styles.get(idx).cloned();
-        if let Some(st) = d.table_styles.get_mut(idx) {
-            if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
-                st.text_height = h;
-            }
-            if let Some(m) = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0) {
-                st.margin = m;
-            }
-            if let Some(b) = p.get("title").and_then(Value::as_bool) {
-                st.title = b;
-            }
-            if let Some(b) = p.get("header").and_then(Value::as_bool) {
-                st.header = b;
-            }
+        let d = s.doc()?;
+        let idx = d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name));
+        let before = idx.map(|i| d.table_styles[i].clone()).unwrap_or_else(|| TableStyle { name: name.to_string(), ..Default::default() });
+        let mut next = before.clone();
+        if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
+            next.text_height = h;
         }
-        let cell_style = super::table::tablestyle_cell_style(d, name, p)?;
-        if let Some(before) = before {
-            super::table::restyle_tables(d, &before, cell_style);
+        if let Some(m) = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0) {
+            next.margin = m;
         }
-        if bool_or(p, "current", true) {
-            d.header.set_str("CTABLESTYLE", name);
+        if let Some(b) = p.get("title").and_then(Value::as_bool) {
+            next.title = b;
         }
+        if let Some(b) = p.get("header").and_then(Value::as_bool) {
+            next.header = b;
+        }
+        let cell_style = super::table::tablestyle_cell_style(&mut next, p)?;
+        let current = bool_or(p, "current", true) && !d.header.str("CTABLESTYLE", "Standard").eq_ignore_ascii_case(name);
+        super::table::restyle_tables(s, idx, before, next, cell_style, current.then_some(name))?;
     }
+    let d = s.doc()?;
     Ok(json!({ "current": d.header.str("CTABLESTYLE", "Standard"), "styles": serde_json::to_value(&d.table_styles).unwrap_or(Value::Null) }))
 }
 

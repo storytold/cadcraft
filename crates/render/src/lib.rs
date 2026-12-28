@@ -714,7 +714,7 @@ impl<'a> Builder<'a> {
         });
     }
     /// The pixels of image `i` over its rectangle, cut to its clip boundary.
-    fn image(&mut self, ctx: &Ctx, color: Ink, i: &cadcraft_doc::Image, raster: &std::sync::Arc<cadcraft_doc::Raster>) {
+    fn image(&mut self, ctx: &Ctx, color: Ink, object: Handle, i: &cadcraft_doc::Image, raster: &std::sync::Arc<cadcraft_doc::Raster>) {
         // Where the entity puts its picture: the top-left corner, and one of its pixels to the
         // right and down.
         let top_left = ctx.xf.apply(i.insert.xy() + i.v.xy() * i.size.y);
@@ -730,6 +730,8 @@ impl<'a> Builder<'a> {
             down: down * (i.size.y / f64::from(raster.height())),
             clips: clip.into_iter().collect(),
             fade: i.fade.min(100),
+            tone: display::Tone { brightness: i.brightness.min(100), contrast: i.contrast.min(100) },
+            object,
         };
         let corners = img.corners();
         if !corners.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
@@ -927,11 +929,12 @@ impl<'a> Builder<'a> {
         loops::leads_back(d, self.loops, from, to)
     }
     /// Take one unit of the block-expansion budget; false once it is spent, or once the build
-    /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may,
-    /// so block copies stop being visited.
+    /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may
+    /// and has left something out, so block copies stop being visited. (In a list filled exactly,
+    /// a copy that draws nothing leaves it whole; one that draws is refused when it is charged.)
     fn expand(&mut self) -> bool {
         self.list.expanded = self.list.expanded.saturating_add(1);
-        let ok = !self.spent()
+        let ok = !(self.spent() && self.list.truncated)
             && match self.shared_budget {
                 Some(spent) => spent.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_BLOCK_EXPANSION,
                 None => self.list.expanded <= MAX_BLOCK_EXPANSION,
@@ -1054,14 +1057,14 @@ mod viewports;
 
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{DimensionRoom, dim_text, dimension_in, dimension_in_space, dimension_past_its_box, dimension_room};
-pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
+pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, Tone, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{
     Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
 };
 pub use plotted_blocks::plotted_blocks;
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
-pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
+pub use text_entity::{fitted_text_entity, layout_mtext_entity, mtext_background, place_text_entity, style_font, text_align};
 pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
 pub use viewports::{clip_list, viewport_clip, viewport_content};
