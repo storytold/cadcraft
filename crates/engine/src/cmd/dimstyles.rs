@@ -6,6 +6,7 @@ use cadcraft_doc::{DimStyle, EntityKind, Handle};
 use serde_json::{Value, json};
 
 use super::machines::SelectRun;
+use super::props::LeftOut;
 use super::{CommandSpec, bad, curves, str_param, targets};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -21,7 +22,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimstyle.saveas", "Save as New Style...", run_save_as)
             .params(
                 "{handle? (default: the first selected dimension), name} → {style, handle} (a new dimension style with the dimension's \
-                 settings, overrides included; the dimension takes it and its overrides are cleared; the current style is unchanged)",
+                 settings, overrides included; the dimension takes it and its overrides are cleared; the current style is unchanged; a dimension on a \
+                 locked layer is refused)",
             )
             .interactive(|_| Ok(Box::new(SaveAsM::default()))),
     ]
@@ -47,6 +49,8 @@ fn new_name(s: &Session, name: &str) -> Result<String> {
 
 /// Make style `name` from dimension `h`'s settings and give it to the dimension.
 fn save_as(s: &mut Session, h: Handle, name: &str) -> Result<Value> {
+    // The dimension takes the new style, so one that may not be changed makes none.
+    LeftOut::refuse(s, h)?;
     let name = new_name(s, name)?;
     let d = s.doc_mut()?;
     let Some(EntityKind::Dimension(dm)) = d.entity(h).map(|e| e.kind.clone()) else { return Err(bad("dimstyle.saveas", "not a dimension")) };
@@ -81,6 +85,12 @@ impl Interactive for SaveAsM {
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.dim = s.selection().into_iter().find(|h| is_dim(s, *h));
+        // A dimension that may not be changed is refused here, not at each name typed after it:
+        // the command says why and asks for another.
+        if let Some(Err(e)) = self.dim.map(|h| LeftOut::refuse(s, h)) {
+            s.echo(e.to_string());
+            self.dim = None;
+        }
         Ok(Step::Continue)
     }
     fn prompt(&self, _s: &Session) -> Prompt {
@@ -93,6 +103,7 @@ impl Interactive for SaveAsM {
         match (self.dim, i) {
             (None, Input::Point(p)) => {
                 let h = curves::pick_at(s, p).filter(|h| is_dim(s, *h)).ok_or_else(|| other("Select a dimension."))?;
+                LeftOut::refuse(s, h)?;
                 self.dim = Some(h);
                 Ok(Step::Continue)
             }

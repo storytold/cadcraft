@@ -23,6 +23,7 @@ cadcraft-engine = { workspace = true }
 cadcraft-io = { workspace = true }
 craft-image-codecs = { workspace = true }
 cadcraft-fonts = { workspace = true }
+craft-fonts-build = { workspace = true }
 craft-window = { workspace = true }
 egui = { workspace = true }
 egui_extras = { workspace = true }

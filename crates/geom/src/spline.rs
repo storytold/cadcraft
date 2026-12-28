@@ -1,3 +1,5 @@
+mod offset;
+
 use serde::{Deserialize, Serialize};
 
 use crate::spline_fit::FitOptions;

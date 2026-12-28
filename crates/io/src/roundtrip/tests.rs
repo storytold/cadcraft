@@ -105,6 +105,120 @@ fn geometry_is_compared_by_handle_within_the_tolerance() {
     assert_eq!(c.tally(Category::Geometry).changed, 1);
 }
 
+/// The reported SOLID square: four straight edges (group 92 = 1) rather than a polyline.
+fn square_edge_hatch_round_trip() -> (Drawing, Drawing) {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n\
+               0\nSECTION\n2\nENTITIES\n0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n\
+               10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n1\n93\n4\n\
+               72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n72\n1\n10\n10\n20\n0\n11\n10\n21\n10\n\
+               72\n1\n10\n10\n20\n10\n11\n0\n21\n10\n72\n1\n10\n0\n20\n10\n11\n0\n21\n0\n\
+               97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n";
+    let before = crate::read_dxf(dxf.as_bytes()).unwrap();
+    let after = crate::read_dxf(crate::write_dxf(&before).as_bytes()).unwrap();
+    (before, after)
+}
+
+#[test]
+fn hatch_boundary_representation_is_not_a_geometry_change() {
+    let (before, after) = square_edge_hatch_round_trip();
+    let get_loop = |d: &Drawing| {
+        let e = d.model.iter().next().unwrap();
+        let EntityKind::Hatch(h) = &e.kind else { panic!("expected HATCH") };
+        assert_eq!(h.loops.len(), 1);
+        h.loops[0].clone()
+    };
+    let a = get_loop(&before);
+    let b = get_loop(&after);
+    assert_eq!((a.boundary_flags, b.boundary_flags), (Some(1), Some(3)));
+    assert_eq!(a.vertices.len(), 4);
+    assert_eq!(a.vertices, b.vertices);
+    assert_eq!(a.outer, b.outer);
+    let c = cmp(&before, &after);
+    assert_eq!(
+        c.tally(Category::Geometry).changed,
+        0,
+        "the same square is not a geometry change: {:?}",
+        only(&c, Category::Geometry, Change::Changed)
+    );
+    let representation = only(&c, Category::Representation, Change::Changed);
+    assert_eq!(representation.len(), 1);
+    assert!(representation[0].detail.contains("loops[0].boundary_flags: 1 → 3"));
+}
+
+#[test]
+fn hatch_boundary_representation_does_not_hide_a_geometry_change() {
+    let (before, mut after) = square_edge_hatch_round_trip();
+    let h = first_handle(&after, "HATCH");
+    // Compare against the edge-list original with one genuine change on the polyline side.
+    after
+        .modify_entity(h, |e| {
+            let EntityKind::Hatch(h) = &mut e.kind else { panic!("expected HATCH") };
+            h.loops[0].vertices[1].p.x += 1.0;
+        })
+        .unwrap();
+    let c = cmp(&before, &after);
+    let changes = only(&c, Category::Geometry, Change::Changed);
+    assert_eq!(changes.len(), 1, "{:#?}", c.differences);
+    assert!(changes[0].detail.contains("vertices[1]"), "{:?}", changes[0]);
+    assert_eq!(c.tally(Category::Representation).changed, 0);
+}
+
+#[test]
+fn hatch_boundary_representation_does_not_hide_other_flags() {
+    let (before, mut after) = square_edge_hatch_round_trip();
+    let h = first_handle(&after, "HATCH");
+    after
+        .modify_entity(h, |e| {
+            let EntityKind::Hatch(h) = &mut e.kind else { panic!("expected HATCH") };
+            // Set Outermost (16) as well as the polyline bit.
+            h.loops[0].boundary_flags = Some(19);
+        })
+        .unwrap();
+    let c = cmp(&before, &after);
+    let changes = only(&c, Category::Geometry, Change::Changed);
+    assert_eq!(changes.len(), 1);
+    assert!(changes[0].detail.contains("loops[0].boundary_flags: 1 → 19"));
+    assert_eq!(c.tally(Category::Representation).changed, 0);
+}
+
+/// A D-shaped SOLID hatch whose curved side is one elliptic edge (group 92 = 1). Reading samples
+/// that edge into straight segments, and the writer saves the sampled loop as a polyline.
+fn elliptic_edge_hatch_round_trip() -> (Drawing, Drawing) {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n\
+               0\nSECTION\n2\nENTITIES\n0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n\
+               10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n1\n93\n3\n\
+               72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n\
+               72\n3\n10\n0\n20\n0\n11\n10\n21\n0\n40\n0.5\n50\n0\n51\n90\n73\n1\n\
+               72\n1\n10\n0\n20\n5\n11\n0\n21\n0\n\
+               97\n0\n75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n";
+    let before = crate::read_dxf(dxf.as_bytes()).unwrap();
+    let after = crate::read_dxf(crate::write_dxf(&before).as_bytes()).unwrap();
+    (before, after)
+}
+
+#[test]
+fn hatch_boundary_sampled_from_an_elliptic_edge_is_a_geometry_change() {
+    let (before, after) = elliptic_edge_hatch_round_trip();
+    let get_loop = |d: &Drawing| {
+        let e = d.model.iter().next().unwrap();
+        let EntityKind::Hatch(h) = &e.kind else { panic!("expected HATCH") };
+        assert_eq!(h.loops.len(), 1);
+        h.loops[0].clone()
+    };
+    let a = get_loop(&before);
+    let b = get_loop(&after);
+    assert_eq!(a.boundary_flags.map(|f| f & !HatchLoop::SAMPLED_CURVE), Some(1));
+    assert!(a.boundary_flags.is_some_and(|f| f & HatchLoop::SAMPLED_CURVE != 0), "the read side is marked sampled");
+    assert_eq!(b.boundary_flags, Some(3));
+    assert!(a.vertices.len() > 4, "the elliptic edge is sampled: {:?}", a.vertices);
+    assert_eq!(a.vertices, b.vertices);
+    let c = cmp(&before, &after);
+    let changes = only(&c, Category::Geometry, Change::Changed);
+    assert_eq!(changes.len(), 1, "sampling the elliptic edge changes the geometry: {:#?}", c.differences);
+    assert!(changes[0].detail.contains("loops[0].boundary_flags:"), "{:?}", changes[0]);
+    assert_eq!(c.tally(Category::Representation).changed, 0);
+}
+
 #[test]
 fn angles_a_whole_turn_apart_are_the_same() {
     let mut a = drawing();
@@ -665,6 +779,24 @@ fn more_differences_than_the_baseline_fail_and_fewer_only_say_so() {
 
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
+fn hatch_boundary_representation_is_informational_for_baselines() {
+    use baseline::Baseline;
+    let mut newer = baseline_report();
+    let mut older = newer.clone();
+    older.files[0].routes[0].comparison.totals.insert(Category::Geometry, Tally { changed: 1, ..Tally::default() });
+    let (before, after) = square_edge_hatch_round_trip();
+    let representation = cmp(&before, &after).tally(Category::Representation);
+    assert_eq!(representation.changed, 1);
+    newer.files[0].routes[0].comparison.totals.insert(Category::Representation, representation);
+    let base = Baseline::from_report(&older);
+    let (regressions, improvements) = verdict(&base, &newer);
+    assert!(regressions.is_empty(), "{regressions:?}");
+    assert_eq!(improvements, ["a.dxf (dxf → dxf): geometry changed 1 → 0"]);
+    assert!(!Baseline::from_report(&newer).to_json().contains("representation"));
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
 fn a_file_or_route_that_stops_working_is_a_regression() {
     use baseline::Baseline;
     let r = baseline_report();
@@ -1018,4 +1150,96 @@ fn replacing_a_file_with_a_name_near_the_limit_works() {
     assert_eq!(std::fs::read(&f).unwrap(), b"two");
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A DWG library error that is not a caught panic stays an ordinary failure: the panic texts must
+/// not be mistaken for the library's other errors (or the worker's that are not a stopped worker).
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn ordinary_dwg_failures_are_not_panics() {
+    use baseline::Baseline;
+    for text in [
+        "not a DWG file",
+        "DWG: the file is 12.0 MB, larger than the 8.0 MB accepted by this bridge",
+        "DWG: the file's objects couldn't be read",
+        "DXF: unexpected end of file",
+        "DWG write: unsupported version",
+        "DWG\u{2192}DXF: the output is too large",
+        "the DWG worker could not start (no pipes); nothing else is affected",
+        "the DWG worker could not read its request: broken pipe",
+        "opening it took too long, so the DWG worker was stopped; nothing else is affected",
+        "the writer failed",
+    ] {
+        let mut r = baseline_report();
+        r.files[1].open_error = Some(text.into());
+        r.files[0].routes[1].save_error = Some(text.into());
+        r.files[0].routes[1].reopen_error = Some(text.into());
+        let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+        assert!(reg.is_empty(), "{text}: {reg:?}");
+    }
+}
+
+/// A panic the DWG library catches inside one proxy record is a note, not an error; it is a panic
+/// all the same. An ordinary note about a record that was left out is not.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_panic_the_dwg_library_notes_for_one_record_is_a_panic() {
+    use baseline::Baseline;
+    let note = "DWG: proxy entity 2F left out: application record conversion failed";
+    let mut r = baseline_report();
+    r.files[1].open_notes.push(note.into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg, [format!("sub/b.dwg: CADCraft panicked ({note})")]);
+    // The note's panic does not make the comparison count as empty: the read numbers are still compared.
+    let mut r = baseline_report();
+    r.files[1].open_notes.push(note.into());
+    let base = Baseline::from_report(&r);
+    r.files[1].read.totals.entry(Category::Read).or_default().lost = 2;
+    let (reg, _) = verdict(&base, &r);
+    assert!(reg.iter().any(|l| l.contains("read lost 0 \u{2192} 2")), "{reg:?}");
+    let mut r = baseline_report();
+    r.files[1].open_notes.push("DWG: proxy entity 2F left out: unknown class".into());
+    assert!(verdict(&Baseline::from_report(&r), &r).0.is_empty());
+}
+
+/// The same panic noted only while the saved file is read back belongs to that route.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_panic_noted_only_when_a_saved_file_is_reopened_is_a_panic() {
+    use baseline::Baseline;
+    let note = "DWG: proxy entity 2F left out: application record conversion failed";
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_notes.push(note.into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg, [format!("a.dxf (dxf \u{2192} dwg): CADCraft panicked reopening it ({note})")]);
+    // An ordinary note there, and the harness's guard (a panic in its own step), are told apart.
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_notes.push("DWG: proxy entity 2F left out: unknown class".into());
+    assert!(verdict(&Baseline::from_report(&r), &r).0.is_empty());
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_notes.push("CRASH (panic): counting what was read".into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg.len(), 1, "{reg:?}");
+}
+
+/// A saved file that cannot be kept is the harness's note, not the reader's: its path names a
+/// panic text here, and the route still reopened, so it is not reported as a panic.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_keep_failure_whose_path_names_a_panic_is_not_a_panic() {
+    use baseline::Baseline;
+    use corpus::{Format, round_trip};
+    let d = scratch_dir("keep-failed");
+    // The keep folder is a file, so the saved file cannot be written into it.
+    let blocker = d.join("not-a-folder");
+    std::fs::write(&blocker, b"x").unwrap();
+    let keep = blocker.join("application record conversion failed.dxf.roundtrip.dxf");
+    let r = round_trip(&drawing(), Format::Dxf, Format::Dxf, &Options::default(), Some(&keep));
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(r.reopen_error.is_none(), "{r:#?}");
+    assert!(r.reopen_notes.iter().any(|n| n.starts_with(corpus::KEEP_FAILED_NOTE)), "{:?}", r.reopen_notes);
+    let mut report = baseline_report();
+    report.files[0].routes[0] = r;
+    let (reg, _) = verdict(&Baseline::from_report(&report), &report);
+    assert!(reg.is_empty(), "{reg:?}");
 }

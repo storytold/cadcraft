@@ -6,12 +6,12 @@
 //!
 //! CADCraft's own data lives under the registered application `CADCRAFT` (xdata) and the
 //! named-object-dictionary entries `CADCRAFT_CONSTRAINTS`, `CADCRAFT_LAYERSTATES`,
-//! `CADCRAFT_PLOTSTYLES`, `CADCRAFT_HANDSEED` and `CADCRAFT_MLEADERSTYLE` (XRECORDs). Other
+//! `CADCRAFT_PLOTSTYLES` (and `_2`… after it), `CADCRAFT_HANDSEED` and `CADCRAFT_MLEADERSTYLE` (XRECORDs). Other
 //! readers keep or ignore them.
 
 use std::collections::HashMap;
 
-use cadcraft_color::Color;
+use cadcraft_color::{Color, Rgb, nearest_aci};
 use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, Handle, LayerState, Parametric, PlotStyleTable};
 use cadcraft_render::Arrowhead;
 use craft_dxf::{Tag, Version};
@@ -31,6 +31,9 @@ pub(crate) const ANNOTATION_KEY: &str = "CADCRAFT_ANNOTATION";
 /// Named-object-dictionary key of the plot style names dictionary (DXF Reference): its entries
 /// name `ACDBPLACEHOLDER` objects, and layers and objects point at them with group 390.
 pub(crate) const PLOT_STYLE_NAMES_KEY: &str = "ACAD_PLOTSTYLENAME";
+/// Named-object-dictionary key of the named page setups dictionary: its entries name
+/// PLOTSETTINGS objects (Autodesk DXF Reference, PLOTSETTINGS).
+pub(crate) const PLOT_SETTINGS_KEY: &str = "ACAD_PLOTSETTINGS";
 /// Named-object-dictionary key of the XRECORD holding the drawing's next entity handle (hex).
 pub(crate) const HANDSEED_KEY: &str = "CADCRAFT_HANDSEED";
 /// Named-object-dictionary key of the XRECORD holding the current multileader style.
@@ -38,6 +41,11 @@ pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
 /// Named-object-dictionary key of the XRECORD holding model space's current UCS name ($UCSNAME,
 /// which the DWG bridge drops).
 pub(crate) const UCS_NAME_KEY: &str = "CADCRAFT_UCSNAME";
+/// Named-object-dictionary key of the XRECORD an autosave has when its visual styles in the older
+/// layout came from a file before 2013 ([`cadcraft_doc::foreign::Foreign::older_styles`]), or, with
+/// the text [`OLDER_STYLES_LISTED`], when only those its 340 groups name did.
+pub(crate) const OLDER_STYLES_KEY: &str = "CADCRAFT_OLDERSTYLES";
+pub(crate) const OLDER_STYLES_LISTED: &str = "LISTED";
 /// Header-value key of the `*Active` VPORT records' group 72 ("Circle sides" in the DXF
 /// Reference, VPORT), kept as the file has it so that a save writes it back. CADCraft gives it no
 /// meaning of its own, and a drawing that stores none is written without it.
@@ -177,7 +185,9 @@ pub(crate) enum K {
     Block,
     /// Handle of an LTYPE record (DIMLTYPE, DIMLTEX1, DIMLTEX2); "" (ByBlock) isn't written.
     Linetype,
-    /// An angle: degrees in the style, radians in the file (DIMJOGANG).
+    /// The jog angle (DIMJOGANG): degrees in the style and in DIMSTYLE groups, radians in xdata and
+    /// the header. Groups and xdata are read in either unit ([`jog_degrees`]). A non-default angle
+    /// is written both as a group and as xdata from R2004 on.
     Angle,
 }
 
@@ -268,7 +278,10 @@ pub(crate) const DIMPOST: i32 = 3;
 /// DIMLTYPE, DIMLTEX1, DIMLTEX2. Files of a variable's [`newer_since`] version or later get it as
 /// a DIMSTYLE group (R2004, and R2007 for DIMTFILL and DIMTFILLCLR); older files get it in a
 /// style's `CADCRAFT` "DIMVARS" xdata (`1070 <code>` then the value, like DSTYLE) instead of a
-/// group an older reader doesn't expect. The reader takes both.
+/// group an older reader doesn't expect. The reader takes both, the xdata over the group, except
+/// for DIMJOGANG, where a usable group comes before the xdata. A non-default DIMJOGANG goes in
+/// the xdata (in radians) as well in files that have the group, for CADCraft versions that read
+/// the group as radians and let the xdata override it (#4757).
 pub(crate) const NEWER_CODES: &[i32] = &[49, 50, 69, 70, 90, 290, 345, 346, 347];
 /// The first version with [`NEWER_CODES`] as DIMSTYLE groups, except DIMTFILL and DIMTFILLCLR
 /// (see [`newer_since`]): the others came with AutoCAD 2006, whose files are the 2004 format
@@ -345,10 +358,12 @@ fn canonical_uncached(field: &'static str, v: &Value) -> Option<Value> {
     serde_json::to_value(&st).ok()?.get(field).cloned()
 }
 
-/// A dimension variable encoded for a group: real, integer, string or handle.
+/// A dimension variable encoded for a group: real, angle, integer, string or handle.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DimVal {
     Real(f64),
+    /// Degrees, as a DIMSTYLE group holds it; xdata and the header hold radians.
+    Angle(f64),
     Int(i64),
     Str(String),
     Handle(String),
@@ -372,8 +387,17 @@ pub(crate) fn encode(kind: K, v: &Value, style: Lookup, block: Lookup, ltype: Lo
             DimVal::Handle(if name.trim().is_empty() { "0".to_string() } else { block(name)? })
         }
         K::Linetype => DimVal::Handle(ltype(v.as_str().filter(|n| !n.trim().is_empty())?)?),
-        K::Angle => DimVal::Real(v.as_f64().filter(|x| x.is_finite())?.to_radians()),
+        K::Angle => DimVal::Angle(v.as_f64().filter(|x| x.is_finite())?),
     })
+}
+
+/// A jog angle from a DIMSTYLE group or xdata, in degrees, or `None` when a style can't take it.
+/// A group holds degrees, but CADCraft used to write radians there (#4757), and xdata holds
+/// radians. The angles a style takes, 5 to 90 degrees, are 0.087 to 1.571 in radians, so the value
+/// tells the unit.
+fn jog_degrees(x: f64) -> Option<f64> {
+    // Rounded so that whole degrees come back whole.
+    [x, x.to_degrees()].into_iter().map(|deg| (deg * 1e9).round() / 1e9).find(|deg| (5.0..=90.0).contains(deg))
 }
 
 /// Decode a group value into the JSON a [`DimStyle`] field takes. `styles` / `blocks` /
@@ -407,14 +431,7 @@ pub(crate) fn decode(
             let h = t.str().trim().to_ascii_uppercase();
             if h.is_empty() || h == "0" { Value::String(String::new()) } else { Value::String(ltypes.get(&h)?.clone()) }
         }
-        K::Angle => {
-            // Rounded so that whole degrees come back whole.
-            let x = (t.f64().to_degrees() * 1e9).round() / 1e9;
-            if !x.is_finite() {
-                return None;
-            }
-            serde_json::json!(x)
-        }
+        K::Angle => serde_json::json!(jog_degrees(t.f64())?),
     })
 }
 
@@ -532,13 +549,21 @@ fn xdata_list_body(body: &[Tag]) -> (usize, bool) {
     (body.len(), false)
 }
 
+/// The body of the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run and whether a
+/// closing `1002 }` ended it. The name and opening brace are looked for together: a loose string
+/// that only reads `<name>` starts no list and does not hide a list after it.
+fn find_xdata_list<'a>(x: &'a [Tag], name: &str) -> Option<(&'a [Tag], bool)> {
+    let at = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{")))?;
+    let body = x.get(at + 2..)?;
+    let (len, closed) = xdata_list_body(body);
+    Some((body.get(..len)?, closed))
+}
+
 /// The groups inside the first list `1000 <name>` `1002 {` … `1002 }` of an xdata run (nested
 /// braces kept). The name and the opening brace are looked for together: a string that only
 /// reads `<name>`, with no brace after it, starts no list and does not hide a list after it.
 pub(crate) fn xdata_list<'a>(x: &'a [Tag], name: &str) -> &'a [Tag] {
-    let Some(at) = x.windows(2).position(|w| matches!(w, [n, open] if is_list_name(n, name) && is_brace(open, "{"))) else { return &[] };
-    let body = x.get(at + 2..).unwrap_or(&[]);
-    body.get(..xdata_list_body(body).0).unwrap_or(&[])
+    find_xdata_list(x, name).map_or(&[], |(body, _)| body)
 }
 
 /// Move the name strings held at brace depth `depth` or deeper from `held` to the end of `kept`,
@@ -661,6 +686,98 @@ fn read_dimvar_list(
     out
 }
 
+/// Xdata list of the true colours among dimension variables, whose groups only hold an index.
+const DIMRGB_LIST: &str = "DIMRGB";
+
+/// The RGB of a dimension variable's value (the JSON of a [`Color`]) that is a true colour.
+fn true_color(v: &Value) -> Option<Rgb> {
+    if let Ok(Color::True(rgb)) = serde_json::from_value(v.clone()) { Some(rgb) } else { None }
+}
+
+/// The true colours among a style's or an object's dimension variables, as CADCraft xdata:
+/// `1000 DIMRGB`, `1002 {`, then per colour `1070 code` and `1000 r,g,b`, `1002 }`. Nothing
+/// without one.
+pub(crate) fn true_colors_xdata(fields: &serde_json::Map<String, Value>) -> Vec<Tag> {
+    let mut list = Vec::new();
+    for (k, v) in fields {
+        let Some((field, (code, K::Color))) = DimStyle::field_name(k).and_then(|f| Some((f, dim_code(f)?))) else { continue };
+        if let Some(rgb) = canonical(field, v).as_ref().and_then(true_color) {
+            list.extend([Tag::i(1070, i64::from(code)), Tag::s(1000, Color::True(rgb).name())]);
+        }
+    }
+    if list.is_empty() {
+        return list;
+    }
+    [Tag::s(1000, DIMRGB_LIST), Tag::s(1002, "{")].into_iter().chain(list).chain([Tag::s(1002, "}")]).collect()
+}
+
+/// Give the colours in `fields` the true colours [`true_colors_xdata`] wrote. A colour whose group
+/// no longer holds the index nearest to the true colour was changed by another program and stays.
+pub(crate) fn restore_true_colors(tags: &[Tag], fields: &mut serde_json::Map<String, Value>) {
+    let list = xdata_list(xdata(tags, APP), DIMRGB_LIST);
+    let list = list.get(..list.len().min(MAX_XDATA_ITEMS)).unwrap_or(&[]);
+    for [code, color] in list.as_chunks::<2>().0 {
+        if code.code != 1070 || color.code != 1000 {
+            continue;
+        }
+        let Some((field, K::Color)) = i32::try_from(code.i64()).ok().and_then(dim_field) else { continue };
+        let Some(color @ Color::True(_)) = Color::parse(&color.str()) else { continue };
+        let index = serde_json::to_value(Color::from_aci(color.to_aci())).ok();
+        if let (true, Ok(v)) = (fields.get(field) == index.as_ref(), serde_json::to_value(color)) {
+            fields.insert(field.to_string(), v);
+        }
+    }
+}
+
+/// Xdata list on the current dimension style: the codes of the colours the drawing overrides it with
+/// that its header holds as the index of the style's own true colour.
+const DIMSET_LIST: &str = "DIMSET";
+
+/// `1000 DIMSET`, `1002 {`, `1070 code`…, `1002 }`: the colours among the drawing's overrides of its
+/// current style that [`drop_rounded_dim_colors`] would take for the style's. Nothing without one.
+pub(crate) fn set_dim_colors_xdata(d: &cadcraft_doc::Drawing, style: &DimStyle) -> Vec<Tag> {
+    let Ok(own) = serde_json::to_value(style) else { return Vec::new() };
+    let mut list = Vec::new();
+    for (field, value) in d.dim_overrides() {
+        let Some((code, K::Color)) = dim_code(&field) else { continue };
+        let Ok(color) = serde_json::from_value::<Color>(value) else { continue };
+        if own.get(&field).and_then(true_color).is_some_and(|rgb| i64::from(nearest_aci(rgb)) == i64::from(color.to_aci())) {
+            list.push(Tag::i(1070, i64::from(code)));
+        }
+    }
+    if list.is_empty() {
+        return list;
+    }
+    [Tag::s(1000, DIMSET_LIST), Tag::s(1002, "{")].into_iter().chain(list).chain([Tag::s(1002, "}")]).collect()
+}
+
+/// The fields in a style's [`set_dim_colors_xdata`].
+pub(crate) fn read_set_dim_colors(tags: &[Tag]) -> Vec<&'static str> {
+    let list = xdata_list(xdata(tags, APP), DIMSET_LIST).iter().take(DIM_CODES.len());
+    list.filter(|t| t.code == 1070).filter_map(|t| Some(dim_field(i32::try_from(t.i64()).ok()?)?.0)).collect()
+}
+
+/// Remove the header's dimension colours that are the index nearest to the current style's true
+/// colour: the header has no room for the true colour, and the index would read as an override of
+/// the style ([`Drawing::dim_overrides`]). Not those in `set`, by the style's name in upper case:
+/// they are overrides ([`set_dim_colors_xdata`]).
+///
+/// [`Drawing::dim_overrides`]: cadcraft_doc::Drawing::dim_overrides
+pub(crate) fn drop_rounded_dim_colors(d: &mut cadcraft_doc::Drawing, set: &HashMap<String, Vec<&'static str>>) {
+    let Some(style) = d.dim_style(&d.header.str("DIMSTYLE", "Standard")) else { return };
+    let set = set.get(&style.name.to_ascii_uppercase());
+    let Ok(style) = serde_json::to_value(style) else { return };
+    for (var, field) in cadcraft_doc::DIMVARS {
+        if set.is_some_and(|s| s.contains(field)) {
+            continue;
+        }
+        let Some(rgb) = style.get(*field).and_then(true_color) else { continue };
+        if d.header.get(var).and_then(cadcraft_doc::HVal::as_i64) == Some(i64::from(nearest_aci(rgb))) {
+            d.header.vars.remove(*var);
+        }
+    }
+}
+
 /// Xdata marker of the paper-space viewport (id 1) the writer adds to layouts that have none;
 /// CADCraft keeps that viewport implicit, so the reader drops it.
 pub(crate) const PAPER_VIEW: &str = "PAPERVIEW";
@@ -682,11 +799,18 @@ fn snap_code(s: &AssocSnap) -> i64 {
         AssocSnap::OnCircle { .. } => 4,
         AssocSnap::Intersection { .. } => 5,
         AssocSnap::Vertex { .. } => 6,
+        AssocSnap::SegmentCenter { .. } => 7,
+        AssocSnap::OnSegment { .. } => 8,
     }
 }
 
+/// A vertex or segment number as a 32-bit xdata integer.
+fn index_group(i: usize) -> i64 {
+    i64::try_from(i).unwrap_or(i64::from(i32::MAX)).min(i64::from(i32::MAX))
+}
+
 /// Exact associativity as CADCraft xdata groups: per link `1000 point`, `1005 object`,
-/// `1070 snap` and the snap's argument (`1040 angle`, `1005 other object`, `1071 vertex`).
+/// `1070 snap` and the snap's arguments (`1040 angle`, `1005 other object`, `1071 vertex or segment`).
 pub(crate) fn assoc_xdata(assoc: &[DimAssoc]) -> Vec<Tag> {
     let mut v = vec![Tag::s(1000, "ASSOC"), Tag::s(1002, "{")];
     for a in assoc {
@@ -697,7 +821,9 @@ pub(crate) fn assoc_xdata(assoc: &[DimAssoc]) -> Vec<Tag> {
         match &a.snap {
             AssocSnap::OnCircle { angle } => v.push(Tag::f(1040, *angle)),
             AssocSnap::Intersection { other } => v.push(Tag::s(1005, other.hex())),
-            AssocSnap::Vertex { index } => v.push(Tag::i(1071, i64::try_from(*index).unwrap_or(i64::from(i32::MAX)).min(i64::from(i32::MAX)))),
+            AssocSnap::Vertex { index } => v.push(Tag::i(1071, index_group(*index))),
+            AssocSnap::SegmentCenter { segment } => v.push(Tag::i(1071, index_group(*segment))),
+            AssocSnap::OnSegment { segment, angle } => v.extend([Tag::i(1071, index_group(*segment)), Tag::f(1040, *angle)]),
             _ => {}
         }
         v.push(Tag::s(1002, "}"));
@@ -792,6 +918,48 @@ pub(crate) fn read_arclen(tags: &[Tag]) -> Option<cadcraft_geom::Vec3> {
     Some(cadcraft_geom::Vec3::new(g(1010)?, g(1020)?, g(1030).unwrap_or(0.0)))
 }
 
+const TEXT_INSIDE_BEFORE_LIST: &str = "TIXBEFORE";
+
+/// The saved `DIMTIX` state from `DIMTEDIT` Left/Center/Right (`none`, `false`, or `true`) as
+/// CADCraft xdata (`1000 TIXBEFORE`, `1002 {`, `1000 <state>`, `1002 }`), written only while
+/// `textInside` is effectively overridden to `true`.
+pub(crate) fn text_inside_before_xdata(overrides: &serde_json::Map<String, Value>) -> Vec<Tag> {
+    let Some(before) = overrides.get(cadcraft_doc::Dimension::TEXT_INSIDE_BEFORE) else {
+        return Vec::new();
+    };
+    let is_inside = overrides.iter().rfind(|(k, _)| DimStyle::field_name(k) == Some("textInside")).and_then(|(_, v)| canonical("textInside", v))
+        == Some(Value::Bool(true));
+    if !is_inside {
+        return Vec::new();
+    }
+    let state = if before.is_null() {
+        "none"
+    } else {
+        match canonical("textInside", before).and_then(|v| v.as_bool()) {
+            Some(false) => "false",
+            Some(true) => "true",
+            None => return Vec::new(),
+        }
+    };
+    vec![Tag::s(1000, TEXT_INSIDE_BEFORE_LIST), Tag::s(1002, "{"), Tag::s(1000, state), Tag::s(1002, "}")]
+}
+
+/// The saved `DIMTIX` state written by [`text_inside_before_xdata`]; `None` when absent or
+/// damaged.
+pub(crate) fn read_text_inside_before(tags: &[Tag]) -> Option<Value> {
+    let (list, true) = find_xdata_list(xdata(tags, APP), TEXT_INSIDE_BEFORE_LIST)? else { return None };
+    let [t] = list else { return None };
+    if t.code != 1000 {
+        return None;
+    }
+    match t.str().as_str() {
+        "none" => Some(Value::Null),
+        "false" => Some(Value::Bool(false)),
+        "true" => Some(Value::Bool(true)),
+        _ => None,
+    }
+}
+
 /// A viewport's frozen layer names as CADCraft xdata: `1000 VPFROZEN`, `1002 {`, one `1000` per layer, `1002 }`.
 pub(crate) fn frozen_xdata(layers: &[String]) -> Vec<Tag> {
     let mut v = vec![Tag::s(1000, "VPFROZEN"), Tag::s(1002, "{")];
@@ -883,12 +1051,14 @@ pub(crate) fn read_assoc(tags: &[Tag]) -> Vec<DimAssoc> {
         let handles: Vec<Handle> = body.iter().filter(|x| x.code == 1005).filter_map(|x| Handle::parse_hex(&x.str())).collect();
         let Some(&handle) = handles.first() else { continue };
         let Some(code) = body.iter().find(|x| x.code == 1070).map(Tag::i64) else { continue };
+        let angle = || body.iter().find(|x| x.code == 1040).map(Tag::f64).filter(|a| a.is_finite());
+        let index = || body.iter().find(|x| x.code == 1071).and_then(|x| usize::try_from(x.i64()).ok());
         let snap = match code {
             0 => AssocSnap::Start,
             1 => AssocSnap::End,
             2 => AssocSnap::Mid,
             3 => AssocSnap::Center,
-            4 => match body.iter().find(|x| x.code == 1040).map(Tag::f64).filter(|a| a.is_finite()) {
+            4 => match angle() {
                 Some(angle) => AssocSnap::OnCircle { angle },
                 None => continue,
             },
@@ -896,8 +1066,16 @@ pub(crate) fn read_assoc(tags: &[Tag]) -> Vec<DimAssoc> {
                 Some(&other) => AssocSnap::Intersection { other },
                 None => continue,
             },
-            6 => match body.iter().find(|x| x.code == 1071).and_then(|x| usize::try_from(x.i64()).ok()) {
+            6 => match index() {
                 Some(index) => AssocSnap::Vertex { index },
+                None => continue,
+            },
+            7 => match index() {
+                Some(segment) => AssocSnap::SegmentCenter { segment },
+                None => continue,
+            },
+            8 => match index().zip(angle()) {
+                Some((segment, angle)) => AssocSnap::OnSegment { segment, angle },
                 None => continue,
             },
             _ => continue,
@@ -952,8 +1130,10 @@ fn json_chunks(json: &str) -> Vec<String> {
 
 /// An associative array's parameters as CADCraft xdata on its block record: `1000 ARRAY`,
 /// `1002 {`, the JSON text in `1000` strings short enough for the 255-byte limit even when
-/// characters are written as `\U+XXXX` escapes, `1002 }`.
-pub(crate) fn array_xdata(p: &ArrayParams) -> Vec<Tag> {
+/// characters are written as `\U+XXXX` escapes, the handles of the blocks it names (`1005`, in the
+/// order of [`array_blocks`], `0` for one that `handle` doesn't find), `1002 }`. A DWG keeps the
+/// handles but not the numbers of unnamed blocks (`*U4`), which it is given anew when opened.
+pub(crate) fn array_xdata(p: &ArrayParams, handle: impl Fn(&str) -> Option<String>) -> Vec<Tag> {
     let Ok(json) = serde_json::to_string(p) else { return Vec::new() };
     let safe = json_chunks(&json).concat();
     let mut v = vec![Tag::s(1000, "ARRAY"), Tag::s(1002, "{")];
@@ -970,20 +1150,53 @@ pub(crate) fn array_xdata(p: &ArrayParams) -> Vec<Tag> {
     if !cur.is_empty() {
         v.push(Tag::s(1000, cur));
     }
+    v.extend(array_blocks(p).into_iter().map(|n| Tag::s(1005, handle(n).unwrap_or_else(|| "0".into()))));
     v.push(Tag::s(1002, "}"));
     v
 }
 
-/// The array parameters written by [`array_xdata`]; `None` for other records and for
-/// parameters that are not usable.
-pub(crate) fn read_array(tags: &[Tag]) -> Option<ArrayParams> {
+/// The blocks array parameters name, each once: the source, then those of the replaced items.
+fn array_blocks(p: &ArrayParams) -> Vec<&str> {
+    let mut seen = std::collections::HashSet::new();
+    std::iter::once(&p.source)
+        .chain(p.replaced.iter().map(|r| &r.block))
+        .map(String::as_str)
+        .filter(|n| seen.insert(n.to_ascii_uppercase()))
+        .collect()
+}
+
+/// Give the unnamed blocks that array parameters `p` name the names they have in this file:
+/// `handles` are those [`array_xdata`] wrote, `name` finds a block by its handle. A block it doesn't
+/// find keeps its name, and so do all of them in a file saved without the handles.
+pub(crate) fn follow_array_blocks<'a>(p: &mut ArrayParams, handles: &[String], name: impl Fn(&str) -> Option<&'a String>) {
+    let blocks = array_blocks(p);
+    if blocks.len() != handles.len() {
+        return;
+    }
+    let now: HashMap<String, String> = blocks
+        .iter()
+        .zip(handles)
+        .filter(|(old, _)| old.starts_with('*'))
+        .filter_map(|(old, h)| Some((old.to_ascii_uppercase(), name(h).filter(|n| n.starts_with('*'))?.clone())))
+        .collect();
+    for n in std::iter::once(&mut p.source).chain(p.replaced.iter_mut().map(|r| &mut r.block)) {
+        if let Some(to) = now.get(&n.to_ascii_uppercase()) {
+            n.clone_from(to);
+        }
+    }
+}
+
+/// The array parameters written by [`array_xdata`] and the handles of the blocks they name; `None`
+/// for other records and for parameters that are not usable.
+pub(crate) fn read_array(tags: &[Tag]) -> Option<(ArrayParams, Vec<String>)> {
     let list = xdata_list(xdata(tags, APP), "ARRAY");
     let mut text = String::new();
     for t in list.iter().take(MAX_XDATA_ITEMS).filter(|t| t.code == 1000) {
         text.push_str(&t.str());
     }
     let p: ArrayParams = serde_json::from_str(&text).ok()?;
-    p.is_valid().then_some(p)
+    let handles = list.iter().filter(|t| t.code == 1005).map(|t| t.str().trim().to_ascii_uppercase()).collect();
+    p.is_valid().then_some((p, handles))
 }
 
 /// The saved layer states stored in the `CADCRAFT_LAYERSTATES` XRECORD.
@@ -1016,21 +1229,102 @@ pub(crate) fn parse_layer_states(text: &str) -> Option<Vec<LayerState>> {
     Some(p.states)
 }
 
-/// The drawing's plot style tables stored in the `CADCRAFT_PLOTSTYLES` XRECORD.
-#[derive(Serialize, Deserialize)]
+/// The drawing's plot style tables stored in the `CADCRAFT_PLOTSTYLES` XRECORD and the records
+/// `CADCRAFT_PLOTSTYLES_2`, `_3`… after it.
+///
+/// Version 2 marks a record whose tables hold exact `#RRGGBB` entries, which a build that reads
+/// version 1 only would drop. Such a build reads the first record alone, and what it doesn't read
+/// is gone once it saves the drawing. So the tables without those entries come first, as version
+/// 1, and the others go in records of their own after them. (A version 2 record can also hold
+/// tables without exact entries: every record was once marked so when one table had them or there
+/// were several records, and a table named like an earlier one with them still follows it there.)
+#[derive(Deserialize)]
 struct PlotStylesPayload {
     version: u32,
     #[serde(default)]
     tables: Vec<PlotStyleTable>,
 }
 
-/// JSON chunks for the plot style tables XRECORD, or `None` when the drawing keeps none.
-pub(crate) fn plot_style_chunks(tables: &[PlotStyleTable]) -> Option<Vec<String>> {
-    if tables.is_empty() {
-        return None;
+/// [`PlotStylesPayload`] as written, borrowing its tables.
+#[derive(Serialize)]
+struct PlotStylesOut<'a> {
+    version: u32,
+    tables: &'a [&'a PlotStyleTable],
+}
+
+/// Version of a plot style payload that needs a reader which knows exact RGB entries.
+const PLOT_STYLES_VERSION_RGB: u32 = 2;
+
+/// The key of the `n`th (from 1) XRECORD of plot style tables.
+pub(crate) fn plot_styles_key(n: usize) -> String {
+    if n <= 1 { PLOT_STYLES_KEY.to_string() } else { format!("{PLOT_STYLES_KEY}_{n}") }
+}
+
+/// The text chunks of each XRECORD that holds the drawing's plot style tables, in order (none
+/// when the drawing keeps none): the tables without exact RGB entries, then those with them and
+/// any later table of the same name as one of those. Each record is no longer than the
+/// [`MAX_PAYLOAD`] the reader accepts, so the tables go on in a further record rather than being
+/// refused together. A table that alone would not fit (none does within the caps of a sanitized
+/// table) is left out, as is one without a name, which the reader drops. Only the first
+/// [`MAX_PLOT_STYLE_TABLES`] of the rest are written, as many as are read back.
+pub(crate) fn plot_style_records(tables: &[PlotStyleTable]) -> Vec<Vec<String>> {
+    plot_style_records_within(tables, MAX_PAYLOAD)
+}
+
+fn plot_style_records_within(tables: &[PlotStyleTable], budget: usize) -> Vec<Vec<String>> {
+    // `{"version":2,"tables":[` and `]}`, with room to spare.
+    const FRAME: usize = 40;
+    let room = budget.saturating_sub(FRAME);
+    // Of two tables with one name the first is used, so one named like an earlier table with exact
+    // entries stays after it, in a version 2 record. The app makes no such pair; a file can hold it.
+    let mut exact = std::collections::HashSet::new();
+    let mut ordered: Vec<(u32, usize, &PlotStyleTable)> = Vec::with_capacity(tables.len().min(MAX_PLOT_STYLE_TABLES));
+    // The reader keeps this many of the tables it can read, so they are chosen, in the drawing's
+    // order and before the order changes. One it drops (no name) or that is left out below (too
+    // big for a record) takes no place among them.
+    for table in tables {
+        if table.name.trim().is_empty() {
+            continue;
+        }
+        let Ok(json) = serde_json::to_string(table) else { continue };
+        // As the reader sees it, with its separating comma.
+        let cost = json_chunks(&json).iter().map(String::len).sum::<usize>() + 1;
+        if cost > room {
+            continue;
+        }
+        if ordered.len() == MAX_PLOT_STYLE_TABLES {
+            break;
+        }
+        // The name as the reader will have it (trimmed, at most 255 characters), which is what a
+        // page setup's name is compared with, ignoring ASCII case.
+        let name = table.name.trim().chars().take(255).collect::<String>().to_ascii_uppercase();
+        if table.has_rgb_entries() || exact.contains(&name) {
+            exact.insert(name);
+            ordered.push((PLOT_STYLES_VERSION_RGB, cost, table));
+        } else {
+            ordered.push((1, cost, table));
+        }
     }
-    let json = serde_json::to_string(&PlotStylesPayload { version: 1, tables: tables.to_vec() }).ok()?;
-    Some(json_chunks(&json))
+    ordered.sort_by_key(|(version, ..)| *version);
+    let mut groups: Vec<(u32, Vec<&PlotStyleTable>)> = Vec::new();
+    let mut size = 0usize;
+    for (version, cost, table) in ordered {
+        match groups.last_mut() {
+            Some((v, group)) if *v == version && size + cost <= room => {
+                group.push(table);
+                size += cost;
+            }
+            _ => {
+                groups.push((version, vec![table]));
+                size = cost;
+            }
+        }
+    }
+    groups
+        .iter()
+        .filter_map(|(version, group)| serde_json::to_string(&PlotStylesOut { version: *version, tables: group }).ok())
+        .map(|json| json_chunks(&json))
+        .collect()
 }
 
 /// Parse the plot style tables XRECORD text (tables sanitized); `None` when it is not a
@@ -1040,10 +1334,26 @@ pub(crate) fn parse_plot_styles(text: &str) -> Option<Vec<PlotStyleTable>> {
         return None;
     }
     let p: PlotStylesPayload = serde_json::from_str(text).ok()?;
-    if p.version != 1 || p.tables.len() > MAX_PLOT_STYLE_TABLES {
+    if !(1..=PLOT_STYLES_VERSION_RGB).contains(&p.version) || p.tables.len() > MAX_PLOT_STYLE_TABLES {
         return None;
     }
     Some(p.tables.into_iter().map(PlotStyleTable::sanitized).filter(|t| !t.name.is_empty()).collect())
+}
+
+/// The drawing's plot style tables from every record of them: `text_of` gives the text of the
+/// XRECORD with a key. `None` when the first record is missing or not understood; a later record
+/// that is not understood is left out. At most [`MAX_PLOT_STYLE_TABLES`] tables are kept.
+pub(crate) fn read_plot_style_records(mut text_of: impl FnMut(&str) -> Option<String>) -> Option<Vec<PlotStyleTable>> {
+    let mut tables = parse_plot_styles(&text_of(&plot_styles_key(1))?)?;
+    let mut n = 2;
+    while tables.len() < MAX_PLOT_STYLE_TABLES
+        && let Some(text) = text_of(&plot_styles_key(n))
+    {
+        tables.extend(parse_plot_styles(&text).unwrap_or_default());
+        n += 1;
+    }
+    tables.truncate(MAX_PLOT_STYLE_TABLES);
+    Some(tables)
 }
 
 /// Annotative scaling stored in the `CADCRAFT_ANNOTATION` XRECORD: the current annotation scale
@@ -1203,6 +1513,19 @@ pub(crate) fn dcs_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: ca
 pub(crate) fn model_center_to_dcs(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
     let c = m.rotate(twist);
     if c.is_finite() { c } else { m }
+}
+
+/// [`dcs_center_to_model`] for a view from below, direction (0,0,-1): its display x axis runs
+/// along -X of the drawing. Turning by the twist and then mirroring is mirroring and then
+/// turning the other way.
+pub(crate) fn below_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: cadcraft_geom::Vec2) -> cadcraft_geom::Vec2 {
+    dcs_center_to_model(cadcraft_geom::Vec2::new(-c.x, c.y), -twist, target)
+}
+
+/// [`model_center_to_dcs`] for a view from below (the inverse of [`below_center_to_model`]).
+pub(crate) fn model_center_to_below(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
+    let c = model_center_to_dcs(m, -twist);
+    cadcraft_geom::Vec2::new(-c.x, c.y)
 }
 
 #[cfg(test)]
@@ -1425,5 +1748,123 @@ mod tests {
                 }
             }
         }
+    }
+
+    use cadcraft_doc::PlotStyle;
+
+    fn named(name: &str) -> PlotStyleTable {
+        let styles = (0..40).map(|i| PlotStyle { name: format!("Pen {i}"), description: "d".repeat(100), ..PlotStyle::default() }).collect();
+        PlotStyleTable::named(name, "", styles)
+    }
+
+    fn text_of(records: &[Vec<String>]) -> impl FnMut(&str) -> Option<String> + '_ {
+        move |key| (1..=records.len()).find(|n| plot_styles_key(*n) == key).map(|n| records[n - 1].concat())
+    }
+
+    /// What a build that knows neither version 2 nor the further records reads: the first record,
+    /// when it is version 1.
+    fn read_by_version_1(records: &[Vec<String>]) -> Option<Vec<PlotStyleTable>> {
+        let p: PlotStylesPayload = serde_json::from_str(&records.first()?.concat()).ok()?;
+        (p.version == 1).then_some(p.tables)
+    }
+
+    fn exact(name: &str) -> PlotStyleTable {
+        let mut table = PlotStyleTable::color_dependent(name, "", |_| None);
+        table.styles.push(PlotStyle { name: "#3478B6".into(), ..PlotStyle::default() });
+        table
+    }
+
+    #[test]
+    fn tables_are_marked_for_the_readers_that_know_them() {
+        let mut indexed = PlotStyleTable::builtin(cadcraft_doc::MONOCHROME_CTB).unwrap();
+        let records = plot_style_records(std::slice::from_ref(&indexed));
+        assert!(records[0].concat().starts_with("{\"version\":1,"));
+        indexed.styles.push(PlotStyle { name: "#3478B6".into(), ..PlotStyle::default() });
+        let records = plot_style_records(std::slice::from_ref(&indexed));
+        assert!(records[0].concat().starts_with("{\"version\":2,"));
+        assert_eq!(read_plot_style_records(text_of(&records)).unwrap(), vec![indexed]);
+        assert!(plot_style_records(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_table_with_exact_colours_does_not_hide_the_others_from_a_version_1_reader() {
+        let (a, b) = (named("a.stb"), named("b.stb"));
+        let records = plot_style_records(&[a.clone(), exact("x.ctb"), b.clone(), exact("y.ctb")]);
+        assert_eq!(read_by_version_1(&records), Some(vec![a.clone(), b.clone()]));
+        // Ours reads them all, the exact ones last, and saves them the same way again.
+        let read = read_plot_style_records(text_of(&records)).unwrap();
+        assert_eq!(read, [a, b, exact("x.ctb"), exact("y.ctb")]);
+        assert_eq!(plot_style_records(&read), records);
+    }
+
+    #[test]
+    fn the_first_tables_up_to_the_readers_limit_are_the_ones_kept() {
+        let mut tables = vec![exact("x.ctb")];
+        tables.extend((0..MAX_PLOT_STYLE_TABLES).map(|i| named(&format!("t{i}.stb"))));
+        let records = plot_style_records(&tables);
+        let read = read_plot_style_records(text_of(&records)).unwrap();
+        // The exact one is written last, but it is among the first 1,000 of the drawing.
+        assert_eq!(read.len(), MAX_PLOT_STYLE_TABLES);
+        assert_eq!(read.last(), Some(&tables[0]));
+        assert_eq!(read[..MAX_PLOT_STYLE_TABLES - 1], tables[1..MAX_PLOT_STYLE_TABLES]);
+        assert_eq!(plot_style_records(&read), records);
+    }
+
+    #[test]
+    fn tables_the_reader_drops_take_no_place_among_the_first_ones() {
+        // A table without a name is dropped by the reader, and one too big for a record is left
+        // out, so neither uses up one of the places.
+        let mut tables = vec![named(" "), named("")];
+        tables.extend((0..MAX_PLOT_STYLE_TABLES).map(|i| named(&format!("t{i}.stb"))));
+        let usable = tables[2..].to_vec();
+        let read = read_plot_style_records(text_of(&plot_style_records(&tables))).unwrap();
+        assert_eq!(read, usable);
+        // One more than the limit: the last of the usable ones is left out.
+        tables.push(named("last.stb"));
+        let read = read_plot_style_records(text_of(&plot_style_records(&tables))).unwrap();
+        assert_eq!(read, usable);
+        let one = serde_json::to_string(&usable[0]).unwrap().len();
+        let mut big = named("big.stb");
+        big.description = "d".repeat(one);
+        let records = plot_style_records_within(&[big, usable[0].clone()], 2 * one);
+        assert_eq!(read_plot_style_records(text_of(&records)).unwrap(), usable[..1]);
+    }
+
+    #[test]
+    fn a_version_2_record_with_both_kinds_of_table_still_reads() {
+        let tables = [exact("x.ctb"), named("a.stb")];
+        let text = serde_json::json!({"version": 2, "tables": tables}).to_string();
+        assert_eq!(read_plot_style_records(text_of(&[vec![text]])).unwrap(), tables);
+    }
+
+    #[test]
+    fn tables_over_a_records_budget_go_on_in_the_next_record() {
+        let tables: Vec<_> = (0..6).map(|i| named(&format!("t{i}.stb"))).collect();
+        let one = serde_json::to_string(&tables[0]).unwrap().len();
+        // Room for two tables (and the frame) per record.
+        let budget = 2 * one + 100;
+        let records = plot_style_records_within(&tables, budget);
+        assert!(records.len() > 1);
+        for record in &records {
+            let text = record.concat();
+            assert!(text.len() <= budget, "{} > {budget}", text.len());
+        }
+        assert_eq!(read_plot_style_records(text_of(&records)).unwrap(), tables);
+        // A build that reads only the first record keeps the tables in it.
+        assert_eq!(read_by_version_1(&records).unwrap(), tables[..2]);
+        // A table that alone is over the budget is left out; the others are kept.
+        let kept = plot_style_records_within(&tables[..1], one / 2);
+        assert!(kept.is_empty());
+    }
+
+    #[test]
+    fn a_later_record_that_is_not_understood_leaves_the_first_alone() {
+        let tables: Vec<_> = (0..4).map(|i| named(&format!("t{i}.stb"))).collect();
+        let one = serde_json::to_string(&tables[0]).unwrap().len();
+        let mut records = plot_style_records_within(&tables, 2 * one + 100);
+        records[1] = vec!["not json".into()];
+        let read = read_plot_style_records(text_of(&records)).unwrap();
+        assert_eq!(read, tables[..2]);
+        assert!(read_plot_style_records(|_| None).is_none());
     }
 }

@@ -139,13 +139,15 @@ fn attin_reads_a_file_a_spreadsheet_saved_as_utf_16() {
         assert_eq!(value(&s, valves[0], "PART"), "V-7", "{order}");
     }
 
-    // UTF-16 without its mark is not guessed at: it is refused as before.
+    // UTF-16 without its mark is not guessed at. The value outside ASCII makes the bytes no UTF-8
+    // either, so it is the decoder that refuses them, and it names the mark that is missing.
     let Drawing { mut s, .. } = drawing();
     s.execute("attout", &json!({ "file": path })).unwrap();
     let before = all_values(&s);
-    let unmarked = utf16(&std::fs::read_to_string(&file).unwrap().replace("P-9", "P-10"), u16::to_le_bytes);
+    let unmarked = utf16(&std::fs::read_to_string(&file).unwrap().replace("P-9", "Ø 40"), u16::to_le_bytes);
     std::fs::write(&file, &unmarked[2..]).unwrap();
-    assert!(s.execute("attin", &json!({ "file": path })).is_err());
+    let e = s.execute("attin", &json!({ "file": path })).unwrap_err().to_string();
+    assert!(e.contains("byte order mark"), "{e}");
     assert_eq!(all_values(&s), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -194,8 +196,8 @@ fn attin_reports_rows_it_leaves_alone() {
     assert_eq!(r["notBlockReferences"], json!([circle]), "{r}");
     assert_eq!(r["locked"], json!([locked.hex()]), "{r}");
     assert_eq!(value(&s, locked, "PART"), "V-3", "a reference on a locked layer is left alone");
-    assert_eq!(r["unknownTags"], json!([{"handle": pump.hex(), "tags": ["QTY"]}]), "{r}");
-    assert_eq!(r["constantTags"], json!([{"handle": pump.hex(), "tags": ["PART"]}]), "{r}");
+    assert_eq!(r["unknownTags"], json!([{"reference": pump.hex(), "tags": ["QTY"]}]), "{r}");
+    assert_eq!(r["constantTags"], json!([{"reference": pump.hex(), "tags": ["PART"]}]), "{r}");
 
     // At the command line the report names the tags too, not only the references.
     let dir = temp_dir("report");
@@ -209,6 +211,31 @@ fn attin_reports_rows_it_leaves_alone() {
         assert!(said.lines().any(|l| l.contains(&pump.hex()) && l.contains(tag)), "{tag} of {} is not named in:\n{said}", pump.hex());
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A drawing file has no line break in a single-line attribute, so a value with one would be
+/// another after saving. A multiline attribute takes it.
+#[test]
+fn attin_leaves_a_single_line_attribute_that_would_get_a_line_break() {
+    let Drawing { mut s, valves, .. } = drawing();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(valves[1], |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { panic!("not a reference") };
+            let text = json!({"insert": [10, 5, 0], "height": 0.5, "contents": "V-2"});
+            i.attribs[0].text.value = "V-2".into();
+            i.attribs[0].multiline = Some(serde_json::from_value(json!({"mtext": text, "readAs": "V-2"})).unwrap());
+        })
+        .unwrap();
+    for line_break in ["\n", "\r\n", "\r"] {
+        let (h, multi) = (valves[0].hex(), valves[1].hex());
+        let text = format!("Handle\tPART\tQTY\r\n{h}\t\"Steel{line_break}T=8\"\t5\r\n{multi}\t\"Steel{line_break}T=8\"\t1\r\n");
+        let r = s.execute("attin", &json!({ "text": text })).unwrap();
+        assert_eq!(value(&s, valves[0], "PART"), "V-1", "{line_break:?}: {r}");
+        assert_eq!(value(&s, valves[0], "QTY"), "5", "the rest of the row applies");
+        assert_eq!(value(&s, valves[1], "PART"), format!("Steel{line_break}T=8"), "a multiline attribute");
+        assert_eq!(r["lineBreakTags"], json!([{"reference": h, "tags": ["PART"]}]), "{r}");
+    }
 }
 
 #[test]

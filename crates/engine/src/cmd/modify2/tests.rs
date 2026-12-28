@@ -1,5 +1,5 @@
 use cadcraft_doc::{EntityKind, Handle, Space};
-use cadcraft_geom::{Arc, Line, Polyline, Segment, Vec2};
+use cadcraft_geom::{Arc, Line, PolyVertex, Polyline, Segment, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::Chain;
@@ -93,6 +93,93 @@ fn pedit_json_options() {
     assert!(s.doc().unwrap().entity(Handle::parse_hex(&far).unwrap()).is_some(), "unconnected objects stay");
     let c = h(&s.execute("circle", &json!({"center": [0, 0], "radius": 1})).unwrap());
     assert!(s.execute("pedit", &json!({"handle": c, "option": "close"})).is_err());
+}
+
+fn spline_taper_frame(s: &mut Session, start: f64, end: f64) -> String {
+    pline(
+        s,
+        json!([
+            {"p": [0, 0], "startWidth": start, "endWidth": 1.0},
+            {"p": [3, 5], "startWidth": 1.0, "endWidth": 0.5},
+            {"p": [7, -2], "startWidth": 0.5, "endWidth": end},
+            {"p": [12, 3]},
+        ]),
+        false,
+    )
+}
+
+fn assert_spline_taper(p: &cadcraft_doc::LwPolyline, start: f64, end: f64) {
+    assert!(!p.closed && p.vertices.len() > 4);
+    let (_, segments) = p.vertices.split_last().unwrap();
+    assert_eq!(segments.first().unwrap().start_width, start, "first segment width");
+    assert_eq!(segments.last().unwrap().end_width, end, "last segment width");
+    assert!(segments.windows(2).all(|pair| (pair[0].end_width - pair[1].start_width).abs() < 1e-9));
+    let lower = start.min(end);
+    let upper = start.max(end);
+    let bounds = (lower - 1e-9)..=(upper + 1e-9);
+    for segment in segments {
+        assert!(bounds.contains(&segment.start_width) && bounds.contains(&segment.end_width));
+        let change = segment.end_width - segment.start_width;
+        assert!(change * (end - start).signum() >= -1e-9);
+    }
+    if lower < upper {
+        let middle = segments.len() / 2;
+        let length = |vertices: &[PolyVertex]| vertices.windows(2).map(|pair| pair[0].p.dist(pair[1].p)).sum::<f64>();
+        let length_fraction = length(&p.vertices[..=middle]) / length(&p.vertices);
+        let index_fraction = middle as f64 / segments.len() as f64;
+        assert!((length_fraction - index_fraction).abs() > 0.01, "the fixture must have uneven sample spacing");
+        let expected = start + (end - start) * length_fraction;
+        let actual = segments[middle].start_width;
+        assert!((actual - expected).abs() < 1e-9, "width {actual} at sampled length fraction {length_fraction} should be {expected}");
+    }
+}
+
+#[test]
+fn pedit_spline_tapers_between_open_frame_widths() {
+    for (start, end, reversed) in [(2.0, 1.0, false), (0.0, 2.0, false), (2.0, 0.0, false), (2.0, 2.0, false), (0.0, 0.0, false), (2.0, 1.0, true)] {
+        let mut s = Session::new();
+        let handle = spline_taper_frame(&mut s, start, end);
+        if reversed {
+            s.execute("pedit", &json!({"handle": handle, "option": "reverse"})).unwrap();
+        }
+        s.execute("pedit", &json!({"handle": handle, "option": "spline"})).unwrap();
+        let (start, end) = if reversed { (end, start) } else { (start, end) };
+        assert_spline_taper(&poly(&kind(&s, &handle)), start, end);
+    }
+}
+
+#[test]
+fn pedit_spline_typed_taper_survives_dxf_roundtrip() {
+    let mut s = Session::new();
+    let handle = spline_taper_frame(&mut s, 2.0, 1.0);
+    s.cmdline("pedit 0,0 s").unwrap();
+    s.cmdline("").unwrap();
+    assert_spline_taper(&poly(&kind(&s, &handle)), 2.0, 1.0);
+
+    let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+    let read = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let entity = read.entity(Handle::parse_hex(&handle).unwrap()).unwrap();
+    assert_spline_taper(&poly(&entity.kind), 2.0, 1.0);
+}
+
+#[test]
+fn pedit_spline_preserves_uniform_widths_and_short_frames() {
+    for closed in [false, true] {
+        let mut s = Session::new();
+        let frame = json!({"points": [[0, 0], [3, 5], [7, -2], [12, 3]], "width": 2.0, "closed": closed});
+        let handle = h(&s.execute("pline", &frame).unwrap());
+        s.execute("pedit", &json!({"handle": handle, "option": "spline"})).unwrap();
+        let spline = poly(&kind(&s, &handle));
+        assert_eq!(spline.const_width, 2.0);
+        assert_eq!(spline.closed, closed);
+        assert!(spline.vertices.len() > 4);
+    }
+
+    let mut s = Session::new();
+    let handle = pline(&mut s, json!([{"p": [0, 0], "startWidth": 2.0, "endWidth": 1.0}, {"p": [3, 5]}]), false);
+    let before = poly(&kind(&s, &handle));
+    s.execute("pedit", &json!({"handle": handle, "option": "spline"})).unwrap();
+    assert_eq!(poly(&kind(&s, &handle)), before);
 }
 
 #[test]
@@ -255,6 +342,175 @@ fn lengthen_keeps_elevation() {
     assert!((arc_of(&kind(&s, &a)).sweep() - 100f64.to_radians()).abs() < 1e-9);
 }
 
+/// A line from (0, 0, 0) to (3, 0, 4): 5 long, 3 of it in plan.
+fn sloped_line(s: &mut Session) -> String {
+    let l = h(&s.execute("line", &json!({"points": [[0, 0], [3, 0]]})).unwrap());
+    let doc = s.doc_mut().unwrap();
+    doc.modify_entity(Handle::parse_hex(&l).unwrap(), |e| {
+        if let EntityKind::Line(x) = &mut e.kind {
+            x.b.z = 4.0;
+        }
+    })
+    .unwrap();
+    l
+}
+
+#[track_caller]
+fn assert_ends(s: &Session, l: &str, a: [f64; 3], b: [f64; 3]) {
+    let EntityKind::Line(x) = kind(s, l) else { panic!("not a line") };
+    for (got, want) in [(x.a, a), (x.b, b)] {
+        assert!((got - cadcraft_geom::Vec3::new(want[0], want[1], want[2])).len() < 1e-9, "{:?} {:?}, expected {a:?} {b:?}", x.a, x.b);
+    }
+}
+
+#[test]
+fn lengthen_runs_along_a_sloped_line() {
+    // Every mode counts the 3D length and leaves the line on its slope, whichever end moves (#4484).
+    for (p, length, a, b) in [
+        (json!({"delta": 5, "pick": [3, 0]}), 10.0, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]),
+        (json!({"delta": 5, "pick": [0, 0]}), 10.0, [-3.0, 0.0, -4.0], [3.0, 0.0, 4.0]),
+        (json!({"delta": -2.5}), 2.5, [0.0, 0.0, 0.0], [1.5, 0.0, 2.0]),
+        (json!({"percent": 300}), 15.0, [0.0, 0.0, 0.0], [9.0, 0.0, 12.0]),
+        (json!({"total": 10}), 10.0, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]),
+        // A point is in plan, so the end goes above it.
+        (json!({"to": [6, 1]}), 10.0, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]),
+        (json!({"to": [-3, 1], "pick": [0, 0]}), 10.0, [-3.0, 0.0, -4.0], [3.0, 0.0, 4.0]),
+    ] {
+        let mut s = Session::new();
+        let l = sloped_line(&mut s);
+        assert_eq!(s.execute("lengthen", &json!({"handle": l})).unwrap()["length"], 5.0);
+        let mut p = p;
+        p["handle"] = json!(l);
+        let got = s.execute("lengthen", &p).unwrap()["length"].as_f64().unwrap();
+        assert!((got - length).abs() < 1e-9, "{p}: length {got}");
+        assert_ends(&s, &l, a, b);
+    }
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    assert!(s.execute("lengthen", &json!({"handle": l, "delta": -5})).is_err());
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+}
+
+#[test]
+fn lengthen_a_level_line_keeps_exact_coordinates() {
+    // 15 / 11 is not exact, so scaling the ends by it would leave 14.999999999999998.
+    let mut s = Session::new();
+    let l = h(&s.execute("line", &json!({"points": [[0, 0], [11, 0]]})).unwrap());
+    s.execute("lengthen", &json!({"handle": l, "total": 15})).unwrap();
+    let EntityKind::Line(x) = kind(&s, &l) else { panic!("not a line") };
+    assert_eq!((x.b.x, x.b.y, x.b.z), (15.0, 0.0, 0.0));
+}
+
+#[test]
+fn lengthen_a_line_sloped_in_x_and_y() {
+    // (2, 3, 6) long: 7.
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    let doc = s.doc_mut().unwrap();
+    doc.modify_entity(Handle::parse_hex(&l).unwrap(), |e| {
+        if let EntityKind::Line(x) = &mut e.kind {
+            x.a = cadcraft_geom::Vec3::new(1.0, 2.0, 3.0);
+            x.b = cadcraft_geom::Vec3::new(3.0, 5.0, 9.0);
+        }
+    })
+    .unwrap();
+    s.execute("lengthen", &json!({"handle": l, "delta": 7})).unwrap();
+    assert_ends(&s, &l, [1.0, 2.0, 3.0], [5.0, 8.0, 15.0]);
+    s.execute("lengthen", &json!({"handle": l, "to": [3, 5]})).unwrap();
+    assert_ends(&s, &l, [1.0, 2.0, 3.0], [3.0, 5.0, 9.0]);
+}
+
+#[test]
+fn lengthen_a_vertical_line() {
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    let doc = s.doc_mut().unwrap();
+    doc.modify_entity(Handle::parse_hex(&l).unwrap(), |e| {
+        if let EntityKind::Line(x) = &mut e.kind {
+            x.b.x = 0.0;
+        }
+    })
+    .unwrap();
+    s.execute("lengthen", &json!({"handle": l, "delta": 2})).unwrap();
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [0.0, 0.0, 6.0]);
+    // Seen from above it is a point, so a point in plan says nothing about its length.
+    let e = s.execute("lengthen", &json!({"handle": l, "to": [5, 0]})).unwrap_err();
+    assert!(e.to_string().contains("vertical"), "{e}");
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [0.0, 0.0, 6.0]);
+}
+
+/// Give the line `h` new ends.
+fn set_ends(s: &mut Session, h: &str, a: [f64; 3], b: [f64; 3]) {
+    let v = |p: [f64; 3]| cadcraft_geom::Vec3::new(p[0], p[1], p[2]);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(Handle::parse_hex(h).unwrap(), |e| {
+            if let EntityKind::Line(l) = &mut e.kind {
+                (l.a, l.b) = (v(a), v(b));
+            }
+        })
+        .unwrap();
+}
+
+#[test]
+fn lengthen_refuses_a_line_too_long_to_measure() {
+    // Finite ends, but a length past the largest number: dividing by it collapsed the line.
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    for (a, b) in [([0.0; 3], [1.5e308, 0.0, 1.5e308]), ([0.0, 0.0, -1e308], [0.0, 0.0, 1e308])] {
+        set_ends(&mut s, &l, a, b);
+        let before = kind(&s, &l);
+        let e = s.execute("lengthen", &json!({"handle": l, "total": 10})).unwrap_err().to_string();
+        assert!(e.contains("out of range"), "{e}");
+        assert_eq!(kind(&s, &l), before);
+        assert!(s.execute("lengthen", &json!({"handle": l})).is_err(), "no length to report");
+    }
+}
+
+#[test]
+fn lengthen_refuses_a_new_end_out_of_range() {
+    // Refused where it is worked out: left to the check when a command ends, it would also take
+    // back the edits made before it in the same LENGTHEN.
+    let (a, b) = (cadcraft_geom::Vec3::new(1.0, 2.0, 1e308), cadcraft_geom::Vec3::new(1.0, 2.0, 1.1e308));
+    let k = EntityKind::Line(cadcraft_doc::Line { a, b });
+    assert!(super::lengthen::lengthen_kind(&k, None, super::lengthen::LenMode::Total(1e308)).is_err());
+    assert!(super::lengthen::lengthen_kind(&k, None, super::lengthen::LenMode::Total(1e307)).is_ok());
+}
+
+#[test]
+fn lengthen_command_line_leaves_a_locked_layer_alone() {
+    // By a total, and by the dynamic new end.
+    for keys in [["T", "10", "3,0"], ["DY", "3,0", "20,0"]] {
+        let mut s = Session::new();
+        let l = sloped_line(&mut s);
+        s.execute("layer.new", &json!({"name": "K"})).unwrap();
+        s.execute("properties.set", &json!({"handles": [l], "layer": "K"})).unwrap();
+        s.execute("layer.set", &json!({"name": "K", "locked": true})).unwrap();
+        let before = kind(&s, &l);
+        s.cmdline("LENGTHEN").unwrap();
+        for k in keys {
+            let _ = s.cmdline(k);
+        }
+        assert!(s.log.iter().any(|x| x.contains("locked layer")), "{:?}", s.log);
+        assert_eq!(kind(&s, &l), before);
+        s.cancel();
+    }
+}
+
+#[test]
+fn lengthen_command_line_on_a_sloped_line() {
+    let mut s = Session::new();
+    let l = sloped_line(&mut s);
+    s.cmdline("lengthen 1,0").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Current length: 5.0000")));
+    s.cmdline("de 5 3,0").unwrap();
+    s.cmdline("").unwrap();
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [6.0, 0.0, 8.0]);
+    s.cmdline("lengthen dy 6,0 3,1").unwrap();
+    s.cmdline("").unwrap();
+    assert_ends(&s, &l, [0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+}
+
 #[test]
 fn lengthen_command_line() {
     let mut s = Session::new();
@@ -414,6 +670,7 @@ fn chspace_json_and_command_line() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };
@@ -749,6 +1006,81 @@ fn explode_polyline3d_keeps_elevations() {
     assert_eq!(lines, vec![(5.0, 6.0), (6.0, 7.0)]);
 }
 
+/// A closed 3D polyline explodes with its closing side, once also when its points repeat the start.
+#[test]
+fn explode_closed_polyline3d_keeps_its_closing_side() {
+    for repeat_start in [false, true] {
+        let mut s = Session::new();
+        let mut points = vec![[1, 2, 3], [8, 2, 11], [8, 9, 5]];
+        if repeat_start {
+            points.push(points[0]);
+        }
+        let p = h(&s.execute("3dpoly", &json!({"points": points, "closed": true})).unwrap());
+        s.execute("explode", &json!({"handles": [p]})).unwrap();
+        let lines: Vec<(Vec3, Vec3)> = s
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Line(l) => Some((l.a, l.b)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[2], (lines[1].1, lines[0].0));
+    }
+}
+
+/// The lines and arcs of a polyline are at its height: its elevation, which for one facing down
+/// runs the other way.
+#[test]
+fn explode_keeps_a_polylines_height() {
+    for (up, z) in [(1.0, 25.0), (-1.0, -25.0)] {
+        let mut s = Session::new();
+        let p = h(&s.execute("pline", &json!({"vertices": [[0, 0], {"p": [10, 0], "bulge": 1}, [10, 10]]})).unwrap());
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(Handle::parse_hex(&p).unwrap(), |e| {
+                e.common.extrusion.z = up;
+                e.kind.place_heights(0.0, 1.0, 25.0);
+            })
+            .unwrap();
+        s.execute("explode", &json!({"handles": [p]})).unwrap();
+        let heights: Vec<(f64, f64)> = s
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Line(l) => Some((l.a.z, l.b.z)),
+                EntityKind::Arc(a) => Some((a.center.z, a.center.z)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heights, vec![(z, z); 2]);
+    }
+}
+
+#[test]
+fn explode_keeps_the_height_of_multiline_text() {
+    let mut s = Session::new();
+    let t = h(&s.execute("mtext", &json!({"at": [3, 4], "height": 2, "text": "one\ntwo"})).unwrap());
+    s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&t).unwrap(), |e| e.kind.place_heights(0.0, 1.0, 25.0)).unwrap();
+    s.execute("explode", &json!({"handles": [t]})).unwrap();
+    let texts: Vec<f64> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Text(t) => Some(t.insert.z),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec![25.0; 2]);
+}
+
 /// Snapshot of every model entity, to prove a command left the drawing untouched.
 fn model_dump(s: &Session) -> String {
     format!("{:?}", s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>())
@@ -991,6 +1323,148 @@ fn ncopy_charges_every_nested_visit() {
     let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "B0".into(), ..Insert::default() })).unwrap();
     let err = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap_err().to_string();
     assert!(err.contains("nests too many objects"), "{err}");
+}
+
+/// NCOPY copies up to the cap on generated objects, counting the pieces of a stretched polyline, and
+/// refuses past it instead of copying more.
+#[test]
+fn ncopy_counts_pieces_against_the_cap() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, LwPolyline};
+    use cadcraft_geom::PolyVertex;
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    // A closed polyline with four arc segments: four pieces under a stretched insertion.
+    let vertex = |x: f64| PolyVertex { p: Vec2::new(x, 0.0), bulge: 1.0, start_width: 0.0, end_width: 0.0 };
+    let mut b = Block::new("P");
+    let poly =
+        LwPolyline { vertices: (0..4).map(|i| vertex(f64::from(i))).collect(), closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+    b.entities.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+    d.blocks.insert("P".into(), std::sync::Arc::new(b));
+    let mut copy = |n: usize| {
+        let mut outer = Block::new("O");
+        for i in 0..n {
+            let ins = Insert { block: "P".into(), ..Insert::default() };
+            outer.entities.push(Entity::new(Handle(10 + i as u64), EntityKind::Insert(ins)));
+        }
+        let d = s.doc_mut().unwrap();
+        d.blocks.insert("O".into(), std::sync::Arc::new(outer));
+        let at = Insert { block: "O".into(), scale: cadcraft_geom::Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+        s.execute("ncopy", &json!({ "handle": h.hex() }))
+    };
+    assert_eq!(copy(MAX_GEN / 4).unwrap()["handles"].as_array().unwrap().len(), MAX_GEN);
+    let err = copy(MAX_GEN / 4 + 1).unwrap_err().to_string();
+    assert!(err.contains("nests too many objects"), "{err}");
+}
+
+/// A pick copies one object, so a reference holding more than the cap on generated objects can still
+/// be picked from, though not copied whole.
+#[test]
+fn ncopy_picks_from_a_block_larger_than_the_cap() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, Line};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut b = Block::new("L");
+    for i in 0..=MAX_GEN + 5_000 {
+        let y = i as f64;
+        let line = Line { a: cadcraft_geom::Vec3::new(0.0, y, 0.0), b: cadcraft_geom::Vec3::new(1.0, y, 0.0) };
+        b.entities.push(Entity::new(Handle(1 + i as u64), EntityKind::Line(line)));
+    }
+    d.blocks.insert("L".into(), std::sync::Arc::new(b));
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "L".into(), ..Insert::default() })).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [0.5, 3.0] })).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1);
+    let copied = kind(&s, r["handles"][0].as_str().unwrap());
+    assert!(matches!(&copied, EntityKind::Line(l) if (l.a.y - 3.0).abs() < 1e-9), "{copied:?}");
+    let err = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap_err().to_string();
+    assert!(err.contains("nests too many objects"), "{err}");
+}
+
+/// In a stretched reference, a polyline with arcs is more than the cap on generated objects as
+/// pieces: picking a line next to it still copies the line, picking the polyline is refused, and
+/// the status line names the polyline, not its first piece.
+#[test]
+fn ncopy_pick_of_a_stretched_polyline_is_refused_only_for_its_own_pieces() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, Line, LwPolyline};
+    use cadcraft_geom::{PolyVertex, Vec3};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut b = Block::new("M");
+    let line = Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(1.0, 0.0, 0.0) };
+    b.entities.push(Entity::new(Handle(1), EntityKind::Line(line)));
+    let vertices = (0..MAX_GEN + 10).map(|i| PolyVertex { p: Vec2::new(i as f64, 100.0), bulge: 1.0, start_width: 0.0, end_width: 0.0 }).collect();
+    let poly = LwPolyline { vertices, closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+    b.entities.push(Entity::new(Handle(2), EntityKind::LwPolyline(poly)));
+    d.blocks.insert("M".into(), std::sync::Arc::new(b));
+    let at = Insert { block: "M".into(), scale: Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [1.0, 0.0], "delta": [0, -20] })).unwrap();
+    assert!(matches!(kind(&s, r["handles"][0].as_str().unwrap()), EntityKind::Line(_)));
+    let err = s.execute("ncopy", &json!({ "handle": h.hex(), "pick": [100.0, 50.0] })).unwrap_err().to_string();
+    assert!(err.contains("Too many objects"), "{err}");
+    // The same pick at the prompt: refused, then the line next to it, named as what it is.
+    s.cmdline("ncopy").unwrap();
+    let _ = s.input(crate::Input::Point(Vec2::new(100.0, 50.0)));
+    assert!(s.log.iter().any(|l| l.contains("Too many objects")), "{:?}", s.log);
+    assert!(!s.log.iter().any(|l| l.contains("Nested object")), "{:?}", s.log);
+    s.input(crate::Input::Point(Vec2::new(1.0, 0.0))).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Nested object: Line")), "{:?}", s.log);
+}
+
+/// Bulges that never become arcs (rounding noise, or on a segment of no length) leave a polyline
+/// without arcs too: a stretched reference copies it whole, however many vertices it has.
+#[test]
+fn ncopy_keeps_a_polyline_whose_bulges_are_not_arcs_whole() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, LwPolyline};
+    use cadcraft_geom::{PolyVertex, Vec3};
+    for noise in [true, false] {
+        let mut s = Session::new();
+        let d = s.doc_mut().unwrap();
+        let n = MAX_GEN + 2;
+        // Noise: a bulge of 1e-13 everywhere. Else: one bulge, on a segment between equal points.
+        let vertex = |i: usize| {
+            let (x, bulge) = if noise { (i as f64, 1e-13) } else { (i as f64, if i == 1 { 1.0 } else { 0.0 }) };
+            let x = if !noise && i == 2 { 1.0 } else { x };
+            PolyVertex { p: Vec2::new(x, 0.0), bulge, start_width: 0.0, end_width: 0.0 }
+        };
+        let poly = LwPolyline { vertices: (0..n).map(vertex).collect(), closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+        let mut b = Block::new("N");
+        b.entities.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+        d.blocks.insert("N".into(), std::sync::Arc::new(b));
+        let at = Insert { block: "N".into(), scale: Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+        let r = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap();
+        assert_eq!(r["handles"].as_array().unwrap().len(), 1, "noise {noise}");
+        assert!(matches!(kind(&s, r["handles"][0].as_str().unwrap()), EntityKind::LwPolyline(_)), "noise {noise}");
+    }
+}
+
+/// An open polyline whose only bulge is on its last vertex has no arc: a stretched reference copies
+/// it whole, as one polyline, however many vertices it has.
+#[test]
+fn ncopy_keeps_an_open_polyline_without_an_arc_whole() {
+    use crate::cmd::curves::MAX_GEN;
+    use cadcraft_doc::{Block, Common, Entity, Insert, LwPolyline};
+    use cadcraft_geom::{PolyVertex, Vec3};
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let n = MAX_GEN + 2;
+    let vertices = (0..n)
+        .map(|i| PolyVertex { p: Vec2::new(i as f64, 0.0), bulge: if i + 1 == n { 1.0 } else { 0.0 }, start_width: 0.0, end_width: 0.0 })
+        .collect();
+    let poly = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+    let mut b = Block::new("O");
+    b.entities.push(Entity::new(Handle(1), EntityKind::LwPolyline(poly)));
+    d.blocks.insert("O".into(), std::sync::Arc::new(b));
+    let at = Insert { block: "O".into(), scale: Vec3::new(2.0, 0.5, 1.0), ..Insert::default() };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(at)).unwrap();
+    let r = s.execute("ncopy", &json!({ "handle": h.hex() })).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1);
+    assert!(matches!(kind(&s, r["handles"][0].as_str().unwrap()), EntityKind::LwPolyline(_)));
 }
 
 /// STRETCH against what AutoCAD 2024 stores for the same crossing window and displacement (5, 3)
@@ -1265,7 +1739,7 @@ fn drawn(chain: &Chain, m: usize) -> (Vec2, Vec2) {
 /// are of chains.
 #[test]
 fn pedit_join_corners_keep_their_rules_over_generated_chains() {
-    use super::pedit::meet_lines_at_corners;
+    use super::pedit::{JoinType, meet_lines_at_corners};
     const CASES: usize = 4000;
     let fuzz = 1.0;
     let mut seed = 3784_u64;
@@ -1273,10 +1747,10 @@ fn pedit_join_corners_keep_their_rules_over_generated_chains() {
     for case in 0..CASES {
         let input = corner_chain(&mut seed);
         let mut out = input.clone();
-        meet_lines_at_corners(&mut out, fuzz);
+        meet_lines_at_corners(&mut out, fuzz, JoinType::Extend);
         let reversed = input.reversed();
         let mut out_reversed = reversed.clone();
-        meet_lines_at_corners(&mut out_reversed, fuzz);
+        meet_lines_at_corners(&mut out_reversed, fuzz, JoinType::Extend);
         let again = out_reversed.reversed();
         // The same to the last bit; a closed chain may start at another of its segments.
         let turn = if input.closed { again.segs.iter().position(|s| out.segs.first() == Some(s)).unwrap_or(0) } else { 0 };
@@ -1333,7 +1807,7 @@ fn pedit_join_corners_run_a_line_its_own_way_from_a_neighbour_that_keeps_its_end
     let input = Chain { segs: lines.iter().map(|l| Segment::Line(*l)).collect(), closed: false };
     for chain in [input.clone(), input.reversed()] {
         let mut out = chain.clone();
-        super::pedit::meet_lines_at_corners(&mut out, 1.0);
+        super::pedit::meet_lines_at_corners(&mut out, 1.0, super::pedit::JoinType::Extend);
         let lines: Vec<Line> = chain.segs.iter().filter_map(|s| if let Segment::Line(l) = s { Some(*l) } else { None }).collect();
         let at = segment_of_each(&lines, &out);
         let points: Vec<Vec2> = out.vertices().iter().map(|v| v.p).collect();

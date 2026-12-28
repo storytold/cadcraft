@@ -6,6 +6,7 @@
 //! The UI starts it with [`Session::start_grip_edit`]; typed, `GRIP` asks for the grips first.
 //! The whole grip edit, copies included, is one undo step.
 
+use crate::cmd::own_undo::OwnUndo;
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, EntityKind, Handle};
@@ -15,9 +16,10 @@ use super::gripcmds::stretch_grips;
 use super::helpers::line;
 use super::machines::number;
 use super::modify::{
-    at_elevation, extents_size, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
+    at_elevation, extents_size, mtext_span, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents,
+    transform_entities, transform_reading_forward,
 };
-use crate::grips::{GripAction, GripMode, grip_action, grip_actions, mode_matrix};
+use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, grip_actions, mode_matrix};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
 
 /// At most this many grips are hot at once (input-derived: a cap on the work per edit).
@@ -54,7 +56,7 @@ pub(crate) struct GripEdit {
     copy: bool,
     ask: Ask,
     /// The drawing before each edit made in Copy mode (Undo).
-    undo: Vec<Arc<Drawing>>,
+    undo: OwnUndo<()>,
     /// SCALE: the extents of what the scale changes ([`Self::measure`]), measured when the mode
     /// becomes SCALE and again when Copy is chosen there.
     extents: Option<cadcraft_geom::Bounds2>,
@@ -97,7 +99,7 @@ impl GripEdit {
             mode: GripMode::Stretch,
             copy: false,
             ask: Ask::Mode,
-            undo: Vec::new(),
+            undo: OwnUndo::default(),
             extents: None,
             relative: false,
         };
@@ -235,7 +237,10 @@ impl GripEdit {
         if self.hot.first().is_some_and(|(h, _)| super::curves::is_locked(s, *h)) {
             return Err(other("The object is on a locked layer."));
         }
-        let (h, k) = self.acted(s, action, to, value).ok_or_else(|| other("That would make a degenerate object."))?;
+        let (h, k) = self.acted(s, action, to, value).ok_or_else(|| {
+            let hint = self.hot.first().and_then(|(h, i)| grip_action_hint(&s.try_doc()?.entity(*h)?.kind, *i, action, to, value));
+            other(hint.unwrap_or("That would make a degenerate object."))
+        })?;
         s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
         Ok(Step::Done)
     }
@@ -265,7 +270,7 @@ impl GripEdit {
         }
         self.ask = Ask::Mode;
         if self.copy {
-            self.undo.push(before);
+            self.undo.push(before, ());
             Ok(Step::Continue)
         } else {
             Ok(Step::Done)
@@ -323,15 +328,11 @@ impl GripEdit {
                     Ok(Step::Continue)
                 }
                 "Undo" => match self.undo.pop() {
-                    Some(doc) => {
-                        // Settings changed meanwhile stay. The drawing put back is an earlier
-                        // one: names of INSERT records end with it.
-                        let header = s.doc()?.header.clone();
-                        s.state_mut()?.restore_drawing(doc);
-                        s.doc_mut()?.header = header;
+                    Ok((doc, ())) => {
+                        crate::cmd::own_undo::put_back(s, doc)?;
                         Ok(Step::Continue)
                     }
-                    None => Err(other("Nothing to undo.")),
+                    Err(why) => Err(other(why)),
                 },
                 "Reference" if matches!(self.mode, GripMode::Rotate | GripMode::Scale) => {
                     self.ask = Ask::RefFirst;
@@ -350,7 +351,7 @@ impl GripEdit {
             },
             // Enter cycles the modes; after copies it ends the edit.
             Input::Enter => {
-                if !self.undo.is_empty() {
+                if self.undo.made_steps() {
                     return Ok(Step::Done);
                 }
                 self.next_mode(s);
@@ -486,6 +487,12 @@ impl Interactive for GripEdit {
         }
     }
 
+    fn before_input(&mut self, s: &Session) {
+        self.undo.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.undo.leave(s);
+    }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.picking {
             return match i {
@@ -544,7 +551,7 @@ impl Interactive for GripEdit {
         };
         let Ok(d) = s.doc() else { return Vec::new() };
         let mut out: Vec<EntityKind> = if self.mode == GripMode::Stretch {
-            super::gripcmds::stretched(s, &self.hot, &self.targets, c - base)
+            super::gripcmds::stretched(s, &self.hot, &self.targets, c - base, self.copy)
                 .into_iter()
                 .take(500)
                 .map(|(_, e)| d.anno_shown_in(&e, s.anno_view()))
@@ -558,7 +565,9 @@ impl Interactive for GripEdit {
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
                         let mut k = e.kind.clone();
-                        k.transform(&m);
+                        // Only a reflection reads the span: MOVE, ROTATE and SCALE skip the MTEXT layout.
+                        let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                        transform_reading_forward(&mut k, &m, span);
                         k
                     })
                     .collect(),
@@ -604,7 +613,8 @@ impl Session {
         let machine = crate::guard::Guarded::wrap(Box::new(g));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: "grip".into(), machine, before, selection_before });
+        let started = before.clone();
+        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);
