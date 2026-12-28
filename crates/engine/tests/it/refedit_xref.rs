@@ -1377,6 +1377,34 @@ fn a_style_saved_during_refedit_keeps_its_linetypes_in_the_xref() {
     assert!(back.linetype("HIDDEN").is_some(), "the host's linetype came along");
 }
 
+/// A style saved during REFEDIT that names a linetype of this drawing which the xref's file defines
+/// differently is refused, not written pointing at the file's linetype.
+#[test]
+fn a_style_naming_a_linetype_the_file_defines_differently_is_refused() {
+    hooks();
+    let dir = folder("saveas-linetype-clash");
+    let mut x = Session::new();
+    x.doc_mut().unwrap().linetypes.push(cadcraft_engine::doc::Linetype::simple("HIDDEN", "its own", &[0.3, -0.7]));
+    x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("linetype", &json!({ "load": "HIDDEN" })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let copy = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    s.execute("dimoverride", &json!({ "handles": [copy.hex()], "DIMLTEX1": "HIDDEN" })).unwrap();
+    s.execute("dimstyle.saveas", &json!({ "handles": [copy.hex()], "name": "NEW" })).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let err = s.execute("refclose", &json!({ "option": "save" })).expect_err("the clash is refused").to_string();
+    assert!(err.contains("HIDDEN"), "{err}");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the file is untouched");
+    assert!(s.doc().unwrap().refedit.is_some(), "the edit goes on");
+}
+
 /// A drawing file `name` with a square outline, its associative hatch and a line apart from them.
 fn hatched_file(dir: &Path, name: &str) -> PathBuf {
     let mut src = Session::new();
