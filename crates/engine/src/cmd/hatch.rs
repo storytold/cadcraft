@@ -1623,6 +1623,8 @@ struct HatchM {
     settings: HatchSettings,
     /// Loops by pick (one hatch each when separate).
     loops: Vec<Vec<HatchLoop>>,
+    /// The Origin option was given a point.
+    origin_given: bool,
     asking: Option<HatchAsk>,
     /// The pattern was asked by the Pattern option: its scale and angle follow, as at AutoCAD's
     /// -HATCH Properties.
@@ -1639,6 +1641,7 @@ impl HatchM {
             legacy: legacy && !gradient,
             settings: HatchSettings::from(s, &Value::Null, gradient),
             loops: Vec::new(),
+            origin_given: false,
             asking: None,
             properties: false,
             selecting: s.person_input() && s.last_used.hatch_select,
@@ -1660,6 +1663,7 @@ impl HatchM {
         let h = &mut s.doc_mut()?.header;
         if let Some(o) = origin.filter(|o| o.is_finite()) {
             self.settings.origin = o;
+            self.origin_given = true;
             h.set("HPORIGIN", cadcraft_doc::HVal::Point(o.to3(0.0)));
         }
         self.settings.origin_mode = mode;
@@ -1777,6 +1781,13 @@ impl HatchM {
 }
 
 impl Interactive for HatchM {
+    fn holds_point(&self) -> bool {
+        // The origin point stays the command's whichever mode is chosen: "Use current" brings it back.
+        !self.loops.is_empty() || self.origin_given
+    }
+    fn holds_object(&self) -> bool {
+        !self.loops.is_empty()
+    }
     fn name(&self) -> &'static str {
         if self.gradient { "GRADIENT" } else { "HATCH" }
     }
@@ -1963,6 +1974,9 @@ impl Default for BoundaryM {
 }
 
 impl Interactive for BoundaryM {
+    fn holds_point(&self) -> bool {
+        self.boundary_set.is_some() || matches!(self.asking, Some(BoundaryAsk::SelectSet))
+    }
     fn name(&self) -> &'static str {
         if self.region { "REGION" } else { "BOUNDARY" }
     }
