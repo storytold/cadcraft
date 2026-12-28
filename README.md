@@ -23,6 +23,13 @@
   Windows, Linux and FreeBSD, and in the browser via WebAssembly.<br>
 
 
+### لماذا هذه النسخة؟ / Why this version?
+
+نسخة معدلة تهدف إلى سهولة الاستخدام، خفيفة، وتساعد في فتح ملفات الكاد القديمة بصيغ **DXF/DWG**. هذا لا يعني توافقًا كاملًا مع كل الملفات أو كل عناصر الرسومات، ويُنصح دائمًا بتجربتها على نسخ من الرسومات قبل العمل على الأصول.
+
+A modified version aimed at ease of use: lightweight, and helpful for opening older CAD files in **DXF/DWG** formats. This does not mean full compatibility with every file or every drawing element, and it is always recommended to try it on copies of your drawings before working on the originals.
+
+
 ## CADCraft Elec
 
 > نسخة تجريبية معدلة من CADCraft مفتوح المصدر، تضيف أدوات للكهرباء والإحداثيات.
