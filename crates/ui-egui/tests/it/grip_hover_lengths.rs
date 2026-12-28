@@ -220,3 +220,67 @@ fn the_lengths_keep_off_the_grip_and_the_room_below_it() {
     }
     assert!(!boxes[0].intersects(boxes[1]), "{boxes:?}");
 }
+
+fn shift_click(h: &mut Harness<'_, CadApp>, x: f64, y: f64) {
+    let at = screen(h, x, y);
+    h.event(Event::PointerMoved(at));
+    h.event(Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::SHIFT });
+    }
+    h.run_steps(2);
+    h.event(Event::ModifiersChanged(egui::Modifiers::NONE));
+}
+
+/// A stretch prunes the hot grip of an object that left the selection, so the preview does too.
+#[test]
+fn a_hot_grip_of_a_deselected_object_does_not_count() {
+    let mut h = harness(&[("line", json!({ "points": [[20, 50], [70, 50]] })), ("line", json!({ "points": [[20, 20], [30, 20]] }))]);
+    shift_click(&mut h, 70.0, 50.0);
+    shift_click(&mut h, 30.0, 20.0);
+    assert_eq!(h.state().canvas.hot_grips.len(), 2);
+    rest(&mut h, 80.0, 80.0, 0.2);
+    let first = h.state().session.doc().unwrap().model.handles()[0];
+    h.state_mut().session.set_selection(vec![first]);
+    rest(&mut h, 70.0, 50.0, 1.0);
+    assert_eq!(shown(&h), written(&h, &[50.0]));
+}
+
+#[test]
+fn moving_on_the_grip_starts_the_wait_again() {
+    let mut h = open_polyline();
+    let grip = screen(&h, 50.0, 50.0);
+    h.event(Event::PointerMoved(grip - vec2(3.0, 0.0)));
+    h.run_steps(6);
+    h.event(Event::PointerMoved(grip + vec2(3.0, 0.0)));
+    h.run_steps(6);
+    assert!(shown(&h).is_empty(), "0.6 s on the grip, but not at rest for half a second");
+    h.run_steps(8);
+    assert_eq!(shown(&h).len(), 2);
+    h.event(Event::PointerMoved(grip - vec2(3.0, 0.0)));
+    h.run_steps(2);
+    assert_eq!(shown(&h).len(), 2, "once shown, they stay while on the grip");
+}
+
+#[test]
+fn another_drawing_waits_afresh() {
+    let mut h = open_polyline();
+    let app = h.state_mut();
+    app.session.open_drawing(cadcraft_engine::doc::Drawing::new_imperial(), "Second", None);
+    app.session.execute("view.set", &json!({"center":[50,50],"height":100})).unwrap();
+    app.session.execute("pline", &json!({ "vertices": [[20, 50], [50, 50], [50, 10]] })).unwrap();
+    let all = app.session.doc().unwrap().model.handles();
+    app.session.set_selection(all);
+    app.canvas.zoom_pending = false;
+    h.run_steps(5);
+    rest(&mut h, 50.0, 50.0, 1.0);
+    assert_eq!(shown(&h).len(), 2);
+    let before = h.state().session.active;
+    let ctrl = if cfg!(target_os = "macos") { egui::Modifiers::CTRL } else { egui::Modifiers::COMMAND };
+    h.key_press_modifiers(ctrl, egui::Key::Tab);
+    h.run_steps(3);
+    assert_ne!(h.state().session.active, before);
+    assert!(shown(&h).is_empty(), "the other drawing's grip has not been rested on yet");
+    h.run_steps(14);
+    assert_eq!(shown(&h).len(), 2);
+}

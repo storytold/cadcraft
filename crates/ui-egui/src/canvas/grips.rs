@@ -183,8 +183,12 @@ pub(super) fn grip_to_measure(app: &CadApp, ui: &egui::Ui, xf: &Xf, at: Pos2) ->
     {
         return None;
     }
-    let hot = &app.canvas.hot_grips;
-    grip_at(app, xf, Some(at)).filter(|g| !(hot.len() > 1 && hot.contains(g)))
+    let st = app.session.state().ok()?;
+    let selected = app.session.selection();
+    // As `click_grip` prunes them: a hot grip left by an object no longer selected or shown
+    // would not be stretched.
+    let hot: Vec<_> = app.canvas.hot_grips.iter().filter(|(h, _)| selected.contains(h) && st.doc.entity(*h).is_some_and(|e| st.shows(e))).collect();
+    grip_at(app, xf, Some(at)).filter(|g| !(hot.len() > 1 && hot.contains(&g)))
 }
 
 /// The grip of a selected object under the cursor, if any: (object, grip index).

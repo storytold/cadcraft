@@ -206,11 +206,21 @@ pub(crate) fn draw(app: &mut CadApp, p: &egui::Painter, surface: crate::canvas::
 /// How long the cursor rests on a grip before the lengths beside it show, in seconds.
 const HOVER_DELAY: f64 = 0.5;
 
+/// A cursor resting on a grip. Handles are counted per drawing, hence the drawing's uid.
+#[derive(Clone, Copy, Debug)]
+struct Rest {
+    drawing: u64,
+    grip: (Handle, usize),
+    from: Pos2,
+    /// Egui time, seconds.
+    since: f64,
+}
+
 /// The lengths on show for the grip the idle cursor rests on.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GripHover {
-    /// The grip under the cursor and when it got there (egui time, seconds).
-    rest: Option<((Handle, usize), f64)>,
+    /// The grip under the cursor, where the cursor came to rest on it and when.
+    rest: Option<Rest>,
     /// Each value as written and the box it is drawn in.
     pub(crate) shown: Vec<(String, Rect)>,
 }
@@ -221,17 +231,19 @@ pub(crate) struct GripHover {
 pub(crate) fn hover(app: &mut CadApp, ui: &egui::Ui, p: &egui::Painter, surface: crate::canvas::AidSurface, under: Option<(Handle, usize)>) -> bool {
     app.canvas.grip_hover.shown.clear();
     let dims = under.map(|(h, i)| hover_grip_dims(&app.session, h, i)).unwrap_or_default();
-    let (Some(g), Some(xf), false) = (under, app.canvas.xf, dims.is_empty()) else {
+    let drawing = app.session.state().ok().map(|st| st.uid);
+    let (Some(g), Some(xf), Some(drawing), false) = (under, app.canvas.xf, drawing, dims.is_empty()) else {
         app.canvas.grip_hover.rest = None;
         return false;
     };
-    let now = ui.input(|i| i.time);
-    let since = match app.canvas.grip_hover.rest {
-        Some((was, t)) if was == g => t,
-        _ => now,
+    let (now, pointer) = ui.input(|i| (i.time, i.pointer.hover_pos().unwrap_or_default()));
+    // Moving on the grip starts the wait again; once the lengths show, they stay while on it.
+    let rest = match app.canvas.grip_hover.rest {
+        Some(r) if r.drawing == drawing && r.grip == g && (now >= r.since + HOVER_DELAY || r.from.distance(pointer) <= crate::canvas::REST_SLOP) => r,
+        _ => Rest { drawing, grip: g, from: pointer, since: now },
     };
-    app.canvas.grip_hover.rest = Some((g, since));
-    let wait = since + HOVER_DELAY - now;
+    app.canvas.grip_hover.rest = Some(rest);
+    let wait = rest.since + HOVER_DELAY - now;
     if wait > 0.0 {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
         return true;
@@ -292,20 +304,16 @@ fn place(a: Pos2, g: Pos2, size: egui::Vec2, avoid: &[Rect], clip: Rect) -> (Rec
     let at = |off: egui::Vec2, t: f32| Rect::from_center_size(a + along * t + off, size);
     // Zoomed in, the middle of the line can be far out of view: then near the grip's end.
     let near = (1.0 - 60.0 / along.length().max(1.0)).max(0.5);
-    for distance in [18.0, 40.0, 70.0, 110.0, 160.0] {
-        for off in [n * distance, -n * distance] {
-            for t in [0.5, 0.25, near] {
-                let r = at(off, t);
-                if clip.contains_rect(r) && !avoid.iter().any(|x| x.intersects(r)) {
-                    return (r, off);
-                }
-            }
-        }
-    }
-    // Nothing is clear: overlap rather than leave the view.
-    let r = at(n * 18.0, near);
-    let corner = r.min.min(clip.max - size).max(clip.min);
-    (Rect::from_min_size(corner, size), n * 18.0)
+    let places =
+        || [18.0, 40.0, 70.0, 110.0, 160.0].into_iter().flat_map(|d| [n * d, -n * d]).flat_map(|off| [0.5, 0.25, near].map(|t| (at(off, t), off)));
+    let clear = |r: Rect| !avoid.iter().any(|x| x.intersects(r));
+    let inside = |r: Rect| Rect::from_min_size(r.min.min(clip.max - size).max(clip.min), size);
+    // A place wholly in view; else one pushed back into the view that is still clear; else
+    // overlap rather than leave the view.
+    places()
+        .find(|(r, _)| clip.contains_rect(*r) && clear(*r))
+        .or_else(|| places().map(|(r, off)| (inside(r), off)).find(|(r, _)| clear(*r)))
+        .unwrap_or_else(|| (inside(at(n * 18.0, near)), n * 18.0))
 }
 
 /// The size of the field holding text of size `text`.
@@ -375,6 +383,19 @@ mod tests {
                 })
             })
             .unwrap_or(Vec2::new(f64::NAN, f64::NAN))
+    }
+
+    /// Zoomed in on a long segment, every place beside it is out of view; pushed back into the
+    /// view, the box must still keep off the grip and the menu's room.
+    #[test]
+    fn a_box_pushed_into_view_keeps_off_the_grip() {
+        let clip = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0));
+        let grip = egui::pos2(500.0, 10.0);
+        let own = Rect::from_center_size(grip, egui::Vec2::splat(16.0));
+        let avoid = [own, Rect::from_min_size(own.left_bottom(), MENU_ROOM)];
+        let (r, _) = place(egui::pos2(500.0, -10_000.0), grip, vec2(40.0, 20.0), &avoid, clip);
+        assert!(clip.contains_rect(r), "{r:?}");
+        assert!(!avoid.iter().any(|x| x.intersects(r)), "{r:?}");
     }
 
     #[test]
