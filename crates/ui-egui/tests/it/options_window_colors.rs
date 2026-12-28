@@ -30,6 +30,13 @@ fn paint(app: &mut CadApp, ctx: &egui::Context, at: Pos2) -> (Vec<Color32>, Vec<
         }
     }
     let (mut fills, mut lines) = (Vec::new(), Vec::new());
+    shapes(app, ctx, at).iter().for_each(|s| collect(&s.shape, &mut fills, &mut lines));
+    (fills, lines)
+}
+
+/// What one frame paints with the pointer at `at`, once the layout and the hover state have settled.
+fn shapes(app: &mut CadApp, ctx: &egui::Context, at: Pos2) -> Vec<egui::epaint::ClippedShape> {
+    let mut shapes = Vec::new();
     for _ in 0..3 {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
@@ -40,11 +47,10 @@ fn paint(app: &mut CadApp, ctx: &egui::Context, at: Pos2) -> (Vec<Color32>, Vec<
             app.logic(ui.ctx());
             app.ui(ui);
         });
-        (fills, lines) = (Vec::new(), Vec::new());
-        out.shapes.iter().for_each(|s| collect(&s.shape, &mut fills, &mut lines));
+        shapes = std::mem::take(&mut out.shapes);
         out.textures_delta.clear();
     }
-    (fills, lines)
+    shapes
 }
 
 #[test]
@@ -118,6 +124,54 @@ fn the_drawing_area_paints_the_chosen_colors() {
     let (fills, _) = paint(&mut a, &ctx, pos2(20.0, 400.0));
     assert!(fills.contains(&OLIVE), "the layout background is painted olive");
     assert!(!fills.contains(&Tokens::DARK.layout_bg));
+    theme::set_active(previous);
+}
+
+/// Whether the snap marker is painted `snap` with the pointer on a line's end, and the tracking line `track` with the
+/// pointer level with the first point of LINE. Both in the space that is current.
+fn marks_painted(a: &mut CadApp, ctx: &egui::Context, snap: Color32, track: Color32) -> (bool, bool) {
+    fn has(shape: &Shape, color: Color32) -> bool {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().any(|s| has(s, color)),
+            Shape::Rect(r) => r.stroke.color == color,
+            Shape::Circle(c) => c.fill == color,
+            _ => false,
+        }
+    }
+    a.session.execute("view.set", &json!({"center": [100, 100], "height": 400})).unwrap();
+    a.canvas.zoom_pending = false;
+    a.session.execute("line", &json!({"points": [[150, 150], [250, 170]]})).unwrap();
+    a.start("line");
+    a.cmdline("100,100");
+    paint(a, ctx, pos2(640.0, 400.0));
+    let mut seen = |x: f64, y: f64, color: Color32| {
+        let at = a.canvas.xf.unwrap().to_screen(cadcraft_engine::geom::Vec2::new(x, y));
+        shapes(a, ctx, at).iter().any(|s| has(&s.shape, color))
+    };
+    let painted = (seen(150.0, 150.0, snap), seen(180.0, 100.0, track));
+    a.session.cancel();
+    painted
+}
+
+/// The snap marker and the tracking line are elements of 2D model space: a colour chosen for its background is not
+/// used on the sheet, where it might not show.
+#[test]
+fn a_layout_keeps_the_default_marker_and_tracking_colors() {
+    let previous = theme::active();
+    let mut session = Session::new();
+    session.new_drawing(true);
+    session.settings.dynmode = false;
+    session.execute("polar", &json!({"on": true})).unwrap();
+    let mut a = CadApp::new(session, Services::default());
+    a.ui.show_viewcube = false;
+    a.run("options", json!({"theme": "dark", "autosnapColor": "#ff0000", "autotrackColor": "#008080"})).unwrap();
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    assert_eq!(marks_painted(&mut a, &ctx, RED, TEAL), (true, true), "the chosen colours in model space");
+    a.run("layout.set", json!({"name": "Layout1"})).unwrap();
+    assert_eq!(marks_painted(&mut a, &ctx, RED, TEAL), (false, false), "not on the sheet");
+    assert_eq!(marks_painted(&mut a, &ctx, Tokens::DARK.snap, Tokens::DARK.track), (true, true), "the default colours there");
+    theme::set_canvas(theme::Canvas::default());
     theme::set_active(previous);
 }
 
@@ -216,4 +270,47 @@ fn escape_closes_the_colors_window_and_returns_the_focus() {
     assert!(h.query_by_label("Interface element:").is_none(), "Escape closed it");
     assert_eq!(h.state().ui.dialog.as_deref(), Some("options:display"));
     assert!(h.get_by_label("Colors...").is_focused(), "the focus is back on the button");
+}
+
+/// File > Close (⌘W) closes the window in front first, and the keyboard goes back to the button that opened it.
+#[test]
+fn file_close_closes_the_colors_window_and_returns_the_focus() {
+    let mut a = app();
+    menus::activate(&mut a, "options");
+    a.ui.dialog = Some("options:display".into());
+    let mut h = harness(a);
+    h.get_by_label("Colors...").click();
+    h.run_steps(3);
+    h.get_by_label("Interface element:");
+    let ctx = h.ctx.clone();
+    menus::activate_native(h.state_mut(), &ctx, "close");
+    h.run_steps(4);
+    assert!(h.query_by_label("Interface element:").is_none(), "the window in front closed");
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("options:display"), "the dialog stays");
+    assert!(h.get_by_label("Colors...").is_focused(), "the focus is back on the button");
+    menus::activate_native(h.state_mut(), &ctx, "close");
+    h.run_steps(4);
+    assert_eq!(h.state().ui.dialog, None, "then the dialog");
+}
+
+/// Closing the Options dialog closes its colours window too: it is not there when the dialog opens again.
+#[test]
+fn the_options_dialog_opens_again_without_the_colors_window() {
+    let mut a = app();
+    menus::activate(&mut a, "options");
+    a.ui.dialog = Some("options:display".into());
+    let mut h = harness(a);
+    h.get_by_label("Colors...").click();
+    h.run_steps(3);
+    h.get_by_label("Interface element:");
+    // The dialog's own Close comes before the window's in the tree.
+    if let Some(n) = h.get_all_by_label("Close").next() {
+        n.click();
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog, None);
+    h.state_mut().ui.dialog = Some("options:display".into());
+    h.run_steps(3);
+    h.get_by_label("Colors...");
+    assert!(h.query_by_label("Interface element:").is_none(), "only the dialog opened");
 }

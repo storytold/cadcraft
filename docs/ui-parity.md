@@ -173,7 +173,7 @@ dimensions are edited).
 | Navigation bar, SteeringWheels | yes | no |
 | Workspaces | Drafting & Annotation, 3D Modeling | no |
 | Browser panel layout storage | not applicable | Versioned, validated panel placement and visibility saved through the browser host; floating palettes remain embedded. Requires available browser storage and a completed host save; named workspaces and drawing persistence are separate. |
-| Options / Preferences dialog | many tabs | yes (#23): Display (with Drawing Window Colors), Open and Save, Drafting, Selection (with Visual Effect Settings), User Preferences and Profiles tabs; changes apply at once and are kept in the profile |
+| Options / Preferences dialog | many tabs | yes (#23): Display (with Drawing Window Colors), Open and Save, Drafting, Selection (with Visual Effect Settings), User Preferences and Profiles tabs; changes apply at once and are kept for next time (in the profile; SAVETIME, SAVEFILEPATH and ISAVEBAK with the autosave state) |
 | Customisation (CUI, aliases editor, tool palettes) | yes | Command Aliases dialog (ALIASEDIT, #1381); no CUI or tool palettes |
 | Themes | Dark, Light | Dark, Light, System (#179) |
 | Accessibility | VoiceOver basics | AccessKit through eframe; screen-reader coverage untested; magnifier issue #39; animation effects follow the OS setting (View ▸ Accessibility ▸ Animation Effects: System, On, Off) |

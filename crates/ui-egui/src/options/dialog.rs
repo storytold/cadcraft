@@ -45,8 +45,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "preferences" => Some(RIGHT_CLICK),
         _ => None,
     };
-    if !*open && front.and_then(|id| ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id)))) == Some(true) {
+    if !*open
+        && let Some(id) = front
+        && ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id))) == Some(true)
+    {
         *open = true;
+        if id == WINDOW_COLORS {
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(WINDOW_COLORS_CLOSED), true));
+        }
     }
     let center = ctx.content_rect().center();
     egui::Window::new(crate::tl!("Options"))
@@ -98,6 +104,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         });
     if close {
         *open = false;
+    }
+    if !*open {
+        // The next time the dialog opens, it opens alone.
+        ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(WINDOW_COLORS)));
     }
     if let Some(t) = next_tab {
         app.ui.dialog = Some(format!("options:{t}"));
@@ -360,18 +370,23 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
             ),
         );
     }
+    let mut closed = ui.ctx().data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(WINDOW_COLORS_CLOSED))).is_some();
     if colors || opened {
         colors = window_colors(app, ui.ctx(), opened, changes);
-        // Closed: the keyboard goes back to the button that opened it.
-        if !colors && let Some(button) = opener {
-            button.request_focus();
-        }
+        closed = !colors;
+    }
+    // The keyboard goes back to the button that opened the window.
+    if closed && let Some(button) = opener {
+        button.request_focus();
     }
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(WINDOW_COLORS), colors));
 }
 
 /// Whether the Drawing Window Colors window is open (egui temp data).
 const WINDOW_COLORS: &str = "cc_options_window_colors";
+
+/// Whether the Drawing Window Colors window was just closed from outside the dialog (egui temp data).
+const WINDOW_COLORS_CLOSED: &str = "cc_options_window_colors_closed";
 
 /// The selected (context, interface element) in Drawing Window Colors (egui temp data).
 const WINDOW_COLORS_SELECTED: &str = "cc_options_window_colors_selected";

@@ -764,12 +764,15 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     let on_menu = frame.on_menu;
     let hover_pos = frame.hover_pos;
     let view = frame.view;
+    // The colours chosen for the snap marker and the tracking lines are model space's: over a sheet they stay the theme's.
+    let marks = if sheet.is_some() { Tokens::of(crate::theme::active()) } else { t };
     // Acquired tracking points and the polar / tracking paths under the cursor.
     if app.canvas.cursor.is_some() {
-        draw_tracking(painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0, app.session.input_ucs().rotation());
+        let ucs = app.session.input_ucs().rotation();
+        draw_tracking(painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0, ucs, marks.track);
     }
     if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
-        draw_snap_marker(painter, xf.to_screen(hit.point), &hit);
+        draw_snap_marker(painter, xf.to_screen(hit.point), &hit, marks.snap);
     }
     draw_tiles(app, ui, tiles);
     // UCS icon, ViewCube and viewport label.
