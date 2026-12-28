@@ -1143,6 +1143,24 @@ fn a_closed_undo_group_does_not_reach_past_a_saved_xref_edit() {
 }
 
 #[test]
+fn discarding_an_xref_edit_removes_new_objects_and_keeps_added_ones() {
+    let (mut s, dir, _, insert) = attached("discard-new");
+    let file = dir.join("site.dxf");
+    let original = std::fs::read(&file).unwrap();
+    let host = hx(s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = s.doc().unwrap().model.len();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    let drawn = hx(s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap());
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(Handle::parse_hex(&drawn).unwrap()).is_none());
+    assert!(d.entity(Handle::parse_hex(&host).unwrap()).is_some());
+    assert_eq!(d.model.len(), before);
+    assert_eq!(std::fs::read(&file).unwrap(), original, "nothing is written");
+}
+
+#[test]
 fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
     let rename = |s: &mut Session, name: &str| s.execute("rename", &json!({ "table": "block", "from": name, "to": "Plan" }));
     for (nested, names) in [(None, &["site"][..]), (Some("site|Tree"), &["site", "site|Tree"])] {
@@ -1331,6 +1349,145 @@ fn u_inside_lisp_routine_after_two_control_one_refclose_saves_stops_at_evicted_b
     assert!(!d.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 60.0).abs() < 1e-9)), "the post-save host LINE is gone");
     let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
     assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
+}
+
+/// The linetypes the dimensions and multilines of `es` name inside themselves.
+fn linetypes_named_inside<'a>(es: impl Iterator<Item = &'a Entity>) -> Vec<String> {
+    es.flat_map(|e| match &e.kind {
+        EntityKind::Dimension(d) => d.overrides.values().filter_map(|v| v.as_str().map(String::from)).collect(),
+        EntityKind::MLine(m) => m.def.elements.iter().map(|e| e.linetype.clone()).collect(),
+        _ => Vec::new(),
+    })
+    .collect()
+}
+
+/// The linetypes an xref's objects and dimension styles name inside themselves are the xref's own:
+/// renaming the host's linetype of that name leaves them, so a save keeps what the file had, and
+/// a bind gives them the bound name.
+#[test]
+fn linetypes_named_inside_xref_objects_are_the_xrefs() {
+    hooks();
+    let dir = folder("inner-linetypes");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.execute("mlstyle", &json!({ "name": "WALL", "elements": [{ "offset": 0, "linetype": "DASHED" }] })).unwrap();
+    x.execute("mline", &json!({ "points": [[0, 0], [50, 0]], "style": "WALL" })).unwrap();
+    let dim = x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap()["handle"].clone();
+    x.execute("dimoverride", &json!({ "handles": [dim], "DIMLTYPE": "DASHED" })).unwrap();
+    x.doc_mut().unwrap().dim_styles[0].ext_linetype1 = "DASHED".into();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [100, 0] })).unwrap()["handle"].clone();
+
+    s.execute("rename", &json!({ "table": "linetype", "from": "DASHED", "to": "TIRETS" })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    assert_eq!(linetypes_named_inside(back.model.iter().map(|e| &**e)), ["DASHED"; 2], "the file keeps its own names");
+    assert!(back.linetype("TIRETS").is_none());
+
+    s.execute("-xref", &json!({ "option": "bind", "names": "site" })).unwrap();
+    let d = s.doc().unwrap();
+    let inside = linetypes_named_inside(d.block("site").unwrap().entities.iter().map(|e| &**e));
+    let styles = d.dim_styles.iter().map(|t| t.ext_linetype1.clone()).filter(|l| l.contains("DASHED"));
+    let names: Vec<String> = inside.into_iter().chain(styles).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for n in names {
+        assert!(n != "DASHED" && d.linetype(&n).is_some(), "\"{n}\" is a linetype the bind brought");
+    }
+}
+
+/// A multiline naming a linetype its file doesn't define (another program's DXF can) doesn't stop
+/// XBIND of the block it is in.
+#[test]
+fn xbind_takes_a_block_naming_a_linetype_its_file_lacks() {
+    hooks();
+    let dir = folder("xbind-undefined-linetype");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.execute("mlstyle", &json!({ "name": "WALL", "elements": [{ "offset": 0, "linetype": "DASHED" }] })).unwrap();
+    x.execute("mline", &json!({ "points": [[0, 0], [50, 0]], "style": "WALL" })).unwrap();
+    let mline = x.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    x.execute("-block", &json!({ "name": "WALL", "base": [0, 0], "handles": [mline] })).unwrap();
+    // The table record (group 2) goes by another name; the multiline style (group 6) keeps naming DASHED.
+    let file = dir.join("site.dxf");
+    let dxf = String::from_utf8(cadcraft_io::write(x.doc().unwrap(), &file).unwrap()).unwrap().replace("\r\n", "\n");
+    std::fs::write(&file, dxf.replace("  2\nDASHED\n", "  2\nOTHER\n")).unwrap();
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    let inside = linetypes_named_inside(d.block("site|WALL").unwrap().entities.iter().map(|e| &**e));
+    assert!(d.linetype("site|DASHED").is_none() && inside.iter().any(|n| n.contains("DASHED")), "{inside:?}");
+    s.execute("xbind", &json!({ "type": "block", "names": ["site|WALL"] })).unwrap();
+    let d = s.doc().unwrap();
+    let bound = d.blocks.values().find(|b| b.name.contains("WALL") && !b.name.contains('|')).expect("the bound block");
+    // Never the bare name, which could find a linetype of the host.
+    assert_eq!(linetypes_named_inside(bound.entities.iter().map(|e| &**e)), inside);
+}
+
+/// A dimension style saved from an xref's dimension during REFEDIT goes into the xref's file with
+/// its linetypes: the file's own under their own names, and the host's brought along.
+#[test]
+fn a_style_saved_during_refedit_keeps_its_linetypes_in_the_xref() {
+    hooks();
+    let dir = folder("saveas-linetypes");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.doc_mut().unwrap().dim_styles.iter_mut().for_each(|t| t.dim_linetype = "DASHED".into());
+    x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("linetype", &json!({ "load": "HIDDEN" })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let copy = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    s.execute("dimoverride", &json!({ "handles": [copy.hex()], "DIMLTEX1": "HIDDEN" })).unwrap();
+    s.execute("dimstyle.saveas", &json!({ "handles": [copy.hex()], "name": "NEW" })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    let new = back.dim_style("NEW").expect("the new style is in the file");
+    assert_eq!([&new.dim_linetype, &new.ext_linetype1], ["DASHED", "HIDDEN"]);
+    assert!(back.linetype("HIDDEN").is_some(), "the host's linetype came along");
+}
+
+/// A style saved during REFEDIT that names a linetype of this drawing which the xref's file defines
+/// differently is refused, not written pointing at the file's linetype.
+#[test]
+fn a_style_naming_a_linetype_the_file_defines_differently_is_refused() {
+    hooks();
+    let dir = folder("saveas-linetype-clash");
+    let mut x = Session::new();
+    x.doc_mut().unwrap().linetypes.push(cadcraft_engine::doc::Linetype::simple("HIDDEN", "its own", &[0.3, -0.7]));
+    x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("linetype", &json!({ "load": "HIDDEN" })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let copy = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    s.execute("dimoverride", &json!({ "handles": [copy.hex()], "DIMLTEX1": "HIDDEN" })).unwrap();
+    s.execute("dimstyle.saveas", &json!({ "handles": [copy.hex()], "name": "NEW" })).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let err = s.execute("refclose", &json!({ "option": "save" })).expect_err("the clash is refused").to_string();
+    assert!(err.contains("HIDDEN"), "{err}");
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the file is untouched");
+    assert!(s.doc().unwrap().refedit.is_some(), "the edit goes on");
 }
 
 /// A drawing file `name` with a square outline, its associative hatch and a line apart from them.

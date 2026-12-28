@@ -371,15 +371,22 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     };
     let (dim_c, ext_c, text_c) = (in_color(style.dim_line_color), in_color(style.ext_line_color), in_color(style.text_color));
     let line_entity = |(i, l): (usize, &Vec<Vec2>)| {
-        let common = match g.line_roles.get(i) {
+        let mut common = match g.line_roles.get(i) {
             Some(cadcraft_render::LineRole::Ext) => &ext_c,
             _ => &dim_c,
         }
         .clone();
+        // And with the lineweight and linetype it is drawn with, ByBlock being the dimension's own.
+        (common.lineweight, common.linetype) = g.line_pen(d, &style, i, (e.common.lineweight, &e.common.linetype));
         if l.len() == 2 {
             Some(Entity { handle: Handle(0), common, kind: line(*l.first()?, *l.get(1)?) })
         } else {
-            Some(Entity { handle: Handle(0), common, kind: lwpoly(l.iter().map(|p| PolyVertex::new(*p)).collect(), false) })
+            // The linetype runs along the whole of the run, as the dimension drew it.
+            let mut kind = lwpoly(l.iter().map(|p| PolyVertex::new(*p)).collect(), false);
+            if let EntityKind::LwPolyline(p) = &mut kind {
+                p.plinegen = true;
+            }
+            Some(Entity { handle: Handle(0), common, kind })
         }
     };
     // The text's marks (arc length symbol, DIMINSPECT frame) go after the text background.
@@ -408,12 +415,10 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     }
     v.extend(marks(true).filter_map(&line_entity));
     // The text, and the part after `\X` below the dimension line as an MTEXT of its own, as the
-    // dimension's `*D` block has them (#4861). The text above is the geometry's MTEXT contents,
-    // so it follows what that method gives; the part below is plain text, whose braces and
-    // backslashes are text in its MTEXT too.
+    // dimension's `*D` block has them (#4861). Both are the geometry's MTEXT contents, so they
+    // follow what those methods give.
     let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
-    let below = g.below.iter().filter(|(t, _)| !t.is_empty()).map(|(t, at)| (cadcraft_render::DimGeometry::mtext_plain(t), *at));
-    for (contents, at) in above.into_iter().chain(below) {
+    for (contents, at) in above.into_iter().chain(g.below_contents()) {
         v.push(Entity {
             handle: Handle(0),
             common: text_c.clone(),

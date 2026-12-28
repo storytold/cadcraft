@@ -202,6 +202,12 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if id == "ui.panel.quickcalc" || (matches!(id, "quickcalc" | "qc") && params.is_null()) {
         return Some(crate::palettes::quickcalc::open(app));
     }
+    // Typed or from a menu (no parameters): LAYWALK starts the command and opens its window.
+    // -LAYWALK stays on the command line, and JSON calls keep the JSON form.
+    if id == "laywalk" && params.is_null() {
+        crate::laywalkdlg::open(app);
+        return Some(Ok(Value::Null));
+    }
     if let Some(r) = crate::plotstyles::route(app, id, params) {
         return Some(r);
     }

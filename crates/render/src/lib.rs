@@ -155,6 +155,9 @@ struct Builder<'a> {
     /// Points (polyline vertices and triangle corners) the whole build has charged so far, shared
     /// by every part of it: the parts built in parallel, XCLIP parts and viewport contents.
     points: &'a std::sync::atomic::AtomicUsize,
+    /// Points of plotted text strokes the whole build has read to choose the ones it keeps, shared
+    /// like `points`, which counts only those kept (see [`THINNED_PER_POINT`]).
+    thinned: &'a std::sync::atomic::AtomicUsize,
     /// The most points the build may hold: [`MAX_DISPLAY_POINTS`] (less in tests).
     max_points: usize,
     /// Primitives the whole build has charged so far, shared like `points`.
@@ -624,6 +627,13 @@ pub const MAX_BLOCK_EXPANSION: usize = 2_000_000;
 /// for a plot) is expected to hold a few tens of millions.
 pub const MAX_DISPLAY_POINTS: usize = 64_000_000;
 
+/// How many points of stroke-font text a plot may read for each point its list may hold. Thinned
+/// text ([`Options::thin_text`]) holds fewer points than it reads, so [`MAX_DISPLAY_POINTS`] alone
+/// would bound the list but not the work. A stroke of the built-in font's letters and digits has
+/// under six points on average and keeps two or more, so ordinary text fills the list long before
+/// it gets here.
+const THINNED_PER_POINT: usize = 8;
+
 /// Upper bound on the primitives one display list holds. Each primitive is charged at least one
 /// point, so on a 64-bit target [`MAX_DISPLAY_POINTS`] bounds them already and this is the same
 /// number. A 32-bit target (the web build) has 2 GiB per allocation and 4 GiB in all: at 40 bytes
@@ -804,10 +814,35 @@ impl<'a> Builder<'a> {
         self.list.truncated |= !whole;
         tris
     }
+    /// A stroke of a stroke font as plotted: without the points `tolerance` has no use for.
+    /// Reading the whole stroke is work the points it keeps don't show, with a limit of its own
+    /// ([`THINNED_PER_POINT`]): past it the build is spent.
+    fn plotted_stroke(&mut self, ctx: &Ctx, color: Ink, lw: f32, stroke: &[Vec2], tolerance: f64) {
+        let read = self.thinned.fetch_add(stroke.len(), std::sync::atomic::Ordering::Relaxed).saturating_add(stroke.len());
+        if self.spent() || read > self.max_points.saturating_mul(THINNED_PER_POINT) {
+            self.spend();
+            return;
+        }
+        let placed: Vec<Vec2> = stroke.iter().map(|p| ctx.xf.apply(*p)).collect();
+        let prims = self.list.prims.len();
+        match crate::text::plotted_stroke(stroke, &placed, tolerance, self.opts.view_twist) {
+            Some(kept) => self.polyline(ctx, color, lw, &kept),
+            None => self.polyline(ctx, color, lw, stroke),
+        }
+        // A plot is fitted to these bounds, so they stay those of the whole stroke.
+        if self.list.prims.len() > prims {
+            for q in placed {
+                self.list.bounds.add(q);
+            }
+        }
+    }
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
     fn shaped(&mut self, ctx: &Ctx, color: Ink, lw: f32, sh: &cadcraft_fonts::Shaped) {
         for s in &sh.strokes {
-            self.polyline(ctx, color, lw, s);
+            match self.opts.thin_text.filter(|_| self.plotting) {
+                Some(tolerance) => self.plotted_stroke(ctx, color, lw, s, tolerance),
+                None => self.polyline(ctx, color, lw, s),
+            }
         }
         if sh.glyphs.is_empty() {
             return;
@@ -914,6 +949,7 @@ impl<'a> Builder<'a> {
             transparency: self.transparency,
             own_transparency: self.own_transparency,
             points: self.points,
+            thinned: self.thinned,
             max_points: self.max_points,
             prims: self.prims,
             max_prims: self.max_prims,
