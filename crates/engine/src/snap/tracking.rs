@@ -811,6 +811,10 @@ fn crossing_of(paths: &[Path], along: Path, p: Vec2, q: &CursorQuery) -> Option<
 #[serde(rename_all = "camelCase")]
 pub struct CursorSnap {
     pub point: Vec2,
+    /// `point` before TK's run held it on its axis: what a value locked in Dynamic Input applies
+    /// to. `None` when no run waits for its next point.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_run: Option<Vec2>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snap: Option<SnapHit>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -898,7 +902,7 @@ impl crate::Session {
         let grid = grid_point(&doc, &space, &s, raw);
         if let Some(h) = hit {
             self.tracking.last = None;
-            return CursorSnap { point: on_run(h.point), snap: Some(h), track: None, wait, grid };
+            return CursorSnap { point: on_run(h.point), before_run: run.map(|_| h.point), snap: Some(h), track: None, wait, grid };
         }
         let mut p = grid.unwrap_or(raw);
         let mut track = self.tracking.track_with_frozen(&doc, &space, p, q.aperture, q.tol, &cfg, q.base, &frozen);
@@ -936,7 +940,7 @@ impl crate::Session {
             if plain {
                 self.tracking.last = None;
             }
-            return CursorSnap { point, snap: None, track: (!plain).then_some(t), wait, grid };
+            return CursorSnap { point, before_run: run.map(|_| t.point), snap: None, track: (!plain).then_some(t), wait, grid };
         }
         if let Some(b) = q.base
             && s.orthomode
@@ -944,6 +948,6 @@ impl crate::Session {
         {
             p = super::iso::ortho(&s, b, p);
         }
-        CursorSnap { point: on_run(p), snap: None, track: None, wait, grid }
+        CursorSnap { point: on_run(p), before_run: run.map(|_| p), snap: None, track: None, wait, grid }
     }
 }

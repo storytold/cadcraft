@@ -136,7 +136,8 @@ pub(super) fn draw_tracking(
 /// `Session::snap_cursor`: object snaps, acquiring tracking points, grid, tracking paths, ortho).
 /// `shift` is the Shift of the press this point is for (the live modifier when hovering): it
 /// overrides ortho, so a Shift click keeps it even when Shift was let go before the button.
-pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context, shift: bool) -> Vec2 {
+/// Returns the point and, while a TK run waits, the point before the run held it on its axis.
+pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context, shift: bool) -> (Vec2, Option<Vec2>) {
     let prompt = app.session.current_prompt();
     let wants_point = prompt.as_ref().is_some_and(cadcraft_engine::pointmod::accepts);
     let base = prompt.as_ref().and_then(|p| p.base);
@@ -149,7 +150,7 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
         if !wants_point {
             app.session.tracking.clear();
         }
-        return raw;
+        return (raw, None);
     }
     let now = ctx.input(|i| i.time);
     let q =
@@ -161,7 +162,7 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
     app.canvas.snap = r.snap;
     app.canvas.track = r.track;
     app.canvas.grid = r.grid;
-    r.point
+    (r.point, r.before_run)
 }
 
 /// Where the crosshair is drawn for the pointer at `hover`: on the grid point snap mode holds the

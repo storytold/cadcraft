@@ -131,6 +131,32 @@ fn a_locked_value_at_tk_shows_the_cursor_where_the_click_goes() {
     assert!(shown.near(got, 1e-9), "shown {shown:?}, clicked {got:?}");
 }
 
+/// With one value locked in Dynamic Input (a distance, an angle, an X), the other follows the
+/// pointer, and Enter ends where the cursor shows.
+#[test]
+fn enter_at_tk_with_one_value_locked_ends_where_the_cursor_shows() {
+    // `9<30`, Tab and the 9 erased leaves the angle locked alone.
+    for (typed, erase_distance) in [("9<", false), ("9<30", true), ("0,", false)] {
+        let mut h = at_tk([-20.0, -20.0], [-30.0, -20.0], 0, "");
+        h.state_mut().session.settings.dynmode = true;
+        hover(&mut h, Vec2::new(15.0, 3.0));
+        h.event(Event::Text(typed.into()));
+        h.run_steps(2);
+        if erase_distance {
+            tab(&mut h);
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(3);
+            assert_eq!(h.state().cmd.buffer, "<30");
+        }
+        let shown = h.state().canvas.cursor.unwrap();
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let got = h.state().session.last_point;
+        assert!(!got.near(Vec2::new(10.0, 0.0), 1e-3), "{typed}: the point went in");
+        assert!(shown.near(got, 1e-9), "{typed}: shown {shown:?}, entered {got:?}");
+    }
+}
+
 /// Three endpoints near 10,0: 10,0 (the nearest to the cursor), 10.03,0 and 9.95,0. Endpoint is
 /// the only running snap, so every candidate is an endpoint.
 fn three_ends() -> Harness<'static, CadApp> {

@@ -174,6 +174,9 @@ pub struct CanvasState {
     pub snap: Option<SnapHit>,
     /// Effective cursor point after snaps/ortho/polar.
     pub cursor: Option<Vec2>,
+    /// While a TK run waits: the cursor last tracked, and the point before the run held it on its
+    /// axis (see [`CanvasState::before_run`]).
+    off_run: Option<(Vec2, Vec2)>,
     /// The polar or object snap tracking path(s) the cursor is on.
     pub track: Option<snap::tracking::Track>,
     /// The grid point snap mode holds the cursor on at a point prompt: where the crosshair is
@@ -265,6 +268,15 @@ pub struct CanvasState {
 type CycleKey = (Option<String>, Option<String>, u64, u64, Vec2, f64);
 
 impl CanvasState {
+    /// The point `shown` was before TK's run held it on its axis: `shown` itself without a run, or
+    /// once something else has moved the cursor since it was tracked.
+    pub(crate) fn before_run(&self, shown: Vec2) -> Vec2 {
+        match self.off_run {
+            Some((tracked, before)) if tracked == shown => before,
+            _ => shown,
+        }
+    }
+
     /// The active MSPACE viewport's contents when they are drawn apart from the layout's list
     /// (see [`VpContent`]): where they are on paper at the viewport's current view, and how many
     /// times they have been built.
@@ -1564,11 +1576,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 /// Dynamic Input value and typed grip dimensions applied (`app.canvas.cursor`, `.snap`, `.track`).
 fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Context, dyn_frame: Option<crate::dyninput::Frame>, shift: bool) {
     if let Some(w) = raw {
-        let mut eff = effective_point(app, w, xf, ctx, shift);
+        let (mut eff, mut off_run) = effective_point(app, w, xf, ctx, shift);
         // A typed snap (`END`) at TK's "Next point" looks for its point under the pointer, not where
         // the run is: a click that misses there must not find another one on the run.
         if app.session.snap_override().is_some_and(|mode| mode != 0) && app.session.tracking_run(w).is_some() {
             eff = w;
+            off_run = None;
             app.canvas.track = None;
         }
         // A locked Dynamic Input value (`40,` or `40<` typed, or a Tab-locked second value) holds the
@@ -1577,7 +1590,9 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
             && let Some(e) = crate::dyninput::parse(&app.cmd.buffer, &f)
             && crate::dyninput::holds_cursor(&e, app.cmd.second_locked())
         {
-            eff = crate::dyninput::constrain(&e, &f, eff, app.cmd.second_locked());
+            // At TK the lock applies to the point before the run holds it, so the free value
+            // follows the pointer.
+            eff = crate::dyninput::constrain(&e, &f, off_run.unwrap_or(eff), app.cmd.second_locked());
             // At TK the click carries the run along its axis, whatever angle is locked.
             if app.session.snap_override().is_none_or(|mode| mode == 0) {
                 eff = on_run(app, eff);
@@ -1593,6 +1608,7 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
             app.canvas.track = None;
         }
         app.canvas.cursor = Some(eff);
+        app.canvas.off_run = off_run.map(|p| (eff, p));
         app.session.cursor = eff;
         app.session.cursor_deferred = app.canvas.snap.and_then(|h| h.deferred);
         // Typed or menu snap overrides (END, NON…) and Tab cycling; a locked Dynamic Input value wins.
