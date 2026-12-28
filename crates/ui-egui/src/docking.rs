@@ -110,10 +110,10 @@ pub type Workspace = craft_behavior::dock::Workspace<Panel>;
 
 /// The version of the saved layout, and of the file or storage key it is saved under. A build
 /// drops the saved keys it does not know, so raise it for a new key too: older builds then write
-/// to a place of their own. Version 5 came with the panel of the Linetype Manager, version 4
-/// with the command line's width, version 3 with the panel of the Text Style Manager. All of
-/// them, and version 2, use the same dock columns and can still be read; older versions used
-/// split frames.
+/// to a place of their own. Version 4 came with the command line's width, version 3 with the
+/// panel of the Text Style Manager. Both, and version 2, use the same dock columns and can still
+/// be read; older versions used split frames.
+/// Version 5 came with the panel of the Linetype Manager and uses the same dock columns.
 pub const LAYOUT_VERSION: u32 = 5;
 
 /// Layouts of older compatible versions can be migrated into the new storage slot.

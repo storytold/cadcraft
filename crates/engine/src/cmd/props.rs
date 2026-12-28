@@ -1446,7 +1446,9 @@ mod tests {
                 let d = s.doc().unwrap();
                 let layer = d.layer("GUIDE").unwrap();
                 assert!(d.linetype(&layer.linetype).is_some(), "{mode}: {restore}");
-                assert!(layer.locked, "unrelated saved settings survive: {mode}: {restore}");
+                // Deleting or purging a layer drops it from the LAYERP copy too, so the new layer keeps its own settings.
+                let locked = !(restore == "layerp" && mode != "wblock");
+                assert_eq!(layer.locked, locked, "unrelated saved settings survive: {mode}: {restore}");
             }
         }
     }
