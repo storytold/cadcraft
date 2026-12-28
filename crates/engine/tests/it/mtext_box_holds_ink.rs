@@ -485,3 +485,50 @@ fn a_long_word_does_not_widen_the_box_to_the_unwrapped_text() {
     let word = the_box(&mtext("mmmmmmmmmm", 1.0, 1, 1.0, false, 0.0));
     assert!((wrapped.width() - word.width()).abs() < 1e-9, "{} against the word's {}", wrapped.width(), word.width());
 }
+
+/// Dynamic columns are as many as the text needs, whatever count the MTEXT stores (1 when CADCraft
+/// makes it): the box holds the ink of them all and reaches no further than a few columns more (#5173).
+#[test]
+fn an_mtext_box_holds_the_dynamic_columns_its_text_needs() {
+    let words = |word: &str, n: usize| format!("{word} ").repeat(n);
+    let inputs = [
+        ("one paragraph", words("word", 60)),
+        ("paragraphs", r"one\Ptwo\Pthree\Pfour\Pfive\Psix\Pseven\Peight\Pnine".to_string()),
+        ("column breaks", r"one\Ntwo\Nthree\Nfour".to_string()),
+        ("tall words", format!("{}{}{}", words("one", 9), words(r"{\H2x;two}", 3), words("six", 30))),
+        ("tall paragraphs", format!(r"{{\H1.5x;Head}}\P{}\P{{\H1.5x;Head}}\P{}", words("one", 20), words("two", 20))),
+        ("line spacing", format!(r"\pxsm2;{}", words("one", 40))),
+        ("space between paragraphs", r"\pxb2,a1;one\Ptwo\Pthree\Pfour\Pfive\Psix".to_string()),
+    ];
+    let heights = [(true, vec![]), (false, vec![4.0, 12.0, 6.0])];
+    let mut failures = Vec::new();
+    for (name, s) in &inputs {
+        for (auto_height, heights) in &heights {
+            for attach in 1u8..=9 {
+                for flow_reversed in [false, true] {
+                    let columns = MTextColumns {
+                        kind: cadcraft_doc::MTextColumnType::Dynamic,
+                        count: 1,
+                        gutter: 2.0,
+                        height: 9.0,
+                        auto_height: *auto_height,
+                        heights: heights.clone(),
+                        flow_reversed,
+                    };
+                    let t = MText { columns: Some(columns), ..mtext(s, 1.0, attach, 1.0, false, 10.0) };
+                    let d = Drawing::default();
+                    let laid = cadcraft_render::layout_mtext_entity(&d, &t).bounds;
+                    let b = the_box(&t);
+                    let tol = 1e-6;
+                    if b.min.x > laid.min.x + tol || b.max.x < laid.max.x - tol {
+                        failures.push(format!("{name}, attach {attach}, heights {heights:?}: box {b:?} misses columns {laid:?}"));
+                    }
+                    if b.width() > laid.width() * 1.5 + 12.0 {
+                        failures.push(format!("{name}, heights {heights:?}: box {} wide, columns {}", b.width(), laid.width()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes:\n{}", failures.len(), failures.join("\n"));
+}
