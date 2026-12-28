@@ -1173,6 +1173,28 @@ fn a_block_of_an_xref_edited_in_place_does_not_open_in_the_block_editor() {
     s.execute("bedit", &json!({ "name": "site|Tree" })).unwrap();
 }
 
+/// Only the block being edited is refused, not another block of the xref whose name differs by case.
+#[test]
+fn a_block_that_differs_by_case_from_the_one_edited_in_place_opens_in_the_block_editor() {
+    hooks();
+    let dir = folder("bedit-case");
+    let mut d = Drawing::new_metric();
+    for name in ["TAG", "tag"] {
+        let mut b = Block::new(name);
+        b.entities.push(Entity::new(d.new_handle(), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 })));
+        d.blocks.insert(name.into(), Arc::new(b));
+    }
+    let h = d.new_handle();
+    d.model.push(Entity::new(h, EntityKind::Insert(insert("tag", Vec3::ZERO))));
+    save(&d, &dir.join("site.dxf"));
+
+    let (mut s, host) = host_with(&dir, "site.dxf", "site");
+    s.execute("refedit", &json!({ "handle": host, "nested": "site|tag" })).unwrap();
+    let err = s.execute("bedit", &json!({ "name": "site|tag" })).unwrap_err().to_string();
+    assert!(err.contains("REFCLOSE"), "{err}");
+    s.execute("bedit", &json!({ "name": "site|TAG" })).unwrap();
+}
+
 /// A symbol of the xref keeps its name while the xref is edited in place: Save wrote the new name
 /// into the file, also on objects the edit left alone. The host's own symbols can be renamed.
 #[test]
@@ -1252,6 +1274,7 @@ fn an_xref_that_shows_something_else_is_not_written_over_its_file() {
         let (mut s, dir, wall, insert) = attached("xref-shows-other");
         let file = dir.join("site.dxf");
         let before = std::fs::read(&file).unwrap();
+        let original: Vec<Handle> = read(&file).model.iter().map(|e| e.handle).collect();
         s.execute("refedit", &json!({ "handle": insert, "nested": nested })).unwrap();
         s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap();
         let d = s.doc_mut().unwrap();
@@ -1279,6 +1302,15 @@ fn an_xref_that_shows_something_else_is_not_written_over_its_file() {
             saved.unwrap();
             let d = read(&file);
             assert!(d.model.len() == 3 && d.entity(wall).is_some());
+            // The reordered objects are saved in their new order, then the new line; none moved.
+            let handles: Vec<Handle> = d.model.iter().map(|e| e.handle).collect();
+            assert_eq!(handles[..2], [original[1], original[0]], "saved in the order of the edited block");
+            let ends = |h: Handle| match &d.entity(h).unwrap().kind {
+                EntityKind::Line(l) => (l.a, l.b),
+                other => panic!("not a line: {other:?}"),
+            };
+            assert_eq!(ends(wall), (Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)));
+            assert_eq!(ends(handles[2]), (Vec3::new(0.0, 20.0, 0.0), Vec3::new(10.0, 20.0, 0.0)));
             continue;
         }
         let err = saved.unwrap_err().to_string();
