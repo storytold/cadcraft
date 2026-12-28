@@ -314,7 +314,10 @@ fn nested_dimension_blocks_are_not_multiplied() {
     let entities: usize = d.blocks.values().map(|b| b.entities.len()).sum();
     assert_eq!(entities, 49, "the definitions are read, not multiplied");
     assert!(
-        d.blocks.values().flat_map(|b| b.entities.iter()).all(|e| matches!(e.kind, EntityKind::Dimension(_)) || matches!(e.kind, EntityKind::Line(_))),
+        d.blocks
+            .values()
+            .flat_map(|b| b.entities.iter())
+            .all(|e| matches!(e.kind, EntityKind::Dimension(_)) || matches!(e.kind, EntityKind::Line(_))),
         "a dimension is the arc-length entity it is, not a kept copy"
     );
     let _ = d.extents(&Space::Model);

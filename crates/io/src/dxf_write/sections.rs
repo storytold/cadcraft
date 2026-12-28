@@ -1535,7 +1535,15 @@ fn dimension_block_definitions(
                 // (edits drop the link, and the screen draws that block): the block is written
                 // as read, so other programs show it as they drew it. A linked block whose
                 // name a layout holds is not reused under it (two definitions would clash):
-                // the dimension takes a fresh generated name instead.
+                // the dimension takes a fresh generated name instead. And a linked block other
+                // objects use the same name of is written as itself anyway: the dimension
+                // keeps it as read under its name, and no second definition of the same
+                // picture is generated.
+                if let Some(b) = dim_plan.shared.get(&e.handle) {
+                    cx.dim_blocks_as_read.insert(e.handle);
+                    cx.dim_blocks.insert(e.handle, b.name.clone());
+                    continue;
+                }
                 let name = if let Some(b) = reused.filter(|b| !taken.contains(&b.name.to_ascii_uppercase())) {
                     if b.entities.is_empty() {
                         let mut fresh = dim_block_entities(d, dm, &e.common.layer, in_paper(d, e));

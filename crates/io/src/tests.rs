@@ -3841,9 +3841,13 @@ fn arc_length_dimension_keeps_its_kind_and_centre_on_roundtrip() {
     al.p15 = Vec3::new(5.0, 5.0, 0.0);
     let h = d.add(&Space::Model, Default::default(), EntityKind::Dimension(al)).unwrap();
     let text = write_dxf(&d);
-    // A standard aligned DIMENSION record (type 1 | 32), so other programs can read it.
+    // Its own entity class, as the bridge and AutoCAD write it: the class is what tells the
+    // reader the dimension measures along its arc, so the record carries the arc-length type
+    // nibble (8 | 32) and the centre in group 15.
+    assert!(text.contains("0\nARC_DIMENSION\n") || text.lines().any(|l| l.trim() == "ARC_DIMENSION"), "{text}");
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    assert!(lines.windows(2).any(|w| w == ["70", "33"]) && !lines.windows(2).any(|w| w == ["70", "40"]), "{text}");
+    assert!(lines.windows(2).any(|w| w == ["70", "40"]) && !lines.windows(2).any(|w| w == ["70", "33"]), "{text}");
+    assert!(lines.windows(2).any(|w| w == ["100", "AcDbArcDimension"]), "{text}");
     let back = read_dxf(text.as_bytes()).unwrap();
     match &back.entity(h).unwrap().kind {
         EntityKind::Dimension(x) => {
@@ -3886,14 +3890,73 @@ fn arc_dimension_entity_reads_as_a_dimension_and_keeps_its_block() {
     assert_eq!(dm.p15, Vec3::new(20.0, 20.0, 0.0), "group 15 is the arc centre");
     assert!(!dm.user_text_pos, "dimtype 40 carries no bit 7");
     // Saving: the block the dimension names is written (regenerated under its name), the
-    // dimtype keeps bit 5 (32), and what comes back is still the arc-length dimension.
+    // dimension stays the ARC_DIMENSION class it came in as — with the arc-length type nibble
+    // and the arc centre in its record — and what comes back is that dimension again.
     let saved = write_dxf(&d);
     assert!(saved.lines().any(|l| l.trim() == "*D477"), "the geometry block is in the file");
-    assert!(saved.lines().zip(saved.lines().skip(1)).any(|(c, v)| c.trim() == "70" && v.trim() == "33"), "dimtype 1 | 32");
+    let record = saved.split("\n0\n").find(|r| r.contains("ARC_DIMENSION")).expect("the saved class is ARC_DIMENSION");
+    assert!(record.contains("AcDbArcDimension"), "the class's own subclass is there");
+    assert!(record.lines().zip(record.lines().skip(1)).any(|(c, v)| c.trim() == "70" && v.trim() == "40"), "dimtype 8 | 32");
+    assert!(record.lines().zip(record.lines().skip(1)).any(|(c, v)| c.trim() == "15" && v.trim() == "20.0"), "the arc centre is in the record");
     let back = read_dxf(saved.as_bytes()).unwrap();
     let EntityKind::Dimension(x) = &back.model.iter().next().unwrap().kind else { panic!("dimension expected") };
     assert!(matches!(x.kind, DimKind::ArcLength));
+    assert_eq!(x.p15, Vec3::new(20.0, 20.0, 0.0), "the centre survives the save");
     assert!(x.block.as_deref().is_some_and(|n| back.block(n).is_some()), "the named block is defined: no dangling reference");
+}
+
+/// A dimension whose picture block other objects use the same name of keeps that block as
+/// read: it is written once, as itself, and the dimension's record names it — no second,
+/// regenerated definition of the same picture is added beside it (a review finding on a
+/// shared `*D` name).
+#[test]
+fn a_dimension_sharing_its_block_with_an_insert_keeps_it_as_read() {
+    let mut d = Drawing::new_metric();
+    let mut b = Block::new("*D9");
+    b.entities.push(Entity {
+        handle: d.new_handle(),
+        common: Common::default(),
+        kind: EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(3.0, 0.0, 0.0) }),
+    });
+    d.blocks.insert("*D9".into(), std::sync::Arc::new(b));
+    // The unchanged dimension still names the block it was read with; an insert uses the same name.
+    let mut dm = dim(DimKind::ArcLength, Vec3::new(0.0, 10.0, 0.0), Vec3::new(10.0, 10.0, 0.0));
+    dm.block = Some("*D9".into());
+    dm.measurement = 42.0;
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "*D9".into(), ..Default::default() })).unwrap();
+    let text = write_dxf(&d).replace("\r\n", "\n");
+    // The picture block is there once, as read; no fresh generated definition of it beside it.
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let block_names: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| **l == "BLOCK")
+        .filter_map(|(i, _)| lines[i..].iter().zip(lines[i + 1..].iter()).find(|(c, _)| **c == "2").map(|(_, v)| *v))
+        .collect();
+    let dim_block_names: Vec<&str> = block_names.iter().filter(|n| n.starts_with("*D")).copied().collect();
+    assert_eq!(dim_block_names, ["*D9"], "{block_names:?}");
+    // The dimension's record names the shared block, and keeps its as-read measurement.
+    // The record runs from its type line to the next group-code "0" (codes sit at even offsets
+    // from the record's start, so a layer value of "0" is not mistaken for a boundary).
+    let start = lines.iter().position(|l| *l == "ARC_DIMENSION").expect("the arc-length dimension record");
+    const TYPES: [&str; 6] = ["SECTION", "ENDSEC", "ARC_DIMENSION", "DIMENSION", "INSERT", "ENDBLK"];
+    let end = (1..)
+        .map(|k| start + k)
+        .take_while(|i| *i + 1 < lines.len())
+        .find(|i| lines[*i] == "0" && TYPES.contains(&lines[i + 1]))
+        .unwrap_or(lines.len());
+    let record = lines[start..end].join(
+        "
+",
+    );
+    assert!(record.lines().zip(record.lines().skip(1)).any(|(c, v)| c.trim() == "2" && v.trim() == "*D9"), "{record}");
+    assert!(record.lines().zip(record.lines().skip(1)).any(|(c, v)| c.trim() == "42" && v.trim() == "42.0"), "{record}");
+    // And the file reads back whole: the dimension still names the block the insert uses.
+    let back = read_dxf(text.as_bytes()).unwrap();
+    let EntityKind::Dimension(x) = &back.model.iter().next().unwrap().kind else { panic!("dimension expected") };
+    assert_eq!(x.block.as_deref(), Some("*D9"));
+    assert!(back.block("*D9").is_some_and(|b| b.entities.len() == 1), "the read block is written as read");
 }
 
 /// Two gradient hatches (true colours, shifted, rotated; index colours, centered) and a plain
@@ -6965,3 +7028,4 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
     // The save clears a number that one of its records has, and only such a number.
     let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
     assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
+}

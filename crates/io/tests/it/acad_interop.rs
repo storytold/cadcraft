@@ -406,7 +406,7 @@ fn negative_dimlfac_on_a_later_layout_writes_paper_space_values() {
 /// Group 11 (the text midpoint) in CADCraft's direct DXF output.
 fn text_midpoint_dxf(d: &Drawing) -> (f64, f64) {
     let t = tags(&write_dxf(d));
-    let dim = t.iter().position(|(c, v)| *c == 0 && v == "DIMENSION").unwrap();
+    let dim = t.iter().position(|(c, v)| *c == 0 && v.ends_with("DIMENSION")).unwrap();
     let group = |code: i32| t[dim..].iter().find(|(c, _)| *c == code).unwrap().1.parse::<f64>().unwrap();
     (group(11), group(21))
 }
@@ -414,7 +414,7 @@ fn text_midpoint_dxf(d: &Drawing) -> (f64, f64) {
 /// Group 42 in CADCraft's direct DXF output.
 fn stored_measurement_dxf(d: &Drawing) -> f64 {
     let t = tags(&write_dxf(d));
-    let dim = t.iter().position(|(c, v)| *c == 0 && v == "DIMENSION").unwrap();
+    let dim = t.iter().position(|(c, v)| *c == 0 && v.ends_with("DIMENSION")).unwrap();
     t[dim..].iter().find(|(c, _)| *c == 42).unwrap().1.parse().unwrap()
 }
 

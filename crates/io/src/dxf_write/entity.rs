@@ -483,7 +483,11 @@ pub(super) fn seqend_record(w: &mut W, e: &Entity) {
 
 fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Dimension(dm) = &e.kind {
-        w.s(0, "DIMENSION");
+        // An arc-length dimension writes as its own entity class, as the DWG bridge and AutoCAD
+        // write it: the class is what fixes the kind at arc length — the same geometry in a
+        // plain DIMENSION record reads back as the chord length it spans (#1166).
+        let is_arc = matches!(dm.kind, DimKind::ArcLength);
+        w.s(0, if is_arc { "ARC_DIMENSION" } else { "DIMENSION" });
         common_x(w, e, owner, paper, "AcDbDimension", cx.assoc.get(&e.handle));
         // What a negative DIMLFAC does follows the dimension's own space, as in its *D block;
         // `paper` is false for the entities of later layouts, written inside their blocks.
@@ -521,8 +525,9 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             DimKind::Radius => 4,
             DimKind::Angular3P => 5,
             DimKind::Ordinate { x_type } => 6 | if x_type { 64 } else { 0 },
-            // Written as aligned, marked by CADCraft xdata (see `dim_xdata`).
-            DimKind::ArcLength => 1,
+            // The arc-length type nibble: with the class, what says the dimension measures
+            // along its arc.
+            DimKind::ArcLength => 8,
         };
         w.i(70, ty | 32 | if dm.user_text_pos { 128 } else { 0 });
         // The actual measurement (read-only in DXF): AutoLISP's entget shows it. Linear
@@ -554,6 +559,12 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
                 w.p(14, dm.p14);
                 if matches!(dm.kind, DimKind::Aligned) {
                     oblique_52(w, dm, (dm.p14.xy() - dm.p13.xy()).angle());
+                }
+                // The arc-length class's own subclass data: group 15 is the arc centre, in the
+                // drawing's own coordinates — where the measurement runs along the arc between.
+                if is_arc {
+                    w.s(100, "AcDbArcDimension");
+                    w.p(15, dm.p15);
                 }
             }
             DimKind::Radius => {

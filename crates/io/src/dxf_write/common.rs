@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 
 use super::ctx::{AssocObj, Ctx};
 use super::{
-    Attrib, Block, Color, Common, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, HashMap, Lineweight, MText, Text,
-    Transparency, VAlign, Vec3, Version, W, dxf_ext,
+    Attrib, Block, Color, Common, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, HashMap, Lineweight, MText, Text, Transparency,
+    VAlign, Vec3, Version, W, dxf_ext,
 };
 
 /// The most ATTDEF tags the definition indexes on one thread hold in all (a block with none
@@ -184,9 +184,8 @@ pub(super) fn dstyle_xdata(w: &mut W, overrides: &serde_json::Map<String, serde_
 pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx) {
     dstyle_xdata(w, &dm.overrides, cx);
     let mut ours = Vec::new();
-    if matches!(dm.kind, DimKind::ArcLength) {
-        ours.extend(dxf_ext::arclen_xdata(dm.p15));
-    }
+    // An arc-length dimension needs no centre xdata: it writes as an ARC_DIMENSION, whose
+    // record carries the arc centre in group 15.
     if !dm.assoc.is_empty() {
         ours.extend(dxf_ext::assoc_xdata(&dm.assoc));
     }
