@@ -112,6 +112,18 @@ fn units(s: &str) -> Option<f64> {
 }
 
 impl ParaProps {
+    /// Without a paragraph override, the attachment column sets the line alignment.
+    fn alignment(&self, attachment_column: u8) -> ParaAlign {
+        match self.align {
+            ParaAlign::Default => match attachment_column {
+                1 => ParaAlign::Center,
+                2 => ParaAlign::Right,
+                _ => ParaAlign::Left,
+            },
+            alignment => alignment,
+        }
+    }
+
     /// Apply one `\p` argument (`xi-3,l3,t3`, `qc`, `t2,c4,r6`, `tz` …) on top of these
     /// properties. Unknown items are ignored.
     pub fn apply(&mut self, arg: &str) {
@@ -766,10 +778,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
         let col_x = box_x0 + slot as f64 * (col_w + gutter);
         let right_edge = col_w - pp.right;
         let free = right_edge - line.width;
-        let align = match pp.align {
-            ParaAlign::Default => [ParaAlign::Left, ParaAlign::Center, ParaAlign::Right].get(usize::from(acol)).copied().unwrap_or_default(),
-            alignment => alignment,
-        };
+        let align = pp.alignment(acol);
         let spread =
             width > 0.0 && line.gaps > 0 && free > 0.0 && (align == ParaAlign::Distributed || (align == ParaAlign::Justify && !line.para_end));
         let (shift, per_gap) = match align {
