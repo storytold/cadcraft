@@ -15,7 +15,7 @@
 //! engine's refusal, which says how to save anyway.
 
 use egui::{RichText, vec2};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use cadcraft_engine::cmd::file::on_disk;
 use cadcraft_engine::disk_stamp::OnDisk;
@@ -67,6 +67,8 @@ impl CadApp {
     /// Hold a user's save of the active drawing to `path` if the file there changed on disk (or
     /// can't be read to tell), and ask. Returns whether it was held.
     pub fn hold_changed_save(&mut self, path: &str, save: Save) -> bool {
+        // A file still being written here is not another program's change.
+        self.session.finish_save();
         let Ok(uid) = self.session.state().map(|st| st.uid) else { return false };
         let unchecked = match on_disk(&self.session, path) {
             OnDisk::Same => return false,
@@ -97,12 +99,12 @@ impl CadApp {
                         if !self.still_saved_to(&path) || self.hold_lossy_save() {
                             return;
                         }
-                        self.run("qsave", json!({ "overwrite": true }))
+                        self.user_save_now(true)
                     }
                     // SAVEAS names its file: Overwrite writes there and nowhere else.
                     Save::SaveAs(mut params) => {
                         params["overwrite"] = Value::Bool(true);
-                        self.run("saveas", params)
+                        self.user_save("saveas", &params)
                     }
                 };
             }
