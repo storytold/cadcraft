@@ -356,3 +356,27 @@ fn a_non_window_plot_keeps_layers_outside_the_page() {
     let marks = crate::pdf_read::drawn(doc.content()).iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).count();
     assert_eq!(marks, 4, "both lines are still written");
 }
+
+/// A page that finds no PDF layers of its own (`layers` off for that sheet) in a file that draws
+/// its off layers: an off layer an earlier window page left out has no group, so the page leaves
+/// its marks out rather than writing them where they show at open (#4293).
+#[test]
+fn a_page_without_layers_leaves_out_an_off_layer_no_earlier_page_grouped() {
+    let mut d = Drawing::new_metric();
+    d.layers.push(Layer { name: "Off".into(), on: false, ..Layer::default() });
+    let line = |a: (f64, f64), b: (f64, f64)| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
+    d.add(&Space::Model, Common::default(), line((210.0, 210.0), (250.0, 210.0))).unwrap();
+    d.add(&Space::Model, Common::default(), line((10.0, 20.0), (50.0, 20.0))).unwrap();
+    d.add(&Space::Model, Common { layer: "Off".into(), ..Common::default() }, line((10.0, 50.0), (50.0, 50.0))).unwrap();
+    let page = |window: serde_json::Value, layers: bool| {
+        let o = json!({"compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": window, "layers": layers});
+        (Space::Model, cadcraft_io::PdfOptions::from_json(&o))
+    };
+    // The first window shows none of the off layer's line; the second shows it, without layers.
+    let items = [page(json!([[200, 200], [260, 300]]), true), page(json!([[0, 0], [60, 100]]), false)];
+    let file = cadcraft_io::PdfOptions { compress: false, include_off_layers: true, ..cadcraft_io::PdfOptions::default() };
+    let doc = crate::pdf_read::read(&cadcraft_io::pdf::pdf_items(&d, &items, &file).unwrap());
+    assert!(doc.ocgs.iter().all(|g| g.name != "Off"), "the culled off layer got a group");
+    let second = crate::pdf_read::drawn(&doc.pages[1].content).iter().filter(|o| o.op == "m").count();
+    assert_eq!(second, 1, "the off layer's line is written ungrouped, visible at open: {}", doc.pages[1].content);
+}

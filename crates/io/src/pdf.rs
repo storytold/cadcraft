@@ -561,14 +561,9 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         let mut undashed = 0usize;
         for (s, po) in items {
             let mut page = sheet(drawn, s, po)?;
-            page.plan(drawn, po, &fonts, &std::collections::HashSet::new());
-            let doc = writer.document_mut();
-            // Groups are added to the document, so they must exist before the page starts.
-            groups.add(doc, d, &page.layers);
-            // Why: when the layer cap is spent, a layer that starts hidden and gets no group is
-            // skipped by `marks`; planning must know that so it does not spend the probe's font
-            // budget on glyphs the writer will skip (#4293).
-            let skipped_layers: std::collections::HashSet<u32> = if groups.ids.len() >= MAX_LAYERS {
+            // Layers that start hidden and have no group: `marks` leaves their marks out, so
+            // planning must know it too and not spend the probe's font budget on their glyphs.
+            let ungrouped_off = |groups: &Groups| -> std::collections::HashSet<u32> {
                 d.layers
                     .iter()
                     .enumerate()
@@ -577,9 +572,19 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
                         (!l.on && !groups.ids.contains_key(&id)).then_some(id)
                     })
                     .collect()
-            } else {
-                std::collections::HashSet::new()
             };
+            // Why: a page that finds no PDF layers of its own (`po.layers` off) can only use the
+            // groups earlier pages made. An off layer without one is not written: unmarked, its
+            // marks would show at open although the layer starts hidden (#4293).
+            let first_skip = if o.layers && o.include_off_layers && !po.layers { ungrouped_off(&groups) } else { std::collections::HashSet::new() };
+            page.plan(drawn, po, &fonts, &first_skip);
+            let doc = writer.document_mut();
+            // Groups are added to the document, so they must exist before the page starts.
+            groups.add(doc, d, &page.layers);
+            // Why: when the layer cap is spent, a layer that starts hidden and gets no group is
+            // skipped by `marks`; planning must know that so it does not spend the probe's font
+            // budget on glyphs the writer will skip (#4293).
+            let skipped_layers = if groups.ids.len() >= MAX_LAYERS { ungrouped_off(&groups) } else { std::collections::HashSet::new() };
             if !skipped_layers.is_empty() {
                 page.plan(drawn, po, &fonts, &skipped_layers);
                 // Planning may reveal new visible layers; give them groups before writing too.
@@ -587,8 +592,10 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
             }
             // Link areas come from marks that actually emit inside the window: a culled mark
             // must not leave an invisible clickable rectangle (its 2 pt padding would otherwise
-            // reach into the plot area). Once the budget is spent no link is built for later pages.
-            if annotations_left > 0 {
+            // reach into the plot area). Once the budget is spent no link is built for later pages,
+            // nor for a page `write_page` turns onto portrait media: it writes no annotations, so
+            // they must not spend the file's budget.
+            if annotations_left > 0 && !turned_page(page.media, o.portrait_media) {
                 page.links = link_annotations(&page.list, &page.map, &page.clip_pt, page.clip_poly.as_deref(), &links, &page.visible);
                 // Only targets `write_page` accepts count against the budget.
                 page.links.retain(|(_, url)| uri(url).is_some());
@@ -1165,6 +1172,12 @@ fn circle_path(x: f32, y: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
+/// Whether a sheet of `media` size (points) goes on a turned page: a landscape sheet on
+/// `portrait_media`. The page is written in `f32`, so the sides compare as the writer sees them.
+fn turned_page(media: Vec2, portrait_media: bool) -> bool {
+    portrait_media && media.x as f32 > media.y as f32
+}
+
 /// Write one sheet as a page: its size, label, link annotations and marks. With
 /// `portrait_media`, a landscape sheet goes on a page of the paper's portrait size, turned a
 /// quarter turn counterclockwise (the sheet's bottom edge up the page's right edge), for
@@ -1186,7 +1199,7 @@ fn write_page(
         None => None,
     };
     let (w, h) = (p.media.x as f32, p.media.y as f32);
-    let turned = portrait_media && w > h;
+    let turned = turned_page(p.media, portrait_media);
     let (pw, ph) = if turned { (h, w) } else { (w, h) };
     let label = PageLabel::new(None, Some(p.label.chars().take(MAX_TEXT).collect()), None);
     let settings = PageSettings::from_wh(pw, ph).ok_or_else(|| IoError::Format("the sheet has no area".into()))?.with_page_label(label);
