@@ -902,7 +902,7 @@ fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, label: O
     if editing(ui, id, &resp) {
         // Until something is typed the field follows `value`, or leaving it would write back what an
         // undo had changed.
-        if was_typed || resp.response.changed() {
+        if was_typed || resp.events.value().is_some() {
             ui.data_mut(|d| d.insert_temp(id, buf));
         }
     } else {
@@ -982,9 +982,10 @@ mod tests {
         frame(&ctx, true, vec![]);
         use craft::ui::runtime::focus::{self, FocusTarget};
         assert!(focus::request(&ctx, FocusTarget::Id(id.with("te"))));
-        frame(&ctx, true, vec![egui::Event::Text("+2".into())]);
-        frame(&ctx, false, vec![egui::Event::WindowFocused(false)]);
-        frame(&ctx, true, vec![egui::Event::WindowFocused(true)]);
+        assert_eq!(frame(&ctx, true, vec![egui::Event::Text("+2".into())]), None);
+        assert_eq!(ctx.data_mut(|d| d.get_temp::<String>(id)).as_deref(), Some("1+2"));
+        assert_eq!(frame(&ctx, false, vec![egui::Event::WindowFocused(false)]), None);
+        assert_eq!(frame(&ctx, true, vec![egui::Event::WindowFocused(true)]), None);
         assert_eq!(ctx.data_mut(|d| d.get_temp::<String>(id)).as_deref(), Some("1+2"));
         let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         assert_eq!(frame(&ctx, true, vec![enter]).as_deref(), Some("1+2"));
