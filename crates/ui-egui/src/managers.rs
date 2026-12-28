@@ -6,8 +6,6 @@
 //! the command. The dialogs read the drawing and change it only through the same commands
 //! (`app.run`), so every change is undoable and scriptable.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use egui::{RichText, Sense, Stroke, vec2};
 use serde_json::{Value, json};
 
@@ -64,7 +62,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "vports.named" => "namedvports",
         // Export to PDF offers the same settings before it asks for the file.
         "plot" | "print" | "exportpdf" => {
-            PLOT_GEN.fetch_add(1, Ordering::Relaxed);
+            app.plot_generation = app.plot_generation.wrapping_add(1);
             plot_dialog(id == "exportpdf")
         }
         _ => return None,
@@ -1232,9 +1230,6 @@ fn turn(page: &mut cadcraft_doc::PageSetup, landscape: bool) {
 
 // ---------- Plot ----------
 
-/// Bumped each time PLOT opens its dialog, so it starts again from the page setup.
-static PLOT_GEN: AtomicU32 = AtomicU32::new(0);
-
 /// Set while PLOTWINDOW picks the Plot dialog's window ("Window <").
 const PICKING_WINDOW: &str = "plot_picking_window";
 /// Set by Print... in a preview opened from the Plot dialog: plot as soon as the dialog is back.
@@ -1591,7 +1586,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
     let mut layouts: Vec<(u32, String)> = d.layouts.iter().map(|l| (l.tab_order, l.name.clone())).collect();
     layouts.sort_by_key(|l| l.0);
     targets.extend(layouts.into_iter().map(|l| l.1));
-    let generation = PLOT_GEN.load(Ordering::Relaxed);
+    let generation = app.plot_generation;
     // A state whose target layout was deleted is kept: `sync_sheets` drops only that sheet.
     let kept = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && s.uid == uid && s.export == export);
     // Print... from a preview belongs to the dialog it was opened from: a dialog opened afresh
@@ -2362,25 +2357,17 @@ mod plot_dialog_tests {
         };
         let services = crate::Services { pick_save: Some(Box::new(pick)), ..Default::default() };
         let mut app = CadApp::new(Session::new(), services);
-        // Again if a test running beside this one opened a Plot dialog meanwhile: that opens this
-        // one afresh, which drops the Print....
-        loop {
-            let opened = PLOT_GEN.load(Ordering::Relaxed);
-            plot_frame(&mut app, &ctx);
-            let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
-            (st.sheets, st.target) = (vec!["Model".into(), "Layout1".into()], "Layout1".into());
-            st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
-            // The image takes the sheet's saved setup too, its scale and margins among it.
-            let mut shown = preview_params(&st, 100.0);
-            shown.as_object_mut().unwrap().retain(|k, _| k != "output" && k != "resolution");
-            assert_eq!(shown, sheets_params(&["Layout1".into()]));
-            set_temp(&ctx, "plot_state", st);
-            set_flag(&ctx, PLOT_NOW, true);
-            plot_frame(&mut app, &ctx);
-            if PLOT_GEN.load(Ordering::Relaxed) == opened {
-                break;
-            }
-        }
+        plot_frame(&mut app, &ctx);
+        let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+        (st.sheets, st.target) = (vec!["Model".into(), "Layout1".into()], "Layout1".into());
+        st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
+        // The image takes the sheet's saved setup too, its scale and margins among it.
+        let mut shown = preview_params(&st, 100.0);
+        shown.as_object_mut().unwrap().retain(|k, _| k != "output" && k != "resolution");
+        assert_eq!(shown, sheets_params(&["Layout1".into()]));
+        set_temp(&ctx, "plot_state", st);
+        set_flag(&ctx, PLOT_NOW, true);
+        plot_frame(&mut app, &ctx);
         assert!(asked.borrow().contains("Layout1"), "{asked:?}");
         // A layout deleted since the preview showed it is not printed as another sheet.
         asked.borrow_mut().clear();
@@ -2400,31 +2387,24 @@ mod plot_dialog_tests {
             app.run("layout.new", json!({ "name": format!("Layout{n}") })).unwrap();
         }
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
-        // Again if a test running beside this one opened a Plot dialog meanwhile: that opens this
-        // one afresh, with one sheet ticked.
-        let dialog = loop {
-            let opened = PLOT_GEN.load(Ordering::Relaxed);
-            let one = egui::Context::default();
-            crate::framework::install_headless(&one);
-            plot_frame(&mut app, &one);
-            let mut st = temp::<PlotState>(&one, "plot_state").unwrap();
-            st.sheets = (1..=40).map(|n| format!("Layout{n}")).collect();
-            st.target = "Layout1".into();
-            // Its first frame has them ticked, so it shows the list of sheets open.
-            let ctx = egui::Context::default();
-            crate::framework::install_headless(&ctx);
-            set_temp(&ctx, "plot_state", st);
-            for _ in 0..4 {
-                let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
-                let mut out = ctx.run_ui(input, |ui| {
-                    plot(&mut app, ui.ctx(), &mut true, false);
-                });
-                out.textures_delta.clear();
-            }
-            if PLOT_GEN.load(Ordering::Relaxed) == opened {
-                break ctx.memory(|m| m.area_rect(egui::Id::unique("Plot"))).unwrap();
-            }
-        };
+        let one = egui::Context::default();
+        crate::framework::install_headless(&one);
+        plot_frame(&mut app, &one);
+        let mut st = temp::<PlotState>(&one, "plot_state").unwrap();
+        st.sheets = (1..=40).map(|n| format!("Layout{n}")).collect();
+        st.target = "Layout1".into();
+        // Its first frame has them ticked, so it shows the list of sheets open.
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        set_temp(&ctx, "plot_state", st);
+        for _ in 0..4 {
+            let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                plot(&mut app, ui.ctx(), &mut true, false);
+            });
+            out.textures_delta.clear();
+        }
+        let dialog = ctx.memory(|m| m.area_rect(egui::Id::unique("Plot"))).unwrap();
         assert!(dialog.top() >= window.top() && dialog.bottom() <= window.bottom(), "{dialog:?}");
     }
 
