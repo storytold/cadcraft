@@ -860,7 +860,8 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
         // drawn past the first or the last one as it is past a single one.
         let left = (-anchor * t.width - x0).max(0.0);
         let right = (x1 - (1.0 - anchor) * t.width).max(0.0);
-        // Dynamic columns are as many as the text needs, whatever count is stored: MTEXT stores 1.
+        // A DXF can give the actual count. The JSON and interactive defaults (1 and 2) can
+        // fall short, so keep the stored count as a minimum and allow the text to fill more.
         w = c.width_of(columns.max(usize::from(c.count)), t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
         (rise, fall) = (0.0, 0.0);

@@ -486,8 +486,8 @@ fn a_long_word_does_not_widen_the_box_to_the_unwrapped_text() {
     assert!((wrapped.width() - word.width()).abs() < 1e-9, "{} against the word's {}", wrapped.width(), word.width());
 }
 
-/// Dynamic columns are as many as the text needs, whatever count the MTEXT stores (1 when CADCraft
-/// makes it): the box holds the ink of them all and reaches no further than a few columns more (#5173).
+/// Dynamic columns can outgrow the stored count (1 by default in JSON, 2 in the interactive
+/// command). The box covers the layout in both axes without adding many extra columns (#5173).
 #[test]
 fn an_mtext_box_holds_the_dynamic_columns_its_text_needs() {
     let words = |word: &str, n: usize| format!("{word} ").repeat(n);
@@ -519,8 +519,7 @@ fn an_mtext_box_holds_the_dynamic_columns_its_text_needs() {
                     let d = Drawing::default();
                     let laid = cadcraft_render::layout_mtext_entity(&d, &t).bounds;
                     let b = the_box(&t);
-                    let tol = 1e-6;
-                    if b.min.x > laid.min.x + tol || b.max.x < laid.max.x - tol {
+                    if !b.expand(1e-6).contains_box(&laid) {
                         failures.push(format!("{name}, attach {attach}, heights {heights:?}: box {b:?} misses columns {laid:?}"));
                     }
                     if b.width() > laid.width() * 1.5 + 12.0 {
@@ -531,4 +530,36 @@ fn an_mtext_box_holds_the_dynamic_columns_its_text_needs() {
         }
     }
     assert!(failures.is_empty(), "{} boxes:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A count from the total width and a default count with one tall heading. With a word per
+/// line the only extra width should be for the word overhanging the column. When several words
+/// share a line, allow for them to wrap differently in the estimate.
+#[test]
+fn dynamic_columns_do_not_double_the_drawn_width() {
+    let heading = |len, n| format!(r"{{\H2x;AAA}} \H0.1x;{}", format!("{} ", "A".repeat(len)).repeat(n));
+    let inputs = [
+        ("accents", "ééééé ".repeat(40), 4, 10.0, 9.0, 1),
+        ("heading", heading(60, 60), 2, 5.0, 3.0, 1),
+        ("heading with paired words", heading(23, 120), 2, 5.0, 3.0, 3),
+    ];
+    let mut failures = Vec::new();
+    for (name, text, count, width, height, limit) in inputs {
+        let columns = MTextColumns {
+            kind: cadcraft_doc::MTextColumnType::Dynamic,
+            count,
+            gutter: 2.0,
+            height,
+            auto_height: true,
+            heights: vec![],
+            flow_reversed: false,
+        };
+        let t = MText { columns: Some(columns), ..mtext(&text, 1.0, 1, 1.0, false, width) };
+        let layout = cadcraft_render::layout_mtext_entity(&Drawing::default(), &t);
+        let b = the_box(&t);
+        if !b.expand(1e-6).contains_box(&layout.bounds) || b.width() >= layout.bounds.width() + f64::from(limit) * (width + 2.0) {
+            failures.push(format!("{name}: box {} wide, layout {} in {} columns", b.width(), layout.bounds.width(), layout.column_bounds.len()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

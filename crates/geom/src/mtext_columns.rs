@@ -36,8 +36,6 @@ struct Place {
 pub(crate) struct ColumnFlow<'a> {
     /// The height of each column; the last one repeats. Empty: the text has no such columns.
     heights: &'a [f64],
-    /// The height of the lowest column.
-    lowest: f64,
     base: f64,
     spacing: LineSpacing,
     at: Place,
@@ -48,9 +46,12 @@ pub(crate) struct ColumnFlow<'a> {
 
 impl<'a> ColumnFlow<'a> {
     pub fn new(heights: &'a [f64], base: f64, spacing: LineSpacing) -> Self {
-        let lowest = heights.iter().copied().fold(f64::INFINITY, f64::min);
         let at = Place { column: 0, filled: 0.0, empty: true };
-        Self { heights, lowest, base, spacing, at, started: false, force: false }
+        Self { heights, base, spacing, at, started: false, force: false }
+    }
+
+    pub fn is_dynamic(&self) -> bool {
+        !self.heights.is_empty()
     }
 
     /// The columns the text so far takes.
@@ -75,7 +76,7 @@ impl<'a> ColumnFlow<'a> {
 
     /// Flow a paragraph on, given the tallest two words of each of its lines.
     pub fn paragraph(&mut self, words: &[f64], own: ParagraphSpacing) {
-        if self.heights.is_empty() {
+        if !self.is_dynamic() {
             return;
         }
         if std::mem::take(&mut self.force) && !self.at.empty && self.at.column + 1 < MAX_COLUMNS {
@@ -93,35 +94,48 @@ impl<'a> ColumnFlow<'a> {
         for line in 0..words.len() / 2 {
             end = self.put(end, tallest, pitch(tallest) + if line == 0 { before } else { 0.0 });
         }
-        if words.iter().step_by(2).any(|own| *own < tallest)
-            && let Some(mixed) = self.mixed(words, before, |height| pitch(height).max(height))
-            && (mixed.column, mixed.filled) < (end.column, end.filled)
-        {
-            end = mixed;
+        if words.iter().step_by(2).any(|own| *own < tallest) {
+            let mixed = self.mixed(words, before, |height| pitch(height).max(height));
+            if (mixed.column, mixed.filled) < (end.column, end.filled) {
+                end = mixed;
+            }
         }
         end.filled += own.after * self.base;
         self.at = end;
     }
 
-    /// The furthest a paragraph of lines of several heights can reach, wherever its tall words are:
-    /// a line goes to the next column only when it does not fit, so each column left behind is
-    /// filled but for less than the tallest line. `None` when a column holds no more than that line.
-    fn mixed(&self, words: &[f64], before: f64, cost: impl Fn(f64) -> f64) -> Option<Place> {
+    /// Bound the space taken when words can regroup into fewer lines. Each line costs at most
+    /// the greater of its pitch and its height (the first line in a column).
+    fn mixed(&self, words: &[f64], before: f64, cost: impl Fn(f64) -> f64) -> Place {
+        let mut at = self.at;
+        at.filled += before;
+        // With one word per counted line, the heights drawn are a subsequence in the same order.
+        // Keeping every word can only move the end further, since its cost covers its height.
+        if words.iter().skip(1).step_by(2).all(|h| *h == 0.0) {
+            for &height in words.iter().step_by(2) {
+                at = self.put(at, height, cost(height));
+            }
+            return at;
+        }
+
+        // A counted line's words can span two drawn lines. Take the tallest possible set of
+        // line heights, as in Lines::regrouped.
         let mut words = words.to_vec();
         words.sort_unstable_by(|a, b| b.total_cmp(a));
-        let least = self.lowest - (before + cost(*words.first()?));
-        // Drawn words are no wider than counted: a counted line's words are on at most two lines.
-        let filled = self.at.filled + before + words.iter().take(words.len() / 2).map(|height| cost(*height)).sum::<f64>();
-        if self.room(self.at.column).is_some_and(|room| filled <= room) {
-            return Some(Place { filled, empty: false, ..self.at });
+        words.truncate(words.len() / 2);
+        at.empty = false;
+        at.filled += words.iter().copied().map(cost).sum::<f64>();
+        // The filled part plus the step that did not fit exceeds the column height. Subtract
+        // that height and count the line again at the top of the next column. Each break uses
+        // a different line, so k breaks can add back at most the k tallest heights.
+        for height in words {
+            let Some(room) = self.room(at.column) else { break };
+            if at.filled <= room || at.column + 1 >= MAX_COLUMNS {
+                break;
+            }
+            at.filled = at.filled - room + height;
+            at.column += 1;
         }
-        if !(least > 0.0 && least.is_finite()) {
-            return None;
-        }
-        let mut at = Place { filled, empty: false, ..self.at };
-        while at.filled > least && at.column + 1 < MAX_COLUMNS {
-            at = Place { column: at.column + 1, filled: at.filled - least, empty: false };
-        }
-        Some(at)
+        at
     }
 }

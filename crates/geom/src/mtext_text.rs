@@ -180,6 +180,12 @@ pub fn wrap_advance(c: char) -> Option<f64> {
         'a'..='l' | 'n'..='v' | 'x'..='z' | '"' | '*' | '^' | '_' | '?' => 0.9,
         'M' | 'W' | '%' | '&' | '+' | '-' | '<' | '=' | '>' | '@' | '~' => 1.2,
         'A'..='Z' | '0'..='9' | 'w' | '#' | '$' | '/' => 1.0,
+        // The stroke font draws Latin accents with the spacing of the base letter.
+        'Ì'..='Ï' | 'ì'..='ï' => 0.6,
+        'à'..='å' | 'ç'..='ë' | 'ñ'..='ö' | 'ø'..='ý' | 'ÿ' => 0.9,
+        'À'..='Å' | 'Ç'..='Ë' | 'Ñ'..='Ö' | 'Ø'..='Ý' | 'Ÿ' => 1.0,
+        // Greek and Cyrillic use a fallback glyph, like a digit when no font supplies one.
+        '\u{0370}'..='\u{052f}' if c.is_alphabetic() => 1.0,
         _ => return None,
     })
 }
@@ -597,6 +603,12 @@ impl Lines<'_> {
         }
     }
 
+    /// Keep the widest-glyph allowance for non-ASCII text outside dynamic columns. Here an
+    /// extra wrap can add a whole column to the box.
+    fn wrap_width(&self, c: char) -> f64 {
+        if c.is_ascii() || self.columns.is_dynamic() { wrap_advance(c).unwrap_or(self.advance) } else { self.advance }
+    }
+
     /// The character `c` (`None`: not one that is measured) at `height` and width `factor`.
     fn word_char(&mut self, c: Option<char>, height: f64, factor: f64) {
         if let Some(space) = self.pending_space.take() {
@@ -608,7 +620,7 @@ impl Lines<'_> {
             }
         }
         self.widen(height * factor * self.advance);
-        self.wrap.word += height * factor * c.and_then(wrap_advance).unwrap_or(self.advance);
+        self.wrap.word += height * factor * c.map_or(self.advance, |c| self.wrap_width(c));
         self.wrap.gap = height * factor * CHAR_GAP;
         self.wrap.word_tallest = self.wrap.word_tallest.max(height);
         self.tallest = self.tallest.max(height);
@@ -840,7 +852,7 @@ fn formatted_mtext(s: &str, setting: &MTextSetting<'_>) -> Walked {
                 // Where the lines are wrapped, the two texts take their own room, at the stack's scale.
                 let (upper, lower, separator) = split_stack(raw);
                 let separator = separator.unwrap_or('/');
-                let [upper, lower] = [&upper, &lower].map(|text| text.chars().map(|c| wrap_advance(c).unwrap_or(advance)).sum::<f64>());
+                let [upper, lower] = [&upper, &lower].map(|text| text.chars().map(|c| lines.wrap_width(c)).sum::<f64>());
                 let room = if separator == '#' { upper + lower } else { upper.max(lower) };
                 lines.wrap.word = word + room * STACK_SCALE * format.height * format.factor;
                 lines.stack(format, separator);
