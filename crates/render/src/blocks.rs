@@ -5,7 +5,7 @@ use cadcraft_doc::TagKey;
 use super::draw::{claim_layer, common_layer, entity, named_layer};
 use super::props::{resolve, resolve_common, transparency};
 use super::text_entity::{mtext, place_text_entity};
-use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
+use super::{Bounds2, Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
 
 pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
     let layer = if e.common.layer == "0" { ctx.block_layer.clone() } else { Some(e.common.layer.clone()) };
@@ -234,17 +234,63 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
     // What the reference drew so far (its clip frame) is on its layer, before clipped attributes
     // are appended after it with layers of their own.
     claim_layer(b, ctx, || common_layer(ctx, &e.common));
-    // Attributes are cut by the reference's clip too.
-    let attr_clip = ctx.d.block(&ins.block).and_then(|blk| xclip_region(ins, &ctx.xf.then_before(ins.transform(blk.base.xy()))));
-    let mut part = attr_clip.as_ref().map(|_| b.part());
-    attributes(part.as_mut().unwrap_or(&mut *b), ctx, e, ins, rgb, own);
-    if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
-        b.list.truncated |= part.list.truncated;
-        let limits = b.limits();
-        if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
-            b.spend();
+    attribute_copies(b, ctx, e, ins, rgb, own);
+}
+
+/// The attributes of reference `e`, on every copy of an array, each copy cut by the reference's clip.
+fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
+    if ins.attribs.is_empty() || !b.opts.text {
+        return;
+    }
+    // The block's first definition per tag (without case), built once for all the attributes of
+    // all the copies.
+    let mut defs: AttribDefs = AttribDefs::new();
+    if let Some(blk) = ctx.d.block(&ins.block) {
+        for be in blk.entities.iter() {
+            if let EntityKind::AttDef(d) = &be.kind {
+                defs.entry(d.tag.to_ascii_lowercase()).or_insert(be.as_ref());
+            }
         }
     }
+    // Every copy of an array shows the attributes, as it shows the block. In a window only those
+    // that reach it are drawn.
+    let (rows, cols) = ins.array_size();
+    let near = ctx.cull.and_then(|c| c.win).filter(|_| rows > 1 || cols > 1).map(|win| (win, attributes_box(b, ctx, e, ins, &defs, (rgb, own))));
+    for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
+        if (row, col) != (0, 0) && (b.opts.cancelled() || !ins.attribs.iter().all(|_| b.expand())) {
+            return;
+        }
+        let off = ins.copy_offset(row, col);
+        if let Some((win, first)) = near {
+            let by = ctx.xf.apply_vec(off);
+            if !win.intersects(&Bounds2 { min: first.min + by, max: first.max + by }) {
+                continue;
+            }
+        }
+        let ctx = &Ctx { xf: ctx.xf.then_before(Mat3::translate(off)), ..ctx.clone() };
+        // Attributes are cut by the reference's clip too.
+        let attr_clip = ctx.d.block(&ins.block).and_then(|blk| xclip_region(ins, &ctx.xf.then_before(ins.transform(blk.base.xy()))));
+        let mut part = attr_clip.as_ref().map(|_| b.part());
+        let target = part.as_mut().unwrap_or(&mut *b);
+        attributes(target, ctx, e, ins, &defs, (rgb, own));
+        if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
+            b.list.truncated |= part.list.truncated;
+            let limits = b.limits();
+            if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+                b.spend();
+            }
+        }
+    }
+}
+
+/// The box of all that the attributes of reference `e` draw at its first copy, wherever the area
+/// being looked at is: a build leaves out the filled glyphs outside that area ([`Builder::shaped`]),
+/// and what is left of the first copy does not tell where the labels of the others lie.
+fn attributes_box(b: &Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, defs: &AttribDefs, inks: (Ink, u8)) -> Bounds2 {
+    let opts = crate::Options { view: None, ..b.opts.clone() };
+    let mut whole = Builder { opts: &opts, ..b.part() };
+    attributes(&mut whole, ctx, e, ins, defs, inks);
+    Bounds2::from_points(whole.list.verts.iter().chain(&whole.list.tris).copied())
 }
 
 /// The stand-in for a missing external reference: its stored path as a line of text at the
@@ -345,24 +391,17 @@ pub fn attribute_shown(invisible: bool, attmode: i64) -> bool {
     attmode != 0 && (!invisible || attmode == 2)
 }
 
-/// The attributes of block reference `e` (`ins`).
-fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
+/// A block's attribute definitions by their tags in lower case.
+type AttribDefs<'a> = std::collections::HashMap<String, &'a Entity>;
+
+/// The attributes of block reference `e` (`ins`), whose block has the definitions `defs`; `rgb` and
+/// `own` are the reference's colour and transparency.
+fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, defs: &AttribDefs, (rgb, own): (Ink, u8)) {
     if b.opts.text {
         // ATTMODE (ATTDISP): 0 shows no attributes, 1 the visible ones, 2 all of them.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
         // The reference's transparency; each attribute draws with its own.
         let reference = (b.transparency, b.own_transparency);
-        // The block's first definition per tag (without case), built once for all the attributes.
-        let mut defs: std::collections::HashMap<String, &Entity> = std::collections::HashMap::new();
-        if !ins.attribs.is_empty()
-            && let Some(blk) = ctx.d.block(&ins.block)
-        {
-            for be in blk.entities.iter() {
-                if let EntityKind::AttDef(d) = &be.kind {
-                    defs.entry(d.tag.to_ascii_lowercase()).or_insert(be.as_ref());
-                }
-            }
-        }
         // In plots each attribute is on its own layer (that of the reference when it follows the
         // reference): what the reference drew before them is the reference's.
         claim_layer(b, ctx, || common_layer(ctx, &e.common));

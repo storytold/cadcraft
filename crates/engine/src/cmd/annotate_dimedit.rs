@@ -342,6 +342,9 @@ struct JoggedM {
 }
 
 impl Interactive for JoggedM {
+    fn holds_point(&self) -> bool {
+        self.circle.is_some()
+    }
     fn name(&self) -> &'static str {
         "DIMJOGGED"
     }

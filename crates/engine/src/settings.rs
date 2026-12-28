@@ -27,6 +27,8 @@ pub struct Settings {
     pub zoomfactor: u32,
     /// ZOOMWHEEL: `false` (0, the default) a forward wheel turn zooms in; `true` (1) it zooms out.
     pub zoomwheel: bool,
+    /// ZOOMONOPEN: fit the Model tab to its extents even if the file has a saved view.
+    pub zoom_on_open: bool,
     /// MEASUREINIT: the units of a new drawing made without a template (NEW, QNEW and the first
     /// drawing at startup): `false` (0, the default) imperial, `true` (1) metric.
     pub measureinit: bool,
@@ -190,6 +192,7 @@ impl Default for Settings {
             gridmajor: 5,
             zoomfactor: 60,
             zoomwheel: false,
+            zoom_on_open: false,
             measureinit: false,
             qnewtemplate: String::new(),
             dimlayer: String::new(),

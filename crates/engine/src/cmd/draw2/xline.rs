@@ -109,6 +109,9 @@ pub(crate) struct XlineM2 {
 }
 
 impl Interactive for XlineM2 {
+    fn holds_point(&self) -> bool {
+        self.base.is_some() || !self.bis.is_empty() || self.mode == XMode::OffSide
+    }
     fn name(&self) -> &'static str {
         "XLINE"
     }
