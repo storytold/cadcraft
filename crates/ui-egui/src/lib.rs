@@ -40,6 +40,7 @@ pub mod docking;
 mod drawing_fonts;
 pub mod fault;
 pub mod framework;
+pub mod qleaderdlg;
 // The Find and Replace window behind the FIND command.
 pub mod arraydlg;
 pub mod finddlg;
@@ -480,6 +481,8 @@ pub struct CadApp {
     pub fault: fault::UiFault,
     /// The notice shown while autosave fails (see [`autosave::failure_notice`]).
     pub autosave_notice: Option<autosave::AutosaveNotice>,
+    /// The Leader Settings dialog's draft while QLEADER waits on it ([`qleaderdlg`]).
+    pub qleader_dlg: Option<qleaderdlg::QLeaderDlgState>,
     /// The Command Aliases dialog while open ([`aliasdlg`]).
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
@@ -617,6 +620,7 @@ impl CadApp {
             gpu_notice: None,
             fault: fault::UiFault::default(),
             autosave_notice: None,
+            qleader_dlg: None,
             alias_dlg: None,
             hatch_dlg: None,
             rename_dlg: None,
@@ -1138,9 +1142,9 @@ impl CadApp {
         // PDFIMPORT takes its path as text: a name that is not Unicode is refused as opening it is.
         let Some(text) = path.to_str() else { return self.open_path(path) };
         // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
-        // INSERT's Edit Attributes, or the options of a PDF dropped just before, stays.
+        // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
         let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some();
-        if busy || self.session.attribute_entry().is_some() {
+        if busy || canvas::command_dialog_up(self) {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
         }
