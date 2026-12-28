@@ -1,7 +1,7 @@
 use cadcraft_doc::{Drawing, EntityKind, MText};
 use cadcraft_geom::Vec3;
 
-use super::mirror_attribs::{keep_readable, turned_over_by};
+use super::mirror_attribs::{justified_left, keep_readable, turned_over_by};
 use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, erase_kept, f64_req, json, point_param, point_req, targets};
 
 // ---------------- core operations ----------------
@@ -193,9 +193,9 @@ pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, size: Opti
         EntityKind::Insert(i) if !i.attribs.is_empty() => {
             let was = i.attribs.clone();
             k.transform(m);
-            if let (EntityKind::Insert(i), Some(MirrorSize::Attribs(by))) = (k, size) {
-                for ((a, was), by) in i.attribs.iter_mut().zip(&was).zip(by) {
-                    keep_readable(a, was, m, *by);
+            if let (EntityKind::Insert(i), Some(MirrorSize::Attribs(sizes))) = (k, size) {
+                for ((a, was), (by, justified_left)) in i.attribs.iter_mut().zip(&was).zip(sizes) {
+                    keep_readable(a, was, m, *by, *justified_left);
                 }
             }
         }
@@ -207,8 +207,8 @@ pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, size: Opti
 pub(crate) enum MirrorSize {
     /// The width of an MTEXT's columns ([`mtext_span`]), for [`keep_mirrored_mtext_box`].
     Columns(f64),
-    /// [`turned_over_by`] of each attribute of a block reference.
-    Attribs(Vec<f64>),
+    /// [`turned_over_by`] and [`justified_left`] of each attribute of a block reference.
+    Attribs(Vec<(f64, bool)>),
 }
 
 /// The [`MirrorSize`] of `k`, for the reflection `m` to be given to [`transform_reading_forward`];
@@ -217,7 +217,9 @@ pub(crate) fn mirror_size(d: &Drawing, k: &EntityKind, m: &Mat3) -> Option<Mirro
     match k {
         _ if !m.is_mirroring() => None,
         EntityKind::MText(_) => mtext_span(d, k).map(MirrorSize::Columns),
-        EntityKind::Insert(i) if !i.attribs.is_empty() => Some(MirrorSize::Attribs(i.attribs.iter().map(|a| turned_over_by(d, &a.text)).collect())),
+        EntityKind::Insert(i) if !i.attribs.is_empty() => {
+            Some(MirrorSize::Attribs(i.attribs.iter().map(|a| (turned_over_by(d, &a.text), justified_left(d, a))).collect()))
+        }
         _ => None,
     }
 }

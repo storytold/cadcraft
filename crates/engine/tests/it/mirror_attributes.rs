@@ -182,6 +182,46 @@ fn a_multiline_attribute_reads_forward_too() {
     }
 }
 
+/// A paragraph's own alignment and indents override the attachment point, so they swap sides with
+/// it: in a box, and in lines of different lengths without one.
+#[test]
+fn a_multiline_attribute_with_its_own_alignment_lands_over_its_mirror_image() {
+    let cases = [
+        (100.0, r"\pxql;F2"),
+        (100.0, r"\pxqr;F2"),
+        (100.0, r"\pxqj;F2"),
+        (100.0, r"\pxqd;F2"),
+        (100.0, r"\pxl10;F2"),
+        (100.0, r"\pxr10,qr;F2"),
+        (0.0, r"\pxql;F1\PF2222"),
+        (0.0, r"\pxqr;F1\PF2222"),
+    ];
+    for (width, contents) in cases {
+        let (mut s, h) = reference(json!({}));
+        make_multiline(&mut s, h);
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    let t = &mut i.attribs[0].multiline.as_mut().unwrap().mtext;
+                    (t.width, t.contents) = (width, contents.into());
+                }
+            })
+            .unwrap();
+        let from = ink(&s, h);
+        let m = Mat3::mirror(Vec2::new(100.0, 0.0), Vec2::new(100.0, 200.0));
+        let image = Bounds2::from_points([from.min, from.max].map(|p| m.apply(p)));
+        let copy = mirrored(&mut s, h, [100.0, 200.0]);
+        let to = ink(&s, copy);
+        // Along the lines the letters keep their own side bearings.
+        let off = [to.min - image.min, to.max - image.max];
+        assert!(off.iter().all(|v| v.y.abs() < 1e-6 && v.x.abs() < 1.0), "{contents}: {to:?}, its image is {image:?}");
+        let back = mirrored(&mut s, copy, [100.0, 200.0]);
+        let back = ink(&s, back);
+        assert!(back.min.dist(from.min) < 1e-6 && back.max.dist(from.max) < 1e-6, "{contents}, twice: {back:?} instead of {from:?}");
+    }
+}
+
 #[test]
 fn turning_the_reference_still_turns_its_attribute() {
     let (mut s, h) = reference(json!({}));

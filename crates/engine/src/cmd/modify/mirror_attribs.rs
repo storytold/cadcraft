@@ -2,7 +2,7 @@
 //! mirror image takes (#4395). Everything else that moves a reference places them with
 //! `EntityKind::transform`.
 
-use cadcraft_doc::{Attrib, Drawing, HAlign, Text, VAlign};
+use cadcraft_doc::{Attrib, Drawing, HAlign, MText, Text, VAlign};
 use cadcraft_fonts::TextParams;
 
 use super::{Mat3, Vec2, norm_angle};
@@ -26,10 +26,22 @@ pub(super) fn turned_over_by(d: &Drawing, t: &Text) -> f64 {
     if t.upside_down { -by } else { by }
 }
 
+/// Whether the justified and distributed paragraphs of multiline attribute `a` are drawn
+/// left-aligned (none of its lines is spread), so that reversing it makes them right-aligned.
+pub(super) fn justified_left(d: &Drawing, a: &Attrib) -> bool {
+    let Some(t) = a.multiline.as_ref().map(|ml| &ml.mtext) else { return false };
+    let contents = cadcraft_fonts::unjustified(&t.contents);
+    contents != t.contents && {
+        let left = MText { contents, ..t.clone() };
+        cadcraft_render::layout_mtext_entity(d, t).strokes == cadcraft_render::layout_mtext_entity(d, &left).strokes
+    }
+}
+
 /// `a`, which the reflection `m` took from `was`, reading along whichever mirrored direction is
 /// nearer its own. Reversed along its lines, left and right swap, which needs no width; turned over
-/// (`by`: [`turned_over_by`]), its points move across its lines.
-pub(super) fn keep_readable(a: &mut Attrib, was: &Attrib, m: &Mat3, by: f64) {
+/// (`by`: [`turned_over_by`]), its points move across its lines. `justified_left` is what
+/// [`justified_left`] found of `was`.
+pub(super) fn keep_readable(a: &mut Attrib, was: &Attrib, m: &Mat3, by: f64, justified_left: bool) {
     let t = &mut a.text;
     let (dir, forward) = direction(angle(&was.text), m);
     t.rotation = norm_angle(dir.angle());
@@ -48,6 +60,10 @@ pub(super) fn keep_readable(a: &mut Attrib, was: &Attrib, m: &Mat3, by: f64) {
         let (row, column) = (at / 3, at % 3);
         let (row, column) = if forward { (2 - row, column) } else { (row, 2 - column) };
         ml.mtext.attach = row * 3 + column + 1;
+        // A paragraph's own sides override the attachment's column.
+        if !forward {
+            ml.mtext.contents = cadcraft_fonts::swap_paragraph_sides(&ml.mtext.contents, justified_left);
+        }
     }
 }
 
