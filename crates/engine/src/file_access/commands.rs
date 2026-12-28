@@ -220,6 +220,7 @@ pub const NO_FILES: &[&str] = &[
     "mleader",
     "leader",
     "qleader",
+    "qleader.settings",
     "dimstyle.update",
     "dimoverride",
     "dimreassociate",

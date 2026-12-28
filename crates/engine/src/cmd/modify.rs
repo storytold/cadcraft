@@ -30,7 +30,9 @@ mod trim;
 
 use break_join::{BreakAtPointM, BreakM, run_break, run_breakat, run_join};
 use explode::run_explode;
-pub(crate) use explode::{ProxyAs, explode_kind, explode_proxies, explode_with, keep_skewed, place_at, place_in_z, push_pieces};
+pub(crate) use explode::{
+    ProxyAs, arc_splits_when_stretched, explode_kind, explode_proxies, explode_with, keep_skewed, place_at, place_in_z, push_pieces, stretched_pieces,
+};
 use fillet::{FilletM, run_chamfer, run_fillet};
 use offset::{OffsetM, run_offset};
 use oops::run_oops;

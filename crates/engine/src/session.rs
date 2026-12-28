@@ -7,6 +7,7 @@ use super::{
     lisp, pointmod, prompt, select, snap, sysvars, units,
 };
 
+mod checkpoint;
 mod cmdline;
 mod execute;
 mod files;
@@ -14,6 +15,7 @@ mod interactive;
 mod picking;
 mod zoom;
 
+pub use checkpoint::Checkpoint;
 pub(crate) use picking::group_10;
 
 /// What is pending at a command's prompt besides the prompt itself, kept while a transparent
@@ -26,8 +28,7 @@ pub(crate) struct PendingInput {
     window: Option<PendingWindow>,
     select_mode: Option<select::SelectMode>,
     select_single: bool,
-    /// LASTPOINT and its Z, when a selection window, a typed selection mode or a modifier with its
-    /// first point is pending.
+    /// LASTPOINT and its Z, unless the transparent command is there to set it.
     last_point: Option<(Vec2, (Vec2, f64))>,
 }
 

@@ -2,7 +2,7 @@
 //! block drawn as they were, not scaled evenly by the mean of the two scales.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Drawing, EntityKind, Handle, Space};
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Handle, RawTag, Space, Unknown};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -214,4 +214,99 @@ fn arrays_in_and_out_of_plan_keep_their_own_heights() {
     let alone = heights(false);
     assert!(alone.len() == 2 && alone[0] != alone[1], "{alone:?}");
     assert_eq!(heights(true), alone);
+}
+
+/// Blocks BOX and box, which differ only by case, hold a turned Leaf and a turned Disc. A reference to
+/// each, stretched: exploded together or one by one, each keeps its own drawing, and a reference to
+/// a block the drawing does not have, by a name EXPLODE could give, stays without one. So does a dimension kept as read.
+#[test]
+fn skewed_references_of_two_blocks_are_not_mixed_up() {
+    for order in [[0, 1], [1, 0]] {
+        for together in [true, false] {
+            let mut s = doors(&[]);
+            s.execute("circle", &json!({"center": [0, 0], "radius": 3})).unwrap();
+            let h = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+            define(&mut s, "Disc", &[json!(h)]);
+            let mut hs = Vec::new();
+            for (name, held, x) in [("BOX", "Leaf", 0.0), ("box", "Disc", 40.0)] {
+                s.execute("line", &json!({"points": [[0, 0], [0, -3]]})).unwrap();
+                let line = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+                let nested = s.execute("insert", &json!({"name": held, "at": [0, 0], "rotation": 45})).unwrap()["handle"].clone();
+                define(&mut s, "Made", &[json!(line), nested]);
+                let d = s.doc_mut().unwrap();
+                let mut blk = (*d.blocks.remove("Made").unwrap()).clone();
+                blk.name = name.into();
+                d.blocks.insert(name.into(), blk.into());
+                hs.push(s.execute("insert", &json!({"name": name, "at": [x, 0], "scale": [2, 1]})).unwrap()["handle"].clone());
+            }
+            let missing = s.execute("insert", &json!({"name": "Disc", "at": [80, 0]})).unwrap()["handle"].clone();
+            let missing = Handle::parse_hex(missing.as_str().unwrap()).unwrap();
+            let named = |e: &mut cadcraft_engine::doc::Entity| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.block = "*e1".into();
+                }
+            };
+            let d = s.doc_mut().unwrap();
+            d.modify_entity(missing, named).unwrap();
+            let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+            let kept = Unknown { dxf_type: "ARC_DIMENSION".into(), tags: vec![tag(100, "AcDbDimension"), tag(2, "*E2")], graphics: Vec::new() };
+            d.add(&Space::Model, Common::default(), EntityKind::Unknown(kept)).unwrap();
+            let expected = strokes(s.doc().unwrap());
+            let hs = order.map(|i| hs[i].clone());
+            if together {
+                s.execute("explode", &json!({"handles": hs})).unwrap();
+            } else {
+                hs.iter().for_each(|h| drop(s.execute("explode", &json!({"handles": [h]})).unwrap()));
+            }
+            let case = format!("order {order:?}, together: {together}");
+            assert!(!model_blocks(&s).iter().any(|b| b.eq_ignore_ascii_case("box")), "{case}");
+            for name in ["*E1", "*E2"] {
+                assert!(s.doc().unwrap().block(name).is_none(), "{case}: {name} is still missing");
+            }
+            assert_drawn_alike(s.doc().unwrap(), &expected, &case);
+        }
+    }
+}
+
+/// A name that only a dimension style gives an arrowhead is not given to a block of EXPLODE either,
+/// in any of the style's four arrowhead fields.
+#[test]
+fn a_name_of_a_dimension_style_arrowhead_is_not_given_to_a_new_block() {
+    for field in 0..4 {
+        let mut s = doors(&[35.0]);
+        let mut style = cadcraft_engine::doc::DimStyle { name: "Arrows".into(), ..Default::default() };
+        let arrow = match field {
+            0 => &mut style.arrow_block,
+            1 => &mut style.arrow_block1,
+            2 => &mut style.arrow_block2,
+            _ => &mut style.leader_arrow_block,
+        };
+        *arrow = " *e1 ".into();
+        s.doc_mut().unwrap().dim_styles.push(style);
+        let h = place(&mut s, [2.0, 1.0], false);
+        s.execute("explode", &json!({"handles": [h]})).unwrap();
+        let blocks = model_blocks(&s);
+        assert!(blocks.len() == 1 && blocks[0] == "*E2", "field {field}: {blocks:?}");
+        assert!(s.doc().unwrap().block("*E1").is_none(), "field {field}");
+    }
+}
+
+/// A name that only an associative array keeps, as its source or as a replacement outside its item
+/// grid (which comes back when the array grows), is not given to a new block either.
+#[test]
+fn a_name_kept_by_an_array_is_not_given_to_a_new_block() {
+    use cadcraft_engine::doc::{ArrayKind, ArrayParams, Block, RectArray, ReplacedItem};
+    for (source, outside) in [("*e1", "Leaf"), ("Leaf", "*e1")] {
+        let mut s = doors(&[35.0]);
+        let kind = ArrayKind::Rect(RectArray { cols: 1, rows: 1, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 });
+        let replaced = vec![ReplacedItem { i: 1, j: 0, level: 0, block: outside.into() }];
+        let array = ArrayParams { source: source.into(), kind, levels: 1, level_spacing: 0.0, replaced, editing: None };
+        let holder = Block { array: Some(array), ..Block::new("Holder") };
+        s.doc_mut().unwrap().blocks.insert("Holder".into(), holder.into());
+        let h = place(&mut s, [2.0, 1.0], false);
+        s.execute("explode", &json!({"handles": [h]})).unwrap();
+        let blocks = model_blocks(&s);
+        assert!(blocks.len() == 1 && blocks[0] == "*E2", "{source}, {outside}: {blocks:?}");
+        assert!(s.doc().unwrap().block("*E1").is_none(), "{source}, {outside}");
+    }
 }

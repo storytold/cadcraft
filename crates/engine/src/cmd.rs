@@ -40,6 +40,7 @@ pub use modify::applied_scale_factor;
 mod modify2;
 mod mtext_opts;
 mod overkill;
+pub(crate) mod own_undo;
 mod pline_opts;
 pub mod plotstyle_folder;
 pub mod plotters;
@@ -69,6 +70,7 @@ mod ucs;
 mod utility;
 pub(crate) mod view;
 pub use view::WHEEL_NOTCH;
+mod xdata_links;
 
 pub mod curves;
 pub mod helpers;
