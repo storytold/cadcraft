@@ -449,14 +449,19 @@ impl Session {
         self.lisp_settle_answer();
         let source = hit.viewport.filter(|_| self.point_mods.iter().all(|f| matches!(f, pointmod::Frame::Snap { mode } if *mode != 0)));
         let previous = std::mem::replace(&mut self.picked_viewport, source);
-        // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
-        // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
-        // picked through a layout viewport stays at z = 0.
-        self.point_z = (hit.viewport.is_none() && hit.mode != 0).then(|| self.snap_z(&hit));
+        self.point_z = self.hit_z(&hit);
         let result = self.input(hit.input());
         self.point_z = None;
         self.picked_viewport = previous;
         result
+    }
+
+    /// The Z that comes with a pick. An object snap gives the Z of what it snapped to, as in
+    /// AutoCAD: a survey point's level, a contour's elevation (OSNAPZ 1 uses the current elevation
+    /// instead). A point picked through a layout viewport is on the sheet, at z = 0, also in a
+    /// raised UCS. `None` for a plain pick, which names no Z ([`Self::point_z`]).
+    pub(crate) fn hit_z(&self, hit: &snap::SnapHit) -> Option<f64> {
+        if hit.viewport.is_some() { Some(0.0) } else { (hit.mode != 0).then(|| self.snap_z(hit)) }
     }
 
     /// The Z an object snap gives a point: the Z of the object it snapped to at that point (of

@@ -438,7 +438,7 @@ impl Session {
                         Some(h) if self.point_mods.is_empty() => return self.input_snapped(h).map(|()| Took::Nothing),
                         Some(h) => {
                             // The Z of what it snapped to, as for a snapped pick (OSNAPZ-aware).
-                            self.point_z = h.viewport.is_none().then(|| self.snap_z(&h));
+                            self.point_z = self.hit_z(&h);
                             p = h.point;
                         }
                         None => {
