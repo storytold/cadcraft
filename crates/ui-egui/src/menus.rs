@@ -471,6 +471,14 @@ fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) ->
     None
 }
 
+fn open_sample(app: &mut CadApp) -> Result<Value, String> {
+    let d = cadcraft_engine::sample::default_sample();
+    app.session.open_drawing(d, "Bracket", None);
+    app.session.state_mut().map_err(|e| e.to_string())?.request_first_frame_fit();
+    app.ui.start_tab = false;
+    Ok(Value::Null)
+}
+
 /// The Save As dialog (file type, version, binary DXF), opened on the suggested `format` or the
 /// default save format.
 fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String> {
@@ -482,14 +490,6 @@ fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String>
             crate::SaveFormat::Dwg => crate::saveas::FileType::Dwg,
         };
     }
-    Ok(Value::Null)
-}
-
-fn open_sample(app: &mut CadApp) -> Result<Value, String> {
-    let d = cadcraft_engine::sample::default_sample();
-    app.session.open_drawing(d, "Bracket", None);
-    app.session.state_mut().map_err(|e| e.to_string())?.request_first_frame_fit();
-    app.ui.start_tab = false;
     Ok(Value::Null)
 }
 
