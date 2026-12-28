@@ -265,6 +265,14 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
 /// [`fill_loop_indices`], and whether the island style was applied: false when the loops are too many
 /// to test (`MAX_ISLAND_WORK`), and all are kept.
 pub fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
+    let (loops, styled, _) = styled_loops_with_budget(h, tol, true);
+    (loops, styled)
+}
+
+/// As in [`styled_loops`], also reporting whether the unique boundaries exhausted
+/// the shared point budget and later arcs may have become chords. If keep_spent
+/// is false, return no loops on exhaustion so a retry skips classification.
+pub fn styled_loops_with_budget(h: &Hatch, tol: f64, keep_spent: bool) -> (Vec<(usize, Vec<Vec2>)>, bool, bool) {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
     // Source loops that are the same boundary up to start vertex and winding are tessellated once and
@@ -286,18 +294,21 @@ pub fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
             (!std::mem::replace(seen, true)).then(|| (i, l.outer, pts.clone()))
         })
         .collect();
+    if budget == 0 && !keep_spent {
+        return (Vec::new(), false, true);
+    }
     let loops: Vec<(usize, Vec<Vec2>)> = dedup_roles(roled).into_iter().map(|(i, _, l)| (i, l)).collect();
     let max_depth = match h.style {
         1 => 1,
         2 => 0,
-        _ => return (loops, true),
+        _ => return (loops, true, budget == 0),
     };
     let verts: usize = loops.iter().map(|(_, l)| l.len()).sum();
     if loops.len().saturating_mul(verts) > MAX_ISLAND_WORK {
-        return (loops, false);
+        return (loops, false, budget == 0);
     }
     let depths = nesting_depths(&loops.iter().map(|(_, l)| l.as_slice()).collect::<Vec<_>>());
-    (loops.into_iter().zip(depths).filter(|(_, depth)| *depth <= max_depth).map(|(l, _)| l).collect(), true)
+    (loops.into_iter().zip(depths).filter(|(_, depth)| *depth <= max_depth).map(|(l, _)| l).collect(), true, budget == 0)
 }
 
 /// Start index of the least rotation of `s` (two-pointer scan, O(n)).

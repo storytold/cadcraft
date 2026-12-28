@@ -537,21 +537,24 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
 const HATCH_AREA_LIMIT: &str = "Too many hatch islands to measure the filled area.";
 
 /// Area of what a hatch fills according to its island style, and the length of its loops; `None` when comparing every
-/// loop with every other would take more than `max_work` (loops × vertices) or the island style could not be applied.
+/// loop with every other would take more than `max_work` (loops × vertices) or styled loops exhaust the point budget.
 pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
     // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
     // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
     // that are the same boundary cancel), each measured exactly with its arcs.
-    let kept = super::hatch::styled_loops(h, 1e-3)?;
+    let (kept, styled) = super::hatch::area_loops(h, 1e-3)?;
     let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
     if kept.len().saturating_mul(vertices) > max_work {
         return None;
     }
-    let geoms: Vec<Polyline> =
-        kept.iter().filter_map(|(i, _)| h.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-    let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
-    // Nested as the fill nests them: loops may share an edge.
-    let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    // Keep depths paired with their boundaries when the renderer left the style unapplied.
+    let depths = cadcraft_render::hatch_nesting_depths(&kept.iter().map(|(_, p)| p.as_slice()).collect::<Vec<_>>());
+    let (geoms, depths): (Vec<Polyline>, Vec<_>) = kept
+        .into_iter()
+        .zip(depths)
+        .filter(|(_, depth)| styled || *depth == 0 || (h.style == 1 && *depth == 1))
+        .filter_map(|((i, _), depth)| h.loops.get(i).map(|l| (Polyline { vertices: l.vertices.clone(), closed: true }, depth)))
+        .unzip();
     let nested = |areas: &[f64]| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { *a } else { -a }).sum() };
     let by_nesting = nested(&geoms.iter().map(|g| g.area().abs()).collect::<Vec<_>>());
     let perimeter = geoms.iter().map(Polyline::len).sum();
