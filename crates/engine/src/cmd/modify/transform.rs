@@ -21,7 +21,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
-    let sizes = mirror_sizes(s.doc()?, hs, m);
+    let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
     edit_entities(s, hs, copy, &pairs, |e| {
         // Of the callers, only grip MIRROR reflects.
         transform_reading_forward(&mut e.kind, m, sizes.get(&e.handle));
@@ -238,13 +238,16 @@ fn mtext_span(d: &Drawing, k: &EntityKind) -> Option<f64> {
     Some(if lo <= hi { hi - lo } else { columns.total_width(t.width) })
 }
 
-/// The [`mirror_size`] of each object among `hs` that a reflection `m` moves, by handle. Read before
-/// an edit takes the drawing for writing, for the edit's closure to look up.
-fn mirror_sizes(d: &Drawing, hs: &[Handle], m: &Mat3) -> std::collections::HashMap<Handle, MirrorSize> {
+/// The [`mirror_size`] of each object among `hs`, and of the partners `pairs` couples to them
+/// (a viewport's boundary, which a malformed file may make a block reference), that a reflection `m`
+/// moves, by handle. Read before an edit takes the drawing for writing, for the edit's closure to
+/// look up.
+fn mirror_sizes(d: &Drawing, hs: &[Handle], pairs: &[(Handle, Handle)], m: &Mat3) -> std::collections::HashMap<Handle, MirrorSize> {
     if !m.is_mirroring() {
         return std::collections::HashMap::new();
     }
-    hs.iter().filter_map(|h| Some((*h, mirror_size(d, &d.entity(*h)?.kind, m)?))).collect()
+    let partners = pairs.iter().flat_map(|(vp, clip)| [*vp, *clip]);
+    hs.iter().copied().chain(partners).filter_map(|h| Some((h, mirror_size(d, &d.entity(h)?.kind, m)?))).collect()
 }
 
 /// After MIRROR's matrix `m` moved `t` and its angle was kept: when the mirror line crosses the
@@ -288,7 +291,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    let sizes = mirror_sizes(s.doc()?, hs, m);
+    let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
     edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m, sizes.get(&e.handle)))
 }
 

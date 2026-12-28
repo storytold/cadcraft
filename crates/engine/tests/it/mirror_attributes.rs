@@ -2,7 +2,7 @@
 //! (#4395), instead of turning them upside down.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, HAlign, Handle, Insert, MText, MultilineAttrib, VAlign};
+use cadcraft_engine::doc::{Common, EntityKind, HAlign, Handle, Insert, MText, MultilineAttrib, Space, VAlign, Viewport};
 use cadcraft_engine::geom::{Bounds2, Mat3, Vec2};
 use serde_json::{Value, json};
 
@@ -187,4 +187,20 @@ fn turning_the_reference_still_turns_its_attribute() {
     let (mut s, h) = reference(json!({}));
     s.execute("rotate", &json!({ "handles": [h.hex()], "base": [60, 70], "angle": 180 })).unwrap();
     assert!(near(insert(&s, h).attribs[0].text.rotation.to_degrees(), 180.0, 1e-6));
+}
+
+/// A reference a viewport names as its clip boundary (which a malformed file may do) is mirrored
+/// with the viewport, and its attribute reads forward there as it does when it is selected.
+#[test]
+fn a_reference_that_is_a_viewport_s_boundary_keeps_its_attribute_readable() {
+    let (mut s, h) = reference(json!({}));
+    let vp =
+        s.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::Viewport(Viewport { clip: Some(h), ..Viewport::default() })).unwrap();
+    let alone = mirrored(&mut s, h, [100.0, 200.0]);
+    let want = insert(&s, alone).attribs.remove(0).text;
+    s.execute("mirror", &json!({ "p1": [100, 0], "p2": [100, 200], "handles": [vp.hex()], "erase": true })).unwrap();
+    let got = insert(&s, h).attribs.remove(0).text;
+    assert_eq!((got.halign, got.valign), (want.halign, want.valign));
+    assert!(near((got.rotation - want.rotation).cos(), 1.0, 1e-9), "turned to {}", got.rotation);
+    assert!(got.justify_point().dist(want.justify_point()) < 1e-6, "{got:?} instead of {want:?}");
 }
