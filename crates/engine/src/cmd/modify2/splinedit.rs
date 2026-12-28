@@ -351,6 +351,7 @@ fn join(s: &mut Session, h: Handle, sp: &Spline, others: &[Handle]) -> Result<Ve
         return Err(other("Select objects to join to the spline."));
     }
     let d = s.doc()?;
+    crate::cmd::modify::check_join_space(d, &hs)?;
     let before: Vec<(Space, Entity)> = hs.iter().skip(1).filter_map(|o| Some((d.space_of(*o)?, (**d.entity(*o)?).clone()))).collect();
     super::join_curves(s, &hs)?;
     let d = s.doc()?;

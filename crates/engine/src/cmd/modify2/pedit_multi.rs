@@ -285,6 +285,7 @@ impl PeditM {
     /// Join the polylines being edited with each other, ends within `fuzz`: each one still open
     /// takes the others that meet it, and those go into it.
     fn join_all(&mut self, s: &mut Session, fuzz: f64) -> Result<()> {
+        crate::cmd::modify::check_join_space(s.doc()?, &self.multi)?;
         self.remember(s)?;
         let mut rest: Vec<Handle> = self.multi.iter().copied().filter(|h| s.doc().is_ok_and(|d| d.entity(*h).is_some())).collect();
         let before = rest.len();

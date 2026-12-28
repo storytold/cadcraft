@@ -8,7 +8,7 @@ use super::{
     SelectPhase, Session, Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, line_line_infinite, number,
     other, pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
-use crate::cmd::modify::Erased;
+use crate::cmd::modify::{Erased, check_join_space};
 use crate::cmd::own_undo::Watch;
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
@@ -555,8 +555,21 @@ pub(super) fn polylines(s: &Session, hs: &[Handle]) -> HashMap<Handle, LwPolylin
 /// Apply option `opt` to each of `hs`, up to the first that refuses it. The dimensions on their
 /// arcs go along.
 pub(super) fn pedit_each(s: &mut Session, hs: &[Handle], opt: &str, p: &Value) -> Result<Vec<Value>> {
+    // Check the whole JSON selection before even the first line or arc is converted.
+    let others = if matches!(opt, "join" | "j") {
+        let others = p
+            .get("handles2")
+            .or_else(|| p.get("join"))
+            .and_then(Value::as_array)
+            .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
+            .unwrap_or_default();
+        check_join_space(s.doc()?, hs.iter().chain(&others))?;
+        others
+    } else {
+        Vec::new()
+    };
     let was = polylines(s, hs);
-    let done = hs.iter().map(|h| pedit_apply(s, *h, opt, p)).collect();
+    let done = hs.iter().map(|h| pedit_apply(s, *h, opt, p, &others)).collect();
     // Break moved the dimensions to its pieces.
     if !(matches!(opt, "vertex" | "e") && str_param(p, "action") == Some("break")) {
         crate::assoc::follow_step(s, &was, matches!(opt, "reverse" | "r"))?;
@@ -564,7 +577,7 @@ pub(super) fn pedit_each(s: &mut Session, hs: &[Handle], opt: &str, p: &Value) -
     done
 }
 
-fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> Result<Value> {
+fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value, others: &[Handle]) -> Result<Value> {
     let e = curves::entity(s, h)?;
     if curves::is_locked(s, h) {
         return Err(other("The object is on a locked layer."));
@@ -602,13 +615,7 @@ fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> Result<Value
                 Some(v) => v.as_str().and_then(JoinType::named).ok_or_else(|| bad("pedit", "`joinType` must be extend, add or both"))?,
             };
             set_polyline(s, h, pl, normal)?;
-            let others: Vec<Handle> = p
-                .get("handles2")
-                .or_else(|| p.get("join"))
-                .and_then(Value::as_array)
-                .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
-                .unwrap_or_default();
-            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), kind, true)?.len();
+            let n = pedit_join(s, h, others, f64_or(p, "fuzz", 0.0), kind, true)?.len();
             return Ok(json!({ "handle": h.hex(), "joined": n }));
         }
         "vertex" | "e" => {
@@ -1238,6 +1245,7 @@ impl Interactive for PeditM {
                 }
                 SelOutcome::Done(hs) => {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
+                    check_join_space(s.doc()?, std::iter::once(&h).chain(&hs))?;
                     let before = self.history.len();
                     self.snapshot(s);
                     let was = polylines(s, &[h]);
