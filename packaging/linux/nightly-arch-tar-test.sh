@@ -31,7 +31,7 @@ bin="$work/installed/bin"
 mv "$bin/cadcraft" "$bin/cadcraft-nightly"
 mv "$bin/cadcraft-cli" "$bin/cadcraft-nightly-cli"
 
-test ! -e "$stage/bin/.cadcraft-nightly"
+[[ ! -e "$stage/bin/.cadcraft-nightly" ]]
 cmp "$stage/bin/cadcraft" "$bin/.cadcraft-nightly/cadcraft"
 cmp "$stage/bin/cadcraft-cli" "$bin/cadcraft-nightly-cli"
 export HOME="$work/home with space"

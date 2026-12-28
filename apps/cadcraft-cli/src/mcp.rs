@@ -20,23 +20,23 @@ pub(crate) fn mcp(a: &McpArgs) -> Result {
             );
             Box::new(remote)
         }
-        McpTarget::Live { read_root, write_root, when_closed } => {
+        McpTarget::Live { read_roots, write_roots, when_closed } => {
             match config_dir(a.settings.config_dir.as_deref()).filter(|_| cadcraft_mcp::live::mcp_flag()) {
                 Some(dir) => {
                     // Roots that can't be opened stop the server now, as they do headless.
-                    headless(read_root.as_deref(), write_root.as_deref())?;
+                    headless(&read_roots, &write_roots)?;
                     let mut cfg = cadcraft_mcp::LiveConfig::new(dir);
                     cfg.when_closed = when_closed;
-                    cfg.read_root = read_root.map(PathBuf::from);
-                    cfg.write_root = write_root.map(PathBuf::from);
+                    cfg.read_roots = read_roots.into_iter().map(PathBuf::from).collect();
+                    cfg.write_roots = write_roots.into_iter().map(PathBuf::from).collect();
                     cfg.launch = std::env::current_exe().ok().and_then(|cli| cadcraft_mcp::live::launcher(&cli));
                     Box::new(cadcraft_mcp::Live::new(cfg))
                 }
                 // Without the suite's flag (or a settings folder) agents work without a window, as before.
-                None => headless(read_root.as_deref(), write_root.as_deref())?,
+                None => headless(&read_roots, &write_roots)?,
             }
         }
-        McpTarget::Headless { read_root, write_root } => headless(read_root.as_deref(), write_root.as_deref())?,
+        McpTarget::Headless { read_roots, write_roots } => headless(&read_roots, &write_roots)?,
     };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -45,9 +45,8 @@ pub(crate) fn mcp(a: &McpArgs) -> Result {
 }
 
 /// A headless session held to the roots given, if any.
-fn headless(read_root: Option<&str>, write_root: Option<&str>) -> Result<Box<dyn cadcraft_mcp::Backend>> {
-    let roots =
-        cadcraft_engine::file_access::AutomationRoots::new(read_root.map(Path::new), write_root.map(Path::new)).map_err(CliError::AutomationRoots)?;
+fn headless(read_roots: &[String], write_roots: &[String]) -> Result<Box<dyn cadcraft_mcp::Backend>> {
+    let roots = cadcraft_engine::file_access::AutomationRoots::with_roots(read_roots, write_roots).map_err(CliError::AutomationRoots)?;
     Ok(Box::new(cadcraft_mcp::Headless::default().with_automation_roots(roots)))
 }
 

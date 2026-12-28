@@ -132,6 +132,8 @@ fn bad_tool_calls_are_invalid_params() {
         json!({"name": "query_entities", "arguments": {"offset": -1}}),
         json!({"name": "query_entities", "arguments": {"selected": "true"}}),
         json!({"name": "query_entities", "arguments": {"selected": 1}}),
+        json!({"name": "query_entities", "arguments": {"brief": "true"}}),
+        json!({"name": "inspect_drawing", "arguments": {"layers": "yes"}}),
     ];
     for (i, params) in bad.into_iter().enumerate() {
         let r = call(&mut s, i as u64, "tools/call", params.clone());
@@ -260,8 +262,23 @@ fn find_text_filters_by_query() {
     let r = tool(&mut s, "find_text", json!({"query": "cocina"}));
     assert_eq!((r["count"].as_u64(), r["texts"][0]["text"].as_str()), (Some(1), Some("COCINA")), "{r}");
     assert_eq!(tool(&mut s, "find_text", json!({"query": "nada"}))["count"], 0);
-    // `contains` still works and wins when both are given.
-    assert_eq!(tool(&mut s, "find_text", json!({"contains": "recamara", "query": "cocina"}))["texts"][0]["text"], "RECAMARA 1");
+    // `contains` and `query` that disagree are an error, not a silent choice; equal ones are fine.
+    assert!(
+        call(&mut s, 9, "tools/call", json!({"name": "find_text", "arguments": {"contains": "recamara", "query": "cocina"}}))["result"]["isError"]
+            == true
+    );
+    assert_eq!(tool(&mut s, "find_text", json!({"contains": "recamara", "query": "RECAMARA"}))["count"], 1);
+}
+
+/// `find_text` declares `tag`, `block` and `layout`, so a client that goes by the schema can send them.
+#[test]
+fn find_text_schema_declares_the_attribute_and_layout_filters() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    let tools = call(&mut s, 1, "tools/list", json!({}));
+    let find = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "find_text").unwrap();
+    for k in ["tag", "block", "layout"] {
+        assert_eq!(find["inputSchema"]["properties"][k]["type"], "string", "{k}");
+    }
 }
 
 /// Guards a lazy Remote bridge: it serves tools without the app, reports how to start it
@@ -283,19 +300,28 @@ fn a_lazy_bridge_starts_without_the_app_and_says_how_to_open_it() {
     let msg = r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(msg.contains("not answering") && msg.contains("--control"), "{msg}");
 
-    // Once the app listens, the next call reaches it.
+    // Once the app listens (and has written its token), the next call reaches it.
     let listener = std::net::TcpListener::bind(&addr).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let token = crate::control_token::issue(port).unwrap();
     let app = std::thread::spawn(move || {
         use std::io::{BufRead, Write};
         let (sock, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(sock.try_clone().unwrap());
         let mut line = String::new();
-        std::io::BufReader::new(sock.try_clone().unwrap()).read_line(&mut line).unwrap();
+        reader.read_line(&mut line).unwrap();
+        let hello = serde_json::from_str::<Value>(&line).unwrap();
+        let proof = crate::control_token::server_proof(&token, hello["params"]["nonce"].as_str().unwrap());
+        writeln!(&sock, "{}", json!({"ok": true, "result": {"proof": proof}})).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
         let id = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
         writeln!(&sock, "{}", json!({"id": id, "ok": true, "result": {"prompt": "Command:"}})).unwrap();
     });
     let r = call(&mut s, 4, "tools/call", json!({"name": "command_line", "arguments": {"text": ""}}));
     assert_ne!(r["result"]["isError"], json!(true), "{r}");
     app.join().unwrap();
+    crate::control_token::revoke(port);
 }
 
 /// The pixels of a `render` tool result.

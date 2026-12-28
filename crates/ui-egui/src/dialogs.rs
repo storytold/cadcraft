@@ -8,13 +8,49 @@ use serde_json::json;
 use crate::CadApp;
 use crate::theme::Tokens;
 
+static BUILD_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Records the version the running build reports (workspace version, plus `+<label>` for a
+/// downstream build). Set once at startup; later calls are ignored.
+pub fn set_build_version(version: &str) {
+    let _ = BUILD_VERSION.set(version.to_string());
+}
+
+/// The version shown in About and on the start screen; the workspace version until the app sets it.
+pub fn build_version() -> &'static str {
+    BUILD_VERSION.get().map_or(env!("CARGO_PKG_VERSION"), String::as_str)
+}
+
+/// A request to close the open dialog from outside it (⌘W).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Close {
+    #[default]
+    No,
+    /// Take the keyboard from the dialog's field first, as a click on × does: a field keeps what
+    /// was typed in it when it loses the keyboard, which takes one more pass of the dialog.
+    Asked,
+    Now,
+}
+
+/// Draw the open dialog (`app.ui.dialog`), the MTEXT editor and Quick Properties for this frame; a
+/// dialog closed by its own button is cleared.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::mtext_editor::show(app, ctx);
     crate::attentry::show(app, ctx);
     crate::line_editor::show(app, ctx);
     crate::quick::quick_properties(app, ctx);
+    let close = std::mem::take(&mut app.close_dialog);
+    if close == Close::Asked {
+        app.close_dialog = Close::Now;
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        ctx.request_repaint();
+    }
     let Some(d) = app.ui.dialog.clone() else { return };
-    let mut open = true;
+    let mut open = close != Close::Now;
     match d.as_str() {
         "spacemouse" => crate::spacemouse::dialog(app, ctx, &mut open),
         "language" => language(app, ctx, &mut open),
@@ -23,20 +59,30 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "parameters" => crate::parametric::parameters_dialog(app, ctx, &mut open),
         "dsettings" => dsettings(app, ctx, &mut open),
         "units" => units(app, ctx, &mut open),
+        "saveas" => crate::saveas::dialog(app, ctx, &mut open),
         "hatch" => crate::hatchdlg::dialog(app, ctx, &mut open),
-        "array" => crate::arraydlg::dialog(app, ctx, &mut open),
+        "imageadjust" => crate::imagedlg::dialog(app, ctx, &mut open),
+        "rename" => crate::renamedlg::dialog(app, ctx, &mut open),
+        "array" => {
+            crate::arraydlg::dialog(app, ctx, &mut open);
+            // Hidden while a transparent command runs, it stays for when the array goes on.
+            open |= app.array_dlg.is_some();
+        }
         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
         "find" => crate::finddlg::dialog(app, ctx, &mut open),
         crate::keys::DIALOG => crate::keys::dialog(app, ctx, &mut open),
         "about" => about(ctx, &mut open),
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
+        "publish" => crate::exchange::publish_dialog(app, ctx, &mut open),
         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
+        "exportsvg" => crate::exchange::svg_dialog(app, ctx, &mut open),
         "commands" => commands(app, ctx, &mut open),
         "attedit" => crate::attedit::dialog(app, ctx, &mut open),
         "bedit" => crate::bedit::dialog(app, ctx, &mut open),
+        "attdef" => crate::attdefdlg::dialog(app, ctx, &mut open),
         "authoring" => crate::bedit::authoring_dialog(app, ctx, &mut open),
         "wblock" => crate::wblock::dialog(app, ctx, &mut open),
-        "stylesmanager" => crate::plotstyles::dialog(app, ctx, &mut open),
+        o if o == "stylesmanager" || o.starts_with("stylesmanager:") => crate::plotstyles::dialog(app, ctx, o, &mut open),
         o if o == "options" || o.starts_with("options:") => crate::options::dialog(app, ctx, o, &mut open),
         o if o.starts_with("textedit:") => crate::textdlg::dialog(app, ctx, o, &mut open),
         other => crate::managers::dialog(app, ctx, other, &mut open),
@@ -360,7 +406,7 @@ fn about(ctx: &egui::Context, open: &mut bool) {
                 _ => {
                     // The channel name, so a Nightly bug report names the channel it came from.
                     ui.heading(crate::os_window::drawn_name());
-                    ui.label(crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")));
+                    ui.label(crate::tf!("Version {version}", version = build_version()));
                     ui.label(crate::tl!("Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust."));
                     ui.add_space(6.0);
                     ui.label(RichText::new(crate::tl!("One of the Crafting Apps by the ArtCraft team and community.")).color(t.text_dim));

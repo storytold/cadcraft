@@ -38,6 +38,8 @@ pub enum Claim {
 struct Inbox {
     paths: Vec<PathBuf>,
     wake: Option<Box<dyn Fn() + Send>>,
+    /// No window will open delivered files any more ([`Server::close`]).
+    closed: bool,
 }
 
 /// The first CADCraft's end of the socket. A background thread accepts launches until the
@@ -53,13 +55,29 @@ impl Server {
         Self { inbox: Arc::default() }
     }
 
-    /// Queue files from another launch and wake the UI.
+    /// Queue files from another launch and wake the UI. `false`, queueing nothing, once the server
+    /// is closed: that launch must then open its own window.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn deliver(&self, paths: Vec<String>) {
+    fn deliver(&self, paths: Vec<String>) -> bool {
         let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        if inbox.closed {
+            return false;
+        }
         inbox.paths.extend(paths.into_iter().map(PathBuf::from));
         if let Some(wake) = &inbox.wake {
             wake();
+        }
+        true
+    }
+
+    /// Stop taking files: the window failed for good and the process only waits on the error dialog
+    /// (`start_failure`) before it exits. Later launches get no `ok`, so they open their own window.
+    pub fn close(&self) {
+        let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        inbox.closed = true;
+        if !inbox.paths.is_empty() {
+            // No paths: the log is attached to bug reports.
+            log::warn!("single instance: {} handed-over file(s) were never opened", inbox.paths.len());
         }
     }
 
@@ -261,7 +279,10 @@ fn receive(stream: &uds_windows::UnixStream, server: &Server) -> std::io::Result
     let paths = parse_request(&line)
         .filter(|paths| paths.iter().all(|p| std::path::Path::new(p).is_absolute()))
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "not an open request of absolute paths"))?;
-    server.deliver(paths);
+    if !server.deliver(paths) {
+        // Hang up without `ok`, so the launch opens its own window.
+        return Ok(());
+    }
     let mut writer = stream;
     writer.write_all(b"ok\n")
 }
@@ -324,6 +345,15 @@ mod tests {
         assert!(server.take_paths().is_empty());
     }
 
+    #[test]
+    fn a_closed_server_refuses_files() {
+        let server = Server::new();
+        assert!(server.deliver(vec!["a.dwg".into()]));
+        server.close();
+        assert!(!server.deliver(vec!["b.dxf".into()]));
+        assert_eq!(server.take_paths(), [PathBuf::from("a.dwg")]);
+    }
+
     /// Removes a test's folder when the test ends, best effort: the listener thread keeps its socket
     /// open until the process exits.
     #[cfg(windows)]
@@ -347,20 +377,23 @@ mod tests {
         (Cleanup(dir), path)
     }
 
-    /// Whether a socket can be bound at `path` here. It can't when `%TEMP%` is too long or lives
-    /// under a redirected `%LOCALAPPDATA%`; the socket tests then skip instead of failing.
+    /// Whether a socket at `path` works here: it binds, a connection reaches it, and the file it
+    /// leaves behind can be removed. It can't be bound when `%TEMP%` is too long, and in a process
+    /// with a redirected `%LOCALAPPDATA%` it can bind there but not be reached or removed (Windows
+    /// errors 10022 and 1920). The socket tests then skip instead of failing.
     #[cfg(windows)]
-    fn can_bind(path: &std::path::Path) -> bool {
-        let bound = uds_windows::UnixListener::bind(path)
-            .map(drop)
+    fn sockets_work(path: &std::path::Path) -> bool {
+        let reached = uds_windows::UnixListener::bind(path).and_then(|_listener| uds_windows::UnixStream::connect(path).map(drop));
+        // The listener is closed by now, and its socket file stays behind.
+        let removed = std::fs::remove_file(path);
+        reached
+            .and(removed)
             .map_err(|e| {
                 // Straight to stderr: the test harness hides `eprintln!` from a test that passes.
                 use std::io::Write;
-                let _ = writeln!(std::io::stderr(), "skipping: no AF_UNIX socket at {}: {e}", path.display());
+                let _ = writeln!(std::io::stderr(), "skipping: no working AF_UNIX socket at {}: {e}", path.display());
             })
-            .is_ok();
-        let _ = std::fs::remove_file(path);
-        bound
+            .is_ok()
     }
 
     #[cfg(windows)]
@@ -380,7 +413,7 @@ mod tests {
     #[test]
     fn a_later_launch_hands_its_files_to_the_first() {
         let (dir, path) = socket_dir("handoff");
-        if !can_bind(&path) {
+        if !sockets_work(&path) {
             return;
         }
         drop(uds_windows::UnixListener::bind(&path).unwrap());
@@ -396,6 +429,10 @@ mod tests {
         // Not confirmed, so that launch opens its own window and nothing is queued.
         assert!(matches!(claim_at(&path, &["a.dwg".to_string()], true), Claim::Alone));
         assert!(server.take_paths().is_empty());
+        // The window failed and the error dialog is up: the launch isn't confirmed either.
+        server.close();
+        assert!(matches!(claim_at(&path, &files, true), Claim::Alone));
+        assert!(server.take_paths().is_empty());
     }
 
     /// Launches that start together take turns: one opens the window, the others hand it their files.
@@ -404,7 +441,7 @@ mod tests {
     fn launches_at_once_open_one_window() {
         const LAUNCHES: usize = 6;
         let (dir, path) = socket_dir("together");
-        if !can_bind(&path) {
+        if !sockets_work(&path) {
             return;
         }
         let start = Arc::new(std::sync::Barrier::new(LAUNCHES));
@@ -447,7 +484,8 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
         let _cleanup = Cleanup(profile.clone());
 
-        let spec = crate::profile_root::spec();
+        // Without the environment fence: the shell running the tests may set `CADCRAFT_CONFIG_DIR`.
+        let spec = craft_nightly::AppProfileSpec { forbidden_env_vars: &[], ..crate::profile_root::spec() };
         let prepare_profile = |doc: &str| {
             let argv = launch_arguments(&profile, &[OsString::from(doc)]);
             let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv, &StartupOptions::new()).unwrap();
@@ -460,7 +498,7 @@ mod tests {
 
         let sock_path = socket_path(Some(&profile)).unwrap();
         std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
-        if !can_bind(&sock_path) {
+        if !sockets_work(&sock_path) {
             return;
         }
 

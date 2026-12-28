@@ -58,6 +58,18 @@ fn shard_of(h: Handle) -> usize {
     ((h.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize) % SHARDS
 }
 
+/// Where the item whose key is `want` stands. Chunk ids and handles are given in growing order, so
+/// in most drawings they stand in it and a binary search finds them. Draw-order edits and files that
+/// keep their handles in another order break it: what the search misses is looked for one by one.
+fn position_near_order<T, K: Ord + Copy>(items: &[T], want: K, key: impl Fn(&T) -> K) -> Option<usize> {
+    items.binary_search_by_key(&want, &key).ok().or_else(|| items.iter().position(|x| key(x) == want))
+}
+
+/// Where `h` stands in a chunk.
+fn item_pos(items: &[Arc<Entity>], h: Handle) -> Option<usize> {
+    position_near_order(items, h, |e| e.handle)
+}
+
 impl EntityStore {
     pub fn new() -> Self {
         Self::default()
@@ -97,11 +109,12 @@ impl EntityStore {
         self.shards.get(shard_of(h)).and_then(|s| s.get(&h).copied())
     }
     fn chunk_pos(&self, id: u32) -> Option<usize> {
-        self.chunks.iter().position(|c| c.id == id)
+        position_near_order(&self.chunks, id, |c| c.id)
     }
     pub fn get(&self, h: Handle) -> Option<&Arc<Entity>> {
         let pos = self.chunk_pos(self.chunk_id(h)?)?;
-        self.chunks.get(pos)?.items.iter().find(|e| e.handle == h)
+        let items = &self.chunks.get(pos)?.items;
+        items.get(item_pos(items, h)?)
     }
     fn set_index(&mut self, h: Handle, chunk: Option<u32>) {
         if let Some(shard) = self.shards.get_mut(shard_of(h)) {
@@ -168,7 +181,7 @@ impl EntityStore {
         self.edited();
         let Some(c) = self.chunks.get_mut(pos) else { return false };
         let chunk = Arc::make_mut(c);
-        if let Some(slot) = chunk.items.iter_mut().find(|x| x.handle == e.handle) {
+        if let Some(slot) = item_pos(&chunk.items, e.handle).and_then(|i| chunk.items.get_mut(i)) {
             *slot = Arc::new(e);
             true
         } else {
@@ -181,7 +194,7 @@ impl EntityStore {
         self.edited();
         let c = self.chunks.get_mut(pos)?;
         let chunk = Arc::make_mut(c);
-        let i = chunk.items.iter().position(|x| x.handle == h)?;
+        let i = item_pos(&chunk.items, h)?;
         let e = chunk.items.remove(i);
         let empty = chunk.items.is_empty();
         if empty {
@@ -198,13 +211,42 @@ impl EntityStore {
         self.edited();
         let Some(c) = self.chunks.get_mut(pos) else { return false };
         let chunk = Arc::make_mut(c);
-        match chunk.items.iter_mut().find(|x| x.handle == h) {
+        match item_pos(&chunk.items, h).and_then(|i| chunk.items.get_mut(i)) {
             Some(slot) => {
                 f(Arc::make_mut(slot));
                 true
             }
             None => false,
         }
+    }
+    /// Changes many entities in one pass: `take` is asked about every entity, in draw order, and
+    /// each one it answers for is given the answer by `put`. Unlike calling [`modify`](Self::modify)
+    /// per handle, nothing is looked up, and only the chunks that hold a changed entity are copied.
+    /// Returns how many entities were changed.
+    pub fn modify_each<T>(&mut self, mut take: impl FnMut(&Entity) -> Option<T>, mut put: impl FnMut(&mut Entity, T)) -> usize {
+        let (mut n, mut edited) = (0, false);
+        for at in 0..self.chunks.len() {
+            let Some(c) = self.chunks.get(at) else { break };
+            let changes: Vec<(usize, T)> = c.items.iter().enumerate().filter_map(|(i, e)| Some((i, take(e)?))).collect();
+            if changes.is_empty() {
+                continue;
+            }
+            // Marked edited before the first change, as `modify` does: should `put` panic part
+            // way, the store still differs from a copy taken before.
+            if !edited {
+                self.edited();
+                edited = true;
+            }
+            let Some(c) = self.chunks.get_mut(at) else { break };
+            let chunk = Arc::make_mut(c);
+            for (i, v) in changes {
+                if let Some(slot) = chunk.items.get_mut(i) {
+                    put(Arc::make_mut(slot), v);
+                    n += 1;
+                }
+            }
+        }
+        n
     }
     pub fn bring_to_front(&mut self, h: Handle) -> bool {
         match self.remove(h) {
@@ -229,7 +271,7 @@ impl EntityStore {
     pub fn neighbours(&self, h: Handle) -> Option<(Option<Handle>, Option<Handle>)> {
         let pos = self.chunk_pos(self.chunk_id(h)?)?;
         let items = &self.chunks.get(pos)?.items;
-        let i = items.iter().position(|e| e.handle == h)?;
+        let i = item_pos(items, h)?;
         let below = match i.checked_sub(1) {
             Some(j) => items.get(j),
             None => pos.checked_sub(1).and_then(|p| self.chunks.get(p)).and_then(|c| c.items.last()),
@@ -257,7 +299,7 @@ impl EntityStore {
             return false;
         };
         let chunk = Arc::make_mut(c);
-        let i = chunk.items.iter().position(|x| x.handle == anchor).unwrap_or(chunk.items.len());
+        let i = item_pos(&chunk.items, anchor).unwrap_or(chunk.items.len());
         let i = if above { (i + 1).min(chunk.items.len()) } else { i };
         chunk.items.insert(i, e);
         let split = chunk.items.len() > 2 * CHUNK_MAX;
@@ -324,6 +366,42 @@ mod tests {
     use super::*;
     use crate::{EntityKind, Point};
     use cadcraft_geom::Vec2;
+
+    /// `modify_each` changes the entities it is given changes for, in draw order, and nothing
+    /// else: the others keep their order and contents, and a copy taken before (an undo
+    /// snapshot) is untouched.
+    #[test]
+    fn modify_each_changes_only_what_it_is_given() {
+        let mut s = EntityStore::new();
+        for h in 1..=3000 {
+            s.push(ent(h));
+        }
+        let before = s.clone();
+        let token = s.content_token();
+        let mut asked = Vec::new();
+        let n = s.modify_each(
+            |e| {
+                asked.push(e.handle.0);
+                (e.handle.0 % 7 == 0).then_some((e.handle.0 % 200) as u8 + 1)
+            },
+            |e, c| e.common.color = cadcraft_color::Color::Index(c),
+        );
+        assert_eq!(n, 3000 / 7);
+        assert_eq!(asked, (1..=3000).collect::<Vec<u64>>(), "every entity, in draw order");
+        for (e, old) in s.iter().zip(before.iter()) {
+            assert_eq!(e.handle, old.handle);
+            if e.handle.0 % 7 == 0 {
+                assert_eq!(e.common.color, cadcraft_color::Color::Index((e.handle.0 % 200) as u8 + 1));
+            } else {
+                assert_eq!(e, old);
+            }
+        }
+        assert!(before.iter().all(|e| e.common.color == ent(e.handle.0).common.color), "the copy is untouched");
+        assert_ne!(s.content_token(), token);
+        let token = s.content_token();
+        assert_eq!(s.modify_each(|_| None::<()>, |_, ()| {}), 0);
+        assert_eq!(s.content_token(), token, "nothing changed");
+    }
 
     fn ent(h: u64) -> Entity {
         Entity::new(Handle(h), EntityKind::Point(Point { p: Vec2::new(h as f64, 0.0).to3(0.0), angle: 0.0 }))
