@@ -242,11 +242,12 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     // A hatch traced without a merged layer is traced without the target now, where that still gives it.
     let into: HashMap<String, String> = set.iter().map(|l| (l.clone(), target.clone())).collect();
     let mut notes = crate::cmd::hatch::rename_traced_layers(d, &into);
-    notes.extend(crate::cmd::hatch::recheck_traced(d, &lower_set(std::slice::from_ref(&target))));
     // Proxy graphics drawn on a merged layer move to the target, as its objects do.
     for source in &sources {
         d.rename_proxy_layer(source, &target);
     }
+    // Checked once everything drawn on a merged layer, proxy graphics too, is on the target.
+    notes.extend(crate::cmd::hatch::recheck_traced(d, &lower_set(std::slice::from_ref(&target))));
     d.layers.retain(|l| !set.contains(&l.name.to_ascii_lowercase()));
     super::forget_in_copies(d, |l| set.contains(&l.to_ascii_lowercase()));
     let mut msg = format!("Merged {} into \"{target}\": {} moved.", quoted(&sources), plural(moved, "object"));

@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
-use cadcraft_engine::doc::{EntityKind, Handle, Hatch};
+use cadcraft_engine::doc::{Entity, EntityKind, Handle, Hatch, Unknown};
 use cadcraft_engine::geom::Bounds2;
 use serde_json::{Value, json};
 
@@ -149,6 +149,23 @@ fn the_fill_stays_when_the_frozen_layer_is_merged_into_another() {
         d.move_block(-60.0);
         assert_eq!(d.fill(), (40.0, 20.0), "{name}");
     }
+}
+
+/// The hidden part is also drawn by a proxy object's graphics. They move to the target layer with the
+/// other parts, so the hatch is still traced without them and keeps its link.
+#[test]
+fn proxy_graphics_on_the_merged_layer_stay_left_out() {
+    let mut d = drawn();
+    d.run("layer.new", json!({ "name": "Inside" }));
+    let doc = d.s.doc_mut().unwrap();
+    let handle = doc.new_handle();
+    let part = std::sync::Arc::make_mut(doc.blocks.get_mut("PART").unwrap());
+    let inner = part.entities.iter().find(|e| e.common.layer == "Hidden").unwrap().as_ref().clone();
+    let proxy = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![inner] };
+    part.entities.push(Entity::new(handle, EntityKind::Unknown(proxy)));
+    d.run("laymrg", json!({ "from": "Hidden", "to": "Inside" }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0), "{:?}", d.s.log);
 }
 
 /// The hatch is bounded by parts on one of the two layers and made without those on the other. Once
