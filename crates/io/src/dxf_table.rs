@@ -39,9 +39,27 @@ fn payload(tags: &[Tag], marker: &str) -> Option<String> {
         }
         out.push_str(&s);
     }
-    // `^` is one byte of the JSON and `\\` two, where their escapes are six.
-    let added = 5 * out.matches(CARET).count() + 4 * out.matches(BACKSLASH).count();
-    (out.len().saturating_sub(added) <= MAX_PAYLOAD).then_some(out)
+    (out.len().saturating_sub(escape_overhead(&out)) <= MAX_PAYLOAD).then_some(out)
+}
+
+/// The bytes `json` is longer by for its escapes of carets and backslashes.
+fn escape_overhead(json: &str) -> usize {
+    let (mut rest, mut added) = (json.as_bytes(), 0);
+    while let Some(at) = rest.iter().position(|b| *b == b'\\') {
+        rest = rest.get(at..).unwrap_or_default();
+        // `^` is one byte of the JSON and `\\` two, where their escapes are six. Any other escape is
+        // passed over whole: in `\\u005e`, as typed, the second backslash starts none.
+        let (len, more) = if rest.starts_with(CARET.as_bytes()) {
+            (CARET.len(), 5)
+        } else if rest.starts_with(BACKSLASH.as_bytes()) {
+            (BACKSLASH.len(), 4)
+        } else {
+            (2, 0)
+        };
+        added += more;
+        rest = rest.get(len..).unwrap_or_default();
+    }
+    added
 }
 
 #[derive(Serialize, Deserialize)]
@@ -507,6 +525,10 @@ mod tests {
         let mut back = Table { cells: t.cells.clone(), ..Table::default() };
         read_table_xdata(&tags, &mut back);
         assert!(back.row_styles == t.row_styles, "{} row styles read", back.row_styles.len());
+        // `\u005e` and `\u005c` as typed, the way a DWG holds them, are no escapes: all of them counts.
+        let typed = r"\\u005e\\u005c".repeat(MAX_PAYLOAD / 14 + 1);
+        let tags = [Tag::s(1001, APP), Tag::s(1000, TABLEX), Tag::s(1000, typed)];
+        assert!(payload(&tags, TABLEX).is_none());
     }
 
     #[test]
