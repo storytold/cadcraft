@@ -786,6 +786,8 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         for run in s.running.iter().chain(&s.suspended).filter(|run| run.id != "refclose" && run.doc_uid == uid) {
             left.extend(new_since(&run.started, &nd).filter(|h| !r.owns(*h) && !r.created.contains(h) && !r.originals.contains(*h)));
         }
+        // And what a command begun before the edit drew in it, which has ended.
+        left.extend(r.outside_made.iter().copied().filter(|h| nd.entity(*h).is_some()));
         let n = left.len();
         r.created.clear();
         if n > 0 {
@@ -1410,6 +1412,11 @@ fn new_since<'a>(before: &'a Drawing, d: &'a Drawing) -> impl Iterator<Item = Ha
         .filter(move |h| h.0 >= before.handseed && d.gave_out(*h) && before.entity(*h).is_none())
 }
 
+/// Whether `h` is on a layout of `d` that is not in `before`.
+fn on_new_layout(before: &Drawing, d: &Drawing, h: Handle) -> bool {
+    d.layouts.iter().any(|l| before.layout(&l.name).is_none() && l.entities.contains(h))
+}
+
 /// After a command ran: objects it created join the working set, and a command that changed
 /// anything outside the working set is undone (returns the reason).
 pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) -> Option<String> {
@@ -1423,8 +1430,16 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     // A command that began before the open edit (outside one, or in an earlier one) is not held to
     // the working set, and what it goes on to do with the new objects can't be told.
     let from_outside = st.doc.refedit.as_ref().is_some_and(|ra| before.refedit.as_ref().is_none_or(|rb| rb.instance != ra.instance));
-    if from_outside && let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut() {
-        r.begun_outside = true;
+    if from_outside {
+        // What it drew in this edit (not what the drawing held when the edit began) is counted when
+        // Discard keeps it, whatever edit, or none, the command began in.
+        let drawn: Vec<Handle> = st.doc.refedit.as_ref().map_or_else(Vec::new, |ra| {
+            new_since(before, &st.doc).filter(|h| !ra.owns(*h) && !ra.originals.contains(*h) && !on_new_layout(before, &st.doc, *h)).collect()
+        });
+        if let Some(r) = Arc::make_mut(&mut st.doc).refedit.as_mut() {
+            r.begun_outside = true;
+            r.outside_made.extend(drawn);
+        }
     }
     let rb = before.refedit.as_ref()?;
     let ra = st.doc.refedit.as_ref().filter(|ra| ra.insert == rb.insert)?;
@@ -1443,14 +1458,14 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     }
     // A layout made by the command keeps its own objects (LAYOUT New and Copy): they join neither
     // the working set nor what Discard removes, so Save leaves them on the layout too.
-    let on_new_layout = |h: Handle| st.doc.layouts.iter().any(|l| before.layout(&l.name).is_none() && l.entities.contains(h));
     // One REFSET removed while the command waited is not the command's to add again. A command
     // that was still running when REFCLOSE ended its edit goes on in this one with
     // `begun_outside` set (above), so Discard removes none of these: they are recorded for it to
     // count what it keeps. What the drawing held when this edit began (what the command, or any
     // other, drew before it) is the drawing's, not the edit's.
-    let new: Vec<Handle> =
-        new_since(before, &st.doc).filter(|h| !ra.owns(*h) && !ra.created.contains(h) && !ra.originals.contains(*h) && !on_new_layout(*h)).collect();
+    let new: Vec<Handle> = new_since(before, &st.doc)
+        .filter(|h| !ra.owns(*h) && !ra.created.contains(h) && !ra.originals.contains(*h) && !on_new_layout(before, &st.doc, *h))
+        .collect();
     if new.is_empty() {
         return None;
     }

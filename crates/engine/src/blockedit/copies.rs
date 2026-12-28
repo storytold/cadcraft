@@ -94,6 +94,9 @@ fn rename_edits(d: &mut Drawing, moved: &Moved) -> bool {
         let mut created: Vec<Handle> = r.created.iter().copied().collect();
         created.iter_mut().for_each(&mut rename);
         r.created = created.into_iter().collect();
+        let mut outside: Vec<Handle> = r.outside_made.iter().copied().collect();
+        outside.iter_mut().for_each(&mut rename);
+        r.outside_made = outside.into_iter().collect();
         originals = r.originals.rename_model(|model| renamed_store(model, moved));
     }
     for b in d.blocks.values_mut().filter(|b| b.array.as_ref().is_some_and(|a| a.editing.is_some())) {

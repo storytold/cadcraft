@@ -1082,11 +1082,12 @@ fn discard_keeps_an_object_entdel_brought_back_while_a_command_waited() {
     assert_eq!(placed(&s), before);
 }
 
-/// Discard kept the objects made during the edit: each of `new` stands, and the result says so.
-fn kept(s: &mut Session, new: &[String]) {
+/// Discard kept the objects made during the edit: each of `new` stands, and the result counts
+/// `total` kept (`new` may name only some of them).
+fn kept(s: &mut Session, new: &[String], total: u64) {
     let out = s.execute("refclose", &json!({ "option": "discard" })).unwrap();
     assert!(new.iter().all(|h| placed(s).contains(h)), "{:?}", s.log);
-    assert!(out["kept"].as_u64() >= Some(new.len() as u64), "{out}");
+    assert_eq!(out["kept"], total, "{out}");
     let message = out["message"].as_str().unwrap();
     // The caller shows it (the app echoes every result's `message`).
     assert!(!s.log.iter().any(|l| l == message), "{:?}", s.log);
@@ -1128,7 +1129,7 @@ fn discard_keeps_what_was_drawn_when_a_block_was_redefined_during_the_edit() {
     let line = exploded_x(&mut s);
     let circle = made(&mut s, "circle", json!({ "center": [400, 0], "radius": 2 }));
     s.execute("block", &json!({ "name": "X", "base": [400, 0], "handles": circle, "keep": "delete" })).unwrap();
-    kept(&mut s, &line);
+    kept(&mut s, &line, 1);
 }
 
 #[test]
@@ -1139,7 +1140,7 @@ fn discard_keeps_what_was_drawn_when_a_block_was_purged_during_the_edit() {
     let line = exploded_x(&mut s);
     s.execute("purge", &json!({ "type": "blocks", "names": "X" })).unwrap();
     assert!(s.doc().unwrap().block("X").is_none(), "{:?}", s.log);
-    kept(&mut s, &line);
+    kept(&mut s, &line, 1);
 }
 
 /// BEDIT is not refused during REFEDIT, so the edited block's own definition can change too.
@@ -1202,7 +1203,7 @@ fn discard_keeps_what_was_drawn_once_an_entmade_object_was_added() {
     assert_eq!(entmade.len(), 1, "{:?}", s.log);
     s.execute("refset", &json!({ "add": entmade })).unwrap();
     let circle = made(&mut s, "circle", json!({ "center": [305, 0], "radius": 8 }));
-    kept(&mut s, &circle);
+    kept(&mut s, &circle, 2);
 }
 
 #[test]
@@ -1215,7 +1216,7 @@ fn discard_keeps_what_was_pasted_from_an_object_lisp_then_erased() {
     let pasted = made(&mut s, "pasteclip", json!({}));
     s.cmdline("(entdel e)").unwrap();
     assert!(!placed(&s).contains(&outside), "LISP erases it though it is outside the working set");
-    kept(&mut s, &pasted);
+    kept(&mut s, &pasted, 1);
 }
 
 #[test]
@@ -1230,7 +1231,7 @@ fn discard_keeps_what_was_pasted_from_an_object_lisp_then_changed() {
     let was = entity(&s, &outside);
     s.cmdline("(progn (setq d (entget e)) (entmod (subst (cons 10 (list 0.0 99.0 0.0)) (assoc 10 d) d)))").unwrap();
     assert_ne!(entity(&s, &outside), was, "{:?}", s.log);
-    kept(&mut s, &pasted);
+    kept(&mut s, &pasted, 1);
 }
 
 #[test]
@@ -1248,7 +1249,7 @@ fn discard_keeps_what_pedit_joined_while_it_still_waits() {
     s.input(Input::Pick(vec![Handle::parse_hex(&host).unwrap()])).unwrap();
     s.input(Input::Enter).unwrap();
     assert!(s.running.is_some() && !placed(&s).contains(&host), "joined, and PEDIT asks on: {:?}", s.log);
-    kept(&mut s, &drawn);
+    kept(&mut s, &drawn, 1);
 }
 
 #[test]
@@ -1257,7 +1258,7 @@ fn discard_keeps_what_was_drawn_while_a_command_has_not_finished() {
     s.execute("refedit", &json!({ "handle": a })).unwrap();
     let drawn = made(&mut s, "line", json!({ "points": [[100, 30], [110, 30]] }));
     s.start("circle").unwrap();
-    kept(&mut s, &drawn);
+    kept(&mut s, &drawn, 1);
 }
 
 #[test]
@@ -1279,7 +1280,7 @@ fn discard_keeps_the_pieces_of_an_erased_added_object_that_came_back_while_explo
     assert!(s.running.is_none() && !placed(&s).contains(&host), "{:?}", s.log);
     let pieces: Vec<String> = placed(&s).difference(&whole).cloned().collect();
     assert_eq!(pieces.len(), 2, "{:?}", s.log);
-    kept(&mut s, &pieces);
+    kept(&mut s, &pieces, 2);
 }
 
 #[test]
@@ -1323,7 +1324,7 @@ fn discard_keeps_what_was_drawn_while_a_lisp_routine_waits_for_input() {
     s.execute("refedit", &json!({ "handle": a })).unwrap();
     let drawn = made(&mut s, "line", json!({ "points": [[100, 30], [110, 30]] }));
     s.cmdline("(setq p (getpoint))").unwrap();
-    kept(&mut s, &drawn);
+    kept(&mut s, &drawn, 1);
 }
 
 #[test]
@@ -1385,7 +1386,7 @@ fn discard_keeps_what_was_drawn_when_a_command_from_an_earlier_edit_ends() {
     s.execute("refedit", &json!({ "handle": c })).unwrap();
     let drawn = made(&mut s, "line", json!({ "points": [[100, 30], [110, 30]] }));
     s.input(cadcraft_engine::Input::Cancel).unwrap();
-    kept(&mut s, &drawn);
+    kept(&mut s, &drawn, 1);
 }
 
 #[test]
@@ -1422,6 +1423,41 @@ fn discard_counts_what_a_line_begun_in_an_earlier_edit_draws() {
     let out = s.execute("refclose", &json!({ "option": "discard" })).unwrap();
     assert_eq!(out["kept"], 1, "{out}");
     assert!(drawn.iter().all(|h| placed(&s).contains(h)), "{:?}", s.log);
+}
+
+#[test]
+fn discard_counts_what_a_line_begun_before_the_edit_draws() {
+    let (mut s, a, _) = setup();
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let before = placed(&s);
+    s.input(point(120.0, 20.0)).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let drawn: Vec<String> = placed(&s).difference(&before).cloned().collect();
+    assert_eq!(drawn.len(), 1, "{:?}", s.log);
+    // Not in the working set, so not removed, and said: the segment drawn before the edit is not counted.
+    kept(&mut s, &drawn, 1);
+}
+
+#[test]
+fn discard_counts_what_a_line_begun_in_an_edit_of_another_reference_draws() {
+    let (mut s, a, c) = setup();
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    s.start("line").unwrap();
+    s.input(point(100.0, 20.0)).unwrap();
+    s.input(point(110.0, 20.0)).unwrap();
+    discard(&mut s);
+    s.execute("refedit", &json!({ "handle": c })).unwrap();
+    let before = placed(&s);
+    s.input(point(120.0, 20.0)).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let drawn: Vec<String> = placed(&s).difference(&before).cloned().collect();
+    assert_eq!(drawn.len(), 1, "{:?}", s.log);
+    kept(&mut s, &drawn, 1);
 }
 
 #[test]

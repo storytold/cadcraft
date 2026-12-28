@@ -107,6 +107,10 @@ pub struct RefEdit {
     pub originals: Originals,
     /// A command that began before this edit changed the drawing and ended during it.
     pub begun_outside: bool,
+    /// What such a command drew in this edit, for REFCLOSE Discard to count what it keeps. Not
+    /// the working set's and not what Discard removes: neither [`RefEdit::items`] nor
+    /// [`RefEdit::created`] holds these.
+    pub outside_made: HashSet<Handle>,
     /// REFSET added an object that was neither made by a command during the edit nor in the
     /// drawing when it began (LISP `entmake` made it, or `entdel` brought it back).
     pub added_later: bool,
@@ -166,6 +170,7 @@ impl RefEdit {
             created: HashSet::new(),
             originals: Originals::of(d),
             begun_outside: false,
+            outside_made: HashSet::new(),
             added_later: false,
             ghosts: Vec::new(),
             released: Vec::new(),
