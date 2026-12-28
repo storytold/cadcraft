@@ -127,3 +127,39 @@ fn typed_cell_style() {
     assert_eq!((c.text_height, c.fill, c.align, c.format), (0.3, Some(Color::Index(4)), 8, CellFormat::Percent));
     assert_eq!(c.name, "Notes");
 }
+
+/// Reselecting a built-in cell style whose stored height now equals the table's height must
+/// clear that redundant override, so a later table height change moves the cell with it.
+#[test]
+fn a_built_in_cell_styles_redundant_height_override_is_cleared() {
+    for cell in ["Header", "Data"] {
+        let mut s = Session::new();
+        s.execute("tablestyle", &json!({ "name": "Standard", "textHeight": 1, "cellStyle": { "name": cell, "textHeight": 2 } })).unwrap();
+        s.execute("tablestyle", &json!({ "name": "Standard", "textHeight": 2 })).unwrap();
+        s.execute("tablestyle", &json!({ "name": "Standard", "cellStyle": { "name": cell, "textHeight": 2 } })).unwrap();
+        s.execute("tablestyle", &json!({ "name": "Standard", "textHeight": 3 })).unwrap();
+        assert_eq!(style(&s, "Standard").cell_style(cell).text_height, 3.0, "{cell} follows the table height");
+    }
+}
+
+/// TABLESTYLE re-applies its cell style and recalculates formulas even when the stored cell style
+/// fields are unchanged; FIND can leave a formula result stale until then.
+#[test]
+fn tablestyle_recalculates_a_formula_find_changed() {
+    let mut s = Session::new();
+    let data = json!({ "name": "Standard", "cellStyle": { "name": "Data", "format": "decimal", "precision": 2 } });
+    s.execute("tablestyle", &data).unwrap();
+    let r = s.execute("table", &json!({ "at": [0, 0], "cells": [["12", ""]] })).unwrap();
+    let h = r["handle"].as_str().unwrap().to_string();
+    s.execute("table.set", &json!({ "handle": h, "row": 0, "col": 1, "text": "=A1*2" })).unwrap();
+    assert_eq!(table(&s, &h).cells[0][1].text, "24.00");
+    s.execute("find", &json!({ "find": "12", "replace": "15" })).unwrap();
+    assert_eq!(table(&s, &h).cells[0][1].text, "24.00", "FIND leaves the formula result stale");
+    let drawn = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let line = Handle::parse_hex(drawn["handles"][0].as_str().unwrap()).unwrap();
+    s.execute("tablestyle", &data).unwrap();
+    assert_eq!(table(&s, &h).cells[0][1].text, "30.00", "TABLESTYLE recalculates the formula");
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(table(&s, &h).cells[0][1].text, "24.00", "first Undo restores the stale result");
+    assert!(s.doc().unwrap().entity(line).is_some(), "first Undo keeps the preceding line");
+}

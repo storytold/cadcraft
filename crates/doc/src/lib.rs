@@ -255,6 +255,20 @@ impl Default for Drawing {
     }
 }
 
+/// The header value [`Drawing::sync_dim_vars`] stores for `old` from a style's JSON `field`:
+/// `None` when the header variable cannot hold the style's value and is removed.
+fn dim_var_value(old: &HVal, field: Option<&serde_json::Value>) -> Option<HVal> {
+    match (old, field) {
+        (HVal::Int(_), Some(serde_json::Value::Bool(b))) => Some(HVal::Int(i64::from(*b))),
+        (HVal::Int(_), Some(serde_json::Value::Number(n))) => {
+            n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 1e15).map(|f| f as i64)).map(HVal::Int)
+        }
+        (HVal::Real(_), Some(serde_json::Value::Number(n))) => n.as_f64().map(HVal::Real),
+        (HVal::Str(_), Some(serde_json::Value::String(s))) => Some(HVal::Str(s.clone())),
+        _ => None,
+    }
+}
+
 impl Drawing {
     /// An empty drawing with the standard tables (inch-based, like acad.dwt-style defaults).
     pub fn new_imperial() -> Self {
@@ -514,6 +528,18 @@ impl Drawing {
         out
     }
 
+    /// Whether [`Self::sync_dim_vars`] would change a DIM* header variable: one it carries
+    /// differs from the value the current style gives it, including a value the style rejects
+    /// (which `sync_dim_vars` removes).
+    pub fn dim_vars_need_sync(&self) -> bool {
+        let Some(st) = self.dim_style(&self.header.str("DIMSTYLE", "Standard")) else { return false };
+        let v = serde_json::to_value(st).unwrap_or_default();
+        DIMVARS.iter().any(|(var, field)| {
+            let Some(old) = self.header.get(var) else { return false };
+            dim_var_value(old, v.get(*field)).as_ref() != Some(old)
+        })
+    }
+
     /// Set the header's DIM* variables to the current dimension style's values, clearing the
     /// overrides (as making a style current or editing it does). Variables the header doesn't
     /// carry stay absent; ones that can't hold the style's value are removed.
@@ -522,15 +548,7 @@ impl Drawing {
         let v = serde_json::to_value(st).unwrap_or_default();
         for (var, field) in DIMVARS {
             let Some(old) = self.header.get(var) else { continue };
-            let new = match (old, v.get(*field)) {
-                (HVal::Int(_), Some(serde_json::Value::Bool(b))) => Some(HVal::Int(i64::from(*b))),
-                (HVal::Int(_), Some(serde_json::Value::Number(n))) => {
-                    n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 1e15).map(|f| f as i64)).map(HVal::Int)
-                }
-                (HVal::Real(_), Some(serde_json::Value::Number(n))) => n.as_f64().map(HVal::Real),
-                (HVal::Str(_), Some(serde_json::Value::String(s))) => Some(HVal::Str(s.clone())),
-                _ => None,
-            };
+            let new = dim_var_value(old, v.get(*field));
             match new {
                 Some(h) => self.header.set(var, h),
                 None => {
