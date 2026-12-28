@@ -71,6 +71,7 @@ pub mod keys;
 pub mod layers;
 pub mod layout_mode;
 pub mod layout_template;
+pub mod laywalkdlg;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -494,6 +495,8 @@ pub struct CadApp {
     pub image_dlg: bool,
     /// Which command (`Session::last_command_number`) last asked for that window.
     pub image_dlg_started: Option<u64>,
+    /// The Browse Layers window while open ([`laywalkdlg`]).
+    pub lay_walk: Option<laywalkdlg::State>,
     /// The Edit Attributes dialog ([`attedit`]).
     pub attedit: attedit::State,
     /// The Edit Block Definition dialog ([`bedit`]).
@@ -627,6 +630,7 @@ impl CadApp {
             array_dlg: None,
             image_dlg: false,
             image_dlg_started: None,
+            lay_walk: None,
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
@@ -942,7 +946,7 @@ impl CadApp {
             && !self.session.prompting()
             && self.session.repeat_routine().is_none()
             && let Some(name) = self.session.repeat_command().map(str::to_string)
-            && (arraydlg::owns_repeat(&name) || (name == "imageadjust" && imagedlg::owns_repeat(self)))
+            && (arraydlg::owns_repeat(&name) || name == laywalkdlg::DIALOG || (name == "imageadjust" && imagedlg::owns_repeat(self)))
         {
             return self.start_or_error(&name);
         }
