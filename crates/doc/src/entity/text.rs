@@ -55,11 +55,16 @@ impl Text {
     /// The point the text is placed by, as the Insertion snap and the grip show it: the alignment
     /// point (DXF group 11) of justified text, the start point (group 10) of left-baseline,
     /// aligned and fit text.
-    pub fn justify_point(&self) -> Vec2 {
+    pub fn justify_point3(&self) -> Vec3 {
         match (self.halign, self.valign) {
-            (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _) => self.insert.xy(),
-            _ => self.align_pt.unwrap_or(self.insert).xy(),
+            (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _) => self.insert,
+            _ => self.align_pt.unwrap_or(self.insert),
         }
+    }
+
+    /// The placement point seen from above.
+    pub fn justify_point(&self) -> Vec2 {
+        self.justify_point3().xy()
     }
 }
 

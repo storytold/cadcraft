@@ -93,6 +93,7 @@ fn align_moves_a_polyline_facing_down_to_the_height() {
 fn a_point_without_a_height_leaves_the_objects_at_theirs() {
     let cases = [
         ("0,0,5 20,0\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
+        ("0,0,5 (list 20 0)\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
         ("0,0,5 20,0,5 10,0,5 20,10\n\nN\n", [[20.0, 0.0, 5.0], [20.0, 10.0, 5.0]]),
         ("0,0 20,0 10,0 20,20\n\nY\n", [[20.0, 0.0, 5.0], [20.0, 20.0, 5.0]]),
         ("0,0,5 M2P 0,0 40,0,5\n\n", [[20.0, 0.0, 5.0], [30.0, 0.0, 5.0]]),
@@ -108,6 +109,7 @@ fn a_point_without_a_height_leaves_the_objects_at_theirs() {
         // Given, a height of 0 counts.
         ("0,0,5 @20,0,-5\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
         ("0,0,5 20,0,0\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
+        ("0,0,5 (list 20 0 0)\n\n", [[20.0, 0.0, 0.0], [30.0, 0.0, 0.0]]),
     ];
     for (typed, want) in cases {
         let mut s = Session::new();
@@ -196,4 +198,22 @@ fn a_snap_to_an_object_without_a_known_height_leaves_the_objects_at_theirs() {
         let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
         assert!(l.a.x > 40.0 && l.a.z == 5.0 && l.b.z == 5.0, "block facing {facing}: {l:?}");
     }
+}
+
+/// The start and alignment points of justified text can have different heights in a DXF.
+#[test]
+fn align_snaps_to_the_height_of_the_text_alignment_point() {
+    let (mut s, h) = sloping();
+    let text = s.execute("text", &json!({ "at": [95, 20], "height": 2, "text": "TOP", "justify": "Center" })).unwrap();
+    let id = cadcraft_engine::doc::Handle::parse_hex(text["handle"].as_str().unwrap()).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(id, |e| {
+            let EntityKind::Text(t) = &mut e.kind else { panic!() };
+            t.align_pt = Some(Vec3::new(100.0, 20.0, 5.0));
+        })
+        .unwrap();
+    s.set_selection(vec![cadcraft_engine::doc::Handle::parse_hex(&h).unwrap()]);
+    s.script("ALIGN 0,0,2 INS 100,20\n\n").unwrap();
+    assert_ends(&s, [[100.0, 20.0, 5.0], [112.0, 20.0, 14.0]], "INS");
 }

@@ -254,14 +254,15 @@ impl Session {
             other => match other.as_point() {
                 // A point from LISP is in the current UCS, as typed coordinates are, and a 3D
                 // point keeps its Z, as a typed `x,y,z` does.
-                Some(p) => {
+                Some([x, y, z]) => {
                     let ucs = self.input_ucs();
-                    let xy = ucs.to_wcs(Vec2::new(p[0], p[1]));
-                    self.point_z = p
-                        .get(2)
-                        .copied()
-                        .filter(|z| z.is_finite())
-                        .map_or(EnteredZ::default(), |z| EnteredZ { z: ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z, given: true });
+                    let xy = ucs.to_wcs(Vec2::new(x, y));
+                    // as_point fills in zero for a 2D list. Only a third number gives a height.
+                    self.point_z = if z.is_finite() {
+                        EnteredZ { z: ucs.to_wcs3(Vec3::new(x, y, z)).z, given: other.iter().nth(2).is_some() }
+                    } else {
+                        EnteredZ::default()
+                    };
                     let r = self.input(Input::Point(xy));
                     self.point_z = EnteredZ::default();
                     r
