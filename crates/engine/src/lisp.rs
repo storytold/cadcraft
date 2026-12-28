@@ -13,6 +13,7 @@ mod curve;
 mod drawing;
 pub mod eval;
 pub mod input;
+mod macro_expr;
 mod objects;
 pub mod read;
 mod startup;
@@ -679,6 +680,7 @@ impl Session {
             } else if let Some((last, number)) = self.person_last.clone() {
                 // The routine's own commands ran after it: the person's command is the repeat.
                 self.last_command = Some(last);
+                self.repeat_lisp = None;
                 self.last_command_number = number;
             }
         }
@@ -1016,6 +1018,16 @@ impl Session {
         // those steps are gone.
         let snap = steps.undo.back().or(steps.barrier.as_ref())?;
         crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
+    }
+
+    /// The drawing before each step U would take back of the running routine, last first; empty when
+    /// none runs in the active drawing.
+    pub(crate) fn lisp_steps_back(&self) -> Vec<&Drawing> {
+        if self.routine_steps().is_none() {
+            return Vec::new();
+        }
+        let steps = &self.lisp.steps;
+        steps.undo.iter().rev().chain(&steps.barrier).map(|s| &*s.doc).collect()
     }
 
     /// Whether the running routine has an undo step of its own that `U` would take back before

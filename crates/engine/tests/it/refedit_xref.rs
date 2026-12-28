@@ -1075,6 +1075,48 @@ fn undo_after_a_saved_xref_edit_does_not_bring_the_edit_back() {
     assert_eq!(read(&file).model.len(), 4);
 }
 
+/// UNDO End makes one step of a group, but not across a REFCLOSE Save: U takes back what the group
+/// did after the save and stops there. A discarded edit wrote nothing, so the group stays one step,
+/// also when the xref's file changed and was reloaded during the edit.
+#[test]
+fn a_closed_undo_group_does_not_reach_past_a_saved_xref_edit() {
+    for (save, reload) in [(true, false), (false, false), (false, true)] {
+        let (mut s, dir, _, insert) = attached("undo-group-refclose");
+        let file = dir.join("site.dxf");
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let host = s.doc().unwrap().model.len();
+        run(&mut s, "undo", json!({ "mode": "begin" }));
+        run(&mut s, "line", json!({ "points": [[0, 50], [10, 50]] }));
+        run(&mut s, "refedit", json!({ "handle": insert }));
+        run(&mut s, "line", json!({ "points": [[100, 20], [110, 20]] }));
+        if reload {
+            let mut other = read(&file);
+            line(&mut other, "0", (0.0, 90.0), (5.0, 90.0));
+            self::save(&other, &file);
+            run(&mut s, "-xref", json!({ "option": "reload", "names": "site" }));
+        }
+        run(&mut s, "refclose", json!({ "option": if save { "save" } else { "discard" } }));
+        run(&mut s, "line", json!({ "points": [[0, 60], [10, 60]] }));
+        run(&mut s, "line", json!({ "points": [[0, 70], [10, 70]] }));
+        run(&mut s, "undo", json!({ "mode": "end" }));
+        let whole = s.doc().unwrap().model.len();
+
+        s.undo().unwrap();
+        if !save {
+            assert_eq!(s.doc().unwrap().model.len(), host, "the whole group in one step (reload: {reload})");
+            continue;
+        }
+        assert_eq!(s.doc().unwrap().model.len(), whole - 2, "both lines drawn after the save, in one step");
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        let d = s.doc().unwrap();
+        assert!(d.refedit.is_none() && d.model.len() == whole - 2);
+        assert_eq!(d.block("site").unwrap().entities.len(), read(&file).model.len(), "the drawing shows the xref as saved");
+        s.redo().unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), whole);
+    }
+}
+
 #[test]
 fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
     let rename = |s: &mut Session, name: &str| s.execute("rename", &json!({ "table": "block", "from": name, "to": "Plan" }));
@@ -1264,4 +1306,85 @@ fn u_inside_lisp_routine_after_two_control_one_refclose_saves_stops_at_evicted_b
     assert!(!d.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 60.0).abs() < 1e-9)), "the post-save host LINE is gone");
     let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
     assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
+}
+
+/// A drawing file `name` with a square outline, its associative hatch and a line apart from them.
+fn hatched_file(dir: &Path, name: &str) -> PathBuf {
+    let mut src = Session::new();
+    // So the handles in the file are not those the host gives the same objects.
+    for _ in 0..7 {
+        let h = hx(src.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap());
+        src.execute("erase", &json!({ "handles": [h] })).unwrap();
+    }
+    let outline = hx(src.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap());
+    src.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap();
+    src.execute("line", &json!({ "points": [[20, 0], [30, 0]] })).unwrap();
+    let file = dir.join(name);
+    src.execute("saveas", &json!({ "path": file.to_string_lossy() })).unwrap();
+    file
+}
+
+/// Each hatch of `d`'s model: whether it is associative, its lowest Y, and that of its boundary objects.
+fn hatches(d: &Drawing) -> Vec<(bool, f64, Vec<f64>)> {
+    let low = |e: &Entity| cadcraft_engine::doc::extent_bounds(d, e).min.y;
+    let one = |e: &Arc<Entity>| match &e.kind {
+        EntityKind::Hatch(h) => {
+            let sources = h.loops.iter().flat_map(|l| &l.sources).map(|s| low(d.entity(*s).expect("a boundary object of the file"))).collect();
+            Some((h.associative, low(e), sources))
+        }
+        _ => None,
+    };
+    d.model.iter().filter_map(one).collect()
+}
+
+/// Review of #5117: a hatch of the xref keeps its link to its boundary in the file, whether the
+/// edit leaves both alone or moves the boundary.
+#[test]
+fn a_hatch_of_the_xref_stays_tied_to_its_boundary_in_the_file() {
+    hooks();
+    let dir = folder("hatch-kept");
+    let file = hatched_file(&dir, "fill.dxf");
+    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0])]);
+    let (mut s, insert) = host_with(&dir, "fill.dxf", "fill");
+    let blk = s.doc().unwrap().block("fill").unwrap();
+    let apart = blk.entities.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle.hex();
+    let r = s.execute("refedit", &json!({ "handle": insert, "objects": [apart] })).unwrap();
+    s.execute("move", &json!({ "handles": working(&r), "delta": [0, 5] })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0])], "the edit left the hatch alone");
+
+    let r = s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let d = s.doc().unwrap();
+    let outline =
+        working(&r).into_iter().find(|h| matches!(d.entity(Handle::parse_hex(h).unwrap()).unwrap().kind, EntityKind::LwPolyline(_))).unwrap();
+    s.execute("move", &json!({ "handles": [outline], "delta": [0, 5] })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(hatches(&read(&file)), [(true, 5.0, vec![5.0])], "the hatch follows its boundary");
+}
+
+/// Review of #5117: a hatch drawn during the edit names its boundary by the handle it has in the
+/// file, not by the one it has in the host.
+#[test]
+fn a_hatch_drawn_in_an_xref_edit_is_tied_to_its_boundary_in_the_file() {
+    hooks();
+    let dir = folder("hatch-drawn");
+    let file = hatched_file(&dir, "fill.dxf");
+    let (mut s, insert) = host_with(&dir, "fill.dxf", "fill");
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let outline = hx(s.execute("rectang", &json!({ "p1": [100, 40], "p2": [110, 50] })).unwrap());
+    s.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0]), (true, 40.0, vec![40.0])]);
+}
+
+/// Review of #5117: a dimension drawn during the edit on an object of the host alone is written
+/// without its associations, and the save says so.
+#[test]
+fn a_dimension_on_the_host_drawn_in_an_xref_edit_is_reported() {
+    let (mut s, _dir, _, insert) = attached("assoc-host");
+    s.execute("line", &json!({ "points": [[200, 0], [210, 0]] })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("dimlinear", &json!({ "p1": [200, 0], "p2": [210, 0], "at": [205, 5] })).unwrap();
+    let out = s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(out["notSaved"]["dimension associations"], 1, "{out}");
 }
