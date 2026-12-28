@@ -1314,12 +1314,15 @@ pub(crate) fn discard_uncovered_selection(app: &mut CadApp) {
 }
 
 /// Retire a held press whose selection window is no longer pending: another path cancelled it or
-/// opened a different window, so the old release must not complete or clear that window.
+/// opened a different window, so the old release must not complete or clear that window. A
+/// transparent command holding the exact window aside in the same space keeps the press its own.
 pub(crate) fn retire_unowned_window(app: &mut CadApp) {
     let current = app.session.pending_window;
+    let held_aside = if current.is_none() { app.session.suspended_window() } else { None };
     if let Some(press) = app.canvas.press.as_mut()
         && press.opened_window
         && !press.owns_window(current)
+        && !press.owns_window(held_aside)
     {
         press.retire_window();
     }

@@ -25,6 +25,13 @@ impl Session {
         PendingWindow { id: self.window_id, corner, during_command }
     }
 
+    /// The selection window a transparent command currently holds aside, when it will still come
+    /// back to the command it interrupted: same space as when it was begun.
+    pub fn suspended_window(&self) -> Option<PendingWindow> {
+        let window = self.suspended_input.window?;
+        (self.suspended.is_some() && self.suspended_input.space == self.pick_space()).then_some(window)
+    }
+
     /// Set the active viewport's installed geometry for screen-derived picks; `None` lifts the
     /// restriction (no installed split viewport coverage).
     pub fn set_view_pick_filter(&mut self, filter: Option<Arc<super::ViewPickFilter>>) {

@@ -1293,6 +1293,59 @@ fn a_cancelled_drag_does_not_complete_a_same_corner_replacement_window() {
     assert!(app.session.selection().is_empty(), "the old release selected from the replacement: {:?}", app.session.selection());
 }
 
+/// A held PICKDRAG window survives a same-space transparent command that takes it into suspended
+/// input and restores it: its press keeps ownership, so releasing after the transparent command
+/// completes the window instead of leaving it open.
+#[test]
+fn a_held_window_survives_a_transparent_command_and_completes_on_release() {
+    let (mut app, ctx, xf, drawn, _undrawn) = panned_split_viewport_with(|s| {
+        s.execute("line", &serde_json::json!({ "points": [[-41.0, 2.0], [-39.0, 4.0]] })).unwrap();
+    });
+    let target = app
+        .session
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Line(l) if l.a.x == -41.0 && l.a.y == 2.0 => Some(e.handle),
+            _ => None,
+        })
+        .expect("the target line is in the model");
+    let drag = xf.to_screen(Vec2::new(-38.0, 0.0));
+    assert!(super::content_covers_model(&app, xf.to_world(drawn)), "the press is covered");
+    assert!(super::content_covers_model(&app, xf.to_world(drag)), "the drag release is covered");
+    let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    app.session.start("erase").unwrap();
+    // A covered press opens a window and keeps its press held.
+    press_frame(&mut app, &ctx, xf, 0.0, vec![egui::Event::PointerMoved(drawn), button(drawn, true)]);
+    let original = app.session.pending_window.expect("the covered press opens a window");
+    assert!(app.canvas.press.is_some_and(|p| p.opened_window && p.owns_window(Some(original))), "the press owns the window");
+    // A transparent command holds the window aside while keeping the outer command suspended.
+    app.session.cmdline("'ID").unwrap();
+    assert!(app.session.suspended.is_some(), "ID is running transparently");
+    assert!(app.session.pending_window.is_none(), "the transparent command holds the window aside");
+    assert_eq!(app.session.suspended_window(), Some(original), "the exact held window is restorable");
+    // A frame while ID runs must not retire ownership of the exact held window.
+    press_frame(&mut app, &ctx, xf, 0.05, vec![egui::Event::PointerMoved(drawn)]);
+    assert!(app.session.suspended_window() == Some(original), "the window is still held aside");
+    assert!(app.canvas.press.is_some_and(|p| p.opened_window), "a frame retired the press while its window was suspended");
+    // Finishing ID in the same space resumes ERASE and restores the exact window.
+    app.session.cmdline("0,0").unwrap();
+    assert!(app.session.suspended.is_none(), "ID finished: {}", app.session.prompt_text());
+    assert_eq!(app.session.pending_window, Some(original), "the suspended window was not restored");
+    // Dragging and releasing now completes the restored window and selects the target line.
+    press_frame(&mut app, &ctx, xf, 0.1, vec![egui::Event::PointerMoved(drag)]);
+    press_frame(&mut app, &ctx, xf, 0.4, vec![egui::Event::PointerMoved(drag), button(drag, false)]);
+    assert!(app.session.pending_window.is_none(), "the release did not complete the restored window");
+    assert_eq!(app.session.selection(), vec![target], "the restored window did not select its target: {:?}", app.session.selection());
+}
+
 /// A screen-coordinate control click completing a typed W/C/BOX uses the same prospective
 /// footprint check as a canvas click: both points covered is not enough when another corner of
 /// the world-aligned box lies in the visible undrawn region.
