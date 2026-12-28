@@ -147,6 +147,44 @@ fn dash_attedit_one_at_a_time_offers_only_unlocked_references() {
     assert_eq!(values(&s, locked), unchanged());
 }
 
+/// Answering that only visible attributes are to be edited, or editing them one at a time, takes
+/// the attributes that are drawn: none with ATTDISP Off, and never one a visibility state hides.
+#[test]
+fn dash_attedit_on_screen_takes_only_attributes_that_are_drawn() {
+    for ways in [["n", "y"].as_slice(), &["y"]] {
+        let choose = |s: &mut Session, h: Handle| {
+            type_lines(s, &["-attedit"]);
+            type_lines(s, ways);
+            type_lines(s, &["", "", ""]);
+            s.log.clear();
+            s.input(Input::Pick(vec![h])).unwrap();
+            s.input(Input::Enter).unwrap();
+        };
+        let Drawing { mut s, free, .. } = drawing();
+        s.execute("attdisp", &json!({"mode": "off"})).unwrap();
+        choose(&mut s, free);
+        assert!(said(&s, "0 attributes selected."), "{ways:?}: {:?}", s.log);
+        assert!(s.running.is_none(), "{ways:?}: {}", s.prompt_text());
+
+        // On shows the invisible attributes, not those a visibility state hides.
+        s.execute("attdisp", &json!({"mode": "on"})).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(free, |e| {
+                let EntityKind::Insert(i) = &mut e.kind else { panic!("not a block reference") };
+                i.attribs.iter_mut().find(|a| a.tag == "T").unwrap().modes.hidden = true;
+            })
+            .unwrap();
+        choose(&mut s, free);
+        assert!(said(&s, "1 attribute selected."), "{ways:?}: {:?}", s.log);
+    }
+    // Every attribute, visible or not: what is drawn does not matter.
+    let Drawing { mut s, free, .. } = drawing();
+    s.execute("attdisp", &json!({"mode": "off"})).unwrap();
+    type_lines(&mut s, &["-attedit", "n", "n", "", "", "", "b", "X"]);
+    assert_eq!(values(&s, free), ("aXc".into(), "uXu".into()));
+}
+
 /// The layer is locked after the references were chosen: each change is refused with the message
 /// `attedit` gives (shown on the command line), and nothing changes.
 #[test]
@@ -269,5 +307,29 @@ fn dash_attedit_refuses_a_reference_outside_the_working_set_after_it_was_chosen(
     s.log.clear();
     let _ = s.input(Input::Text("NEW".into()));
     assert!(said(&s, "the reference is not in the working set"), "{:?}", s.log);
+    assert_eq!(values(&s, free), unchanged());
+}
+
+/// A reference outside the working set is refused as that, not as a locked layer, with one handle and with several.
+#[test]
+fn attedit_refuses_a_reference_outside_the_working_set_in_those_words() {
+    let Drawing { mut s, locked, free } = drawing();
+    let r = s.execute("insert", &json!({"name": "B", "at": [200, 0]})).unwrap();
+    s.execute("refedit", &json!({"handle": r["handle"]})).unwrap();
+    let one = s.execute("attedit", &json!({"handle": free.hex(), "values": {"T": "x"}})).unwrap_err().to_string();
+    assert!(one.contains("working set") && !one.contains("locked layer"), "{one}");
+    let all = s.execute("attedit", &json!({"handles": [locked.hex(), free.hex()], "values": {"T": "x"}})).unwrap_err().to_string();
+    assert!(all.contains("working set"), "{all}");
+    assert_eq!((values(&s, locked), values(&s, free)), (unchanged(), unchanged()));
+}
+
+/// Every value given is checked, a tag no reference has and a tag an `at` place replaces included.
+#[test]
+fn attedit_refuses_a_value_too_long_whatever_it_is_given_for() {
+    let Drawing { mut s, free, .. } = drawing();
+    let long = "x".repeat(70_000);
+    assert!(s.execute("attedit", &json!({"handle": free.hex(), "values": {"NOSUCH": long}})).is_err());
+    assert!(s.execute("attedit", &json!({"handle": free.hex(), "values": {"T": long}, "at": {"0": "y"}})).is_err());
+    assert!(s.execute("attedit", &json!({"handle": free.hex(), "at": {"0": long}})).is_err());
     assert_eq!(values(&s, free), unchanged());
 }

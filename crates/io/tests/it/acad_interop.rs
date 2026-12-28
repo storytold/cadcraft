@@ -807,6 +807,21 @@ fn a_moved_aligned_attribute_scales_its_own_record_not_a_neighbours_at_that_dist
     }
 }
 
+/// The height last used with a text style (group 42) does not change how its texts are drawn: when
+/// only that differs, an Aligned text is still as it was read and keeps the height of its file.
+#[test]
+fn an_aligned_attribute_keeps_its_height_whatever_height_its_style_last_had() {
+    let mut d = read(two_aligned_attributes(105.0, 3.0, false).as_bytes(), "t.dxf").unwrap();
+    let as_read = aligned_heights(&d);
+    assert_eq!(as_read.len(), 2);
+    d.text_styles.iter_mut().for_each(|s| s.last_height = 3.7);
+    let back = aligned_heights(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+    assert_eq!(back.len(), 2);
+    for ((tag, height), (_, h)) in as_read.iter().zip(&back) {
+        assert!((height - h).abs() < 1e-9, "{tag}: read with height {height}, written with {h}");
+    }
+}
+
 /// An INSERT with two Aligned attributes of one string, A and B, both from x = 100: A to
 /// `first_to_x` at height 2, B to x = 110 at `second_height`. `between` puts a left-justified
 /// attribute P between them.

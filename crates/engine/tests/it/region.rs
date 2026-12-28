@@ -72,6 +72,20 @@ fn region_from_closed_objects_measures() {
     assert!(s.execute("massprop", &json!({"handles": [line.hex()]})).is_err());
 }
 
+/// #1956: with feet-and-inches units MASSPROP's area is square inches and square feet and its
+/// moments are plain numbers, none of them a feet-and-inches length; the perimeter stays one.
+#[test]
+fn massprop_area_in_architectural_units_is_not_a_length() {
+    let mut s = Session::new();
+    s.cmdline("setvar lunits 4").unwrap();
+    let a = rect_region(&mut s, [0.0, 0.0], [240.0, 120.0]);
+    let m = s.execute("massprop", &json!({"handles": [a.hex()]})).unwrap();
+    let text = m["message"].as_str().unwrap();
+    assert!(text.contains("Area:                    28800.0000 sq in (200.0000 sq ft)"), "{text}");
+    assert!(text.contains("Perimeter:               60'"), "{text}");
+    assert!(text.contains("Moments of inertia:   X: 138240000.0000"), "{text}");
+}
+
 /// #1440: MASSPROP says what it measured and what it skipped, and carries a self-check.
 #[test]
 fn massprop_self_check_reports_skipped_objects() {

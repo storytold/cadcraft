@@ -83,8 +83,10 @@ impl CadApp {
             saver.adopt(&self.session, uid, &item.path);
         }
         self.ui.start_tab = false;
-        // Fitted on the first frame, unless RECOVER already found it too large for a view.
-        self.canvas.zoom_pending = !r.get("view_refused").and_then(Value::as_bool).unwrap_or(false);
+        // Fitted on the first frame, unless it opened on a view of its own or RECOVER already
+        // found it too large for a view.
+        let flag = |k: &str| r.get(k).and_then(Value::as_bool).unwrap_or(false);
+        self.canvas.zoom_pending = !flag("saved_view") && !flag("view_refused");
         Ok(())
     }
 

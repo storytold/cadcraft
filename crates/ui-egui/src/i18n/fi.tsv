@@ -1898,3 +1898,6 @@ menu	View	Näytä
 	Width Factor	Leveyskerroin
 	{font} (not installed)	{font} (ei asennettu)
 	{style} (annotative)	{style} (merkintä)
+	Drawing list	Piirrosluettelo
+	Scroll tabs left	Vieritä välilehtiä vasemmalle
+	Scroll tabs right	Vieritä välilehtiä oikealle

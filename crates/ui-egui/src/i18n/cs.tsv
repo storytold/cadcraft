@@ -1747,3 +1747,6 @@ menu	Modify	Modifikace
 	Upside down	Zrcadleně svisle
 	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Hodnoty čárkování oddělujte mezerami: kladná kreslí čárku, záporná vytváří mezeru, nula kreslí tečku.
 	Write Block Pick	Výběr pro zápis bloku
+	Drawing list	Seznam výkresů
+	Scroll tabs left	Posunout karty doleva
+	Scroll tabs right	Posunout karty doprava
