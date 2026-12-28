@@ -11,7 +11,7 @@ use std::sync::Arc;
 use cadcraft_engine::mtext_edit::{CharFmt, Flag, Formatted, ListStyle, MTextColor, ParaAlign, TabKind};
 use craft::behavior::IconId;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::style::{TypeRole, UiTokens};
 use craft::ui::text::{NumberField, NumberFit};
@@ -161,7 +161,12 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     let pos = pos2(at.x.clamp(rect.left(), max_x), at.y.clamp(rect.top() + st.top, (rect.bottom() - 120.0).max(rect.top() + st.top)));
 
     // Read before the editor draws: a list closes itself on an Escape while it is drawn.
-    let popup_open = egui::Popup::is_any_open(ctx);
+    let craft_popup = !craft::ui::runtime::overlay::open_popups(ctx).is_empty();
+    let popup_open = egui::Popup::is_any_open(ctx) || craft_popup;
+    if craft_popup && !craft::ui::runtime::keys::escape_places(ctx).is_empty() && !crate::keys::recording(ctx) {
+        craft::ui::runtime::overlay::close_popups(ctx);
+        st.focused = false;
+    }
     let mut done = Done::No;
     let top_start = pos.y - st.top;
     egui::Area::new(egui::Id::unique("mtext_editor_area")).order(egui::Order::Foreground).fixed_pos(pos2(pos.x, top_start)).show(ctx, |ui| {
@@ -287,17 +292,22 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String
     let shown = font.unwrap_or(base);
     let shown =
         if known(shown) || cadcraft_fonts::ttf::available(shown) { shown.to_string() } else { crate::tf!("{font} (not installed)", font = shown) };
-    // A font that is none of the families is shown, not listed.
-    let entries: Vec<Entry<String>> = families.iter().map(|f| Entry::new(f.to_string(), f.to_string())).collect();
-    let current =
-        families.iter().find(|f| f.eq_ignore_ascii_case(font.unwrap_or(base))).map_or_else(|| font.unwrap_or(base).to_string(), |f| (*f).to_string());
-    let list = crate::framework::select(crate::tl!("Font"), Bind::given(current), &entries)
-        .searchable()
-        .search_label(crate::tl!("Search fonts"))
-        .no_matches(crate::tl!("Nothing found"))
-        .unlisted_label(shown)
-        .show(ui);
-    list.events.committed().cloned()
+    // A flat list of families. TreePicker starts a search on its first match,
+    // so Enter applies that family without an extra Down keystroke.
+    use craft::ui::pickers::{TreeEntry, TreePicker};
+    let entries: Vec<_> = families.iter().map(|f| TreeEntry::new(f.to_string(), f.to_string())).collect();
+    let current = families.iter().find(|f| f.eq_ignore_ascii_case(font.unwrap_or(base))).map(|f| f.to_string());
+    // A searchable popup can keep its hidden text field mounted as it closes.
+    // Retire that field when an answer or Escape returns the keyboard to MTEXT.
+    let generation_id = ui.scope_id().with("font_generation");
+    let generation = ui.data(|d| d.get_temp::<u64>(generation_id)).unwrap_or_default();
+    let list = TreePicker::new(crate::tl!("Font"), Bind::given(current), &entries).id_salt(("font", generation)).placeholder(shown).show(ui);
+    let chosen = list.events.committed().cloned().flatten();
+    if chosen.is_some() || (!crate::keys::recording(ui.ctx()) && !craft::ui::runtime::keys::escape_places(ui.ctx()).is_empty()) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.data_mut(|d| d.insert_temp(generation_id, pass));
+    }
+    chosen
 }
 
 /// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/object/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
@@ -654,7 +664,9 @@ fn text_box(ui: &mut egui::Ui, st: &mut State, base_h: f64, px: f32, width: f32,
     // entered. A field of the toolbar the user is in keeps it, and so does an open list.
     let ctx = ui.ctx();
     let free = !crate::framework::widget_has_keyboard(ctx);
-    let left = !egui::Popup::is_any_open(ctx) && (ctx.memory(|m| m.focused().is_none()) || ctx.input(|i| i.pointer.any_released()));
+    let left = !egui::Popup::is_any_open(ctx)
+        && craft::ui::runtime::overlay::open_popups(ctx).is_empty()
+        && (ctx.memory(|m| m.focused().is_none() || m.has_focus(crate::framework::drawing_id())) || ctx.input(|i| i.pointer.any_released()));
     if !out.response.has_focus() && (!st.focused || (free && (left || (buf.is_empty() && st.fmt.is_empty())))) {
         out.response.request_focus();
         // With the characters that were selected, which the box drops while it has no focus.
