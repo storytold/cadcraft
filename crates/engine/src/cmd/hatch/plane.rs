@@ -70,7 +70,7 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
     // An annotative reference is traced at the scale it is drawn at.
     let shown = cadcraft_doc::is_annotative(e).then(|| d.anno_shown(e));
     let EntityKind::Insert(ins) = shown.as_ref().unwrap_or(&e.kind) else {
-        let z = elevation_of(e).flatten();
+        let z = height_of(e);
         let polys = object_polys(d, e, &mut view, tol, ext);
         for i in loops {
             if let Some(x) = edges.get_mut(*i) {
@@ -98,17 +98,25 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
                 return;
             }
             let b = view.entity_bounds(d, be);
-            if b.is_empty() {
+            // An XLINE or a RAY has no bounds, and may lie along any loop.
+            let infinite = crate::select::is_infinite(be);
+            if b.is_empty() && !infinite {
                 return;
             }
             let b = Bounds2::from_points(b.corners().map(|c| m.apply(c)));
             let mut polys: Option<Vec<Vec<Vec2>>> = None;
-            let z = elevation_of(be).flatten().zip(z).map(|(h, (z0, zs))| z0 + zs * h);
+            let z = height_of(be).zip(z).map(|(h, (z0, zs))| z0 + zs * h);
             for i in loops {
-                let Some(x) = edges.get_mut(*i).filter(|x| x.bounds.intersects(&b)) else { continue };
+                let Some(x) = edges.get_mut(*i).filter(|x| infinite || x.bounds.intersects(&b)) else { continue };
                 let polys = polys.get_or_insert_with(|| {
                     if matches!(leaf.clips, Clips::Cut(..)) {
                         return crate::select::clipped_polylines(d, be, tol, frozen, *m, &leaf);
+                    }
+                    if infinite {
+                        // Placed first: it is cut to the extents, which are the drawing's.
+                        let mut placed = be.clone();
+                        placed.kind.transform(m);
+                        return object_polys(d, &placed, &mut view, tol, ext);
                     }
                     let tol = tol / m.apply_vec(Vec2::X).len().max(m.apply_vec(Vec2::Y).len()).max(1e-12);
                     let mut ps = if fill || is_wide(be) {
@@ -136,6 +144,14 @@ fn trace(s: &Session, d: &Drawing, e: &Entity, loops: &[usize], edges: &mut [Edg
                 x.complete = false;
             }
         }
+    }
+}
+
+/// The height `e` lies at, where it is flat and known: also that of a level XLINE or RAY, which has no elevation to set.
+fn height_of(e: &Entity) -> Option<f64> {
+    match &e.kind {
+        EntityKind::XLine(x) | EntityKind::Ray(x) => (x.dir.z.abs() <= 1e-9 * x.dir.len()).then_some(x.base.z),
+        _ => elevation_of(e).flatten(),
     }
 }
 

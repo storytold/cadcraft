@@ -3,7 +3,7 @@
 //! the outer boundary, or moving the hatch on its own, ends the link.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Circle, ClipBoundary, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline, Solid};
+use cadcraft_engine::doc::{Block, Circle, ClipBoundary, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline, RayLine, Solid};
 use cadcraft_engine::geom::{Bounds2, PolyVertex, Polyline, Vec2, Vec3, shoelace};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -812,6 +812,38 @@ fn a_hatch_ignores_walls_hidden_by_a_nested_clip() {
         let made = d.model.iter().find_map(|e| elevation(e));
         let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
         assert_eq!([shown, made, reopened.model.iter().find_map(|e| elevation(e))], [Some(expected); 3], "inverted={inverted}");
+    }
+}
+
+/// An XLINE or a RAY that closes a room in a block counts as its walls do: the hatch is at their
+/// height when the line is level with them, and at the reference's otherwise.
+#[test]
+fn a_hatch_closed_by_an_infinite_line_in_a_block_takes_its_height_into_account() {
+    let wall = |a: (f64, f64), b: (f64, f64)| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 3.0), b: Vec3::new(b.0, b.1, 3.0) });
+    let line = |z: f64, rise: f64| RayLine { base: Vec3::new(0.0, 0.0, z), dir: Vec3::new(1.0, 0.0, rise) };
+    for (x, clipped) in [(0.0, false), (5000.0, false), (5000.0, true)] {
+        for (closing, level) in [
+            (EntityKind::XLine(line(3.0, 0.0)), true),
+            (EntityKind::Ray(line(3.0, 0.0)), true),
+            (EntityKind::XLine(line(5.0, 0.0)), false),
+            (EntityKind::Ray(line(5.0, 0.0)), false),
+            (EntityKind::XLine(line(3.0, 1.0)), false),
+        ] {
+            let mut s = Session::new();
+            let mut b = Block::new("Room");
+            let kinds = [wall((10.0, 0.0), (10.0, 10.0)), wall((10.0, 10.0), (0.0, 10.0)), wall((0.0, 10.0), (0.0, 0.0)), closing.clone()];
+            kinds.into_iter().enumerate().for_each(|(i, k)| b.entities.push(Entity::new(Handle(0x900 + i as u64), k)));
+            s.doc_mut().unwrap().blocks.insert("Room".into(), Arc::new(b));
+            let at = Vec3::new(x, 0.0, 6.0);
+            let clip = clipped.then(|| ClipBoundary::new(vec![Vec2::new(-1.0, -1.0), Vec2::new(11.0, 11.0)]));
+            s.add_entity(EntityKind::Insert(Insert { block: "Room".into(), insert: at, clip, ..Insert::default() })).unwrap();
+            s.start("hatch").unwrap();
+            s.input(cadcraft_engine::Input::Point(Vec2::new(x + 5.0, 5.0))).unwrap();
+            s.input(cadcraft_engine::Input::Enter).unwrap();
+            let made = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+            let expected = if level { at.z + 3.0 } else { at.z };
+            assert!(close(made.unwrap(), expected), "{made:?} at x={x}, clipped={clipped}, {closing:?}");
+        }
     }
 }
 

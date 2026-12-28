@@ -1532,7 +1532,8 @@ pub(crate) fn block_draws(d: &Drawing, ins: &Insert, layer: &str, frozen: &[Stri
 /// are left out. The fill hatches are too: each filled shape's outline is drawn as well, and the
 /// hatch's sides would offer snaps inside it. `z` is as in [`block_leaves`]; it is passed on only to
 /// the contents of block references, as the graphics themselves carry the record's handle and
-/// can't be looked up by it.
+/// can't be looked up by it. Inside a block (`depth` above 0) each graphic gone through, drawn or
+/// not, spends one of `budget`, as the block's own objects do.
 #[allow(clippy::too_many_arguments)]
 fn graphics_leaves(
     d: &Drawing,
@@ -1545,7 +1546,14 @@ fn graphics_leaves(
     inside: Inside<'_>,
     f: &mut VisitLeaf<'_>,
 ) {
-    for g in drawn_graphics(d, u, inside.frozen) {
+    let drawn = graphic_drawn(d, u, inside.frozen);
+    for g in &u.graphics {
+        if depth > 0 && !budget.take(1) {
+            return;
+        }
+        if !drawn(g) {
+            continue;
+        }
         match &g.kind {
             EntityKind::Insert(inner) => {
                 let zz = z.and_then(|z| plan_z(&g.common, inner, z));
@@ -1567,10 +1575,16 @@ pub(crate) fn drawn_graphics<'a>(
     u: &'a cadcraft_doc::Unknown,
     frozen: &'a [String],
 ) -> impl Iterator<Item = &'a cadcraft_doc::Entity> {
+    let drawn = graphic_drawn(d, u, frozen);
+    u.graphics.iter().filter(move |g| drawn(g))
+}
+
+/// Whether a graphic of `u` is among the [`drawn_graphics`].
+fn graphic_drawn<'a>(d: &'a Drawing, u: &cadcraft_doc::Unknown, frozen: &'a [String]) -> impl Fn(&Entity) -> bool + use<'a> {
     // An OLE frame whose picture is loaded is drawn as the picture, not as its proxy graphics (render, extents).
     let pictured = u.is_ole_frame() && cadcraft_doc::ole_frame(&u.tags).is_some() && cadcraft_doc::has_ole_picture(d, u);
     let on_record = |g: &Entity| g.common.visible && g.common.layer == "0";
-    u.graphics.iter().filter(move |g| !pictured && !matches!(g.kind, EntityKind::Hatch(_)) && (on_record(g) || drawn_inside(d, g, "0", frozen)))
+    move |g| !pictured && !matches!(g.kind, EntityKind::Hatch(_)) && (on_record(g) || drawn_inside(d, g, "0", frozen))
 }
 
 /// The reference that places a dimension's block as the renderer draws it: the block holds world
@@ -2013,6 +2027,32 @@ mod tests {
             }
         }
         assert!(end(110.0, 21.0), "the block's own line");
+    }
+
+    /// The graphics of a proxy in a block spend the walk's budget, drawn or not: an array of a
+    /// proxy with many graphics stops where it runs out.
+    #[test]
+    fn a_proxy_in_a_block_spends_the_budget_on_its_graphics() {
+        for visible in [true, false] {
+            let mut d = drawing();
+            let mut graphic = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) }));
+            graphic.common.visible = visible;
+            let graphics = vec![graphic; 100];
+            let proxy = EntityKind::Unknown(cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+            let mut b = cadcraft_doc::Block::new("P");
+            b.entities.push(Entity::new(Handle(0x900), proxy));
+            d.blocks.insert("P".into(), std::sync::Arc::new(b));
+            let ins = Insert { block: "P".into(), cols: 10, rows: 1, col_spacing: 5.0, ..Insert::default() };
+            for (allowed, enough) in [(250, false), (5000, true)] {
+                let (mut budget, mut seen) = (Budget::new(allowed), 0);
+                block_leaves(&d, &ins, "0", &Mat3::IDENTITY, None, 0, &mut budget, Inside::drawn(&[]), &mut |_, _, _, _| seen += 1);
+                assert_eq!(budget.spent(), !enough, "visible: {visible}, {allowed} allowed");
+                assert!(seen <= allowed, "{seen} visited, {allowed} allowed");
+                // What fits is still visited, up to where the walk stops.
+                assert_eq!(seen > 100, visible, "{seen} visited, {allowed} allowed");
+                assert!(!enough || !visible || seen == 1000, "{seen} visited");
+            }
+        }
     }
 
     /// An OLE frame with proxy line graphics: its picture is drawn instead of them when loaded, so snap and TRIM (which
