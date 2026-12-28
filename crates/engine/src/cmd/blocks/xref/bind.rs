@@ -232,9 +232,19 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     // The xref's layers that went into a layer the drawing already had, or into another of its own.
     let merged: HashMap<String, String> =
         bound_layers.iter().filter(|(old, _)| !renamed_layers.contains_key(*old)).map(|(old, new)| (old.clone(), new.clone())).collect();
-    let own: Vec<String> = crate::cmd::layer::bind_in_viewports(d, &renamed_layers, &merged).into_iter().map(|l| format!("\"{l}\"")).collect();
+    // A layer that one of the xref's was renamed to was not in the drawing before.
+    let from_xref: HashSet<String> = renamed_layers.values().map(|n| n.to_ascii_lowercase()).collect();
+    let (joined, own): (Vec<String>, Vec<String>) =
+        crate::cmd::layer::bind_in_viewports(d, &renamed_layers, &merged).into_iter().partition(|l| from_xref.contains(&l.to_ascii_lowercase()));
+    let quoted = |names: &[String]| names.iter().map(|l| format!("\"{l}\"")).collect::<Vec<_>>().join(", ");
+    let kept_first = (!joined.is_empty()).then(|| {
+        format!(
+            "Layers of the xref bound into one layer: {}. Viewports keep the freeze and color of the first of them in the layer list.",
+            quoted(&joined)
+        )
+    });
     let kept_own = (!own.is_empty()).then(|| {
-        format!("Layers bound into an existing layer: {}. Viewports keep the freeze and color each such layer had, not those of the xref layer bound into it.", own.join(", "))
+        format!("Layers bound into an existing layer: {}. Viewports keep the freeze and color each such layer had, not those of the xref layer bound into it.", quoted(&own))
     });
     crate::cmd::layer::rename_in_states(d, &renamed_layers);
     // An xref's layer merged into the host's is gone.
@@ -292,6 +302,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     roomtag::check_transferred_blocks(d, "-xref", &bound_blocks)?;
     notes.extend(crate::cmd::hatch::recheck_traced(d, &merged_layers));
     notes.extend(kept_own);
+    notes.extend(kept_first);
     Ok(notes)
 }
 

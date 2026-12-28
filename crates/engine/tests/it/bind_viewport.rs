@@ -215,6 +215,8 @@ fn layers_of_the_xref_that_become_one_are_compared_with_each_other() {
         let r = s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": true })).unwrap();
         let named = r["notes"].as_array().is_some_and(|n| n.iter().any(|m| m.as_str().is_some_and(|m| m.contains("\"deep$0$Deep\""))));
         assert_eq!(named, differ, "{freeze:?}: {r}");
+        // The drawing had no such layer before.
+        assert!(!r["notes"].to_string().contains(NOTE), "{freeze:?}: {r}");
         // The first of the two in the layer list, `deep$0$Deep`, is the one whose setting stays.
         let kept = if freeze.contains(&both[0]) { upper(&["deep$0$Deep"]) } else { Vec::new() };
         assert_eq!(settings(s.doc().unwrap())[0].0, kept, "{freeze:?}");
