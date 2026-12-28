@@ -465,6 +465,9 @@ impl DocState {
                         }
                     });
                 }
+                // An explicit view set before the first paint supersedes the provisional fit here too,
+                // or the fit would move the sheet under the view just set.
+                self.first_frame_fits.retain(|space| *space != self.space);
             }
             return Ok(());
         }

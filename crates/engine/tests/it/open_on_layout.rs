@@ -631,3 +631,21 @@ fn the_first_frame_fit_of_a_layout_fits_the_sheet_and_leaves_an_active_viewport_
     assert!((pv.center.x - 50.0).abs() < 1.0 && (pv.center.y - 25.0).abs() < 1.0, "{pv:?}");
     assert!(pv.height >= 100.0 / 0.75 && pv.height < 400.0, "{pv:?}");
 }
+
+#[test]
+fn a_view_set_inside_an_unlocked_viewport_settles_the_pending_fit() {
+    use cadcraft_doc::Handle;
+    let mut d = Drawing::new_metric();
+    d.layouts = vec![Layout::new("A", 1)].into();
+    d.header.set_i64("TILEMODE", 0);
+    let vp = Viewport { center: Vec3::new(50.0, 25.0, 0.0), width: 60.0, height: 40.0, id: 2, ..Viewport::default() };
+    let h: Handle = d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+    let mut s = Session::new();
+    s.open_drawing(d, "t", None);
+    s.execute("mspace", &serde_json::json!({ "handle": h.hex() })).unwrap();
+    s.state_mut().unwrap().request_first_frame_fit();
+    assert!(s.state().unwrap().first_frame_fit_pending());
+    let set = View { center: Vec2::new(7.0, 8.0), height: 90.0, twist: 0.0 };
+    assert!(s.state_mut().unwrap().set_view(set));
+    assert!(!s.state().unwrap().first_frame_fit_pending(), "the view just set is not moved by the first frame");
+}
