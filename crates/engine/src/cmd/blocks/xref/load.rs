@@ -17,7 +17,7 @@ use std::sync::Arc;
 use cadcraft_doc::foreign::Foreign;
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, XrefStatus};
 
-use crate::cmd::blocks::purge::{is_linetype_override, override_name};
+use crate::cmd::blocks::purge::{is_linetype_override, override_linetype};
 use crate::doc_path::{self, Refused};
 
 /// Why a file already being loaded further up is not loaded again.
@@ -80,7 +80,7 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
     };
     let overrides = |o: &mut serde_json::Map<String, serde_json::Value>| {
         for (_, v) in o.iter_mut().filter(|(k, _)| is_linetype_override(k)) {
-            if let Some(to) = override_name(v).and_then(|n| f(Sym::Linetype, &n)) {
+            if let Some(to) = override_linetype(v).and_then(|n| f(Sym::Linetype, &n)) {
                 *v = to.into();
             }
         }

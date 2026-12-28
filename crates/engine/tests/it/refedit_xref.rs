@@ -1565,6 +1565,44 @@ fn linetypes_named_inside_xref_objects_are_the_xrefs() {
     }
 }
 
+/// Two linetypes of an xref whose names differ only in spaces stay apart in the overrides of its
+/// dimensions: when it loads, and in its file after an edit in place.
+#[test]
+fn space_padded_linetypes_in_xref_overrides_keep_their_names() {
+    hooks();
+    let dir = folder("padded-linetypes");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    let dim = hx(x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap());
+    let d = x.doc_mut().unwrap();
+    let dashed = d.linetype("DASHED").unwrap().clone();
+    for name in ["Gap", " Gap "] {
+        d.linetypes.push(cadcraft_doc::Linetype { name: name.into(), ..dashed.clone() });
+    }
+    d.modify_entity(Handle::parse_hex(&dim).unwrap(), |e| {
+        let EntityKind::Dimension(dm) = &mut e.kind else { panic!("a dimension") };
+        dm.overrides = serde_json::Map::from_iter([("dimLinetype".into(), json!(" Gap ")), ("extLinetype1".into(), json!("Gap"))]);
+    })
+    .unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let named = |es: &cadcraft_doc::EntityStore| linetypes_named_inside(es.iter().map(|e| &**e));
+    assert_eq!(named(&read(&file).model), [" Gap ", "Gap"], "the file the test starts from");
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [100, 0] })).unwrap()["handle"].clone();
+    let d = s.doc().unwrap();
+    let inside = named(&d.block("site").unwrap().entities);
+    assert_eq!(inside, ["site| Gap ", "site|Gap"]);
+    assert!(inside.iter().all(|n| d.linetype(n).is_some()), "both are linetypes the xref brought");
+
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(named(&read(&file).model), [" Gap ", "Gap"]);
+}
+
 /// A multiline naming a linetype its file doesn't define (another program's DXF can) doesn't stop
 /// XBIND of the block it is in.
 #[test]

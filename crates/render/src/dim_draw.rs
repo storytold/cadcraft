@@ -203,7 +203,7 @@ pub(crate) fn dimension(
         match name.trim().to_ascii_lowercase().as_str() {
             "" | "byblock" => lt.cloned(),
             "bylayer" => layer.and_then(|l| d.linetype(&l.linetype)).filter(|l| !l.pattern.is_empty()).cloned(),
-            _ => d.linetype(name.trim()).filter(|l| !l.pattern.is_empty()).cloned(),
+            _ => d.dim_linetype(name).filter(|l| !l.pattern.is_empty()).cloned(),
         }
     };
     let (dim_lw, ext_lw) = (weight(style.dim_lineweight), weight(style.ext_lineweight));

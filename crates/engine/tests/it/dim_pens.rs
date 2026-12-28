@@ -95,6 +95,35 @@ fn byblock_dimension_pens_are_byblock_in_the_block_and_the_dimensions_own_when_e
     assert_eq!(exploded_pens(&mut s, h), [own.clone(), own.clone(), own]);
 }
 
+/// A file can define both `Gap` and ` Gap `: a dimension is drawn with the one it names, also after
+/// PURGE removes the other. With only `Gap` there, ` Gap ` still finds it, and PURGE keeps it.
+#[test]
+fn a_dimension_is_drawn_with_the_linetype_of_the_name_it_has_spaces_included() {
+    let mut s = Session::new();
+    let h = dimension(&mut s, own_style());
+    s.execute("dimoverride", &json!({"handles": [h.hex()], "DIMLTYPE": " Gap "})).unwrap();
+    let d = s.doc_mut().unwrap();
+    let dashed = d.linetype("DASHED").unwrap().clone();
+    let solid = d.linetype("Continuous").unwrap().clone();
+    let [padded, plain] = [(" Gap ", dashed), ("Gap", solid)].map(|(name, lt)| cadcraft_engine::doc::Linetype { name: name.into(), ..lt });
+    d.linetypes.push(plain.clone());
+    let solid_line = drawn(d);
+    d.linetypes.push(padded);
+    let dashed_line = drawn(d);
+    assert_ne!(dashed_line, solid_line, "\" Gap \" is dashed");
+    assert_eq!(block_pens(&s, h)[0].1, " GAP ");
+    s.execute("purge", &json!({"type": "linetypes"})).unwrap();
+    let d = s.doc_mut().unwrap();
+    assert!(d.linetype("Gap").is_none());
+    assert_eq!(drawn(d), dashed_line);
+
+    d.linetypes.retain(|t| t.name != " Gap ");
+    d.linetypes.push(plain);
+    s.execute("purge", &json!({"type": "linetypes"})).unwrap();
+    assert!(s.doc().unwrap().linetype("Gap").is_some());
+    assert_eq!(block_pens(&s, h)[0].1, "GAP");
+}
+
 /// A linetype name a file brought without the linetype draws solid: no piece refers to it.
 #[test]
 fn dimension_pieces_do_not_refer_to_a_missing_linetype() {

@@ -300,7 +300,7 @@ impl Used {
         self.linetypes.insert(up(&e.common.linetype));
         // An attribute can have a layer of its own.
         self.layers.extend(super::blocks::object_attribs(e).iter().filter_map(|a| a.props.layer.as_deref()).map(up));
-        self.linetypes.extend(super::blocks::purge::linetypes_inside(e).iter().map(|n| up(n)));
+        self.linetypes.extend(super::blocks::purge::linetypes_inside(src, e).iter().map(|n| up(n)));
         self.text_styles.extend(super::props::object_text_styles(e).iter().map(|n| up(n)));
         let mut blocks = purge::object_blocks(e);
         let mut dim_style = |name: &str| {

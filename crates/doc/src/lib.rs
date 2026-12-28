@@ -445,6 +445,11 @@ impl Drawing {
     pub fn linetype(&self, name: &str) -> Option<&Linetype> {
         self.linetypes.by_name(name)
     }
+    /// The linetype a dimension style or override names: the one of that name, spaces included (a
+    /// file can define both `Gap` and ` Gap `), else the one of the name without the spaces around it.
+    pub fn dim_linetype(&self, name: &str) -> Option<&Linetype> {
+        self.linetype(name).or_else(|| self.linetype(name.trim()))
+    }
     /// The first text style named `name`, without case.
     pub fn text_style(&self, name: &str) -> Option<&TextStyle> {
         self.text_styles.by_name(name)

@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::super::bad;
 use crate::cmd::blocks::block_entry;
-use crate::cmd::blocks::purge::{DIM_LINETYPE_VARS, is_linetype_override, override_name};
+use crate::cmd::blocks::purge::{DIM_LINETYPE_VARS, is_linetype_override, override_linetype};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn valid_name(n: &str) -> bool {
@@ -83,8 +83,7 @@ pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()>
     // Which objects `repoint` changes is decided with the same full-name comparison: an object
     // taken in without a name to change would still be copied (`modify_entity`), and REFEDIT
     // takes that for an edit outside its working set.
-    let override_is =
-        |v: &serde_json::Value| v.as_str().map(str::to_string).or_else(|| override_name(v)).is_some_and(|n| n.eq_ignore_ascii_case(from));
+    let override_is = |v: &serde_json::Value| override_linetype(v).is_some_and(|n| n.eq_ignore_ascii_case(from));
     let overrides_use = |o: &serde_json::Map<String, serde_json::Value>| o.iter().any(|(k, v)| is_linetype_override(k) && override_is(v));
     let uses = |e: &Entity| {
         e.common.linetype.eq_ignore_ascii_case(from)
