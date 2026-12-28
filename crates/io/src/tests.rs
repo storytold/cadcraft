@@ -3939,24 +3939,112 @@ fn a_dimension_sharing_its_block_with_an_insert_keeps_it_as_read() {
     // The dimension's record names the shared block, and keeps its as-read measurement.
     // The record runs from its type line to the next group-code "0" (codes sit at even offsets
     // from the record's start, so a layer value of "0" is not mistaken for a boundary).
-    let start = lines.iter().position(|l| *l == "ARC_DIMENSION").expect("the arc-length dimension record");
+    let start = lines
+        .iter()
+        .enumerate()
+        .find(|(i, l)| **l == "ARC_DIMENSION" && *i > 0 && lines[i - 1] == "0")
+        .map(|(i, _)| i)
+        .expect("the arc-length dimension record");
     const TYPES: [&str; 6] = ["SECTION", "ENDSEC", "ARC_DIMENSION", "DIMENSION", "INSERT", "ENDBLK"];
     let end = (1..)
         .map(|k| start + k)
         .take_while(|i| *i + 1 < lines.len())
         .find(|i| lines[*i] == "0" && TYPES.contains(&lines[i + 1]))
         .unwrap_or(lines.len());
-    let record = lines[start..end].join(
-        "
-",
-    );
-    assert!(record.lines().zip(record.lines().skip(1)).any(|(c, v)| c.trim() == "2" && v.trim() == "*D9"), "{record}");
-    assert!(record.lines().zip(record.lines().skip(1)).any(|(c, v)| c.trim() == "42" && v.trim() == "42.0"), "{record}");
+    // The window starts at the type line (a value): its first code is one line in, and every
+    // chunk of two after that is (group code, value).
+    let pairs = |code: &str| -> Vec<&str> { lines[start..end][1..].chunks(2).filter(|p| p[0] == code).map(|p| p[1]).collect() };
+    assert_eq!(pairs("2"), ["*D9"], "{:?}", &lines[start..end]);
+    assert_eq!(pairs("42"), ["42.0"], "{:?}", &lines[start..end]);
     // And the file reads back whole: the dimension still names the block the insert uses.
     let back = read_dxf(text.as_bytes()).unwrap();
     let EntityKind::Dimension(x) = &back.model.iter().next().unwrap().kind else { panic!("dimension expected") };
     assert_eq!(x.block.as_deref(), Some("*D9"));
     assert!(back.block("*D9").is_some_and(|b| b.entities.len() == 1), "the read block is written as read");
+}
+
+/// An ARC_DIMENSION with its CLASS record and the arc groups beyond 13, 14 and 15 (the angles 40
+/// and 41, the flags 70 and 71, the leader points 16 and 17 with their companions) survives an
+/// open and a save: the class is written into CLASSES, the groups come back under the class's
+/// own subclass marker (AcDbArcDimension derives from AcDbDimension directly), and what comes
+/// back is still the arc-length dimension, through a second save too.
+#[test]
+fn arc_dimension_keeps_its_class_and_arc_groups_on_roundtrip() {
+    let text = concat!(
+        "0
+SECTION
+2
+HEADER
+9
+$ACADVER
+1
+AC1027
+0
+ENDSEC
+",
+        "0\nSECTION\n2\nCLASSES\n",
+        "0\nCLASS\n1\nARC_DIMENSION\n2\nAcDbArcDimension\n3\n\n90\n1025\n280\n0\n281\n1\n",
+        "0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        "0\nARC_DIMENSION\n5\n1FC27B\n8\ndims\n100\nAcDbDimension\n2\n*D477\n10\n20\n20\n20\n30\n0\n11\n20\n21\n31\n31\n0\n70\n40\n3\nStandard\n",
+        "100\nAcDbArcDimension\n13\n10\n23\n20\n33\n0\n14\n30\n24\n20\n34\n0\n15\n20\n25\n20\n35\n0\n40\n1.25\n41\n2.5\n70\n1\n71\n2\n16\n5\n26\n5\n17\n6\n36\n6\n",
+        "0\nENDSEC\n0\nEOF\n",
+    );
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let EntityKind::Dimension(dm) = &d.model.iter().next().unwrap().kind else { panic!("a dimension, not a raw proxy record") };
+    assert!(matches!(dm.kind, DimKind::ArcLength));
+    // As 2018, so the arc groups the file held may be written to it (`fits_target`).
+    let saved = String::from_utf8(crate::write_with(&d, "case.dxf", &SaveOptions { version: Some(Version::R2018), binary: false }).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+
+    // The class is in the CLASSES section.
+    let class_records: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| **l == "CLASS").map(|(i, _)| i).collect();
+    assert!(
+        class_records.iter().any(|&i| lines[i..i + 10].contains(&"ARC_DIMENSION") && lines[i..i + 10].contains(&"AcDbArcDimension")),
+        "the ARC_DIMENSION class is written"
+    );
+
+    // The entity record: its type line follows a boundary "0", unlike the class's name value.
+    let start = lines
+        .iter()
+        .enumerate()
+        .find(|(i, l)| **l == "ARC_DIMENSION" && *i > 0 && lines[i - 1] == "0")
+        .map(|(i, _)| i)
+        .expect("the arc-length record");
+    const TYPES: [&str; 6] = ["SECTION", "ENDSEC", "ARC_DIMENSION", "DIMENSION", "INSERT", "ENDBLK"];
+    let end = (1..)
+        .map(|k| start + k)
+        .take_while(|i| *i + 1 < lines.len())
+        .find(|i| lines[*i] == "0" && TYPES.contains(&lines[i + 1]))
+        .unwrap_or(lines.len());
+    let rec = &lines[start..end];
+    // The window starts at the type line (a value): its first code is one line in, and every
+    // chunk of two after that is (group code, value).
+    let pairs = |code: &str| -> Vec<&str> { rec[1..].chunks(2).filter(|p| p[0] == code).map(|p| p[1]).collect() };
+    // The subclass order: no aligned marker, 13 under the arc class's own marker with the rest.
+    assert!(!rec.contains(&"AcDbAlignedDimension"), "{rec:?}");
+    let arc_marker = rec.iter().position(|l| *l == "AcDbArcDimension").expect("the class's own marker");
+    assert!(rec[..arc_marker].iter().all(|l| *l != "13"), "13 is the arc class's own group: {rec:?}");
+    assert_eq!(pairs("70"), ["40", "1"], "dimtype 8 | 32, and the partial flag as read: {rec:?}");
+    assert_eq!(pairs("13"), ["10.0"], "{rec:?}");
+    assert_eq!(pairs("40"), ["1.25"], "{rec:?}");
+    assert_eq!(pairs("41"), ["2.5"], "{rec:?}");
+    assert_eq!(pairs("71"), ["2"], "{rec:?}");
+    assert_eq!(pairs("16"), ["5.0"], "{rec:?}");
+    assert_eq!(pairs("26"), ["5.0"], "{rec:?}");
+    assert_eq!(pairs("17"), ["6.0"], "{rec:?}");
+    assert_eq!(pairs("36"), ["6.0"], "{rec:?}");
+
+    // And again: the second save keeps them too.
+    let back = read_dxf(saved.as_bytes()).unwrap();
+    let EntityKind::Dimension(x) = &back.model.iter().next().unwrap().kind else { panic!("dimension expected") };
+    assert!(matches!(x.kind, DimKind::ArcLength));
+    let saved2 =
+        String::from_utf8(crate::write_with(&back, "case.dxf", &SaveOptions { version: Some(Version::R2018), binary: false }).unwrap()).unwrap();
+    assert!(
+        saved2.lines().map(str::trim).zip(saved2.lines().map(str::trim).skip(1)).any(|(c, v)| c == "40" && v == "1.25"),
+        "the arc groups survive the second save"
+    );
 }
 
 /// Two gradient hatches (true colours, shifted, rotated; index colours, centered) and a plain

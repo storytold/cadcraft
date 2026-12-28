@@ -325,7 +325,7 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         let chunk = rest.get(i..i + 1 + len).unwrap_or(&[]);
         i += 1 + len;
         let app = first.str_ref().map(up).unwrap_or_default();
-        let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "DIMSTYLE"));
+        let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "ARC_DIMENSION" | "DIMSTYLE"));
         // A leader's DSTYLE list is modelled (its overrides), and an MTEXT's columns unless they
         // are MTEXTs of their own; the rest of the `ACAD` run is kept.
         let modelled = app == "ACAD"
@@ -728,7 +728,7 @@ fn keep_groups<'a>(
     secs: &[SectionRef<'_>],
 ) {
     let at: HashMap<usize, (&str, &[Tag])> = records
-        .filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH" | "MULTILEADER"))
+        .filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH" | "MULTILEADER" | "ARC_DIMENSION"))
         .map(|(kind, _, t)| (t.as_ptr().addr(), (*kind, *t)))
         .collect();
     let mut versioned = false;
@@ -743,6 +743,7 @@ fn keep_groups<'a>(
             (EntityKind::MText(t), "MTEXT") => crate::dxf_kept::mtext_groups(tags, t, d.text_styles.by_name(&t.style)),
             (EntityKind::Hatch(h), "HATCH") => crate::dxf_kept::hatch_groups(tags, h),
             (EntityKind::MLeader(m), "MULTILEADER") => crate::dxf_kept::mleader_groups(tags, d, m),
+            (EntityKind::Dimension(dm), "ARC_DIMENSION") => crate::dxf_kept::dimension_groups(tags, dm),
             _ => None,
         };
         if let Some(k) = kept {

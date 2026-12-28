@@ -7,8 +7,8 @@ use super::header::{code_page, header_vars, model_ucs};
 use super::layout::{paper_views, record_head, sheet_first, table_head, table_head_x, vport_table};
 use super::objects::{cadcraft_fonts_name, group_obj, mleader_style_obj, scale_list, table_style_obj};
 use super::{
-    Block, Color, DimStyle, DimVal, Drawing, Entity, EntityKind, EntityStore, Group, HVal, Handle, HashMap, HashSet, Layout, MLeaderStyle, PageSetup,
-    Space, TableStyle, Tag, Ucs, Vec2, Vec3, Version, W, dxf_ext,
+    Block, Color, DimKind, DimStyle, DimVal, Drawing, Entity, EntityKind, EntityStore, Group, HVal, Handle, HashMap, HashSet, Layout, MLeaderStyle,
+    PageSetup, Space, TableStyle, Tag, Ucs, Vec2, Vec3, Version, W, dxf_ext,
 };
 use super::{entity_handles, structural_start};
 use cadcraft_doc::foreign::{Foreign, ForeignObject};
@@ -410,6 +410,11 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
     }
     if every.iter().any(|e| matches!(e.kind, EntityKind::Helix(_))) {
         classes.push(("HELIX", "AcDbHelix", 4095, true));
+    }
+    // A dimension the file holds as an ARC_DIMENSION (read as one, or made with DIMARC): the
+    // CLASSES section holds the classes whose instances appear in the file.
+    if every.iter().any(|e| matches!(&e.kind, EntityKind::Dimension(dm) if matches!(dm.kind, DimKind::ArcLength))) {
+        classes.push(("ARC_DIMENSION", "AcDbArcDimension", 1025, true));
     }
     if !cx.assoc.is_empty() {
         classes.push(("DIMASSOC", "AcDbDimAssoc", 0, false));
@@ -1539,9 +1544,14 @@ fn dimension_block_definitions(
                 // objects use the same name of is written as itself anyway: the dimension
                 // keeps it as read under its name, and no second definition of the same
                 // picture is generated.
-                if let Some(b) = dim_plan.shared.get(&e.handle) {
+                if let Some(b) = dim_plan.shared.get(&e.handle).filter(|b| !b.entities.is_empty()) {
+                    // As read, under the block's written name: an ordinary block whose name a
+                    // layout holds goes out under a generated one (see the renames), and the
+                    // record follows it. An empty block has no picture to keep, so the fresh
+                    // generated one below stands in.
+                    let name = cx.block_renames.get(&b.name.to_ascii_uppercase()).cloned().unwrap_or_else(|| b.name.clone());
                     cx.dim_blocks_as_read.insert(e.handle);
-                    cx.dim_blocks.insert(e.handle, b.name.clone());
+                    cx.dim_blocks.insert(e.handle, name);
                     continue;
                 }
                 let name = if let Some(b) = reused.filter(|b| !taken.contains(&b.name.to_ascii_uppercase())) {

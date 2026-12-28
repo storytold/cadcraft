@@ -189,6 +189,9 @@ impl EntityKind {
             EntityKind::MText(_) => "MTEXT",
             EntityKind::AttDef(_) => "ATTDEF",
             EntityKind::Insert(_) => "INSERT",
+            // The class the record carries: entget's list says ARC_DIMENSION, so entmod takes
+            // the dimension's own unchanged list back.
+            EntityKind::Dimension(dm) if matches!(dm.kind, DimKind::ArcLength) => "ARC_DIMENSION",
             EntityKind::Dimension(_) => "DIMENSION",
             EntityKind::MLine(_) => "MLINE",
             EntityKind::Leader(_) => "LEADER",

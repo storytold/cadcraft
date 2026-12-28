@@ -540,7 +540,8 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             DimKind::Angular3P => 5,
             DimKind::Ordinate { x_type } => 6 | if x_type { 64 } else { 0 },
             // The arc-length type nibble: with the class, what says the dimension measures
-            // along its arc.
+            // along its arc. 8 | 32 is the DWG bridge's dimtype for the class; #1462 also saw
+            // 37 (5 | 32) in AutoCAD's own files, and the class carries the kind either way.
             DimKind::ArcLength => 8,
         };
         w.i(70, ty | 32 | if dm.user_text_pos { 128 } else { 0 });
@@ -567,18 +568,28 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
                 oblique_52(w, dm, rotation);
                 w.s(100, "AcDbRotatedDimension");
             }
-            DimKind::Aligned | DimKind::ArcLength => {
+            DimKind::Aligned => {
                 w.s(100, "AcDbAlignedDimension");
                 w.p(13, dm.p13);
                 w.p(14, dm.p14);
-                if matches!(dm.kind, DimKind::Aligned) {
-                    oblique_52(w, dm, (dm.p14.xy() - dm.p13.xy()).angle());
-                }
-                // The arc-length class's own subclass data: group 15 is the arc centre, in the
-                // drawing's own coordinates — where the measurement runs along the arc between.
-                if is_arc {
-                    w.s(100, "AcDbArcDimension");
-                    w.p(15, dm.p15);
+                oblique_52(w, dm, (dm.p14.xy() - dm.p13.xy()).angle());
+            }
+            DimKind::ArcLength => {
+                // AcDbArcDimension derives from AcDbDimension directly (ObjectARX), so 13, 14
+                // and 15 are its own groups, as ezdxf writes them — no aligned marker. Group 15
+                // is the arc centre, where the measurement runs along the arc between. The arc
+                // groups the record held beyond these (the angles 40 and 41, the flags 70 and
+                // 71, the leader points 16 and 17) come back while the dimension is as read.
+                w.s(100, "AcDbArcDimension");
+                w.p(13, dm.p13);
+                w.p(14, dm.p14);
+                w.p(15, dm.p15);
+                let kept = d.foreign.kept.get(&e.handle).filter(|k| {
+                    k.fingerprint == crate::dxf_kept::dimension_fingerprint(dm)
+                        && crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), cx.target)
+                });
+                if let Some(k) = kept {
+                    w.t.extend(k.parts.iter().flat_map(|(_, g)| g.iter()).map(crate::dxf_raw::tag));
                 }
             }
             DimKind::Radius => {
