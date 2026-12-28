@@ -359,7 +359,8 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
-    let d = s.doc_mut()?;
+    // Read only until nothing is left to refuse: `doc_mut` alone records an undo step.
+    let d = s.doc()?;
     // A refusal is a sentence the Layer Properties Manager shows as it is (#2860), so it names
     // the layer and the reason, not the command and its parameters.
     let refuse = |why: &str| Err(EngineError::Other(format!("Layer \"{name}\" was not deleted: {why}.")));
@@ -375,6 +376,7 @@ fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
         return refuse("it has objects on it");
     }
+    let d = s.doc_mut()?;
     d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&name));
     merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
     ok()
@@ -976,6 +978,24 @@ mod tests {
         });
         assert_eq!(linetype.as_deref(), Some("DASH2"));
         assert_eq!(d.proxy_linetypes, ["Continuous", "DASH2", "HIDDEN"]);
+    }
+
+    /// A refused delete changes nothing: it records no undo step, so what was undone can still
+    /// be redone.
+    #[test]
+    fn a_refused_delete_keeps_redo() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A", "current": true })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 5], [10, 5]] })).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+        for name in ["A", "0", "Defpoints"] {
+            s.execute("layer.delete", &json!({ "name": name })).unwrap_err();
+        }
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 2);
     }
 
     #[test]

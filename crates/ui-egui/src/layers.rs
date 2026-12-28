@@ -444,7 +444,7 @@ fn run_actions(app: &mut CadApp, actions: Vec<(&str, Value)>) -> Option<String> 
 fn not_deleted_alert(ctx: &egui::Context, message: &mut Option<String>) {
     let Some(text) = message.as_deref() else { return };
     let mut close = false;
-    crate::modal::instant(ctx, egui::Id::unique("lpm_not_deleted")).show(ctx, |ui| {
+    let modal = crate::modal::instant(ctx, egui::Id::unique("lpm_not_deleted")).show(ctx, |ui| {
         ui.set_width(340.0);
         ui.label(RichText::new(crate::tl!("Layer Not Deleted")).strong());
         ui.add_space(4.0);
@@ -453,8 +453,11 @@ fn not_deleted_alert(ctx: &egui::Context, message: &mut Option<String>) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close = ui.add(egui::Button::new(crate::tl!("OK")).min_size(vec2(84.0, 22.0))).clicked();
         });
-        close |= ui.input(|i| i.key_pressed(egui::Key::Enter)) || crate::framework::escape_pressed(ui.ctx());
     });
+    // Only as the top modal: a prompt opened above it (Save Changes) has the keys to itself.
+    if modal.is_top_modal {
+        close |= ctx.input(|i| i.key_pressed(egui::Key::Enter)) || crate::framework::escape_pressed(ctx);
+    }
     if close {
         *message = None;
     }
@@ -894,6 +897,7 @@ mod tests {
             |ui, app: &mut CadApp| {
                 let mut open = true;
                 dialog(app, ui.ctx(), &mut open);
+                crate::closing::prompt(app, ui.ctx());
             },
             app,
         );
@@ -914,5 +918,15 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
         assert!(h.query_by_label(alert).is_none(), "Escape closes the alert");
+        // Save Changes opened above the alert takes the Escape alone.
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.state_mut().request_quit());
+        h.run_steps(3);
+        assert!(h.state().close_prompt().is_some());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.state().close_prompt().is_none(), "Escape cancels Save Changes");
+        assert!(h.query_by_label(alert).is_some(), "the alert under it stays");
     }
 }
