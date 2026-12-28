@@ -343,6 +343,7 @@
 	Drawing Template (DWT)	Πρότυπο σχεδίου (DWT)
 	Drawing Utilities	Βοηθητικά εργαλεία σχεδίου
 	Drawings (DWG, DXF)	Σχέδια (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Εικόνες ψηφίδων (PNG, JPEG, BMP, TIFF)
 	Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off.	Τα σχέδια που δεν έχουν ακόμη αρχείο αποθηκεύονται στην προεπιλεγμένη έκδοση. Η τιμή 0 λεπτά απενεργοποιεί την αυτόματη αποθήκευση.
 	DWG	DWG
 	DWG Reference...	Αναφορά DWG...
@@ -1381,6 +1382,8 @@ menu	View	Προβολή
 	Check for Updates…	Έλεγχος για ενημερώσεις…
 	CADCraft is up to date.	Το CADCraft είναι ενημερωμένο.
 	Could not check for updates.	Δεν ήταν δυνατός ο έλεγχος για ενημερώσεις.
+	Check for Updates	Έλεγχος για ενημερώσεις
+	Release updates are disabled for this development build.	Οι ενημερώσεις εκδόσεων είναι απενεργοποιημένες σε αυτή την έκδοση ανάπτυξης.
 	Add a drawing file as a block library	Προσθήκη αρχείου σχεδίου ως βιβλιοθήκης μπλοκ
 	Add a folder of drawings or a drawing file to use its blocks.	Προσθέστε έναν φάκελο με σχέδια ή ένα αρχείο σχεδίου για να χρησιμοποιήσετε τα μπλοκ του.
 	Block Libraries	Βιβλιοθήκες μπλοκ

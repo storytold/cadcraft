@@ -806,11 +806,20 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
     // before testing glyph geometry. The style's width factor and inline codes scale the runs, as the
     // layout does. East Asian wide characters take more ([`cadcraft_geom::mtext_size`]).
     let (width_factor, oblique) = d.text_style(&t.style).map_or((1.0, 0.0), |s| (s.width_factor, s.oblique));
+    let setting = cadcraft_geom::MTextSetting {
+        height: t.height,
+        advance: (STROKE_ADV_MAX + 1.6) / 6.0,
+        line_spacing: t.line_spacing,
+        line_spacing_exact: t.line_spacing_exact,
+        width_factor,
+        oblique,
+        column: t.width,
+    };
     let cadcraft_geom::MTextSize { width: estimate, word, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
-        cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact, width_factor, oblique);
+        cadcraft_geom::mtext_size(&t.contents, &setting);
     if t.width > 0.0 {
-        // The estimate does not wrap, so a wrapped text is never boxed shorter than one plain-height
-        // line per shown line, whatever heights its inline codes set.
+        // A text with a wrap width is never boxed shorter than one plain-height line per paragraph,
+        // whatever heights its inline codes set.
         let lines = cadcraft_geom::plain_mtext(&t.contents).split('\n').count().max(1);
         h = h.max(t.height * 1.66 * lines as f64);
     }
@@ -1157,7 +1166,15 @@ fn bounds_in<'a>(
                 .dim_style(&dm.style)
                 .map(|s| {
                     let s = s.with_overrides(&dm.overrides);
-                    s.text_height * s.effective_scale(d.header.f64("DIMSCALE", 1.0))
+                    let scale = s.effective_scale(d.header.f64("DIMSCALE", 1.0));
+                    match d.text_style(&s.text_style).map_or(0.0, |t| t.height) {
+                        // The text is drawn at the height its text style fixes, which DIMTXT and
+                        // the scale don't change. The arrows are still scaled, and so is the reach
+                        // of the extension lines past the dimension line, which has to fit in the
+                        // 2.5 heights of room below.
+                        fixed if fixed > 0.0 => fixed.max(s.arrow_size * scale).max(s.ext_extend * scale / 2.5),
+                        _ => s.text_height * scale,
+                    }
                 })
                 .unwrap_or(0.18 * d.header.f64("DIMSCALE", 1.0).max(1e-9));
             b = b.expand(th * 2.5);
