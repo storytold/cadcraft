@@ -197,6 +197,10 @@ fn notes(d: &Drawing) -> Vec<String> {
     v
 }
 
+/// The start of the note on a saved file that could not be kept (its path follows). It says what
+/// the harness could not write, not what the reader said, so no panic text is looked for after it.
+pub const KEEP_FAILED_NOTE: &str = "couldn't keep the saved file at ";
+
 /// Save `d` as `to`, reopen it and compare. `keep` is the file to keep the saved bytes in (and
 /// reopen them from).
 pub fn round_trip(d: &Drawing, from: Format, to: Format, opts: &Options, keep: Option<&Path>) -> RouteReport {
@@ -228,7 +232,7 @@ pub fn round_trip(d: &Drawing, from: Format, to: Format, opts: &Options, keep: O
                 bytes = b;
                 r.saved_path = Some(path.display().to_string());
             }
-            Err(e) => r.reopen_notes.push(format!("couldn't keep the saved file at {}: {e}", path.display())),
+            Err(e) => r.reopen_notes.push(format!("{KEEP_FAILED_NOTE}{}: {e}", path.display())),
         }
     }
     let reopened = match guard(|| crate::read(&bytes, &name)) {

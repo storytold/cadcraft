@@ -106,6 +106,27 @@ fn fence_crossing_one_line_twice_trims_both_parts() {
     assert_eq!(lines(&s), with_edges(&[((-5.0, 0.0), (15.0, 0.0)), ((0.0, 2.0), (10.0, 2.0))]));
 }
 
+/// The fence cuts away the part of `edge` that crosses the last line before it comes to that line.
+#[test]
+fn a_part_the_fence_has_trimmed_away_cuts_nothing_after() {
+    let mut s = Session::new();
+    let mut line = |a: [f64; 2], b: [f64; 2]| s.execute("line", &json!({ "points": [a, b] })).unwrap()["handles"][0].clone();
+    let (stop, edge) = (line([2.0, -5.0], [2.0, 5.0]), line([-5.0, 0.0], [10.0, 0.0]));
+    line([6.0, -5.0], [6.0, 5.0]);
+    s.execute("trim", &json!({ "fence": [[8, -1], [8, 2], [5, 2]], "edges": [stop, edge] })).unwrap();
+    assert_eq!(lines(&s), vec![((-5.0, 0.0), (2.0, 0.0)), ((2.0, -5.0), (2.0, 5.0)), ((6.0, -5.0), (6.0, 5.0))]);
+}
+
+/// A text's box is wider than its letters: a window that touches only the box finds nothing to trim.
+#[test]
+fn a_window_beside_a_text_does_not_say_the_text_cannot_be_trimmed() {
+    let mut s = Session::new();
+    s.execute("text", &json!({ "at": [0, 0], "height": 1, "text": "LEVEL il." })).unwrap();
+    let mut trim = |x: f64| s.execute("trim", &json!({ "crossing": [[x, -3], [x, 3]] })).unwrap_err().to_string();
+    assert_eq!(trim(1.0), "Cannot trim that object.");
+    assert_eq!(trim(7.0), "No objects found.");
+}
+
 #[test]
 fn crossing_window_trims_what_it_touches() {
     let mut s = ladder();

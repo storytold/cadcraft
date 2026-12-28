@@ -1,6 +1,6 @@
 //! Inquiry: DIST, ID, LIST, AREA, drawing inspection for agents.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cadcraft_doc::{Entity, EntityKind, Handle};
 use cadcraft_geom::{Polyline, Vec2, Vec3};
@@ -15,7 +15,7 @@ mod arcs;
 mod loops;
 mod proxy;
 mod regions;
-mod shapes;
+pub(crate) mod shapes;
 mod usage;
 
 /// The inquiry commands: distances, points, listing, area, time and status, the drawing and
@@ -49,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(AreaM::default()))),
         CommandSpec::new("time", "Time", run_time).menu(&["Tools", "Inquiry", "Time"]).noundo(),
         CommandSpec::new("status", "Status", run_status).menu(&["Tools", "Inquiry", "Status"]).noundo(),
-        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool, limit?: n}").noundo(),
+        CommandSpec::new("drawing.inspect", "Inspect Drawing", run_inspect).params("{entities?: bool (default false; true adds up to limit entities with handles and geometry), layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?: bool (each adds that full list), limit?: n (default 200)} → a summary: counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo labels, skipped records and readNotes").noundo().report_only(),
         CommandSpec::new("drawing.readability", "Drawing Readability", run_readability)
             .params("{} → {modelEntities, layoutEntities, blockDefs, anonymousDefs, anonymousRefs, missingBlockRefs, \
                      proxy: {acadProxy, ole2Frame, arcDimension, other, withDrawable, classes: [{class, app?, count, drawable, records, unparsed, drawableChunks}]}, \
@@ -58,19 +58,19 @@ pub fn specs() -> Vec<CommandSpec> {
                      truncated, selfCheck, message}")
             .noundo(),
         CommandSpec::new("entities", "Query Entities", run_entities)
-            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities}")
+            .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), brief?: bool (default false; true = handle, type, layer and a minimal geometry: references as block/insert/rotation/scale/{TAG: value} — a map by tag, repeated tags keep the last value, a MINSERT adds cols/rows and spacings — lines as endpoints, TEXT/MTEXT as insertion point and plain string; other kinds, polylines included, keep full geometry), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities (without brief, an insert's geometry.attribs[] each add effectiveLayer: the layer the attribute is on; `layer` filters the entities' own layer)}")
             .noundo(),
-        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo(),
+        CommandSpec::new("shapes", "Analyze Shapes", shapes::run).params(shapes::PARAMS).noundo().report_only(),
         CommandSpec::new("usage", "Analyze Usage", usage::run).params(usage::PARAMS).noundo(),
-        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo(),
+        CommandSpec::new("loops", "Implied Loops", loops::run).params(loops::PARAMS).noundo().report_only(),
         CommandSpec::new("texts", "Query Texts", run_texts)
-            .params("{contains?: text (any case; `query` is the same filter), layer?, window?: [[x,y],[x,y]] (by insertion point), \
+            .params("{contains?: text (any case; `query` is the same filter; not both with different values), layer? (the layer reported in the row: the text's own, an attribute's effective layer), tag? (attribute tag; wildcards * ? #; comma-separated list; drops non-attributes), block? (attributes of references to this block; wildcards; comma-separated list), layout? (layout name as given: texts whose insertion point is in the model area its viewports that are on show, through their twist and clip; layer visibility is not checked; model space only), window?: [[x,y],[x,y]] (by insertion point), \
                      scope?: \"space\" (default) | \"nested\" (also the texts inside the blocks the space's references draw, \
                      once per placed copy; attribute definitions are not drawn, a reference's own attributes are), \
                      limit? (default 200), offset?} \
                      → {count (all matches), returned, offset, truncated, texts: [{handle, type, layer, raw (as stored, format codes intact), \
                      text (as drawn: formatting and %% codes removed), at, height, rotation (degrees), style, tag? (attributes), \
-                     source: \"space\" | \"block:<name>\", depth (0 in the space, 1 inside a placed reference, deeper in a nested block)}]}")
+                     source: \"space\" | \"block:<name>\", depth (0 in the space, 1 inside a placed reference, deeper in a nested block)}]}: the readable text of TEXT, MTEXT (formatting removed), block attributes and multileaders")
             .noundo(),
         CommandSpec::new("countlist", "Count List", count::run_countlist)
             .params("{space?: all (default)|current|model|<layout>, nested?: bool} → per-block counts, as COUNT")
@@ -90,9 +90,29 @@ pub fn specs() -> Vec<CommandSpec> {
 
 /// Format a distance with the drawing's `LUNITS` and `LUPREC` (decimal units, four places by
 /// default).
-fn fmt_d(s: &Session, v: f64) -> String {
+pub(super) fn fmt_d(s: &Session, v: f64) -> String {
     let h = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, h.0, h.1)
+}
+/// An area. Decimal, scientific and fractional units show the plain number; architectural and
+/// engineering units, whose distances are feet and inches, show square inches with the square
+/// feet after it, as `2853856.0000 sq in (19818.4444 sq ft)` (issue #1956). An area is never
+/// written as a feet-and-inches length.
+fn fmt_area(s: &Session, v: f64) -> String {
+    let (u, p) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    area_string(v, u, p)
+}
+
+pub(crate) fn area_string(v: f64, lunits: i64, luprec: i64) -> String {
+    match lunits {
+        3 | 4 => {
+            let p = luprec.clamp(0, 8) as usize;
+            format!("{} sq in ({} sq ft)", crate::units::fixed(v, p), crate::units::fixed(v / 144.0, p))
+        }
+        // Fractional units are unitless, and a fraction of a square unit reads as a length.
+        5 => format_distance(v, 2, luprec),
+        _ => format_distance(v, lunits, luprec),
+    }
 }
 /// Format an angle with the drawing's `AUNITS` and `AUPREC` (decimal degrees, whole degrees by
 /// default).
@@ -283,11 +303,11 @@ fn run_id(s: &mut Session, p: &Value) -> Result<Value> {
 /// elevation (ELEVATION) when there is none. Points come from the canvas in 2D; the object
 /// under a snapped point gives its Z back, as AutoCAD's ID and DIST report a snapped point's.
 pub(crate) fn z_at(s: &Session, p: Vec2) -> f64 {
-    let Ok(d) = s.doc() else { return 0.0 };
+    let Ok(d) = s.pick_doc() else { return 0.0 };
     let elevation = d.header.f64("ELEVATION", 0.0);
     let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
     let space = s.space();
-    crate::select::pick(d, &space, p, ap)
+    crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap)
         .and_then(|h| d.entity(h))
         .and_then(|e| entity_z(e, p))
         .filter(|z| z.is_finite())
@@ -347,7 +367,7 @@ fn face_z(c: &[Vec3; 4], p: Vec2) -> Option<f64> {
             return None;
         }
         let inside = cadcraft_geom::point_in_polygon(&[a.xy(), b.xy(), d.xy()], p);
-        inside.then(|| a.z - (n.x * (p.x - a.x) + n.y * (p.y - a.y)) / n.z)
+        inside.then_some(a.z - (n.x * (p.x - a.x) + n.y * (p.y - a.y)) / n.z)
     };
     tri(c[0], c[1], c[2]).or_else(|| if c[3] == c[2] { None } else { tri(c[0], c[2], c[3]) })
 }
@@ -390,7 +410,7 @@ fn list_text(s: &Session, h: Handle) -> String {
                 fmt_d(s, c.center.z),
                 fmt_d(s, c.radius),
                 fmt_d(s, c.radius * cadcraft_geom::TAU),
-                fmt_d(s, c.radius * c.radius * cadcraft_geom::PI)
+                fmt_area(s, c.radius * c.radius * cadcraft_geom::PI)
             ));
         }
         EntityKind::Arc(a) => {
@@ -408,7 +428,7 @@ fn list_text(s: &Session, h: Handle) -> String {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             t.push_str(&format!("\n            {}\n    Constant width    {}", if p.closed { "Closed" } else { "Open" }, fmt_d(s, p.const_width)));
             if p.closed {
-                t.push_str(&format!("\n             area   {}\n        perimeter   {}", fmt_d(s, pl.area().abs()), fmt_d(s, pl.len())));
+                t.push_str(&format!("\n             area   {}\n        perimeter   {}", fmt_area(s, pl.area().abs()), fmt_d(s, pl.len())));
             } else {
                 t.push_str(&format!("\n           length   {}", fmt_d(s, pl.len())));
             }
@@ -483,7 +503,7 @@ fn run_area(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn area_text(s: &Session, a: f64, per: f64) -> String {
-    format!("Area = {}, Perimeter = {}", fmt_d(s, a), fmt_d(s, per))
+    format!("Area = {}, Perimeter = {}", fmt_area(s, a), fmt_d(s, per))
 }
 
 /// MEASUREGEOM's Volume option: the area of a polygon of three or more points, or of a 2D object
@@ -528,6 +548,38 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
+/// Area of what a hatch fills, as drawn, and the length of its loops; `None` when comparing every
+/// loop with every other would take more than `max_work` (loops × vertices).
+pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
+    // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
+    // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
+    // that are the same boundary cancel), each measured exactly with its arcs.
+    let kept = cadcraft_render::hatch_fill_loop_indices(h, 1e-3);
+    let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
+    if kept.len().saturating_mul(vertices) > max_work {
+        return None;
+    }
+    let geoms: Vec<Polyline> =
+        kept.iter().filter_map(|(i, _)| h.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
+    let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
+    // Nested as the fill nests them: loops may share an edge.
+    let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let nested = |areas: &[f64]| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { *a } else { -a }).sum() };
+    let by_nesting = nested(&geoms.iter().map(|g| g.area().abs()).collect::<Vec<_>>());
+    let perimeter = geoms.iter().map(Polyline::len).sum();
+    // That is the area unless loops cross each other or themselves. Then what they cut each other
+    // into is measured, or how much crossing changes the area of the flattened loops when they are
+    // too many or too fine for that.
+    let filled = cadcraft_geom::bool2d::even_odd_area(&geoms).ok().or_else(|| {
+        let flat = cadcraft_render::flat_fill(&geoms)?;
+        let change = flat.filled - nested(&flat.loops);
+        (change.abs() > flat.slack).then_some(by_nesting + change)
+    });
+    // A difference this small is rounding.
+    let area = filled.filter(|a| (a - by_nesting).abs() > a.abs() * 1e-9).unwrap_or(by_nesting);
+    Some((area, perimeter))
+}
+
 /// Area and perimeter of a closed object (AREA's Object option).
 pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
     let d = s.doc()?;
@@ -551,24 +603,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
-        EntityKind::Hatch(hh) => {
-            // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
-            // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
-            // that are the same boundary cancel), each measured exactly with its arcs.
-            let kept = cadcraft_render::hatch_fill_loop_indices(hh, 1e-3);
-            let geoms: Vec<Polyline> =
-                kept.iter().filter_map(|(i, _)| hh.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-            let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
-            let mut total = (0.0, 0.0);
-            for (i, g) in geoms.iter().enumerate() {
-                // As the fill tests nesting: an edge's middle (a vertex may touch the loop around).
-                let probe = polys.get(i).and_then(|p| cadcraft_render::hatch_loop_probe(p));
-                let depth = probe.map_or(0, |pt| polys.iter().enumerate().filter(|(j, q)| *j != i && cadcraft_geom::point_in_polygon(q, pt)).count());
-                total.0 += if depth % 2 == 0 { g.area().abs() } else { -g.area().abs() };
-                total.1 += g.len();
-            }
-            total
-        }
+        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", "object has no area"))?,
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.
         EntityKind::Spline(sp) if sp.is_valid() => {
@@ -606,11 +641,39 @@ fn run_status(s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(json!({ "message": msg }))
 }
 
+/// Each block's attribute definitions by tag, built once however many references a query reads.
+type AttDefs<'d> = HashMap<&'d str, BTreeMap<cadcraft_doc::TagKey<'d>, &'d Entity>>;
+
+/// The layer of each of an Insert's attributes (see `Attrib::effective_layer`), in order.
+fn attrib_layers<'d>(d: &'d cadcraft_doc::Drawing, e: &Entity, i: &'d cadcraft_doc::Insert, cache: &mut AttDefs<'d>) -> Vec<String> {
+    if i.attribs.is_empty() {
+        return Vec::new();
+    }
+    let defs = cache.entry(i.block.as_str()).or_insert_with(|| d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default());
+    i.attribs
+        .iter()
+        .map(|a| {
+            let def = defs.get(&cadcraft_doc::TagKey(a.tag.as_str()));
+            a.effective_layer(&e.common, def.map(|de| &de.common))
+        })
+        .collect()
+}
+
 /// An entity as the query commands report it. An unmodelled entity with graphics data carries a
 /// `proxy` object: its class and the frames of its graphics cache, counted by type — what tells a
 /// proxy that draws nothing (transforms and state only) from one with real content.
-pub(super) fn entity_summary(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) -> Value {
+pub(super) fn entity_summary<'d>(d: &'d cadcraft_doc::Drawing, e: &'d Entity) -> Value {
     let mut v = json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "color": e.common.color.name(), "transparency": super::props::transparency_value(e.common.transparency), "geometry": e.kind });
+    // Each attribute also reports the layer it is on: its `props` only hold what it sets itself.
+    if let EntityKind::Insert(i) = &e.kind
+        && let Some(list) = v.pointer_mut("/geometry/attribs").and_then(Value::as_array_mut)
+    {
+        for (a, layer) in list.iter_mut().zip(attrib_layers(d, e, i, &mut AttDefs::new())) {
+            if let Some(o) = a.as_object_mut() {
+                o.insert("effectiveLayer".into(), json!(layer));
+            }
+        }
+    }
     if let cadcraft_doc::EntityKind::Unknown(u) = &e.kind
         && let Some(p) = proxy::summary(d, u)
         && let Some(o) = v.as_object_mut()
@@ -618,6 +681,36 @@ pub(super) fn entity_summary(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity
         o.insert("proxy".into(), p);
     }
     v
+}
+
+/// The brief form of an entity (#4581): handle, type, layer and a minimal geometry — a block
+/// reference as its block, placement and {TAG: value} attributes, not their full text objects;
+/// a line as its endpoints; TEXT and MTEXT as the insertion point and the plain string. Kinds
+/// without a compact form keep their full geometry — polylines among them, so a bulge, width or
+/// elevation is never silently dropped. Attributes map by tag: repeated tags keep the last value.
+fn entity_brief(e: &cadcraft_doc::Entity) -> Value {
+    use cadcraft_doc::EntityKind as K;
+    let geometry = match &e.kind {
+        K::Line(l) => json!({ "a": l.a, "b": l.b }),
+        K::Text(t) => json!({ "insert": t.insert, "text": t.value }),
+        K::MText(t) => json!({ "insert": t.insert, "text": cadcraft_fonts::plain_mtext(&t.contents) }),
+        K::Insert(i) => {
+            let mut g = json!({
+                "block": i.block, "insert": i.insert, "rotation": i.rotation, "scale": i.scale,
+                "attribs": i.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<std::collections::BTreeMap<_, _>>(),
+            });
+            // A MINSERT reads as more than one reference.
+            if i.cols > 1 || i.rows > 1 {
+                g["cols"] = json!(i.cols);
+                g["rows"] = json!(i.rows);
+                g["colSpacing"] = json!(i.col_spacing);
+                g["rowSpacing"] = json!(i.row_spacing);
+            }
+            g
+        }
+        _ => json!(e.kind),
+    };
+    json!({ "handle": e.handle.hex(), "type": e.kind.type_name(), "layer": e.common.layer, "geometry": geometry })
 }
 
 fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
@@ -647,13 +740,13 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
         "entityCount": d.entity_count(),
         "counts": counts,
         "extents": if ext.is_empty() { Value::Null } else { json!([[ext.min.x, ext.min.y], [ext.max.x, ext.max.y]]) },
-        "layers": d.layers.iter().map(|l| json!({"name": l.name, "on": l.on, "frozen": l.frozen, "locked": l.locked, "color": l.color.name(), "linetype": l.linetype})).collect::<Vec<_>>(),
         "currentLayer": d.header.str("CLAYER", "0"),
-        "linetypes": d.linetypes.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "textStyles": d.text_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "dimStyles": d.dim_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
-        "blocks": d.blocks.keys().filter(|k| !k.starts_with('*')).cloned().collect::<Vec<_>>(),
-        "layouts": d.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
+        "layerCount": d.layers.len(),
+        "linetypeCount": d.linetypes.len(),
+        "textStyleCount": d.text_styles.len(),
+        "dimStyleCount": d.dim_styles.len(),
+        "blockCount": d.blocks.keys().filter(|k| !k.starts_with('*')).count(),
+        "layoutCount": d.layouts.len(),
         "selection": st.shown_selection().iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "undo": st.undo.iter().rev().take(20).map(|u| u.label.clone()).collect::<Vec<_>>(),
         "view": { "center": [st.view().center.x, st.view().center.y], "height": st.view().height },
@@ -662,7 +755,39 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
         // What reading the file left out, in words (a damaged DWG's unreadable object records).
         "readNotes": d.read_notes,
     });
-    if bool_or(p, "entities", true)
+    // The default stays a summary a large drawing's agent can read (#4585): each long list and
+    // the entities themselves come only when asked.
+    if bool_or(p, "layers", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("layers".into(), json!(d.layers.iter().map(|l| json!({"name": l.name, "on": l.on, "frozen": l.frozen, "locked": l.locked, "color": l.color.name(), "linetype": l.linetype})).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "linetypes", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("linetypes".into(), json!(d.linetypes.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "textStyles", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("textStyles".into(), json!(d.text_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "dimStyles", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("dimStyles".into(), json!(d.dim_styles.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "blocks", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("blocks".into(), json!(d.blocks.keys().filter(|k| !k.starts_with('*')).cloned().collect::<Vec<_>>()));
+    }
+    if bool_or(p, "layouts", false)
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("layouts".into(), json!(d.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>()));
+    }
+    if bool_or(p, "entities", false)
         && let (Some(o), Some(store)) = (out.as_object_mut(), d.space(&space))
     {
         o.insert("entities".into(), Value::Array(store.iter().take(limit).map(|e| entity_summary(d, e)).collect()));
@@ -694,6 +819,7 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .transpose()?;
     let crossing = given("crossing").map_or(Ok(true), |v| v.as_bool().ok_or_else(|| bad(CMD, "`crossing` must be true or false")))?;
     let selected = given("selected").map_or(Ok(false), |v| v.as_bool().ok_or_else(|| bad(CMD, "`selected` must be true or false")))?;
+    let brief = given("brief").map_or(Ok(false), |v| v.as_bool().ok_or_else(|| bad(CMD, "`brief` must be true or false")))?;
     let xdata = super::props::xdata::XdataSelect::parse(given("xdata")).map_err(|m| bad(CMD, m))?;
     let limit = count("limit", 500)?;
     let offset = count("offset", 0)?;
@@ -715,7 +841,7 @@ fn run_entities(s: &mut Session, p: &Value) -> Result<Value> {
         .skip(offset)
         .take(limit)
         .map(|e| {
-            let mut v = entity_summary(d, e);
+            let mut v = if brief { entity_brief(e) } else { entity_summary(d, e) };
             if let (Some(x), Some(o)) = (xdata.json(&e.common.xdata), v.as_object_mut()) {
                 o.insert("xdata".into(), x);
             }
@@ -776,7 +902,7 @@ impl TextHit {
 /// The readable texts `e` holds in the space itself: a text, a multiline text, a multileader's,
 /// and the visible attributes of a block reference (an attribute definition is not drawn — only a
 /// reference's own attributes are, and those live on the reference).
-fn texts_of(d: &cadcraft_doc::Drawing, e: &Entity) -> Vec<TextHit> {
+fn texts_of<'d>(d: &'d cadcraft_doc::Drawing, e: &'d Entity) -> Vec<TextHit> {
     let hit = |ty: &'static str, raw: String, text: String, at: Vec3, height: f64, rotation: f64, style: &str, tag: Option<String>| TextHit {
         handle: e.handle,
         ty,
@@ -808,26 +934,44 @@ fn texts_of(d: &cadcraft_doc::Drawing, e: &Entity) -> Vec<TextHit> {
         EntityKind::MText(t) => {
             vec![hit("MText", raw_text(&t.contents), cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None)]
         }
-        EntityKind::Insert(i) => i
-            .attribs
-            .iter()
-            .filter(|a| a.shown())
-            .map(|a| {
-                // A multiline attribute keeps its formatted contents apart; the raw reading is
-                // the stored string, codes intact, until the value was edited past them.
-                let raw = match &a.multiline {
-                    Some(m) if m.read_as == a.text.value => m.mtext.contents.clone(),
-                    _ => raw_text(&a.text.value),
-                };
-                // A multiline attribute is placed by its embedded MTEXT; a
-                // single-line one by its baseline (recomputed when spent).
-                let at = match a.multiline_text() {
-                    Some(m) => m.insert,
-                    None => crate::cmd::ucs::text_origin(d, &a.text, a.text.rotation),
-                };
-                hit("Attribute", raw, plain_text(&a.text.value), at, a.text.height, a.text.rotation, &a.text.style, Some(a.tag.clone()))
-            })
-            .collect(),
+        EntityKind::Insert(i) => {
+            let defs = d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
+            i.attribs
+                .iter()
+                .filter(|a| a.shown())
+                .map(|a| {
+                    // A multiline attribute keeps its formatted contents apart; the raw reading is
+                    // the stored string, codes intact, until the value was edited past them.
+                    let raw = match &a.multiline {
+                        Some(m) if m.read_as == a.text.value => m.mtext.contents.clone(),
+                        _ => raw_text(&a.text.value),
+                    };
+                    // A multiline attribute is placed by its embedded MTEXT; a
+                    // single-line one by its baseline (recomputed when spent).
+                    let at = match a.multiline_text() {
+                        Some(m) => m.insert,
+                        None => crate::cmd::ucs::text_origin(d, &a.text, a.text.rotation),
+                    };
+                    // The row names the layer the attribute is drawn on: its definition's, unless
+                    // the attribute sets its own.
+                    let def = defs.get(&cadcraft_doc::TagKey(a.tag.as_str()));
+                    TextHit {
+                        handle: e.handle,
+                        ty: "Attribute",
+                        layer: a.effective_layer(&e.common, def.map(|de| &de.common)),
+                        raw,
+                        text: plain_text(&a.text.value),
+                        at,
+                        height: a.text.height,
+                        rotation: a.text.rotation,
+                        style: a.text.style.clone(),
+                        tag: Some(a.tag.clone()),
+                        source: "space".into(),
+                        depth: 0,
+                    }
+                })
+                .collect()
+        }
         EntityKind::MLeader(m) => match &m.text {
             Some(t) => {
                 vec![hit("MLeader", raw_text(&t.contents), cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None)]
@@ -910,6 +1054,7 @@ impl Walk<'_> {
         // copy, too — and draws it even when the definition is missing, which only the contents
         // miss). A top-level one's are the space's own texts, already collected.
         if level >= 1 {
+            let defs = self.d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
             for a in i.attribs.iter().filter(|a| a.shown()) {
                 self.work += 1;
                 if self.work > MAX_TEXT_HITS as u64 {
@@ -922,10 +1067,13 @@ impl Walk<'_> {
                     Some(m) => m.insert,
                     None => crate::cmd::ucs::text_origin(self.d, &a.text, a.text.rotation),
                 };
+                // The row names the layer the attribute is drawn on: its definition's, unless
+                // the attribute sets its own.
+                let def = defs.get(&cadcraft_doc::TagKey(a.tag.as_str()));
                 let h = TextHit {
                     handle: e.handle,
                     ty: "Attribute",
-                    layer: e.common.layer.clone(),
+                    layer: a.effective_layer(&e.common, def.map(|de| &de.common)),
                     raw: match &a.multiline {
                         Some(m) if m.read_as == a.text.value => m.mtext.contents.clone(),
                         _ => raw_text(&a.text.value),
@@ -983,11 +1131,19 @@ impl Walk<'_> {
 /// The texts the block references of `store` draw, one set per placed copy, transformed into the
 /// space's coordinates — what the sheet shows beyond the space's own objects. Attribute
 /// definitions are not drawn by a reference, so they never appear; the attributes a reference
-/// carries itself do, at the depth the reference sits at.
-fn nested_texts(d: &cadcraft_doc::Drawing, store: &cadcraft_doc::EntityStore, keep: &dyn Fn(&TextHit) -> bool) -> NestedTexts {
+/// carries itself do, at the depth the reference sits at. Only references `seed` accepts are
+/// walked (a `block` filter names the references whose texts it wants).
+fn nested_texts(
+    d: &cadcraft_doc::Drawing,
+    store: &cadcraft_doc::EntityStore,
+    keep: &dyn Fn(&TextHit) -> bool,
+    seed: &dyn Fn(&cadcraft_doc::Insert) -> bool,
+) -> NestedTexts {
     let mut w = Walk { d, keep, out: Vec::new(), truncated: false, depth_capped: false, work: 0 };
     for e in store.iter() {
-        if matches!(&e.kind, EntityKind::Insert(_)) {
+        if let EntityKind::Insert(i) = &e.kind
+            && seed(i)
+        {
             w.reference(e, 0, cadcraft_geom::Mat3::IDENTITY, "space");
         }
     }
@@ -1048,9 +1204,10 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // `query` is what agents tend to call the filter; without this alias it was silently ignored
     // and every text came back (#3011).
-    let contains = match text("contains")? {
-        Some(c) => Some(c),
-        None => text("query")?,
+    let contains = match (text("contains")?, text("query")?) {
+        (Some(c), Some(q)) if c != q => return Err(bad(CMD, "give `contains` or `query`, not both")),
+        (Some(c), _) => Some(c),
+        (None, q) => q,
     };
     let layer = text("layer")?;
     let scope = match p.get("scope").and_then(Value::as_str).unwrap_or("space") {
@@ -1058,6 +1215,14 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
         "nested" => true,
         other => return Err(bad(CMD, format!("`scope` must be \"space\" or \"nested\", got {other:?}"))),
     };
+    // Tags, block names and the layout name are matched as given: lower-casing the whole string
+    // would break names like `Étage 1`, or `ΟΣ` (whose final sigma differs from a lone one).
+    let as_given = |k: &str| -> Result<Option<String>> {
+        given(k).map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(CMD, format!("`{k}` must be a string")))).transpose()
+    };
+    let tag = as_given("tag")?;
+    let block = as_given("block")?;
+    let layout = as_given("layout")?;
     let window = given("window")
         .map(|w| {
             let corners: Option<Vec<Vec2>> = w.as_array().filter(|a| a.len() == 2).and_then(|a| a.iter().map(point_value).collect());
@@ -1070,22 +1235,45 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     let limit = count("limit", 200)?;
     let offset = count("offset", 0)?;
     let st = s.state()?;
+    let layout_viewports = match &layout {
+        None => None,
+        Some(_) if st.space.is_paper() => return Err(bad(CMD, "`layout` filters model space texts; switch to model space first")),
+        Some(l) => Some(crate::cmd::layout::areas::layout_viewports(&st.doc, l).ok_or_else(|| bad(CMD, format!("no layout named `{l}`")))?),
+    };
     let Some(store) = st.doc.space(&st.space) else {
         return Ok(json!({ "count": 0, "returned": 0, "offset": offset, "truncated": false, "texts": [] }));
+    };
+    // A dynamic block reference with values of its own shows an anonymous copy (`*U12`): it is
+    // still a reference to its dynamic block.
+    let refers_to = |i: &cadcraft_doc::Insert, b: &str| {
+        let matches = |name: &str| crate::cmd::blocks::attedit::spec_matches(b, name);
+        matches(&i.block) || crate::cmd::blocks::bedit::dynamic_definition(&st.doc, &i.block).is_some_and(|n| matches(&n))
     };
     let keep = |h: &TextHit| -> bool {
         !h.text.trim().is_empty()
             && layer.as_ref().is_none_or(|l| h.layer.to_lowercase() == *l)
             && contains.as_ref().is_none_or(|c| h.text.trim().to_lowercase().contains(c.as_str()))
             && window.as_ref().is_none_or(|w| w.contains(Vec2::new(h.at.x, h.at.y)))
+            && layout_viewports.as_ref().is_none_or(|vs| crate::cmd::layout::areas::shows(vs, Vec2::new(h.at.x, h.at.y)))
+            && tag.as_ref().is_none_or(|t| h.tag.as_deref().is_some_and(|tg| crate::cmd::blocks::attedit::spec_matches(t, tg)))
     };
     let mut found: Vec<TextHit> = Vec::new();
     for e in store.iter() {
+        // `tag` and `block` speak of attribute rows only: with either set, every other kind of
+        // entity is out, and a reference whose block does not match drops its attributes.
+        if (tag.is_some() || block.is_some()) && !matches!(e.kind, EntityKind::Insert(_)) {
+            continue;
+        }
+        if let EntityKind::Insert(i) = &e.kind
+            && block.as_ref().is_some_and(|b| !refers_to(i, b))
+        {
+            continue;
+        }
         found.extend(texts_of(&st.doc, e).into_iter().filter(|h| keep(h)));
     }
     let mut truncated = false;
     if scope {
-        let n = nested_texts(&st.doc, store, &keep);
+        let n = nested_texts(&st.doc, store, &keep, &|i| block.as_ref().is_none_or(|b| refers_to(i, b)));
         found.extend(n.hits);
         // A depth-capped walk is as partial as a hit-capped one: say so either way.
         truncated = n.truncated || n.depth_capped;
@@ -1464,21 +1652,23 @@ fn length_prompt() -> Prompt {
 }
 
 /// Feed the Length option's answer: the next point, or `None` when the option was dismissed (Enter).
-fn length_input(pts: &[Vec2], bulges: &[f64], i: Input) -> Result<Option<Vec2>> {
+/// The typed length times `scale` is in the units of `pts`.
+fn length_input(pts: &[Vec2], bulges: &[f64], i: Input, scale: f64) -> Result<Option<Vec2>> {
     let t = match i {
         Input::Text(t) => t,
         _ => return Ok(None),
     };
-    let len = crate::units::parse_distance(&t).filter(|v| v.is_finite()).ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?;
+    let len = crate::units::parse_distance(&t)
+        .map(|v| v * scale)
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| crate::EngineError::Other("Requires a distance.".into()))?;
     Ok(extend_last(pts, bulges, len))
 }
 
 /// Where the paper point `p`, computed near `last` (an arc option's end point), lies in the model
 /// space of the viewport `last` was picked through (the last of `sources`).
 fn follow_source(sources: &[Option<crate::snap::ViewportPoint>], last: Vec2, p: Vec2) -> Option<crate::snap::ViewportPoint> {
-    let source = sources.last().copied().flatten()?;
-    let point = source.point + (p - last) / source.scale;
-    (source.scale.abs() > 1e-12 && point.is_finite()).then_some(crate::snap::ViewportPoint { point, ..source })
+    sources.last().copied().flatten()?.moved(p - last)
 }
 
 /// Model units apply only when every point was snapped through one and the same viewport.
@@ -1513,18 +1703,16 @@ impl Interactive for DistM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(pts) = &mut self.multi {
             if self.length {
-                let model = model_points(&self.sources);
-                if let Some(p) = length_input(model.as_deref().unwrap_or(pts), &self.bulges, i)? {
-                    let source = model.as_ref().and_then(|_| self.sources.last().copied().flatten());
-                    let paper = match (source, pts.last()) {
-                        (Some(source), Some(last)) => *last + (p - source.point) * source.scale,
-                        _ => p,
+                // Every point seen in one viewport: the length is in its model units. The segment is
+                // drawn on the sheet, where the viewport can show the model turned.
+                let source = model_points(&self.sources).and(self.sources.last().copied().flatten());
+                if let Some(p) = length_input(pts, &self.bulges, i, source.map_or(1.0, |source| source.scale))? {
+                    let next = match (source, pts.last()) {
+                        (Some(source), Some(last)) => Some(source.moved(p - *last).ok_or_else(|| bad("dist", "the next point is too large"))?),
+                        _ => None,
                     };
-                    if !paper.is_finite() {
-                        return Err(bad("dist", "the next point is too large"));
-                    }
-                    arcs::push(pts, &mut self.bulges, paper, 0.0);
-                    self.sources.push(source.map(|source| crate::snap::ViewportPoint { point: p, ..source }));
+                    arcs::push(pts, &mut self.bulges, p, 0.0);
+                    self.sources.push(next);
                     let model = model_points(&self.sources);
                     s.echo(format!("Distance = {}", fmt_d(s, path_len(model.as_deref().unwrap_or(pts), &self.bulges))));
                 }
@@ -1859,7 +2047,7 @@ impl AreaM {
         }
         self.total = total;
         s.area = total;
-        s.echo(format!("Total area = {}", fmt_d(s, self.total)));
+        s.echo(format!("Total area = {}", fmt_area(s, self.total)));
         Step::Continue
     }
     /// Close the boundary picked so far (Enter or Total at the next-point prompt).
@@ -1920,7 +2108,7 @@ impl Interactive for AreaM {
             return Ok(self.object_input(s, i));
         }
         if self.length {
-            if let Some(p) = length_input(&self.pts, &self.bulges, i)? {
+            if let Some(p) = length_input(&self.pts, &self.bulges, i, 1.0)? {
                 arcs::push(&mut self.pts, &mut self.bulges, p, 0.0);
             }
             self.length = false;

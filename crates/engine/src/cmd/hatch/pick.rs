@@ -238,6 +238,6 @@ impl Interactive for HatchPickM {
         if loops.is_empty() {
             return Vec::new();
         }
-        vec![HatchSettings::from(s, &Value::Null, false).hatch(loops)]
+        vec![HatchSettings::from(s, &Value::Null, false).hatch(s, loops)]
     }
 }

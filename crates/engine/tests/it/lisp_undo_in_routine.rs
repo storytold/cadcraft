@@ -165,13 +165,7 @@ fn restoring_the_current_layer_keeps_the_previous_undo_step() {
 
 #[test]
 fn saving_in_a_routine_after_restoring_the_layer_keeps_the_drawing_clean() {
-    use cadcraft_engine::cmd::file::{IoHooks, set_io};
-
-    set_io(IoHooks {
-        read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),
-        write: |d, n| cadcraft_io::write(d, n).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    crate::refedit_xref::hooks();
     let temp = crate::temp_dir::TempDir::new("lisp-save");
     let path = temp.path_str("drawing.dxf");
     let mut s = Session::new();

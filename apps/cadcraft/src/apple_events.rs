@@ -65,12 +65,21 @@ fn openable(paths: impl IntoIterator<Item = PathBuf>) -> Vec<String> {
 /// Dispatch a batch through the regular opening and unsaved-changes paths. Returns whether the
 /// window may close now; a queued quit must not bypass the Save / Don't Save / Cancel prompt.
 fn dispatch(events: impl IntoIterator<Item = Event>, app: &mut CadApp) -> bool {
+    dispatch_deferring_lisp(events, app, None)
+}
+
+/// [`dispatch`], except that with `lisp` given the LISP files go there instead of being loaded, in
+/// the order they arrived. At launch there is no drawing yet to load them into.
+fn dispatch_deferring_lisp(events: impl IntoIterator<Item = Event>, app: &mut CadApp, mut lisp: Option<&mut Vec<String>>) -> bool {
     let mut quit = false;
     for e in events {
         match e {
             Event::Open(paths) => {
                 for p in openable(paths) {
-                    app.open_path(std::path::Path::new(&p));
+                    match lisp.as_deref_mut() {
+                        Some(deferred) if cadcraft_ui_egui::is_lisp_file(&p) => deferred.push(p),
+                        _ => app.open_path(std::path::Path::new(&p)),
+                    }
                 }
             }
             Event::Quit => quit = true,
@@ -85,6 +94,17 @@ pub fn poll(inbox: &Inbox, app: &mut CadApp, ctx: &egui::Context) {
     if dispatch(inbox.drain(), app) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
+}
+
+/// [`poll`] at launch, before the first drawing exists: the LISP files it finds are returned, not
+/// loaded, for the caller to open once there is a drawing to load them into.
+#[cfg(target_os = "macos")]
+pub fn poll_at_launch(inbox: &Inbox, app: &mut CadApp, ctx: &egui::Context) -> Vec<String> {
+    let mut lisp = Vec::new();
+    if dispatch_deferring_lisp(inbox.drain(), app, Some(&mut lisp)) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    lisp
 }
 
 #[cfg(test)]
