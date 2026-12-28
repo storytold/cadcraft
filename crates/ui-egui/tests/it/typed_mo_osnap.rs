@@ -181,6 +181,42 @@ fn the_settings_opened_during_laywalk_leave_the_walk_running() {
     assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (None, None));
 }
 
+/// Enter ends the walk while the settings are still up: Esc then cancels the next command.
+#[test]
+fn a_walk_ended_under_the_settings_leaves_esc_to_the_next_command() {
+    let mut h = harness(800.0);
+    h.state_mut().cmdline("laywalk");
+    h.run_steps(3);
+    typed(h.state_mut(), "'osnap");
+    h.run_steps(3);
+    typed(h.state_mut(), "");
+    h.run_steps(3);
+    assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (OPENED, None));
+    typed(h.state_mut(), "line");
+    typed(h.state_mut(), "0,0");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!(running(h.state()), None);
+}
+
+/// The same when another drawing is opened while the settings are up: that ends the walk.
+#[test]
+fn another_drawing_under_the_settings_leaves_esc_to_its_commands() {
+    let mut h = harness(800.0);
+    h.state_mut().cmdline("laywalk");
+    h.run_steps(3);
+    typed(h.state_mut(), "'osnap");
+    h.run_steps(3);
+    h.state_mut().session.open_drawing(Drawing::new_metric(), "Other", None);
+    h.run_steps(3);
+    assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (OPENED, None));
+    typed(h.state_mut(), "line");
+    typed(h.state_mut(), "0,0");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!(running(h.state()), None);
+}
+
 /// The whole window, `height` points high.
 fn harness(height: f32) -> Harness<'static, CadApp> {
     let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, height)).build_ui_state(

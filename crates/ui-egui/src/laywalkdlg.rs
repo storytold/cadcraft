@@ -345,14 +345,18 @@ impl List<'_> {
 
 /// End the walk when its window was closed or another took its place: without the window nothing
 /// would say that layers are out of view, or put them back. Drafting Settings opened by `'OSNAP`
-/// is not such a window: it goes back to this one when it closes.
+/// is not such a window while the walk goes on: it goes back to this one when it closes.
 pub(crate) fn end_without_window(app: &mut CadApp) {
-    if matches!(app.ui.dialog.as_deref(), Some(DIALOG | "dsettings:osnap")) {
+    if app.ui.dialog.as_deref() == Some(DIALOG) {
         return;
     }
-    let Some(st) = app.lay_walk.take() else { return };
-    let here = app.session.state().is_ok_and(|s| s.uid == st.uid);
+    let Some(uid) = app.lay_walk.as_ref().map(|st| st.uid) else { return };
+    let here = app.session.state().is_ok_and(|s| s.uid == uid);
     let walks = |app: &CadApp| app.session.layer_walk().is_some() || app.session.suspended.as_ref().is_some_and(|r| r.id == "laywalk");
+    if app.ui.dialog.as_deref() == Some("dsettings:osnap") && here && walks(app) {
+        return;
+    }
+    app.lay_walk = None;
     if here && walks(app) {
         app.session.cancel();
         // The first one ended a transparent command inside the walk.
