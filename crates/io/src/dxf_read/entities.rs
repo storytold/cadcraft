@@ -792,7 +792,7 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {
                 let style = t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default();
-                rx.table_style_fix.push((h, style, crate::dxf_table::rows_off(tags)));
+                rx.table_style_fix.push((h, style, crate::dxf_table::rows_off(tags), crate::dxf_table::own_row_text_heights(tags)));
                 if let (Some(b), Some(groups)) = (t.s(2), keepable_table_groups(tags)) {
                     let b = b.to_ascii_uppercase();
                     *rx.table_keep_blocks.entry(b.clone()).or_default() += 1;
@@ -812,6 +812,12 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         }
         ("MULTILEADER" | "MLEADER", EntityKind::MLeader(m)) => {
             let pending = crate::dxf_mleader::resolve(tags, m, &rx.styles, &rx.brs);
+            // Groups the model lacks are not kept beside it: the entity is written from the model.
+            if pending.cut
+                && let Some(records) = rx.records_of.as_mut()
+            {
+                records.remove(&h);
+            }
             if let Some(b) = &m.block {
                 rx.inserted.insert(b.block.to_ascii_uppercase());
             }

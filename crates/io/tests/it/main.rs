@@ -30,6 +30,8 @@ mod dimtfill_roundtrip;
 mod drafting_spacing;
 mod dwg_active_layout;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_block_name_case;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod dwg_hatch_ellipse;
 #[cfg(not(target_arch = "wasm32"))]
 mod dwg_header_vars;
@@ -65,6 +67,7 @@ mod hard_owned_objects_kept;
 mod hatch_assoc_roundtrip;
 mod hatch_edge_chain;
 mod hatch_elliptic_edge_dedup;
+mod hatch_kept_edges;
 mod hatch_loop_flags;
 mod hatch_pattern_def;
 mod helix_roundtrip;
@@ -90,6 +93,7 @@ mod ltype_element_cap;
 mod lwpolyline_vertex_ids;
 mod minsert_marker;
 mod mleader_content;
+mod mleader_kept_groups;
 mod mleader_roundtrip;
 mod mline_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]
@@ -100,6 +104,7 @@ mod mtext_carriage_return;
 mod mtext_chunk_caret_pair;
 mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
+mod mtext_kept_groups;
 mod mtext_line_spacing;
 mod mtext_relative_height;
 mod multiline_attributes;
@@ -122,6 +127,7 @@ mod plot_layout_scale;
 mod plot_model_metric_units;
 mod plot_model_png_scale;
 mod plot_styles;
+mod plot_window_cull;
 mod plot_window_wide_infinite;
 mod point_tick_angle;
 mod polyface_roundtrip;
