@@ -423,7 +423,11 @@ fn a_plot_window_in_a_turned_view_is_square_to_the_screen() {
         let o2 = plotted(s.execute("plot", &json!({"layouts": sheets, "window": [[p.x, p.y], [q.x, q.y]], "twist": 30})).unwrap());
         assert_eq!((&o2["window"], &o2["twist"]), (&o["window"], &o["twist"]), "{sheets}");
     }
-    assert!(s.execute("plot", &json!({"layouts": ["Model"], "plotArea": "layout"})).is_ok(), "without a `twist`, as before");
+    // Without a `twist` the window is not read as Model's: no twist goes to the plot. (An explicit
+    // Model sheet with the layout area is refused: a model-space plot has no layout sheet.)
+    let o2 = plotted(s.execute("plot", &json!({"layouts": ["Model"], "plotArea": "window", "window": [[p.x, p.y], [q.x, q.y]]})).unwrap());
+    assert!(o2.get("twist").is_none(), "without a `twist`, as before: {o2}");
+    assert!(s.execute("plot", &json!({"layouts": ["Model"], "plotArea": "layout"})).is_err(), "Model has no layout sheet");
     s.execute("layout.set", &json!({"name": "Model"})).unwrap();
     // A null `twist` alone does not make it one.
     let o2 = plotted(s.execute("plot", &json!({"layout": "Model", "window": [[0, 0], [10, 10]], "twist": null})).unwrap());

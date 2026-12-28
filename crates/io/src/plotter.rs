@@ -3,8 +3,9 @@
 //!
 //! PDF goes to [`crate::pdf`]. PNG draws the sheet on white paper at the device resolution
 //! (capped at [`MAX_PNG_PIXELS`]), with the plot style table and lineweights as PDF uses them.
-//! SVG shows the whole layout sheet. A saved window is placed on the printable area and clipped
-//! to the window and the printable area. In model space, SVG shows the extents or the window given.
+//! SVG shows the whole layout sheet, or its explicit or saved window placed on the printable area
+//! and clipped to the window and the printable area. In model space, SVG shows the extents or the
+//! window given.
 //! The `background: white|transparent` option sets the page background (default white).
 
 use std::sync::Arc;
@@ -114,22 +115,100 @@ fn previews_svg(space: &Space, output: Option<&str>, opts: &Value) -> Result<boo
     }
 }
 
-/// Paper units per drawing unit fitting `b` into the printable area; with `fit: false`, the
-/// `scale` option or 1:1, as PDF plots it.
-fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
-    pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
+/// The options for an SVG plot of a layout (and its PNG preview): an explicit `plotArea` or
+/// `window` wins, and the page setup's saved area and placement apply only where the options don't
+/// say. Returns the resolved options (with window, fit, scale, centre and offset filled in) and the
+/// placed window (`None` for the whole sheet). Model space has no saved setup and is left as given.
+fn svg_layout_setup(d: &Drawing, space: &Space, page: &cadcraft_doc::PageSetup, o: &PdfOptions) -> Result<(PdfOptions, Option<Bounds2>)> {
+    if !space.is_paper() {
+        return Ok((o.clone(), None));
+    }
+    // Why: an explicit `fit: false` with no scale asks for the plain 1:1 layout sheet, as PDF and
+    // PNG do; explicit area and window options still win.
+    let plain = o.fit == Some(false) && o.scale.is_none() && o.plot_area.is_none() && o.window.is_none();
+    let asked = if plain { Some(paper::PlotArea::Layout) } else { o.plot_area };
+    let explicit = if plain { None } else { o.window };
+    let display = if o.window_in_view { o.window } else { None };
+    let frame = paper::resolve_plot_frame(d, space, page, asked, explicit, display).map_err(IoError::Format)?;
+    // Layout SVG plots the whole sheet or a window; other areas are refused by the engine.
+    let window = (frame.area == paper::PlotArea::Window).then_some(frame.window).flatten();
+    let fit = match (o.fit, o.scale) {
+        (Some(fit), _) => fit,
+        (None, Some(_)) => false,
+        (None, None) => frame.fit,
+    };
+    let mut resolved = o.clone();
+    if window.is_some() {
+        let scale = o.scale.or(frame.scale).filter(|_| !fit);
+        let center = match o.center {
+            Some(center) => center,
+            None => frame.center && o.offset.is_none(),
+        };
+        resolved.window = window;
+        resolved.fit = Some(fit);
+        resolved.scale = scale;
+        resolved.center = Some(center);
+        if o.offset.is_none() && !center {
+            resolved.offset = Some(page.plot_offset).filter(|v| pdf::valid_plot_offset(*v));
+        }
+    } else {
+        resolved.window = None;
+        resolved.fit = None;
+        resolved.scale = None;
+        resolved.center = None;
+        resolved.offset = None;
+    }
+    Ok((resolved, window))
 }
 
 /// The PNG plot, the dashed runs it drew continuous because of a dash limit, and the note for a
 /// resolution lowered to fit the size limits. With `of_svg` it shows a layout as [`svg`] plots it.
 fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8>, usize, Option<String>)> {
-    let mut o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
+    let mut o = PdfOptions::from_json(opts);
     let (sheet, mut page) = sheet(d, space, &o)?;
-    if of_svg && o.window.is_none_or(|w| w.is_empty()) {
-        // Without a window, SVG draws the whole sheet in place: no scale, centring or offset.
-        (o.fit, o.scale, o.extents) = (None, None, false);
-        page.plot_offset = [0.0; 2];
+    let plain;
+    let frame;
+    if of_svg {
+        // Show the sheet as `svg` draws it: an explicit or saved window is placed, otherwise the
+        // whole sheet sits in place with no fit, scale, centring or offset.
+        let (svg_o, window) = svg_layout_setup(d, space, &page, &o)?;
+        if let Some(w) = window {
+            o = svg_o;
+            frame = paper::PlotFrame { area: paper::PlotArea::Window, window: Some(w), fit: false, scale: None, center: false };
+            plain = false;
+        } else {
+            (o.fit, o.scale, o.extents, o.window) = (None, None, false, None);
+            page.plot_offset = [0.0; 2];
+            frame = paper::PlotFrame { area: paper::PlotArea::Layout, window: None, fit: false, scale: None, center: false };
+            plain = true;
+        }
+    } else {
+        plain = space.is_paper() && o.fit == Some(false) && o.scale.is_none() && o.plot_area.is_none() && o.window.is_none();
+        let asked = if plain { Some(paper::PlotArea::Layout) } else { o.plot_area };
+        let explicit = if plain { None } else { o.window };
+        let display = if o.window_in_view { o.window } else { None };
+        frame = paper::resolve_plot_frame(d, space, &page, asked, explicit, display).map_err(IoError::Format)?;
     }
+    let fit = match (o.fit, o.scale) {
+        (Some(fit), _) => fit,
+        (None, Some(_)) => false,
+        (None, None) => frame.fit,
+    };
+    // Why: the legacy plain-sheet shortcut keeps its 1:1, not the sheet's saved scale.
+    let scale = if fit {
+        None
+    } else if plain {
+        o.scale
+    } else {
+        o.scale.or(frame.scale)
+    };
+    let window = frame.window;
+    let saved_framed = space.is_paper() && (window.is_some() || matches!(frame.area, paper::PlotArea::Extents | paper::PlotArea::Display));
+    let center = match o.center {
+        Some(center) => center,
+        None if saved_framed => frame.center && o.offset.is_none(),
+        None => frame.center,
+    };
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
     // Pixels per paper unit, lowered so the image stays within the caps.
     let mut k = sheet.unit_mm / 25.4 * dpi;
@@ -147,25 +226,25 @@ fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8
     let styled = !of_svg || page.show_plot_styles;
     let table = if styled { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
     // Paper units per drawing unit: the fitted scale for model space or a fitted layout, else the
-    // `scale` option or 1:1, as PDF plots it.
-    let fit = matches!(space, Space::Model) || o.fit == Some(true);
-    let window = o.window.filter(|w| !w.is_empty());
-    // A layout over a saved window is placed like model space, the window on the printable area.
-    // So is a layout's extents (a saved "extents" plot area), centred or at the plot offset (#3821).
-    let placed = fit || window.is_some() || o.extents;
+    // `scale` option or the page setup's, as PDF plots it.
+    let framed = matches!(space, Space::Model) || window.is_some() || matches!(frame.area, paper::PlotArea::Extents | paper::PlotArea::Display);
+    let placed = fit || framed;
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
     let twist = if matches!(space, Space::Model) { pdf::plot_view_twist(d, &o) } else { None };
     let window_twist = pdf::window_turn(&o, twist);
     let window_bounds = window.map(|w| pdf::turned_bounds(w, window_twist));
-    let est = if fit {
+    let est = if fit || window.is_some() {
         // The scale is fitted to the turned bounds, so the estimate is too.
-        fit_scale(&window_bounds.unwrap_or_else(|| pdf::turned_bounds(d.extents(space), twist)), &sheet, &o)
+        pdf::plot_scale(&window_bounds.unwrap_or_else(|| pdf::turned_bounds(d.extents(space), twist)), &sheet, fit, scale)
     } else {
-        pdf::plot_scale(&Bounds2::EMPTY, &sheet, false, o.scale)
+        pdf::plot_scale(&Bounds2::EMPTY, &sheet, false, scale)
     };
     // Chord tolerance: a fifth of a pixel.
     let tolerance = (0.2 / (k * est)).max(1e-9);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
+    // Relative point symbols follow the plotted window; with none, 0.0 keeps the renderer's
+    // own fallback for their size (as PDF plots them).
+    let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     let mut ropts = cadcraft_render::Options {
         tolerance,
         lineweights,
@@ -173,9 +252,8 @@ fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8
         // Fitted to the extents, the scale is only known once the list is built: pens stay 1:1,
         // as they do in an SVG.
         plot_scale: if of_svg || (fit && window.is_none()) { 1.0 } else { est },
-        // Relative point sizes follow the window in an SVG.
-        view_height: window.filter(|_| of_svg).map_or(0.0, |w| w.height()),
         transparency,
+        view_height,
         ..cadcraft_render::Options::default()
     };
     if let Some((t, c)) = twist {
@@ -185,13 +263,17 @@ fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
     let b = window_bounds.unwrap_or(list.bounds);
-    let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
+    let s = pdf::plot_scale(&b, &sheet, fit, scale);
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
     let (from, to) = if placed {
-        // A window is placed like model space, whatever the space (as in PDF).
-        pdf::placement(if window.is_some() || o.extents { &Space::Model } else { space }, &b, fit, &sheet, &o)
+        let mut placed_o = o.clone();
+        placed_o.center = Some(center);
+        if saved_framed && placed_o.offset.is_none() && !center && space.is_paper() {
+            placed_o.offset = Some(page.plot_offset).filter(|v| pdf::valid_plot_offset(*v));
+        }
+        pdf::placement(framed, &b, fit, &sheet, &placed_o)
     } else {
         (Vec2::ZERO, paper::layout_offset(&page, sheet.unit_mm))
     };
@@ -240,8 +322,9 @@ fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8
 
 /// The SVG plot and the dashed runs it drew continuous because of a dash limit.
 fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, usize)> {
-    let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
-    let (sheet, page) = sheet(d, space, &o)?;
+    let asked = PdfOptions::from_json(opts);
+    let (sheet, page) = sheet(d, space, &asked)?;
+    let (o, _) = svg_layout_setup(d, space, &page, &asked)?;
     let window = o.window.filter(|w| !w.is_empty());
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     // A layout's SVG follows "Display plot styles", over its sheet or a window.
@@ -291,7 +374,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     cadcraft_render::pen::apply(&mut list, mm_per_unit);
     if let (Space::Paper(_), Some(window)) = (space, window) {
         // Use PDF/PNG placement, then map the sheet and clip into the display list's coordinates.
-        let (from, to) = pdf::placement(&Space::Model, &window, fit, &sheet, &o);
+        let (from, to) = pdf::placement(true, &window, fit, &sheet, &o);
         let to_drawing = |q: Vec2| (q - to) / s + from;
         let (min, max) = (to_drawing(Vec2::ZERO), to_drawing(sheet.size));
         let span = max - min;
@@ -666,23 +749,23 @@ mod tests {
         let metric = drawing();
         let metric_sheet = Sheet::from_page(&pdf::page_for(&metric, &model, &PdfOptions::default()).unwrap(), 1.0);
         let centered = PdfOptions::from_json(&json!({"center": true}));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &PdfOptions::default()), (bounds.center(), metric_sheet.printable.center()));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &centered), (bounds.center(), metric_sheet.printable.center()));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &PdfOptions::default()), (bounds.center(), metric_sheet.printable.center()));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &centered), (bounds.center(), metric_sheet.printable.center()));
         let moved = PdfOptions::from_json(&json!({"center": false, "offset": [10.0, 20.0]}));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &moved), (bounds.min, metric_sheet.printable.min + Vec2::new(10.0, 20.0)));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &moved), (bounds.min, metric_sheet.printable.min + Vec2::new(10.0, 20.0)));
         let origin = PdfOptions::from_json(&json!({"center": false}));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &origin), (bounds.min, metric_sheet.printable.min));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &origin), (bounds.min, metric_sheet.printable.min));
         let negative = PdfOptions::from_json(&json!({"center": false, "offset": [-10.0, -20.0]}));
-        assert_eq!(pdf::placement(&model, &bounds, true, &metric_sheet, &negative), (bounds.min, metric_sheet.printable.min - Vec2::new(10.0, 20.0)));
+        assert_eq!(pdf::placement(true, &bounds, true, &metric_sheet, &negative), (bounds.min, metric_sheet.printable.min - Vec2::new(10.0, 20.0)));
 
         let imperial = Drawing::new_imperial();
         let imperial_sheet = Sheet::from_page(&pdf::page_for(&imperial, &model, &PdfOptions::default()).unwrap(), 25.4);
         assert_eq!(
-            pdf::placement(&model, &bounds, true, &imperial_sheet, &moved),
+            pdf::placement(true, &bounds, true, &imperial_sheet, &moved),
             (bounds.min, imperial_sheet.printable.min + Vec2::new(10.0 / 25.4, 20.0 / 25.4))
         );
         assert_eq!(
-            pdf::placement(&model, &bounds, true, &imperial_sheet, &negative),
+            pdf::placement(true, &bounds, true, &imperial_sheet, &negative),
             (bounds.min, imperial_sheet.printable.min - Vec2::new(10.0 / 25.4, 20.0 / 25.4))
         );
     }
@@ -1146,8 +1229,9 @@ mod tests {
         d
     }
 
-    /// Degenerate windows, a window off the drawing, and a saved scale of 0 or not finite fall back
-    /// to the plain plot: the setup resolves to no window or scale, and PDF, PNG and SVG still plot.
+    /// Degenerate or non-finite stored windows, a window off the drawing, and a saved scale of 0
+    /// or not finite fall back to the sheet when plotted by default; an explicit `window` plot
+    /// still returns an error, and PDF, PNG and SVG still plot.
     #[test]
     fn hostile_saved_setups_fall_back_and_never_panic() {
         let sp = Space::Paper("L1".into());
@@ -1155,16 +1239,17 @@ mod tests {
         let inf = f64::INFINITY;
         for window in [[5.0, 5.0, 5.0, 40.0], [5.0, 5.0, 40.0, 5.0], [nan, 0.0, 10.0, 10.0], [0.0, 0.0, inf, 10.0]] {
             let d = saved_drawing(window, 1.0, true);
-            let o = pdf::with_saved_setup(&d, &sp, &PdfOptions::from_json(&json!({})));
-            assert!(o.window.is_none(), "{window:?}: a degenerate window is dropped, got {:?}", o.window);
+            let page = d.layout("L1").unwrap().page.clone();
+            let frame = paper::resolve_plot_frame(&d, &sp, &page, None, None, None).unwrap();
+            assert_eq!((frame.area, frame.window), (paper::PlotArea::Layout, None), "{window:?}");
             assert!(plot(&d, &sp, &json!({})).unwrap().starts_with(b"%PDF"), "{window:?}");
             assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_ok(), "{window:?}");
+            let e = plot(&d, &sp, &json!({ "plotArea": "window" })).expect_err("explicit window").to_string();
+            assert!(e.contains("window"), "{window:?}: {e}");
             assert!(plot(&d, &sp, &json!({"output": "svg"})).is_ok(), "{window:?}");
         }
         for scale in [0.0, -2.0, nan, inf] {
             let d = saved_drawing([0.0, 0.0, 100.0, 60.0], scale, false);
-            let o = pdf::with_saved_setup(&d, &sp, &PdfOptions::from_json(&json!({})));
-            assert!(o.scale.is_none(), "{scale}: an unusable saved scale is ignored");
             assert!(plot(&d, &sp, &json!({})).unwrap().starts_with(b"%PDF"), "{scale}");
             assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_ok(), "{scale}");
             assert!(plot(&d, &sp, &json!({"output": "svg"})).is_ok(), "{scale}");
@@ -1234,17 +1319,15 @@ mod tests {
         }
     }
 
-    /// A layout with no saved setup (`PageSetup::default()`) plots as the options say: nothing is
-    /// filled in from it.
+    /// A layout with no saved setup (`PageSetup::default()`) resolves to its whole sheet, with no
+    /// window, fit or scale of its own.
     #[test]
     fn a_layout_without_saved_setup_changes_nothing() {
         let mut d = Drawing::new_metric();
         d.layouts.push(cadcraft_doc::Layout::new("L1", 3));
         let sp = Space::Paper("L1".into());
-        let given = PdfOptions::from_json(&json!({"scale": 0.5}));
-        let o = pdf::with_saved_setup(&d, &sp, &given);
-        assert_eq!((o.window, o.fit, o.scale, o.center), (None, None, Some(0.5), None));
-        let o = pdf::with_saved_setup(&d, &sp, &PdfOptions::from_json(&json!({})));
-        assert_eq!((o.window, o.fit, o.scale, o.center), (None, None, None, None));
+        let page = d.layout("L1").unwrap().page.clone();
+        let frame = paper::resolve_plot_frame(&d, &sp, &page, None, None, None).unwrap();
+        assert_eq!((frame.window, frame.fit, frame.scale, frame.center), (None, false, None, false));
     }
 }
