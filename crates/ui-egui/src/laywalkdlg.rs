@@ -344,9 +344,10 @@ impl List<'_> {
 }
 
 /// End the walk when its window was closed or another took its place: without the window nothing
-/// would say that layers are out of view, or put them back.
+/// would say that layers are out of view, or put them back. Drafting Settings opened by `'OSNAP`
+/// is not such a window: it goes back to this one when it closes.
 pub(crate) fn end_without_window(app: &mut CadApp) {
-    if app.ui.dialog.as_deref() == Some(DIALOG) {
+    if matches!(app.ui.dialog.as_deref(), Some(DIALOG | "dsettings:osnap")) {
         return;
     }
     let Some(st) = app.lay_walk.take() else { return };

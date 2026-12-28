@@ -6,7 +6,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Drawing, EntityKind, Space};
 use cadcraft_engine::snap::mode;
 use cadcraft_ui_egui::control::{ControlRequest, Outcome, handle};
-use cadcraft_ui_egui::{CadApp, Services, cmdline};
+use cadcraft_ui_egui::{CadApp, Services, cmdline, menus};
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
@@ -150,6 +150,35 @@ fn closing_the_settings_opened_over_the_array_window_brings_it_back() {
     h.run_steps(3);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("array"));
     assert_eq!(running(h.state()), Some("arrayrect"));
+}
+
+/// LAYWALK ends when another window takes the place of its own, but not for `'OSNAP`: the walk
+/// waits, and its window comes back however the settings are closed.
+#[test]
+fn the_settings_opened_during_laywalk_leave_the_walk_running() {
+    let mut h = harness(800.0);
+    h.state_mut().cmdline("laywalk");
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("laywalk"));
+    for how in ["x", "Esc", "Close"] {
+        typed(h.state_mut(), "'osnap");
+        h.run_steps(3);
+        assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (OPENED, Some("laywalk")), "{how}: open");
+        match how {
+            "x" => h.get_by_label("Close window").click(),
+            "Esc" => h.key_press(egui::Key::Escape),
+            _ => {
+                let ctx = h.ctx.clone();
+                menus::activate_native(h.state_mut(), &ctx, "close");
+            }
+        }
+        h.run_steps(4);
+        assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (Some("laywalk"), Some("laywalk")), "{how}: closed");
+    }
+    // With its own window back, Esc ends the walk as before.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (None, None));
 }
 
 /// The whole window, `height` points high.
