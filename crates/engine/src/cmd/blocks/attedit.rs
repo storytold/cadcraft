@@ -586,7 +586,7 @@ fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
                     let EntityKind::Insert(ins) = &d.entity(*h)?.kind else { return None };
                     let a = ins.attribs.get(*k)?;
                     a.text.value.contains(&find).then(|| {
-                        // The dynamic block's name, as the Properties palette shows it.
+                        // The dynamic block's name, as the Edit Attributes dialog shows it.
                         let block = super::bedit::dynamic_definition(d, &ins.block).unwrap_or_else(|| ins.block.clone());
                         json!({ "handle": h.hex(), "block": block, "tag": a.tag, "value": a.text.value })
                     })
