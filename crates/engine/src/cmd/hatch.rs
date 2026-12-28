@@ -1130,18 +1130,18 @@ struct DrawOrder {
     /// What is displayed and would hide a hatch under it (images, wipeouts, solid, gradient and
     /// background fills), from the back.
     backdrops: Vec<(usize, Handle, Bounds2)>,
-    images: HashSet<Handle>,
+    /// Images and wipeouts: where their frame closes a boundary, they are no outline.
+    framed: HashSet<Handle>,
 }
 
 impl DrawOrder {
     /// `frozen`: the layers frozen in the active viewport ([`Session::viewport_frozen`]).
     fn of(d: &Drawing, space: &Space, frozen: &[String]) -> Self {
-        let mut order = Self { index: HashMap::new(), backdrops: Vec::new(), images: HashSet::new() };
+        let mut order = Self { index: HashMap::new(), backdrops: Vec::new(), framed: HashSet::new() };
         for (i, e) in d.space(space).into_iter().flat_map(|st| st.iter()).enumerate() {
             order.index.insert(e.handle, i);
             let hides = match &e.kind {
-                EntityKind::Image(_) => order.images.insert(e.handle),
-                EntityKind::Wipeout(_) => true,
+                EntityKind::Image(_) | EntityKind::Wipeout(_) => order.framed.insert(e.handle),
                 EntityKind::Hatch(h) => h.solid || h.gradient.is_some() || h.background.is_some(),
                 _ => false,
             };
@@ -1154,12 +1154,12 @@ impl DrawOrder {
 
     /// The object the new hatch `h` goes directly above: the highest backdrop that lies under the
     /// lowest object of its boundary `loops` (islands included) and under its fill. `None` for the
-    /// back, where the hatch hides no text or line drawn before its boundary. An image whose frame
-    /// closes the boundary is a backdrop, not an outline.
+    /// back, where the hatch hides no text or line drawn before its boundary. An image or a wipeout
+    /// whose frame closes the boundary is a backdrop, not an outline.
     fn hatch_place(&self, loops: &[HatchLoop], h: &Hatch) -> Option<Handle> {
         let sources = || loops.iter().flat_map(|l| &l.sources).filter_map(|h| Some((*self.index.get(h)?, h)));
         sources().next()?;
-        let lowest = sources().filter(|(_, h)| !self.images.contains(h)).map(|(i, _)| i).min().unwrap_or(usize::MAX);
+        let lowest = sources().filter(|(_, h)| !self.framed.contains(h)).map(|(i, _)| i).min().unwrap_or(usize::MAX);
         let mut below = self.backdrops.iter().rev().filter(|(i, _, _)| *i < lowest).peekable();
         below.peek()?;
         let fill = FillArea::of(h);
@@ -1172,7 +1172,8 @@ impl DrawOrder {
 const MAX_FILL_TEST_WORK: usize = 50_000_000;
 
 /// How many times the tolerance of a [`FillArea`] may grow (fourfold each time) to keep the
-/// tessellation of its loops within the shared point budget.
+/// tessellation of its loops within the shared point budget, and coarse enough for the island style
+/// to be applied.
 const MAX_TOL_GROWTHS: usize = 4;
 
 /// The area a hatch fills, without the islands its style leaves empty.
@@ -1184,7 +1185,7 @@ struct FillArea {
     gap: Vec2,
     /// Whether the loops the style keeps were told from loops tessellated as the tolerance asks. Not
     /// when even the coarsest tolerance tried spends the point budget, which turns the later arcs
-    /// into chords.
+    /// into chords, or leaves the loops too many to apply the island style.
     exact: bool,
     /// How far from an edge the fill is sampled, and how far a vertex may lie from an edge to count
     /// as on it: what float rounding of the coordinates leaves.
@@ -1203,20 +1204,21 @@ impl FillArea {
         let mut tol = 1e-4 * or_zero(least(|b| b.width().max(b.height())));
         let gap = Vec2::new(or_zero(least(Bounds2::width)), or_zero(least(Bounds2::height))) * 1e-6;
         // Many large curves next to a small loop could spend the budget the loops share: a coarser
-        // tolerance keeps the arcs that come later round enough to tell the loops apart.
-        let mut exact = true;
-        if tol > 0.0 {
-            let mut growths = 0;
-            while spends_budget(h, tol) {
-                if growths == MAX_TOL_GROWTHS {
-                    exact = false;
-                    break;
+        // tolerance keeps the arcs that come later round enough to tell the loops apart. Many curved
+        // islands could be too many points to apply the island style to: coarser ones are fewer.
+        let mut growths = 0;
+        let (kept, exact) = loop {
+            let spent = tol > 0.0 && spends_budget(h, tol);
+            if !spent || growths == MAX_TOL_GROWTHS {
+                let (kept, styled) = cadcraft_render::hatch_styled_loops(h, tol);
+                if styled || growths == MAX_TOL_GROWTHS {
+                    break (kept, styled && !spent);
                 }
-                growths += 1;
-                tol *= 4.0;
             }
-        }
-        let edges = cadcraft_render::hatch_fill_loop_indices(h, tol)
+            growths += 1;
+            tol *= 4.0;
+        };
+        let edges = kept
             .into_iter()
             .filter_map(|(i, _)| h.loops.get(i))
             .flat_map(|l| l.vertices.iter().zip(l.vertices.iter().cycle().skip(1)))
@@ -2191,6 +2193,25 @@ mod tests {
         // In the small circle, and in its box corner, which the circle does not reach.
         assert!(fill.reaches(&inside(0.25)));
         assert!(!fill.reaches(&Bounds2 { min: Vec2::new(0.4, 0.4), max: Vec2::new(0.5, 0.5) }));
+    }
+
+    /// Ignore leaves one outline with many round islands filled whole. At the first tolerance they
+    /// are too many points to apply the style to.
+    #[test]
+    fn fill_area_applies_the_island_style_to_many_round_islands() {
+        // (islands, the style can be applied at a coarser tolerance)
+        for (count, applied) in [(400, true), (2000, false)] {
+            let at = |x: f64, y: f64| PolyVertex::new(Vec2::new(x, y));
+            let end = 3.0 * f64::from(count);
+            let mut h = hatch_of_circles(&(0..count).map(|i| (Vec2::new(3.0 * f64::from(i), 0.0), 1.0)).collect::<Vec<_>>());
+            let outline = vec![at(-5.0, -5.0), at(end, -5.0), at(end, 5.0), at(-5.0, 5.0)];
+            h.loops.push(HatchLoop { vertices: outline, outer: true, boundary_flags: None, sources: Vec::new() });
+            h.style = 2;
+            let fill = FillArea::of(&h);
+            assert_eq!(fill.exact, applied, "{count} islands");
+            // In the first island.
+            assert!(fill.reaches(&Bounds2 { min: Vec2::new(-0.5, -0.5), max: Vec2::new(0.5, 0.5) }), "{count} islands");
+        }
     }
 
     #[test]

@@ -291,6 +291,23 @@ fn a_new_hatch_stays_over_an_image_whose_frame_closes_its_boundary() {
     assert_eq!(label, [last]);
 }
 
+/// A wipeout masks what is under it, so a hatch picked in its frame goes over it.
+#[test]
+fn a_new_hatch_stays_over_a_wipeout_whose_frame_closes_its_boundary() {
+    for crossed in [false, true] {
+        let mut s = Session::new();
+        let wipeout = made(&mut s, "wipeout", json!({ "points": [[0, 0], [100, 0], [100, 100], [0, 100]] }))[0];
+        // Drawn later, over the wipeout's right side: a pick in the overlap is bounded by both.
+        let boundary = crossed.then(|| rect(&mut s, [80, 10], [120, 40]));
+        let hatch = made(&mut s, "hatch", json!({ "points": [[90, 20]], "pattern": "SOLID" }))[0];
+        let mut want = vec![wipeout, hatch];
+        want.extend(boundary);
+        assert_eq!(order(&s), want, "crossed: {crossed}");
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch).unwrap().kind else { panic!("not a hatch") };
+        assert!(h.loops[0].sources.contains(&wipeout), "{:?}", h.loops[0].sources);
+    }
+}
+
 /// A text drawn before the outline stays over the hatch, also where the hatch goes over a backdrop.
 #[test]
 fn a_new_hatch_hides_no_label_drawn_before_its_boundary() {
