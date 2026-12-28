@@ -951,6 +951,8 @@ mod count;
 #[derive(Default)]
 pub(super) struct DistM {
     first: Option<Vec2>,
+    /// The Z the first point was given with ([`Session::point_z`]).
+    first_z: f64,
     first_source: Option<crate::snap::ViewportPoint>,
     /// Multiple points: the points so far, the first included.
     multi: Option<Vec<Vec2>>,
@@ -1109,6 +1111,7 @@ impl Interactive for DistM {
         match (self.first, i) {
             (None, Input::Point(p)) => {
                 self.first = Some(p);
+                self.first_z = s.point_z();
                 self.first_source = s.picked_viewport;
                 Ok(Step::Continue)
             }
@@ -1122,6 +1125,7 @@ impl Interactive for DistM {
                 if !(b - a).len().is_finite() {
                     // The first point stays LASTPOINT, as after a measurement.
                     s.last_point = first;
+                    s.last_point_z = (first, self.first_z);
                     return Err(bad("dist", "the distance is too large"));
                 }
                 let t = dist_text(s, (b - a).len(), dist_delta(s, a, b));
@@ -1131,6 +1135,7 @@ impl Interactive for DistM {
                 // As in AutoCAD, the second point doesn't become LASTPOINT: the first stays.
                 s.distance = (b - a).len();
                 s.last_point = first;
+                s.last_point_z = (first, self.first_z);
                 Ok(Step::Done)
             }
             (Some(a), Input::Keyword(k)) if k == "Multiple points" => {

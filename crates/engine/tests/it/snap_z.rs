@@ -197,7 +197,7 @@ fn getdist_measures_with_the_z_of_both_points() {
 #[test]
 fn getdist_measures_to_lastpoint_at_its_own_z() {
     for (last, d) in [("3,4,19", 13.0), ("0,0", 7.0)] {
-        for at in ["@", "@*"] {
+        for at in ["@", "@*", "*@"] {
             let mut s = Session::new();
             s.cmdline("point").unwrap();
             s.cmdline(last).unwrap();
@@ -232,6 +232,30 @@ fn a_default_corner_is_level_with_a_typed_one() {
             s.cmdline(t).unwrap();
         }
         assert_eq!(points(&s), vec![Vec3::new(13.0, 9.0, 0.0)], "by hand, {given:?}");
+    }
+}
+
+/// DIST leaves its first point as LASTPOINT with the Z it was given with, so a line from `@` starts
+/// there: on the UCS plane in a routine, at the typed Z (or 0) by hand.
+#[test]
+fn a_line_from_the_first_point_of_dist_starts_at_its_z() {
+    let session = || {
+        let mut s = Session::new();
+        s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+        s
+    };
+    let mut s = session();
+    s.cmdline(r#"(progn (command "_.DIST" '(0 0) '(5 0)) (command "_.LINE" "@" '(9 0) ""))"#).unwrap();
+    assert_eq!(lines(&s), vec![(Vec3::new(0.0, 0.0, 5.0), Vec3::new(9.0, 0.0, 5.0))], "in a routine");
+    s.cmdline(r#"(progn (command "_.DIST" '(0 0 2) '(5 0)) (command "_.LINE" "@" '(9 0) ""))"#).unwrap();
+    assert_eq!(lines(&s)[1], (Vec3::new(0.0, 0.0, 7.0), Vec3::new(9.0, 0.0, 5.0)), "a first point with a Z");
+
+    for (first, z) in [("0,0", 0.0), ("0,0,3", 3.0)] {
+        let mut s = Session::new();
+        for t in ["dist", first, "5,0,8", "line", "@", "9,0", ""] {
+            s.cmdline(t).unwrap();
+        }
+        assert_eq!(lines(&s), vec![(Vec3::new(0.0, 0.0, z), Vec3::new(9.0, 0.0, 0.0))], "by hand from {first}");
     }
 }
 
