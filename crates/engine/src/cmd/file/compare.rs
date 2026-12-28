@@ -385,13 +385,13 @@ struct Obj<'a> {
 
 /// Which budgets left part of the drawing unexamined.
 #[derive(Clone, Copy, Default)]
-struct Truncation {
+pub(crate) struct Truncation {
     objects: bool,
     blocks: bool,
 }
 
 impl Truncation {
-    fn any(self) -> bool {
+    pub(crate) fn any(self) -> bool {
         self.objects || self.blocks
     }
 
@@ -429,13 +429,13 @@ fn objects<'a>(d: &'a Drawing, space: &Space, xdata: bool, truncated: &mut Trunc
 }
 
 /// What differs between two drawings' spaces.
-struct Diff {
-    added: Vec<Handle>,
-    removed: Vec<Handle>,
+pub(crate) struct Diff {
+    pub(crate) added: Vec<Handle>,
+    pub(crate) removed: Vec<Handle>,
     /// (here, there, geometry differs, properties differ, applications whose xdata differs).
-    changed: Vec<(Handle, Handle, bool, bool, Vec<String>)>,
-    common: usize,
-    truncated: Truncation,
+    pub(crate) changed: Vec<(Handle, Handle, bool, bool, Vec<String>)>,
+    pub(crate) common: usize,
+    pub(crate) truncated: Truncation,
 }
 
 /// Pair the objects left with equal geometry and properties (and equal xdata, when `exact`),
@@ -465,7 +465,7 @@ fn pair_equal<'o, 'd>(a: &'o [Obj<'d>], b: &'o [Obj<'d>], a_left: &mut [bool], b
 }
 
 /// Compare `cur`'s `space` with the same space of `other`, with the objects' xdata when `xdata`.
-fn diff(cur: &Drawing, other: &Drawing, space: &Space, xdata: bool) -> Diff {
+pub(crate) fn diff(cur: &Drawing, other: &Drawing, space: &Space, xdata: bool) -> Diff {
     #[cfg(not(test))]
     let block_limit = MAX_BLOCK_WORK;
     #[cfg(test)]
@@ -553,6 +553,30 @@ fn regions(boxes: &[Bounds2]) -> Vec<Bounds2> {
 
 fn listed(d: &Drawing, hs: &[Handle]) -> Vec<Value> {
     hs.iter().take(MAX_LISTED).filter_map(|h| d.entity(*h)).map(|e| json!({ "handle": e.handle.hex(), "type": e.kind.type_name() })).collect()
+}
+
+/// The areas holding the differences between `cur` and `other`, in reading order.
+///
+/// Kept apart from `run_compare` so the drawing-history overlay can lay a revision under the
+/// drawing and zoom to the same regions without walking the difference twice.
+pub(crate) fn diff_regions(cur: &Drawing, other: &Drawing, d: &Diff) -> Vec<Bounds2> {
+    let mut boxes = Vec::new();
+    // One block-bounds cache for each drawing, so a block many differing entities refer to is
+    // measured once, not once per entity.
+    let (mut cur_cache, mut other_cache) = (BlockBoundsCache::default(), BlockBoundsCache::default());
+    fn bound<'a>(boxes: &mut Vec<Bounds2>, d: &'a Drawing, h: Handle, cache: &mut BlockBoundsCache<'a>) {
+        if let Some(b) = d.entity(h).map(|e| entity_bounds_cached(d, e, 0, cache)).filter(|b| !b.is_empty() && b.min.is_finite() && b.max.is_finite())
+        {
+            boxes.push(b);
+        }
+    }
+    d.added.iter().for_each(|h| bound(&mut boxes, cur, *h, &mut cur_cache));
+    d.removed.iter().for_each(|h| bound(&mut boxes, other, *h, &mut other_cache));
+    for (a, b, ..) in &d.changed {
+        bound(&mut boxes, cur, *a, &mut cur_cache);
+        bound(&mut boxes, other, *b, &mut other_cache);
+    }
+    regions(&boxes)
 }
 
 fn run_compare(s: &mut Session, p: &Value) -> Result<Value> {

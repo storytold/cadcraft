@@ -32,6 +32,8 @@ pub enum Panel {
     #[serde(rename = "externalReferences")]
     ExternalRefs,
     Blocks,
+    #[serde(rename = "drawingHistory")]
+    DrawingHistory,
 }
 
 impl Panel {
@@ -59,6 +61,7 @@ impl Panel {
             Self::Properties => "properties",
             Self::ExternalRefs => "externalReferences",
             Self::Blocks => "blocks",
+            Self::DrawingHistory => "drawingHistory",
         }
     }
     fn label(self) -> &'static str {
@@ -72,6 +75,7 @@ impl Panel {
             Self::Properties => "Properties",
             Self::ExternalRefs => "External References",
             Self::Blocks => "Blocks",
+            Self::DrawingHistory => "Drawing History",
         }
     }
     /// The icon a palette shows in a column collapsed to icons.
@@ -86,10 +90,11 @@ impl Panel {
             Self::Properties => Some(Icon::Properties),
             Self::ExternalRefs => Some(Icon::Attach),
             Self::Blocks => Some(Icon::Blocks),
+            Self::DrawingHistory => Some(Icon::Undo),
         }
     }
     /// Palettes outside the default arrangement, opened on request (QUICKCALC).
-    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::PlotStyles, Self::TextStyles];
+    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::PlotStyles, Self::TextStyles, Self::DrawingHistory];
 }
 
 /// The drawing view never moves, floats, closes or takes tabs; palettes dock beside it.
@@ -184,6 +189,7 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
         Panel::ExternalRefs => &[(Panel::Properties, true), (Panel::Layers, true)],
         Panel::QuickCalc => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
         Panel::Blocks => &[(Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
+        Panel::DrawingHistory => &[(Panel::Blocks, true), (Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true)],
         Panel::PlotStyles | Panel::TextStyles => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
     };
     if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour)) {
@@ -563,6 +569,7 @@ impl PanelGlyph {
         static PROPERTIES: PanelGlyph = PanelGlyph(Icon::Properties);
         static EXTERNAL_REFS: PanelGlyph = PanelGlyph(Icon::Attach);
         static BLOCKS: PanelGlyph = PanelGlyph(Icon::Blocks);
+        static DRAWING_HISTORY: PanelGlyph = PanelGlyph(Icon::Undo);
         match panel {
             Panel::Canvas => None,
             Panel::ToolSets => Some(&TOOL_SETS),
@@ -571,6 +578,7 @@ impl PanelGlyph {
             Panel::Properties => Some(&PROPERTIES),
             Panel::ExternalRefs => Some(&EXTERNAL_REFS),
             Panel::Blocks => Some(&BLOCKS),
+            Panel::DrawingHistory => Some(&DRAWING_HISTORY),
         }
     }
 }
@@ -722,6 +730,9 @@ impl DockPanels<Panel> for Panels<'_> {
                     .auto_shrink([false, false])
                     .show(ui, |ui| crate::blocks_palette::section(app, ui));
             }
+            Panel::DrawingHistory => {
+                egui::ScrollArea::both().id_salt("dock-history").auto_shrink([false, false]).show(ui, |ui| crate::history::section(app, ui));
+            }
         }
         let viewport = ui.ctx().viewport_id();
         if viewport != egui::ViewportId::ROOT {
@@ -759,6 +770,7 @@ fn panel_limits(panel: &Panel) -> SizeLimits {
         Panel::Blocks => (vec2(240.0, 260.0), 720.0),
         Panel::PlotStyles => (vec2(300.0, 220.0), SizeLimits::BOUND),
         Panel::TextStyles => (vec2(360.0, 260.0), SizeLimits::BOUND),
+        Panel::DrawingHistory => (vec2(260.0, 200.0), 720.0),
     };
     SizeLimits::new(min, vec2(max_width, SizeLimits::BOUND))
 }

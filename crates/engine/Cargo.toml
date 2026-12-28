@@ -28,6 +28,9 @@ thiserror = { workspace = true }
 log = { workspace = true }
 # R-tree spatial index for picking, window selection and object snaps (MIT OR Apache-2.0).
 rstar = { version = "0.14", default-features = false }
+# Deflate for drawing-history versions: DXF is verbose text, so a gzipped snapshot is roughly a
+# tenth of the size (MIT OR Apache-2.0, pure Rust backend, builds for wasm).
+flate2 = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

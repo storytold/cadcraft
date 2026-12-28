@@ -148,3 +148,7 @@ real_name = "Ashok Ram"
 [people.francescoBV]
 display_name = "FraCiro"
 sync_github_name = false
+
+[people.kostyk348]
+real_name = "Konstantin Parashchuk"
+display_name = "Konstantin Parashchuk"
