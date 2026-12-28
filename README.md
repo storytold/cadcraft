@@ -23,6 +23,13 @@
   Windows, Linux and FreeBSD, and in the browser via WebAssembly.<br>
 
 
+### إصلاحات هذه النسخة / Fixes in this version
+
+تم تلافي أخطاء ظهرت في النسخة الأخرى، مثل عدم فاعلية بعض الأوامر، ومشاكل التقريب بالماوس (Zoom)، كما أُضيفت خاصية اليد لإمساك الورقة والتحرك بسلاسة (**Pan**).
+
+Issues seen in the other version have been addressed, such as commands not taking effect and problems with mouse zoom, and a hand tool has been added to grab the sheet and move around smoothly (**Pan**).
+
+
 ### تخفيف الملف وتنظيفه / Lightening and cleaning up files
 
 بعد استخدام الملف بكثرة يمكن تخفيفه لتسهيل نقله ومشاركته، باستخدام أوامر **Cleanup** مثل **Purge** و**Overkill** و**Audit** و**Flatten**.
