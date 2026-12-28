@@ -118,7 +118,8 @@ fn read_file(_path: &str) -> Result<Vec<u8>> {
 /// taken from a library drawing: only what the block needs comes along. Nothing changes when the
 /// definition fails (an invalid name, or a block that would contain itself). `picked` names the
 /// block of `src` whose objects `src`'s model space holds (a block picked from a library): the new
-/// block takes that block's record's extension dictionary. Returns the block's name and how many
+/// block takes that block's record's extension dictionary and its associative array (with the
+/// source and replacement blocks the array names). Returns the block's name and how many
 /// links in the copied blocks' extension dictionaries were removed (also told on the command
 /// line), which a command's result reports as `clearedReferences`.
 pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_needed: bool, picked: Option<&str>) -> Result<(String, usize)> {
@@ -177,12 +178,22 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
     merge_tables(&mut d, src);
     // With `only_needed` the other blocks of the file are not copied at all.
-    let need = only_needed.then(|| needed_blocks(src, src.model.iter().map(AsRef::as_ref)));
+    // A picked associative array keeps its source and replacement blocks: no object names them.
+    let picked_array = picked.and_then(|p| src.block(p)).filter(|b| b.array.is_some());
+    let need = only_needed.then(|| {
+        let mut need = needed_blocks(src, src.model.iter().map(AsRef::as_ref));
+        need.extend(reachable(src, picked_array.iter().flat_map(|b| array_blocks(b)).collect()));
+        need
+    });
     let wanted = |n: &str| need.as_ref().is_none_or(|need| need.contains(n));
     let renames = Renames::new(crate::cmd::merge::block_renames_of(&d, src, Some(&name), picked, wanted));
     rename_style_arrows(&mut d, &own_dim_styles, &renames);
     let mut copied = copy_blocks(&mut d, src, &renames, Some(&name));
     let mut b = Block::new(&name);
+    if let Some(from) = picked_array {
+        b.array.clone_from(&from.array);
+        crate::cmd::merge::remap_array_refs(&mut b, &renames);
+    }
     b.base = src.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let mut ents = Vec::new();
     let mut objects = BTreeMap::new();
@@ -643,6 +654,37 @@ mod tests {
         let part = d.block("Part").unwrap();
         let to = part.entities.iter().next().and_then(|e| referenced_block(e)).unwrap();
         d.block(&to).unwrap().description.clone()
+    }
+
+    /// A block picked from a library drawing keeps its associative array: the parameters, and the
+    /// source and replacement blocks no object of the block names, under the names they get here.
+    #[test]
+    fn a_picked_array_block_keeps_its_array_and_the_blocks_it_names() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray, ReplacedItem};
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("*U1".into(), anonymous("from the file"));
+        src.blocks.insert("Source".into(), Arc::new(Block::new("Source")));
+        let mut array = Block::new("Grid");
+        let rect = RectArray { cols: 2, rows: 2, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 };
+        array.array = Some(ArrayParams {
+            source: "Source".into(),
+            kind: ArrayKind::Rect(rect),
+            levels: 1,
+            level_spacing: 0.0,
+            replaced: vec![ReplacedItem { i: 0, j: 0, level: 0, block: "*U1".into() }],
+            editing: None,
+        });
+        src.blocks.insert("Grid".into(), Arc::new(array.clone()));
+        src.model = array.entities.clone();
+        let mut s = Session::new();
+        s.doc_mut().unwrap().blocks.insert("*U1".into(), anonymous("from the drawing"));
+        define_from(&mut s, &src, "Grid", true, Some("Grid")).unwrap();
+        let d = s.doc().unwrap();
+        let a = d.block("Grid").unwrap().array.as_ref().expect("the array stays");
+        assert!(d.block(&a.source).is_some(), "the source block comes along");
+        let replaced = &a.replaced[0].block;
+        assert_ne!(replaced, "*U1", "the drawing's own *U1 is not taken for the replacement");
+        assert_eq!(d.block(replaced).unwrap().description, "from the file");
     }
 
     /// A block that only an unused dimension style's arrowhead needs is copied, then dropped with
