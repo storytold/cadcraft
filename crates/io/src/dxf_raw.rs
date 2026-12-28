@@ -1572,15 +1572,29 @@ fn reconcile(
 /// names the scale the contexts are written at ([`Drawing::current_anno_scale`]), 1:1 when the
 /// drawing's names none of its scales. `None` when the file had none.
 fn current_scale(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
+    drawing_variable(f, "CANNOSCALE", d.current_anno_scale().name, false)
+}
+
+/// The current table style, kept beside `CANNOSCALE`, brought up to date the same way: a DWG has
+/// it nowhere else. A record that another variable of the dictionary names too is left as it is,
+/// so the style never takes the value of another setting.
+fn current_table_style(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
+    drawing_variable(f, "CTABLESTYLE", d.header.str("CTABLESTYLE", "Standard"), true)
+}
+
+/// The variable `name` of the kept variable dictionary with the value `to`, by its handle; with
+/// `alone`, only when no other entry of the dictionary names the same record.
+fn drawing_variable(f: &Foreign, name: &str, to: String, alone: bool) -> Option<(String, ForeignObject)> {
     let vars = f.dictionary.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("AcDbVariableDictionary"))?.1;
     let object = |h: &str| f.objects.iter().find(|o| o.handle.hex() == norm(h));
     let dict = object(&vars.hex())?;
-    let at = dict.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case("CANNOSCALE"))?;
+    let at = dict.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(name))?;
     let var = dict.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360))?;
+    if alone && dict.tags.iter().filter(|t| matches!(t.code, 350 | 360) && norm(&t.value) == norm(&var.value)).count() > 1 {
+        return None;
+    }
     let mut o = object(&var.value)?.clone();
-    let name = d.current_anno_scale().name;
-    let value = o.tags.iter_mut().find(|t| t.code == 1)?;
-    value.value = name;
+    o.tags.iter_mut().find(|t| t.code == 1)?.value = to;
     Some((o.handle.hex(), o))
 }
 
@@ -1753,6 +1767,8 @@ fn refreshed_contexts(
     let mut contexts = block_contexts(f, d, owners);
     let attribute = attribute_contexts(f, d, owners, &contexts);
     contexts.extend(attribute);
+    contexts.extend(current_table_style(f, d));
+    // Last: in a file that has one record for both, the scale is the one kept up to date before.
     contexts.extend(current_scale(f, d));
     let rec = reconcile(f, d, owners, roles, &mut contexts, seed(tags).max(max_handle(tags)));
     for o in &rec.added {
@@ -1765,7 +1781,8 @@ fn refreshed_contexts(
 
 /// The kept annotation scale contexts as [`finish`] writes them: brought up to date
 /// ([`refreshed_contexts`]), or for the DWG bridge, which doesn't carry them into a DWG yet
-/// (storytold/craft-libs#2005), all of them dropped, as before they were kept.
+/// (storytold/craft-libs#2005), all of them dropped, as before they were kept. The current table
+/// style comes along either way.
 fn contexts_for(
     f: &Foreign,
     d: &Drawing,
@@ -1775,7 +1792,7 @@ fn contexts_for(
     bridge: bool,
 ) -> (HashMap<String, ForeignObject>, Reconciled) {
     if bridge {
-        return (HashMap::new(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() });
+        return (current_table_style(f, d).into_iter().collect(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() });
     }
     refreshed_contexts(f, d, owners, roles, tags)
 }
