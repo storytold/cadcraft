@@ -421,6 +421,15 @@ pub fn format_angle_list(angles: &[f64]) -> String {
     angles.iter().map(|a| format!("{}", (a.to_degrees() * 1e6).round() / 1e6)).collect::<Vec<_>>().join(";")
 }
 
+/// What to tell the user about the value `name` was just given, when it is kept but can't take effect.
+pub(crate) fn warning(name: &str) -> Option<String> {
+    if bare_name(name) != "FONTALT" {
+        return None;
+    }
+    let missing = cadcraft_fonts::ttf::missing_font_alt();
+    (!missing.is_empty()).then(|| format!("Font {} was not found in the font folders, so FONTALT can't use it.", missing.join(", ")))
+}
+
 /// Set a system variable, refusing values out of its range and folders the automation roots can't hold.
 pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
     let n = bare_name(name);
