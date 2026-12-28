@@ -20,6 +20,13 @@ pub struct WorkItem {
     pub copy: Handle,
     /// The block object it was copied from; `None` for an object added from the drawing.
     pub source: Option<Handle>,
+    /// Whether REFSET added it from the drawing, rather than the edit's own commands creating it.
+    /// An imported object keeps its drawing handle and owning space until REFCLOSE Save moves it
+    /// into the definition; one the edit created has no earlier space to leave.
+    pub imported: bool,
+    /// Whether it is an image the edit attached (IMAGEATTACH), or a copy of one or of an imported image: its path is from
+    /// this drawing's folder, not from the xref's.
+    pub attached: bool,
 }
 
 /// An active in-place edit of a block reference. Never written to a file.
@@ -47,6 +54,10 @@ pub struct RefEdit {
     /// Block objects taken out of the working set with their edits (block coordinates, the block
     /// object's handle).
     pub released: Vec<Entity>,
+    /// Source image handles explicitly unlocked during this edit. A later move and relock is
+    /// deliberate, even below the coordinate mapping's roundoff allowance. Kept with the edit
+    /// so undo, release and re-add preserve that distinction; never written to a file.
+    pub unlocked_images: Vec<Handle>,
     /// The nested references picked through to reach the edited block: block references inside
     /// block definitions, outermost first. Empty when the picked reference's own block is edited.
     pub path: Vec<Handle>,

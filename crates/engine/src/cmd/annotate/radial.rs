@@ -1,16 +1,17 @@
-use super::common::{DimText, add_dim, circle_at, dim, radial_of, text_at};
+use super::common::{DimText, RadialTarget, add_dim, circle_at, dim, radial_of, text_at};
 use super::{Accept, DimKind, EntityKind, Input, Interactive, Prompt, Result, Session, Step, Value, Vec2, bad, json, point_param, targets};
 
 fn radial(s: &mut Session, p: &Value, diameter: bool) -> Result<Value> {
     let id = if diameter { "dimdiameter" } else { "dimradius" };
-    let (c, pt, at) = if let (Some(c), Some(pt)) = (point_param(p, "center"), point_param(p, "point")) {
-        (c, pt, None)
+    let (c, pt, at, target) = if let (Some(c), Some(pt)) = (point_param(p, "center"), point_param(p, "point")) {
+        (c, pt, None, None)
     } else {
         let h = targets(s, p)?.first().copied().ok_or_else(|| bad(id, "`handle` of a circle/arc, or {center, point}"))?;
-        let (c, r) = radial_of(s, h, point_param(p, "point")).ok_or_else(|| bad(id, "object is not a circle or arc"))?;
+        let target = radial_of(s, h, point_param(p, "point")).ok_or_else(|| bad(id, "object is not a circle or arc"))?;
+        let (c, r) = target.geometry;
         let at = point_param(p, "at");
         let dir = at.unwrap_or(c + Vec2::from_angle(std::f64::consts::FRAC_PI_4));
-        (c, c + (dir - c).normalized() * r, at)
+        (c, c + (dir - c).normalized() * r, at, Some(target))
     };
     if c.near(pt, 1e-12) {
         return Err(bad(id, "`point` must differ from `center`"));
@@ -24,7 +25,8 @@ fn radial(s: &mut Session, p: &Value, diameter: bool) -> Result<Value> {
         Some(at) => text_at(k, at),
         None => k,
     };
-    Ok(json!({ "handle": add_dim(s, k)?.hex() }))
+    let h = if let Some(target) = target { target.add_dim(s, k)? } else { add_dim(s, k)? };
+    Ok(json!({ "handle": h.hex() }))
 }
 
 pub(super) fn run_radius(s: &mut Session, p: &Value) -> Result<Value> {
@@ -37,7 +39,7 @@ pub(super) fn run_diameter(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) struct RadialM {
     diameter: bool,
-    target: Option<(Vec2, f64)>,
+    target: Option<RadialTarget>,
     text: DimText,
 }
 
@@ -74,7 +76,7 @@ impl Interactive for RadialM {
         }
         match self.target {
             None => Prompt::new("Select arc or circle", Accept::POINT),
-            Some((c, _)) => Prompt::new("Specify dimension line location", Accept::POINT).kw(&["Mtext", "Text", "Angle"]).base(c),
+            Some(target) => Prompt::new("Specify dimension line location", Accept::POINT).kw(&["Mtext", "Text", "Angle"]).base(target.geometry.0),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -89,9 +91,10 @@ impl Interactive for RadialM {
                 }
                 Ok(Step::Continue)
             }
-            (Some((c, r)), Input::Point(at)) => {
+            (Some(target), Input::Point(at)) => {
+                let (c, r) = target.geometry;
                 let k = self.kind(s, c, r, at);
-                add_dim(s, k)?;
+                target.add_dim(s, k)?;
                 Ok(Step::Done)
             }
             (Some(_), Input::Keyword(k)) => {
@@ -103,6 +106,11 @@ impl Interactive for RadialM {
         }
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
-        self.target.map(|(ctr, r)| vec![self.kind(s, ctr, r, c)]).unwrap_or_default()
+        self.target
+            .map(|target| {
+                let (ctr, r) = target.geometry;
+                vec![self.kind(s, ctr, r, c)]
+            })
+            .unwrap_or_default()
     }
 }

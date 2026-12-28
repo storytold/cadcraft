@@ -1,26 +1,26 @@
 # Parity checklist
 
-> **Generated:** 2026-12-18 by `cargo xtask parity`. Do not edit by hand.
+> **Generated:** 2026-12-27 by `cargo xtask parity`. Do not edit by hand.
 
 Menu-breadth parity: a reference menu item counts as covered when a CADCraft command is registered under the same menu label. It measures breadth, not depth; see [target-app-parity.md](target-app-parity.md) for the weighted assessment.
 
-**Menu breadth: 306 / 491 items (62%)** · 499 registered commands.
+**Menu breadth: 309 / 491 items (63%)** · 514 registered commands.
 
 | Menu | Items | Covered | % |
 |---|---|---|---|
 | File | 22 | 13 | 59% |
 | Edit | 13 | 12 | 92% |
 | View | 75 | 38 | 51% |
-| Insert | 11 | 5 | 45% |
+| Insert | 11 | 7 | 64% |
 | Format | 27 | 26 | 96% |
 | Tools | 85 | 71 | 84% |
 | Draw | 87 | 56 | 64% |
 | Dimension | 28 | 28 | 100% |
-| Modify | 113 | 54 | 48% |
+| Modify | 113 | 55 | 49% |
 | Window | 22 | 3 | 14% |
 | Help | 8 | 0 | 0% |
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 306 yes, 185 no (window 32, os 6, engine-gap 147), 0 partial, 0 unknown.**
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 309 yes, 182 no (window 32, os 6, engine-gap 144), 0 partial, 0 unknown.**
 
 A covered item is `headless: yes`: the command that covers it is in the engine registry that `cadcraft-cli` and the MCP server load. An item not covered carries its hand mark from `HEADLESS` in `xtask/src/parity.rs`, or `unknown`.
 
@@ -74,9 +74,7 @@ A covered item is `headless: yes`: the command that covers it is in the engine r
 - View > Lights: headless: no, reach: engine-gap (lights could be created by a command)
 - View > Enter Full Screen: headless: no, reach: window (the desktop window)
 - Insert > PDF Underlay...: headless: no, reach: engine-gap (the underlay could be inserted by a command)
-- Insert > Raster Image Reference...: headless: no, reach: engine-gap (the reference could be inserted by a command)
 - Insert > Field...: headless: no, reach: engine-gap (fields could be inserted by a command)
-- Insert > Layout > Layout from Template...: headless: no, reach: engine-gap (layouts could be created by a command)
 - Insert > ACIS File...: headless: no, reach: engine-gap (the import could be a command)
 - Insert > Drawing Exchange Binary...: headless: no, reach: engine-gap (the import could be a command)
 - Format > Transparency: headless: no, reach: engine-gap (transparency could be set by a command)
@@ -126,7 +124,6 @@ A covered item is `headless: yes`: the command that covers it is in the engine r
 - Draw > 3D Modeling > Setup > Drawing: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Draw > 3D Modeling > Setup > Profile: headless: no, reach: engine-gap (3D solid and surface creation could be commands)
 - Modify > Object > External Reference > Frame: headless: no, reach: engine-gap (the frame setting could be a command)
-- Modify > Object > Image > Adjust...: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Quality: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Transparency: headless: no, reach: engine-gap (image settings could be commands)
 - Modify > Object > Image > Frame: headless: no, reach: engine-gap (image settings could be commands)

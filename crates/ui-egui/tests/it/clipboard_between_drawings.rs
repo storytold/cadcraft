@@ -43,20 +43,17 @@ fn copy_in_one_drawing_and_paste_in_another() {
     app.session.set_selection(all);
     let mut h = harness(app);
     h.event(Event::Copy);
-    h.run_steps(2);
-    // The copy is mirrored to the system clipboard as text (what another drawing or another
-    // CADCraft window pastes): checked on a frame of its own, where egui's output is kept.
-    let text = {
-        let ctx = egui::Context::default();
-        cadcraft_ui_egui::framework::install_headless(&ctx);
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| cadcraft_ui_egui::clipboard::mirror(h.state_mut(), ui.ctx()));
-        out.textures_delta.clear();
-        out.platform_output.commands.iter().find_map(|c| match c {
-            egui::OutputCommand::CopyText(t) => Some(t.clone()),
-            _ => None,
+    // Capture the exact text that the test window mirrored, including its per-copy marker.
+    // The output belongs to the last frame, so check it after each step.
+    let text = (0..5)
+        .find_map(|_| {
+            h.step();
+            h.output().platform_output.commands.iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
         })
-    };
-    let text = text.expect("the copy is on the system clipboard as text");
+        .expect("the copy is on the system clipboard as text");
     assert_eq!(
         h.state().session.clipboard.len(),
         2,
@@ -186,7 +183,7 @@ fn large_copy_mirrors_marker_and_echoes_in_memory_fallback() {
 
 // Why: Menu/command-line PASTECLIP defers via RequestPaste; when the OS answers with PasteImage,
 // pending paste.wait/paste.sent must be cleared so timeout never pastes stale objects and Wayland
-// does not swallow the next Ctrl+V text paste.
+// does not swallow the next Ctrl+V paste.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn menu_and_cmdline_paste_with_image_clears_pending_request() {
@@ -223,7 +220,8 @@ fn menu_and_cmdline_paste_with_image_clears_pending_request() {
     assert!(app.session.prompt_text().contains("insertion point"), "expected insertion point prompt: {}", app.session.prompt_text());
     frame(&mut app, vec![], 1.0);
     assert_eq!(running(&app).as_deref(), Some("pasteimage"), "timeout must not run pasteclip after PasteImage answered RequestPaste");
-    frame(&mut app, vec![Event::Paste("plain text".into())], 0.01);
+    // An own-window marker starts a drawing paste even with PASTEIMAGE waiting for a point.
+    frame(&mut app, vec![Event::Paste("CADCraft clipboard (1 objects)".into())], 0.01);
     assert_eq!(running(&app).as_deref(), Some("pasteclip"), "subsequent Ctrl+V within ANSWER_SECS must not be swallowed");
     app.session.cancel();
 

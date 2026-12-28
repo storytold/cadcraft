@@ -64,7 +64,13 @@ pub fn parse_pat(text: &str) -> Parsed<UserPattern> {
                 lines: p
                     .lines
                     .into_iter()
-                    .map(|l| PatternLine { angle: l.angle, origin: (l.origin[0], l.origin[1]), delta: (l.delta[0], l.delta[1]), dashes: l.dashes })
+                    .map(|l| PatternLine {
+                        angle: l.angle,
+                        origin: (l.origin[0], l.origin[1]),
+                        delta: (l.delta[0], l.delta[1]),
+                        dashes: l.dashes,
+                        file: None,
+                    })
                     .collect(),
             })
             .collect(),
