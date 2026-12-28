@@ -466,3 +466,42 @@ fn a_connected_line_ends_on_the_picture_corner_whichever_hot_grip_comes_first() 
         }
     }
 }
+
+/// The ends `a` and `b` of the line `h`.
+fn ends(s: &Session, h: cadcraft_engine::doc::Handle) -> (Vec2, Vec2) {
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("a line") };
+    (l.a.xy(), l.b.xy())
+}
+
+/// The picture takes a dragged line by its middle, which moves the end of it that was dragged too:
+/// a line connected to that end goes where the end is then.
+#[test]
+fn a_line_connected_to_one_the_picture_moves_stays_connected() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    // The middle of this line is on the picture's lower left corner.
+    let (dragged, connected) = (line_ending_at(&mut d, Vec2::new(20.0, 40.0)), line_ending_at(&mut d, Vec2::new(20.0, 40.0)));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let grips = json!([[pic.hex(), 0], [dragged.hex(), 1], [dragged.hex(), 2]]);
+    s.execute("grip.stretch", &json!({ "grips": grips, "delta": [3, 0], "handles": [pic.hex(), dragged.hex(), connected.hex()] })).unwrap();
+    let corner = corners(&s.doc().unwrap().entity(pic).unwrap().kind)[0];
+    let (a, b) = ends(&s, dragged);
+    assert!(((a + b) * 0.5).near(corner, 1e-9), "the picture took the line by its middle: {a:?} {b:?} / {corner:?}");
+    assert!(ends(&s, connected).1.near(b, 1e-9), "{:?} / {b:?}", ends(&s, connected).1);
+}
+
+/// A connected line with its end on the picture and its middle on another dragged point cannot keep
+/// both: moving it by the middle comes first, so its end stays on the picture's corner.
+#[test]
+fn a_connected_line_keeps_its_end_on_the_picture_when_its_middle_is_dragged_elsewhere() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let (connected, dragged) = (line_ending_at(&mut d, Vec2::new(10.0, 20.0)), line_ending_at(&mut d, Vec2::new(5.0, 10.0)));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let grips = json!([[pic.hex(), 0], [dragged.hex(), 2]]);
+    s.execute("grip.stretch", &json!({ "grips": grips, "delta": [3, 0], "handles": [pic.hex(), dragged.hex(), connected.hex()] })).unwrap();
+    let corner = corners(&s.doc().unwrap().entity(pic).unwrap().kind)[0];
+    assert!(ends(&s, connected).1.near(corner, 1e-9), "{:?} / {corner:?}", ends(&s, connected).1);
+}

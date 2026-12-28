@@ -292,6 +292,62 @@ fn lands_on(d: &Drawing, old: &Entity, new: &Entity, j: usize, to: Vec2, view: O
     shown_grips(d, new, view).get(j).is_some_and(|g| g.near(to, 1e-9 * (1.0 + to.len())))
 }
 
+/// A grip of an object and the point it must end on.
+type Target = (Handle, usize, Vec2);
+
+/// `targets` with those first whose grip moves its whole object when dragged by `delta` (a line's middle, a circle's
+/// centre): done after a grip that shapes the object, they would carry that one off its point. A picture's
+/// grips keep their order: a picture that ends up off one of its points stays where it was.
+fn whole_first(d: &Drawing, targets: Vec<Target>, delta: Vec2, view: Option<f64>) -> Vec<Target> {
+    let moves_whole = |&(h, j, _): &Target| {
+        let Some(e) = d.entity(h).filter(|e| !e.kind.is_picture()) else { return false };
+        let old = shown_grips(d, e, view);
+        let Some(new) = old.get(j).and_then(|g| stretch_shown(d, e, j, *g + delta, view)) else { return false };
+        let new = shown_grips(d, &new, view);
+        old.len() == new.len() && old.iter().zip(&new).all(|(a, b)| b.near(*a + delta, 1e-9 * (1.0 + b.len())))
+    };
+    let (mut whole, shape): (Vec<_>, Vec<_>) = targets.into_iter().partition(moves_whole);
+    whole.extend(shape);
+    whole
+}
+
+/// Move the hot grips `rest` that share a point with one of the hot grips `pictures` to where the picture's grip landed
+/// in `out`, the objects edited so far: the picture decides. Returns the objects moved this way.
+fn follow_pictures(
+    s: &Session,
+    out: &mut [(Handle, Entity)],
+    (pictures, rest): (&[(Handle, usize)], &[(Handle, usize)]),
+    delta: Vec2,
+) -> Vec<Handle> {
+    let Ok(d) = s.doc() else { return Vec::new() };
+    let view = s.anno_view();
+    let mut targets: Vec<Target> = Vec::new();
+    for &(h, i) in pictures {
+        let Some(from) = d.entity(h).and_then(|e| shown_grips(d, e, view).get(i).copied()) else { continue };
+        let Some(to) = out.iter().find(|(x, _)| *x == h).and_then(|(_, n)| shown_grips(d, n, view).get(i).copied()) else { continue };
+        let tol = 1e-9 * (1.0 + from.len());
+        if to.near(from + delta, tol) {
+            continue;
+        }
+        for &(o, j) in rest {
+            let shared = d.entity(o).is_some_and(|e| shown_own_grips(d, e, view).get(j).is_some_and(|g| g.near(from, tol)));
+            if shared && !targets.iter().any(|t| (t.0, t.1) == (o, j)) {
+                targets.push((o, j, to));
+            }
+        }
+    }
+    let mut moved = Vec::new();
+    for (o, j, to) in whole_first(d, targets, delta, view) {
+        // Only an object the drag has edited is here: a locked one stays.
+        let Some((_, e)) = out.iter_mut().find(|(x, _)| *x == o) else { continue };
+        if let Some(n) = stretch_shown(d, e, j, to, view) {
+            *e = n;
+            moved.push(o);
+        }
+    }
+    moved
+}
+
 /// The objects as they'd be after moving the grips `hot` by `delta`, with the grips of `others`
 /// that sit on a hot grip's point (connected objects stay connected). Locked objects and edits
 /// that would be degenerate are left out; several hot grips of one object move together.
@@ -366,14 +422,15 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
     }
     // The objects the hot pass edited: only these are pictures dragged by their own grips.
     let edited: Vec<Handle> = out.iter().map(|(h, _)| *h).collect();
-    // The grips of connected objects and the point each must end on: where the hot grip really is once the hot
-    // objects are edited (a picture's corner lands where its proportion puts it).
-    let mut connected: Vec<(Handle, usize, Vec2)> = Vec::new();
-    // The grips already moving or sent to a point: each is recorded once, the first target found.
-    let mut taken: std::collections::HashSet<(Handle, usize)> = hot.iter().copied().collect();
     // Pictures first: they decide where a point they share with another hot grip goes.
     let picture = |h: Handle| d.entity(h).is_some_and(|e| e.kind.is_picture());
     let (pictures, rest): (Vec<_>, Vec<_>) = hot.iter().copied().partition(|(h, _)| picture(*h));
+    let followed = follow_pictures(s, &mut out, (&pictures, &rest), delta);
+    // The grips of connected objects and the point each must end on: where the hot grip really is once the hot
+    // objects are edited (a picture's corner lands where its proportion puts it, and takes other hot objects along).
+    let mut connected: Vec<Target> = Vec::new();
+    // The grips already moving or sent to a point: each is recorded once, the first target found.
+    let mut taken: std::collections::HashSet<(Handle, usize)> = hot.iter().copied().collect();
     for (h, i) in pictures.into_iter().chain(rest) {
         // A locked object did not move, so nothing follows its grip.
         if curves::is_locked(s, h) {
@@ -382,14 +439,11 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         let Some(e) = d.entity(h) else { continue };
         let Some(from) = shown_grips(d, e, view).get(i).copied() else { continue };
         let to = match out.iter().find(|(x, _)| *x == h) {
-            Some((_, n)) if e.kind.is_picture() => shown_grips(d, n, view).get(i).copied().unwrap_or(from + delta),
+            Some((_, n)) if e.kind.is_picture() || followed.contains(&h) => shown_grips(d, n, view).get(i).copied().unwrap_or(from + delta),
             _ => from + delta,
         };
         let tol = 1e-9 * (1.0 + from.len());
-        // A hot grip of another object at the same point goes where the picture's grip lands: the picture decides.
-        let landed = e.kind.is_picture() && !to.near(from + delta, tol);
-        let candidates = others.iter().take(MAX_GRIPS).chain(hot.iter().map(|(x, _)| x));
-        for &o in candidates {
+        for &o in others.iter().take(MAX_GRIPS) {
             if o == h {
                 continue;
             }
@@ -400,14 +454,13 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             else {
                 continue;
             };
-            let follows_hot_grip = landed && hot.contains(&(o, j)) && d.entity(o).is_some_and(|e| !e.kind.is_picture());
-            let fresh = others.iter().take(MAX_GRIPS).any(|x| *x == o) && taken.insert((o, j));
-            if (fresh || follows_hot_grip) && !connected.iter().any(|c| c.0 == o && c.1 == j) {
+            if taken.insert((o, j)) {
                 connected.push((o, j, to));
             }
         }
     }
     // Second pass: the connected objects go to those points.
+    let connected = whole_first(d, connected, delta, view);
     for &(o, j, to) in &connected {
         if curves::is_locked(s, o) {
             continue;
