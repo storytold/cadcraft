@@ -207,6 +207,40 @@ fn counttable_columns_fit_a_wide_title() {
     assert_counttable_fits("wide title", drawing, "A");
 }
 
+#[test]
+fn counttable_says_how_many_block_names_did_not_fit() {
+    // More names than a table has rows for, each referenced once.
+    const NAMES: usize = 2_003;
+    let mut s = Session::new();
+    let refs: Vec<Handle> = (0..NAMES)
+        .map(|i| {
+            let name = format!("B{i:04}");
+            define(&mut s, &name, vec![circle(0.0, 1.0)]);
+            put(&mut s, &Space::Model, insert(&name, 0.0, 1, 1))
+        })
+        .collect();
+    let data_rows = |s: &Session, r: &Value| {
+        let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Table(t) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a table") };
+        t.cells.len() - usize::from(t.title) - usize::from(t.header)
+    };
+    let r = s.execute("counttable", &json!({"at": [0, -20]})).unwrap();
+    let rows = data_rows(&s, &r);
+    let left_out = NAMES - rows;
+    assert!(left_out > 0, "every name fits, so this tests nothing: raise NAMES");
+    assert_eq!((&r["rows"], &r["leftOut"]), (&json!(rows), &json!(left_out)));
+    assert_eq!(r["selfCheck"]["caps"], json!({ "tableRows": rows }));
+    let message = r["message"].as_str().unwrap();
+    assert!(message.contains(&format!("{rows} block(s)")) && message.contains(&format!("{left_out} block(s) left out")), "{message}");
+    // Exactly as many names as fit: nothing about a limit.
+    let fitting: Vec<String> = refs.iter().take(rows).map(|h| h.hex()).collect();
+    let r = s.execute("counttable", &json!({"at": [0, -20], "handles": fitting})).unwrap();
+    assert_eq!((data_rows(&s, &r), &r["rows"]), (rows, &json!(rows)));
+    assert!(r.get("leftOut").is_none());
+    assert_eq!(r["selfCheck"]["caps"], json!({}));
+    assert!(!r["message"].as_str().unwrap().contains("left out"));
+}
+
 /// Self-referencing blocks and a ten-way fan-out twenty levels deep finish at once and never
 /// overflow.
 #[test]

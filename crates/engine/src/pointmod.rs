@@ -218,6 +218,26 @@ impl Session {
         }
     }
 
+    /// The last point of the TK run that asks for its next one, also while an object snap override
+    /// (`END`) waits for that point. `None` while a LISP routine asks for input: the answer goes to
+    /// the routine, and the run waits.
+    pub(crate) fn tracking_run_from(&self) -> Option<Vec2> {
+        self.running.as_ref()?;
+        if self.lisp_prompt().is_some() {
+            return None;
+        }
+        match self.point_mods.iter().rev().find(|f| !matches!(f, Frame::Snap { .. }))? {
+            Frame::Track { last, .. } => *last,
+            _ => None,
+        }
+    }
+
+    /// The step a click at `cursor` adds to the TK run, from its last point to the next one.
+    pub fn tracking_run(&self, cursor: Vec2) -> Option<(Vec2, Vec2)> {
+        let from = self.tracking_run_from()?;
+        Some((from, crate::snap::ortho_at(from, cursor, self.drafting_settings().ucs_angle)))
+    }
+
     /// The modifier `t` names at `prompt`, if any.
     fn parse_modifier(&self, prompt: &Prompt, t: &str) -> Option<Frame> {
         // The command's keywords come first (`cen` is ZOOM's or ARC's Center, `ext` ZOOM's
