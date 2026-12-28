@@ -410,6 +410,38 @@ fn trim_cuts_a_spline_at_the_ends_of_a_stretch_along_an_edge() {
     }
 }
 
+/// Both ends of a short knot span can be on the edge while the spline leaves it in between and
+/// crosses it there: that is no stretch along the edge, and the crossing is a cut.
+#[test]
+fn trim_cuts_a_spline_between_two_samples_on_an_edge() {
+    let mut s = Session::new();
+    let control = json!([[0, 0], [1, 1], [2, -1], [3, 0], [4, 1], [5, 1], [6, 1]]);
+    let sp = h(&s.execute("spline", &json!({ "degree": 3, "control": control })).unwrap());
+    let k = 1e-4;
+    let short = |e: &mut cadcraft_doc::Entity| {
+        let EntityKind::Spline(sp) = &mut e.kind else { unreachable!() };
+        sp.knots = vec![0.0, 0.0, 0.0, 0.0, k, k, k, 1.0, 1.0, 1.0, 1.0];
+    };
+    s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&sp).unwrap(), short).unwrap();
+    s.execute("line", &json!({ "points": [[-1, 0], [7, 0]] })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": [2.25, -0.28125] })).unwrap();
+    assert_ends(&spline_ends_turned(&s, 0.0), &[(0.0, 0.0), (1.5, 0.0), (3.0, 0.0), (6.0, 1.0)]);
+}
+
+/// Straight pieces that each pass right through a small circle are cut at it, also the pieces after
+/// more crossings than one search returns.
+#[test]
+fn trim_cuts_a_late_pass_of_a_zigzag_spline_through_a_small_circle() {
+    let mut s = Session::new();
+    let control: Vec<_> = (0..400).map(|i| json!([if i % 2 == 0 { -10 } else { 10 }, 1e-4 * f64::from(i)])).collect();
+    let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": control })).unwrap());
+    s.execute("circle", &json!({ "center": [0, 0.03], "radius": 0.5 })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": [0, 1e-4 * 350.5] })).unwrap();
+    let left = spline_ends_turned(&s, 0.0);
+    let at_circle = left.iter().filter(|p| (p.dist(Vec2::new(0.0, 0.03)) - 0.5).abs() < 1e-6 && (p.y - 1e-4 * 350.5).abs() < 1e-4);
+    assert!(left.len() == 4 && at_circle.count() == 2, "{left:?}");
+}
+
 /// Quick mode erases what no edge cuts: not a spline that rests on one.
 #[test]
 fn quick_trim_keeps_the_rest_of_a_spline_that_rests_on_an_edge() {
