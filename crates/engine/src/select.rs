@@ -1837,6 +1837,11 @@ pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
         let frame = cadcraft_render::tolerance_in(d, t).bounds;
         return if frame.min.is_finite() && frame.max.is_finite() { frame } else { drawn };
     }
+    // A hidden annotation has no bounds. Measuring its moved text would give it a box again:
+    // anno_shown returns the stored geometry when the scale hides it.
+    if drawn.is_empty() && d.anno_draw(e) == cadcraft_doc::AnnoDraw::Hidden {
+        return drawn;
+    }
     let drawn = moved_dimension_box(d, e).map_or(drawn, |b| drawn.union(&b));
     match blank_mtext_box(d, e) {
         Some(frame) => drawn.union(&frame),

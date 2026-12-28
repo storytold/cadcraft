@@ -196,6 +196,23 @@ fn annotative_dimension_scales_its_text_and_arrows() {
 }
 
 #[test]
+fn a_window_skips_dimensions_hidden_by_the_annotation_scale() {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({ "name": "Anno", "annotative": true, "current": true, "DIMTMOVE": 1 })).unwrap();
+    s.execute("dimaligned", &json!({ "p1": [0, 0], "p2": [0.5, 0], "at": [0, 5] })).unwrap();
+    let line = s.execute("dimlinear", &json!({ "p1": [10, 0], "p2": [10.5, 0], "at": [10, 5] })).unwrap();
+    s.execute("dimoverride", &json!({ "handles": [line["handle"]], "DIMTMOVE": 2 })).unwrap();
+
+    let window = json!({ "window": [[-100, -100], [100, 100]] });
+    setvar(&mut s, "CANNOSCALE", json!("1:20"));
+    assert_eq!(s.execute("select", &window).unwrap()["selected"], 2);
+    s.execute("annovisible.current", &json!({})).unwrap();
+    assert_eq!(s.execute("select", &window).unwrap()["selected"], 0);
+    setvar(&mut s, "CANNOSCALE", json!("1:1"));
+    assert_eq!(s.execute("select", &window).unwrap()["selected"], 2);
+}
+
+#[test]
 fn annotative_multileader_and_hatch() {
     let mut s = Session::new();
     s.execute("mleaderstyle", &json!({ "name": "Anno", "annotative": true })).unwrap();
