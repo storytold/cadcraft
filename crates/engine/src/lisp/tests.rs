@@ -1037,6 +1037,40 @@ fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
     assert_eq!((e.common.layer.as_str(), e.common.linetype.as_str()), ("MOVED", "GONE"));
 }
 
+/// `entget` does not list a named plot style: an `entmod` for something else keeps it (#5268).
+#[test]
+fn entmod_keeps_the_plot_style_unless_the_list_gives_one() {
+    let mut s = session();
+    ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0)))"#);
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    let style = |s: &Session| s.doc().unwrap().entity(h).unwrap().common.plot_style.clone();
+    for was in ["Screened", "ByBlock"] {
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.plot_style = was.into()).unwrap();
+        ok(&mut s, "(entmod (subst '(8 . \"Walls\") (assoc 8 (setq d (entget (entlast)))) d))");
+        assert_eq!(style(&s), was);
+        // A list without the property leaves it too.
+        ok(&mut s, "(entmod (list (assoc -1 d) '(0 . \"LINE\") '(10 0.0 0.0) '(11 9.0 0.0)))");
+        assert_eq!(style(&s), was);
+    }
+    ok(&mut s, "(entmod (append (entget (entlast)) '((380 . 0))))");
+    assert_eq!(style(&s), "ByLayer");
+    ok(&mut s, "(entmod (append (entget (entlast)) '((380 . 1))))");
+    assert_eq!(style(&s), "ByBlock");
+}
+
+/// `entmake` of an entity's own list makes a copy with its ByBlock plot style (#5269).
+#[test]
+fn entmake_gives_the_byblock_plot_style_its_list_has() {
+    let mut s = session();
+    ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0)))"#);
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.plot_style = "ByBlock".into()).unwrap();
+    ok(&mut s, "(entmake (entget (entlast)))");
+    let copy = s.doc().unwrap().model.iter().last().unwrap();
+    assert_ne!(copy.handle, h);
+    assert_eq!(copy.common.plot_style, "ByBlock");
+}
+
 /// entmod of a block reference keeps its attributes and their values: they aren't in its list
 /// (in AutoCAD they are entities of their own, which entmod of the INSERT leaves alone).
 #[test]

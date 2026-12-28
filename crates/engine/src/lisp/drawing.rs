@@ -964,6 +964,16 @@ fn xdata_app_names(d: &cadcraft_doc::Drawing) -> std::collections::BTreeSet<Stri
         .collect()
 }
 
+/// The plot style a list gives with its type (380): ByLayer (0) or ByBlock (1). A list cannot
+/// give a named style. The last group counts.
+fn listed_plot_style(tags: &[Tag]) -> Option<&'static str> {
+    match tags.iter().rfind(|t| t.code == 380)?.i64() {
+        0 => Some("ByLayer"),
+        1 => Some("ByBlock"),
+        _ => None,
+    }
+}
+
 /// The entity a list describes, as the reader makes it, with the applications of its `-3`
 /// group (their xdata is on the entity); a missing layer (8) is the current one.
 type ListedEntity = (String, cadcraft_doc::Common, cadcraft_doc::EntityKind, Option<Vec<(String, Vec<RawTag>)>>);
@@ -979,6 +989,9 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
         // A type the reader only carries through (an unknown or invalid name) isn't made.
         Some((_, cadcraft_doc::EntityKind::Unknown(_))) | None => Err(LispError::new(format!("bad DXF group: {kind} can't be made from this list"))),
         Some((mut common, k)) => {
+            if let Some(style) = listed_plot_style(&tags) {
+                common.plot_style = style.into();
+            }
             if let Some(apps) = &xdata {
                 for (app, groups) in apps {
                     // `ACAD` on a dimension holds its overrides (DSTYLE), written from the model; on
@@ -1399,6 +1412,10 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // A linetype without a record isn't given to an entity; one it already names is left as it is.
     if !common.linetype.eq_ignore_ascii_case(&old.common.linetype) && !known_linetype(ctx, &common.linetype) {
         return Ok(Flow::Value(Value::Nil));
+    }
+    // `entget` lists no named plot style: it stays unless the list gives another.
+    if listed_plot_style(&list_to_groups(list)?.1).is_none() {
+        common.plot_style.clone_from(&old.common.plot_style);
     }
     // Xdata stays unless the list has a -3 group, which replaces the data of the applications it
     // names (one with no groups removes it) and leaves the others alone, as in AutoCAD.
