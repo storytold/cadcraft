@@ -147,37 +147,48 @@ fn large_copy_mirrors_marker_and_echoes_in_memory_fallback() {
         app.session.set_selection(handles);
     }
     app.run("copyclip", json!({})).unwrap();
-    // Switch to an empty drawing before running the UI harness so 50k points aren't tessellated.
+    // Switch to an empty drawing before running UI frames so 50k points aren't tessellated.
     app.run("new", json!({})).unwrap();
-    let mut h = harness(app);
-
-    // Mirror on a fresh context to inspect the emitted OS clipboard marker text.
-    let marker = {
-        let ctx = egui::Context::default();
-        cadcraft_ui_egui::framework::install_headless(&ctx);
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| cadcraft_ui_egui::clipboard::mirror(h.state_mut(), ui.ctx()));
+    let ctx = egui::Context::default();
+    let installed = egui::Id::unique("clipboard_between_drawings_headless_framework");
+    let frame = |app: &mut CadApp, events: Vec<Event>| -> Vec<egui::OutputCommand> {
+        if !ctx.data(|d| d.get_temp::<bool>(installed).unwrap_or(false)) {
+            cadcraft_ui_egui::framework::install_headless(&ctx);
+            ctx.data_mut(|d| d.insert_temp(installed, true));
+        }
+        let input =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1000.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
         out.textures_delta.clear();
-        out.platform_output.commands.iter().find_map(|c| match c {
-            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+        out.platform_output.commands
+    };
+
+    let marker = frame(&mut app, Vec::new())
+        .into_iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t),
             _ => None,
         })
-    }
-    .expect("large copy should mirror a marker to the system clipboard");
+        .expect("large copy should mirror a marker to the system clipboard");
     assert!(marker.starts_with("CADCraft clipboard ("), "unexpected marker: {marker}");
     assert!(
-        h.state().session.log.iter().any(|l| l.contains("system clipboard limit")),
+        app.session.log.iter().any(|l| l.contains("system clipboard limit")),
         "expected system clipboard limit notice in log: {:?}",
-        h.state().session.log
+        app.session.log
     );
 
-    // `h` already ran `mirror` on `h.ctx` during `harness(app)`, so `marker_id` is recorded there.
-    h.event(Event::Paste(marker));
-    h.run_steps(3);
-    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
+    frame(&mut app, vec![Event::Paste(marker)]);
+    for _ in 0..3 {
+        frame(&mut app, Vec::new());
+    }
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
     assert!(
-        h.state().session.log.iter().any(|l| l.contains("Pasting from this window's in-memory clipboard.")),
+        app.session.log.iter().any(|l| l.contains("Pasting from this window's in-memory clipboard.")),
         "expected in-memory paste notice in log: {:?}",
-        h.state().session.log
+        app.session.log
     );
 }
 

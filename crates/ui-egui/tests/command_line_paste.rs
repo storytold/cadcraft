@@ -33,6 +33,22 @@ fn frame_commands(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>) -> 
 
 const UNMIRRORABLE_LINE_X: f64 = -12345.0;
 
+fn unmirrorable_line(app: &mut CadApp, end_x: f64) {
+    app.run("line", json!({"points": [[UNMIRRORABLE_LINE_X, 0.0], [end_x, 0.0]]})).unwrap();
+}
+
+/// Select `handles`, trigger Copy through the UI, and return the text mirrored to the system clipboard.
+fn mirrored_copy(app: &mut CadApp, ctx: &egui::Context, handles: Vec<cadcraft_doc::Handle>) -> String {
+    app.session.set_selection(handles);
+    let mut text = None;
+    for command in frame_commands(app, ctx, vec![Event::Copy]).into_iter().chain(frame_commands(app, ctx, Vec::new())) {
+        if let egui::OutputCommand::CopyText(t) = command {
+            text = Some(t);
+        }
+    }
+    text.expect("the copy mirrors a marker to the system clipboard")
+}
+
 fn install_clipboard_io() {
     use cadcraft_doc::EntityKind;
     use cadcraft_engine::cmd::file;
@@ -123,6 +139,95 @@ fn failed_dxf_mirror_pastes_local_objects_without_swallowing_new_text() {
     assert!(other.cmd.buffer.is_empty());
     assert!(other.session.running.is_none());
     assert!(other.session.doc().unwrap().model.is_empty());
+}
+
+/// Two windows copying the same number of objects mirror different fallback markers, so one
+/// window's marker is foreign to the other and gets the explicit fallback notice.
+#[test]
+fn equal_count_fallback_markers_from_two_windows_are_not_mistaken_for_each_other() {
+    install_clipboard_io();
+
+    let mut first = CadApp::new(Session::new(), Services::default());
+    let first_ctx = egui::Context::default();
+    frame(&mut first, &first_ctx, Vec::new());
+    unmirrorable_line(&mut first, UNMIRRORABLE_LINE_X + 10.0);
+    let first_handles = first.session.doc().unwrap().model.handles();
+    let marker_a = mirrored_copy(&mut first, &first_ctx, first_handles);
+
+    let mut second = CadApp::new(Session::new(), Services::default());
+    let second_ctx = egui::Context::default();
+    frame(&mut second, &second_ctx, Vec::new());
+    unmirrorable_line(&mut second, UNMIRRORABLE_LINE_X + 25.0);
+    let second_handles = second.session.doc().unwrap().model.handles();
+    let marker_b = mirrored_copy(&mut second, &second_ctx, second_handles);
+
+    assert_eq!(first.session.clipboard.len(), second.session.clipboard.len(), "both windows copied the same number of objects");
+    assert!(marker_a.contains("(1 objects)"), "the marker still shows the object count: {marker_a}");
+    assert!(marker_b.contains("(1 objects)"), "the marker still shows the object count: {marker_b}");
+    assert_ne!(marker_a, marker_b, "the two copies have unique identities");
+
+    frame(&mut second, &second_ctx, vec![Event::Paste(marker_a)]);
+    assert_eq!(second.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
+    assert!(
+        second.session.log.iter().any(|l| l.contains("another CADCraft window") && l.contains("this window's own clipboard")),
+        "expected the foreign-marker fallback notice: {:?}",
+        second.session.log
+    );
+    assert!(
+        !second.session.log.iter().any(|l| l.contains("Pasting from this window's in-memory clipboard.")),
+        "the equal-count foreign marker must not be mistaken for this window's own: {:?}",
+        second.session.log
+    );
+    second.cmdline("20,30");
+    let model = &second.session.doc().unwrap().model;
+    let pasted = model.last().expect("the paste places an object");
+    let cadcraft_doc::EntityKind::Line(line) = &pasted.kind else { panic!("expected a pasted line") };
+    assert!(line.b.x - line.a.x > 20.0, "the second window's own longer line is pasted, not the first window's");
+}
+
+/// A fallback marker from an older copy in the same window no longer names the current copy.
+#[test]
+fn stale_fallback_marker_after_newer_copy_uses_current_copy_with_notice() {
+    install_clipboard_io();
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, Vec::new());
+    unmirrorable_line(&mut app, UNMIRRORABLE_LINE_X + 10.0);
+    unmirrorable_line(&mut app, UNMIRRORABLE_LINE_X + 25.0);
+    let handles: Vec<_> = app.session.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    let old_marker = mirrored_copy(&mut app, &ctx, vec![handles[0]]);
+    let new_marker = mirrored_copy(&mut app, &ctx, vec![handles[1]]);
+    assert_ne!(old_marker, new_marker, "both copies have the same object count but distinct markers");
+    assert_eq!(app.session.clipboard.len(), 1, "both copies have one object");
+
+    frame(&mut app, &ctx, vec![Event::Paste(old_marker)]);
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
+    assert!(
+        app.session.log.iter().any(|l| l.contains("another CADCraft window") && l.contains("this window's own clipboard")),
+        "expected the stale-marker fallback notice: {:?}",
+        app.session.log
+    );
+    assert!(
+        !app.session.log.iter().any(|l| l.contains("Pasting from this window's in-memory clipboard.")),
+        "the stale marker must not be mistaken for this window's current copy: {:?}",
+        app.session.log
+    );
+    app.cmdline("20,30");
+    let model = &app.session.doc().unwrap().model;
+    let pasted = model.last().expect("the paste places an object");
+    let cadcraft_doc::EntityKind::Line(line) = &pasted.kind else { panic!("expected a pasted line") };
+    assert!(line.b.x - line.a.x > 20.0, "the current longer copy is pasted, not the stale shorter one");
+
+    // Without any current objects the stale marker is refused.
+    app.session.clipboard.clear();
+    let before = app.session.log.len();
+    frame(&mut app, &ctx, vec![Event::Paste(new_marker)]);
+    assert!(app.session.running.is_none(), "a stale marker with an empty clipboard starts no paste");
+    assert!(
+        app.session.log[before..].iter().any(|l| l.contains("cannot be pasted across windows")),
+        "expected the empty-clipboard refusal notice: {:?}",
+        app.session.log
+    );
 }
 
 /// A paste that ran with this window's copy because the system clipboard answered late: when the
