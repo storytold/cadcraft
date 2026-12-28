@@ -130,6 +130,40 @@ fn a_group_name_that_looks_like_a_handle_is_not_last() {
     assert_eq!(left, ["100"], "the group name 100 did not replace the handle 101 the line command returned: {stdout}");
 }
 
+/// The references ATTIN reports for a tag it ignored are a diagnosis, not what the command returned
+/// to act on: `{last}` stays the line drawn before it (#4751).
+#[test]
+fn references_attin_reports_are_not_last() {
+    let run_steps = |steps: &[&str]| {
+        let mut args = vec!["run", "--metric"];
+        for &step in steps {
+            args.extend(["--cmd", step]);
+        }
+        let out = run(&args);
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {}", out.status, String::from_utf8_lossy(&out.stderr));
+        stdout
+    };
+    let setup = [
+        r#"attdef {"tag":"FIXED","default":"A","constant":true,"at":[0,0],"height":1}"#,
+        r#"block {"name":"B","base":[0,0],"handles":["{last}"],"keep":"delete"}"#,
+        r#"insert {"name":"B","at":[5,5]}"#,
+    ];
+    // The same steps give the same handle in the runs below.
+    let inserted = last_json(&run_steps(&setup));
+    let reference = inserted["handle"].as_str().expect("INSERT returns its handle");
+    for (tag, key) in [("NOPE", "unknownTags"), ("FIXED", "constantTags")] {
+        let attin = format!("attin {}", serde_json::json!({"text": format!("Handle\t{tag}\r\n{reference}\tother\r\n")}));
+        let line = r#"line {"points":[[0,0],[10,0]]}"#;
+        let stdout = run_steps(&[setup[0], setup[1], setup[2], line, &attin, r#"erase {"handles":["{last}"]}"#, "entities {}"]);
+        let report = stdout.lines().find(|l| l.contains(key)).unwrap_or_else(|| panic!("no {key} in {stdout:?}"));
+        assert!(report.contains(reference), "ATTIN names the reference: {report}");
+        let r = last_json(&stdout);
+        let left: Vec<&str> = r["entities"].as_array().into_iter().flatten().filter_map(|e| e["handle"].as_str()).collect();
+        assert_eq!(left, [reference], "{key}: the line was erased, not the block reference: {stdout}");
+    }
+}
+
 /// `new` makes another drawing current: the handle an earlier `--cmd` returned in the old drawing
 /// is not a handle of the new one.
 #[test]
@@ -250,4 +284,188 @@ fn ordinary_values_are_not_placeholders() {
     let saved = std::fs::read_to_string(&out_dxf).expect("saved DXF");
     assert!(saved.contains("last and {last}"), "the text is stored literally");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Closing a non-active drawing does not change the active drawing UID, so `{last}` is preserved.
+#[test]
+fn last_is_preserved_when_closing_a_non_active_drawing() {
+    let out = run(&[
+        "run",
+        "--metric",
+        "--cmd",
+        r#"new {"metric":true}"#,
+        "--cmd",
+        r#"line {"points":[[0,0],[10,0]]}"#,
+        "--cmd",
+        r#"close {"index":0}"#,
+        "--cmd",
+        r#"erase {"handles":["{last}"]}"#,
+        "--cmd",
+        r#"entities {"type":"LINE"}"#,
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let r = last_json(&stdout);
+    assert_eq!(r["count"].as_u64(), Some(0), "the line in the active drawing was erased: {stdout}");
+}
+
+/// Switching to the already-active drawing (case-insensitive `DOCUMENT.SWITCH`) keeps `{last}`.
+#[test]
+fn last_is_preserved_when_document_switch_targets_active_drawing() {
+    let out = run(&[
+        "run",
+        "--metric",
+        "--cmd",
+        r#"line {"points":[[0,0],[10,0]]}"#,
+        "--cmd",
+        r#"DOCUMENT.SWITCH {"index":0}"#,
+        "--cmd",
+        r#"erase {"handles":["{last}"]}"#,
+        "--cmd",
+        r#"entities {"type":"LINE"}"#,
+    ]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {stderr}", out.status);
+    let r = last_json(&stdout);
+    assert_eq!(r["count"].as_u64(), Some(0), "the line in the active drawing was erased: {stdout}");
+}
+
+/// The results `steps` print, run as `--cmd`s on a new metric drawing.
+fn results(steps: &[&str]) -> Vec<serde_json::Value> {
+    let mut args = vec!["run", "--metric"];
+    for &step in steps {
+        args.extend(["--cmd", step]);
+    }
+    let out = run(&args);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "exit {:?}\nstdout: {stdout}\nstderr: {}", out.status, String::from_utf8_lossy(&out.stderr));
+    stdout.lines().map(|l| serde_json::from_str(l).expect("a result is one line of JSON")).collect()
+}
+
+/// The handles in the result of `entities`.
+fn entity_handles(r: &serde_json::Value) -> Vec<String> {
+    r["entities"].as_array().into_iter().flatten().filter_map(|e| e["handle"].as_str()).map(str::to_string).collect()
+}
+
+/// `{last}` is still the point drawn after `setup` once `report`, given the handle of the last
+/// object of `setup`, has named that object: erasing `{last}` leaves what `setup` made. Returns
+/// that handle and the report.
+fn assert_report_keeps_last(setup: &[&str], report: impl Fn(&str) -> String) -> (String, serde_json::Value) {
+    let before = results(&[setup, &["entities {}"]].concat());
+    let made = entity_handles(before.last().expect("the entities"));
+    let subject = made.last().expect("an object to report on").clone();
+    let report = report(&subject);
+    let steps = [setup, &[r#"point {"at":[500,500]}"#, &report, r#"erase {"handles":["{last}"]}"#, "entities {}"]].concat();
+    let after = results(&steps);
+    // The results of `setup`, then the point's, then the report.
+    let reported = after.get(before.len()).expect("the report").clone();
+    assert!(reported.to_string().contains(&format!("\"{subject}\"")), "`{report}` names {subject}: {reported}");
+    assert_eq!(entity_handles(after.last().expect("the entities")), made, "`{report}` changed what {{last}} is: {reported}");
+    (subject, reported)
+}
+
+/// The worst case: `removed` lists handles of the other drawing, which name unrelated objects here.
+#[test]
+fn compare_keeps_last() {
+    let setup = [r#"line {"points":[[0,0],[10,0]]}"#, r#"new {"metric":true}"#, r#"circle {"center":[50,50],"radius":5}"#];
+    let (circle, r) = assert_report_keeps_last(&setup, |_| r#"compare {"document":0}"#.to_string());
+    assert_eq!(r["removed"][0]["handle"].as_str(), Some(circle.as_str()), "the other drawing's line has the circle's handle: {r}");
+}
+
+#[test]
+fn massprop_keeps_last() {
+    let setup = [r#"circle {"center":[0,0],"radius":5}"#, r#"region {"handles":["{last}"]}"#];
+    assert_report_keeps_last(&setup, |h| format!(r#"massprop {{"handles":["{h}"]}}"#));
+}
+
+#[test]
+fn shapes_keeps_last() {
+    assert_report_keeps_last(&[r#"circle {"center":[0,0],"radius":5}"#], |_| "shapes {}".to_string());
+}
+
+#[test]
+fn loops_keeps_last() {
+    let setup = [r#"line {"points":[[0,0],[10,0],[10,10]],"closed":true}"#];
+    assert_report_keeps_last(&setup, |_| "loops {}".to_string());
+}
+
+#[test]
+fn properties_keeps_last() {
+    assert_report_keeps_last(&[r#"line {"points":[[0,0],[10,0]]}"#], |h| format!(r#"properties {{"handles":["{h}"]}}"#));
+}
+
+#[test]
+fn constraints_dof_keeps_last() {
+    assert_report_keeps_last(&[r#"line {"points":[[0,0],[10,0]]}"#], |h| format!(r#"constraints.dof {{"handles":["{h}"]}}"#));
+}
+
+#[test]
+fn constraints_inspect_keeps_last() {
+    let setup = [r#"line {"points":[[0,0],[10,0]]}"#, r#"gchorizontal {"h1":"{last}"}"#];
+    assert_report_keeps_last(&setup, |_| "constraints.inspect {}".to_string());
+}
+
+/// AUDIT names the objects it finds fault with, here a line of zero length.
+#[test]
+fn audit_keeps_last() {
+    let dir = std::env::temp_dir().join(format!("cc-cli-last-audit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dxf = dir.join("zero.dxf");
+    let line = "0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n30\n8\n0\n10\n5\n20\n5\n11\n5\n21\n5\n0\nENDSEC\n0\nEOF\n";
+    std::fs::write(&dxf, line).expect("write the DXF");
+    let open = format!("open {}", serde_json::json!({ "path": dxf }));
+    assert_report_keeps_last(&[&open], |_| "audit {}".to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `drawing.inspect` lists the selection, and the drawing's first objects on request (#5062).
+#[test]
+fn drawing_inspect_keeps_last() {
+    let circle = r#"circle {"center":[0,0],"radius":5}"#;
+    assert_report_keeps_last(&[circle], |_| r#"drawing.inspect {"entities":true,"limit":1}"#.to_string());
+    assert_report_keeps_last(&[circle, r#"select {"handles":["{last}"]}"#], |_| "drawing.inspect {}".to_string());
+}
+
+/// Steps that leave one reference of a block in the drawing.
+const REFERENCE: [&str; 3] = [
+    r#"circle {"center":[0,0],"radius":5}"#,
+    r#"block {"name":"B","base":[0,0],"handles":["{last}"],"keep":"delete"}"#,
+    r#"insert {"name":"B","at":[0,0]}"#,
+];
+
+/// XCLIP only reports on a reference when it queries the clip, asked to or by default (#5062).
+#[test]
+fn xclip_query_keeps_last() {
+    for option in ["", r#","option":"query""#, r#","option":"Query""#, r#","option":"?""#] {
+        assert_report_keeps_last(&REFERENCE, |h| format!(r#"xclip {{"handles":["{h}"]{option}}}"#));
+    }
+}
+
+/// The options of XCLIP that change the reference return it, so they do set `{last}`.
+#[test]
+fn xclip_change_sets_last() {
+    let before = results(&[&REFERENCE[..], &["entities {}"]].concat());
+    let reference = entity_handles(before.last().expect("the entities")).pop().expect("the reference");
+    let clip = r#""rectangle":[[-1,-1],[1,1]]"#;
+    for change in [clip.to_string(), format!(r#"{clip},"option":"new""#), r#""option":"delete""#.to_string()] {
+        let xclip = format!(r#"xclip {{"handles":["{reference}"],{change}}}"#);
+        let steps = [&REFERENCE[..], &[r#"point {"at":[500,500]}"#, &xclip, r#"erase {"handles":["{last}"]}"#, "entities {}"]].concat();
+        let after = results(&steps);
+        let left = after.last().expect("the entities");
+        assert_eq!(left["count"].as_u64(), Some(1), "one object was erased: {left}");
+        assert!(!entity_handles(left).contains(&reference), "`{xclip}` returned the reference, which was erased: {left}");
+    }
+}
+
+/// A query finds objects to act on next, so it does set `{last}`.
+#[test]
+fn a_query_sets_last() {
+    let circle = r#"circle {"center":[0,0],"radius":5}"#;
+    let line = r#"line {"points":[[0,0],[10,0]]}"#;
+    let r = results(&[circle, line, r#"entities {"type":"CIRCLE"}"#, r#"erase {"handles":["{last}"]}"#, "entities {}"]);
+    let left = r.last().expect("the entities");
+    assert_eq!(left["count"].as_u64(), Some(1), "{left}");
+    assert_eq!(left["entities"][0]["type"].as_str(), Some("Line"), "the circle the query found was erased: {left}");
 }

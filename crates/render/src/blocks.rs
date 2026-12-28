@@ -319,13 +319,13 @@ fn xclip_region(ins: &cadcraft_doc::Insert, xf: &Mat3) -> Option<(clip::PolyClip
 }
 
 /// The clipping boundary's frame as XCLIPFRAME says: 0 hidden, 1 shown and plotted, 2 shown but
-/// not plotted (the default).
+/// not plotted (the default). [`crate::Options::clip_frames`] draws it as 1 does.
 fn xclip_frame(b: &mut Builder, ctx: &Ctx, region: &clip::PolyClip, rgb: Ink) {
     if b.straight {
         // A selection along a fence looks for the block's own edges, not its clip frame.
         return;
     }
-    let mode = ctx.d.header.i64("XCLIPFRAME", 2);
+    let mode = if b.opts.clip_frames { 1 } else { ctx.d.header.i64("XCLIPFRAME", 2) };
     if mode == 0 || (b.plotting && mode != 1) {
         return;
     }

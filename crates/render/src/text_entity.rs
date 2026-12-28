@@ -69,13 +69,14 @@ pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fon
             heights: if c.kind == cadcraft_doc::MTextColumnType::Dynamic && !c.auto_height { c.heights.clone() } else { Vec::new() },
             reversed: c.flow_reversed,
         }),
+        break_long_words: false,
     };
     cadcraft_fonts::layout_mtext_with(&t.contents, &params)
 }
 
 /// The ink of an MTEXT run with inline colour `c`: `rgb` (the object's) when there is none,
 /// `layer` (its layer's) for ByLayer.
-fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink, layer: Ink) -> Ink {
+pub(crate) fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink, layer: Ink) -> Ink {
     match c {
         Some(cadcraft_fonts::MTextColor::Aci(256)) => layer,
         Some(cadcraft_fonts::MTextColor::Aci(i)) => {
@@ -96,8 +97,7 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     if b.opts.fill
         && let Some(bg) = &t.background
-        && (bg.mask & 0x03) != 0
-        && let tris = mtext_bg_tris(ctx.d, t, &l, bg.scale)
+        && let tris = mtext_background(ctx.d, t, &l)
         && !tris.is_empty()
     {
         let n = b.list.prims.len();
@@ -114,6 +114,15 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
     let by_layer = ink(Color::ByLayer, layer_color, ctx.block_color);
     for p in &l.pieces {
         b.shaped(ctx, mtext_color(p.color, rgb, by_layer), lw, &p.shaped);
+    }
+}
+
+/// The triangles an MTEXT laid out as `l` ([`layout_mtext_entity`]) draws behind its letters:
+/// none when its background is off.
+pub fn mtext_background(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MTextLayout) -> Vec<cadcraft_geom::Vec2> {
+    match &t.background {
+        Some(bg) if (bg.mask & 0x03) != 0 => mtext_bg_tris(d, t, l, bg.scale),
+        _ => Vec::new(),
     }
 }
 

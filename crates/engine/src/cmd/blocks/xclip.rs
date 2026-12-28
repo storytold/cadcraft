@@ -21,6 +21,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .menu(&["Modify", "Clip", "Xref"])
             .alias(&["xc"])
             .params("{handles? | handle? (block or xref references, default the selection), option?: new|on|off|invert|delete|polyline|clipdepth|query (default new with a boundary, else query), rectangle?: [[x,y],[x,y]] | points?: [[x,y],…] (3 to 4096, drawing coordinates) | polyline?: handle of a closed polyline, invert?: bool (hide what is inside)} → {handles, option} (query: {clips: [{handle, boundary, enabled, inverted}]}; polyline: {polylines})")
+            .report_only_if(|p| is_query(&option_of(p)))
             .enabled(has_doc)
             .interactive(|_| Ok(Box::new(XclipM::default()))),
         CommandSpec::new("xclipframe", "Xref Clip Frame", run_frame)
@@ -34,6 +35,11 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 fn references(s: &Session, hs: &[Handle]) -> Vec<Handle> {
     let Ok(d) = s.doc() else { return Vec::new() };
     hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_)))).collect()
+}
+
+/// Refuse unless every reference can be changed: one on a locked layer leaves them all as they are.
+fn changeable(s: &Session, hs: &[Handle]) -> Result<()> {
+    hs.iter().try_for_each(|h| super::attedit::editable(s, *h))
 }
 
 /// A rectangle's two corners as a closed outline.
@@ -80,13 +86,26 @@ fn world_boundary(s: &Session, p: &Value) -> Result<(Vec<Vec2>, bool)> {
     Ok((pts, false))
 }
 
+/// The option a JSON call asks for, in lower case. The default is a new boundary when one is given, else a query.
+fn option_of(p: &Value) -> String {
+    let has_boundary = ["rectangle", "points", "polyline"].iter().any(|k| p.get(*k).is_some());
+    str_param(p, "option").map(str::to_ascii_lowercase).unwrap_or_else(|| if has_boundary { "new".into() } else { "query".into() })
+}
+
+/// Whether `option` describes the clips and changes nothing.
+fn is_query(option: &str) -> bool {
+    matches!(option, "query" | "?")
+}
+
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = references(s, &targets(s, p)?);
     if hs.is_empty() {
         return Err(bad("xclip", "select block or xref references"));
     }
-    let has_boundary = ["rectangle", "points", "polyline"].iter().any(|k| p.get(*k).is_some());
-    let option = str_param(p, "option").map(str::to_ascii_lowercase).unwrap_or_else(|| if has_boundary { "new".into() } else { "query".into() });
+    let option = option_of(p);
+    if matches!(option.as_str(), "new" | "n" | "on" | "off" | "invert" | "i" | "delete" | "d") {
+        changeable(s, &hs)?;
+    }
     match option.as_str() {
         "new" | "n" => {
             let (world, rect) = world_boundary(s, p)?;
@@ -174,7 +193,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Front and back clipping planes have no meaning in 2D: nothing changes.
         "clipdepth" | "c" => return Ok(json!({ "handles": hexes(&hs), "option": "clipdepth", "ignored": true })),
-        "query" | "?" => {
+        o if is_query(o) => {
             let clips: Vec<Value> = hs
                 .iter()
                 .map(|h| {
@@ -396,6 +415,12 @@ impl Interactive for XclipM {
                     Some(k) if k.starts_with('d') => self.delete(s),
                     Some(k) if k.starts_with('p') || k.starts_with('g') => self.apply(s, json!({ "option": "polyline" })),
                     Some(k) if k.starts_with('n') => {
+                        // Before a boundary is asked for.
+                        if let Err(e) = changeable(s, &self.refs) {
+                            s.set_selection(Vec::new());
+                            s.echo(e.to_string());
+                            return Ok(Step::Done);
+                        }
                         self.stage = if self.any_clipped(s) { Stage::DeleteOld } else { Stage::Boundary };
                         Ok(Step::Continue)
                     }

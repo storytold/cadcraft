@@ -80,6 +80,17 @@ fn array_parameters_survive_a_dxf_round_trip() {
     assert_eq!(again.block("*U2").unwrap().array.as_ref(), Some(&params("*U1")));
 }
 
+/// A file saved before the handles of the blocks were kept beside their names.
+#[test]
+fn array_parameters_without_block_handles_are_read_by_name() {
+    let text = write_dxf(&drawing()).replace("\r\n", "\n");
+    let start = text.find("\n1000\nARRAY\n1002\n{\n").unwrap();
+    let handles = start + text[start..].find("\n1005\n").unwrap();
+    let end = handles + text[handles..].find("\n1002\n}\n").unwrap();
+    let old = format!("{}{}", &text[..handles], &text[end..]);
+    assert_eq!(read_dxf(old.as_bytes()).unwrap().block("*U2").unwrap().array, Some(params("*U1")));
+}
+
 #[test]
 fn damaged_array_xdata_is_ignored() {
     let text = write_dxf(&drawing()).replace("\r\n", "\n");

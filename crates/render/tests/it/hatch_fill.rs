@@ -166,7 +166,7 @@ fn hostile_gradients_stay_bounded() {
 #[test]
 fn pattern_lines_from_a_file_are_drawn_for_unknown_names() {
     // A grid: horizontal and vertical lines one unit apart.
-    let fam = |angle| PatternLine { angle, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: vec![] };
+    let fam = |angle| PatternLine { angle, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: vec![], file: None };
     let h = Hatch { pattern_lines: vec![fam(0.0), fam(90.0)], ..hatch("MYGRID", vec![square(0.5, 9.5)]) };
     let l = draw(h, "0");
     let runs: Vec<&[Vec2]> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| l.points(p)).collect();
@@ -229,7 +229,7 @@ fn brick_joints_are_drawn_once_half_a_brick_apart_course_to_course() {
 /// there; and many scanlines over a many-edged boundary are charged to the hatch's work allowance.
 #[test]
 fn compact_patterns_stop_at_the_swatch_limits() {
-    let lines = vec![PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: vec![1e-6, -1e-6] }];
+    let lines = vec![PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: vec![1e-6, -1e-6], file: None }];
     let started = std::time::Instant::now();
     let runs = cadcraft_render::pattern_swatch(&lines, 1.0);
     assert!(!runs.is_empty() && runs.len() <= 4000, "{}", runs.len());

@@ -3,7 +3,7 @@ use super::explode::explode;
 use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
-    mirror_entities, mirror_kind, number,
+    mirror_entities, mirror_kind, mtext_span, number,
 };
 
 // ---------------- interactive ----------------
@@ -156,7 +156,9 @@ impl SelectThen {
             .map(|e| {
                 let mut k = e.kind.clone();
                 if self.op == Op::Mirror {
-                    mirror_kind(&mut k, &m);
+                    // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                    let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                    mirror_kind(&mut k, &m, span);
                 } else {
                     k.transform(&m);
                 }
@@ -200,7 +202,9 @@ impl SelectThen {
             } else if individual < MAX_MIRROR_OBJECT_PREVIEW {
                 individual += 1;
                 let mut k = e.kind.clone();
-                mirror_kind(&mut k, &matrix);
+                // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                let span = if matrix.is_mirroring() { mtext_span(d, &e.kind) } else { None };
+                mirror_kind(&mut k, &matrix, span);
                 extra.push(k);
             }
         }
@@ -939,10 +943,17 @@ impl DisplaceM {
     }
     /// The second point after a deferred base: the base is resolved from it, then the point
     /// moves or copies the objects as if the base had been picked (COPY keeps the base).
-    /// Anything but a point, or a point the base cannot be resolved from, asks again; the prompt
-    /// then says why ([`Self::second_point_prompt`]), so the text reaches the user translated.
+    /// Enter ends the command with nothing moved or copied: without a base there is no first
+    /// point to use as the displacement (#3693). Anything else, or a point the base cannot be
+    /// resolved from, asks again; the prompt then says why ([`Self::second_point_prompt`]), so the
+    /// text reaches the user translated.
     fn second_point_after_deferred(&mut self, s: &mut Session, d: crate::snap::Deferred, i: Input) -> Result<Step> {
-        let Input::Point(p) = i else { return Ok(Step::Continue) };
+        let p = match i {
+            Input::Point(p) => p,
+            Input::Enter => return self.inner.copy_done(s),
+            Input::Keyword(k) if k == "Exit" => return self.inner.copy_done(s),
+            _ => return Ok(Step::Continue),
+        };
         let Some(base) = Self::resolve_base(d, p) else {
             self.no_base_from_second = true;
             return Ok(Step::Continue);
@@ -960,7 +971,7 @@ impl DisplaceM {
             (true, true) => "No tangent from that point. Specify another second point",
             (true, false) => "No perpendicular from that point. Specify another second point",
         };
-        Prompt::new(message, Accept::POINT)
+        Prompt::new(message, Accept::POINT).kw(&["Exit"]).default("Exit")
     }
     /// The deferred base resolved from the cursor `c`, for the preview.
     fn preview_base(&self, c: Vec2) -> Option<Vec2> {
