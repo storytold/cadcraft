@@ -20,7 +20,9 @@ fn last_handle(s: &Session) -> Handle {
 
 /// The vertices of the polyline `boundary` makes at `point`.
 fn boundary(s: &mut Session, point: [f64; 2]) -> Vec<PolyVertex> {
+    let before = s.doc().unwrap().model.iter().count();
     s.execute("boundary", &json!({"points": [point]})).unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().count(), before + 1, "one new polyline");
     match &s.doc().unwrap().model.iter().last().unwrap().kind {
         EntityKind::LwPolyline(p) => p.vertices.clone(),
         other => panic!("not a polyline: {other:?}"),
