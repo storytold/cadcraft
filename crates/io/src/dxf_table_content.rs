@@ -45,6 +45,9 @@ fn is(t: &RawTag, code: i32, value: &str) -> bool {
     t.code == code && t.value.trim() == value
 }
 
+/// A cell of a table: the table, and the row and column it had when the table was read.
+pub type TablePlace = (Handle, usize, usize);
+
 /// Where a table's content is kept.
 struct Place {
     /// The extension dictionary, the record in it and the content object.
@@ -194,7 +197,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
                 if let Some(o) = idx.get(&at.content).and_then(|i| f.objects.get_mut(*i)) {
                     o.tags = tags;
                 }
-                gone.extend(fields);
+                gone.extend(fields.into_iter().filter(|h| object(f, &idx, *h).and_then(|o| owner_of(&o.tags)) == Some(at.content)));
             }
             None => {
                 records.retain(|(record, _)| *record != at.record);
@@ -227,6 +230,19 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
 /// ([`taken_over`]).
 pub(crate) fn lost(d: &Drawing) -> BTreeMap<String, usize> {
     let mut lost = BTreeMap::new();
+    for (fields, blocks) in table_cells_lost(d).into_values() {
+        for (kind, n) in [(TABLE_FIELD, fields), (TABLE_BLOCK, blocks)].into_iter().filter(|(_, n)| *n > 0) {
+            let total: &mut usize = lost.entry(kind.to_string()).or_default();
+            *total = total.saturating_add(n);
+        }
+    }
+    lost
+}
+
+/// The cells of tables with a field or block that a save of `d` leaves out, each with the number of
+/// its fields and of its blocks. The sum of those says less: another cell can lose as many.
+pub fn table_cells_lost(d: &Drawing) -> BTreeMap<TablePlace, (usize, usize)> {
+    let mut lost = BTreeMap::new();
     if d.foreign.tables.is_empty() {
         return lost;
     }
@@ -252,9 +268,9 @@ pub(crate) fn lost(d: &Drawing) -> BTreeMap<String, usize> {
                 let same_text = was.cells.get(row).and_then(|cells| cells.get(column)).is_some_and(|old| old.text == cell.text);
                 let fields = if same_text { content_fields(contents).len() } else { 0 };
                 let blocks = parts(contents).into_iter().filter(|part| is_block(part)).count();
-                for (kind, n) in [(TABLE_FIELD, fields), (TABLE_BLOCK, blocks)].into_iter().filter(|(_, n)| *n > 0) {
-                    let total: &mut usize = lost.entry(kind.to_string()).or_default();
-                    *total = total.saturating_add(n);
+                if fields > 0 || blocks > 0 {
+                    let of_cell: &mut (usize, usize) = lost.entry((e.handle, row, column)).or_default();
+                    *of_cell = (of_cell.0.saturating_add(fields), of_cell.1.saturating_add(blocks));
                 }
             }
         }
@@ -329,7 +345,8 @@ fn unlist(f: &mut Foreign, idx: &Index, tables: &HashSet<Handle>, gone: &mut Has
 /// The groups of a content object with what changed from `was` to `now`, tables with as many rows
 /// and columns, and the fields only the cells with another text now or in another place showed;
 /// `style`: the kept reference to the table style, when that is another one. `None` when the object
-/// has another number of rows or columns, or of cells in a row.
+/// has another number of rows or columns, or of cells in a row, or lacks a mark of what changed: a
+/// complete one has them all, and the next one is that of another cell.
 fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>) -> Option<(Vec<RawTag>, Vec<Handle>)> {
     let KeptTable { table: was, modern_values } = was;
     let cells = cells(tags);
@@ -343,21 +360,42 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
     if cells.len() != texts.len() || columns.len() != was.col_widths.len() || rows.len() != was.row_heights.len() {
         return None;
     }
-    let up_to = |r: usize| was.cells.iter().take(r + 1).map(Vec::len).sum::<usize>();
+    // The number of cells up to the end of each row.
+    let ends: Vec<usize> = was
+        .cells
+        .iter()
+        .scan(0, |n: &mut usize, row| {
+            *n = n.saturating_add(row.len());
+            Some(*n)
+        })
+        .collect();
+    let up_to = |r: usize| ends.get(r).or(ends.last()).copied().unwrap_or(0);
     if rows.iter().enumerate().any(|(r, end)| cells.partition_point(|at| at.start < *end) != up_to(r)) {
         return None;
     }
+    // What a cell has after its contents, up to its end: before the next cell, or the end of its row.
+    let rest_of_cell = |n: usize, r: usize| {
+        let at = cells.get(n)?;
+        let next = cells.get(n + 1).map_or(tags.len(), |next| next.start).min(*rows.get(r)?);
+        let end = at.end + tags.get(at.end..next)?.iter().take_while(|t| !is(t, 300, "CELL")).position(|t| is(t, 309, "TABLECELL_END"))?;
+        Some(at.end..end + 1)
+    };
+    // What a row has after the contents of its last cell, up to its size.
+    let rest_of_row = |r: usize, end: usize| {
+        let last = up_to(r).checked_sub(1).and_then(|n| cells.get(n)).map_or(0, |at| at.end);
+        let before = r.checked_sub(1).and_then(|r| rows.get(r)).copied().unwrap_or(0);
+        last.max(before)..end
+    };
     // What takes the place of which groups, by where those start.
     let mut changes: HashMap<usize, (usize, Vec<RawTag>)> = HashMap::new();
     let (mut fields, mut shown) = (BTreeSet::new(), BTreeSet::new());
     let places = now.cells.iter().enumerate().flat_map(|(r, row)| (0..row.len()).map(move |c| (r, c)));
-    for ((at, (old, new)), (r, c)) in cells.iter().zip(&texts).zip(places) {
+    for (n, ((at, (old, new)), (r, c))) in cells.iter().zip(&texts).zip(places).enumerate() {
         let contents = tags.get(at.clone())?;
         if !now.row_in_place(r) || !now.column_in_place(c) {
             fields.extend(content_fields(contents));
-            let begin = tags.get(..at.start)?.iter().rposition(|t| is(t, 1, "LINKEDTABLEDATACELL_BEGIN"))?;
-            let end = at.end + tags.get(at.end..)?.iter().position(|t| is(t, 309, "TABLECELL_END"))?;
-            changes.insert(begin, (end + 1, new_cell(new, *modern_values)));
+            let begin = last_mark(tags, 0..at.start, 1, "LINKEDTABLEDATACELL_BEGIN")?;
+            changes.insert(begin, (rest_of_cell(n, r)?.end, new_cell(new, *modern_values)));
             continue;
         }
         let mut new_contents = None;
@@ -369,17 +407,15 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
         }
         if old.text_height != new.text_height {
             new_contents = Some(contents_with_height(new_contents.as_deref().unwrap_or(contents), new.text_height));
-            if let Some(format) = format_after(tags, at.end) {
-                let own = with_height(tags.get(format.clone())?, new.text_height);
-                changes.insert(format.start, (format.end, own));
-            }
+            let format = format_in(tags, rest_of_cell(n, r)?)?;
+            let own = with_height(tags.get(format.clone())?, new.text_height);
+            changes.insert(format.start, (format.end, own));
         }
         if let Some(new_contents) = new_contents {
             changes.insert(at.start, (at.end, new_contents));
         }
-        if old.style != new.style
-            && let Some(i) = number_after(tags, at.end, "TABLECELL_BEGIN")
-        {
+        if old.style != new.style {
+            let i = number_in(tags, rest_of_cell(n, r)?, "TABLECELL_BEGIN")?;
             changes.insert(i, (i + 1, vec![raw(90, style_number(&new.style).unwrap_or(0))]));
         }
     }
@@ -392,15 +428,15 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
     for (r, end) in rows.iter().enumerate() {
         if !now.row_in_place(r) {
             // What is after its cells is its own.
-            let begin = tags.get(..*end)?.iter().rposition(|t| is(t, 309, "TABLECELL_END"))? + 1;
+            let begin = last_mark(tags, rest_of_row(r, *end), 309, "TABLECELL_END")? + 1;
             changes.insert(begin, (end + 2, new_row(number(now, r), now.row_heights.get(r)?)));
             continue;
         }
         // Its mark comes after its cells, whose texts can read like it.
-        let Some(begin) = tags.get(..*end)?.iter().rposition(|t| is(t, 1, "TABLEROW_BEGIN")) else { continue };
-        let Some(i) = number_after(tags, begin, "TABLEROW_BEGIN") else { continue };
-        let of_file = tags.get(i).and_then(|t| t.value.trim().parse::<i64>().ok()).is_some_and(|n| n > 3);
+        let i = number_in(tags, rest_of_row(r, *end), "TABLEROW_BEGIN");
+        let of_file = i.and_then(|i| tags.get(i)?.value.trim().parse::<i64>().ok()).is_some_and(|n| n > 3);
         if was.row_style(r) != now.row_style(r) || !of_file && number(was, r) != number(now, r) {
+            let i = i?;
             changes.insert(i, (i + 1, vec![raw(90, number(now, r))]));
         }
     }
@@ -413,7 +449,7 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
         changes.insert(i, (i + 1, vec![raw(340, style.hex())]));
     }
     for (c, end) in columns.iter().enumerate().filter(|(c, _)| !now.column_in_place(*c)) {
-        let begin = tags.get(..*end)?.iter().rposition(|t| is(t, 1, "LINKEDTABLEDATACOLUMN_BEGIN"))?;
+        let begin = last_mark(tags, c.checked_sub(1).and_then(|c| columns.get(c)).copied().unwrap_or(0)..*end, 1, "LINKEDTABLEDATACOLUMN_BEGIN")?;
         changes.insert(begin, (end + 2, new_column(now.col_widths.get(c)?)));
     }
     fields.retain(|h| !shown.contains(h));
@@ -534,16 +570,21 @@ fn style_number(name: &str) -> Option<i64> {
     [CellStyle::TITLE, CellStyle::HEADER, CellStyle::DATA].iter().position(|n| n.eq_ignore_ascii_case(name.trim())).map(|i| i as i64 + 1)
 }
 
-/// The number (90) that comes right after the first `mark` from `from` on.
-fn number_after(tags: &[RawTag], from: usize, mark: &str) -> Option<usize> {
-    let i = from + tags.get(from..)?.iter().position(|t| is(t, 1, mark))? + 1;
-    tags.get(i).filter(|t| t.code == 90).map(|_| i)
+/// The last `mark` of group `code` in `part` of the groups.
+fn last_mark(tags: &[RawTag], part: Range<usize>, code: i32, mark: &str) -> Option<usize> {
+    tags.get(part.clone())?.iter().rposition(|t| is(t, code, mark)).map(|n| part.start + n)
 }
 
-/// The first format from `at` on: that of a cell, after its contents.
-fn format_after(tags: &[RawTag], at: usize) -> Option<Range<usize>> {
-    let start = at + tags.get(at..)?.iter().position(|t| is(t, 1, "TABLEFORMAT_BEGIN"))?;
-    let end = start + tags.get(start..)?.iter().position(|t| is(t, 309, "TABLEFORMAT_END"))?;
+/// The number (90) that comes right after the last `mark` in `part` of the groups.
+fn number_in(tags: &[RawTag], part: Range<usize>, mark: &str) -> Option<usize> {
+    let i = last_mark(tags, part.clone(), 1, mark)? + 1;
+    tags.get(i).filter(|t| i < part.end && t.code == 90).map(|_| i)
+}
+
+/// The first format in `part` of the groups: that of a cell, after its contents.
+fn format_in(tags: &[RawTag], part: Range<usize>) -> Option<Range<usize>> {
+    let start = part.start + tags.get(part.clone())?.iter().position(|t| is(t, 1, "TABLEFORMAT_BEGIN"))?;
+    let end = start + tags.get(start..part.end)?.iter().position(|t| is(t, 309, "TABLEFORMAT_END"))?;
     Some(start..end + 1)
 }
 

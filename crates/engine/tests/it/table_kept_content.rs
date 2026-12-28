@@ -39,7 +39,17 @@ fn session() -> (Session, String) {
         }
     })
     .unwrap();
-    let mut d = again(&d, "table.dxf");
+    let d = with_block(again(&d, "table.dxf"));
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle.hex();
+    let mut s = Session::new();
+    s.open_drawing(d, "table", None);
+    assert_eq!(blocks(&s), Some(vec![4]));
+    (s, h)
+}
+
+/// The drawing with the block DOOR in the first cell with nothing in the content object, saved and
+/// opened again.
+fn with_block(mut d: Drawing) -> Drawing {
     let f = Arc::make_mut(&mut d.foreign);
     let content = f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").expect("a content object");
     let empty = content.tags.iter().position(|t| t.code == 95 && t.value == "0").unwrap();
@@ -57,12 +67,7 @@ fn session() -> (Session, String) {
     ];
     content.tags.splice(empty..=empty, block.map(|(code, v)| RawTag { code, value: v.into() }));
     f.targets.insert(Handle(0xF0002), ("BLOCK_RECORD".into(), "DOOR".into()));
-    let d = again(&d, "table.dxf");
-    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle.hex();
-    let mut s = Session::new();
-    s.open_drawing(d, "table", None);
-    assert_eq!(blocks(&s), Some(vec![4]));
-    (s, h)
+    again(&d, "table.dxf")
 }
 
 /// The cells, row by row, with a block in the content object the drawing is saved with; `None`: it
@@ -266,6 +271,31 @@ fn a_save_that_leaves_out_a_block_of_a_table_says_so() {
     }
     run(&mut s, "table.deleterow", &h, json!({ "row": 1 }));
     assert!(loss_on_save(&s, "plan.dwg").is_empty() && loss_on_save(&s, "plan.dxf").is_empty());
+}
+
+/// Two rows with a block each: without the one, the other's is lost, as many either way.
+#[test]
+fn the_block_of_another_cell_is_another_loss() {
+    use cadcraft_engine::cmd::file::{save_loss, set_dxf_compat_lost, set_table_cells_lost};
+    set_dxf_compat_lost(cadcraft_io::dxf_compat_lost);
+    set_table_cells_lost(cadcraft_io::table_cells_lost);
+    let (s, h) = session();
+    let mut s = {
+        let mut both = Session::new();
+        both.open_drawing(with_block(s.doc().unwrap().clone()), "table", Some("plan.dxf".into()));
+        both
+    };
+    assert_eq!(blocks(&s), Some(vec![4, 7]));
+    let mut without = |row: usize| {
+        run(&mut s, "table.deleterow", &h, json!({ "row": row }));
+        let loss = save_loss(&s).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+        loss
+    };
+    let (first, second) = (without(1), without(2));
+    assert_eq!((first.lost.get("table block"), &first.lost), (Some(&1), &second.lost));
+    assert_ne!(first, second);
+    assert_eq!(first, without(1));
 }
 
 /// The next cell shows what the first of merged cells had when that one's row or column goes.

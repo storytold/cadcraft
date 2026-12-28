@@ -1044,6 +1044,85 @@ fn an_object_with_other_cells_in_its_rows_is_left_out() {
     }
 }
 
+/// Without a mark of the cell or row that changed, the next mark is that of another one: the object
+/// goes and the other cells are not changed.
+#[test]
+fn an_object_without_a_mark_of_what_changed_is_left_out() {
+    // Whether the object is in the file: a broken one is not read either.
+    let written = |d: &Drawing| String::from_utf8(cadcraft_io::write(d, "saved.dxf").unwrap()).unwrap().contains("LINKEDTABLEDATACELL_BEGIN");
+    // The object with a red first cell, without its group `mark` number `nth`.
+    let without = |code: i32, mark: &str, nth: usize| {
+        let mut d = colored(reopened(), "alpha", "1");
+        let f = std::sync::Arc::make_mut(&mut d.foreign);
+        let o = f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap();
+        let at = o.tags.iter().enumerate().filter(|(_, t)| t.code == code && t.value == mark).nth(nth).unwrap().0;
+        o.tags.remove(at);
+        d
+    };
+    let height: fn(&mut Table) = |t| t.cells[0][0].text_height = Some(0.5);
+    let style: fn(&mut Table) = |t| t.cells[0][0].style = "_TITLE".into();
+    let styles: fn(&mut Table) = |t| t.row_styles = vec![String::new(), "Header".into()];
+    let first_row: fn(&mut Table) = |t| t.origin_mut().rows = vec![None, Some(1)];
+    let second_row: fn(&mut Table) = |t| t.origin_mut().rows = vec![Some(0), None];
+    let second_column: fn(&mut Table) = |t| t.origin_mut().columns = vec![Some(0), None];
+    let cases = [
+        ("the end of the first cell, and its height", 309, "TABLECELL_END", 0, height),
+        ("the style of the first cell", 1, "TABLECELL_BEGIN", 0, style),
+        ("the style of the second row", 1, "TABLEROW_BEGIN", 1, styles),
+        ("the end of the first cell, in a new row", 309, "TABLECELL_END", 0, first_row),
+        ("the end of the last cell, in a new row", 309, "TABLECELL_END", 3, second_row),
+        ("the start of the second column, a new one", 1, "LINKEDTABLEDATACOLUMN_BEGIN", 1, second_column),
+    ];
+    for (what, code, mark, nth, change) in cases {
+        let d = without(code, mark, nth);
+        assert!(object(&saved(&d), "TABLECONTENT").is_some(), "{what}: nothing changed");
+        let mut d = d;
+        edit(&mut d, change);
+        let back = saved(&d);
+        assert_eq!(texts(&back), ["alpha", "beta", "gamma", "delta"], "{what}");
+        assert!(!written(&d), "{what}");
+    }
+    // The end of the first cell among the marks of the second.
+    let mut d = without(309, "TABLECELL_END", 0);
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let tags = &mut f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap().tags;
+    let second = tags.iter().enumerate().filter(|(_, t)| t.value == "LINKEDTABLEDATACELL_BEGIN").nth(1).unwrap().0;
+    tags.insert(second + 1, RawTag { code: 309, value: "TABLECELL_END".into() });
+    assert!(written(&d));
+    edit(&mut d, |t| t.origin_mut().columns = vec![None, Some(1)]);
+    assert!(!written(&d));
+}
+
+/// Which cells lose what, by where they were when the table was read.
+#[test]
+fn the_cells_that_lose_a_field_or_block_are_known() {
+    let lost = |d: &Drawing| cadcraft_io::table_cells_lost(d).into_iter().map(|((_, r, c), n)| ((r, c), n)).collect::<Vec<_>>();
+    let mut d = rich();
+    assert!(lost(&d).is_empty());
+    edit(&mut d, |t| {
+        t.origin_mut().rows.insert(0, None);
+        t.row_heights.insert(0, 0.4);
+        t.cells.insert(0, vec![cell(""), cell("")]);
+    });
+    assert_eq!(lost(&d), [((1, 0), (1, 0)), ((1, 1), (0, 1))]);
+    edit(&mut d, |t| t.cells[2][0].text = "NEW".into());
+    assert_eq!(lost(&d), [((1, 1), (0, 1))]);
+}
+
+/// The table can list a field that is another object's.
+#[test]
+fn a_field_of_another_object_stays_when_a_cell_with_it_changes() {
+    let mut d = rich();
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let other = f.objects.iter().find(|o| o.kind == "ACAD_TABLESTYLE" || o.kind == "TABLESTYLE").or(f.objects.first()).unwrap().handle.hex();
+    let field = f.objects.iter_mut().find(|o| o.kind == "FIELD").unwrap();
+    field.tags.iter_mut().find(|t| t.code == 330).unwrap().value = other;
+    edit(&mut d, |t| t.cells[1][0].text = "NEW".into());
+    let back = saved(&d);
+    assert_eq!(contents(&back)[2], ["NEW"]);
+    assert!(object(&back, "FIELD").is_some());
+}
+
 /// What a save says it leaves out is what the file has no more (#5239).
 #[test]
 fn the_fields_and_blocks_a_save_leaves_out_are_counted() {

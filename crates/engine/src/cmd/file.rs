@@ -5,10 +5,11 @@
 mod pgp;
 mod template;
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use cadcraft_doc::read_control::{ReadControl, ReadStage};
-use cadcraft_doc::{Drawing, Format};
+use cadcraft_doc::{Drawing, Format, Handle};
 pub use craft_dxf::Version;
 use serde_json::{Value, json};
 
@@ -262,6 +263,17 @@ static DXF_COMPAT_LOST: OnceLock<DxfCompatLost> = OnceLock::new();
 
 pub fn set_dxf_compat_lost(f: DxfCompatLost) {
     let _ = DXF_COMPAT_LOST.set(f);
+}
+
+/// The cells of tables with a field or block that no file keeps: the table, and the row and column
+/// the cell had when that was read, with the number of its fields and of its blocks (see
+/// `cadcraft_io::table_cells_lost`).
+pub type TableCellsLost = fn(&Drawing) -> BTreeMap<(Handle, usize, usize), (usize, usize)>;
+
+static TABLE_CELLS_LOST: OnceLock<TableCellsLost> = OnceLock::new();
+
+pub fn set_table_cells_lost(f: TableCellsLost) {
+    let _ = TABLE_CELLS_LOST.set(f);
 }
 
 /// Writes a drawing as a DXF to recover it from after a crash (see `cadcraft_io::write_recovery`).
@@ -1547,13 +1559,20 @@ pub struct SaveLoss {
     /// the same.
     pub version: Version,
     pub lost: std::collections::BTreeMap<String, usize>,
+    /// The cells of tables that lose something, each with how many fields and blocks: another cell
+    /// can lose as much.
+    pub cells: BTreeMap<(Handle, usize, usize), (usize, usize)>,
 }
 
 /// What QSAVE of the active drawing would leave out now, `lost` being empty when nothing; `None`
 /// when the drawing has no file.
 pub fn save_loss(s: &Session) -> Option<SaveLoss> {
-    let path = s.try_state()?.path.clone()?;
-    Some(SaveLoss { version: drawing_version(s, &path), lost: loss_on_save(s, &path), path })
+    let st = s.try_state()?;
+    let path = st.path.clone()?;
+    let lost = loss_on_save(s, &path);
+    let of_tables = lost.keys().any(|kind| in_table(kind));
+    let cells = TABLE_CELLS_LOST.get().filter(|_| of_tables).map(|f| f(st.drawing())).unwrap_or_default();
+    Some(SaveLoss { version: drawing_version(s, &path), lost, cells, path })
 }
 
 /// What saving the active drawing to `path` would leave out, before anything is written: empty
