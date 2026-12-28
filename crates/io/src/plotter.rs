@@ -171,8 +171,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8
         lineweights,
         plot_style_table: table,
         // Fitted to the extents, the scale is only known once the list is built: see `fitted_pens`.
-        // An SVG's pens stay 1:1.
-        plot_scale: if of_svg || (fit && window.is_none()) { 1.0 } else { est },
+        plot_scale: if fit && window.is_none() { 1.0 } else { est },
         // Relative point sizes follow the window in an SVG.
         view_height: window.filter(|_| of_svg).map_or(0.0, |w| w.height()),
         transparency,
@@ -280,6 +279,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         view_height,
         lineweights,
         plot_style_table: table,
+        plot_scale: est,
         transparency,
         ..cadcraft_render::Options::default()
     };
@@ -962,35 +962,42 @@ mod tests {
         assert!(!inked(&png, 120.0, 180.0, 135.0), "the line above the window is clipped away");
     }
 
+    /// A 100 x 60 saved window of a layout with two red lines, square-ended and 1 mm wide by the plot
+    /// style table: one drawn on the layout, one seen 1:1 through a viewport over the window's top.
+    fn pens_drawing(scale: f64, fit: bool) -> Drawing {
+        use cadcraft_doc::{EndStyle, PlotStyle, PlotStyleTable, Viewport};
+        let mut d = saved_drawing([0.0, 0.0, 100.0, 60.0], scale, fit);
+        let pens = |i| (i == 1).then(|| PlotStyle { lineweight: Some(100), end: EndStyle::Square, ..PlotStyle::default() });
+        d.plot_style_tables.push(PlotStyleTable::color_dependent("pens.ctb", "", pens));
+        let page = &mut d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page;
+        page.plot_style_table = "pens.ctb".into();
+        page.lineweights = true;
+        let sp = Space::Paper("L1".into());
+        let red = || Common { color: cadcraft_color::Color::Index(1), ..Default::default() };
+        let line = |y| EntityKind::Line(Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(60.0, y, 0.0) });
+        d.add(&sp, red(), line(10.0)).unwrap();
+        d.add(&Space::Model, red(), line(50.0)).unwrap();
+        let vp = Viewport {
+            center: Vec3::new(40.0, 50.0, 0.0),
+            width: 60.0,
+            height: 10.0,
+            view_center: Vec2::new(40.0, 50.0),
+            view_height: 10.0,
+            id: 2,
+            ..Viewport::default()
+        };
+        d.add(&sp, Common::default(), EntityKind::Viewport(vp)).unwrap();
+        d
+    }
+
     /// A plot style's pen keeps its width on paper whatever scale the layout's window is plotted
     /// at, for a line drawn on the layout and one seen through a viewport: both square-ended 1 mm
     /// lines are as thick at 2:1 as at 1:1, not twice as thick.
     #[test]
     fn a_layouts_pens_keep_their_paper_width_at_any_plot_scale() {
-        use cadcraft_doc::{EndStyle, PlotStyle, PlotStyleTable, Viewport};
         let thickness_px = |scale: f64| {
-            let mut d = saved_drawing([0.0, 0.0, 100.0, 60.0], scale, false);
-            let pens = |i| (i == 1).then(|| PlotStyle { lineweight: Some(100), end: EndStyle::Square, ..PlotStyle::default() });
-            d.plot_style_tables.push(PlotStyleTable::color_dependent("pens.ctb", "", pens));
-            let page = &mut d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page;
-            page.plot_style_table = "pens.ctb".into();
-            page.lineweights = true;
+            let d = pens_drawing(scale, false);
             let sp = Space::Paper("L1".into());
-            let red = || Common { color: cadcraft_color::Color::Index(1), ..Default::default() };
-            let line = |y| EntityKind::Line(Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(60.0, y, 0.0) });
-            d.add(&sp, red(), line(10.0)).unwrap();
-            // The model line shows 1:1 through a viewport over the top of the window.
-            d.add(&Space::Model, red(), line(50.0)).unwrap();
-            let vp = Viewport {
-                center: Vec3::new(40.0, 50.0, 0.0),
-                width: 60.0,
-                height: 10.0,
-                view_center: Vec2::new(40.0, 50.0),
-                view_height: 10.0,
-                id: 2,
-                ..Viewport::default()
-            };
-            d.add(&sp, Common::default(), EntityKind::Viewport(vp)).unwrap();
             let png = plot(&d, &sp, &json!({"output": "png", "resolution": 300})).unwrap();
             let pm = tiny_skia::Pixmap::decode_png(&png).unwrap();
             let is_red = |c, r| pm.pixel(c, r).is_some_and(|p| p.red() > 200 && p.green() < 80);
@@ -1001,6 +1008,35 @@ mod tests {
         let (one, two) = (thickness_px(1.0), thickness_px(2.0));
         assert!(one.0 > 0 && one.1 > 0, "both lines are plotted: {one:?}");
         assert!(one.0.abs_diff(two.0) <= 2 && one.1.abs_diff(two.1) <= 2, "{one:?} px at 1:1, {two:?} px at 2:1");
+    }
+
+    /// So does an SVG plot of the window, at a set scale and fitted.
+    #[test]
+    fn svg_keeps_a_layouts_pen_widths_at_any_plot_scale() {
+        for (scale, fit) in [(1.0, false), (2.0, false), (1.0, true)] {
+            let mut d = pens_drawing(scale, fit);
+            // An SVG draws a layout's plot styles only with this on.
+            d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.show_plot_styles = true;
+            let svg = String::from_utf8(plot(&d, &Space::Paper("L1".into()), &json!({"output": "svg"})).unwrap()).unwrap();
+            let mm = 210.0 / view_box(&svg)[3];
+            // Each line is an outline: its height is the pen's width.
+            let widths: Vec<f64> = svg
+                .split("<path")
+                .skip(1)
+                .filter(|tag| tag.contains("#ff0000"))
+                .map(|tag| {
+                    let path = tag.split(" d=\"").nth(1).unwrap().split('"').next().unwrap();
+                    let ys = path.split(['M', 'L', 'Z']).filter_map(|p| p.split_once(' ')?.1.parse::<f64>().ok());
+                    let (lo, hi) = ys.fold((f64::MAX, f64::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+                    (hi - lo) * mm
+                })
+                .collect();
+            assert!(widths.len() == 2 && widths.iter().all(|w| (w - 1.0).abs() < 1e-3), "scale {scale}, fit {fit}: {widths:?} mm");
+            // Its preview draws the same pens.
+            let png = |more: Value| plot(&d, &Space::Paper("L1".into()), &more).unwrap();
+            let preview = png(json!({"output": "png", "resolution": 100, "previewOf": "svg"}));
+            assert!(preview == png(json!({"output": "png", "resolution": 100})), "scale {scale}, fit {fit}: the preview's pens differ");
+        }
     }
 
     /// A layout fitted to its extents has no scale until it is built, and its pens still keep
