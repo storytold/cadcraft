@@ -41,4 +41,6 @@ pub struct ArrayLive {
     /// Polar only: the angle between items, degrees, derived from items and fill.
     /// `None` for Rectangular.
     pub between: Option<f64>,
+    /// True when the live array is an existing array being edited (ARRAYEDIT), not a new one.
+    pub edit: bool,
 }

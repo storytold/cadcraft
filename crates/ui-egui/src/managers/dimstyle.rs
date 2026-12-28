@@ -7,7 +7,7 @@
 use std::hash::{Hash, Hasher};
 
 use cadcraft_engine::doc::{DimStyle, Drawing, EntityKind};
-use cadcraft_engine::properties::{DIM_PROPS, DimProp, DimPropKind, dim_value, join_post, split_post};
+use cadcraft_engine::properties::{DIM_PROPS, DimProp, DimPropKind, dim_options, dim_value, join_post, split_post};
 use egui::{RichText, vec2};
 use serde_json::{Map, Value, json};
 
@@ -413,12 +413,12 @@ fn description(d: &Drawing, selected: &str, current: &str, overrides: &Map<Strin
     parts.join(" + ")
 }
 
-/// `p` of a style's `values` as the dialog shows it: a choice's label (a precision as 0.00, an
-/// arrowhead by name), a color's name, Yes or No.
+/// `p` of a style's `values` as the dialog shows it: a choice's label (a precision formatted for
+/// its unit type, an arrowhead by name), a color's name, Yes or No.
 fn shown(p: &DimProp, values: &Value) -> String {
     let v = dim_value(p, values);
-    if let Some(o) = p.kind.options().into_iter().find(|o| o.value == v) {
-        return crate::i18n::t(&o.label).to_string();
+    if let Some(o) = dim_options(p, values).into_iter().find(|o| o.value == v) {
+        return if p.kind == DimPropKind::Precision { o.label } else { crate::i18n::t(&o.label).to_string() };
     }
     match v {
         Value::String(s) => crate::i18n::t(&s).to_string(),
@@ -653,6 +653,10 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
                 );
                 combo(ui, egui::Id::unique(id), &cur, names)
             }
+            DimPropKind::Precision => {
+                let options = dim_options(p, &Value::Object(st.values.clone())).into_iter().map(|o| (o.value, o.label)).collect();
+                combo(ui, egui::Id::unique(id), &cur, options)
+            }
             _ => {
                 let options = p.kind.options().into_iter().map(|o| (o.value, crate::i18n::t(&o.label).to_string())).collect();
                 combo(ui, egui::Id::unique(id), &cur, options)
@@ -753,35 +757,13 @@ fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, o
 /// Sample dimensions drawn with `style`: a plate with a hole and a slanted edge, dimensioned
 /// linear, aligned, angular and diameter, sized to the style's text.
 fn preview(ui: &mut egui::Ui, d: &Drawing, style: &DimStyle, size: egui::Vec2) {
-    let (w, h) = (size.x.max(16.0) as u32, size.y.max(16.0) as u32);
     let mut hasher = std::hash::DefaultHasher::new();
     serde_json::to_string(style).unwrap_or_default().hash(&mut hasher);
     serde_json::to_string(&d.text_styles).unwrap_or_default().hash(&mut hasher);
-    // The drawing area's color, as the theme and the user's model background give it.
-    let bg = Tokens::get().canvas;
-    (w, h, bg.to_array()).hash(&mut hasher);
-    let key = hasher.finish();
-    let id = egui::Id::unique(("dimstyle_preview", size.x as u32, size.y as u32));
-    let cached = ui.data(|m| m.get_temp::<(u64, egui::TextureHandle)>(id)).filter(|(k, _)| *k == key).map(|(_, t)| t);
-    let tex = match cached {
-        Some(t) => Some(t),
-        None => sample(d, style, w, h, bg).map(|img| {
-            let t = ui.ctx().load_texture("dimstyle_preview", img, egui::TextureOptions::LINEAR);
-            ui.data_mut(|m| m.insert_temp(id, (key, t.clone())));
-            t
-        }),
-    };
-    match tex {
-        Some(t) => {
-            ui.image((t.id(), size));
-        }
-        None => {
-            ui.allocate_space(size);
-        }
-    }
+    super::sample_picture(ui, "dimstyle_preview", hasher.finish(), size, || sample(d, style));
 }
 
-fn sample(d: &Drawing, style: &DimStyle, w: u32, h: u32, bg: egui::Color32) -> Option<egui::ColorImage> {
+fn sample(d: &Drawing, style: &DimStyle) -> Option<cadcraft_engine::Session> {
     let mut s = cadcraft_engine::Session::new();
     {
         let doc = s.doc_mut().ok()?;
@@ -804,15 +786,5 @@ fn sample(d: &Drawing, style: &DimStyle, w: u32, h: u32, bg: egui::Color32) -> O
     run(&mut s, "dimaligned", json!({ "p1": [l, ht * 0.6], "p2": [l * 0.7, ht], "at": [l + 1.5 * u, ht + 1.5 * u] }));
     run(&mut s, "dimangular", json!({ "vertex": [l * 0.7, ht], "p1": [0, ht], "p2": [l, ht * 0.6], "at": [l * 0.55, ht * 0.8] }));
     run(&mut s, "dimdiameter", json!({ "handle": circle, "at": [l * 0.55, ht * 0.22] }));
-    let doc = s.doc().ok()?;
-    let list = cadcraft_engine::render::build(doc, &cadcraft_engine::doc::Space::Model, &cadcraft_engine::render::Options::default());
-    let view = cadcraft_engine::render::raster::View::fit(&list.bounds, w, h, 0.06);
-    let background = cadcraft_color::Rgb(bg.r(), bg.g(), bg.b());
-    let png = cadcraft_engine::render::raster::render_png(
-        &list,
-        &view,
-        &cadcraft_engine::render::raster::RasterOptions { background, ..Default::default() },
-    )?;
-    let img = image::load_from_memory(&png).ok()?.to_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
+    Some(s)
 }

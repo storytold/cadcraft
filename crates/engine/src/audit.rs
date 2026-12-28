@@ -92,7 +92,9 @@ impl Report {
 
 /// Audit `d` without changing it.
 pub fn check(d: &Drawing) -> Report {
+    // The copy is thrown away: the handles its repair takes must not move `d`'s floor.
     let mut copy = d.clone();
+    copy.detach_floor();
     Report { issues: repair(&mut copy), fixed: false }
 }
 
@@ -114,6 +116,7 @@ impl Loc {
         match self {
             Loc::Model => "Model".into(),
             Loc::Layout(i) => format!("layout {}", d.layouts.get(*i).map(|l| l.name.as_str()).unwrap_or("?")),
+            Loc::Block(n) if n == crate::blockedit::OUTSIDE => "Model outside the Block Editor".into(),
             Loc::Block(n) => format!("block {n}"),
         }
     }

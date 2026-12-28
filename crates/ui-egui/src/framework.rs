@@ -121,10 +121,14 @@ impl CadApp {
             match fired.command.id.as_str() {
                 id if id == EditCommands::Copy.id() => self.fired_edits.push(egui::Event::Copy),
                 id if id == EditCommands::Cut.id() => self.fired_edits.push(egui::Event::Cut),
-                // A paste with no text (an empty or image clipboard) sends no event in the main window either.
+                // What the paste delivered: its text, or its picture when the clipboard holds one and no text (the
+                // main window gets `PasteImage` then). A paste with neither sends no event, as in the main window.
                 id if id == EditCommands::Paste.id() => {
-                    if let Some(text) = fired.pasted.as_ref().and_then(|content| content.text.as_deref()) {
+                    let content = fired.pasted.as_ref();
+                    if let Some(text) = content.and_then(|content| content.text.as_deref()) {
                         self.fired_edits.push(egui::Event::Paste(text.to_string()));
+                    } else if let Some(image) = content.and_then(|content| content.image.as_ref()) {
+                        self.fired_edits.push(egui::Event::PasteImage(image.clone()));
                     }
                 }
                 _ => {}
@@ -225,6 +229,13 @@ pub(crate) fn widget_has_keyboard(ctx: &egui::Context) -> bool {
 /// otherwise the window's cancel, which the runtime routes to no component. Leaves it for later readers.
 pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.key_pressed(egui::Key::Escape)) || window_cancel_pending(ctx)
+}
+
+/// Take this pass's Escape, egui's key and the window's cancel, so that no later reader acts on it.
+pub(crate) fn take_escape(ctx: &egui::Context) -> bool {
+    let key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let cancel = with_window_intents(ctx, false, |intents| intents.take(Intent::Cancel));
+    key || cancel
 }
 
 /// Whether the window's cancel (an Escape while nothing has framework focus) is there and untaken.

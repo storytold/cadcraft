@@ -12,7 +12,9 @@ use cadcraft_doc::{Orientation, PageSetup, PlotOutput, PlotterConfig, Space};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Map, Value, json};
 
-use super::super::plotters::{device_names, device_paper, find_device, landscape_margins, path_refusal, plot_options, portrait_margins};
+use super::super::plotters::{
+    custom_paper, device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
+};
 use super::prompts::current_layout;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -108,8 +110,9 @@ enum Area {
     Limits,
     /// A layout's sheet.
     Layout,
-    /// A rectangle of model space, by two corners.
-    Window(Vec2, Vec2),
+    /// A rectangle of model space, by two corners, square to a view turned by this twist
+    /// (degrees).
+    Window(Vec2, Vec2, f64),
 }
 
 /// A plot scale as answered.
@@ -126,7 +129,7 @@ enum Scale {
 enum Offset {
     /// Centred on the printable area.
     Center,
-    /// From the printable area's lower left corner, in the answered paper units.
+    /// From the sheet corner for Layout, otherwise the printable corner, in the answered paper units.
     At(f64, f64),
 }
 
@@ -326,9 +329,22 @@ impl PlotM {
         find_device(&self.device_name(s))
     }
 
-    /// The paper Enter takes: the page setup's while the device has it, else the device's
-    /// default paper; without a device, the page setup's.
+    /// Whether the layout keeps a sheet of the user's own size on the device answered (#4080): a
+    /// device that writes a file keeps it unless a paper is named, as a page setup does when it
+    /// changes device.
+    fn keeps_custom(&self, s: &Session) -> bool {
+        match (self.page(s), self.device(s)) {
+            (Some(p), Some(d)) => self.a.paper.is_none() && !d.system && custom_paper(find_device(&p.device).as_ref(), &p),
+            _ => false,
+        }
+    }
+
+    /// The paper Enter takes: the page setup's while the device has it (or keeps its own size),
+    /// else the device's default paper; without a device, the page setup's.
     fn default_paper(&self, s: &Session) -> Option<String> {
+        if self.keeps_custom(s) {
+            return self.page(s).map(|p| p.paper);
+        }
         match (self.device(s), self.page(s)) {
             (Some(d), Some(p)) => device_paper(&d, &p.paper).or_else(|| d.default_paper()).map(|pp| pp.name.clone()),
             (Some(d), None) => d.default_paper().map(|pp| pp.name.clone()),
@@ -346,6 +362,9 @@ impl PlotM {
     /// the page has: a page setup that changes device takes the new device's paper of that name,
     /// so a plot must take it too.
     fn device_replaces_paper(&self, s: &Session, page: &PageSetup) -> bool {
+        if self.keeps_custom(s) {
+            return false;
+        }
         let Some(dev) = self.device(s).filter(|d| !page.device.eq_ignore_ascii_case(&d.name)) else { return false };
         let Some(paper) = device_paper(&dev, &page.paper) else { return false };
         // The page's margins are on the sheet as it lies; the paper's on its portrait sheet.
@@ -419,7 +438,7 @@ impl PlotM {
         }
         let of = |d: &PlotterConfig| d.orientation == Orientation::Landscape;
         match (self.page(s), self.device(s)) {
-            (Some(p), Some(d)) if !p.device.eq_ignore_ascii_case(&d.name) => of(&d),
+            (Some(p), Some(d)) if !p.device.eq_ignore_ascii_case(&d.name) && !self.keeps_custom(s) => of(&d),
             (Some(p), _) => p.landscape,
             (None, Some(d)) => of(&d),
             (None, None) => false,
@@ -452,18 +471,83 @@ impl PlotM {
         !self.on_layout(s) && self.device(s).is_some_and(|d| d.output == PlotOutput::Svg)
     }
 
-    /// The offset: answered, else none (centred where only that is available).
+    /// Whether the plot is of a layout's stored window or extents, which sit on the sheet by the
+    /// page setup's centring and plot offset (#3821).
+    fn places_stored_area(&self, s: &Session) -> bool {
+        // Choosing Layout replaces the stored window or extents.
+        if !self.on_layout(s) || self.a.area == Some(Area::Layout) {
+            return false;
+        }
+        if self.form == Form::PageSetup {
+            // The stored placement is edited whatever device the page is set for.
+            return self.page(s).is_some_and(|p| {
+                let saved = cadcraft_render::paper::saved_plot(&p);
+                saved.window.is_some() || saved.extents
+            });
+        }
+        matches!(self.plotted_area(s), "Window" | "Extents")
+    }
+
+    /// Only -PAGESETUP can change a whole sheet's offset, including when switching to Layout.
+    fn edits_layout_offset(&self, s: &Session) -> bool {
+        self.form == Form::PageSetup && (self.a.area == Some(Area::Layout) || self.stored_area(s) == "layout")
+    }
+
+    /// The offset to store or print, in the units shown at the prompt.
     fn offset(&self, s: &Session) -> Offset {
-        self.a.offset.unwrap_or(if self.center_only(s) { Offset::Center } else { Offset::At(0.0, 0.0) })
+        if let Some(o) = self.a.offset {
+            return o;
+        }
+        if self.center_only(s) {
+            return Offset::Center;
+        }
+        let placed = self.places_stored_area(s);
+        if let Some(p) = self.page(s) {
+            let sheet = p.plot_area.eq_ignore_ascii_case("layout") && self.scale(s) != Scale::Fit && self.extension(s) != "svg";
+            if !placed && !sheet && !self.edits_layout_offset(s) {
+                return Offset::At(0.0, 0.0);
+            }
+            let unit = self.unit_mm(s);
+            // A stored pair the plots refuse (a value not finite or past the limit) counts as none.
+            let valid = p.plot_offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_OFFSET_MM);
+            let [x, y] = if valid { p.plot_offset.map(|v| v / unit) } else { [0.0; 2] };
+            return if placed && p.center { Offset::Center } else { Offset::At(x, y) };
+        }
+        Offset::At(0.0, 0.0)
+    }
+
+    /// The `plot` / `pagesetup` parameters of an answered offset on a layout's stored area: its
+    /// centring, and its plot offset in millimetres when not centred. Empty when not answered.
+    fn placement_params(&self, s: &Session, offset_key: &str) -> Vec<(&'static str, Value)> {
+        if !self.places_stored_area(s) {
+            return Vec::new();
+        }
+        match self.a.offset {
+            Some(Offset::Center) => vec![("center", json!(true))],
+            Some(Offset::At(x, y)) => {
+                let unit = self.unit_mm(s);
+                vec![("center", json!(false)), (if offset_key == "offset" { "offset" } else { "plotOffset" }, json!([x * unit, y * unit]))]
+            }
+            None => Vec::new(),
+        }
     }
 
     /// The area a plot of the layout covers, as its keyword: the plot window its page setup
-    /// stores when that is a real one and the device places it, else its sheet. Another stored
-    /// area (extents, display, limits) changes nothing in a plot.
+    /// stores when that is a real one, its extents when that is what it stores and the device
+    /// places them (#3821), else its sheet. Another stored area (display, limits) changes nothing
+    /// in a plot.
     fn plotted_area(&self, s: &Session) -> &'static str {
         let window = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).window.is_some());
-        // An SVG plot of a layout shows its whole sheet.
-        if window && self.device(s).is_none_or(|d| d.output != PlotOutput::Svg) { "Window" } else { "Layout" }
+        let extents = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).extents);
+        // An SVG plot of a layout places its saved window, but shows the whole sheet for saved extents.
+        let svg = self.device(s).is_some_and(|d| d.output == PlotOutput::Svg);
+        if window {
+            "Window"
+        } else if extents && !svg {
+            "Extents"
+        } else {
+            "Layout"
+        }
     }
 
     /// Whether lineweights are plotted: answered, else the page setup's, else yes.
@@ -554,7 +638,8 @@ impl PlotM {
         if !(w.min.is_finite() && w.max.is_finite() && w.width() > 1e-9 && w.height() > 1e-9) {
             return Err(refuse(format!("View \"{}\" has no area.", v.name)));
         }
-        Ok(Area::Window(w.min, w.max))
+        // A named view is its own rectangle, whatever twist the screen has now.
+        Ok(Area::Window(w.min, w.max, 0.0))
     }
 
     /// The question after the one just answered; `None` after the last one.
@@ -564,6 +649,8 @@ impl PlotM {
             Ask::Detailed => Ask::Layout,
             Ask::Layout if plot && !self.detailed => Ask::SetupName,
             Ask::Layout | Ask::SetupName => Ask::Device,
+            // A system printer prints: there is no file to name.
+            Ask::Device if plot && !self.detailed && self.printer(s) => Ask::Save,
             Ask::Device if plot && !self.detailed => Ask::File,
             Ask::Device => Ask::Paper,
             Ask::Paper => Ask::Units,
@@ -580,6 +667,7 @@ impl PlotM {
             Ask::Lineweights => Ask::Shade,
             Ask::ScaleLineweights => Ask::PaperSpaceFirst,
             Ask::PaperSpaceFirst => Ask::HidePaperSpace,
+            Ask::HidePaperSpace | Ask::Shade if plot && self.printer(s) => Ask::Save,
             Ask::HidePaperSpace | Ask::Shade if plot => Ask::File,
             Ask::HidePaperSpace | Ask::Shade => return None,
             Ask::File => Ask::Save,
@@ -617,6 +705,16 @@ impl PlotM {
         if self.a.area == Some(Area::Layout) {
             o.insert("plotArea".into(), json!("layout"));
         }
+        // A sheet keeps its centre flag. Only Window and Extents use it.
+        if self.edits_layout_offset(s)
+            && let Some(Offset::At(x, y)) = self.a.offset
+        {
+            let unit = self.unit_mm(s);
+            o.insert("plotOffset".into(), json!([x * unit, y * unit]));
+        }
+        for (k, v) in self.placement_params(s, "plotOffset") {
+            o.insert(k.into(), v);
+        }
         match self.scale(s) {
             Scale::Fit => {
                 o.insert("scaleToFit".into(), json!(true));
@@ -644,7 +742,9 @@ impl PlotM {
         let mut o = Map::new();
         o.insert("layout".into(), json!(self.tab(s).unwrap_or_else(|| MODEL.into())));
         o.insert("device".into(), json!(self.device_name(s)));
-        o.insert("path".into(), json!(self.a.path.clone().unwrap_or_else(|| self.default_path(s))));
+        if !self.printer(s) {
+            o.insert("path".into(), json!(self.a.path.clone().unwrap_or_else(|| self.default_path(s))));
+        }
         if !self.detailed {
             return Value::Object(o);
         }
@@ -660,7 +760,10 @@ impl PlotM {
             let (area, window) = match self.a.area.unwrap_or(Area::Display) {
                 Area::Extents => ("extents", None),
                 Area::Limits => ("limits", None),
-                Area::Window(a, b) => ("window", Some(json!([[a.x, a.y], [b.x, b.y]]))),
+                Area::Window(a, b, twist) => {
+                    o.insert("twist".into(), json!(twist));
+                    ("window", Some(json!([[a.x, a.y], [b.x, b.y]])))
+                }
                 Area::Display | Area::Layout => ("display", None),
             };
             o.insert("plotArea".into(), json!(area));
@@ -676,6 +779,11 @@ impl PlotM {
                     o.insert("offset".into(), json!([x * unit, y * unit]));
                 }
             }
+        } else {
+            // Only Window and Extents accept a one-off placement.
+            for (k, v) in self.placement_params(s, "offset") {
+                o.insert(k.into(), v);
+            }
         }
         o.insert("fit".into(), json!(self.scale(s) == Scale::Fit));
         if self.a.styles == Some(false) {
@@ -687,8 +795,14 @@ impl PlotM {
         Value::Object(o)
     }
 
-    /// Plot with the answers through the `plot` command's body; returns the file written.
-    fn run_plot(&self, s: &mut Session) -> Result<String> {
+    /// Whether the output device is a system printer: the plot is printed, not written to a file.
+    fn printer(&self, s: &Session) -> bool {
+        self.device(s).is_some_and(|d| d.system)
+    }
+
+    /// Plot with the answers through the `plot` command's body; returns what it did, as the
+    /// command says: the job a system printer was sent, or the file written.
+    fn run_plot(&self, s: &mut Session, tab: &str) -> Result<String> {
         let params = self.plot_params(s);
         let mut opts = plot_options(s, &params, "plot")?;
         // The plotter's scale is in the sheet's own units per drawing unit: a layout's paper
@@ -706,15 +820,18 @@ impl PlotM {
             }
         }
         let r = super::run_plot(s, &opts, "plot")?;
-        Ok(r.get("path").and_then(Value::as_str).unwrap_or_default().to_string())
+        if let (Some(printer), Some(job)) = (r.get("printer").and_then(Value::as_str), r.get("job").and_then(Value::as_str)) {
+            return Ok(format!("Sent {tab} to {printer} (job {job})"));
+        }
+        Ok(format!("Plotted {tab} to {}", r.get("path").and_then(Value::as_str).unwrap_or_default()))
     }
 
     /// Every question is answered: plot, store, or both. A plot that fails stores nothing.
     fn finish(&self, s: &mut Session) -> Result<Step> {
         let tab = self.tab(s).unwrap_or_else(|| MODEL.into());
         if self.form == Form::Plot && self.proceed {
-            match self.run_plot(s) {
-                Ok(path) => s.echo(format!("Plotted {tab} to {path}")),
+            match self.run_plot(s, &tab) {
+                Ok(done) => s.echo(done),
                 Err(e) => {
                     s.echo(told(e));
                     return Ok(Step::Done);
@@ -722,9 +839,13 @@ impl PlotM {
             }
         }
         if self.form == Form::PageSetup || self.a.save {
-            match super::run_pagesetup(s, &self.setup_params(s)) {
-                Ok(_) => s.echo(format!("Page setup of layout \"{tab}\" saved.")),
-                Err(e) => s.echo(told(e)),
+            if let Some(why) = super::super::blocks::bedit::refused_layout_edit_in_editor(s) {
+                s.echo(why);
+            } else {
+                match super::run_pagesetup(s, &self.setup_params(s)) {
+                    Ok(_) => s.echo(format!("Page setup of layout \"{tab}\" saved.")),
+                    Err(e) => s.echo(told(e)),
+                }
             }
         }
         Ok(Step::Done)
@@ -803,7 +924,8 @@ impl Interactive for PlotM {
                     Offset::At(x, y) => format!("{},{}", number_text(x), number_text(y)),
                 };
                 let p = Prompt::new(format!("Enter plot offset in {units} (x,y)"), VALUE).default(default);
-                if layout { p } else { p.kw(&["Center"]) }
+                // Only a window or extents can be centred on a layout.
+                if layout && !self.places_stored_area(s) { p } else { p.kw(&["Center"]) }
             }
             Ask::Styles => yes_no_q("Plot with plot styles?", true),
             Ask::Table => {
@@ -856,10 +978,13 @@ impl Interactive for PlotM {
                     }
                     Some(t) if t.eq_ignore_ascii_case(NO_DEVICE) => self.a.device = Some(NO_DEVICE.into()),
                     Some(t) => {
-                        let d = find_device(t).ok_or_else(|| refuse(format!("No output device named \"{t}\" (enter ? for a list).")))?;
+                        let d = named_device(t).ok_or_else(|| refuse(format!("No output device named \"{t}\" (enter ? for a list).")))?;
                         self.a.device = Some(d.name);
                     }
-                    None => {}
+                    // The layout's device: a printer it names is waited for, as a typed one is.
+                    None => {
+                        let _ = named_device(&self.device_name(s));
+                    }
                 }
                 // A plot needs a device; a page setup may have none.
                 if self.form == Form::Plot && self.device(s).is_none() {
@@ -896,7 +1021,11 @@ impl Interactive for PlotM {
                 if let Some(k) = keyword(&i)? {
                     let plotted = self.plotted_area(s);
                     if k != plotted {
-                        let what = if plotted == "Window" { "stored plot window" } else { "sheet" };
+                        let what = match plotted {
+                            "Window" => "stored plot window",
+                            "Extents" => "stored plot extents",
+                            _ => "sheet",
+                        };
                         return Err(refuse(format!("This layout plots its {what}: no other plot area is available for a layout yet.")));
                     }
                     if k == "Layout" {
@@ -941,11 +1070,12 @@ impl Interactive for PlotM {
                 return Ok(Step::Continue);
             }
             Ask::WindowSecond(a) => {
-                let w = Bounds2::new(a, point(&i)?);
-                if !(w.width() > 1e-9 && w.height() > 1e-9) {
-                    return Err(refuse("The window needs a width and a height."));
-                }
-                self.a.area = Some(Area::Window(w.min, w.max));
+                // The picked corners and the twist of the view they were picked in, kept as they
+                // are: the window is square to that view, and `plot` rules on its area (#3401).
+                let (b, twist) = (point(&i)?, crate::cmd::plotters::screen_twist(s).to_degrees());
+                let window = json!({ "plotArea": "window", "window": [[a.x, a.y], [b.x, b.y]], "twist": twist });
+                super::plot_window(s, &window, "plot", &Space::Model).map_err(|_| refuse("The window needs a width and a height."))?;
+                self.a.area = Some(Area::Window(a, b, twist));
             }
             Ask::View => {
                 let name = text.ok_or_else(|| refuse("Requires a view name."))?;
@@ -968,11 +1098,18 @@ impl Interactive for PlotM {
                     if self.center_only(s) {
                         return Err(refuse("An SVG plot of model space keeps its extents view: only Center is available."));
                     }
-                    if self.on_layout(s) && (x != 0.0 || y != 0.0) {
-                        return Err(refuse("A layout plots its sheet in place: only the offset 0,0 is available."));
-                    }
                     let unit = self.unit_mm(s);
-                    if (x * unit).abs() > MAX_OFFSET_MM || (y * unit).abs() > MAX_OFFSET_MM {
+                    if self.on_layout(s)
+                        && !self.places_stored_area(s)
+                        && !self.edits_layout_offset(s)
+                        && let Offset::At(a, b) = self.offset(s)
+                    {
+                        // The displayed value can be rounded, especially in inches. Keep the exact stored pair.
+                        let same = |v, saved| v == saved || number_text(saved).parse::<f64>() == Ok(v);
+                        if !same(x, a) || !same(y, b) {
+                            return Err(refuse(format!("This sheet can only plot at the offset {},{}.", number_text(a), number_text(b))));
+                        }
+                    } else if (x * unit).abs() > MAX_OFFSET_MM || (y * unit).abs() > MAX_OFFSET_MM {
                         return Err(refuse("The offset is too large."));
                     }
                     self.a.offset = Some(Offset::At(x, y));
@@ -1034,6 +1171,9 @@ impl Interactive for PlotM {
                 let save = yes_no(&i, false)?;
                 if save && !self.on_layout(s) {
                     return Err(refuse("Model space page setups are not stored yet."));
+                }
+                if save && let Some(why) = super::super::blocks::bedit::refused_layout_edit_in_editor(s) {
+                    return Err(refuse(why));
                 }
                 self.a.save = save;
             }

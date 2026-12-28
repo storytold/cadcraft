@@ -198,14 +198,12 @@ fn drawing_action(app: &mut CadApp, ctx: &egui::Context, op: &str, index: usize)
 }
 
 /// Give the running command a keyword, then type `text` (a name; the prompt takes it whole).
-fn keyword_then(app: &mut CadApp, keyword: &str, text: Option<&str>) {
+fn keyword_then(app: &mut CadApp, keyword: &str, text: &str) {
     if let Err(e) = app.session.input(Input::Keyword(keyword.into())) {
         app.session.echo(e.to_string());
         return;
     }
-    if let Some(t) = text {
-        app.cmdline(t);
-    }
+    app.cmdline(text);
 }
 
 /// A new layout from the menu's "New Layout from Area...": the next free name is taken, then the
@@ -239,17 +237,18 @@ fn layout_action(app: &mut CadApp, op: &str, name: &str) {
             let _ = app.run("layout.set", json!({ "name": name }));
             activate(app, op);
         }
-        // LAYOUT's options, as typed: Template asks for the file, Rename and Copy for the new name.
-        "template" | "delete" | "rename" | "copy" => {
+        // Asks for the file, then which of its layouts when it has several.
+        "template" => activate(app, "layout.template"),
+        // LAYOUT's options, as typed: Rename and Copy ask for the new name.
+        "delete" | "rename" | "copy" => {
             activate(app, "layout");
             if app.session.running.as_ref().is_some_and(|r| r.id == "layout") {
                 let keyword = match op {
-                    "template" => "Template",
                     "delete" => "Delete",
                     "rename" => "Rename",
                     _ => "Copy",
                 };
-                keyword_then(app, keyword, (op != "template").then_some(name));
+                keyword_then(app, keyword, name);
             }
         }
         _ => {}

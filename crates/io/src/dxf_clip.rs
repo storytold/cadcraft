@@ -16,8 +16,8 @@
 //! written. The record goes through DWG as it is.
 //!
 //! Reading takes the planar filters the model can hold out of the kept foreign data and puts them
-//! on the references ([`read`]); others (front/back clipping, non-planar extrusion, sheared boundary transform) stay
-//! foreign and are written back untouched. Writing adds the dictionaries and the filter of every
+//! on the references ([`read`]); others (front/back clipping, non-planar extrusion, a boundary transform that
+//! flattens the outline) stay foreign and are written back untouched. Writing adds the dictionaries and the filter of every
 //! clipped reference to a copy of the drawing's foreign data ([`prepare`]), which the raw-data
 //! writer (#528) then places on the reference.
 
@@ -25,15 +25,45 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{Foreign, ForeignObject};
-use cadcraft_doc::{ClipBoundary, Drawing, EntityKind, Handle, MAX_CLIP_VERTICES, RawTag};
+use cadcraft_doc::{ClipBoundary, Drawing, EntityKind, HANDLE_LIMIT, Handle, MAX_CLIP_VERTICES, RawTag};
 use cadcraft_geom::{Mat3, Vec2};
 
 /// The filter's extension-dictionary entry of the reference app's inverted-clip record.
 const ROUNDTRIP_KEY: &str = "ACAD_XREC_ROUNDTRIP";
 const ROUNDTRIP: &str = "ACAD_INVERTEDCLIP_ROUNDTRIP";
 const COMPARE: &str = "ACAD_INVERTEDCLIP_ROUNDTRIP_COMPARE";
-/// Handles above this are not handed out (the DXF handle space is 64-bit, keep a margin).
-const MAX_HANDLE: u64 = 1 << 48;
+
+/// Free handles for the objects [`prepare`] adds. They only tell those objects apart until the
+/// raw-data writer gives every kept object its handle in the file, so none is too high to use:
+/// after the last one they go on in the reserved band above [`HANDLE_LIMIT`].
+pub(crate) struct Free {
+    next: u64,
+    used: HashSet<u64>,
+}
+
+impl Free {
+    pub(crate) fn new(d: &Drawing) -> Self {
+        let f = &d.foreign;
+        let next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0));
+        // The records the writer rebuilds count too: kept data names them by their handles in the file.
+        let kept = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0));
+        // So do the numbers kept references name that no object holds: a new object with one would
+        // take such a reference over, where saving it otherwise writes it as null or as read.
+        let used = kept.chain(crate::dxf_write::entity_handles(d)).chain(named_handles(d, f)).collect();
+        Self { next, used }
+    }
+    pub(crate) fn take(&mut self) -> Handle {
+        while !self.used.insert(self.next) {
+            self.step();
+        }
+        let h = Handle(self.next);
+        self.step();
+        h
+    }
+    fn step(&mut self) {
+        self.next = self.next.checked_add(1).unwrap_or(HANDLE_LIMIT);
+    }
+}
 
 fn raw(code: i32, value: impl ToString) -> RawTag {
     RawTag { code, value: value.to_string() }
@@ -165,6 +195,20 @@ fn roundtrip(f: &Foreign, idx: &Index, filter: &ForeignObject) -> Option<Vec<Vec
     (same && boundary.len() >= 2).then_some(boundary)
 }
 
+/// Whether the filter's normal (groups 210/220/230, default 0,0,1) points along +Z. The normal is a
+/// direction, so only its direction counts: a file may hold (0,0,250) for the same clip as
+/// (0,0,1). A component that is present but not a finite number, a zero normal, a tilted one and
+/// one along -Z are all refused.
+fn normal_points_up(tags: &[RawTag]) -> bool {
+    let component = |code: i32, default: f64| match tags.iter().find(|t| t.code == code) {
+        None => Some(default),
+        Some(t) => t.value.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
+    };
+    let (Some(x), Some(y), Some(z)) = (component(210, 0.0), component(220, 0.0), component(230, 1.0)) else { return false };
+    let len = x.hypot(y).hypot(z);
+    len.is_finite() && z > 0.0 && x.abs() <= 1e-9 * len && y.abs() <= 1e-9 * len
+}
+
 /// The boundary a planar SPATIAL_FILTER holds, in the block's coordinates.
 ///
 /// Per the Autodesk DXF Reference for `SPATIAL_FILTER`:
@@ -186,9 +230,7 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
     if !(2..=MAX_CLIP_VERTICES).contains(&count) {
         return None;
     }
-    let normal_up = number(&o.tags, 210).unwrap_or(0.0).abs() <= 1e-9
-        && number(&o.tags, 220).unwrap_or(0.0).abs() <= 1e-9
-        && (number(&o.tags, 230).unwrap_or(1.0) - 1.0).abs() <= 1e-9;
+    let normal_up = normal_points_up(&o.tags);
     let no_depth = number(&o.tags, 72).unwrap_or(0.0) == 0.0 && number(&o.tags, 73).unwrap_or(0.0) == 0.0;
     if !normal_up || !no_depth {
         return None;
@@ -200,15 +242,13 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
         0 => (Mat3::IDENTITY, Mat3::IDENTITY),
         _ => return None,
     };
-    // Reject sheared/skewed boundary transforms that cannot be losslessly represented.
-    // Scale-independent orthogonality check: |u . v| > 1e-4 * |u| * |v|
+    // A transform that flattens the outline has no usable inverse; how flat is judged without its scale.
     let u_len = (boundary_xf.a * boundary_xf.a + boundary_xf.b * boundary_xf.b).sqrt();
     let v_len = (boundary_xf.c * boundary_xf.c + boundary_xf.d * boundary_xf.d).sqrt();
     if u_len <= 1e-9 || v_len <= 1e-9 {
         return None;
     }
-    let dot = boundary_xf.a * boundary_xf.c + boundary_xf.b * boundary_xf.d;
-    if dot.abs() > 1e-4 * u_len * v_len {
+    if boundary_xf.det().abs() <= 1e-9 * u_len * v_len {
         return None;
     }
     let verts = vertices(&o.tags, count)?;
@@ -218,11 +258,15 @@ fn parse_filter(o: &ForeignObject, boundary: Option<&[Vec2]>) -> Option<ClipBoun
     }
     let net = boundary_xf.inverse()?.then(inverse);
     // Expand a 2-corner rectangle to 4 corners whenever the net transform from boundary space
-    // to block space introduces rotation, preserving its rotated orientation in block space.
+    // to block space turns or shears it: in the block it is not a rectangle along the axes.
     let rotated_rect;
-    let net_rotated = net.b.abs() > 1e-9 || net.c.abs() > 1e-9;
+    // Judged by what it does to the rectangle's sides, so the scale of the matrices doesn't matter.
+    let turns = |a: Vec2, b: Vec2| {
+        let (w, h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        net.c.abs() * h > 1e-9 * net.a.abs() * w || net.b.abs() * w > 1e-9 * net.d.abs() * h
+    };
     let outline = match raw_outline {
-        [a, b] if net_rotated => {
+        [a, b] if turns(*a, *b) => {
             rotated_rect = vec![*a, Vec2::new(b.x, a.y), *b, Vec2::new(a.x, b.y)];
             &rotated_rect[..]
         }
@@ -403,6 +447,31 @@ fn roundtrip_record(h: Handle, owner: Handle, points: &[Vec2]) -> ForeignObject 
     ForeignObject { handle: h, kind: "XRECORD".into(), tags }
 }
 
+/// Every handle a reference of the data the raw-data writer keeps names: the handle groups of kept
+/// objects and records, the xdata of every entity, the groups an unmodelled entity and a viewport
+/// keep, and the extension dictionaries and reactors kept for them. The writer looks a number up among the kept objects first, so a new object that
+/// held one would take the reference over.
+fn named_handles(d: &Drawing, f: &Foreign) -> Vec<u64> {
+    let extras = f.entities.values().chain(f.records.values());
+    let refs = extras.clone().flat_map(|x| x.xdict.iter().chain(&x.reactors).map(|h| h.0));
+    let own = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+    let tags = extras
+        .flat_map(|x| x.props.iter().chain(&x.tail).chain(&x.xdata))
+        .chain(f.objects.iter().flat_map(|o| o.tags.iter()))
+        .chain(own.flat_map(|e| {
+            let groups: &[RawTag] = match &e.kind {
+                EntityKind::Unknown(u) => &u.tags,
+                EntityKind::Viewport(v) => &v.extra,
+                _ => &[],
+            };
+            e.common.xdata.iter().chain(groups)
+        }))
+        .filter(|t| crate::dxf_raw::is_pointer(t.code))
+        .filter_map(|t| Handle::parse_hex(&t.value))
+        .map(|h| h.0);
+    refs.chain(tags).chain(f.dictionary.iter().map(|(_, h)| h.0)).collect()
+}
+
 /// A copy of `d` whose foreign data holds the SPATIAL_FILTER of every clipped reference (any
 /// filter kept from the file for it is replaced). `None` when no reference is clipped.
 pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
@@ -411,8 +480,10 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
         if let EntityKind::Insert(i) = &e.kind
             && let Some(c) = &i.clip
             && c.polygon().len() >= 3
-            && let Some(base) = d.block(&i.block).map(|b| b.base.xy())
         {
+            // The boundary is in the block's coordinates and the filter's matrices cancel the base
+            // point, so a reference whose block the drawing lacks gets a filter that reads the same.
+            let base = d.block(&i.block).map_or(Vec2::ZERO, |b| b.base.xy());
             clips.push((e.handle, c.clone(), i.transform(base)));
         }
     };
@@ -424,34 +495,28 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     }
     let mut out = d.clone();
     let f = Arc::make_mut(&mut out.foreign);
-    let mut next = d.handseed.max(f.objects.iter().map(|o| o.handle.0).max().unwrap_or(0)).saturating_add(1);
-    fn fresh(next: &mut u64) -> Handle {
-        let h = Handle(*next);
-        *next = next.saturating_add(1);
-        h
-    }
+    let mut free = Free::new(d);
     let mut idx = index(f);
     let mut gone = HashSet::new();
     for (insert, clip, to_world) in clips {
-        let Some(inverse) = to_world.inverse() else { continue };
-        if next.saturating_add(6) >= MAX_HANDLE {
-            break;
-        }
+        // A reference flattened by a zero scale has no inverse: its filter says the boundary in the
+        // block's own coordinates, which is what reading makes of any filter.
+        let (to_world, inverse) = to_world.inverse().map_or((Mat3::IDENTITY, Mat3::IDENTITY), |inverse| (to_world, inverse));
         // A filter kept from the file for this reference is replaced.
         forget(f, &idx, insert, &mut gone);
         let xd = match f.entities.get(&insert).and_then(|x| x.xdict).filter(|h| idx.contains_key(h) && !gone.contains(h)) {
             Some(h) => h,
             None => {
-                let h = fresh(&mut next);
+                let h = free.take();
                 idx.insert(h, f.objects.len());
                 f.objects.push(dictionary(h, insert));
                 f.entities.entry(insert).or_default().xdict = Some(h);
                 h
             }
         };
-        let (fd, sf) = (fresh(&mut next), fresh(&mut next));
+        let (fd, sf) = (free.take(), free.take());
         // An inverted clip's filter has an extension dictionary and the record in it.
-        let marks = clip.inverted.then(|| (fresh(&mut next), fresh(&mut next)));
+        let marks = clip.inverted.then(|| (free.take(), free.take()));
         if let Some(o) = idx.get(&xd).copied().and_then(|i| f.objects.get_mut(i)) {
             o.tags.extend([raw(3, "ACAD_FILTER"), raw(360, fd.hex())]);
         }
@@ -472,8 +537,13 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
         }
     }
     f.objects.retain(|o| !gone.contains(&o.handle));
-    // The writer hands out handles of its own from the seed on: start it past these.
-    out.handseed = out.handseed.max(next);
+    // The writer hands out handles of its own from the seed on: start it past these. Reopening keeps
+    // a seed only up to HANDLE_LIMIT and the raw-data writer counts the seed only up to there, so
+    // the seed stops at it: a seed in the reserved band would be dropped on reopening, and a new
+    // entity could then take a number the save kept as a reference to no object. Where these went on
+    // in the reserved band the writer's own handles may share numbers with them; the raw-data writer
+    // looks the kept objects up first and gives them other ones, so nothing mixes.
+    out.handseed = out.handseed.max(free.next.min(HANDLE_LIMIT));
     Some(out)
 }
 
@@ -679,14 +749,47 @@ mod tests {
         assert!(clip.points[2].near(Vec2::new(-15.0, 15.0), 1e-9));
         assert!(clip.points[3].near(Vec2::new(-15.0, 20.0), 1e-9));
     }
-    /// Verifies `parse_filter` rejects sheared boundary matrices to preserve foreign data.
+    /// A sheared boundary transform gives the slanted outline, at any scale.
     #[test]
-    fn parse_filter_rejects_sheared_boundary_transform() {
-        let inverse = Mat3::IDENTITY;
-        // Non-orthogonal shear matrix: (x' = x + 0.5y, y' = y)
-        let shear = Mat3 { a: 1.0, b: 0.0, c: 0.5, d: 1.0, e: 0.0, f: 0.0 };
-        let filter = make_test_filter(&inverse, &shear);
-        assert!(parse_filter(&filter, None).is_none(), "Sheared transforms must be rejected to stay foreign");
+    fn parse_filter_slants_the_outline_of_a_sheared_boundary_transform() {
+        for scale in [1.0, 1e-3, 1e3] {
+            let shear = Mat3 { a: 1.0, b: 0.0, c: 0.5, d: 1.0, e: 0.0, f: 0.0 }.then(Mat3::scale(scale, scale));
+            let mut two = make_test_filter(&Mat3::IDENTITY, &shear);
+            let four = parse_filter(&two, None).unwrap();
+            for (p, q) in four.points.iter().zip([(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]) {
+                assert!(shear.apply(*p).near(Vec2::new(q.0, q.1), 1e-9), "{scale}: {p:?}");
+            }
+            // The same rectangle by two opposite corners.
+            let corners = [70, 10, 20, 10, 20].into_iter().zip(["2", "0", "0", "10", "10"]).map(|(c, v)| raw(c, v));
+            two.tags.retain(|t| !matches!(t.code, 70 | 10 | 20));
+            two.tags.splice(2..2, corners);
+            let clip = parse_filter(&two, None).unwrap();
+            assert_eq!(clip.points.len(), four.points.len());
+            assert!(clip.points.iter().zip(&four.points).all(|(p, q)| p.near(*q, 1e-9)), "{scale}");
+        }
+    }
+
+    /// Two corners become four slanted ones however large the boundary's own units are: the terms
+    /// that slant them are then tiny, but what they do to the outline is not.
+    #[test]
+    fn parse_filter_slants_two_corners_in_large_boundary_units() {
+        for scale in [1.0, 1e9] {
+            let shear = Mat3 { a: 1.0, b: 0.0, c: 0.5, d: 1.0, e: 0.0, f: 0.0 }.then(Mat3::scale(scale, scale));
+            let corners = [Vec2::ZERO, Vec2::new(10.0 * scale, 10.0 * scale)];
+            let clip = parse_filter(&make_test_filter(&Mat3::IDENTITY, &shear), Some(&corners)).unwrap();
+            let slanted = [(0.0, 0.0), (10.0, 0.0), (5.0, 10.0), (-5.0, 10.0)];
+            assert_eq!(clip.points.len(), slanted.len(), "{scale}");
+            assert!(clip.points.iter().zip(slanted).all(|(p, q)| p.near(Vec2::new(q.0, q.1), 1e-6)), "{scale}: {clip:?}");
+        }
+    }
+
+    /// A transform that flattens the outline to a line stays foreign, at any scale.
+    #[test]
+    fn parse_filter_refuses_a_flattening_boundary_transform() {
+        for scale in [1.0, 1e-3, 1e3] {
+            let flat = Mat3 { a: scale, b: scale, c: scale, d: scale * (1.0 + 1e-12), e: 0.0, f: 0.0 };
+            assert!(parse_filter(&make_test_filter(&Mat3::IDENTITY, &flat), None).is_none(), "{scale}");
+        }
     }
 
     /// Verifies that an explicit boundary slice (e.g. inverted clip) is transformed correctly.
@@ -707,18 +810,50 @@ mod tests {
         assert!(clip.points[1].near(Vec2::new(-50.0, 0.0), 1e-9));
         assert!(clip.points[2].near(Vec2::new(-50.0, 10.0), 1e-9));
     }
-    /// Verifies that small-scale sheared transforms are rejected by the scale-independent guard.
+    fn with_normal(n: [&str; 3]) -> ForeignObject {
+        let mut filter = make_test_filter(&Mat3::IDENTITY, &Mat3::IDENTITY);
+        for (code, v) in [210, 220, 230].into_iter().zip(n) {
+            filter.tags.iter_mut().filter(|t| t.code == code).for_each(|t| t.value = v.into());
+        }
+        filter
+    }
+
+    /// The normal is a direction: (0,0,250) is the same clip as (0,0,1), however small or large.
     #[test]
-    fn parse_filter_rejects_small_scale_sheared_boundary_transform() {
-        // WHY:
-        // A sheared transform with tiny scale factors (e.g. u = (0.001, 0), v = (0.0005, 0.001))
-        // yields a small absolute dot product (5e-7), which would bypass a naive absolute tolerance.
-        // The orthogonality guard is scale-independent (|u . v| > 1e-4 * |u| * |v|) so that
-        // non-orthogonal shears are consistently rejected across all coordinate scales.
-        let inverse = Mat3::IDENTITY;
-        let small_shear = Mat3 { a: 0.001, b: 0.0, c: 0.0005, d: 0.001, e: 0.0, f: 0.0 };
-        let filter = make_test_filter(&inverse, &small_shear);
-        assert!(parse_filter(&filter, None).is_none(), "Small-scale sheared transform must be rejected");
+    fn parse_filter_judges_the_normal_by_direction() {
+        let unit = parse_filter(&with_normal(["0", "0", "1"]), None).unwrap();
+        for z in ["250", "1e-3", "1e12", "0.999999", "  7  "] {
+            let clip = parse_filter(&with_normal(["0", "0", z]), None).unwrap_or_else(|| panic!("normal (0,0,{z}) must be accepted"));
+            assert_eq!((clip.points.len(), clip.enabled, clip.inverted), (unit.points.len(), unit.enabled, unit.inverted), "{z}");
+            assert!(clip.points.iter().zip(&unit.points).all(|(p, q)| p.near(*q, 1e-12)), "{z}");
+        }
+        // Components that are absent default to 0, 0, 1.
+        let mut bare = with_normal(["0", "0", "1"]);
+        bare.tags.retain(|t| !matches!(t.code, 210 | 220 | 230));
+        assert!(parse_filter(&bare, None).is_some());
+    }
+
+    #[test]
+    fn parse_filter_refuses_normals_that_are_not_up() {
+        let refused = [
+            ["0.5", "0", "1"],   // tilted
+            ["0", "0.5", "1"],   // tilted
+            ["0.001", "0", "1"], // slightly tilted, still not parallel
+            ["0", "0", "0"],     // no direction
+            ["0", "0", "-1"],    // down: the boundary would be mirrored, left foreign
+            ["0", "0", "-250"],  // down, not unit
+            ["1", "0", "0"],     // in the plane
+            ["0", "0", "NaN"],   // not a number: not read as the default
+            ["NaN", "0", "1"],
+            ["0", "inf", "1"],
+            ["0", "0", "1e999"], // beyond the range of f64
+            ["0", "0.001", "1"],
+            ["1.5e308", "1.5e308", "1.5e308"], // the length overflows
+            ["0", "0", "abc"],
+        ];
+        for n in refused {
+            assert!(parse_filter(&with_normal(n), None).is_none(), "normal {n:?} must stay foreign");
+        }
     }
 
     /// Verifies that a 2-corner rectangle rotated by 30°, 45°, 60°, or 90° (whether via
@@ -777,6 +912,126 @@ mod tests {
         let to_world = Mat3::scale(-2.0, 3.0);
         let (_, pts) = filter_geometry(&poly, &to_world);
         assert_eq!(pts, vec![Vec2::new(-6.0, 7.5), Vec2::new(2.0, 7.5), Vec2::new(-2.0, -3.0)]);
+    }
+
+    /// Every clip is in the saved file: a seed near the top of the handle range and a reference
+    /// scaled flat used to drop it without a word (#4452).
+    #[test]
+    fn a_clip_is_saved_whatever_the_seed_and_the_scale() {
+        for (seed, x_scale) in [(1 << 49, 2.0), (u64::MAX - 2, 2.0), (u64::MAX, 2.0), (0x100, 0.0)] {
+            let mut d = Drawing::new_metric();
+            d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+            let corners = vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)];
+            let clips = [false, true].map(|inverted| ClipBoundary { inverted, ..ClipBoundary::new(corners.clone()) });
+            for clip in clips.clone() {
+                let ins = cadcraft_doc::Insert {
+                    block: "B".into(),
+                    insert: cadcraft_geom::Vec3::new(10.0, 20.0, 0.0),
+                    scale: cadcraft_geom::Vec3::new(x_scale, 3.0, 1.0),
+                    clip: Some(clip),
+                    ..Default::default()
+                };
+                d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+            }
+            d.handseed = d.handseed.max(seed);
+            let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+            let read: Vec<ClipBoundary> =
+                back.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { i.clip.clone() } else { None }).collect();
+            assert_eq!(read.len(), clips.len(), "seed {seed:x}, scale {x_scale}");
+            for (got, want) in read.iter().zip(&clips) {
+                assert_eq!((got.inverted, got.points.len()), (want.inverted, want.points.len()));
+                assert!(got.points.iter().zip(&want.points).all(|(a, b)| (*a - *b).len() < 1e-9), "{got:?}");
+            }
+        }
+    }
+
+    /// A file can name the first reserved handle as its seed and hold a layer just above it. A clip
+    /// made in that drawing takes none of the file's handles: the xdata that names the layer still
+    /// does after a save.
+    #[test]
+    fn a_new_clip_takes_no_handle_the_kept_data_names() {
+        let layer = HANDLE_LIMIT + 1;
+        let src = format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n{HANDLE_LIMIT:X}\n0\nENDSEC\n\
+             0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n5\n{layer:X}\n2\nWALLS\n70\n0\n62\n1\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n\
+             0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n2A\n8\n0\n2\nB\n10\n0\n20\n0\n30\n0\n1001\nAPP\n1005\n{layer:X}\n0\nENDSEC\n0\nEOF\n"
+        );
+        let mut d = crate::read_dxf(src.as_bytes()).unwrap();
+        d.modify_entity(Handle(0x2A), |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.clip = Some(ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]));
+            }
+        })
+        .unwrap();
+        let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+        let insert = back.model.iter().next().unwrap();
+        assert!(matches!(&insert.kind, EntityKind::Insert(i) if i.clip.is_some()), "the clip is saved");
+        let named = insert.common.xdata.iter().find(|t| t.code == 1005).and_then(|t| Handle::parse_hex(&t.value)).unwrap();
+        assert_eq!(back.foreign.targets.get(&named), Some(&("LAYER".to_string(), "WALLS".to_string())));
+    }
+
+    /// xdata that names numbers no object holds, just above the seed, keeps naming them: the clip's
+    /// objects take other numbers, so the references are not rebound to one of them.
+    #[test]
+    fn a_new_clip_takes_no_number_dangling_xdata_names() {
+        let src = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+                   0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n0\nENDSEC\n\
+                   0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n2A\n8\n0\n2\nB\n10\n0\n20\n0\n30\n0\n\
+                   1001\nAPP\n1005\n100\n1005\n101\n1005\n102\n1005\n103\n1005\n104\n1005\n105\n0\nENDSEC\n0\nEOF\n";
+        let mut d = crate::read_dxf(src.as_bytes()).unwrap();
+        let named = |d: &Drawing| -> Vec<Option<Handle>> {
+            let back = crate::read_dxf(crate::write_dxf(d).as_bytes()).unwrap();
+            let e = back.model.iter().next().unwrap();
+            e.common.xdata.iter().filter(|t| t.code == 1005).map(|t| Handle::parse_hex(&t.value)).collect()
+        };
+        let as_read: Vec<_> = (0x100..=0x105).map(|h| Some(Handle(h))).collect();
+        d.modify_entity(Handle(0x2A), |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.clip = Some(ClipBoundary { inverted: true, ..ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]) });
+            }
+        })
+        .unwrap();
+        assert_eq!(named(&d), as_read);
+        let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+        assert!(matches!(&back.model.iter().next().unwrap().kind, EntityKind::Insert(i) if i.clip.is_some()), "the clip is saved");
+    }
+
+    /// The groups an unmodelled entity and a viewport keep name numbers too: the clip's objects
+    /// take none of them.
+    #[test]
+    fn a_new_clip_takes_no_number_the_entities_own_groups_name() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+        let clip = ClipBoundary::new(vec![Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)]);
+        let ins = cadcraft_doc::Insert { block: "B".into(), clip: Some(clip), ..Default::default() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+        let unknown = cadcraft_doc::Unknown { dxf_type: "FOO".into(), tags: vec![raw(340, "9001")], graphics: Vec::new() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Unknown(unknown)).unwrap();
+        let viewport = cadcraft_doc::Viewport { extra: vec![raw(340, "9002")], ..Default::default() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Viewport(viewport)).unwrap();
+        d.handseed = 0x9000;
+        let out = prepare(&d).unwrap();
+        let taken: Vec<u64> = out.foreign.objects.iter().map(|o| o.handle.0).collect();
+        assert!(taken.iter().all(|h| ![0x9001, 0x9002].contains(h)), "{taken:x?}");
+        assert!(taken.contains(&0x9003), "the numbers go on past the ones named: {taken:x?}");
+    }
+
+    /// A seed at the first reserved handle is one reading keeps: the clip's objects go on in the
+    /// band, but the seed the save publishes stays where reopening restores it.
+    #[test]
+    fn a_clip_leaves_a_seed_at_the_reserved_band_where_reading_restores_it() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("B".into(), Arc::new(cadcraft_doc::Block::new("B")));
+        let clip = ClipBoundary::new(vec![Vec2::new(-1.0, 0.5), Vec2::new(3.0, 2.5)]);
+        let ins = cadcraft_doc::Insert { block: "B".into(), clip: Some(clip), ..Default::default() };
+        d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+        d.handseed = HANDLE_LIMIT;
+        let out = prepare(&d).unwrap();
+        assert_eq!(out.handseed, HANDLE_LIMIT);
+        assert!(out.foreign.objects.iter().all(|o| o.handle.0 >= HANDLE_LIMIT));
+        let back = crate::read_dxf(crate::write_dxf(&d).as_bytes()).unwrap();
+        assert_eq!(back.handseed, HANDLE_LIMIT, "reopening restores the seed");
     }
 
     #[test]
