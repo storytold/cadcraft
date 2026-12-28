@@ -1406,8 +1406,8 @@
 	Crosshairs	Перехрестя
 	Grid major lines	Основні лінії сітки
 	Grid minor lines	Допоміжні лінії сітки
-	Autosnap marker	Маркер автоприв'язки
-	Autotrack vector	Вектор автовідстеження
+	Object snap marker	Маркер об'єктної прив'язки
+	Tracking line	Лінія відстеження
 	Paper	Папір
 	Color:	Колір:
 	Restore Element	Відновити елемент

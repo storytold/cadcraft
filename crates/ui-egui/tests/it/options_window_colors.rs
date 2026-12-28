@@ -155,7 +155,7 @@ fn the_colors_window_restores_elements_and_contexts() {
     h.get_by_label("Colors...").click();
     h.run_steps(3);
     h.get_by_label("Interface element:");
-    h.get_by_label("Autotrack vector");
+    h.get_by_label("Tracking line");
 
     // The selected element back to its default.
     h.get_by_label("Crosshairs").click();
@@ -187,4 +187,33 @@ fn the_colors_window_restores_elements_and_contexts() {
     assert_eq!(h.state().ui.dialog.as_deref(), Some("options:display"));
     let unnamed = h.unnamed_widgets();
     assert!(unnamed.is_empty(), "unnamed controls: {unnamed:?}");
+}
+
+/// By keyboard: opening the window moves the focus into it, and Escape closes it, leaves the Options dialog open and
+/// gives the focus back to the button.
+#[test]
+fn escape_closes_the_colors_window_and_returns_the_focus() {
+    let mut a = app();
+    menus::activate(&mut a, "options");
+    a.ui.dialog = Some("options:display".into());
+    let mut h = harness(a);
+    h.get_by_label("Colors...").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.get_by_label("2D model space").is_focused(), "the focus is in the window");
+    // An open colour picker takes Escape first. The window's picker comes after the tab's own in the tree.
+    let picker = h.get_all_by_role(egui::accesskit::Role::ColorWell).last().expect("the window's picker");
+    picker.click();
+    h.run_steps(3);
+    assert!(egui::Popup::is_any_open(&h.ctx), "the picker is open");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!egui::Popup::is_any_open(&h.ctx), "Escape closed the picker");
+    h.get_by_label("Interface element:");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("Interface element:").is_none(), "Escape closed it");
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("options:display"));
+    assert!(h.get_by_label("Colors...").is_focused(), "the focus is back on the button");
 }

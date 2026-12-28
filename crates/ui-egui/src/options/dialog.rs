@@ -40,6 +40,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let mut close = false;
     // Asked to close from outside (⌘W): the tab's own window, in front, goes first.
     let front = match tab {
+        "display" => Some(WINDOW_COLORS),
         "selection" => Some(VISUAL_EFFECTS),
         "preferences" => Some(RIGHT_CLICK),
         _ => None,
@@ -235,6 +236,8 @@ fn preview_square(ui: &mut egui::Ui, side: f32, color: Color32) {
 /// Display tab: interface theme, animation preference and scale, drawing-area colours (and the Drawing Window Colors window), crosshair size, history length and the system-cursor option; edits accumulate in `changes`.
 fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     let mut colors = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(WINDOW_COLORS)).unwrap_or(false));
+    let mut opened = false;
+    let mut opener = None;
     grid(ui, "options_display", |ui| {
         let theme_caption = ui.label(crate::tl!("Interface theme"));
         let mut theme = app.ui.theme;
@@ -285,9 +288,9 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.end_row();
 
         ui.label(crate::tl!("Drawing Window Colors"));
-        if ui.button(crate::tl!("Colors...")).clicked() {
-            colors = true;
-        }
+        let button = ui.button(crate::tl!("Colors..."));
+        opened = button.clicked();
+        opener = Some(button);
         ui.end_row();
 
         let crosshair_caption = ui.label(crate::tl!("Crosshair size"));
@@ -357,8 +360,12 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
             ),
         );
     }
-    if colors {
-        window_colors(app, ui.ctx(), &mut colors, changes);
+    if colors || opened {
+        colors = window_colors(app, ui.ctx(), opened, changes);
+        // Closed: the keyboard goes back to the button that opened it.
+        if !colors && let Some(button) = opener {
+            button.request_focus();
+        }
     }
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(WINDOW_COLORS), colors));
 }
@@ -379,8 +386,8 @@ const CONTEXTS: [(&str, &[(&str, &str)]); 2] = [
             ("crosshairColor", "Crosshairs"),
             ("gridMajorColor", "Grid major lines"),
             ("gridMinorColor", "Grid minor lines"),
-            ("autosnapColor", "Autosnap marker"),
-            ("autotrackColor", "Autotrack vector"),
+            ("autosnapColor", "Object snap marker"),
+            ("autotrackColor", "Tracking line"),
         ],
     ),
     ("Sheet / layout", &[("layoutBackground", "Uniform background"), ("paperBackground", "Paper")]),
@@ -404,8 +411,9 @@ fn element_default(app: &CadApp, key: &str) -> Color32 {
 }
 
 /// Drawing Window Colors (Options ▸ Display ▸ Colors...): a context, its interface elements and
-/// the selected element's colour, with a preview. Changes apply at once, as on the Options tabs.
-fn window_colors(app: &CadApp, ctx: &egui::Context, open: &mut bool, changes: &mut Map<String, Value>) {
+/// the selected element's colour, with a preview. Changes apply at once, as on the Options tabs. The keyboard goes to
+/// the window when it was just `opened`, and Escape closes it. Returns whether it stays open.
+fn window_colors(app: &CadApp, ctx: &egui::Context, opened: bool, changes: &mut Map<String, Value>) -> bool {
     let t = Tokens::get();
     let sel_id = egui::Id::unique(WINDOW_COLORS_SELECTED);
     let (mut ci, mut ei) = ctx.data(|d| d.get_temp::<(usize, usize)>(sel_id).unwrap_or((0, 0)));
@@ -413,10 +421,12 @@ fn window_colors(app: &CadApp, ctx: &egui::Context, open: &mut bool, changes: &m
     let elements = CONTEXTS.get(ci).map_or(&[][..], |(_, e)| *e);
     ei = ei.min(elements.len().saturating_sub(1));
     let shown = |key: &str| app.options.color(key).unwrap_or_else(|| element_default(app, key));
-    let mut close = false;
+    // An open colour picker takes Escape first.
+    let mut close = !egui::Popup::is_any_open(ctx) && crate::framework::take_escape(ctx);
+    let mut open = true;
     egui::Window::new(crate::tl!("Drawing Window Colors"))
         .id(egui::Id::unique("cc_window_colors"))
-        .open(open)
+        .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .pivot(egui::Align2::CENTER_CENTER)
@@ -429,7 +439,11 @@ fn window_colors(app: &CadApp, ctx: &egui::Context, open: &mut bool, changes: &m
                     egui::Frame::NONE.fill(t.field).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
                         ui.set_width(160.0);
                         for (i, (name, _)) in CONTEXTS.iter().enumerate() {
-                            if ui.selectable_label(i == ci, crate::i18n::t(name)).clicked() && i != ci {
+                            let item = ui.selectable_label(i == ci, crate::i18n::t(name));
+                            if opened && i == ci {
+                                item.request_focus();
+                            }
+                            if item.clicked() && i != ci {
                                 (ci, ei) = (i, 0);
                             }
                         }
@@ -471,8 +485,10 @@ fn window_colors(app: &CadApp, ctx: &egui::Context, open: &mut bool, changes: &m
                 });
             });
             ui.add_space(6.0);
-            ui.label(crate::tl!("Preview:"));
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(560.0), 150.0), Sense::hover());
+            let caption = ui.label(crate::tl!("Preview:"));
+            let (rect, image) = ui.allocate_exact_size(vec2(ui.available_width().max(560.0), 150.0), Sense::hover());
+            ui.ctx().accesskit_node_builder(image.id, |node| node.set_role(egui::accesskit::Role::Image));
+            image.labelled_by(caption.id);
             preview(ui.painter(), rect, ci, &shown);
             ui.separator();
             ui.horizontal(|ui| {
@@ -484,9 +500,7 @@ fn window_colors(app: &CadApp, ctx: &egui::Context, open: &mut bool, changes: &m
             });
         });
     ctx.data_mut(|d| d.insert_temp(sel_id, (ci, ei)));
-    if close {
-        *open = false;
-    }
+    open && !close
 }
 
 /// The Drawing Window Colors preview: model space's grid, AutoSnap marker, AutoTrack vector and

@@ -1394,8 +1394,8 @@ menu	Modify	Edita
 	Crosshairs	Puntatore a croce
 	Grid major lines	Linee principali griglia
 	Grid minor lines	Linee secondarie griglia
-	Autosnap marker	Indicatore AutoSnap
-	Autotrack vector	Vettore AutoTrack
+	Object snap marker	Marcatore snap ad oggetto
+	Tracking line	Linea di puntamento
 	Paper	Carta
 	Color:	Colore:
 	Restore Element	Ripristina elemento
