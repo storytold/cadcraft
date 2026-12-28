@@ -587,7 +587,7 @@ fn remember_text_fits(d: &mut Drawing) {
 pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKind)> {
     // AutoLISP's strings are plain: escape them as the file has them (see `entity_groups`).
     let mut tags = tags.to_vec();
-    place_list_common_groups(kind, &mut tags)?;
+    place_list_common_groups(kind, &mut tags);
     drop_hatch_list_z(kind, &mut tags);
     mtext_dxf::map_text_groups(kind, &mut tags, mtext_dxf::encode_line);
     entity(&kind.to_ascii_uppercase(), &tags)
@@ -612,12 +612,13 @@ fn drop_hatch_list_z(kind: &str, tags: &mut Vec<Tag>) {
 
 /// LISP can append common properties to an entget list (#3964, #4541). Put them back in
 /// AcDbEntity, replacing any earlier value of the same property before the file reader sees it.
-fn place_list_common_groups(kind: &str, tags: &mut Vec<Tag>) -> Option<()> {
+/// Of a code given more than once there, the last counts.
+fn place_list_common_groups(kind: &str, tags: &mut Vec<Tag>) {
     let mut groups = common::outside_app(tags).take_while(|(_, t)| t.code != 101);
     if !groups.any(|(_, t)| t.code == 100 && t.str_ref() == Some("AcDbEntity")) {
-        return Some(());
+        return;
     }
-    let Some((subclass, _)) = groups.find(|(_, t)| t.code == 100 && t.str_ref() != Some("AcDbEntity")) else { return Some(()) };
+    let Some((subclass, _)) = groups.find(|(_, t)| t.code == 100 && t.str_ref() != Some("AcDbEntity")) else { return };
     let mut late = Vec::new();
     let mut column_width = false;
     for (i, t) in groups {
@@ -627,14 +628,11 @@ fn place_list_common_groups(kind: &str, tags: &mut Vec<Tag>) -> Option<()> {
             75 if kind.eq_ignore_ascii_case("MTEXT") => column_width = matches!(t.i64(), 1 | 2),
             48 if column_width => column_width = false,
             6 | 8 | 48 | 60 | 62 | 370 | 420 | 440 => late.push(i),
-            // Entity lists cannot set a shadow mode, plot style handle or colour book
-            // name. Refuse the edit instead of returning success and dropping the group.
-            284 | 390 | 430 => return None,
             _ => {}
         }
     }
     if late.is_empty() {
-        return Some(());
+        return;
     }
     let late_codes: Vec<i32> = late.iter().map(|&i| tags[i].code).collect();
     // Colour has an indexed (62) and a true (420) form; either replaces the other.
@@ -643,18 +641,22 @@ fn place_list_common_groups(kind: &str, tags: &mut Vec<Tag>) -> Option<()> {
         common::outside_app(tags).filter(|(i, t)| *i < subclass && late_codes.iter().any(|&new| replaces(t.code, new))).map(|(i, _)| i).collect();
     let mut late = late.into_iter().peekable();
     let mut index = subclass;
-    let common: Vec<_> = tags
+    let mut common: Vec<_> = tags
         .extract_if(subclass.., |_| {
             let take = late.next_if_eq(&index).is_some();
             index += 1;
             take
         })
         .collect();
+    // The reader takes the first of a code.
+    let mut seen = std::collections::HashSet::new();
+    common.reverse();
+    common.retain(|t| seen.insert(t.code));
+    common.reverse();
     tags.splice(subclass..subclass, common);
     for i in replaced.into_iter().rev() {
         tags.remove(i);
     }
-    Some(())
 }
 
 #[cfg(test)]

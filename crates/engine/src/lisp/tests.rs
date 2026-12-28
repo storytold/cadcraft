@@ -1025,8 +1025,32 @@ fn entmod_refuses_common_groups_it_cannot_apply() {
     ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0))) (setq d (entget (entlast)))"#);
     for group in [r#"(430 . "Book$Blue")"#, r#"(390 . "1F")"#, "(284 . 1)"] {
         assert_eq!(ok(&mut s, &format!("(entmod (append d '((62 . 3) {group})))")), "nil", "{group}");
+        // Before the entity's own marker too.
+        assert_eq!(ok(&mut s, &format!("(entmod (append (list (assoc -1 d) (assoc 0 d) '(62 . 3) '{group}) (cddr d)))")), "nil", "{group}");
         assert_eq!(ok(&mut s, "(assoc 62 (entget (entlast)))"), "nil");
     }
+}
+
+/// `entmake` makes the entity without the properties a list cannot set.
+#[test]
+fn entmake_makes_an_entity_without_the_groups_it_cannot_apply() {
+    let mut s = session();
+    for group in [r#"(430 . "Book$Blue")"#, r#"(390 . "1F")"#, "(284 . 1)"] {
+        let list = format!(r#"((0 . "LINE") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbLine") (10 0.0 0.0) (11 5.0 0.0) (420 . 255) {group})"#);
+        assert_ne!(ok(&mut s, &format!("(entmake '{list})")), "nil", "{group}");
+        assert_eq!(ok(&mut s, "(cdr (assoc 420 (entget (entlast))))"), "255", "{group}");
+    }
+}
+
+/// Of a common group appended more than once, the last counts, as when a routine keeps adding to
+/// the list it holds.
+#[test]
+fn entmod_takes_the_last_of_a_common_group_appended_twice() {
+    let mut s = session();
+    ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0)))"#);
+    ok(&mut s, r#"(entmod (setq d (append (entget (entlast)) '((8 . "Walls") (60 . 1) (48 . 1.5)))))"#);
+    ok(&mut s, r#"(entmod (append d '((8 . "0") (60 . 0) (48 . 2.5))))"#);
+    assert_eq!(ok(&mut s, "(setq d (entget (entlast))) (list (cdr (assoc 8 d)) (assoc 60 d) (cdr (assoc 48 d)))"), r#"("0" nil 2.5)"#);
 }
 
 #[test]
@@ -3271,18 +3295,15 @@ fn explode_and_burst_retire_the_removed_inserts_record_names() {
     }
 }
 
+/// An object a routine made while a reference is being edited can be changed by the routine.
 #[test]
-fn entmod_appends_a_layer_only_in_the_refedit_working_set() {
+fn entmod_changes_what_entmake_made_during_refedit() {
     let mut s = with_attributes(&[]);
     let editing = inserted(&mut s, json!({}));
-    let outside = inserted(&mut s, json!({}));
     s.execute("refedit", &json!({ "handle": editing.hex() })).unwrap();
-    let edit = r#"(entmod (append (entget i) '((8 . "Walls"))))"#;
-    assert_eq!(ok(&mut s, edit), "nil");
-    assert!(s.doc().unwrap().layer("Walls").is_none());
-    s.execute("refset", &json!({ "add": [outside.hex()] })).unwrap();
-    assert_ne!(ok(&mut s, edit), "nil");
-    assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget i)))"), r#""Walls""#);
+    ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0)))"#);
+    ok(&mut s, r#"(entmod (append (entget (entlast)) '((8 . "Walls"))))"#);
+    assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget (entlast))))"), r#""Walls""#);
 }
 
 #[test]

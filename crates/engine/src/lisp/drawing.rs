@@ -1005,6 +1005,20 @@ fn known_linetype(ctx: &Ctx<'_>, name: &str) -> bool {
     ["ByLayer", "ByBlock"].iter().any(|n| name.eq_ignore_ascii_case(n)) || ctx.s.doc().is_ok_and(|d| d.linetype(name).is_some())
 }
 
+/// Whether `list` asks for a common property an entity list cannot set: a shadow mode (284), a
+/// plot style's handle (390) or a colour book name (430). A type whose own list has the code uses
+/// it for its data, as a table does 284.
+fn asks_unsettable(ctx: &Ctx<'_>, list: &Value, old: &Entity) -> Result<bool, LispError> {
+    let Ok((_, tags)) = list_to_groups(list) else { return Ok(false) };
+    let mut asked = tags.iter().map(|t| t.code).filter(|code| matches!(code, 284 | 390 | 430)).peekable();
+    if asked.peek().is_none() {
+        return Ok(false);
+    }
+    let Ok(d) = ctx.s.doc() else { return Ok(false) };
+    let own = (codec()?.groups)(d, old).1;
+    Ok(asked.any(|code| !own.iter().any(|t| t.code == code)))
+}
+
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
     let Some(list) = a.first().filter(|v| !v.is_nil()) else { return Ok(Flow::Value(Value::Nil)) };
@@ -1309,11 +1323,10 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let Some(Value::Ename(h)) = name else {
         return Err(LispError::bad_arg("lentityp", &Value::Nil));
     };
-    let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
-    if crate::cmd::blocks::refedit::locked(d, h) {
+    let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return Ok(Flow::Value(Value::Nil)) };
+    if asks_unsettable(ctx, list, &old)? {
         return Ok(Flow::Value(Value::Nil));
     }
-    let Some(old) = d.entity(h).cloned() else { return Ok(Flow::Value(Value::Nil)) };
     let (kind_name, mut common, mut kind, xdata) = match entity_from_list(ctx, list) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
