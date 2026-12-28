@@ -618,41 +618,6 @@ struct SheetPage {
     label: String,
 }
 
-/// `o` with a layout's saved page setup filled in where the options don't say: its plot window,
-/// scale to fit or saved scale, and centring (#2493). Explicit options win; model space has no
-/// saved setup.
-pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> PdfOptions {
-    let mut o = o.clone();
-    let Some(page) = space.layout().and_then(|n| d.layout(n)).map(|l| &l.page) else { return o };
-    // An explicit `fit: false` without a `scale` asks for the plain 1:1 sheet. Its Layout offset applies in `sheet` and PNG.
-    if o.fit == Some(false) && o.scale.is_none() {
-        o.window = None;
-        return o;
-    }
-    let saved = paper::saved_plot(page);
-    // A layout is plotted over its own sheet: only its saved window applies, not one in the options.
-    o.window = saved.window;
-    // An explicit scale beats a saved scale to fit (the scale is ignored while fitting).
-    if o.fit.is_none() && o.scale.is_none() && saved.fit {
-        o.fit = Some(true);
-    }
-    if o.scale.is_none() {
-        o.scale = saved.scale;
-    }
-    o.extents = saved.extents;
-    if saved.window.is_some() || saved.extents {
-        // An explicit offset without a `center` is placed there: it wins over the saved centring.
-        if o.center.is_none() {
-            o.center = Some(saved.center && o.offset.is_none());
-        }
-        // The saved plot offset is in millimetres, as the options' offset is.
-        if o.offset.is_none() && o.center == Some(false) {
-            o.offset = Some(page.plot_offset).filter(|v| valid_plot_offset(*v));
-        }
-    }
-    o
-}
-
 /// The one twist (and its centre) a model-space plot turns by: that of the view its window was
 /// picked in ([`PdfOptions::twist`]), else the live Model tab view [`PdfOptions::model_view`] when
 /// the engine supplied one, else the drawing's saved `*Active` viewport tile.

@@ -136,6 +136,91 @@ fn png_masks_the_window_intersected_with_the_printable_area() {
     assert!(!inked(&pm, 7.0, 148.5, 3), "the paper margin stays blank even inside the window");
 }
 
+/// The `viewBox` width and height of an SVG.
+fn svg_view_box(svg: &str) -> (f64, f64) {
+    let attr = svg.split("viewBox=\"").nth(1).expect("a viewBox").split('"').next().unwrap();
+    let mut nums = attr.split_whitespace().skip(2).map(|n| n.parse::<f64>().unwrap());
+    (nums.next().unwrap(), nums.next().unwrap())
+}
+
+/// Points of a `points="..."` attribute in millimetres from the sheet's lower-left corner, given
+/// the SVG's viewBox spans `paper` millimetres.
+fn svg_points(points: &str, paper: (f64, f64), view: (f64, f64)) -> Vec<(f64, f64)> {
+    points
+        .split_whitespace()
+        .map(|xy| {
+            let (x, y) = xy.split_once(',').unwrap();
+            let x: f64 = x.parse().unwrap();
+            let y: f64 = y.parse().unwrap();
+            (x * paper.0 / view.0, paper.1 - y * paper.1 / view.1)
+        })
+        .collect()
+}
+
+fn svg_attr<'a>(tag: &'a str, name: &str) -> &'a str {
+    tag.split(&format!("{name}=\"")).nth(1).unwrap_or_else(|| panic!("no `{name}` in {tag}")).split('"').next().unwrap()
+}
+
+/// The polylines an SVG writes, as point lists in sheet millimetres.
+fn svg_polylines(svg: &str, paper: (f64, f64)) -> Vec<Vec<(f64, f64)>> {
+    let view = svg_view_box(svg);
+    svg.split("<polyline").skip(1).map(|rest| svg_points(svg_attr(rest, "points"), paper, view)).collect()
+}
+
+/// The `clipPath` polygon an SVG writes, if any, in sheet millimetres.
+fn svg_clip(svg: &str, paper: (f64, f64)) -> Option<Vec<(f64, f64)>> {
+    let clip = svg.split("<clipPath").nth(1)?.split("</clipPath>").next()?;
+    Some(svg_points(svg_attr(clip, "points"), paper, svg_view_box(svg)))
+}
+
+fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).hypot(a.1 - b.1) < 1e-4
+}
+
+#[test]
+fn layout_svg_honors_an_explicit_window_over_the_saved_one() {
+    let page = PageSetup { plot_area: "window".into(), plot_window: [0.0, 0.0, 50.0, 20.0], scale_to_fit: false, scale: 1.0, center: true, ..a4() };
+    let (d, sp) = layout_with_line(page, 50.0);
+    let opts = json!({
+        "output": "svg", "plotArea": "window", "window": [[0.0, 40.0], [100.0, 80.0]],
+    });
+    let svg = String::from_utf8(cadcraft_io::plotter::plot(&d, &sp, &opts).unwrap()).unwrap();
+    let paper = (210.0, 297.0);
+    let view = svg_view_box(&svg);
+    assert!((view.0 - paper.0).abs() < 1e-6 && (view.1 - paper.1).abs() < 1e-6, "the sheet's viewBox, got {view:?}");
+    // The 100 x 40 mm new window is centred on the printable area (105, 148.5); the line across its
+    // middle runs from x = 55 to 155 at y = 138.5, not at the saved window's placement.
+    let expected_line = [(55.0, 138.5), (155.0, 138.5)];
+    assert!(
+        svg_polylines(&svg, paper).iter().any(|line| { line.len() == 2 && near(line[0], expected_line[0]) && near(line[1], expected_line[1]) }),
+        "the line is placed by the explicit window, expected {expected_line:?}: {svg}"
+    );
+    let clip = svg_clip(&svg, paper).expect("the explicit window clip");
+    let expected_clip = [(55.0, 128.5), (155.0, 128.5), (155.0, 168.5), (55.0, 168.5)];
+    assert!(
+        clip.len() == 4 && expected_clip.iter().all(|p| clip.iter().any(|q| near(*p, *q))),
+        "the clip is the explicit window, expected {expected_clip:?}, got {clip:?}"
+    );
+}
+
+#[test]
+fn layout_svg_honors_explicit_layout_over_a_saved_window() {
+    let page = PageSetup { plot_area: "window".into(), plot_window: [0.0, 0.0, 50.0, 20.0], scale_to_fit: false, scale: 1.0, center: true, ..a4() };
+    let (d, sp) = layout_with_line(page, 30.0);
+    let svg = String::from_utf8(cadcraft_io::plotter::plot(&d, &sp, &json!({"output": "svg", "plotArea": "layout"})).unwrap()).unwrap();
+    let paper = (210.0, 297.0);
+    assert_eq!(svg_view_box(&svg), paper, "the whole sheet");
+    assert!(!svg.contains("<clipPath"), "no saved window clip: {svg}");
+    let expected = [(0.0, 30.0), (100.0, 30.0)];
+    assert!(
+        svg_polylines(&svg, paper).iter().any(|line| line.len() == 2 && near(line[0], expected[0]) && near(line[1], expected[1])),
+        "the line stays at its sheet coordinates, expected {expected:?}: {svg}"
+    );
+    // Omitting the area still uses the saved window.
+    let saved = String::from_utf8(cadcraft_io::plotter::plot(&d, &sp, &json!({"output": "svg"})).unwrap()).unwrap();
+    assert!(saved.contains("<clipPath"), "the saved window still applies by default: {saved}");
+}
+
 #[test]
 fn png_sizes_point_symbols_from_the_window_height() {
     let mut d = Drawing::new_metric();

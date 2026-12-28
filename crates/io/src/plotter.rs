@@ -3,8 +3,9 @@
 //!
 //! PDF goes to [`crate::pdf`]. PNG draws the sheet on white paper at the device resolution
 //! (capped at [`MAX_PNG_PIXELS`]), with the plot style table and lineweights as PDF uses them.
-//! SVG shows the whole layout sheet. A saved window is placed on the printable area and clipped
-//! to the window and the printable area. In model space, SVG shows the extents or the window given.
+//! SVG shows the whole layout sheet, or its explicit or saved window placed on the printable area
+//! and clipped to the window and the printable area. In model space, SVG shows the extents or the
+//! window given.
 //! The `background: white|transparent` option sets the page background (default white).
 
 use std::sync::Arc;
@@ -114,6 +115,52 @@ fn previews_svg(space: &Space, output: Option<&str>, opts: &Value) -> Result<boo
     }
 }
 
+/// The options for an SVG plot of a layout (and its PNG preview): an explicit `plotArea` or
+/// `window` wins, and the page setup's saved area and placement apply only where the options don't
+/// say. Returns the resolved options (with window, fit, scale, centre and offset filled in) and the
+/// placed window (`None` for the whole sheet). Model space has no saved setup and is left as given.
+fn svg_layout_setup(d: &Drawing, space: &Space, page: &cadcraft_doc::PageSetup, o: &PdfOptions) -> Result<(PdfOptions, Option<Bounds2>)> {
+    if !space.is_paper() {
+        return Ok((o.clone(), None));
+    }
+    // Why: an explicit `fit: false` with no scale asks for the plain 1:1 layout sheet, as PDF and
+    // PNG do; explicit area and window options still win.
+    let plain = o.fit == Some(false) && o.scale.is_none() && o.plot_area.is_none() && o.window.is_none();
+    let asked = if plain { Some(paper::PlotArea::Layout) } else { o.plot_area };
+    let explicit = if plain { None } else { o.window };
+    let display = if o.window_in_view { o.window } else { None };
+    let frame = paper::resolve_plot_frame(d, space, page, asked, explicit, display).map_err(IoError::Format)?;
+    // Layout SVG plots the whole sheet or a window; other areas are refused by the engine.
+    let window = (frame.area == paper::PlotArea::Window).then_some(frame.window).flatten();
+    let fit = match (o.fit, o.scale) {
+        (Some(fit), _) => fit,
+        (None, Some(_)) => false,
+        (None, None) => frame.fit,
+    };
+    let mut resolved = o.clone();
+    if window.is_some() {
+        let scale = o.scale.or(frame.scale).filter(|_| !fit);
+        let center = match o.center {
+            Some(center) => center,
+            None => frame.center && o.offset.is_none(),
+        };
+        resolved.window = window;
+        resolved.fit = Some(fit);
+        resolved.scale = scale;
+        resolved.center = Some(center);
+        if o.offset.is_none() && !center {
+            resolved.offset = Some(page.plot_offset).filter(|v| pdf::valid_plot_offset(*v));
+        }
+    } else {
+        resolved.window = None;
+        resolved.fit = None;
+        resolved.scale = None;
+        resolved.center = None;
+        resolved.offset = None;
+    }
+    Ok((resolved, window))
+}
+
 /// The PNG plot, the dashed runs it drew continuous because of a dash limit, and the note for a
 /// resolution lowered to fit the size limits. With `of_svg` it shows a layout as [`svg`] plots it.
 fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8>, usize, Option<String>)> {
@@ -122,15 +169,15 @@ fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8
     let plain;
     let frame;
     if of_svg {
-        // Show the sheet as `svg` draws it: a saved window is placed, otherwise the whole sheet
-        // sits in place with no fit, scale, centring or offset.
-        let svg_o = pdf::with_saved_setup(d, space, &o);
-        if let Some(w) = svg_o.window.filter(|w| !w.is_empty()) {
+        // Show the sheet as `svg` draws it: an explicit or saved window is placed, otherwise the
+        // whole sheet sits in place with no fit, scale, centring or offset.
+        let (svg_o, window) = svg_layout_setup(d, space, &page, &o)?;
+        if let Some(w) = window {
             o = svg_o;
             frame = paper::PlotFrame { area: paper::PlotArea::Window, window: Some(w), fit: false, scale: None, center: false };
             plain = false;
         } else {
-            (o.fit, o.scale, o.extents) = (None, None, false);
+            (o.fit, o.scale, o.extents, o.window) = (None, None, false, None);
             page.plot_offset = [0.0; 2];
             frame = paper::PlotFrame { area: paper::PlotArea::Layout, window: None, fit: false, scale: None, center: false };
             plain = true;
@@ -275,8 +322,9 @@ fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8
 
 /// The SVG plot and the dashed runs it drew continuous because of a dash limit.
 fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, usize)> {
-    let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
-    let (sheet, page) = sheet(d, space, &o)?;
+    let asked = PdfOptions::from_json(opts);
+    let (sheet, page) = sheet(d, space, &asked)?;
+    let (o, _) = svg_layout_setup(d, space, &page, &asked)?;
     let window = o.window.filter(|w| !w.is_empty());
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     // A layout's SVG follows "Display plot styles", over its sheet or a window.
