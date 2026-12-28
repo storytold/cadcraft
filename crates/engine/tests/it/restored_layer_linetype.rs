@@ -1,5 +1,6 @@
 //! Restoring layers never puts one on a linetype the drawing no longer has.
 
+use cadcraft_doc::Layer;
 use cadcraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -32,6 +33,37 @@ fn a_restored_layer_keeps_its_linetype_when_the_saved_one_is_gone() {
         assert!(!l.on && l.color == cadcraft_color::Color::Index(1), "{id} restores the rest");
         assert_eq!(l.linetype, "Continuous", "{id}");
         assert!(cadcraft_engine::cmd::layer_state_is_applied(d, &d.layer_states[0]), "{id}: the state shows as applied");
+    }
+}
+
+/// A saved copy read from a file can name one layer twice: the last entry decides alone. When its
+/// linetype is gone the layer keeps the one it had before the restore, not an earlier entry's.
+#[test]
+fn the_last_entry_of_a_layer_saved_twice_decides_its_linetype() {
+    for (id, params) in
+        [("layerp", json!({})), ("layerstate.restore", json!({ "name": "Plan" })), ("view", json!({ "option": "restore", "name": "Front" }))]
+    {
+        for (first, last, expected) in [("DASHED", "Gone", "Continuous"), ("Gone", "DASHED", "DASHED")] {
+            let mut s = drawing();
+            run(&mut s, "linetype", json!({ "load": "DASHED" }));
+            let twice = |layers: &mut Vec<Layer>| {
+                let i = layers.iter().position(|l| l.name == "Walls").unwrap();
+                layers[i].linetype = first.into();
+                let entry = Layer { name: "walls".into(), linetype: last.into(), ..layers[i].clone() };
+                layers.push(entry);
+            };
+            let d = s.doc_mut().unwrap();
+            d.layer_states.iter_mut().for_each(|st| twice(&mut st.layers));
+            let mut previous: Vec<Layer> = serde_json::from_str(&d.header.str("CADCRAFT_LAYERP", "")).unwrap();
+            twice(&mut previous);
+            d.header.set_str("CADCRAFT_LAYERP", &serde_json::to_string(&previous).unwrap());
+
+            let told = s.execute(id, &params).unwrap();
+            let d = s.doc().unwrap();
+            assert_eq!(d.layer("Walls").unwrap().linetype, expected, "{id}: {first}, then {last}");
+            assert_eq!(told["linetypesKept"].is_null(), last == expected, "{id}: {told}");
+            assert!(cadcraft_engine::cmd::layer_state_is_applied(d, &d.layer_states[0]), "{id}: the state shows as applied");
+        }
     }
 }
 

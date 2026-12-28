@@ -7,7 +7,7 @@ mod prompts;
 mod setbylayer;
 mod state_prompts;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Layer, Lineweight};
@@ -620,9 +620,8 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
     let current = d.header.str("CLAYER", "0");
     let index = layer_index(d);
     let has = |bit: u32| st.mask & bit != 0;
-    let mut kept = BTreeSet::new();
-    for saved in &st.layers {
-        let Some(&i) = index.get(&saved.name.to_ascii_lowercase()) else { continue };
+    let mut kept = Vec::new();
+    for (i, saved) in last_entries(&index, &st.layers) {
         let Some(l) = d.layers.get_mut(i) else { continue };
         if has(S::ON) {
             l.on = saved.on;
@@ -644,7 +643,9 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
         }
         if has(S::LINETYPE) {
             l.linetype = restored_linetype(&d.linetypes, &saved.linetype, &l.linetype).to_string();
-            note_kept(&mut kept, i, &l.linetype, &saved.linetype);
+            if !l.linetype.eq_ignore_ascii_case(&saved.linetype) {
+                kept.push(l.name.clone());
+            }
         }
         if has(S::LINEWEIGHT) {
             l.lineweight = saved.lineweight;
@@ -656,7 +657,7 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
             l.transparency = saved.transparency;
         }
     }
-    names_at(d, &kept)
+    kept
 }
 
 /// Whether the drawing already looks as [`restore_state`] would leave it: each layer the state
@@ -781,18 +782,10 @@ fn restored_linetype<'a>(table: &cadcraft_doc::NamedList<cadcraft_doc::Linetype>
     if saved.eq_ignore_ascii_case("Continuous") || table.by_name(saved).is_some() { saved } else { now }
 }
 
-/// Record whether layer `i` ended on a linetype other than the saved one. Of several saved entries
-/// for one layer the last one counts, as it does for the layer.
-fn note_kept(kept: &mut BTreeSet<usize>, i: usize, linetype: &str, saved: &str) {
-    if linetype.eq_ignore_ascii_case(saved) {
-        kept.remove(&i);
-    } else {
-        kept.insert(i);
-    }
-}
-
-fn names_at(d: &cadcraft_doc::Drawing, layers: &BTreeSet<usize>) -> Vec<String> {
-    layers.iter().filter_map(|&i| d.layers.get(i)).map(|l| l.name.clone()).collect()
+/// The saved entry that decides for each of the drawing's layers, by its position in the table
+/// (`index`, see [`layer_index`]): of several entries for one layer the last.
+fn last_entries<'a>(index: &std::collections::HashMap<String, usize>, saved: &'a [Layer]) -> BTreeMap<usize, &'a Layer> {
+    saved.iter().filter_map(|l| Some((*index.get(&l.name.to_ascii_lowercase())?, l))).collect()
 }
 
 /// Say in a restore's result which layers (`kept`) kept their linetype: how many, and the first
@@ -822,18 +815,20 @@ pub(crate) fn report_kept_linetypes(out: &mut Value, kept: &[String]) {
 pub(crate) fn restore_layers(d: &mut cadcraft_doc::Drawing, saved: Vec<Layer>) -> Vec<String> {
     let current = d.header.str("CLAYER", "0");
     let index = layer_index(d);
-    let mut kept = BTreeSet::new();
-    for mut layer in saved {
-        let Some(&i) = index.get(&layer.name.to_ascii_lowercase()) else { continue };
+    let mut kept = Vec::new();
+    for (i, layer) in last_entries(&index, &saved) {
         let Some(l) = d.layers.get_mut(i) else { continue };
+        let mut layer = layer.clone();
         layer.frozen &= !l.name.eq_ignore_ascii_case(&current);
         let linetype = restored_linetype(&d.linetypes, &layer.linetype, &l.linetype).to_string();
-        note_kept(&mut kept, i, &linetype, &layer.linetype);
+        if !linetype.eq_ignore_ascii_case(&layer.linetype) {
+            kept.push(layer.name.clone());
+        }
         layer.linetype = linetype;
         *l = layer;
         l.plot &= !Layer::never_plots(&l.name);
     }
-    names_at(d, &kept)
+    kept
 }
 
 /// The drawing's layers by lower-case name: the first of names that differ only in case, as
