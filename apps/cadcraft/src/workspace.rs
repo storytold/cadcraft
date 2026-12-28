@@ -305,6 +305,33 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    /// A build from before the command line's width reads version 3 and saves it without the width (#5224).
+    #[test]
+    fn the_command_line_width_survives_an_older_build_saving_its_layout() {
+        let directory = temp_dir();
+        let shared = directory.join("workspace-v3.json");
+        let old_build_saves = |ui: &UiState| {
+            let mut record = snapshot(ui).unwrap();
+            record["dockingVersion"] = json!(3);
+            record.as_object_mut().unwrap().remove("cmdlineWidth");
+            write(&shared, &record).unwrap();
+        };
+        let mut ui = UiState::default();
+        ui.show_toolbar = false;
+        old_build_saves(&ui);
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        let mut upgraded = restored.unwrap();
+        assert!(error.is_none() && !upgraded.show_toolbar, "the older layout is read");
+        upgraded.cmdline_width = Some(900.0);
+        store.save_on_exit(&upgraded).unwrap();
+        // Back in the older build, and then in this one again.
+        old_build_saves(&ui);
+        let (_, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        assert_eq!(restored.unwrap().cmdline_width, upgraded.cmdline_width);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn unchanged_workspace_import_is_saved_and_newest_version_is_preferred() {
         let directory = temp_dir();

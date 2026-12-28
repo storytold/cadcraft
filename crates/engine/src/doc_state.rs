@@ -455,6 +455,12 @@ impl DocState {
                 if let Some(r) = Refused::of(&View { center, height, twist }) {
                     return Err(r);
                 }
+                // A view change moves no objects. Release the matching weak reference while writing
+                // so Arc::make_mut doesn't move the drawing and invalidate canvas caches on every step.
+                let windows_apply = self.windows_apply();
+                if windows_apply {
+                    self.selection_windows_doc = std::sync::Weak::new();
+                }
                 let doc = Arc::make_mut(&mut self.doc);
                 if let Some(store) = doc.space_mut(&self.space.clone()) {
                     store.modify(h, |e| {
@@ -464,6 +470,9 @@ impl DocState {
                             x.twist = twist;
                         }
                     });
+                }
+                if windows_apply {
+                    self.selection_windows_doc = Arc::downgrade(&self.doc);
                 }
                 // An explicit view set before the first paint supersedes the provisional fit here too,
                 // or the fit would move the sheet under the view just set.

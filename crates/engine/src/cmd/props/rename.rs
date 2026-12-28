@@ -203,6 +203,7 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
     if !valid_name(&to) {
         return Err(bad("rename", "invalid name"));
     }
+    let editing_block = s.state()?.edited_key().is_some();
     if matches!(table, "mleaderstyle" | "tablestyle") && from.eq_ignore_ascii_case("Standard") {
         return Err(bad("rename", "the Standard style cannot be renamed"));
     }
@@ -230,6 +231,9 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
         "mleaderstyle" => "NOD/ACAD_MLEADERSTYLE",
         "tablestyle" => "NOD/ACAD_TABLESTYLE",
         "view" => "VIEW",
+        // Saving the block puts the drawing's own configurations back, under their old names.
+        "vport" if editing_block => return Ok(()),
+        "vport" => "VPORT",
         _ => "UCS",
     };
     Foreign::rename_shared(&mut d.foreign, &[kind], &old, &to);
