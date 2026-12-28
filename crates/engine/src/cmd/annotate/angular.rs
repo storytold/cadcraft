@@ -32,6 +32,23 @@ fn sector_legs(v: Vec2, (a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), at: Vec2
         return None;
     }
     let ray = |d: Vec2| if u.dot(d) < 0.0 { -d } else { d };
+    // The direction in which a line is drawn from the vertex: the line lies on one side of `v` (it starts at `v`, or `v` is
+    // on its extension), so it has one drawn direction, towards its farther end.
+    let drawn = |p: Vec2, q: Vec2| -> Option<Vec2> {
+        let (sp, sq) = (p - v, q - v);
+        let far = if sp.len() >= sq.len() { sp } else { sq };
+        (sp.dot(sq) >= 0.0 && far.len() > 1e-9).then(|| far.normalized())
+    };
+    // `at` between the two drawn directions (inside the angle as drawn, which is under 180°): the legs are those ends,
+    // whichever side of the perpendicular through the vertex `at` is on. Elsewhere each line gives the leg on the side of `at`.
+    let rays = match (drawn(a1, a2), drawn(b1, b2)) {
+        (Some(r1), Some(r2)) => {
+            let wedge = cross(r1, r2);
+            let inside = wedge.abs() > 1e-12 && cross(r1, u) * wedge > 0.0 && cross(u, r2) * wedge > 0.0;
+            if inside { (r1, r2) } else { (ray(d1), ray(d2)) }
+        }
+        _ => (ray(d1), ray(d2)),
+    };
     let leg = |p: Vec2, q: Vec2, ray: Vec2| -> Option<Leg> {
         let side = |x: Vec2| (x - v).dot(ray);
         let (far, near, snap_far, snap_near) =
@@ -54,7 +71,7 @@ fn sector_legs(v: Vec2, (a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), at: Vec2
             Some(Leg { far: end, near: far, snap_far: None, snap_near: Some(snap_far) })
         }
     };
-    Some((leg(a1, a2, ray(d1))?, leg(b1, b2, ray(d2))?))
+    Some((leg(a1, a2, rays.0)?, leg(b1, b2, rays.1)?))
 }
 
 /// Two-line angular dimension (type 2) between two lines, attached to them.

@@ -149,8 +149,9 @@ fn angular_between_lines_follows_rotation() {
 fn angular_between_two_lines_measures_the_angle_that_holds_the_arc_location() {
     // Two lines drawn from one point. Each line gives the leg on the side of the vertex that the arc
     // location is on along that line (past or short of the perpendicular through the vertex), and the
-    // arc runs between the legs through the arc location: the angle as drawn, 180° less it, the angle
-    // between the lines' extensions, or the rest of the full turn when the location is outside it.
+    // arc runs between the legs through the arc location: the angle as drawn, 180° less it, or the angle
+    // between the lines' extensions. A location inside the angle as drawn keeps the drawn legs, whichever
+    // side of the perpendicular it is on.
     let mut s = Session::new();
     let a = line(&mut s, [-10.0, 0.0], [0.0, 0.0]);
     let b = line(&mut s, [0.0, 0.0], [10.0, 10.0]);
@@ -162,7 +163,7 @@ fn angular_between_two_lines_measures_the_angle_that_holds_the_arc_location() {
     assert_eq!(measured(&mut s, [8.0, 2.0]), "45°", "beside the second line, on the extension of the first");
     assert_eq!(measured(&mut s, [-8.0, -3.0]), "45°", "below the first line");
     assert_eq!(measured(&mut s, [5.0, -6.0]), "135°", "below the second line, past the first");
-    assert_eq!(measured(&mut s, [2.0, 6.0]), "315°", "past both lines, outside the angle between them: the rest of the full turn");
+    assert_eq!(measured(&mut s, [2.0, 6.0]), "135°", "between the two lines as drawn, though past the perpendicular of the first");
     assert_eq!(measured(&mut s, [8.0, 0.0]), "225°", "on the extension of the first line: the far ends, as before");
 
     // A line with nothing on the arc's side is carried out to the arc by an extension line that
