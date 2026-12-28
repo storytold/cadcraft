@@ -400,3 +400,23 @@ fn a_new_leaders_overrides_are_saved_as_one_dstyle_list() {
     let now = back.dim_style(&l.style).unwrap().with_overrides(&l.overrides);
     assert_eq!(now, was, "the leader draws the same after a save and reopen");
 }
+
+#[test]
+fn a_failed_block_insert_keeps_the_leader_points_for_another_try() {
+    // The block goes between its name and the rotation (a routine purging it, say): nothing is
+    // drawn, and the same answer draws the leader once the block is back.
+    let mut s = session("");
+    s.execute("line", &json!({ "points": [[100, 0], [110, 0]] })).unwrap();
+    s.cmdline("(command \"_.-BLOCK\" \"LB\" '(100.0 0.0) (entlast) \"\")").unwrap();
+    for t in ["LEADER", "0,0", "20,15", "", "", "B", "LB", "50,20", "", ""] {
+        s.cmdline(t).unwrap();
+    }
+    let kept = s.doc_mut().unwrap().blocks.remove("LB").unwrap();
+    let _ = s.cmdline("");
+    assert!(leaders(&s).is_empty() && inserts(&s).is_empty() && s.running.is_some());
+    s.doc_mut().unwrap().blocks.insert("LB".into(), kept);
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(same_points(&vertices(&leaders(&s)[0]), &[[0.0, 0.0], [20.0, 15.0]]));
+    assert_eq!(inserts(&s).len(), 1);
+}

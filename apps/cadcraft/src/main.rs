@@ -38,6 +38,7 @@ mod renderer;
 mod sheet;
 mod single_instance;
 mod spacemouse;
+mod start_failure;
 mod system_animations;
 mod workspace;
 
@@ -242,6 +243,8 @@ fn services() -> Services {
         start_pick: None,
         // APPLOAD: AutoLISP routines only, starting where the last one was loaded from.
         pick_lisp: Some(Box::new(|dir: &str| file_dialog(&Pick::Lisp(dir.into())).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        // IMAGEATTACH: raster images.
+        pick_image: Some(Box::new(|| file_dialog(&Pick::Image).pick_file().map(|p| p.to_string_lossy().to_string()))),
         no_file_system: false,
         pick_pgp: Some(Box::new(|dir: Option<&str>| {
             file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
@@ -291,6 +294,10 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
         }
         Pick::Lisp(_) => vec![(i18n::t("AutoLISP (LSP)"), vec!["lsp"]), (i18n::t("All files"), vec!["*"])],
         Pick::Pgp(_) => vec![(i18n::t("Alias files (PGP)"), vec!["pgp"])],
+        Pick::Image => vec![
+            (i18n::t("Raster images (PNG, JPEG, BMP, TIFF)"), vec!["png", "jpg", "jpeg", "bmp", "tif", "tiff"]),
+            (i18n::t("All files"), vec!["*"]),
+        ],
     }
 }
 
@@ -665,6 +672,8 @@ fn main() -> eframe::Result {
         single_instance::Claim::Primary(server) => Some(server),
         single_instance::Claim::Alone => None,
     };
+    // The window takes `instance`; this one closes it if the window fails.
+    let failed_instance = instance.clone();
     install_io();
     cadcraft_engine::settings_dir::set(vars.config_dir.clone());
     // Nightly session health: the owner's lease and unclean-exit record live in the profile, and the
@@ -790,6 +799,9 @@ fn main() -> eframe::Result {
                 app.ui = ui;
             }
             app.set_system_cursor_default(vars.system_cursor == Switch::On);
+            if vars.disable_updates == Switch::On {
+                app.disable_updates();
+            }
             // Native Wayland answers a clipboard request asynchronously; every other backend in the
             // next frame (egui-winit).
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -916,6 +928,14 @@ fn main() -> eframe::Result {
     // a quit never reaches here, and the exit hook above has done it. No window ran, so no notice was
     // shown: pass false and an unclean record survives for the next launch to report.
     nightly_session::finish_once(&nightly_watch, false);
+    // Say why instead of exiting silently (`start_failure`).
+    if let Err(e) = &result {
+        // The dialog blocks: files opened meanwhile must get a window of their own.
+        if let Some(server) = &failed_instance {
+            server.close();
+        }
+        start_failure::report(e);
+    }
     result
 }
 
