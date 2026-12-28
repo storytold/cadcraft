@@ -1745,7 +1745,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
         let mut at = None;
         // Several sheets in one PDF: tick them here. Each plots with its own page setup.
         let sheets_id = ui.scope_id().with("plot_several");
-        let mut expanded = ui.data(|d| d.get_temp(sheets_id)).unwrap_or(st.sheets.len() > 1);
+        let (mut expanded, previous_count) = ui.data(|d| d.get_temp(sheets_id)).unwrap_or((st.sheets.len() > 1, 1_usize));
         craft::ui::sections::Section::new(crate::tl!("Plot several sheets")).id(sheets_id).open(Bind::bound(&mut expanded)).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
                 if Button::new(crate::tl!("All layouts"))
@@ -1784,8 +1784,14 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                 }
             });
         });
-        ui.data_mut(|d| d.insert_temp(sheets_id, expanded));
-        let several = st.sheets.len() > 1;
+        let count = st.sheets.len();
+        ui.data_mut(|d| d.insert_temp(sheets_id, (expanded, count)));
+        // The host measures the form from its last real pass. A new or changed
+        // sheet summary needs another pass before the dialog clips its buttons.
+        if count != previous_count {
+            ctx.request_discard("Plot sheet selection changed");
+        }
+        let several = count > 1;
         crate::dialogs::rule(ui);
         if several {
             Text::new(crate::tf!(
@@ -2534,6 +2540,9 @@ mod plot_dialog_tests {
     /// However many sheets are ticked, the dialog and its buttons stay inside the window (#4904).
     #[test]
     fn many_ticked_sheets_leave_the_plot_dialog_inside_the_window() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+
         let mut app = CadApp::new(Session::new(), crate::Services::default());
         for n in 3..=40 {
             app.run("layout.new", json!({ "name": format!("Layout{n}") })).unwrap();
@@ -2546,18 +2555,25 @@ mod plot_dialog_tests {
         st.sheets = (1..=40).map(|n| format!("Layout{n}")).collect();
         st.target = "Layout1".into();
         // Its first frame has them ticked, so it shows the list of sheets open.
-        let ctx = egui::Context::default();
-        crate::framework::install_headless(&ctx);
-        set_temp(&ctx, "plot_state", st);
-        for _ in 0..4 {
-            let input = egui::RawInput { screen_rect: Some(window), ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| {
-                plot(&mut app, ui.ctx(), &mut true, false);
-            });
-            out.textures_delta.clear();
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(move |ctx| {
+                crate::framework::install_headless(ctx);
+                set_temp(ctx, "plot_state", st);
+            })
+            .with_size(window.size())
+            .build_ui_state(
+                |ui, app| {
+                    plot(app, ui.ctx(), &mut true, false);
+                },
+                app,
+            );
+        h.run_steps(4);
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Plot").rect();
+        assert!(window.contains_rect(dialog), "{dialog:?} outside {window:?}");
+        for action in ["All layouts", "Preview", "OK", "Cancel"] {
+            let button = h.get_by_role_and_label(Role::Button, action).rect();
+            assert!(button.height() >= 20.0 && dialog.contains_rect(button), "{action} clipped at {button:?} in {dialog:?}");
         }
-        let dialog = ctx.memory(|m| m.area_rect(egui::Id::unique("Plot"))).unwrap();
-        assert!(dialog.top() >= window.top() && dialog.bottom() <= window.bottom(), "{dialog:?}");
     }
 
     /// The dialog left open on one drawing opens afresh on another, without that drawing's
