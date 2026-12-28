@@ -1,9 +1,11 @@
 //! A synthetic TrueType (sfnt) font file, built in code for tests that need a real font without a
 //! font file in the repository or one installed on the machine: `head`, `hhea`, `maxp`, `hmtx`,
-//! `glyf`, `loca`, a format-4 `cmap` and `OS/2`, laid out in a sorted table directory.
+//! `glyf`, `loca`, a format-4 `cmap`, `OS/2` and, when a family name is given, `name`, laid out in
+//! a sorted table directory.
 //!
-//! Test-only, and shared: `crates/render/src/tests.rs` (the level-of-detail fixture) and
-//! `crates/io/tests/pdf_text.rs` (the PDF writer's embedding fixtures) build their fonts with it,
+//! Test-only, and shared: `crates/render/src/tests.rs` (the level-of-detail fixture),
+//! `crates/io/tests/it/pdf_text.rs` (the PDF writer's embedding fixtures) and
+//! `crates/fonts/tests/ttf_cap_height.rs` (the text height) build their fonts with it,
 //! each including this file with `#[path]`, so neither needs a published API, a dependency or a
 //! copy of the other's tables. `crates/fonts` is the layer that reads those tables
 //! (`crates/fonts/src/ttf.rs`), which is why the skeleton lives beside its tests; the glyph shapes,
@@ -22,15 +24,21 @@ pub struct Glyph {
     bytes: Vec<u8>,
     points: usize,
     contours: usize,
+    program: usize,
 }
 
 /// `.notdef`: no contours, no bytes.
 pub fn notdef() -> Glyph {
-    Glyph { bytes: Vec::new(), points: 0, contours: 0 }
+    Glyph { bytes: Vec::new(), points: 0, contours: 0, program: 0 }
 }
 
 /// One simple glyph: closed contours of on-curve points, with the box the file records for it.
 pub fn glyph(contours: &[Vec<(i16, i16)>]) -> Glyph {
+    glyph_with_program(contours, &[])
+}
+
+/// One simple glyph as [`glyph`], with `program` as its TrueType instructions.
+pub fn glyph_with_program(contours: &[Vec<(i16, i16)>], program: &[u8]) -> Glyph {
     let points: Vec<(i16, i16)> = contours.iter().flatten().copied().collect();
     let mut g = Vec::new();
     be16(&mut g, contours.len() as u16);
@@ -43,7 +51,8 @@ pub fn glyph(contours: &[Vec<(i16, i16)>]) -> Glyph {
         end = end.saturating_add(c.len() as u16);
         be16(&mut g, end.saturating_sub(1));
     }
-    be16(&mut g, 0);
+    be16(&mut g, program.len() as u16);
+    g.extend_from_slice(program);
     g.extend(std::iter::repeat_n(1u8, points.len()));
     let (mut px, mut py) = (0i16, 0i16);
     for (x, _) in &points {
@@ -57,7 +66,7 @@ pub fn glyph(contours: &[Vec<(i16, i16)>]) -> Glyph {
     while g.len() % 4 != 0 {
         g.push(0);
     }
-    Glyph { bytes: g, points: points.len(), contours: contours.len() }
+    Glyph { bytes: g, points: points.len(), contours: contours.len(), program: program.len() }
 }
 
 /// What the callers differ in; every other table field is the same in each font this builds.
@@ -78,14 +87,23 @@ pub struct Sfnt<'a> {
     pub fs_type: u16,
     /// `head`'s ink box: xMin, yMin, xMax, yMax.
     pub ink_box: [i16; 4],
+    /// Family name for a `name` table, when the reader under test keys on it.
+    pub family: Option<&'a str>,
 }
 
 /// Em units per em: with a 700-unit cap height, one em is 1000 units, so a text height of one unit
 /// is a cap height of one unit.
 const UNITS_PER_EM: u16 = 1000;
 
-/// The font file `f` describes, as a TrueType file.
+/// The font file `f` describes, as a TrueType file; its `OS/2` table has no cap height.
+#[allow(dead_code)] // a caller that only needs `bytes_with_cap_height` does not use it
 pub fn bytes(f: &Sfnt<'_>) -> Vec<u8> {
+    bytes_with_cap_height(f, None)
+}
+
+/// [`bytes`] with `OS/2` version 2 recording `cap_height` as `sCapHeight` (em units), or, with
+/// `None`, the version 0 table [`bytes`] writes, which has no such field.
+pub fn bytes_with_cap_height(f: &Sfnt<'_>, cap_height: Option<u16>) -> Vec<u8> {
     let mut glyf = Vec::new();
     let mut loca = Vec::new();
     for g in f.glyphs {
@@ -123,7 +141,9 @@ pub fn bytes(f: &Sfnt<'_>) -> Vec<u8> {
     be32(&mut maxp, 0x0001_0000);
     // numGlyphs, maxPoints, maxContours, maxCompositePoints, maxCompositeContours, maxZones, and
     // the composite and instruction maxima after them.
-    for v in [f.glyphs.len() as u16, max_points as u16, max_contours as u16, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0] {
+    let max_program = f.glyphs.iter().map(|g| g.program).max().unwrap_or(0);
+    let (zones, stack) = if max_program > 0 { (2, 64) } else { (1, 0) };
+    for v in [f.glyphs.len() as u16, max_points as u16, max_contours as u16, 0, 0, zones, 0, 0, 0, 0, stack, max_program as u16, 0] {
         be16(&mut maxp, v);
     }
     let mut hmtx = Vec::new();
@@ -164,10 +184,24 @@ pub fn bytes(f: &Sfnt<'_>) -> Vec<u8> {
     }
     be32(&mut cmap, 12); // the subtable, straight after the records
     cmap.extend_from_slice(&sub);
-    let mut os2 = vec![0u8; 78];
+    // Version 0 is 78 bytes; version 2 is 96, with `sxHeight` at 86 and `sCapHeight` at 88.
+    let mut os2 = vec![0u8; if cap_height.is_some() { 96 } else { 78 }];
     os2[8..10].copy_from_slice(&f.fs_type.to_be_bytes());
+    if let Some(cap) = cap_height {
+        os2[0..2].copy_from_slice(&2u16.to_be_bytes());
+        os2[88..90].copy_from_slice(&cap.to_be_bytes());
+    }
     let mut tables: Vec<(&[u8; 4], Vec<u8>)> =
         vec![(b"OS/2", os2), (b"cmap", cmap), (b"glyf", glyf), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp)];
+    if let Some(family) = f.family {
+        let utf16: Vec<u8> = family.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let mut name = Vec::new();
+        for v in [0u16, 1, 18, 3, 1, 0x409, 1, utf16.len() as u16, 0] {
+            be16(&mut name, v);
+        }
+        name.extend_from_slice(&utf16);
+        tables.push((b"name", name));
+    }
     tables.sort_by_key(|t| *t.0);
     let mut out = Vec::new();
     be32(&mut out, 0x0001_0000); // sfnt version 1.0

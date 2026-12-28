@@ -437,3 +437,21 @@ fn leaders_use_the_leader_arrow() {
     }
     assert_eq!(tris(&s), 72, "a dot: 24 triangles");
 }
+
+/// DIMOVERRIDE with `text` answers how many dimensions took the text, as it does for the
+/// variables: an object among the targets that is no dimension is not counted.
+#[test]
+fn dimoverride_text_counts_the_dimensions_only() {
+    let mut s = Session::new();
+    linear(&mut s, 10.0);
+    let dim = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("line", &json!({ "points": [[0, 20], [10, 20]] })).unwrap();
+    let line = s.doc().unwrap().model.last().unwrap().handle.hex();
+    for (params, text) in [(json!({ "text": "about 10" }), "about 10"), (json!({ "text": "ten", "DIMDEC": 1 }), "ten")] {
+        let mut params = params;
+        params["handles"] = json!([dim, line]);
+        let r = s.execute("dimoverride", &params).unwrap();
+        assert_eq!(r["changed"], 1, "{params}: {r}");
+        assert_eq!(last_dim(&s).0.text, text);
+    }
+}

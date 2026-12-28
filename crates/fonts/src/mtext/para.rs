@@ -7,7 +7,10 @@
 
 use cadcraft_geom::{Bounds2, Vec2};
 
-use super::{Atom, Fmt, MTextLayout, MTextParams, MTextPiece, Seg, num, parse, seg_plain, seg_shape, seg_width, split_thai};
+use super::{
+    Atom, Fmt, MAX_ATOMS, MTextLayout, MTextParams, MTextPiece, Seg, break_wide, decodes_empty, num, parse, run_width, seg_plain, seg_shape,
+    seg_trail, seg_width, space_width_in, split_thai,
+};
 
 /// Columns an MTEXT's text flows through, each as wide as the MTEXT's width.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -385,6 +388,8 @@ struct PLine {
     items: Vec<Item>,
     /// Right end of the content.
     width: f64,
+    /// Tracking owed after the last segment (`seg_trail`), added once something follows it.
+    trail: f64,
     max_h: f64,
     text: String,
     gaps: usize,
@@ -437,10 +442,13 @@ struct LineBuilder<'a> {
     paragraph: usize,
     pending_space: Option<usize>,
     last_format: usize,
+    /// [`MTextParams::break_long_words`], with the extra pieces it may still make ([`break_wide`]).
+    break_long: bool,
+    splits: usize,
 }
 
 impl<'a> LineBuilder<'a> {
-    fn new(paragraphs: &'a Paragraphs, formats: &'a [Fmt], base: &'a Fmt, width: f64, height: f64) -> Self {
+    fn new(paragraphs: &'a Paragraphs, formats: &'a [Fmt], base: &'a Fmt, width: f64, height: f64, break_long: bool) -> Self {
         let first = paragraphs.props(0);
         Self {
             paragraphs,
@@ -453,6 +461,8 @@ impl<'a> LineBuilder<'a> {
             paragraph: 0,
             pending_space: None,
             last_format: 0,
+            break_long,
+            splits: MAX_ATOMS,
         }
     }
 
@@ -518,26 +528,30 @@ impl<'a> LineBuilder<'a> {
             let props = self.paragraphs.props(self.paragraph);
             (self.available_width(props), props.left.max(0.0))
         };
-        let (stop, kind) = next_tab(self.line.width, self.paragraphs.props(self.paragraph), self.height);
+        // The tab follows the last character, tracked like any step after it.
+        let from = self.line.width + self.line.trail;
+        let (stop, kind) = next_tab(from, self.paragraphs.props(self.paragraph), self.height);
         let next_width: f64 = match parts.get(index + 1) {
-            Some(Part::Text(segments)) => segments.iter().map(|(segment, format)| seg_width(segment, self.format(*format))).sum(),
+            Some(Part::Text(segments)) => self.word_width(segments),
             _ => 0.0,
         };
         let x = match kind {
             TabKind::Left => stop,
-            TabKind::Center => (stop - next_width / 2.0).max(self.line.width),
-            TabKind::Right | TabKind::Decimal => (stop - next_width).max(self.line.width),
+            TabKind::Center => (stop - next_width / 2.0).max(from),
+            TabKind::Right | TabKind::Decimal => (stop - next_width).max(from),
         };
         if x > available + 1e-9 && !self.line.items.is_empty() {
             self.finish(false, left);
         } else {
             self.line.width = x;
+            self.line.trail = 0.0;
             self.line.text.push(' ');
         }
     }
 
     /// Place a word (`index` > 0: the part of a word after a tab, with no space before it). A
-    /// word too wide for a line of its own breaks between its Thai words (see `split_thai`).
+    /// word too wide for a line of its own breaks between its Thai words (see `split_thai`), then,
+    /// with `break_long`, between its characters to fit a line from the left indent too.
     fn push_text(&mut self, index: usize, segments: &[(Seg, usize)]) {
         // An empty line can't wrap, so the word gets the room from where the line starts (a
         // first-line indent or a tab stop); otherwise it can wrap to a line at the left indent.
@@ -547,7 +561,28 @@ impl<'a> LineBuilder<'a> {
             self.available_width(props) - start
         };
         if self.width > 0.0 && self.word_width(segments) > room + 1e-9 {
-            for (k, piece) in split_thai(segments.to_vec()).iter().enumerate() {
+            let mut pieces = split_thai(segments.to_vec());
+            let mut cuts = Vec::new();
+            let props = self.paragraphs.props(self.paragraph);
+            let left = props.left.max(0.0);
+            let rest = self.available_width(props) - left;
+            // A word that still fits after its space on this line (wider than a continuation line
+            // under a hanging indent) is placed whole, as `place` would.
+            let before = self.line.items.last().map(|item| &item.seg);
+            let space = if index == 0 { self.pending_space.map_or(0.0, |format| space_width_in(self.format(format), before, segments)) } else { 0.0 };
+            let fits_here = !self.line.items.is_empty()
+                && self.line.width + self.line.trail + space + self.word_width(segments) <= self.available_width(props) + 1e-9;
+            // No room on a line at the left indent (indents past the column): the word stays whole,
+            // as without the switch.
+            if self.break_long && rest > 0.0 && rest.is_finite() && !fits_here {
+                (pieces, cuts) = break_wide(pieces, room, rest, self.formats, self.base, &mut self.splits);
+            }
+            for (k, piece) in pieces.iter().enumerate() {
+                // A piece cut from the one before starts a line, the first piece when nothing fit
+                // the line it would start (see `break_wide`).
+                if cuts.binary_search(&k).is_ok() && (k == 0 || !self.line.items.is_empty()) {
+                    self.finish(false, left);
+                }
                 self.place(if k == 0 { index } else { index.max(1) }, piece);
             }
         } else {
@@ -557,25 +592,30 @@ impl<'a> LineBuilder<'a> {
 
     /// Width of a word's segments, each in its format.
     fn word_width(&self, segments: &[(Seg, usize)]) -> f64 {
-        segments.iter().map(|(segment, format)| seg_width(segment, self.format(*format))).sum()
+        run_width(segments, |format| self.format(format))
+    }
+
+    /// Something follows the last segment on the line: its tracking now counts.
+    fn settle(&mut self) {
+        self.line.width += self.line.trail;
+        self.line.trail = 0.0;
     }
 
     /// Put a word, or a piece of one, on the current line after any pending space, or start a
     /// new line when it doesn't fit (`index` as in [`Self::push_text`]).
     fn place(&mut self, index: usize, segments: &[(Seg, usize)]) {
         let word_width = self.word_width(segments);
-        let space_width = if index == 0 {
-            self.pending_space.map_or(0.0, |format| crate::space_width(&self.format(format).font, self.format(format).height, self.format(format).wf))
-        } else {
-            0.0
-        };
+        let before = self.line.items.last().map(|item| &item.seg);
+        let space_width =
+            if index == 0 { self.pending_space.map(|format| space_width_in(self.format(format), before, segments)).unwrap_or(0.0) } else { 0.0 };
         let (available, left) = {
             let props = self.paragraphs.props(self.paragraph);
             (self.available_width(props), props.left.max(0.0))
         };
-        if self.width > 0.0 && !self.line.items.is_empty() && self.line.width + space_width + word_width > available + 1e-9 {
+        if self.width > 0.0 && !self.line.items.is_empty() && self.line.width + self.line.trail + space_width + word_width > available + 1e-9 {
             self.finish(false, left);
         } else if index == 0 && (!self.line.items.is_empty() || self.pending_space.is_some()) {
+            self.settle();
             self.line.width += space_width;
             if self.pending_space.is_some() {
                 self.line.text.push(' ');
@@ -584,7 +624,15 @@ impl<'a> LineBuilder<'a> {
         }
         self.pending_space = None;
         for (segment, format) in segments {
+            // A segment that draws nothing leaves the tracking before it pending.
+            let empty = decodes_empty(segment);
+            if !empty {
+                self.settle();
+            }
             let segment_width = seg_width(segment, self.format(*format));
+            if !empty {
+                self.line.trail = seg_trail(segment, self.format(*format));
+            }
             self.line.max_h = self.line.max_h.max(self.format(*format).height);
             self.line.text.push_str(&seg_plain(segment));
             self.line.items.push(Item { seg: segment.clone(), fmt: *format, x: self.line.width, gap: self.line.gaps });
@@ -631,7 +679,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let paragraphs = Paragraphs::scan(contents);
     let (atoms, fmts) = parse(contents, base.clone());
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
-    let lines = LineBuilder::new(&paragraphs, &fmts, base, width, height).build(&atoms);
+    let lines = LineBuilder::new(&paragraphs, &fmts, base, width, height, params.break_long_words).build(&atoms);
 
     // Vertical placement: baselines below the top of each line's column.
     let line_spacing = super::sane_line_spacing(params.line_spacing);
@@ -736,7 +784,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
                 out.truncated = true;
                 continue;
             }
-            let mut sh = seg_shape(&item.seg, fm, item.x);
+            let mut sh = seg_shape(&item.seg, fm, item.x, &allowance);
             if !allowance.charge(&sh) {
                 out.truncated = true;
                 continue;

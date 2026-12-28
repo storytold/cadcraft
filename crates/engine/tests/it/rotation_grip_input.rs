@@ -33,6 +33,7 @@ fn session() -> (Session, Handle) {
 fn the_rotation_grip_asks_for_an_angle_and_shows_it_live() {
     let (mut s, h) = session();
     s.start_dyn_grip(h, 15, GripPart::End).unwrap();
+    let next = s.doc().unwrap().next_handle();
     assert!(s.current_prompt().is_some_and(|p| p.angle), "{:?}", s.current_prompt());
     // The grip is at (102, 100); straight above the base is a quarter turn.
     assert_eq!(s.live_value(Vec2::new(100.0, 102.0)).as_deref(), Some("90°"));
@@ -41,4 +42,6 @@ fn the_rotation_grip_asks_for_an_angle_and_shows_it_live() {
     let props = s.execute("blocks.reference", &json!({ "handle": h.hex() })).unwrap();
     let angle = props["properties"].as_array().unwrap().iter().find(|p| p["name"] == "Angle1").unwrap()["value"].clone();
     assert_eq!(angle, json!("0"));
+    // Nor are the drawing's next handles: the trial drag works on a copy of its own (#4010).
+    assert_eq!(s.doc().unwrap().next_handle(), next);
 }

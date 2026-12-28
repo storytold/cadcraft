@@ -2,7 +2,7 @@
 //! (a bitmap inside an OLE2FRAME), so it is in the drawing file itself and shows again when the
 //! drawing is saved and opened. Bytes that are not a PNG that reads are refused.
 
-use cadcraft_engine::cmd::file::{IoHooks, base64_encode, set_image_decoder, set_io};
+use cadcraft_engine::cmd::file::{base64_encode, set_image_decoder};
 use cadcraft_engine::doc::{EntityKind, OleKey, Raster, Unknown, ole_key};
 use cadcraft_engine::geom::Vec2;
 use cadcraft_engine::{Input, Session};
@@ -11,11 +11,7 @@ use serde_json::json;
 use crate::temp_dir::TempDir;
 
 fn hooks() {
-    set_io(IoHooks {
-        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
-        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    crate::refedit_xref::hooks();
     set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
 }
 
@@ -80,12 +76,51 @@ fn the_picture_is_in_the_saved_drawing_and_reads_back_with_the_same_pixels() {
 }
 
 #[test]
-fn a_big_picture_that_does_not_fit_the_object_tables_is_stored_smaller_not_refused() {
+fn recover_loads_pictures_and_xrefs_without_marking_repairs_or_copies_as_saved() {
+    use cadcraft_engine::doc::{Common, Drawing, Line, Space};
+    use cadcraft_engine::geom::Vec3;
+
+    hooks();
+    let dir = TempDir::new("recover-references");
+    dir.file("map.png", png());
+    let mut source = Drawing::new_metric();
+    let line = |a, b| EntityKind::Line(Line { a, b });
+    source.add(&Space::Model, Common::default(), line(Vec3::ZERO, Vec3::new(10.0, 5.0, 0.0))).unwrap();
+    dir.file("site.dxf", cadcraft_io::write(&source, "site.dxf").unwrap());
+    let host = dir.file("host.dxf", cadcraft_io::write(&Drawing::new_metric(), "host.dxf").unwrap());
+    let mut author = Session::new();
+    author.execute("open", &json!({ "path": host })).unwrap();
+    author.execute("imageattach", &json!({ "path": "map.png" })).unwrap();
+    author.execute("pasteimage", &json!({ "data": base64_encode(&png()), "at": [0, 20], "width": 10 })).unwrap();
+    author.execute("xattach", &json!({ "path": "site.dxf", "name": "SITE" })).unwrap();
+    author.execute("qsave", &json!({})).unwrap();
+
+    let mut damaged = cadcraft_io::read(&std::fs::read(&host).unwrap(), &host).unwrap();
+    damaged.add(&Space::Model, Common::default(), line(Vec3::ZERO, Vec3::ZERO)).unwrap();
+    let damaged = dir.file("damaged.dxf", cadcraft_io::write(&damaged, "damaged.dxf").unwrap());
+    for (path, copy, repaired) in [(&host, false, false), (&host, true, false), (&damaged, false, true)] {
+        let mut recovered = Session::new();
+        let result = recovered.execute("recover", &json!({ "path": path, "copy": copy })).unwrap();
+        assert_eq!(result["fixed"].as_u64().unwrap() > 0, repaired, "{result}");
+        let d = recovered.doc().unwrap();
+        assert!(d.rasters.get_ole(key(&recovered)).is_some(), "the embedded picture is loaded");
+        assert!(d.rasters.get("map.png").is_some(), "the external image is loaded relative to the source");
+        assert_eq!(d.block("SITE").unwrap().entities.len(), 1, "the xref is loaded");
+        let st = recovered.state().unwrap();
+        assert_eq!(st.is_dirty(), repaired || copy, "only repairs and unsaved copies need saving");
+        assert_eq!(st.path.as_ref(), (!copy).then_some(path), "a recovered copy has no save path");
+    }
+}
+
+#[test]
+fn a_big_picture_under_the_bitmap_limit_is_stored_whole() {
     hooks();
     let mut s = Session::new();
-    // About 8 MB of pixels: more than the 109 table sectors of the compound file hold.
+    // About 8 MB of pixels: the compound file's tables take a stream of any size under the bitmap limit, so nothing is halved.
     let r = s.execute("pasteimage", &json!({ "data": base64_encode(&png_sized(1700, 1700)), "at": [0, 0], "width": 10 })).unwrap();
     assert_eq!(r["pixels"][0].as_f64(), Some(1700.0));
+    let shown = s.doc().unwrap().rasters.get_ole(key(&s)).expect("the picture is shown");
+    assert!(shown.width() >= 1700 && shown.height() >= 1700, "not made smaller: {} x {}", shown.width(), shown.height());
     assert_eq!(frames(&s).len(), 1);
 }
 
@@ -207,13 +242,16 @@ fn a_frame_whose_corner_would_overflow_is_refused_and_adds_nothing() {
 }
 
 #[test]
-fn a_one_pixel_high_picture_too_large_for_the_tables_is_stored_smaller_and_a_collapsed_frame_is_refused() {
+fn a_one_pixel_high_picture_under_the_bitmap_limit_is_stored_whole_and_a_collapsed_frame_is_refused() {
     hooks();
     let mut s = Session::new();
-    // 2 400 000 pixels wide: its DIB is over the table limit, and halving the height would leave none.
+    // 2 400 000 pixels wide and one high: a long table, but under the bitmap limit, so nothing is halved.
     let wide = png_sized(2_400_000, 1);
     s.execute("pasteimage", &json!({ "data": base64_encode(&wide), "at": [0, 0], "width": 10 })).unwrap();
     assert_eq!(frames(&s).len(), 1);
+    // Its bitmap is three bytes a pixel (7.2 MB); halved, the object would hold at most half of that.
+    let stored: usize = frames(&s)[0].tags.iter().find(|t| t.code == 90).and_then(|t| t.value.parse().ok()).expect("the object's size");
+    assert!(stored > 7_000_000, "not made smaller: {stored} bytes");
     // The width vanishes against the insertion point: the frame would have no size.
     let e = s.execute("pasteimage", &json!({ "data": base64_encode(&png()), "at": [1e20, 1e20], "width": 1 })).unwrap_err();
     assert!(e.to_string().contains("too small or too large"), "{e}");
@@ -249,14 +287,16 @@ fn a_metafile_the_drawing_would_not_read_back_is_not_pasted() {
 }
 
 #[test]
-fn a_picture_whose_bitmap_the_drawing_could_not_read_back_is_stored_smaller_and_shown() {
+fn a_picture_whose_bitmap_the_reader_would_refuse_is_stored_smaller_and_shown() {
     hooks();
     let mut s = Session::new();
-    // 7000 x 7000 pixels: its bitmap is over what is read back from an object (128 MB), though it fits the file format.
-    let big = cadcraft_io::raster::encode_png(&Raster::new(7000, 7000, vec![200; 7000 * 7000 * 4]).unwrap()).unwrap();
-    let r = s.execute("pasteimage", &json!({ "data": base64_encode(&big), "at": [0, 0], "width": 10 })).unwrap();
-    assert_eq!(r["pixels"][0].as_f64(), Some(7000.0));
-    assert!(r["stored"][0].as_f64().unwrap() < 7000.0, "stored smaller: {}", r["stored"]);
-    assert_eq!(frames(&s).len(), 1);
-    assert!(s.state().unwrap().doc.rasters.get_ole(key(&s)).is_some(), "the picture is shown");
+    // 6700 x 6700 pixels at three bytes each is over the 128 MB a stored bitmap may take.
+    let (w, h) = (6700, 6700);
+    let big = Raster::new(w, h, [200u8, 100, 50, 255].repeat(w as usize * h as usize)).unwrap();
+    let png = cadcraft_io::raster::encode_png(&big).unwrap();
+    drop(big);
+    s.execute("pasteimage", &json!({ "data": base64_encode(&png), "at": [0, 0], "width": 10 })).unwrap();
+    let shown = s.doc().unwrap().rasters.get_ole(key(&s)).expect("the picture is shown");
+    assert!(shown.width() < w && shown.height() < h, "stored smaller: {} x {}", shown.width(), shown.height());
+    assert_eq!(shown.pixel(0, 0), Some([200, 100, 50, 255]), "the same picture, smaller");
 }

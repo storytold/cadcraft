@@ -22,12 +22,15 @@ mod dim_block_text;
 mod dim_marks_roundtrip;
 mod dim_text_below;
 mod dim_text_frame;
+mod dim_true_colours;
 mod dimassoc_angular_radial;
 mod dimassoc_header;
 mod dimstyle_vars_roundtrip;
 mod dimtfill_roundtrip;
 mod drafting_spacing;
 mod dwg_active_layout;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_block_name_case;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod dwg_hatch_ellipse;
 #[cfg(not(target_arch = "wasm32"))]
@@ -67,6 +70,7 @@ mod hatch_elliptic_edge_dedup;
 mod hatch_loop_flags;
 mod hatch_pattern_def;
 mod helix_roundtrip;
+mod imageframe;
 mod large_radial_dimension;
 mod layer_states_acad;
 mod layout_flags;
@@ -78,6 +82,7 @@ mod layout_plot_settings;
 mod layout_plot_window;
 mod leader_dstyle_overrides;
 mod leader_vertex_elevation;
+mod line_end_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod low_handseed;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
@@ -93,10 +98,14 @@ mod mline_roundtrip;
 mod model_layout_plot_type;
 mod mtext_background_mask;
 mod mtext_caret_spaces;
+mod mtext_carriage_return;
+mod mtext_chunk_caret_pair;
 mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
 mod mtext_line_spacing;
+mod mtext_relative_height;
 mod multiline_attributes;
+mod named_page_setups;
 #[cfg(not(target_arch = "wasm32"))]
 mod ole2frame_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]
@@ -110,11 +119,14 @@ mod pdf_layers;
 #[path = "../support/pdf_read.rs"]
 mod pdf_read;
 mod pdf_text;
+mod pdf_viewport_roundtrip;
 mod plot_layout_scale;
 mod plot_model_metric_units;
 mod plot_model_png_scale;
 mod plot_styles;
+mod plot_window_cull;
 mod plot_window_wide_infinite;
+mod point_tick_angle;
 mod polyface_roundtrip;
 mod portable_fonts;
 mod proxy_graphics;
@@ -137,11 +149,15 @@ mod split_entities_section;
 mod style_typeface;
 mod svg_arc_budget;
 mod svg_ellipse_transform_axis;
+mod svg_images;
 mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
+mod table_header_row;
+mod table_kept_roundtrip;
 mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
 mod text_left_justify;
+mod tilted_plane_save;
 mod tolerance_roundtrip;
 mod ucs_roundtrip;
 mod user_lin_pat_roundtrip;
@@ -149,6 +165,7 @@ mod view_centre_twist;
 mod view_tables_roundtrip;
 mod view_target;
 mod viewport_clip_roundtrip;
+mod viewport_layer_overrides;
 mod viewport_ucs_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;

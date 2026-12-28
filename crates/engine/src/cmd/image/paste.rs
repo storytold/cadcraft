@@ -35,7 +35,7 @@ fn is_emf(bytes: &[u8]) -> bool {
     cadcraft_doc::ole_is_metafile(bytes)
 }
 
-/// How much of the visible height a pasted picture takes when no width is given.
+/// How much of the visible height a pasted picture's own height takes when no width is given (its width follows its shape).
 const SHARE_OF_VIEW: f64 = 0.5;
 
 /// Hex digits of the object's data in one 310 group (DXF limits a binary chunk to 127 bytes).
@@ -43,8 +43,8 @@ const CHUNK_BYTES: usize = 127;
 
 pub(super) fn spec() -> crate::CommandSpec {
     crate::CommandSpec::new(ID, "Paste Image", run_pasteimage).params(
-        "{data: the PNG picture, or an enhanced metafile, as base64, at?: [x,y] lower-left corner (default 0,0), width?: width in drawing units (default: half the \
-         visible height)} → {handle, pixels: [w, h], size: [w, h]}: the picture (a metafile is kept as it is, and shown as a bitmap of it) is an embedded OLE object (OLE2FRAME) in the drawing",
+        "{data: the PNG picture, or an enhanced metafile, as base64, at?: [x,y] lower-left corner (default 0,0), width?: width in drawing units (default: the picture is half as tall as the \
+         view; its width follows its shape)} → {handle, pixels: [w, h], size: [w, h]}: the picture (a metafile is kept as it is, and shown as a bitmap of it) is an embedded OLE object (OLE2FRAME) in the drawing",
     )
 }
 
@@ -67,7 +67,7 @@ fn picture(p: &Value) -> Result<Pasted> {
     Ok(Pasted { raster, emf: None, partial: false })
 }
 
-/// The picture's size in drawing units when no width is given: half the visible height.
+/// The picture's width in drawing units when none is given: the one that makes the picture half as tall as the view.
 fn default_width(s: &Session, pixels: (f64, f64)) -> f64 {
     let height = s.state().map(|st| st.view().height).ok().filter(|h| h.is_finite() && *h > 0.0).unwrap_or(100.0);
     height * SHARE_OF_VIEW * pixels.0 / pixels.1.max(1.0)
@@ -97,7 +97,7 @@ fn halved(r: &Raster) -> Option<Raster> {
 }
 
 /// The OLE object's data for `r` in the frame with corners `ul`, `ur`, `lr`, `ll`; the picture is made
-/// smaller when it would not fit the file format's tables.
+/// smaller while its bitmap would take more than the stream limit of the reader (`MAX_STREAM`).
 fn frame_data(pasted: &Pasted, corners: [(f64, f64); 4]) -> Result<Vec<u8>> {
     // A metafile is kept as it came: it is what stays sharp however large the frame is drawn.
     if let Some(emf) = &pasted.emf {
@@ -108,10 +108,13 @@ fn frame_data(pasted: &Pasted, corners: [(f64, f64); 4]) -> Result<Vec<u8>> {
     }
     let mut r = pasted.raster.clone();
     loop {
-        let dib = cadcraft_doc::dib_of_rgba(r.width(), r.height(), r.rgba()).ok_or_else(|| bad(ID, "the picture can't be stored"))?;
-        // A bitmap too large for the file format's tables or for the limit the reader keeps is made smaller until it reads back.
-        if let Some(data) = cadcraft_doc::ole_frame_data(corners, &dib).filter(|data| cadcraft_doc::ole_bitmap_file(data).is_some()) {
-            return Ok(data);
+        // The size is checked before the bitmap is built: one the reader would refuse is made smaller first, so its
+        // bitmap (three bytes a pixel, next to the picture's four) is never allocated.
+        if cadcraft_doc::dib_fits(r.width(), r.height()) {
+            let dib = cadcraft_doc::dib_of_rgba(r.width(), r.height(), r.rgba()).ok_or_else(|| bad(ID, "the picture can't be stored"))?;
+            if let Some(data) = cadcraft_doc::ole_frame_data(corners, &dib) {
+                return Ok(data);
+            }
         }
         r = halved(&r).ok_or_else(|| bad(ID, "the picture is too large to store"))?;
     }
@@ -172,24 +175,27 @@ fn run_pasteimage(s: &mut Session, p: &Value) -> Result<Value> {
     let what = if pasted.emf.is_some() { "Picture (Metafile)" } else { "Picture (Device Independent Bitmap)" };
     let tags = frame_tags(ul, lr, &data, what);
     let key = cadcraft_doc::ole_key(&tags);
-    let handle = s.add_entity(EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: Vec::new() }))?;
     // Shown at once, as the object stores it (made smaller, laid over white): the picture a drawing opened later
     // reads from the object, so what is shown does not change on reopening.
-    let stored = if pasted.emf.is_some() { Some(pasted.raster.clone()) } else { cadcraft_doc::ole_bitmap_file(&data).and_then(|f| decode(&f).ok()) };
-    // A bitmap the file format's tables cannot hold is stored smaller: the result and the command line say so.
-    let kept = stored.as_ref().map_or((w, h), |k| (f64::from(k.width()), f64::from(k.height())));
-    if pasted.emf.is_none() && kept != (w, h) {
-        s.echo(format!("The picture is stored at {} x {} pixels: the file format cannot hold more.", kept.0, kept.1));
-    }
+    let bitmap = if pasted.emf.is_some() { Some(pasted.raster.clone()) } else { cadcraft_doc::ole_bitmap_file(&data).and_then(|f| decode(&f).ok()) };
     if pasted.partial {
         s.echo(
             "The metafile has more to draw than one picture is given time for: the bitmap shows part of it (the object keeps all of it).".to_string(),
         );
     }
-    if let (Some(key), Some(stored)) = (key, stored) {
+    let shown = match (key, bitmap) {
+        (Some(key), Some(stored)) => Some((key, stored)),
+        _ => None,
+    };
+    // A picture that opening the drawing would leave out (past its limits) is refused here, not lost on reopening.
+    if let Some((key, stored)) = &shown {
+        super::check_ole_room(s.doc()?, *key, stored).map_err(|reason| bad(ID, reason))?;
+    }
+    let handle = s.add_entity(EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: Vec::new() }))?;
+    if let Some((key, stored)) = shown {
         s.doc_mut()?.rasters.insert_ole(key, Arc::new(stored));
     }
-    Ok(json!({ "handle": handle.hex(), "pixels": [w, h], "stored": [kept.0, kept.1], "size": [width, height] }))
+    Ok(json!({ "handle": handle.hex(), "pixels": [w, h], "size": [width, height] }))
 }
 
 /// The prompts of PASTEIMAGE: the insertion point, with the picture's frame following the cursor.

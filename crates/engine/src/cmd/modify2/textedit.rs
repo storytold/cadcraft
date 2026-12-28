@@ -83,8 +83,10 @@ pub(crate) fn editor_for(s: &Session, h: Handle) -> Option<crate::TextEditor> {
         EntityKind::Text(t) => Some(TextEditor { mtext: line_box(t), kind: EditorKind::Line, key, extents: drawn(d, t, &t.value) }),
         EntityKind::AttDef(a) => Some(TextEditor { mtext: line_box(&a.text), kind: EditorKind::Line, key, extents: drawn(d, &a.text, &a.tag) }),
         EntityKind::Dimension(dm) => {
-            let g = cadcraft_render::dimension_in(d, dm);
-            let measured = cadcraft_render::dimension_in(d, &cadcraft_doc::Dimension { text: String::new(), block: None, ..dm.clone() }).value;
+            let paper = d.space_of(h).is_some_and(|s| s.is_paper());
+            let g = cadcraft_render::dimension_in_space(d, dm, paper);
+            let plain = cadcraft_doc::Dimension { text: String::new(), block: None, ..dm.clone() };
+            let measured = cadcraft_render::dimension_in_space(d, &plain, paper).value;
             let mtext = cadcraft_doc::MText {
                 insert: g.text_pos.to3(0.0),
                 height: if g.text_height > 0.0 && g.text_height.is_finite() { g.text_height } else { 0.18 },

@@ -123,3 +123,42 @@ fn accesskit_root_carries_the_interface_language() {
     assert_eq!(h.state().language(), "de");
     assert_eq!(h.root().accesskit_node().data().language(), Some("de"), "the root node carries the shown language");
 }
+
+/// The Save As menus are named by their visible labels, so a screen reader announces "File type"
+/// and "Version" with the value picked, not the value alone.
+#[test]
+fn save_as_menus_are_named_by_their_labels() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.dialog = Some("saveas".into());
+    let h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    let unnamed = h.unnamed_widgets();
+    assert!(unnamed.is_empty(), "unnamed controls in Save As: {unnamed:?}");
+    for name in ["File type", "Version"] {
+        let menu = h.get_by_role_and_label(Role::ComboBox, name);
+        assert!(menu.accesskit_node().value().is_some_and(|v| !v.is_empty()), "{name} also carries the value picked");
+    }
+}
+
+/// Options ▸ Open and Save: the proxy-objects choice is a combo box named by its visible row label,
+/// and says which choice it holds.
+#[test]
+fn options_proxy_objects_choice_is_a_named_combo_box_with_its_value() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    menus::activate(&mut app, "options");
+    app.ui.dialog = Some("options:files".into());
+    let mut h = harness(app);
+    h.run();
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Proxy objects of opened drawings");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("Stay as they were read"));
+    assert!(combo.accesskit_node().labelled_by().next().is_some(), "labelled by the visible label");
+}

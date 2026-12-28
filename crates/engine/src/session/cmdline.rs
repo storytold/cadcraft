@@ -25,6 +25,9 @@ impl Session {
         if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
             return true;
         }
+        if self.takes_quoted_names() && typed_names(typed, false).open {
+            return true;
+        }
         let accepts_lisp = match self.current_prompt() {
             None => self.lisp_prompt().is_none(),
             Some(p) => !p.accept.text && self.lisp_prompt().is_none() && !self.lisp_groups_undo(),
@@ -33,10 +36,15 @@ impl Session {
         accepts_lisp && matches!(lisp_token_end(rest), Some(None))
     }
 
+    /// Whether the running command asks for names, which may be typed in double quotes.
+    fn takes_quoted_names(&self) -> bool {
+        self.current_prompt().is_some_and(|p| p.quoted_names)
+    }
+
     /// One line of input: each space ends an input and an empty input (two spaces in a row, a
     /// trailing space, an empty line) is Enter, which at `Command:` repeats the last command. In a
-    /// script, a free-text prompt (TEXT/MTEXT contents) takes the rest of the line, a prompt with
-    /// keywords still splits so `I 15` reaches the keyword and the value, and the line goes on
+    /// script, a free-text prompt (TEXT/MTEXT contents, a LISP `(getstring T)` or `getfiled`) takes
+    /// the rest of the line, a prompt with keywords still splits so `I 15` reaches the keyword and the value, and the line goes on
     /// after its command ends; at the command line the rest after the command ends is ignored.
     fn input_line(&mut self, line: &str, script: bool) -> Result<()> {
         let mut rest = line;
@@ -48,6 +56,11 @@ impl Session {
                 self.lisp_run_until_input();
             } else {
                 self.lisp_settle_answer();
+            }
+            // A script line that answers a LISP prompt for a whole line of text (`(getstring T)`)
+            // is that text, as at a CAD prompt for free text and as the command line takes it.
+            if script && self.lisp_takes_line() {
+                return self.typed(rest);
             }
             if self.running.is_none() {
                 if !script && !first {
@@ -62,7 +75,7 @@ impl Session {
                     let id = cmd::resolve_alias(&name.to_ascii_lowercase());
                     let r = self.execute(&id, &params)?;
                     if !r.is_null() {
-                        self.echo(r.to_string());
+                        self.echo_result(&id, r);
                     }
                     return Ok(());
                 }
@@ -70,7 +83,7 @@ impl Session {
                 return self.typed(rest);
             }
             first = false;
-            let (tok, more) = next_token(rest);
+            let (tok, more) = if self.takes_quoted_names() { next_name(rest) } else { next_token(rest) };
             if self.running.is_some() || self.lisp_prompt().is_some() {
                 self.typed(tok)?;
             } else if tok.trim().is_empty() {
@@ -88,6 +101,18 @@ impl Session {
                 Some(more) => rest = more,
                 None => return Ok(()),
             }
+        }
+    }
+
+    /// Echo what a typed `cmd {json}` call of command `id` returned. With no file system a
+    /// plotted or exported file comes back as base64 `data`, which a person can't use: the
+    /// history leaves it out and says how to get a download instead (#134).
+    fn echo_result(&mut self, id: &str, mut r: Value) {
+        let file = self.no_file_system && matches!(id, "plot" | "-plot" | "exportpdf" | "publish" | "pdfbook" | "export");
+        let hidden = file && leave_out_data(&mut r);
+        self.echo(r.to_string());
+        if hidden {
+            self.echo("The file is not shown here. To get it as a file, add \"path\" with a file name.".to_string());
         }
     }
 
@@ -138,11 +163,16 @@ impl Session {
             matches!(keys.as_str(), "all" | "l" | "last" | "p" | "previous")
         };
         // A Greek word that is an existing name at a prompt that takes one is that name, in any case:
-        // ΣΟΛΙΔ is also the keys of Solid.
+        // ΣΟΛΙΔ is also the keys of Solid. So is a word with the Turkish İ or ı: SOLİD is a pattern
+        // of that name, loaded or carried by a hatch in the drawing, before it is Solid.
         let existing = if matches!(prompt.picker, Some(crate::Picker::HatchPattern(_))) {
-            crate::keyboard::greek_fold(tt).and_then(|_| cmd::hatch::pattern_named(tt))
+            crate::keyboard::greek_fold(tt)
+                .and_then(|_| cmd::hatch::pattern_named(tt))
+                .or_else(|| self.doc().ok().and_then(|d| cmd::hatch::turkish_pattern_named(d, tt)))
+        } else if prompt.takes_block && self.running.as_ref().is_some_and(|r| r.id == "roomtag") {
+            self.try_doc().and_then(|d| cmd::blocks::block_entry(d, tt)).map(|(key, _)| key.clone()).or_else(|| self.greek_block_name(tt))
         } else if prompt.takes_block {
-            self.greek_block_name(tt)
+            self.layout_block_name(tt)
         } else {
             None
         };
@@ -158,13 +188,36 @@ impl Session {
         {
             return self.input(Input::Keyword(k));
         }
+        // A name in quotes is that name, never a keyword or a point. Quotes that don't hold one are
+        // read as typed, as without this: that uses the prompt up, so what follows on the line does
+        // not answer it (a blank would take the default, which is every name at PURGE).
+        if prompt.quoted_names
+            && let Some(names) = quoted_names(tt)
+        {
+            return self.input(Input::Text(names));
+        }
         if prompt.accept.point {
             self.note_tilted_ucs();
+            // A displacement is typed as the vector, not as a place the UCS origin is added to.
+            if prompt.displacement
+                && self.point_mods.is_empty()
+                && let Some(v) = self.parse_typed_displacement(tt)
+            {
+                let at = self.parse_typed_point3(tt, self.last_point3());
+                self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
+                self.point_z = at.map_or(0.0, |p| p.z);
+                let r = self.input(Input::Point(v));
+                self.point_z = 0.0;
+                self.point_typed = None;
+                return r;
+            }
             if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
                 self.point_z = p.z;
+                self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
                 self.point_z = 0.0;
+                self.point_typed = None;
                 return r;
             }
             // Direct distance entry along the tracking path the cursor is on, from the point it
@@ -253,6 +306,19 @@ impl Session {
     }
 }
 
+/// Remove the base64 `data` of a file result: the result's own, and each sheet's or book's
+/// (PUBLISH, PDFBOOK). True when there was any.
+fn leave_out_data(r: &mut Value) -> bool {
+    let take = |v: &mut Value| v.as_object_mut().is_some_and(|o| o.remove("data").is_some());
+    let mut any = take(r);
+    for key in ["sheets", "books"] {
+        for one in r.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            any |= take(one);
+        }
+    }
+    any
+}
+
 /// Typed text that is LISP: `(expression)` or `!variable`.
 fn lisp_expression(t: &str) -> bool {
     let t = t.trim();
@@ -275,6 +341,88 @@ fn next_token(rest: &str) -> (&str, Option<&str>) {
             Some((tok, more)) => (tok, Some(more)),
             None => (rest, None),
         },
+    }
+}
+
+/// A list of names as typed at a prompt that asks for names ([`crate::Prompt::quoted_names`]).
+#[derive(Default)]
+struct TypedNames {
+    /// The names without the quotes around them.
+    text: String,
+    /// Whether any name was in quotes.
+    quoted: bool,
+    /// Whether the last quote is still open.
+    open: bool,
+    /// Whether some pair of quotes holds nothing, a comma (the commands split a list at its
+    /// commas, so it would name other objects), a space at either end (the commands trim a name,
+    /// so it would name another one) or is followed by text that is not a comma.
+    bad: bool,
+    /// Whether some pair of quotes holds a comma: the part of `bad` that splitting the list would
+    /// turn into other names.
+    comma: bool,
+    /// Where the input ended: the first space outside quotes.
+    end: Option<usize>,
+}
+
+/// Reads names separated by commas, each of which may be in double quotes, up to the first space
+/// outside them (`to_space`) or to the end. A quote inside a name (`3"pipe`) is part of it.
+fn typed_names(typed: &str, to_space: bool) -> TypedNames {
+    let mut out = TypedNames::default();
+    let mut name_starts = true;
+    // Where in `out.text` the name in the quotes last opened starts.
+    let mut start = 0;
+    // Whether the character before is the closing quote of a name.
+    let mut closed = false;
+    for (i, c) in typed.char_indices() {
+        match c {
+            '"' if out.open => {
+                let name = &out.text[start..];
+                out.open = false;
+                closed = true;
+                out.bad |= name.is_empty() || name.trim() != name;
+            }
+            _ if out.open => {
+                out.comma |= c == ',';
+                out.bad |= c == ',';
+                out.text.push(c);
+            }
+            '"' if name_starts => {
+                (out.open, out.quoted, name_starts) = (true, true, false);
+                start = out.text.len();
+            }
+            ' ' | '\t' if to_space => {
+                out.end = Some(i);
+                break;
+            }
+            _ => {
+                out.bad |= closed && c != ',';
+                closed = false;
+                name_starts = c == ',' || (name_starts && c.is_whitespace());
+                out.text.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// The names in `typed` without their quotes; `None` when none is in quotes, a quote is not
+/// closed, or some quotes do not hold a name (see [`TypedNames::bad`]).
+fn quoted_names(typed: &str) -> Option<String> {
+    let names = typed_names(typed, false);
+    (names.quoted && !names.open && !names.bad).then_some(names.text)
+}
+
+/// [`next_token`] where names are asked for: a space inside quotes belongs to the name. Quotes
+/// that are never closed or hold a comma are ordinary characters, so a space in them ends the
+/// input: kept together, `"a b,*"` would be a list with every name in it. Quotes that hold no name for another reason (a space at an end,
+/// text right after them) stay together too, so that no part of them answers a prompt that is
+/// still open after refusing the whole; the command gets them as typed.
+fn next_name(rest: &str) -> (&str, Option<&str>) {
+    let names = typed_names(rest, true);
+    match names.end {
+        _ if !names.quoted || names.open || names.comma => next_token(rest),
+        Some(i) => (&rest[..i], rest.get(i + 1..)),
+        None => (rest, None),
     }
 }
 
@@ -360,5 +508,32 @@ mod tests {
         s.cmdline("(getpoint)").unwrap();
         assert!(!s.space_is_text("(+ 1"));
         s.cancel();
+    }
+
+    /// SOLİD is the keys of Solid at HATCH's pattern prompt, which takes no scale; once a loaded
+    /// pattern has that name, typing it chooses that pattern, which asks its scale. So does a
+    /// pattern that only a hatch in the drawing still carries.
+    #[test]
+    fn a_loaded_pattern_named_like_the_turkish_keys_of_solid_is_that_pattern_at_the_pattern_prompt() {
+        fn asked(s: &mut Session) -> String {
+            s.start("hatch").unwrap();
+            s.input(Input::Keyword("Pattern".into())).unwrap();
+            s.cmdline("SOLİD").unwrap();
+            let asked = s.prompt_text();
+            s.cancel();
+            asked
+        }
+        let mut s = Session::new();
+        s.execute("rectang", &serde_json::json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        let solid = asked(&mut s);
+        assert!(!solid.contains("scale"), "Solid: {solid}");
+        s.execute("hatch.patterns", &serde_json::json!({ "text": "*SOLİD, test\n0,0,0,0,1\n" })).unwrap();
+        let loaded = asked(&mut s);
+        assert!(loaded.contains("scale"), "the loaded pattern: {loaded}");
+        // A hatch drawn with it carries the definition, which stays when the loaded patterns go.
+        s.execute("hatch", &serde_json::json!({ "points": [[5, 5]], "pattern": "SOLİD" })).unwrap();
+        s.execute("hatch.patterns", &serde_json::json!({ "clear": true })).unwrap();
+        let carried = asked(&mut s);
+        assert!(carried.contains("scale"), "the pattern the drawing carries: {carried}");
     }
 }
