@@ -8,6 +8,8 @@ mod annotative_roundtrip;
 mod annotative_text_contexts;
 mod assoc_array_roundtrip;
 mod assoc_dependency_prune;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod assoc_param_marker;
 mod attdef_insert_dwg;
 mod attrib_modes;
 mod attrib_props;

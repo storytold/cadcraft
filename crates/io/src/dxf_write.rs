@@ -307,6 +307,9 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
     let d = renamed.as_ref().unwrap_or(d);
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
+    if dwg >= Version::R2013 {
+        action_param_markers(&mut tags);
+    }
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
@@ -407,6 +410,26 @@ fn bridge_markers(tags: &mut [Tag]) {
             102 => in_group = t.str().trim().starts_with('{'),
             100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
                 *t = Tag::s(100, "AcDbBlockLookupParameter");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The parameters of an associative array start with a marker (90) that is 1 in a DWG since 2013 and
+/// 0 before. The DWG library writes the 0 of an older file into a newer one, so it gets a 1 here
+/// (#4786); only for the layout of an older file, the marker and then the name (1). A library with
+/// storytold/acadrust#43 does this itself, and this can go.
+fn action_param_markers(tags: &mut [Tag]) {
+    // Not inside an application's `102 {NAME` group, whose text is its own.
+    let mut in_group = false;
+    for i in 0..tags.len() {
+        let Some([t, marker, next]) = tags.get_mut(i..).and_then(|rest| rest.first_chunk_mut::<3>()) else { return };
+        match t.code {
+            0 => in_group = false,
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_group && t.str().trim() == "AcDbAssocActionParam" && marker.code == 90 && marker.i64() == 0 && next.code == 1 => {
+                *marker = Tag::i(90, 1);
             }
             _ => {}
         }
