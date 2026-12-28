@@ -8,7 +8,7 @@ use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{Queryable, by};
 use serde_json::json;
 
 /// The whole window with the objects `draw` makes; the ones it returns are selected.
@@ -36,7 +36,7 @@ fn line(app: &mut CadApp, y: f64) -> String {
 
 /// Types `text` over what the field `label` shows, without Enter.
 fn type_into(h: &mut Harness<'static, CadApp>, label: &str, text: &str) {
-    h.get_by_role_and_label(Role::TextInput, label).focus();
+    h.get(by().role(Role::TextInput).label(label).predicate(|node| !node.is_hidden())).focus();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_steps(1);
@@ -119,7 +119,7 @@ fn a_field_nothing_is_typed_in_follows_an_undo() {
     let (mut h, first, second) = two_lines();
     h.key_press(Key::Enter);
     h.run_steps(3);
-    h.get_by_role_and_label(Role::TextInput, "Start X").focus();
+    h.get(by().role(Role::TextInput).label("Start X").predicate(|node| !node.is_hidden())).focus();
     h.run_steps(2);
     h.state_mut().run("undo", json!({})).unwrap();
     h.state_mut().run("select", json!({ "handles": [first] })).unwrap();

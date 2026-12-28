@@ -725,8 +725,12 @@ fn typing_field() -> egui::Id {
 
 /// Every Properties field calls this while it has the keyboard, so that the palette keeps its row
 /// until the typed text is applied ([`objects_shown`]).
-fn note_typing(ui: &egui::Ui, field: egui::Id) {
-    ui.data_mut(|d| d.insert_temp(typing_field(), field));
+fn note_typing(ui: &egui::Ui) {
+    // The Craft control and the text part that owns keyboard focus have distinct ids.
+    // A selection change has to release the text part to finish the edit.
+    if let Some(field) = ui.memory(|m| m.focused()) {
+        ui.data_mut(|d| d.insert_temp(typing_field(), field));
+    }
 }
 
 /// The objects whose rows the palette draws this frame: the selected ones. A field applies its text in
@@ -746,7 +750,7 @@ fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc
     if typing.objects == selected {
         // In a window without the focus a field doesn't say it has the keyboard, but keeps its text.
         if ui.memory(|m| m.has_focus(typing.field)) {
-            note_typing(ui, typing.field);
+            note_typing(ui);
         }
         return selected;
     }
@@ -760,16 +764,28 @@ fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc
 
 /// An editable numeric/text field that commits on Enter or focus loss.
 fn edit_field(ui: &mut egui::Ui, label: &str, id: egui::Id, value: String) -> Option<String> {
-    let resp = TextField::new(crate::i18n::t(label).to_owned(), Bind::given(value.clone()))
+    // A command can set the drawing to the very value being typed and then undo it.
+    // Keep the draft through that round trip, only while this field stays on screen.
+    let draft = id.with("pending");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let typed = ui.data(|d| d.get_temp::<(u64, String)>(draft)).filter(|(at, _)| *at + 1 >= pass);
+    let pending = typed.is_some();
+    let mut text = typed.map_or_else(|| value.clone(), |(_, text)| text);
+    let resp = TextField::new(crate::i18n::t(label).to_owned(), Bind::bound(&mut text))
         .id(id.with("te"))
         .sizing(Sizing::FillWidth)
         .limit(None)
         .submits()
         .show(ui);
-    if craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te")) {
-        note_typing(ui, id.with("te"));
+    if !resp.escaped && !resp.submitted && craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te")) {
+        note_typing(ui);
+        if pending || resp.events.value().is_some() {
+            ui.data_mut(|d| d.insert_temp(draft, (pass, text)));
+        }
+        return None;
     }
-    resp.events.committed().filter(|text| **text != value).cloned()
+    ui.data_mut(|d| d.remove::<(u64, String)>(draft));
+    (!resp.escaped && (pending || resp.events.committed().is_some()) && text != value).then_some(text)
 }
 
 /// Text waiting in an attribute's Properties field, kept with the attribute it was typed into: a
@@ -808,7 +824,7 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
     }
     let committed = resp.events.committed();
     if committed.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
-        note_typing(ui, te);
+        note_typing(ui);
         ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf }));
     } else {
         ui.data_mut(|d| d.remove::<PendingAttr>(id));
@@ -851,7 +867,7 @@ fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, tag: &str, shown: &str, s
         .show(ui);
     let committed = resp.events.committed();
     if !replaced && committed.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
-        note_typing(ui, te);
+        note_typing(ui);
         ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf }));
     } else {
         ui.data_mut(|d| d.remove::<PendingMulti>(id));
@@ -1314,6 +1330,14 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         properties_header(app, ui);
         let typing = ui.scope_id().with("typing");
         let revision = |app: &CadApp| app.session.state().map_or(0, |st| st.revision);
+        // A Craft text field takes Escape before the command line sees it.
+        if !craft::ui::runtime::keys::escape_places(ui.ctx()).is_empty()
+            && ui.data(|d| d.get_temp::<Typing>(typing).is_some())
+            && !crate::framework::overlay_open(app, ui.ctx())
+        {
+            app.session.cancel();
+            ui.data_mut(|d| d.remove::<Typing>(typing));
+        }
         let objects = objects_shown(ui, typing, app.session.selection(), revision(app));
         drawing_properties(app, ui, &objects);
         if let Some(field) = ui.data(|d| d.get_temp::<egui::Id>(typing_field())) {
@@ -1689,10 +1713,8 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
                 .short(true)
                 .layout(SliderFieldLayout::Stacked)
                 .show(ui);
-                if (pct.edit.response.has_focus() || pct.edit.response.dragged())
-                    && let Some(field) = ui.memory(|m| m.focused())
-                {
-                    note_typing(ui, field);
+                if ui.ctx().text_edit_focused() || pct.edit.response.dragged() {
+                    note_typing(ui);
                 }
                 if let Some(&value) = pct.edit.events.committed()
                     && cur != Some(value as u8)

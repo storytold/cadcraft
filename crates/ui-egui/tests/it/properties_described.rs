@@ -151,9 +151,9 @@ fn a_multileader_text_style_is_picked_from_the_drawing_styles() {
         app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
         app.run("mleader", json!({ "points": [[0, 0], [20, 20]], "text": "One" })).unwrap();
     });
-    h.get_by_role_and_label(Role::Button, "Text style: Standard").click();
+    h.get(by().role(Role::ComboBox).label("Text style").value("Standard")).click();
     h.run_steps(3);
-    h.get_by_label("Notes").click();
+    h.get_by_role_and_label(Role::ListBoxOption, "Notes").click();
     h.run_steps(3);
     let d = h.state().session.doc().unwrap();
     let style = d.model.iter().find_map(|e| if let EntityKind::MLeader(m) = &e.kind { m.text.as_ref().map(|t| t.style.as_str()) } else { None });

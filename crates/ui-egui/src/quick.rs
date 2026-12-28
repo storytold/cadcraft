@@ -274,6 +274,17 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
         && !app.ui.start_tab
         && app.ui.dialog.as_deref() != Some("qselect");
     let mut st: QpState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
+    // A field consumes Escape before the command line can clear this selection.
+    if active
+        && st.sel == sel
+        && st.focused.is_some()
+        && !craft::ui::runtime::keys::escape_places(ctx).is_empty()
+        && !crate::framework::overlay_open(app, ctx)
+    {
+        app.session.cancel();
+        ctx.data_mut(|d| d.remove::<QpState>(sid));
+        return;
+    }
     // A field applies its text in the frame it loses the keyboard, but the click that takes the
     // keyboard away can also pick another object, or start a command, before the window is drawn. The
     // window then stays on the objects the text was typed for one more frame, or its field would be
