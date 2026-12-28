@@ -477,15 +477,26 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     let reset = engine.get("reset").and_then(Value::as_bool) == Some(true);
     // The drawing's style before everything else: the drawing can refuse it (a bad value, or a
     // dimension outside REFEDIT's working set), and then nothing at all was applied. The engine
-    // checks its part (and refuses unknown names) next; if it refuses, the style is put back.
-    let styled = match &ui.dim_style {
-        Some(style) => set_current_dim_style(app, style)?,
-        None => false,
+    // checks its part (and refuses unknown names) next; if it refuses, the drawing is put back as
+    // it was, with its undo and redo steps (not by Undo: with UNDO Control None no step was
+    // recorded, and an undone step would stay on the redo stack).
+    let kept = match &ui.dim_style {
+        Some(style) if !style.is_empty() => app.session.state().ok().map(|st| st.checkpoint()),
+        _ => None,
     };
-    if let Err(e) = app.session.execute("options", &Value::Object(engine)) {
-        if styled {
-            app.session.undo().map_err(|u| format!("{e} (dimStyle was applied and could not be taken back: {u})"))?;
+    let put_back = |app: &mut CadApp| {
+        if let (Some(kept), Ok(st)) = (kept, app.session.state_mut()) {
+            st.restore_checkpoint(kept);
         }
+    };
+    if let Some(style) = &ui.dim_style
+        && let Err(e) = set_current_dim_style(app, style)
+    {
+        put_back(app);
+        return Err(e);
+    }
+    if let Err(e) = app.session.execute("options", &Value::Object(engine)) {
+        put_back(app);
         return Err(e.to_string());
     }
     if reset {
@@ -566,13 +577,11 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
 }
 
 /// Set `style` on the open drawing's current dimension style: a value the drawing refuses is an
-/// error. `true` when the drawing changed, as one undo step.
-fn set_current_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result<bool, String> {
+/// error, with the drawing possibly changed ([`run_json`] puts it back).
+fn set_current_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result<(), String> {
     if style.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
-    let steps = |app: &CadApp| app.session.state().map_or(0, |st| st.revision);
-    let before = steps(app);
     if let Some(name) = current_dim_style_name(app) {
         let mut params = style.clone();
         params.insert("name".into(), json!(name));
@@ -583,7 +592,7 @@ fn set_current_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result
             return Err(format!("dimStyle: invalid value for {}", names.join(", ")));
         }
     }
-    Ok(steps(app) != before)
+    Ok(())
 }
 
 /// Right-Click Customization's settings (the time-sensitive switch aside) from `c`.

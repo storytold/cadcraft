@@ -606,3 +606,33 @@ fn a_dim_style_refused_during_refedit_applies_nothing_else() {
         assert_eq!(before[key], after[key], "{key}");
     }
 }
+
+/// Review of #2166: when the engine refuses its part of the call, the `dimStyle` applied before it
+/// is put back even where no undo step records it (UNDO Control None).
+#[test]
+fn a_refused_call_puts_the_dim_style_back_with_undo_control_none() {
+    let mut a = app();
+    a.session.execute("undo", &json!({ "mode": "control", "control": "none" })).unwrap();
+    let before = current(&mut a, "DIMTXT");
+    let r = a.run("options", json!({ "dimStyle": { "DIMTXT": 9 }, "PICKBOX": "bad" }));
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(current(&mut a, "DIMTXT"), before, "the refused call left the style changed");
+}
+
+/// Review of #2166: the put-back is not an undo: the refused style change is not on the redo
+/// stack, and the redo steps the user had stay.
+#[test]
+fn a_refused_call_leaves_the_undo_and_redo_steps_as_they_were() {
+    let mut a = app();
+    a.session.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    a.session.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    a.session.undo().unwrap();
+    let steps = |a: &CadApp| a.session.state().map(|st| (st.undo.len(), st.redo.len())).unwrap();
+    let before = steps(&a);
+    assert_eq!(before.1, 1, "the test needs a step to redo");
+    let r = a.run("options", json!({ "dimStyle": { "DIMTXT": 9 }, "PICKBOX": "bad" }));
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(steps(&a), before);
+    a.session.redo().unwrap();
+    assert_eq!(a.session.doc().unwrap().model.len(), 2, "the user's redo step still brings the circle back");
+}
