@@ -54,6 +54,7 @@
 	Attribute	属性
 	Attribute Definition	属性定义
 	Attribute Display	属性显示
+	Attribute States	属性状态
 	Audit	检查
 	Auto (system language)	自动（系统语言）
 	Auto Constrain	自动约束
@@ -67,6 +68,7 @@
 	Blend	过渡
 	Block	块
 	Block Attribute Manager...	块属性管理器...
+	Block Definition Entities	块定义实体
 	Block Description...	块描述...
 	Block Editor	块编辑器
 	Block Reference	块参照
@@ -206,6 +208,7 @@
 	Drawing (DWG)	图形 (DWG)
 	Drawing (DXF)	图形 (DXF)
 	Drawing Limits	图形界限
+	Drawing Readability	图形可读性
 	Drawing Utilities	图形实用工具
 	Drawings (DWG, DXF)	图形 (DWG, DXF)
 	Raster images (PNG, JPEG, BMP, TIFF)	光栅图像 (PNG, JPEG, BMP, TIFF)
