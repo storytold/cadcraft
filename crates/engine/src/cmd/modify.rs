@@ -21,6 +21,7 @@ mod explode;
 mod extrim;
 mod fillet;
 mod mirror_attribs;
+mod mirror_text;
 mod offset;
 mod oops;
 mod scale_xy;

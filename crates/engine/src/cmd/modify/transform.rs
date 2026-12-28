@@ -2,6 +2,7 @@ use cadcraft_doc::{Drawing, EntityKind, MText};
 use cadcraft_geom::Vec3;
 
 use super::mirror_attribs::{justified_left, keep_readable, turned_over_by};
+use super::mirror_text::{self, TextMirror};
 use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, erase_kept, f64_req, json, point_param, point_req, targets};
 
 // ---------------- core operations ----------------
@@ -175,7 +176,9 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3, size: Option<&MirrorSize
 /// upside-down flags, so a reflection keeps its angle and it reads forward like a TEXT (#1169).
 /// A reflected block reference is another matter: its contents turn with it (EXPLODE), so this
 /// belongs to the commands and not to `EntityKind::transform`. The reference's own attributes stay
-/// readable where that puts them (#4395). `size` is what [`mirror_size`] measured of `k`.
+/// readable where that puts them (#4395). TEXT and attribute definitions read forward over their
+/// mirror image, or are mirrored when MIRRTEXT is 1 ([`mirror_text`]). `size` is what
+/// [`mirror_size`] measured of `k`.
 pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, size: Option<&MirrorSize>) {
     if !m.is_mirroring() {
         return k.transform(m);
@@ -199,6 +202,21 @@ pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, size: Opti
                 }
             }
         }
+        EntityKind::Text(t) => {
+            let was = t.clone();
+            k.transform(m);
+            if let (EntityKind::Text(t), Some(MirrorSize::Text(how))) = (k, size) {
+                mirror_text::place(t, &was, m, *how);
+            }
+        }
+        // A multiline definition is drawn as MTEXT, which has no such flags.
+        EntityKind::AttDef(a) if a.multiline.is_none() => {
+            let was = a.text.clone();
+            k.transform(m);
+            if let (EntityKind::AttDef(a), Some(MirrorSize::Text(how))) = (k, size) {
+                mirror_text::place(&mut a.text, &was, m, *how);
+            }
+        }
         _ => k.transform(m),
     }
 }
@@ -209,6 +227,8 @@ pub(crate) enum MirrorSize {
     Columns(f64),
     /// [`turned_over_by`] and [`justified_left`] of each attribute of a block reference.
     Attribs(Vec<(f64, bool)>),
+    /// How a TEXT or an attribute definition is mirrored.
+    Text(TextMirror),
 }
 
 /// The [`MirrorSize`] of `k`, for the reflection `m` to be given to [`transform_reading_forward`];
@@ -220,6 +240,8 @@ pub(crate) fn mirror_size(d: &Drawing, k: &EntityKind, m: &Mat3) -> Option<Mirro
         EntityKind::Insert(i) if !i.attribs.is_empty() => {
             Some(MirrorSize::Attribs(i.attribs.iter().map(|a| (turned_over_by(d, &a.text), justified_left(d, a))).collect()))
         }
+        EntityKind::Text(t) => Some(MirrorSize::Text(mirror_text::measure(d, t, &t.value))),
+        EntityKind::AttDef(a) if a.multiline.is_none() => Some(MirrorSize::Text(mirror_text::measure(d, &a.text, &a.tag))),
         _ => None,
     }
 }

@@ -2,8 +2,12 @@
 //! source's rotation instead of turning upside down, and fills the box its mirror image would.
 //! MTEXT has no backwards or upside-down flags, so MIRRTEXT 1 has nothing to mirror it with either.
 
-use cadcraft_doc::{Drawing, EntityKind, MText};
+use std::f64::consts::TAU;
+
+use cadcraft_doc::{Drawing, EntityKind, HAlign, MText, Text};
 use cadcraft_engine::Session;
+use cadcraft_engine::doc::Handle;
+use cadcraft_engine::geom::{Bounds2, Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
 /// The rotation in degrees of the TEXT or MTEXT with handle `h` (as a hex string).
@@ -294,4 +298,279 @@ fn a_grip_mirror_of_a_dynamic_column_mtext_lands_where_mirror_does() {
     assert_same_box([lo, hi, previewed.insert.x, previewed.insert.y], want, "hot grip preview");
     s.cmdline("10,100").unwrap();
     assert_same_box(landed(&s, &source), want, "hot grip commit");
+}
+
+/// The TEXT or attribute definition with handle `h`, and the string it draws.
+fn single_line(s: &Session, h: &str) -> (Text, String) {
+    match &s.doc().unwrap().model.iter().find(|e| e.handle.hex() == h).unwrap().kind {
+        EntityKind::Text(t) => (t.clone(), t.value.clone()),
+        EntityKind::AttDef(a) => (a.text.clone(), a.tag.clone()),
+        k => panic!("not a single line of text: {k:?}"),
+    }
+}
+
+/// The points of the strokes the text is drawn with, and of the box of its line.
+fn drawn(s: &Session, h: &str) -> (Vec<Vec2>, Bounds2) {
+    let (t, shown) = single_line(s, h);
+    let (shaped, line) = cadcraft_render::place_text_entity(s.doc().unwrap(), &t, &shown);
+    (shaped.strokes.into_iter().flatten().collect(), line)
+}
+
+/// Each point of `a` lies on a point of `b` mirrored by `m`, and there are as many.
+fn same_points(a: &[Vec2], b: &[Vec2], m: &Mat3) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.dist(m.apply(*b)) < 1e-6)
+}
+
+fn same_box(a: Bounds2, b: Bounds2, m: &Mat3) -> bool {
+    let b = Bounds2::from_points([m.apply(b.min), m.apply(b.max)]);
+    a.min.dist(b.min) < 1e-6 && a.max.dist(b.max) < 1e-6
+}
+
+/// Whether two texts are placed the same way, to rounding.
+fn same_placement(a: &Text, b: &Text) -> bool {
+    let near = |a: Vec3, b: Vec3| a.xy().dist(b.xy()) < 1e-6;
+    let both_near = match (a.align_pt, b.align_pt) {
+        (Some(a), Some(b)) => near(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    };
+    let turn = (a.rotation - b.rotation).rem_euclid(TAU);
+    near(a.insert, b.insert)
+        && both_near
+        && turn.min(TAU - turn) < 1e-9
+        && (a.backwards, a.upside_down, a.halign, a.valign) == (b.backwards, b.upside_down, b.halign, b.valign)
+}
+
+const JUSTIFICATIONS: [&str; 15] = ["L", "C", "R", "M", "A", "F", "TL", "TC", "TR", "ML", "MC", "MR", "BL", "BC", "BR"];
+
+/// Change the TEXT with handle `h` in place.
+fn edit(s: &mut Session, h: &str, change: impl FnOnce(&mut Text)) {
+    let handle = Handle::parse_hex(h).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(handle, |e| match &mut e.kind {
+            EntityKind::Text(t) => change(t),
+            k => panic!("not a TEXT: {k:?}"),
+        })
+        .unwrap();
+}
+
+/// A new session with MIRRTEXT `mirrtext` and one TEXT justified by `justify` at (10, 30), turned
+/// by `rotation` degrees; aligned and fit text run 30 units along that angle.
+fn text_session(mirrtext: i32, justify: &str, rotation: f64) -> (Session, String) {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({ "name": "MIRRTEXT", "value": mirrtext })).unwrap();
+    let h = handle(&s.execute("text", &json!({ "at": [10, 30], "text": "Room", "height": 5, "justify": justify, "rotation": rotation })).unwrap());
+    if matches!(justify, "A" | "F") {
+        let end = Vec2::new(10.0, 30.0) + Vec2::from_angle(rotation.to_radians()) * 30.0;
+        edit(&mut s, &h, |t| t.align_pt = Some(Vec3::new(end.x, end.y, 0.0)));
+    }
+    (s, h)
+}
+
+const VERTICAL: ([i32; 2], [i32; 2]) = ([0, 0], [0, 100]);
+
+/// The issue's first case: about a vertical line, the copy of a left-justified TEXT starts its own
+/// width further from the line than the mirrored start point, instead of running back over it.
+#[test]
+fn a_mirrored_left_text_covers_its_mirror_image() {
+    let (mut s, source) = text_session(0, "L", 0.0);
+    let width = drawn(&s, &source).1.width();
+    let copy = mirrored(&mut s, &source, VERTICAL.0, VERTICAL.1);
+    let (t, _) = single_line(&s, &copy);
+    assert!((t.insert.x + 10.0 + width).abs() < 1e-6 && (t.insert.y - 30.0).abs() < 1e-9, "copy starts at ({}, {})", t.insert.x, t.insert.y);
+    assert_eq!((t.halign, t.backwards, t.upside_down), (HAlign::Left, false, false));
+}
+
+/// Every justification keeps itself and fills the box its mirror image would, and the same mirror
+/// takes it back. So does text that is backwards already, narrowed or widened.
+#[test]
+fn a_mirrored_text_keeps_its_justification_over_its_mirror_image() {
+    let m = Mat3::mirror(Vec2::ZERO, Vec2::new(0.0, 100.0));
+    for justify in JUSTIFICATIONS {
+        for width_factor in [1.0, 0.5] {
+            for backwards in [false, true] {
+                // Backwards aligned and fit text keeps the mirrored points.
+                if backwards && matches!(justify, "A" | "F") {
+                    continue;
+                }
+                let (mut s, source) = text_session(0, justify, 0.0);
+                edit(&mut s, &source, |t| (t.width_factor, t.backwards) = (width_factor, backwards));
+                let copy = mirrored(&mut s, &source, VERTICAL.0, VERTICAL.1);
+                let (was, t) = (single_line(&s, &source).0, single_line(&s, &copy).0);
+                assert_eq!((t.halign, t.valign, t.backwards, t.upside_down), (was.halign, was.valign, was.backwards, false), "{justify}");
+                assert!(same_box(drawn(&s, &copy).1, drawn(&s, &source).1, &m), "{justify} {backwards}: {:?}", drawn(&s, &copy).1);
+                let back = mirrored(&mut s, &copy, VERTICAL.0, VERTICAL.1);
+                assert!(same_placement(&single_line(&s, &back).0, &was), "{justify}: mirrored back to {:?}", single_line(&s, &back).0);
+            }
+        }
+    }
+}
+
+/// Along the text or at another angle the points are mirrored and the angle stays, as before.
+#[test]
+fn a_line_that_does_not_cross_the_text_only_mirrors_its_points() {
+    for (p1, p2) in [([0, 0], [100, 0]), ([0, 0], [100, 100])] {
+        let (mut s, source) = text_session(0, "L", 0.0);
+        let copy = mirrored(&mut s, &source, p1, p2);
+        let m = Mat3::mirror(Vec2::new(p1[0].into(), p1[1].into()), Vec2::new(p2[0].into(), p2[1].into()));
+        let t = single_line(&s, &copy).0;
+        assert!(t.insert.xy().dist(m.apply(Vec2::new(10.0, 30.0))) < 1e-9);
+        assert_eq!((t.rotation, t.backwards, t.upside_down), (0.0, false, false));
+    }
+}
+
+/// With MIRRTEXT 1 the copy draws the mirror image of every stroke of the source, about any line,
+/// and the same mirror takes it back.
+#[test]
+fn mirrtext_1_mirrors_the_text_itself() {
+    for (p1, p2) in [VERTICAL, ([0, 0], [100, 0]), ([0, 0], [100, 100]), ([0, 0], [30, 100])] {
+        let m = Mat3::mirror(Vec2::new(p1[0].into(), p1[1].into()), Vec2::new(p2[0].into(), p2[1].into()));
+        for justify in JUSTIFICATIONS {
+            for rotation in [0.0, 30.0] {
+                let (mut s, source) = text_session(1, justify, rotation);
+                let copy = mirrored(&mut s, &source, p1, p2);
+                assert!(same_points(&drawn(&s, &copy).0, &drawn(&s, &source).0, &m), "{justify} at {rotation} about {p2:?}");
+                let back = mirrored(&mut s, &copy, p1, p2);
+                assert!(same_placement(&single_line(&s, &back).0, &single_line(&s, &source).0), "{justify} at {rotation} about {p2:?}");
+            }
+        }
+    }
+}
+
+/// The issue's third case: horizontal text mirrored about a vertical line is backwards, at its own
+/// angle (group 71 = 2); about a horizontal line it is upside down instead.
+#[test]
+fn mirrtext_1_sets_backwards_or_upside_down() {
+    for (p2, flags) in [([0, 100], (true, false)), ([100, 0], (false, true))] {
+        let (mut s, source) = text_session(1, "L", 0.0);
+        let copy = mirrored(&mut s, &source, [0, 0], p2);
+        let t = single_line(&s, &copy).0;
+        assert_eq!((t.backwards, t.upside_down), flags, "{p2:?}");
+        assert!(t.rotation.sin().abs() < 1e-9 && t.rotation.cos() > 0.0, "{p2:?}: {}", t.rotation);
+    }
+}
+
+/// An attribute definition on its own follows the same two rules, measured by the tag it draws.
+#[test]
+fn a_mirrored_attribute_definition_follows_mirrtext() {
+    let m = Mat3::mirror(Vec2::ZERO, Vec2::new(0.0, 100.0));
+    for mirrtext in [0, 1] {
+        let mut s = Session::new();
+        s.execute("setvar", &json!({ "name": "MIRRTEXT", "value": mirrtext })).unwrap();
+        s.execute("attdef", &json!({ "tag": "A_LONG_TAG", "default": "1", "at": [10, 30], "height": 5 })).unwrap();
+        let source = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+        let copy = mirrored(&mut s, &source, VERTICAL.0, VERTICAL.1);
+        assert!(same_box(drawn(&s, &copy).1, drawn(&s, &source).1, &m), "MIRRTEXT {mirrtext}: {:?}", drawn(&s, &copy).1);
+        assert_eq!(single_line(&s, &copy).0.backwards, mirrtext == 1);
+    }
+}
+
+/// MIRRTEXT 1 is about mirroring only: MOVE and ROTATE leave the flags alone.
+#[test]
+fn mirrtext_1_leaves_other_transforms_alone() {
+    let (mut s, source) = text_session(1, "L", 0.0);
+    s.execute("move", &json!({ "handles": [source], "from": [0, 0], "to": [5, 5] })).unwrap();
+    s.execute("rotate", &json!({ "handles": [source], "base": [0, 0], "angle": 90 })).unwrap();
+    let t = single_line(&s, &source).0;
+    assert_eq!((t.backwards, t.upside_down), (false, false));
+}
+
+/// Grip MIRROR places a text as the command does, under both values of MIRRTEXT.
+#[test]
+fn grip_mirror_places_text_as_mirror_does() {
+    for (mirrtext, justify) in [(0, "L"), (0, "BR"), (1, "L"), (1, "F")] {
+        let (mut s, source) = text_session(mirrtext, justify, 0.0);
+        let copy = mirrored(&mut s, &source, VERTICAL.0, VERTICAL.1);
+        let want = single_line(&s, &copy).0;
+        s.execute("grip.mirror", &json!({ "handles": [source], "base": [0, 0], "to": [0, 100] })).unwrap();
+        assert!(same_placement(&single_line(&s, &source).0, &want), "MIRRTEXT {mirrtext} {justify}: {:?}", single_line(&s, &source).0);
+    }
+}
+
+/// The mirrored flags are saved: a DXF written and read again draws the same strokes.
+#[test]
+fn a_mirrored_text_is_saved_as_it_is_drawn() {
+    let (mut s, source) = text_session(1, "L", 0.0);
+    let copy = mirrored(&mut s, &source, VERTICAL.0, VERTICAL.1);
+    let want = drawn(&s, &copy).0;
+    let d = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), "m.dxf").unwrap(), "m.dxf").unwrap();
+    let t = d.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Text(t) if t.backwards => Some(t.clone()),
+        _ => None,
+    });
+    let t = t.expect("the copy is read back as backwards text");
+    let strokes: Vec<Vec2> = cadcraft_render::place_text_entity(&d, &t, &t.value).0.strokes.into_iter().flatten().collect();
+    assert!(same_points(&strokes, &want, &Mat3::IDENTITY));
+}
+
+/// A line that is across the text only to within rounding takes the text back exactly too.
+#[test]
+fn a_line_slightly_off_across_still_takes_the_text_back() {
+    for justify in ["L", "R", "TL"] {
+        let (mut s, source) = text_session(0, justify, 0.0);
+        edit(&mut s, &source, |t| t.height = 500.0);
+        let copy = mirrored(&mut s, &source, [0, 0], [2, 100_000]);
+        let back = mirrored(&mut s, &copy, [0, 0], [2, 100_000]);
+        assert!(same_placement(&single_line(&s, &back).0, &single_line(&s, &source).0), "{justify}: {:?}", single_line(&s, &back).0);
+    }
+}
+
+/// Turned text with a line across it: vertical text about a horizontal line.
+#[test]
+fn a_mirrored_vertical_line_of_text_covers_its_mirror_image() {
+    let m = Mat3::mirror(Vec2::ZERO, Vec2::new(100.0, 0.0));
+    for justify in ["L", "R", "TL", "BR"] {
+        let (mut s, source) = text_session(0, justify, 90.0);
+        let copy = mirrored(&mut s, &source, [0, 0], [100, 0]);
+        assert!(same_box(drawn(&s, &copy).1, drawn(&s, &source).1, &m), "{justify}: {:?}", drawn(&s, &copy).1);
+    }
+}
+
+/// Aligned and fit text read from their first point to their second, so about a slanted line too
+/// the points are swapped when the mirrored ones run more than 90 degrees from the source's direction.
+#[test]
+fn mirrored_fit_text_reads_forward_about_a_slanted_line() {
+    for justify in ["A", "F"] {
+        let (mut s, source) = text_session(0, justify, 0.0);
+        let copy = mirrored(&mut s, &source, [0, 0], [10, 100]);
+        let t = single_line(&s, &copy).0;
+        assert!(t.align_pt.unwrap().x > t.insert.x, "{justify}: reads from {:?} to {:?}", t.insert, t.align_pt);
+        let back = mirrored(&mut s, &copy, [0, 0], [10, 100]);
+        assert!(same_placement(&single_line(&s, &back).0, &single_line(&s, &source).0), "{justify}");
+    }
+}
+
+/// A file may store a justified text's start point (group 10) apart from its alignment point
+/// (group 11): the copy's keeps the same offset.
+#[test]
+fn a_mirrored_text_keeps_the_offset_of_its_start_point() {
+    for justify in ["C", "R", "TL"] {
+        let (mut s, source) = text_session(0, justify, 0.0);
+        edit(&mut s, &source, |t| t.insert = t.align_pt.unwrap() - Vec3::new(30.0, 1.0, 0.0));
+        let copy = mirrored(&mut s, &source, VERTICAL.0, VERTICAL.1);
+        let t = single_line(&s, &copy).0;
+        let offset = t.align_pt.unwrap() - t.insert;
+        assert!(offset.xy().dist(Vec2::new(30.0, 1.0)) < 1e-9, "{justify}: {offset:?}");
+    }
+}
+
+/// SHX text is justified by its ink, so left and right text of the same line cover their mirror
+/// image alike, whatever space the font keeps around the ink.
+#[test]
+fn mirrored_shx_text_covers_the_mirror_image_of_its_ink() {
+    let source_font = "*0,4,cadcraft bearing test\n21,7,0,0\n*49,16,c49\n2,8,(6,0),1,8,(0,21),8,(5,0),2,8,(9,-21),0\n\
+                       *55,16,c55\n2,8,(3,21),1,8,(14,0),8,(-10,-21),2,8,(13,0),0\n";
+    cadcraft_fonts::shx::register("mirrorshx", &cadcraft_fonts::shx::compile(source_font).unwrap()).unwrap();
+    let m = Mat3::mirror(Vec2::ZERO, Vec2::new(0.0, 100.0));
+    for justify in ["L", "C", "R"] {
+        let (mut s, source) = text_session(0, justify, 0.0);
+        let mut style = s.doc().unwrap().text_style("Standard").cloned().unwrap();
+        style.name = "Shx".into();
+        style.font = "mirrorshx".into();
+        s.doc_mut().unwrap().text_styles.push(style);
+        edit(&mut s, &source, |t| (t.style, t.value) = ("Shx".into(), "71".into()));
+        let copy = mirrored(&mut s, &source, VERTICAL.0, VERTICAL.1);
+        let ink = |h: &str| Bounds2::from_points(drawn(&s, h).0);
+        assert!(same_box(ink(&copy), ink(&source), &m), "{justify}: {:?} from {:?}", ink(&copy), ink(&source));
+    }
 }
