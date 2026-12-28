@@ -23,6 +23,13 @@
   Windows, Linux and FreeBSD, and in the browser via WebAssembly.<br>
 
 
+### ليسبات الكهرباء والتصميم والحصر / Electrical, design and quantity LISP tools
+
+تتضمن النسخة ليسبات للكهرباء والتصميم والحصر، مثل **ELEC** و**QTY** و**BOQ** لحصر الكميات والمستلزمات وأطوال الكابلات والمواسير والأسلاك، و**SLDGEN / SG** لإنشاء المخطط الأحادي (Single Line Diagram)، و**LAYL** لتوزيع الإضاءة. تُحمَّل الليسبات بأمر **APPLOAD**.
+
+This version includes LISP tools for electrical work, design and quantity take-off, such as **ELEC**, **QTY** and **BOQ** for quantities, materials/supplies and cable, conduit/pipe and wire lengths, **SLDGEN / SG** for generating a single-line diagram (SLD), and **LAYL** for lighting layout. Load the LISP files with the **APPLOAD** command.
+
+
 ### لماذا هذه النسخة؟ / Why this version?
 
 نسخة معدلة تهدف إلى سهولة الاستخدام، خفيفة، وتساعد في فتح ملفات الكاد القديمة بصيغ **DXF/DWG**. هذا لا يعني توافقًا كاملًا مع كل الملفات أو كل عناصر الرسومات، ويُنصح دائمًا بتجربتها على نسخ من الرسومات قبل العمل على الأصول.
