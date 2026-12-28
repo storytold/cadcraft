@@ -5,10 +5,11 @@
 # Empty context = ordinary label; @plural = zero|one|two|few|many|other forms with {n}.
 # "added as {name}" is wrapped in two invisible characters, U+2067 RIGHT-TO-LEFT ISOLATE and U+2069 POP
 # DIRECTIONAL ISOLATE: its line starts with a Latin paper name, and without them {name} is shown away from its words.
+# " or [" starts with an invisible U+200E LEFT-TO-RIGHT MARK, which keeps the bracket beside the options after it.
 # Command IDs, typed keywords, technology/product names and user data stay unchanged.
 	  Cancel  	  إلغاء  
 	  OK  	  موافق  
-	 or [	 أو [
+	 or [	‎ أو [
 	% of all commits	% من كل الإيداعات
 	* Wildcard Match	* مطابقة أحرف البدل
 	*VARIES*	*متفاوت*
@@ -1522,7 +1523,36 @@ menu	View	عرض
 
 # Commands, prompts and dialogs
 	(1, 2, 4, 8, 16, 32, 64, 128, or 256)	(1، 2، 4، 8، 16، 32، 64، 128، أو 256)
+	(ADD mode) Select objects	(وضع الإضافة) اختر عناصر
+	(ADD mode) Specify endpoint of arc	(وضع الإضافة) حدد نقطة نهاية القوس
+	(ADD mode) Specify height	(وضع الإضافة) حدد الارتفاع
+	(ADD mode) Specify next point	(وضع الإضافة) حدد النقطة التالية
+	(SUBTRACT mode) Select objects	(وضع الطرح) اختر عناصر
+	(SUBTRACT mode) Specify endpoint of arc	(وضع الطرح) حدد نقطة نهاية القوس
+	(SUBTRACT mode) Specify height	(وضع الطرح) حدد الارتفاع
+	(SUBTRACT mode) Specify next point	(وضع الطرح) حدد النقطة التالية
+	(need X)	(المطلوب X)
+	(need XY)	(المطلوب XY)
+	(need XZ)	(المطلوب XZ)
+	(need Y)	(المطلوب Y)
+	(need YZ)	(المطلوب YZ)
+	(need Z)	(المطلوب Z)
 	(select)	(اختر)
+	** ADD VERTEX ** Specify new vertex point	** إضافة نقطة ** حدد النقطة الجديدة
+	** CONVERT TO ARC ** Specify a point on the arc	** تحويل إلى قوس ** حدد نقطة على القوس
+	** LENGTHEN ** Specify end point or length change	** إطالة ** حدد نقطة النهاية أو مقدار تغيير الطول
+	** MIRROR ** Specify second point	** انعكاس ** حدد النقطة الثانية
+	** MOVE ** Specify move point	** نقل ** حدد نقطة النقل
+	** RADIUS ** Specify radius	** نصف القطر ** حدد نصف القطر
+	** ROTATE ** Specify rotation angle	** تدوير ** حدد زاوية التدوير
+	** SCALE ** Specify scale factor	** تحجيم ** حدد معامل المقياس
+	** STRETCH ** Specify stretch point	** تمطيط ** حدد نقطة التمطيط
+	.X of	خذ X من
+	.XY of	خذ XY من
+	.XZ of	خذ XZ من
+	.Y of	خذ Y من
+	.YZ of	خذ YZ من
+	.Z of	خذ Z من
 	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0 يعني طلب الارتفاع عند وضع كل نص. الارتفاع الثابت يُستخدم لكل نصوص النمط.
 	3 Point	3 نقاط
 	<Offset>	<إزاحة>
@@ -1570,6 +1600,7 @@ menu	View	عرض
 	Annotative	توضيحي
 	Another command started while the file dialog was open; choose Layout from Template again.	بدأ أمر آخر أثناء فتح نافذة اختيار الملف؛ اختر «تخطيط من قالب» مرة أخرى.
 	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	حفظ برنامج أو شخص آخر هذا الملف بعد أن فتحته. الكتابة فوق الملف تضع هذا الرسم مكان تغييراته.
+	Apparent Intersection of	حدد نقطة التقاطع الظاهري بين عنصرين
 	Arc length	طول القوس
 	Arc length symbol	رمز طول القوس
 	Architectural stacked	معماري مكدس
@@ -1619,6 +1650,7 @@ menu	View	عرض
 	Capture hatch tile	التقاط وحدة تكرار التهشير
 	Capture square tile from drawing	التقاط وحدة تكرار مربعة من الرسم
 	Center mark size	حجم علامة المركز
+	Center of	اختر عنصراً لالتقاط مركزه
 	Center the plotted model bounds on the printable area	توسيط حدود النموذج المطبوع في المنطقة القابلة للطباعة
 	Change ByBlock to ByLayer?	هل تريد تغيير ByBlock إلى ByLayer؟
 	Change Text Case	تغيير حالة أحرف النص
@@ -1730,6 +1762,7 @@ menu	View	عرض
 	Editing plot styles in the dialog.	يتم تحرير أنماط الطباعة في النافذة.
 	Editing text styles in the dialog.	يتم تحرير أنماط النص في النافذة.
 	Effects	تأثيرات
+	Endpoint of	اختر عنصراً لالتقاط نقطة نهايته
 	Enter Trim mode option	أدخل خيار وضع التشذيب
 	Enter UCS name(s) to delete	أدخل أسماء UCS لحذفها
 	Enter UCS name(s) to list	أدخل أسماء UCS لسردها
@@ -1784,9 +1817,17 @@ menu	View	عرض
 	Enter color name or number (1-255)	أدخل اسم اللون أو رقمه (1-255)
 	Enter column type	أدخل نوع الأعمدة
 	Enter data format [General/Decimal/Percent/Text]	أدخل تنسيق البيانات [General/Decimal/Percent/Text]
+	Enter datum reference 1	أدخل حرف المرجع الأول
+	Enter datum reference 2	أدخل حرف المرجع الثاني
+	Enter datum reference 3	أدخل حرف المرجع الثالث
 	Enter decimal places of accuracy (0 to 16)	أدخل عدد الخانات العشرية للدقة (من 0 إلى 16)
 	Enter delta length or	أدخل فرق الطول أو
 	Enter denominator of smallest fraction to display	أدخل مقام أصغر كسر لعرضه
+	Enter dependent block name(s)	أدخل أسماء الكتل التابعة للمرجع الخارجي
+	Enter dependent dimstyle name(s)	أدخل أسماء أنماط الأبعاد التابعة للمرجع الخارجي
+	Enter dependent layer name(s)	أدخل أسماء الطبقات التابعة للمرجع الخارجي
+	Enter dependent linetype name(s)	أدخل أسماء أنواع الخطوط التابعة للمرجع الخارجي
+	Enter dependent style name(s)	أدخل أسماء أنماط النص التابعة للمرجع الخارجي
 	Enter destination layer name	أدخل اسم الطبقة المستهدفة
 	Enter dimension style(s) to list	أدخل أسماء أنماط الأبعاد لسردها
 	Enter distance between rows or specify unit cell (---)	أدخل المسافة بين الصفوف أو حدد خلية الوحدة (---)
@@ -1815,8 +1856,12 @@ menu	View	عرض
 	Enter layer name	أدخل اسم الطبقة
 	Enter layer name to make current	أدخل اسم الطبقة لجعلها الحالية
 	Enter layer name(s) for this plot preference	أدخل أسماء الطبقات لتطبيق خيار الطباعة هذا عليها
+	Enter layer name(s) to change color	أدخل أسماء الطبقات لتغيير لونها
 	Enter layer name(s) to change default viewport visibility	أدخل أسماء الطبقات لتغيير ظهورها الافتراضي في نوافذ العرض
+	Enter layer name(s) to freeze	أدخل أسماء الطبقات لتجميدها
 	Enter layer name(s) to list	أدخل أسماء الطبقات لسردها
+	Enter layer name(s) to reset	أدخل أسماء الطبقات لإعادة ضبطها
+	Enter layer name(s) to thaw	أدخل أسماء الطبقات لإذابتها
 	Enter layer option for offset objects	أدخل خيار الطبقة للعناصر المُزاحة
 	Enter layout name for copy	أدخل اسم نسخة التخطيط
 	Enter layout name(s) to add or [?]	أدخل أسماء التخطيطات لإضافتها أو [?]
@@ -1854,6 +1899,12 @@ menu	View	عرض
 	Enter name of breakline symbol block (. for the built-in symbol)	أدخل اسم كتلة رمز خط الكسر (. للرمز المدمج)
 	Enter name of drawing file to recover	أدخل اسم ملف الرسم لاسترداده
 	Enter name of existing block	أدخل اسم كتلة موجودة
+	Enter name of file to attach	أدخل اسم الملف لإرفاقه
+	Enter name of file to overlay	أدخل اسم الملف لإرفاقه كتراكب
+	Enter name of layer state to delete	أدخل اسم حالة الطبقة لحذفها
+	Enter name of layer state to edit	أدخل اسم حالة الطبقة لتحريرها
+	Enter name of layer state to rename	أدخل اسم حالة الطبقة لإعادة تسميتها
+	Enter name of layer state to restore	أدخل اسم حالة الطبقة لاستعادتها
 	Enter name of layout to copy	أدخل اسم التخطيط لنسخه
 	Enter name of layout to delete	أدخل اسم التخطيط لحذفه
 	Enter name of linetype file	أدخل اسم ملف أنواع الخطوط
@@ -1872,8 +1923,10 @@ menu	View	عرض
 	Enter named scale to add	أدخل مقياس الرسم المسمى لإضافته
 	Enter named scale to delete	أدخل مقياس الرسم المسمى لحذفه
 	Enter new attribute value	أدخل قيمة السمة الجديدة
+	Enter new block name	أدخل اسم الكتلة الجديد
 	Enter new color	أدخل اللون الجديد
 	Enter new default value	أدخل القيمة الافتراضية الجديدة
+	Enter new dimension style name	أدخل اسم نمط الأبعاد الجديد
 	Enter new dimension text	أدخل نص البُعد الجديد
 	Enter new group name	أدخل اسم المجموعة الجديد
 	Enter new layer name	أدخل اسم الطبقة الجديد
@@ -1882,19 +1935,27 @@ menu	View	عرض
 	Enter new linetype name	أدخل اسم نوع الخط الجديد
 	Enter new linetype scale factor	أدخل معامل مقياس نوع الخط الجديد
 	Enter new lineweight	أدخل سُمك الخط الجديد
+	Enter new material name	أدخل اسم الخامة الجديد
+	Enter new multileader style name	أدخل اسم نمط خط الإشارة المتعدد الجديد
 	Enter new order	أدخل الرتبة الجديدة
+	Enter new plot style name	أدخل اسم نمط الطباعة الجديد
 	Enter new prompt	أدخل الموجه الجديد
 	Enter new string	أدخل النص الجديد
+	Enter new table style name	أدخل اسم نمط الجدول الجديد
 	Enter new tag	أدخل اسم السمة الجديد
 	Enter new text height	أدخل ارتفاع النص الجديد
 	Enter new text insertion point	أدخل نقطة الإدراج الجديدة للنص
 	Enter new text rotation angle	أدخل زاوية تدوير النص الجديدة
 	Enter new text style	أدخل نمط النص الجديد
+	Enter new text style name	أدخل اسم نمط النص الجديد
+	Enter new ucs name	أدخل اسم UCS الجديد
 	Enter new value for CONSTRAINTINFER	أدخل القيمة الجديدة لـ CONSTRAINTINFER
 	Enter new value for MENUBAR	أدخل القيمة الجديدة لـ MENUBAR
 	Enter new value for PICKSTYLE	أدخل القيمة الجديدة لـ PICKSTYLE
 	Enter new value for THICKNESS	أدخل القيمة الجديدة لـ THICKNESS
 	Enter new value for XCLIPFRAME	أدخل القيمة الجديدة لـ XCLIPFRAME
+	Enter new view name	أدخل اسم طريقة العرض الجديد
+	Enter new viewport configuration name	أدخل اسم تكوين نوافذ العرض الجديد
 	Enter next line of annotation text	أدخل السطر التالي من نص التوضيح
 	Enter next line of text (empty line to finish)	أدخل السطر التالي من النص (سطر فارغ للإنهاء)
 	Enter number of actions	أدخل عدد الإجراءات
@@ -1907,8 +1968,19 @@ menu	View	عرض
 	Enter object ordering option	أدخل خيار ترتيب العناصر
 	Enter object type to rename	أدخل نوع العنصر لإعادة تسميته
 	Enter obliquing angle (press ENTER for none)	أدخل زاوية الميل (اضغط ENTER للمتابعة بلا ميل)
+	Enter old block name	أدخل اسم الكتلة القديم
+	Enter old dimension style name	أدخل اسم نمط الأبعاد القديم
 	Enter old group name	أدخل اسم المجموعة القديم
 	Enter old layer name	أدخل اسم الطبقة القديم
+	Enter old linetype name	أدخل اسم نوع الخط القديم
+	Enter old material name	أدخل اسم الخامة القديم
+	Enter old multileader style name	أدخل اسم نمط خط الإشارة المتعدد القديم
+	Enter old plot style name	أدخل اسم نمط الطباعة القديم
+	Enter old table style name	أدخل اسم نمط الجدول القديم
+	Enter old text style name	أدخل اسم نمط النص القديم
+	Enter old ucs name	أدخل اسم UCS القديم
+	Enter old view name	أدخل اسم طريقة العرض القديم
+	Enter old viewport configuration name	أدخل اسم تكوين نوافذ العرض القديم
 	Enter option	أدخل خياراً
 	Enter option [Save/Discard reference changes] <Save>	أدخل خياراً [Save/Discard reference changes] <Save>
 	Enter output device or [?]	أدخل جهاز الإخراج أو [?]
@@ -1916,6 +1988,10 @@ menu	View	عرض
 	Enter page setup to plot with	أدخل إعداد الصفحة للطباعة به
 	Enter paper size or [?]	أدخل حجم الورقة أو [?]
 	Enter pick mode	أدخل وضع النقر
+	Enter plot offset in inches (x,y)	أدخل إزاحة الطباعة بالبوصة (x,y)
+	Enter plot offset in millimeters (x,y)	أدخل إزاحة الطباعة بالمليمتر (x,y)
+	Enter plot scale (plotted inches=drawing units)	أدخل مقياس الطباعة (البوصات على الورقة=وحدات الرسم)
+	Enter plot scale (plotted millimeters=drawing units)	أدخل مقياس الطباعة (المليمترات على الورقة=وحدات الرسم)
 	Enter plot style table or [?] (. for none)	أدخل جدول أنماط الطباعة أو [?] (. للمتابعة بلا جدول)
 	Enter precision (0-8)	أدخل الدقة (0-8)
 	Enter properties to match (SELECTSIMILARMODE bit code)	أدخل الخصائص لمطابقتها (الرمز الرقمي لـ SELECTSIMILARMODE)
@@ -1979,6 +2055,10 @@ menu	View	عرض
 	Enter viewport scale	أدخل مقياس الرسم في نافذة العرض
 	Enter what to pick	أدخل ما تريد النقر عليه
 	Enter where to place the number	أدخل موضع الرقم
+	Enter xref name(s) to bind	أدخل أسماء المراجع الخارجية لربطها
+	Enter xref name(s) to detach	أدخل أسماء المراجع الخارجية لفصلها
+	Enter xref name(s) to reload	أدخل أسماء المراجع الخارجية لإعادة تحميلها
+	Enter xref name(s) to unload	أدخل أسماء المراجع الخارجية لإلغاء تحميلها
 	Enter xref(s) to list	أدخل أسماء المراجع الخارجية لسردها
 	Erase polyline?	هل تريد مسح الخط المركب؟
 	Erase source object after offsetting?	هل تريد مسح العنصر المصدر بعد الإزاحة؟
@@ -1999,6 +2079,7 @@ menu	View	عرض
 	Ext line lineweight	سُمك خط الامتداد
 	Ext line offset	إزاحة خط الامتداد
 	Extended Trim	تشذيب موسع
+	Extension of	اختر عنصراً لالتقاط نقطة على امتداده
 	Face	وجه
 	File name and path	اسم الملف ومساره
 	File type	نوع الملف
@@ -2014,6 +2095,7 @@ menu	View	عرض
 	Fractional stacked	كسري مكدس
 	Front	للأمام
 	Generate Boundary	إنشاء الحدود
+	Geometric Center of	اختر عنصراً لالتقاط مركزه الهندسي
 	Get from the drawing or [Point/Distance/Angle/Intersection]	خذ من الرسم أو [Point/Distance/Angle/Intersection]
 	Go ahead with the plot?	هل تريد متابعة الطباعة؟
 	Gradians	غراد
@@ -2052,9 +2134,11 @@ menu	View	عرض
 	Indicate dimension point to add	حدد نقطة بُعد لإضافتها
 	Indicate dimension point to remove	حدد نقطة بُعد لإزالتها
 	Insertion Point	نقطة الإدراج
+	Insertion of	اختر عنصراً لالتقاط نقطة إدراجه
 	Insertion point	نقطة الإدراج
 	Integral	علامة التكامل
 	Internal error; press Enter to end the command	خطأ داخلي؛ اضغط Enter لإنهاء الأمر
+	Intersection of	حدد نقطة تقاطع عنصرين
 	Invalid base X coordinate.	إحداثي X لنقطة الأساس غير صالح.
 	Invalid base Y coordinate.	إحداثي Y لنقطة الأساس غير صالح.
 	Invalid captured PAT definition	تعريف PAT الملتقط غير صالح
@@ -2111,6 +2195,7 @@ menu	View	عرض
 	Middle center	منتصف الوسط
 	Middle left	منتصف اليسار
 	Middle right	منتصف اليمين
+	Midpoint of	اختر عنصراً لالتقاط نقطة منتصفه
 	Minor radius	نصف القطر الأصغر
 	Misc	متفرقات
 	Missing captured PAT definition	تعريف PAT الملتقط مفقود
@@ -2124,6 +2209,7 @@ menu	View	عرض
 	Multiline: edit it with Edit Attributes	متعدد الأسطر: حرره باستخدام تحرير السمات
 	Named (.stb): styles that layers and objects name	حسب الاسم (.stb): أنماط تحددها الطبقات والعناصر بالاسم
 	Named UCS	نظام UCS مسمى
+	Nearest of	اختر عنصراً لالتقاط أقرب نقطة عليه إلى المؤشر
 	Needs Ctrl, Alt or a function key	يحتاج إلى Ctrl أو Alt أو أحد مفاتيح الوظائف
 	New Dimension Style: {style}	نمط أبعاد جديد: {style}
 	New Layout from Area...	تخطيط جديد من منطقة...
@@ -2149,6 +2235,7 @@ menu	View	عرض
 	No perpendicular from that point. Specify another second point	لا يوجد خط متعامد مع العنصر من تلك النقطة. حدد نقطة ثانية أخرى
 	No table: object properties	بلا جدول: خصائص العناصر
 	No tangent from that point. Specify another second point	لا يوجد مماس من تلك النقطة. حدد نقطة ثانية أخرى
+	Node of	اختر عنصراً لالتقاط عقدته
 	Not a point: {text}	ليست نقطة: {text}
 	Not a positive height: {text}	ليس ارتفاعاً موجباً: {text}
 	Not an angle: {text}	ليست زاوية: {text}
@@ -2191,12 +2278,14 @@ menu	View	عرض
 	Paper Text Height	ارتفاع النص على الورق
 	Paper units	وحدات الورقة
 	Paper units per drawing unit, or a ratio such as 1:50	وحدات الورقة لكل وحدة رسم، أو نسبة مثل 1:50
+	Parallel of	اختر عنصراً ليكون الخط موازياً له
 	Parameters, set through the ui.spacemouse control method	معاملات، تُضبط عبر طريقة التحكم ui.spacemouse
 	Password	كلمة المرور
 	Paste Image	لصق الصورة
 	Paste Table	لصق الجدول
 	Pattern name	اسم النقش
 	Period	نقطة
+	Perpendicular of	اختر عنصراً ليكون الخط متعامداً معه
 	Pick a table cell	انقر على خلية في الجدول
 	Pick an internal point for the new boundary	انقر على نقطة داخلية للحدود الجديدة
 	Pick center	انقر على المركز
@@ -2236,6 +2325,7 @@ menu	View	عرض
 	Publish...	نشر...
 	Purple	بنفسجي
 	Putting the drawing together	تجميع الرسم
+	Quadrant of	اختر عنصراً لالتقاط إحدى نقاط الربع
 	Quick Leader	خط إشارة سريع
 	Reading objects	قراءة العناصر
 	Reading the DXF	قراءة ملف DXF
@@ -2370,9 +2460,11 @@ menu	View	عرض
 	Select object to trim or release Shift to extend	اختر عنصراً لتشذيبه أو أفلت Shift للتمديد
 	Select objects first	اختر عناصر أولاً
 	Select objects or	اختر عناصر أو
+	Select objects to add	اختر عناصر لإضافتها إلى مجموعة العمل
 	Select objects to add to the group	اختر عناصر لإضافتها إلى المجموعة
 	Select objects to erase or	اختر عناصر لمسحها أو
 	Select objects to join to the spline	اختر عناصر لوصلها بالمنحنى الحر
+	Select objects to remove	اختر عناصر لإزالتها من مجموعة العمل
 	Select objects to remove from the group	اختر عناصر لإزالتها من المجموعة
 	Select polyline or	اختر خطاً مركباً أو
 	Select reference	اختر مرجعاً
@@ -2411,6 +2503,8 @@ menu	View	عرض
 	Space	مسافة
 	Spacing	تباعد
 	Specify X scale factor	حدد معامل مقياس X
+	Specify Y scale factor	حدد معامل مقياس Y
+	Specify Z scale factor	حدد معامل مقياس Z
 	Specify Z scale factor or	حدد معامل مقياس Z أو
 	Specify a fit tolerance	حدد سماحية الملاءمة
 	Specify a point on the arc	حدد نقطة على القوس
@@ -2458,6 +2552,7 @@ menu	View	عرض
 	Specify end parameter	حدد معامل النهاية
 	Specify end point or length change	حدد نقطة النهاية أو مقدار تغيير الطول
 	Specify end tangent	حدد مماس النهاية
+	Specify ending half-width	حدد نصف عرض النهاية
 	Specify endpoint of the arc	حدد نقطة نهاية القوس
 	Specify existing fit point <exit>	حدد نقطة ملاءمة موجودة <خروج>
 	Specify first break point	حدد نقطة الكسر الأولى
@@ -2517,7 +2612,6 @@ menu	View	عرض
 	Specify new rotation angle	حدد زاوية التدوير الجديدة
 	Specify new text insertion point	حدد نقطة الإدراج الجديدة للنص
 	Specify new thickness	حدد السماكة الجديدة
-	Specify new vertex point	حدد النقطة الجديدة
 	Specify next fence point	حدد نقطة السياج التالية
 	Specify number of columns	حدد عدد الأعمدة
 	Specify obliquing angle	حدد زاوية الميل
@@ -2551,6 +2645,7 @@ menu	View	عرض
 	Specify spacing	حدد التباعد
 	Specify start parameter	حدد معامل البداية
 	Specify start tangent	حدد مماس البداية
+	Specify starting half-width	حدد نصف عرض البداية
 	Specify temporary OTRACK point	حدد نقطة OTRACK مؤقتة
 	Specify text height	حدد ارتفاع النص
 	Specify text width	حدد عرض النص
@@ -2595,6 +2690,7 @@ menu	View	عرض
 	Symbols and Arrows	رموز وأسهم
 	Tag	اسم السمة
 	Tag: {tag}	اسم السمة: {tag}
+	Tangent of	اختر عنصراً ليكون الخط مماساً له
 	Text Settings	إعدادات النص
 	Text Style	نمط النص
 	Text Style Manager	مدير أنماط النص

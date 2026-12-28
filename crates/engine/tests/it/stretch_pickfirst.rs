@@ -72,6 +72,50 @@ fn a_layout_switch_forgets_the_windows() {
     assert_eq!(xs(&s, a), [5.0, 15.0, 15.0, 5.0]);
 }
 
+/// Zooming or panning in a layout's viewport moves no vertex: STRETCH still has the window (#5275).
+/// An edit made before or after the zoom still drops it.
+#[test]
+fn a_zoom_in_a_viewport_keeps_the_windows_but_an_edit_drops_them() {
+    let zoom = |s: &mut Session| {
+        let st = s.state_mut().unwrap();
+        let v = st.view();
+        let to = View { center: v.center + Vec2::new(3.0, 1.0), height: v.height * 0.5, ..v };
+        st.set_view_quiet(to);
+        assert!((st.view().height - to.height).abs() < 1e-6, "the viewport zoomed");
+    };
+    // Moves the rectangle's first vertex up, as a grip does.
+    let edit = |s: &mut Session, h: Handle| {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::LwPolyline(p) = &mut e.kind {
+                    p.vertices[0].p.y -= 1.0;
+                }
+            })
+            .unwrap();
+    };
+    for order in ["zoom", "edit zoom", "zoom edit"] {
+        let mut s = session(0.0);
+        let a = rect(&mut s, 0.0);
+        let layout = s.doc().unwrap().layouts.first().map(|l| l.name.clone()).unwrap();
+        s.execute("layout.set", &json!({ "name": layout })).unwrap();
+        let r = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+        s.execute("mspace", &json!({ "handle": r["viewports"][0] })).unwrap();
+        s.state_mut().unwrap().set_view_quiet(View { center: Vec2::new(5.0, 2.5), height: 60.0, twist: 0.0 });
+        cross_right_side(&mut s);
+        assert_eq!(s.selection(), vec![a], "{order}");
+        for step in order.split(' ') {
+            if step == "zoom" { zoom(&mut s) } else { edit(&mut s, a) }
+        }
+        if order == "zoom" {
+            typed(&mut s, &["STRETCH", "0,0", "5,0"]);
+            assert_eq!(xs(&s, a), [0.0, 15.0, 15.0, 0.0]);
+        } else {
+            assert!(s.selection_windows().is_none(), "{order}");
+        }
+    }
+}
+
 #[test]
 fn the_same_window_drawn_again_is_kept_once() {
     let mut s = session(0.0);
