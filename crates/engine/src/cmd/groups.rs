@@ -218,8 +218,15 @@ pub(crate) fn rename(s: &mut Session, i: usize, new: &str) -> Result<()> {
     if find(d, new).is_some_and(|j| j != i) {
         return Err(bad("groupedit", format!("a group named \"{new}\" already exists")));
     }
-    if let Some(g) = s.doc_mut()?.groups.get_mut(i) {
+    let editing_block = s.state()?.edited_key().is_some();
+    let d = s.doc_mut()?;
+    if let Some(g) = d.groups.get_mut(i) {
         let old = std::mem::replace(&mut g.name, new.to_string());
+        // Kept objects of other programs that link to the group find it under its new name. They
+        // never link to a group of the Block Editor, which may have the name of a drawing's group.
+        if !editing_block {
+            cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["NOD/ACAD_GROUP"], &old, new);
+        }
         if !old.eq_ignore_ascii_case(new) {
             // A group that had the new name is gone.
             tell_waiting(s, new, None);

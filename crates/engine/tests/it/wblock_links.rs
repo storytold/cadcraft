@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::assoc::def_point;
-use cadcraft_engine::doc::{AssocSnap, Block, Dimension, Drawing, EntityKind, Handle, Hatch};
+use cadcraft_engine::doc::{AssocSnap, Block, Dimension, Drawing, Entity, EntityKind, Handle, Hatch};
 use serde_json::{Value, json};
 
 use crate::temp_dir::TempDir;
@@ -102,6 +102,44 @@ fn written_objects_keep_the_data_of_other_programs() {
     }
 }
 
+/// Xdata of a written object, and of an object in a block written with it, can name a layer. That of
+/// the first can also name its own extension dictionary and a record there. All are in the file,
+/// under other handles.
+#[test]
+fn links_in_xdata_to_a_layer_and_to_the_objects_own_records_are_kept() {
+    let mut s = session();
+    with_kept_data(&mut s, None);
+    let doc = s.doc().unwrap();
+    let layer = doc.foreign.targets.iter().find(|(_, k)| (k.0.as_str(), k.1.as_str()) == ("LAYER", "0")).unwrap().0.hex();
+    // A layer of the file that nothing uses: WBLOCK leaves it out.
+    s.execute("layer.new", &json!({ "name": "UNUSED", "current": false })).unwrap();
+    let unused = Handle(0x90);
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign).targets.insert(unused, ("LAYER".into(), "UNUSED".into()));
+    let part = line(&mut s, [0.0, 0.0], [4.0, 0.0]);
+    s.execute("properties.set", &json!({ "handles": [part], "xdata": { "ACME": [[1005, layer]] } })).unwrap();
+    s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [part] })).unwrap();
+    let insert = s.execute("insert", &json!({ "name": "PART", "at": [0, 0] })).unwrap()["handle"].clone();
+    // 203 is the state of a dynamic block, which stays behind, and 102 a line that is not written.
+    let named = json!([[1005, layer], [1005, "201"], [1005, "202"], [1005, "203"], [1005, "102"], [1005, unused.hex()]]);
+    s.execute("properties.set", &json!({ "handles": ["100"], "xdata": { "ACME": named } })).unwrap();
+    for (from, d) in written(&mut s, &json!({ "handles": ["100", insert] })) {
+        let links = |e: &Entity| -> Vec<Handle> {
+            e.common.xdata.iter().filter(|t| t.code == 1005).map(|t| Handle::parse_hex(&t.value).unwrap_or_default()).collect()
+        };
+        let is_layer = |h: Handle| d.foreign.targets.get(&h).is_some_and(|k| *k == ("LAYER".to_string(), "0".to_string()));
+        let object = |h: Handle| d.foreign.objects.iter().find(|o| o.handle == h);
+        assert!(d.layer("UNUSED").is_none(), "{from}: purged");
+        let e = d.model.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap();
+        let named = links(e);
+        assert!(is_layer(named[0]), "{from}: the layer, {named:?}");
+        assert_eq!(Some(named[1]), d.foreign.entities[&e.handle].xdict, "{from}: its dictionary");
+        assert!(object(named[2]).is_some_and(|o| o.tags.iter().any(|t| t.value == "KEEP_ME")), "{from}: the record");
+        assert_eq!(named[3..], [Handle(0); 3], "{from}: what is not written");
+        let member = d.block("PART").unwrap().entities.iter().next().unwrap();
+        assert!(is_layer(links(member)[0]), "{from}: the layer, from the block");
+    }
+}
+
 fn dimension(d: &Drawing) -> &Dimension {
     d.model.iter().find_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm) } else { None }).unwrap()
 }
@@ -182,6 +220,23 @@ fn a_hatch_follows_the_written_boundary_or_is_unlinked() {
             assert_eq!(sources.len(), if missing { 0 } else { 4 }, "{from}: its boundary objects");
             assert!(sources.iter().all(|x| d.entity(*x).is_some_and(|e| matches!(e.kind, EntityKind::Line(_)))), "{from}");
         }
+    }
+}
+
+/// A handle in xdata (group 1005) names the written copy; saved as 0, the link was lost, and
+/// -WBLOCK erases the original.
+#[test]
+fn a_link_in_xdata_follows_the_written_line() {
+    let mut s = session();
+    // The written copies get other handles than these.
+    line(&mut s, [0.0, 0.0], [9.0, 0.0]);
+    let [first, second, third] = [1.0, 2.0, 3.0].map(|length| line(&mut s, [0.0, 0.0], [length, 0.0]));
+    s.execute("properties.set", &json!({ "handles": [first], "xdata": { "ACME": [[1005, second], [1005, third]] } })).unwrap();
+    for (from, d) in written(&mut s, &json!({ "handles": [first, second] })) {
+        let length = |h| if let Some(EntityKind::Line(l)) = d.entity(h).map(|e| &e.kind) { Some((l.b - l.a).len().round()) } else { None };
+        let linked = d.model.iter().find(|e| length(e.handle) == Some(1.0)).unwrap();
+        let named = linked.common.xdata.iter().filter(|t| t.code == 1005).map(|t| length(Handle::parse_hex(&t.value).unwrap()));
+        assert_eq!(named.collect::<Vec<_>>(), [Some(2.0), None], "{from}");
     }
 }
 

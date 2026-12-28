@@ -39,6 +39,7 @@ pub use dim::{
 pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
 pub use hatch::{
     fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
+    styled_loops as hatch_styled_loops,
 };
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
@@ -208,6 +209,9 @@ struct Cull<'a> {
     win: Option<Bounds2>,
     /// The block bounds measured so far, for the drawing `d` (unchanged while it is built).
     blocks: std::cell::RefCell<cadcraft_doc::BlockBoundsCache<'a>>,
+    /// The room the dimensions in blocks take past the block bounds ([`dimension_room`]), measured
+    /// so far for `d`.
+    room: std::cell::RefCell<DimensionRoom>,
     /// Whether some linetype of `d` has text or shapes: without one (and without a plot style
     /// that may draw past a box) no object needs a check for its decorations.
     decorated_linetypes: bool,
@@ -419,6 +423,7 @@ impl<'a> Cull<'a> {
             d,
             win,
             blocks: std::cell::RefCell::new(Default::default()),
+            room: std::cell::RefCell::new(Default::default()),
             decorated_linetypes,
             kept: None,
         }
@@ -1052,7 +1057,7 @@ mod update;
 mod viewports;
 
 pub use dim_block::dim_block_entities;
-pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
+pub use dim_draw::{DimensionRoom, dim_text, dimension_in, dimension_in_space, dimension_past_its_box, dimension_room};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, Tone, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{
     Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
@@ -1060,7 +1065,7 @@ pub use pipeline::{
 pub use plotted_blocks::plotted_blocks;
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
-pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
+pub use text_entity::{fitted_text_entity, layout_mtext_entity, mtext_background, place_text_entity, style_font, text_align};
 pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
 pub use viewports::{clip_list, viewport_clip, viewport_content};

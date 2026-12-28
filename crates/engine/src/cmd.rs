@@ -50,6 +50,7 @@ pub use dimstyle_cli::usable_dim_style_name;
 pub use draw2::breakline::BreaklineOptions;
 pub use draw2::mline::{mline_style_in_use, usable_mline_style_name};
 pub use layer::state_is_applied as layer_state_is_applied;
+pub use layer::walk::{LayerWalk, WalkLayer};
 pub(crate) use props::UNIT_RANGES;
 pub use props::{MatchProps, text_styles_in_use};
 pub(crate) use props::{current_color_value, set_current_color_value};
@@ -70,6 +71,7 @@ mod ucs;
 mod utility;
 pub(crate) mod view;
 pub use view::WHEEL_NOTCH;
+mod xdata_links;
 
 pub mod curves;
 pub mod helpers;
