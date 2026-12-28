@@ -175,6 +175,17 @@ fn points_of_a_transparent_command_stay_its_own() {
     assert_eq!(s.last_point, Vec2::new(10.0, 0.0));
 }
 
+/// `@` after a transparent command goes on from the height of the command's own last point too.
+#[test]
+fn a_transparent_command_keeps_the_height_of_the_last_point() {
+    use cadcraft_engine::doc::EntityKind;
+    let mut s = Session::new();
+    s.script("LINE 10,0,7 'ZOOM W 100,100 200,200 @5,5\n\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let ends: Vec<_> = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b) } else { None }).collect();
+    assert!(matches!(ends.as_slice(), [e] if (e.x - 15.0).abs() < 1e-9 && (e.y - 5.0).abs() < 1e-9 && (e.z - 7.0).abs() < 1e-9), "{ends:?}");
+}
+
 /// A value from `'CAL` is one answer to a routine's `pause`, also when a point modifier takes it.
 #[test]
 fn transparent_cal_answers_one_pause() {
