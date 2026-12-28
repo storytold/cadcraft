@@ -2,8 +2,8 @@
 //! resizes it in proportion about the opposite corner, the centre moves it.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Image, Line, RawTag, Space, Unknown};
-use cadcraft_engine::geom::{Vec2, Vec3};
+use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Image, Line, LwPolyline, RawTag, Space, Unknown};
+use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
 use cadcraft_engine::grips::stretch_grip;
 use serde_json::json;
 
@@ -564,4 +564,72 @@ fn a_line_joined_to_a_dragged_end_stays_joined_when_the_picture_carries_that_lin
     let end = ends(&s, dragged).1;
     assert!(end.near(Vec2::new(23.0, 40.0), 1e-9), "the dragged end is at {end:?}");
     assert!(ends(&s, joined).1.near(end, 1e-9), "{:?} / {end:?}", ends(&s, joined).1);
+}
+
+/// Both the middle and an end of one line are dragged: the order they were picked in does not matter.
+#[test]
+fn a_line_dragged_by_its_end_and_its_middle_moves_the_same_in_either_order() {
+    for grips in [[2, 1], [1, 2]] {
+        let mut d = Drawing::new_imperial();
+        let l = line(&mut d, Vec2::ZERO, Vec2::new(10.0, 0.0));
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let hot = grips.map(|g| json!([l.hex(), g]));
+        s.execute("grip.stretch", &json!({ "grips": hot, "delta": [0, -4], "handles": [l.hex()] })).unwrap();
+        let (a, b) = ends(&s, l);
+        assert!(a.near(Vec2::new(0.0, -4.0), 1e-9) && b.near(Vec2::new(10.0, -4.0), 1e-9), "{grips:?}: {a:?} {b:?}");
+    }
+}
+
+fn polyline(path: &[Vec2]) -> LwPolyline {
+    let vertices = path.iter().map(|p| PolyVertex::new(*p)).collect();
+    LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false }
+}
+
+/// A connected grip can move part of its object: the middle of a polyline's segment moves both vertices of the segment.
+/// A dragged vertex of it still ends where it was sent, and so does the middle.
+#[test]
+fn a_dragged_vertex_goes_where_it_was_sent_when_its_segment_is_connected_to_another_dragged_end() {
+    for reversed in [false, true] {
+        let mut d = Drawing::new_imperial();
+        let path = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)];
+        let poly = d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(polyline(&path))).unwrap();
+        let joined = line(&mut d, Vec2::new(5.0, 5.0), Vec2::new(5.0, 0.0));
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let mut grips = vec![json!([joined.hex(), 2]), json!([poly.hex(), 0])];
+        if reversed {
+            grips.reverse();
+        }
+        s.execute("grip.stretch", &json!({ "grips": grips, "delta": [0, -4], "handles": [poly.hex(), joined.hex()] })).unwrap();
+        let g = s.doc().unwrap().entity(poly).unwrap().kind.grips();
+        for to in [Vec2::new(0.0, -4.0), Vec2::new(5.0, -4.0), Vec2::new(10.0, -4.0), path[2]] {
+            assert!(g.iter().any(|g| g.near(to, 1e-9)), "reversed {reversed}: no grip at {to:?}: {g:?}");
+        }
+        assert!(ends(&s, joined).1.near(Vec2::new(5.0, -4.0), 1e-9), "reversed {reversed}");
+    }
+}
+
+/// Two dragged pictures share a corner, and the first one lands exactly where the drag says: it still decides for a
+/// dragged line as it does for a connected one.
+#[test]
+fn the_first_picture_decides_also_when_it_lands_where_the_drag_says() {
+    let mut d = Drawing::new_imperial();
+    let first = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let mut tall = image();
+    let EntityKind::Image(i) = &mut tall else { unreachable!() };
+    i.size = Vec2::new(2.0, 4.0);
+    let second = d.add(&Space::Model, Common::default(), tall).unwrap();
+    let (dragged, connected) = (line_ending_at(&mut d, Vec2::new(10.0, 20.0)), line_ending_at(&mut d, Vec2::new(10.0, 20.0)));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let grips = json!([[first.hex(), 0], [second.hex(), 0], [dragged.hex(), 2]]);
+    let handles = [first, second, dragged, connected].map(|h| h.hex());
+    s.execute("grip.stretch", &json!({ "grips": grips, "delta": [2, 1], "handles": handles })).unwrap();
+    let doc = s.doc().unwrap();
+    let at = |h| corners(&doc.entity(h).unwrap().kind)[0];
+    assert!(at(first).near(Vec2::new(12.0, 21.0), 1e-9) && !at(second).near(at(first), 0.1), "{:?} {:?}", at(first), at(second));
+    for h in [dragged, connected] {
+        assert!(ends(&s, h).1.near(at(first), 1e-9), "{:?}", ends(&s, h).1);
+    }
 }
