@@ -417,13 +417,22 @@ fn each_ref(k: &mut EntityKind, mut f: impl FnMut(&mut String)) {
 
 /// Point the block references of an object at the names its blocks were copied under.
 fn rename_refs(k: &mut EntityKind, other: &Drawing, renames: &Renames) {
+    let left_out = |n: &str| other.block(n).is_some_and(|b| renames.left_out.contains(&b.name));
+    // A dimension whose block was left out is drawn again from its geometry, as one whose block
+    // can't be tinted is.
+    if let EntityKind::Dimension(dm) = k
+        && dm.block.as_deref().is_some_and(left_out)
+    {
+        dm.block = None;
+    }
     each_ref(k, |n| {
         // Even a shared definition needs its own spelling: the same reference can resolve
-        // to a different block in the snapshot. A definition left out has no block there, so
-        // its references keep their spelling.
-        if let Some(b) = other.block(n)
-            && !renames.left_out.contains(&b.name)
-        {
+        // to a different block in the snapshot. A definition left out has no block there: its
+        // references point at an empty one, as their own spelling could find another block.
+        let Some(b) = other.block(n) else { return };
+        if let Some(empty) = renames.left_out_block.as_ref().filter(|_| renames.left_out.contains(&b.name)) {
+            n.clone_from(empty);
+        } else {
             n.clone_from(renames.names.get(&b.name).unwrap_or(&b.name));
         }
     });
@@ -776,9 +785,11 @@ fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, 
 struct Renames {
     /// The name each copied definition has in the snapshot.
     names: HashMap<String, String>,
-    /// The definitions that were needed but left out at the copy limits. A reference to one keeps
-    /// the spelling it has, as no block of the snapshot stands for the definition.
+    /// The definitions that were needed but left out at the copy limits.
     left_out: HashSet<String>,
+    /// The empty block a reference to a definition in `left_out` points at (set when there is
+    /// one): its spelling could otherwise find another block in the snapshot, also without case.
+    left_out_block: Option<String>,
 }
 
 /// The definitions [`pair`] went through, by definition name in this drawing and in the other, with
@@ -855,7 +866,8 @@ fn pair(mine: &Drawing, theirs: &Drawing, shared: Vec<(String, String)>, paired:
 /// prefix. Copied
 /// objects get new handles, and relative file paths are rebased on `folder`. The flag is true
 /// when more than [`MAX_BLOCKS`] blocks or [`MAX_COPIED`] objects were needed and the rest were
-/// left out; references to those keep their spelling.
+/// left out; references to those point at an empty block (`COMPARE_LEFT_OUT`, or the next free
+/// name) and a dimension's is drawn again from its geometry.
 fn copy_blocks<'a>(
     d: &mut Drawing,
     other: &Drawing,
@@ -949,6 +961,15 @@ fn copy_blocks<'a>(
         };
         taken.insert(free.to_ascii_uppercase());
         renames.names.insert(b.name.clone(), free);
+    }
+    if !renames.left_out.is_empty() {
+        // One empty block stands for every definition left out, under a name no other block has
+        // in any case, so a reference to one draws nothing instead of another block.
+        let is_taken = |n: &str| taken.contains(&n.to_ascii_uppercase());
+        let name = next.find("block", "COMPARE_LEFT_OUT", taken.len(), |i| suffixed("COMPARE_LEFT_OUT", i), is_taken);
+        taken.insert(name.to_ascii_uppercase());
+        d.blocks.insert(name.clone(), Arc::new(Block::new(&name)));
+        renames.left_out_block = Some(name);
     }
     for b in needed {
         let Some(name) = renames.names.get(&b.name).cloned() else { continue };

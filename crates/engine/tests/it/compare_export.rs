@@ -1410,8 +1410,9 @@ fn links_into_shared_blocks_distinguish_names_that_differ_only_in_case() {
     assert_eq!(xdata_handles(&theirs[0], "APP"), targets);
 }
 
-/// A block left out at the copy limit has no copy in the snapshot, so its reference keeps the
-/// spelling it has there rather than taking the exact name of the definition.
+/// A block left out at the copy limit has no copy in the snapshot, and its reference draws
+/// nothing: the spelling it had must not find another block there, with or without regard to
+/// case.
 #[test]
 fn a_reference_to_a_block_left_out_keeps_its_spelling() {
     let mut cur = Drawing::new_metric();
@@ -1421,18 +1422,23 @@ fn a_reference_to_a_block_left_out_keeps_its_spelling() {
         cur.blocks.insert(name.into(), Arc::new(b));
     }
     let mut other = Drawing::new_metric();
-    let mut b = Block::new("S");
-    b.entities.push(Entity::new(other.new_handle(), line(1.0)));
-    other.blocks.insert("S".into(), Arc::new(b));
-    // The first reference is the one left out, past the limit of copied blocks.
+    // The first two references are the ones left out, past the limit of copied blocks. `DOOR`,
+    // referred to last, is copied and could be found for `Door` without regard to case.
+    for (name, x) in [("S", 1.0), ("Door", 1.0), ("DOOR", 5.0)] {
+        let mut b = Block::new(name);
+        b.entities.push(Entity::new(other.new_handle(), line(x)));
+        other.blocks.insert(name.into(), Arc::new(b));
+    }
     other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("s"))).unwrap();
-    for i in 0..10_000 {
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("Door"))).unwrap();
+    for i in 0..9_999 {
         let name = format!("B{i}");
         let mut b = Block::new(&name);
         b.entities.push(Entity::new(other.new_handle(), line(2.0)));
         other.blocks.insert(name.clone(), Arc::new(b));
         other.add(&Space::Model, Common::default(), EntityKind::Insert(insert(&name))).unwrap();
     }
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("DOOR"))).unwrap();
     let mut s = Session::empty();
     s.open_drawing(other, "Other.dxf", None);
     s.open_drawing(cur, "Cur.dxf", None);
@@ -1440,8 +1446,13 @@ fn a_reference_to_a_block_left_out_keeps_its_spelling() {
     let r = s.execute("compareexport", &json!({})).unwrap();
     assert_eq!(r["truncated"], true, "{}", r["message"]);
     let theirs = members(&s, r["compared"].as_str().unwrap());
-    let EntityKind::Insert(first) = &theirs[0].kind else { panic!("expected an insert") };
-    assert_eq!(ends(&s, &first.block), [8.0], "{}", first.block);
+    let drawn = |e: &Entity| {
+        let EntityKind::Insert(i) = &e.kind else { panic!("expected an insert") };
+        ends(&s, &i.block)
+    };
+    assert_eq!(drawn(&theirs[0]), Vec::<f64>::new());
+    assert_eq!(drawn(&theirs[1]), Vec::<f64>::new());
+    assert_eq!(drawn(theirs.last().unwrap()), [5.0]);
 }
 
 /// Each reference links to the line it displays, whether the snapshot shares the definition
