@@ -929,8 +929,14 @@ fn drawing_output_says_when_block_changes_are_left_out() {
     let s = Scratch::new("bedit-unsaved");
     let host = drawing_with_block(&s);
     let edit = r#"circle {"center":[1,1],"radius":1}"#;
+    let block = |path: &str| {
+        let d = cadcraft_io::read(&std::fs::read(path).expect("read drawing"), path).expect("open drawing");
+        d.block("Rail").expect("Rail block").entities.iter().map(|e| e.kind.type_name()).collect::<Vec<_>>()
+    };
+    let before = block(&host);
     for (bsave, flag) in [(false, "--save"), (false, "--export"), (true, "--save"), (true, "--export")] {
-        let out = s.expand("{dir}/out.dxf");
+        // A name per run, so no run is checked against the file an earlier one wrote.
+        let out = s.expand(&format!("{{dir}}/out{flag}-{bsave}.dxf"));
         let mut args = vec!["run", &host, "--cmd", r#"bedit {"name":"Rail"}"#, "--cmd", edit];
         if bsave {
             args.extend(["--cmd", "bsave {}"]);
@@ -939,6 +945,11 @@ fn drawing_output_says_when_block_changes_are_left_out() {
         let r = invoke(&args);
         assert_eq!(r.code, 0, "{flag}: {}", r.stderr);
         assert_eq!(r.stderr.contains("changes that are not in this file"), !bsave, "{flag}, bsave {bsave}: {}", r.stderr);
+        let mut expected = before.clone();
+        if bsave {
+            expected.push("Circle");
+        }
+        assert_eq!(block(&out), expected, "{flag}, bsave {bsave}: the block written");
     }
 }
 
