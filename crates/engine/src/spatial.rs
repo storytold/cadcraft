@@ -17,6 +17,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, TextStyle, entity_bounds_cached};
 use cadcraft_geom::Bounds2;
+use cadcraft_render::DimensionRoom;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
 
@@ -57,7 +58,9 @@ fn touches(b: &Bounds2, env: &AABB<[f64; 2]>) -> bool {
 }
 
 impl ChunkIx {
-    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>]) -> ChunkIx {
+    /// The chunk `key` of `items`; `room` keeps what the dimensions in blocks take past their
+    /// boxes, measured for the chunks built before it from the same drawing.
+    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>], room: &mut DimensionRoom) -> ChunkIx {
         let mut infinite = Vec::new();
         // One block-bounds cache for the chunk: references to the same block measure it once.
         let mut cache = BlockBoundsCache::default();
@@ -69,7 +72,7 @@ impl ChunkIx {
                     infinite.push(u32::try_from(i).unwrap_or(u32::MAX));
                 }
                 let b = entity_bounds_cached(d, e, 0, &mut cache);
-                crate::select::pick_bounds(d, e, b)
+                crate::select::pick_bounds_with(d, e, b, |ins, paper| cadcraft_render::dimension_room(d, ins, paper, room))
             })
             .collect::<Vec<_>>();
         let envelope = bounds.iter().filter_map(rect).reduce(|a, b| a.merged(&b));
@@ -100,8 +103,9 @@ struct Context {
     /// at ([`Drawing::text_height`]).
     textsize: u64,
     text_styles: Vec<TextStyle>,
-    /// The fonts found ([`cadcraft_fonts::ttf::revision`]): a dimension that moves its text off the
-    /// line measures as drawn ([`crate::select::pick_bounds`]).
+    /// The fonts found ([`cadcraft_fonts::ttf::revision`]): a dimension drawn from its definition
+    /// whose text can stand past its box (also inside a block reference), and a tolerance frame,
+    /// measure as drawn ([`crate::select::pick_bounds`]).
     fonts: [u64; 3],
     /// The OLE objects whose pictures were loaded ([`cadcraft_doc::Rasters::ole_keys`]): an OLE
     /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.
@@ -209,6 +213,7 @@ impl SpatialIndex {
         let mut fresh = Vec::new();
         let mut kept = std::collections::HashSet::new();
         let mut offset = 0u32;
+        let mut room = DimensionRoom::default();
         for (key, items) in store.chunk_slices() {
             let c = match old.get(&key) {
                 Some(c) if c.ents.len() == items.len() => {
@@ -216,7 +221,7 @@ impl SpatialIndex {
                     c.clone()
                 }
                 _ => {
-                    let c = Arc::new(ChunkIx::build(d, key, items));
+                    let c = Arc::new(ChunkIx::build(d, key, items, &mut room));
                     fresh.push(c.clone());
                     c
                 }
@@ -426,11 +431,12 @@ fn cached(d: &Drawing, store: &EntityStore) -> Option<Arc<SpatialIndex>> {
     Some(ix)
 }
 
-/// An index of `store` built afresh. The most recent index is the likeliest ancestor of this
-/// store (one edit ago): its unchanged chunks are reused. Built outside the lock so other
+/// An index of `store` built afresh. The most recent index that measures as `d` does is the
+/// likeliest ancestor of this store (one edit ago): its unchanged chunks are reused. The very last
+/// one may measure at another annotation scale ([`crate::DocState::pick_doc`]). Built outside the lock so other
 /// threads aren't blocked.
 fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
-    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).last().cloned();
+    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().rev().find(|ix| ix.context.is_of(d)).cloned();
     SpatialIndex::build_from(d, store, prev.as_deref())
 }
 

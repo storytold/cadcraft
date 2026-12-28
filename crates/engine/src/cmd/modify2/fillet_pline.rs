@@ -4,6 +4,8 @@
 //! polyline opens at its first vertex, as in AutoCAD; an arc segment joins at radius 0 where the
 //! other object crosses it.
 
+use std::collections::HashMap;
+
 use cadcraft_doc::{EntityKind, Handle, LwPolyline};
 use cadcraft_geom::{Circle, Line, PolyVertex, Polyline, Segment, Vec2, arc_to_bulge, bulge_to_arc, line_circle, line_line_infinite};
 
@@ -127,9 +129,8 @@ fn same_polyline(
     }
     // Rotate a closed polyline so the first segment starts at vertex 0 (nothing wraps).
     let mut vs = pl.vertices.clone();
-    if pl.closed {
-        vs.rotate_left(i % n.max(1));
-    }
+    let start = if pl.closed { i % n.max(1) } else { 0 };
+    vs.rotate_left(start);
     let (i, j) = if pl.closed { (0, (j + ns - i) % ns) } else { (i, j) };
     let tmpl = vs.get(i + 1).copied().unwrap_or_default();
     let mut out: Vec<PolyVertex> = vs.get(..=i).map(<[PolyVertex]>::to_vec).unwrap_or_default();
@@ -138,7 +139,12 @@ fn same_polyline(
     for v in vs.iter().skip(j + 1) {
         push_point(&mut out, *v);
     }
+    if out.len() == n {
+        // As many vertices as before keep their numbers.
+        out.rotate_right(start);
+    }
     set_kind(s, h, EntityKind::LwPolyline(LwPolyline { vertices: out, ..pl.clone() }))?;
+    crate::assoc::follow_step(s, &HashMap::from([(h, pl.clone())]), false)?;
     Ok(Some(h))
 }
 
@@ -274,7 +280,9 @@ fn polyline_and_other(
         vs = curves::reverse_vertices(&vs, false);
     }
     set_kind(s, hp, EntityKind::LwPolyline(LwPolyline { vertices: vs, ..pl.clone() }))?;
-    s.doc_mut()?.remove_entity(ho);
+    let d = s.doc_mut()?;
+    crate::assoc::follow_arcs(d, pl, &[hp]);
+    d.remove_entity(ho);
     Ok(Some(hp))
 }
 
@@ -340,7 +348,9 @@ fn arc_segment_and_other(
         out.extend(vs.get(k + 1..).unwrap_or_default().iter().copied());
     }
     set_kind(s, hp, EntityKind::LwPolyline(LwPolyline { vertices: out, ..pl.clone() }))?;
-    s.doc_mut()?.remove_entity(ho);
+    let d = s.doc_mut()?;
+    crate::assoc::follow_arcs(d, pl, &[hp]);
+    d.remove_entity(ho);
     Ok(Some(hp))
 }
 

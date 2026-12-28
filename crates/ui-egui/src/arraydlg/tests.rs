@@ -340,6 +340,11 @@ fn suspended_array_keeps_the_window_and_draws_nothing() {
     let ctx = frames(&mut app);
     assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_none());
     assert!(app.array_dlg.is_some());
+
+    // Cmd+W does not take the window from the array that goes on later.
+    crate::menus::activate_native(&mut app, &ctx, "close");
+    frames(&mut app);
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
 }
 
 #[test]

@@ -611,7 +611,7 @@ fn in_block_visible(d: &Drawing, e: &Entity, count: Counting, frozen: &[String])
     let frozen: &[String] = if point_on_defpoints(e) { &[] } else { frozen };
     // A reference is walked whatever hides its layer 0 here: on layer "0" it takes the layer that
     // hides it, but what it has on layers of their own still draws.
-    let count = if matches!(e.kind, EntityKind::Insert(_)) { Counting { off_counts: true, zero_hidden: false } } else { count };
+    let count = if matches!(e.kind, EntityKind::Insert(_)) { Counting { off_counts: true, zero_hidden: false, ..count } } else { count };
     // Attribute definitions are not drawn in an insert (its attribs are, see below), except
     // constant ones, which the insert's bounds add on their own.
     !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, count, frozen)
@@ -626,9 +626,14 @@ struct Counting {
     /// reference, which is off and hides them (the renderer still draws the reference's objects
     /// on layers of their own). Never set when `off_counts` is.
     zero_hidden: bool,
+    /// The measured MTEXT itself is its frame, without room for ink outside it ([`frame_bounds`]).
+    frame_only: bool,
 }
 
 impl Counting {
+    const DRAWN: Counting = Counting { off_counts: false, zero_hidden: false, frame_only: false };
+    const EXTENTS: Counting = Counting { off_counts: true, ..Counting::DRAWN };
+
     /// What counts inside block reference `e`, in a measure that counts `self` where `e` is: the
     /// layer "0" of its objects is `e`'s layer, hidden when that is turned off and the measure
     /// leaves such layers out; on layer "0" itself `e` takes the hidden state of where it is.
@@ -765,10 +770,14 @@ fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
 }
 
-/// Approximate box of an MTEXT, from its attachment point, its shown runs (each at its own inline
-/// height, width and obliquing) and where its paragraphs are aligned in the wrap width, at the height
-/// it is laid out at ([`Drawing::mtext_height`]).
+/// Approximate box of an MTEXT, from its attachment point, its shown runs (each at its own height,
+/// width, tracking and obliquing, by its style and inline codes) and where its paragraphs are aligned
+/// in the wrap width, at the height it is laid out at ([`Drawing::mtext_height`]).
 fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
+    mtext_box_with(d, t, true)
+}
+
+fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
     let sized;
     let t = match d.mtext_height(t) {
         h if h == t.height => t,
@@ -786,23 +795,35 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height). It covers every glyph's ink:
     // the widest stroke glyph ('m') plus its gap is over one cap-height, so anything less cuts the
     // widest glyphs out of the box, and spatial picking then rejects points on those strokes
-    // before testing glyph geometry. Inline `\H` and `\W` codes scale the runs after them, as the
+    // before testing glyph geometry. The style's width factor and inline codes scale the runs, as the
     // layout does. East Asian wide characters take more ([`cadcraft_geom::mtext_size`]).
-    let cadcraft_geom::MTextSize { width: estimate, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
-        cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact);
+    let (width_factor, oblique) = d.text_style(&t.style).map_or((1.0, 0.0), |s| (s.width_factor, s.oblique));
+    let setting = cadcraft_geom::MTextSetting {
+        height: t.height,
+        advance: (STROKE_ADV_MAX + 1.6) / 6.0,
+        line_spacing: t.line_spacing,
+        line_spacing_exact: t.line_spacing_exact,
+        width_factor,
+        oblique,
+        column: t.width,
+    };
+    let cadcraft_geom::MTextSize { width: estimate, word, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
+        cadcraft_geom::mtext_size(&t.contents, &setting);
     if t.width > 0.0 {
-        // The estimate does not wrap, so a wrapped text is never boxed shorter than one plain-height
-        // line per shown line, whatever heights its inline codes set.
+        // A text with a wrap width is never boxed shorter than one plain-height line per paragraph,
+        // whatever heights its inline codes set.
         let lines = cadcraft_geom::plain_mtext(&t.contents).split('\n').count().max(1);
         h = h.max(t.height * 1.66 * lines as f64);
     }
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
-    // Indents and tab stops add to the text's own width.
+    // Indents and tab stops add to the text's own width. A word wider than the column is drawn past it.
     let shown = estimate + offset;
     let mut w = match t.width {
-        column if column > 0.0 => column.min(shown),
+        column if column > 0.0 => column.max(word + offset).min(shown),
         _ => shown,
-    };
+    }
+    // Finite, so that a share of 0 of it is 0.
+    .min(f64::MAX);
     // How far the attachment point is along the box, as a share of its width.
     let anchor = match t.attach {
         2 | 5 | 8 => 0.5,
@@ -816,18 +837,25 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     // anchor, a line that stays on the attachment's side is free of the column's width.
     if let Some((low, high)) = placed.filter(|_| t.width > 0.0 && t.width.is_finite()) {
         let (low, high) = if attached { (low.min(anchor), high.max(anchor)) } else { (low, high) };
-        x0 = (low - anchor) * t.width - low * w;
-        x1 = (high - anchor) * t.width + (1.0 - high) * w;
+        // The left end of a line as wide as the box, by its share of the spare width; a line wider
+        // than its column has none, and reaches past it the other way.
+        let start = |share: f64| (share - anchor) * t.width - share * w;
+        x0 = start(low).min(start(high));
+        x1 = start(low).max(start(high)) + w;
     }
     if let Some(c) = t.columns.as_ref().filter(|_| t.width > 0.0) {
-        // Columns side by side, the text flowing down each in turn.
+        // Columns side by side, the text flowing down each in turn; a word wider than its column is
+        // drawn past the first or the last one as it is past a single one.
+        let left = (-anchor * t.width - x0).max(0.0);
+        let right = (x1 - (1.0 - anchor) * t.width).max(0.0);
         w = c.total_width(t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
         (rise, fall) = (0.0, 0.0);
-        x0 = -anchor * w;
-        x1 = x0 + w;
+        x0 = -anchor * w - left;
+        x1 = (1.0 - anchor) * w + right;
     }
     // Oblique ink leans past the ends of its line.
+    let (rise, fall, lean_left, lean_right) = if ink { (rise, fall, lean_left, lean_right) } else { (0.0, 0.0, 0.0, 0.0) };
     x0 -= lean_left;
     x1 += lean_right;
     let top = match t.attach {
@@ -844,13 +872,20 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
 
 /// The box of what `e` draws (block contents on layers turned off left out).
 pub fn entity_bounds(d: &Drawing, e: &Entity, depth: usize) -> Bounds2 {
-    bounds_of(d, e, depth, false, &[], &mut HashMap::new(), &mut HashMap::new())
+    bounds_of(d, e, depth, Counting::DRAWN, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The box `e` takes in the drawing's extents: as [`entity_bounds`], but block contents on a layer
 /// turned off count, as AutoCAD 2024's ZOOM Extents counts them (a frozen layer's do not).
 pub fn extent_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
-    bounds_of(d, e, 0, true, &[], &mut HashMap::new(), &mut HashMap::new())
+    bounds_of(d, e, 0, Counting::EXTENTS, &[], &mut HashMap::new(), &mut HashMap::new())
+}
+
+/// The box of `e`'s frame, for placing what takes its place: [`entity_bounds`], but an MTEXT
+/// without the room its box allows outside the frame for tall glyphs, descenders and slanted ink.
+pub fn frame_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
+    let count = Counting { frame_only: true, ..Counting::DRAWN };
+    bounds_of(d, e, 0, count, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The bounds of block contents measured so far, kept across the entities of one unchanged
@@ -868,12 +903,12 @@ pub struct BlockBoundsCache<'a> {
 
 /// [`entity_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn entity_bounds_cached<'a>(d: &'a Drawing, e: &Entity, depth: usize, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    bounds_of(d, e, depth, false, &[], &mut cache.drawn, &mut HashMap::new())
+    bounds_of(d, e, depth, Counting::DRAWN, &[], &mut cache.drawn, &mut HashMap::new())
 }
 
 /// [`extent_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn extent_bounds_cached<'a>(d: &'a Drawing, e: &Entity, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    bounds_of(d, e, 0, true, &[], &mut cache.extents, &mut HashMap::new())
+    bounds_of(d, e, 0, Counting::EXTENTS, &[], &mut cache.extents, &mut HashMap::new())
 }
 
 /// The boxes of what one layout viewport draws: [`entity_bounds`] with the block contents on the
@@ -918,7 +953,7 @@ impl<'a> ViewportBounds<'a> {
     /// The box of what the viewport draws of `e`. Like [`entity_bounds`] it does not look at the
     /// layer `e` itself is on: whether the viewport draws `e` at all is the caller's to check.
     pub fn entity_bounds(&mut self, d: &'a Drawing, e: &Entity) -> Bounds2 {
-        bounds_of(d, e, 0, false, self.frozen, &mut self.blocks, &mut self.in_drawing)
+        bounds_of(d, e, 0, Counting::DRAWN, self.frozen, &mut self.blocks, &mut self.in_drawing)
     }
 }
 
@@ -928,14 +963,22 @@ fn bounds_of<'a>(
     d: &'a Drawing,
     e: &Entity,
     depth: usize,
-    off_counts: bool,
+    counting: Counting,
     frozen: &[String],
     blocks: &mut Blocks<'a>,
     in_drawing: &mut Blocks<'a>,
 ) -> Bounds2 {
     // A top-level annotative object measures as it draws at the current annotation scale.
-    // The layer of `e` itself is the caller's to check, so layer "0" counts as far as it goes.
-    let count = Counting { off_counts, zero_hidden: false };
+    // The layer of `e` itself is the caller's to check. What is on layer "0" where a block
+    // reference is, an attribute set on it or the contents of a reference that is on it, is hidden
+    // when that layer is. A reference made up only to be measured (a multileader's block, which
+    // draws on the leader's layer) is not an object of the drawing and is on no layer.
+    let zero_hidden = !counting.off_counts
+        && depth == 0
+        && matches!(e.kind, EntityKind::Insert(_))
+        && (d.layer("0").is_some_and(|l| !l.visible()) || frozen_in(frozen, "0"))
+        && d.entity(e.handle).is_some();
+    let count = Counting { zero_hidden, ..counting };
     if depth == 0 {
         match d.anno_draw(e) {
             crate::AnnoDraw::Plain => {}
@@ -1082,6 +1125,8 @@ fn bounds_in<'a>(
     count: Counting,
     frozen: &[String],
 ) -> Bounds2 {
+    // Only what is measured itself: block contents keep their room, so the cached boxes stay one kind.
+    let ink = !(count.frame_only && depth == 0);
     match &e.kind {
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
         EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
@@ -1090,10 +1135,10 @@ fn bounds_in<'a>(
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
             text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
         }
-        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(d, &crate::MText { rotation: 0.0, ..t.clone() }),
+        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box_with(d, &crate::MText { rotation: 0.0, ..t.clone() }, ink),
         EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
-        EntityKind::MText(t) => mtext_box(d, t),
+        EntityKind::MText(t) => mtext_box_with(d, t, ink),
         EntityKind::Insert(_) => insert_bounds(d, e, depth, blocks, in_drawing, count, frozen),
         EntityKind::Dimension(dm) => {
             let pts: Vec<Vec2> = match dm.kind {
@@ -1113,7 +1158,15 @@ fn bounds_in<'a>(
                 .dim_style(&dm.style)
                 .map(|s| {
                     let s = s.with_overrides(&dm.overrides);
-                    s.text_height * s.effective_scale(d.header.f64("DIMSCALE", 1.0))
+                    let scale = s.effective_scale(d.header.f64("DIMSCALE", 1.0));
+                    match d.text_style(&s.text_style).map_or(0.0, |t| t.height) {
+                        // The text is drawn at the height its text style fixes, which DIMTXT and
+                        // the scale don't change. The arrows are still scaled, and so is the reach
+                        // of the extension lines past the dimension line, which has to fit in the
+                        // 2.5 heights of room below.
+                        fixed if fixed > 0.0 => fixed.max(s.arrow_size * scale).max(s.ext_extend * scale / 2.5),
+                        _ => s.text_height * scale,
+                    }
                 })
                 .unwrap_or(0.18 * d.header.f64("DIMSCALE", 1.0).max(1e-9));
             b = b.expand(th * 2.5);
@@ -1153,8 +1206,7 @@ fn bounds_in<'a>(
             let h: f64 = t.row_heights.iter().sum();
             Bounds2::new(t.insert.xy(), t.insert.xy() + Vec2::new(w, -h))
         }
-        // Text widths estimated like `text_box`; the renderer measures the font.
-        EntityKind::Tolerance(t) => t.layout(d, &|s, h| h * 0.9 * s.chars().count() as f64).bounds,
+        EntityKind::Tolerance(t) => tolerance_box(d, t),
         EntityKind::Image(i) => {
             let o = i.insert.xy();
             let u = i.u.xy() * i.size.x;
@@ -1186,6 +1238,17 @@ fn bounds_in<'a>(
             b
         }
     }
+}
+
+/// The box of a feature control frame, each character of its text given the room an MTEXT's gets
+/// ([`mtext_box`]) at the width factor of the text style: the renderer measures the font.
+fn tolerance_box(d: &Drawing, t: &crate::Tolerance) -> Bounds2 {
+    let style = d.dim_style(&t.style).map_or("Standard", |s| s.text_style.as_str());
+    let factor = d.text_style(style).map(|s| s.width_factor.abs()).filter(|w| w.is_finite() && *w > 1e-6).unwrap_or(1.0);
+    let room = (STROKE_ADV_MAX + 1.6) / 6.0;
+    // An East Asian wide character takes at least 1.6, as in an MTEXT ([`cadcraft_geom::mtext_size`]).
+    let advance = |c: char| if cadcraft_geom::is_wide(c) { room.max(1.6) } else { room };
+    t.layout(d, &|s, h| h * factor * s.chars().map(advance).sum::<f64>()).bounds
 }
 
 /// The polyline's drawn extent: its centre line, widened by the filled band of every segment,
@@ -1284,6 +1347,15 @@ mod tests {
     }
 
     #[test]
+    fn the_frame_of_mtext_has_no_room_for_ink_outside_it() {
+        let e = Entity::new(crate::Handle(1), EntityKind::MText(mtext("{\\Q-20;Ay}", 0.0)));
+        let frame = frame_bounds(&Drawing::default(), &e);
+        assert_eq!((frame.min.x, frame.max.y), (10.0, 10.0));
+        let drawn = entity_bounds(&Drawing::default(), &e, 0);
+        assert!(drawn.max.y > 10.0 && drawn.min.x < 10.0);
+    }
+
+    #[test]
     fn mtext_without_width_is_measured_by_its_shown_text() {
         let plain = bounds(EntityKind::MText(mtext("AB", 0.0)));
         let coded = bounds(EntityKind::MText(mtext("{\\fArial|b0|i0|c0|p34;\\H0.8x;\\W0.9;AB}", 0.0)));
@@ -1335,11 +1407,11 @@ mod tests {
         assert!(width("{\\fSimSun|b0|i0|c134|p2;\u{6280}\u{672f}\u{8981}\u{6c42}}") > width("{\\fSimSun|b0|i0|c134|p2;ABCD}"));
     }
 
-    /// A wrap width narrower than the text still bounds the box to that width.
+    /// A wrap width narrower than the text, but not than its words, still bounds the box to that width.
     #[test]
     fn a_narrow_mtext_wrap_width_still_sets_the_box_width() {
-        let b = bounds(EntityKind::MText(mtext("A LONG LINE OF WRAPPING TEXT", 5.0)));
-        assert!((b.max.x - b.min.x - 5.0).abs() < 1e-9, "width {}", b.max.x - b.min.x);
+        let b = bounds(EntityKind::MText(mtext("A LONG LINE OF WRAPPING TEXT", 30.0)));
+        assert!((b.max.x - b.min.x - 30.0).abs() < 1e-9, "width {}", b.max.x - b.min.x);
     }
 
     #[test]
