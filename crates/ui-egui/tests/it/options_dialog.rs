@@ -355,7 +355,12 @@ fn zoom_settings_on_user_preferences_apply_at_once_and_survive_a_restart() {
     let chosen = h.state().session.wheel_zoom_factor(40.0);
     assert!(chosen < 1.0, "reversed: {chosen}");
 
-    h.get_by_label("Close").click();
+    let options = h.get_by_role_and_label(Role::Dialog, "Options");
+    options
+        .get_all_by_role_and_label(Role::Button, "Close")
+        .find(|button| button.rect().is_positive() && button.rect().top() > options.rect().center().y)
+        .unwrap()
+        .click();
     h.run_steps(2);
     assert!(h.state().ui.dialog.is_none());
     assert_eq!(h.state().session.wheel_zoom_factor(40.0), chosen, "Close keeps the change");

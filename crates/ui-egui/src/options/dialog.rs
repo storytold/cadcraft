@@ -34,7 +34,7 @@ pub(super) const TABS: [(&str, &str); 10] = [
     ("agents", "AI Agents"),
 ];
 
-const WIDTH: f32 = 580.0;
+const MIN_WIDTH: f32 = 580.0;
 const MIN_TAB_HEIGHT: f32 = 200.0;
 
 /// Show the Options dialog (`name` is `"options"` or `"options:<tab>"`).
@@ -61,13 +61,17 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let height = match tab {
         "files" => 430.0,
         "selection" => 436.0,
-        "display" => 362.0,
-        "preferences" => 348.0,
+        "display" => 422.0,
+        "preferences" => 400.0,
+        "advanced" => 596.0,
         _ => 316.0,
     };
-    let dialog = Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(WIDTH + 16.0, height)));
+    // Leave room for the ten tabs on one line. A narrow window can use the strip's
+    // overflow menu, keeping the old minimum width for the settings grid.
+    let width = (ctx.content_rect().width() - 48.0).clamp(MIN_WIDTH, 784.0);
+    let dialog = Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(width + 16.0, height)));
     crate::dialogs::placed_tool(ctx, egui::Id::unique("cc_options"), dialog, |ui| {
-        ui.set_width(WIDTH);
+        ui.set_width(width);
         let shown = TABS.iter().position(|(id, _)| *id == tab).unwrap_or_default();
         let tabs_top = ui.cursor().top();
         let selected = crate::dialogs::page_tabs(ui, crate::tl!("Options"), shown, TABS.map(|(_, label)| crate::i18n::t(label)));
