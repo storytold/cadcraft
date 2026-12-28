@@ -19,6 +19,7 @@ use craft_dxf::{Tag, Version};
 use crate::dxf_ext::{self, DimVal, K};
 
 mod assoc;
+mod block_names;
 mod blocks;
 mod common;
 #[cfg(test)]
@@ -299,8 +300,11 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 
 /// The R2000 DXF the DWG bridge converts to a `dwg` version DWG: its entity types are the DWG
 /// version's (MULTILEADER from 2007), and its linetypes have at most
-/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
+/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements, and no two of its blocks have names that differ only
+/// in case ([`block_names`]).
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
+    let renamed = block_names::apart(d);
+    let d = renamed.as_ref().unwrap_or(d);
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
@@ -361,21 +365,26 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
     fixed
 }
 
-/// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
-/// more dash elements than a DWG counts, which it saves with their first
-/// [`DWG_MAX_LINETYPE_ELEMENTS`]. Empty when the DWG keeps every linetype whole.
+/// What a DWG keeps of `d` otherwise than `d` has it, as notes for the user: one on the blocks it
+/// saves under another name ([`block_names`]), and one counting the linetypes with more dash
+/// elements than a DWG counts, which it saves with their first [`DWG_MAX_LINETYPE_ELEMENTS`].
+/// Empty when the DWG keeps every block name and every linetype whole.
 pub fn dwg_notes(d: &Drawing) -> Vec<String> {
+    block_names::note(d).into_iter().chain(cut_linetypes_note(d)).collect()
+}
+
+fn cut_linetypes_note(d: &Drawing) -> Option<String> {
     let max = DWG_MAX_LINETYPE_ELEMENTS;
     if d.linetypes.iter().all(|l| l.pattern.len() <= max) {
-        return Vec::new();
+        return None;
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them), so it does the counting; the LTYPE table is the same in every DWG version.
     let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true, true);
     match cut {
-        0 => Vec::new(),
-        1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
-        n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
+        0 => None,
+        1 => Some(format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")),
+        n => Some(format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")),
     }
 }
 

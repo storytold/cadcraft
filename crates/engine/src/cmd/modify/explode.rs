@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use cadcraft_geom::{Ellipse as GEllipse, Mat3};
 
 use super::{Entity, EntityKind, Handle, PolyVertex, Polyline, Result, Segment, Session, Value, Vec2, arc_at, json, line, lwpoly, targets, v3};
+use crate::cmd::blocks::purge::{leader_override_arrows, override_arrows};
 
 // ---------------- explode / array / order / break / join ----------------
 
@@ -16,11 +17,30 @@ fn placed_ellipse(ell: GEllipse, m: &Mat3, z: f64) -> Option<EntityKind> {
     })
 }
 
+/// Whether [`stretched_pieces`] splits polyline `p`: it has an arc segment and no widths.
+pub(crate) fn splits_when_stretched(p: &cadcraft_doc::LwPolyline) -> bool {
+    p.vertices.iter().any(|v| v.bulge != 0.0) && p.const_width == 0.0 && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0)
+}
+
+/// Whether [`stretched_pieces`] splits polyline `p` and at least one of its segments is a real arc,
+/// as [`Polyline::segments`] makes them: an open polyline ignores the bulge of its last vertex, and
+/// a bulge that is tiny, not finite, or on a segment of no length or sweep is a straight segment.
+/// Without an arc the splitting only turns the polyline into lines.
+pub(crate) fn arc_splits_when_stretched(p: &cadcraft_doc::LwPolyline) -> bool {
+    let n = p.vertices.len();
+    let used = if p.closed { n } else { n.saturating_sub(1) };
+    splits_when_stretched(p)
+        && (0..used).any(|i| match (p.vertices.get(i), p.vertices.get((i + 1) % n)) {
+            (Some(v), Some(w)) => cadcraft_geom::bulge_to_arc(v.p, w.p, v.bulge).is_some(),
+            _ => false,
+        })
+}
+
 /// The pieces of block object `be` placed by `m`, a transform that stretches unevenly (a block
 /// reference whose X and Y scales differ), where its own kind can't hold the result: a circle
 /// or an arc becomes an ellipse or an elliptical arc, a polyline with arc segments (and no
 /// widths) its lines and elliptical arcs. `None`: the object transforms as itself.
-fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
+pub(crate) fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
     let circular = |center: Vec2, radius: f64, start: f64, end: f64| GEllipse { center, major: Vec2::X * radius, ratio: 1.0, start, end };
     let kinds = match &be.kind {
         EntityKind::Circle(c) => vec![placed_ellipse(GEllipse::full(c.center.xy(), Vec2::X * c.radius, 1.0), m, c.center.z)?],
@@ -29,11 +49,7 @@ fn stretched_pieces(be: &Entity, m: &Mat3) -> Option<Vec<Entity>> {
             let g = GEllipse { center: el.center.xy(), major: el.major.xy(), ratio: el.ratio, start: el.start, end: el.end };
             vec![placed_ellipse(g, m, el.center.z)?]
         }
-        EntityKind::LwPolyline(p)
-            if p.vertices.iter().any(|v| v.bulge != 0.0)
-                && p.const_width == 0.0
-                && p.vertices.iter().all(|v| v.start_width == 0.0 && v.end_width == 0.0) =>
-        {
+        EntityKind::LwPolyline(p) if splits_when_stretched(p) => {
             // The pieces hold world heights; a polyline facing down has its elevation along -Z.
             let z = if crate::cmd::curves::faces_down(be) { -p.elevation } else { p.elevation };
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
@@ -96,9 +112,45 @@ pub(crate) fn place_at((at, f): (f64, f64), base_z: f64, from: &EntityKind, piec
     }
 }
 
-/// The blocks [`keep_skewed`] made, by what they hold: the block it is from, whether the reference
-/// was in plan (an array's items have their heights only then), and the objects' places in it.
-pub(crate) type SkewedBlocks = HashMap<(String, bool, std::ops::Range<usize>), String>;
+/// The blocks [`keep_skewed`] made.
+#[derive(Default)]
+pub(crate) struct SkewedBlocks {
+    /// Their names, by what they hold: the block it is from (its exact name, as names can differ only
+    /// by case), whether the reference was in plan (an array's items have their heights only then),
+    /// and the objects' places in it.
+    names: HashMap<(String, bool, std::ops::Range<usize>), String>,
+    /// The `*E` names, in upper case, that objects, dimension styles and associative arrays of the drawing refer to, defined or not.
+    referred: Option<HashSet<String>>,
+}
+
+/// The names for blocks of [`keep_skewed`] that objects, dimension styles and associative arrays of
+/// `d` refer to. One without a definition is not free: the reference would draw the new block.
+fn referred_names(d: &cadcraft_doc::Drawing) -> HashSet<String> {
+    let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
+    let mut names = HashSet::new();
+    // The arrowheads that dimension styles name.
+    for st in &d.dim_styles {
+        names
+            .extend([&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block].into_iter().map(|n| n.trim().to_ascii_uppercase()));
+    }
+    // The source and the replacements of an associative array, also those outside its item grid,
+    // which come back when the array grows.
+    for a in d.blocks.values().filter_map(|b| b.array.as_ref()) {
+        names.extend(std::iter::once(&a.source).chain(a.replaced.iter().map(|r| &r.block)).map(|n| n.to_ascii_uppercase()));
+    }
+    for e in stores.flat_map(|s| s.iter()) {
+        let arrows: Vec<String> = match &e.kind {
+            EntityKind::Dimension(dm) => override_arrows(dm).collect(),
+            EntityKind::Leader(l) => leader_override_arrows(l).collect(),
+            _ => Vec::new(),
+        };
+        // A dimension kept as read is saved with the name of its block.
+        let kept = if let EntityKind::Unknown(u) = &e.kind { u.dimension_block().map(str::to_string) } else { None };
+        names.extend(crate::cmd::blocks::referenced_block(e).into_iter().chain(kept).chain(arrows).map(|n| n.to_ascii_uppercase()));
+    }
+    names.retain(|n| n.starts_with("*E"));
+    names
+}
 
 /// Whether `m` skews block object `be`, a nested block reference: it stretches it at an angle to its
 /// axes, which no block reference can hold.
@@ -135,7 +187,7 @@ pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts
     let mut left = parts.iter_mut().filter(|p| p.handle == exploded).peekable();
     let Some(first) = left.peek() else { return false };
     let EntityKind::Insert(ins) = &first.kind else { return false };
-    let Some(from) = d.block(&ins.block).cloned() else { return false };
+    let Some((from_name, from)) = crate::cmd::blocks::block_entry(d, &ins.block).map(|(n, b)| (n.clone(), b.clone())) else { return false };
     let m = ins.transform(from.base.xy());
     let in_plan = crate::snap::plan_z(&first.common, ins, (0.0, 1.0)).is_some();
     let objects = block_objects(d, first, &from);
@@ -145,14 +197,15 @@ pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts
         let start = at + objects.iter().skip(at).take_while(|be| !is_skewed(be, &m)).count();
         at = start + objects.iter().skip(start).take_while(|be| is_skewed(be, &m)).count();
         let EntityKind::Insert(ins) = &mut rest.kind else { continue };
-        let key = (ins.block.to_lowercase(), in_plan, start..at);
-        ins.block = if let Some(name) = made.get(&key) {
+        let key = (from_name.clone(), in_plan, start..at);
+        ins.block = if let Some(name) = made.names.get(&key) {
             name.clone()
         } else {
+            let referred = made.referred.get_or_insert_with(|| referred_names(d));
             let name = loop {
                 let name = format!("*E{number}");
                 number += 1;
-                if d.block(&name).is_none() {
+                if d.block(&name).is_none() && !referred.contains(&name) {
                     break name;
                 }
             };
@@ -161,7 +214,7 @@ pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts
             crate::cmd::blocks::renumber(d, &mut held);
             held.into_iter().for_each(|e| blk.entities.push(e));
             d.blocks.insert(name.clone(), std::sync::Arc::new(blk));
-            made.insert(key, name.clone());
+            made.names.insert(key, name.clone());
             name
         };
         // One piece has the handle of the reference; the others stand for no object of their own.
@@ -565,7 +618,7 @@ fn explode_in(
     pieces: impl Fn(&cadcraft_doc::Drawing, &Entity) -> Option<Vec<Entity>>,
 ) -> Result<Vec<Handle>> {
     let mut out = Vec::new();
-    let mut made = SkewedBlocks::new();
+    let mut made = SkewedBlocks::default();
     let mut kept = 0;
     for h in hs {
         if crate::cmd::curves::is_locked(s, *h) {

@@ -153,7 +153,11 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("export", "`trueSize` applies to SVG files only"));
     }
     super::file::update_room_labels(s)?;
-    let d = s.state()?.shown_drawing();
+    let state = s.state()?;
+    let mut d = state.shown_drawing();
+    if drawing_format && let Some(name) = state.edited_key() {
+        crate::blockedit::copies::for_export(&mut d, name);
+    }
     let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(&d)) } else { None } };
     let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
         let w =
@@ -177,7 +181,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         o.insert("version".into(), json!(v.year()));
     }
     super::file::report_new_folder(s, &mut r, folder);
-    super::file::report_loss(s, &mut r, &file, opts.version);
+    super::file::report_loss(s, &mut r, &d, &file, opts.version);
     super::file::report_notes(s, &mut r, notes);
     Ok(r)
 }

@@ -578,15 +578,8 @@ impl Chain {
     /// [`Self::at_length`] with the segment end lengths computed once (`ends` from
     /// [`Self::end_lengths`]), so many samples along one chain each cost a binary search.
     pub fn at_length_in(&self, ends: &[f64], d: f64) -> Option<(Vec2, Vec2)> {
-        let first = ends.partition_point(|e| d > e + 1e-12);
-        // A segment of no length can't hold the point; the next one that has length does.
-        // `ends` never decreases, so the first segment past `first` with length is found by search
-        // (a run of zero-length segments can be long) instead of a scan.
-        let base = first.checked_sub(1).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
-        let i = first + ends.get(first..).unwrap_or_default().partition_point(|e| *e <= base);
-        let i = (i < self.segs.len()).then_some(i);
-        if let Some(s) = i.and_then(|i| self.segs.get(i)) {
-            let start = i.and_then(|i| i.checked_sub(1)).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+        let (i, start) = span_at(ends, d);
+        if let Some(s) = self.segs.get(i) {
             let t = ((d - start) / s.len()).clamp(0.0, 1.0);
             return Some((s.at(t), s.tangent(t)));
         }
@@ -644,6 +637,18 @@ impl Chain {
         }
         vs
     }
+}
+
+/// The segment that holds length `d` along a chain whose segments end at the lengths `ends`, and
+/// the length it starts at. Past the last segment when `d` is beyond the end.
+pub(crate) fn span_at(ends: &[f64], d: f64) -> (usize, f64) {
+    let first = ends.partition_point(|e| d > e + 1e-12);
+    // A segment of no length can't hold the point; the next one that has length does.
+    // `ends` never decreases, so the first segment past `first` with length is found by search
+    // (a run of zero-length segments can be long) instead of a scan. It starts where the ones
+    // skipped do.
+    let start = first.checked_sub(1).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+    (first + ends.get(first..).unwrap_or_default().partition_point(|e| *e <= start), start)
 }
 
 /// The polyline parameter of the point nearest `p` on spans `(start, end, bulge)` taken from the

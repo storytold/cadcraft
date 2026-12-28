@@ -402,6 +402,10 @@ pub trait Interactive: Send {
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
+    /// Called just before and just after each [`Interactive::input`] of a running command: what
+    /// a command with its own Undo needs to notice that the drawing changed in between.
+    fn before_input(&mut self, _s: &Session) {}
+    fn after_input(&mut self, _s: &Session) {}
     /// Called once when the command starts (may finish at once, e.g. with a pickfirst selection).
     fn begin(&mut self, _s: &mut Session) -> Result<Step> {
         Ok(Step::Continue)
@@ -472,9 +476,32 @@ pub trait Interactive: Send {
     fn display_only(&self, _s: &Session) -> Option<DisplayOnly> {
         None
     }
+    /// The drawing the drawing area shows while the command runs, when that is not the drawing
+    /// itself (LAYWALK: a copy with other layers on); `None` shows the drawing. Return the same
+    /// `Arc` until what it shows changes, and raise `DocState::revision` when it does: the canvas
+    /// rebuilds then.
+    fn shown_doc(&self, _s: &Session) -> Option<std::sync::Arc<cadcraft_doc::Drawing>> {
+        None
+    }
+    /// The state of the running LAYWALK, for its window.
+    fn layer_walk(&self, _s: &Session) -> Option<crate::LayerWalk> {
+        None
+    }
+    /// Show `chosen` (lower-case layer names; `None`: the drawing as it is) and the `held` layers,
+    /// as LAYWALK's window sets them. Other commands ignore it.
+    fn set_layer_walk(&mut self, _s: &mut Session, _chosen: Option<std::collections::HashSet<String>>, _held: std::collections::HashSet<String>) {}
+    /// A program's edit changed the drawing while the command waits, also while a transparent
+    /// command runs over it (LAYWALK drops the layers it had chosen that the drawing no longer has,
+    /// so a layer made later under the same name is not taken for them).
+    fn doc_edited(&mut self, _s: &mut Session) {}
     /// The attribute values the command waits for, all at once, when the UI should ask for them
     /// in the Edit Attributes dialog (INSERT with ATTDIA 1). Typed answers still work.
     fn attribute_entry(&self) -> Option<AttribEntry> {
+        None
+    }
+    /// The settings dialog the command waits on, by name (QLEADER's Settings: "qleader"): the UI
+    /// shows it and answers Enter when it closes. Typed answers still work.
+    fn settings_dialog(&self) -> Option<&'static str> {
         None
     }
     /// The images, values in common and values set of the running IMAGEADJUST, for the Adjust
