@@ -1423,7 +1423,7 @@ fn left_out(scope: &Scope, whole_store: bool, label: Handle, outline: Handle) ->
     whole_store && scope.worked().is_some_and(|w| !w.contains(&label) && !w.contains(&outline))
 }
 
-/// The field whose input is replaced by the calculated area or ####. As in `out_of_date`, an
+/// The calculated field to omit from line-break warnings. As in `out_of_date`, an
 /// edit in place and ambiguous tags leave the entered text alone.
 pub(super) fn refreshed_field(d: &Drawing, h: Handle) -> Option<String> {
     let e = d.entity(h)?;
@@ -1433,7 +1433,12 @@ pub(super) fn refreshed_field(d: &Drawing, h: Handle) -> Option<String> {
         return None;
     }
     let matches = ins.attribs.iter().filter(|a| a.tag.eq_ignore_ascii_case(link.displayed_field())).count();
-    (!Look::of(d, &ins.block).ambiguous(&link, matches)).then(|| link.displayed_field().to_string())
+    let look = Look::of(d, &ins.block);
+    // The sample can put a line break back. Keep the warning even while the label shows ####.
+    if look.ambiguous(&link, matches) || look.default(&link.field).is_some_and(|(drawn, _)| drawn.contains(['\n', '\r'])) {
+        return None;
+    }
+    Some(link.displayed_field().to_string())
 }
 
 /// The labels of `d` to change. `before` was up to date: a label is worked out again only when it,

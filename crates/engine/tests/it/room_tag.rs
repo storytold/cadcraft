@@ -619,6 +619,26 @@ fn roomtag_warns_only_for_line_breaks_left_in_the_label() {
     assert!(r["warnings"][0].as_str().is_some_and(|w| w.ends_with(": NAME")), "{r}");
 }
 
+#[test]
+fn a_line_break_in_the_area_default_keeps_both_warnings() {
+    for sep in ["\n", "\r"] {
+        let mut d = studio(4, &[("AREA", &format!("0.00{sep}m²"))], Vec::new());
+        let o = room(&mut d, 0.0, 0.0);
+        let mut s = open(d);
+        let placed = run(&mut s, "roomtag", json!({ "block": "TAG", "outline": o.hex(), "attribs": { "AREA": "old\narea" } }));
+        let h = handle(&placed);
+        let edit = || json!({ "handle": h.hex(), "values": { "area": "old\narea" } });
+        let edited = run(&mut s, "attedit", edit());
+        assert_eq!(field(&s, h, "AREA"), format!("20.00{sep}m²"));
+        erase(&mut s, o);
+        let missing = run(&mut s, "attedit", edit());
+        assert_eq!(field(&s, h, "AREA"), UNKNOWN);
+        for r in [&placed, &edited, &missing] {
+            assert!(r["warnings"][0].as_str().is_some_and(|w| w.ends_with(": AREA")), "{placed} {edited} {missing}");
+        }
+    }
+}
+
 // ---------------- editing the outline ----------------
 
 #[test]
