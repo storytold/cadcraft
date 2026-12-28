@@ -166,8 +166,8 @@ fn missing_commands_menus_tools_and_snap_labels(language: &str) -> Vec<String> {
     let catalog = catalog(language).unwrap();
     let mut sources = BTreeSet::new();
     sources.extend(crate::menus::MENUS.iter().copied());
-    // File ▸ Open Recent is built at run time, not from a command's menu path.
-    sources.extend([crate::menus::OPEN_RECENT, crate::menus::CLEAR_RECENT]);
+    // File ▸ Open Recent and File ▸ Exit are built at run time, not from a command's menu path.
+    sources.extend([crate::menus::OPEN_RECENT, crate::menus::CLEAR_RECENT, "Exit"]);
     for c in cadcraft_engine::command_specs() {
         sources.insert(c.label);
         sources.extend(c.menu.iter().copied());
@@ -873,6 +873,14 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
 #[test]
 fn chinese_menus_and_commands_are_fully_translated() {
     assert_eq!(missing_commands_menus_tools_and_snap_labels("zh"), Vec::<String>::new());
+}
+
+/// #5246: File ▸ Exit is added at run time (not from `command_specs` or `UI_COMMANDS`), so
+/// every active catalog must carry an `Exit` row or the menu stays in English.
+#[test]
+fn file_exit_menu_item_is_translated_in_every_catalog() {
+    let missing: Vec<_> = translated().filter(|l| tr(l.code, "Exit") == "Exit").map(|l| l.code).collect();
+    assert!(missing.is_empty(), "missing Exit translation in: {missing:?}");
 }
 
 #[test]
