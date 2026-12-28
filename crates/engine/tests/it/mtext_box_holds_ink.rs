@@ -337,9 +337,101 @@ fn an_mtext_box_holds_tracked_text() {
     assert!(failures.is_empty(), "{} boxes miss ink:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// The lines a wrap width breaks a paragraph into are in the box, and it is not grossly taller than several of them.
+#[test]
+fn a_wrapped_mtext_box_holds_the_lines_made_by_wrapping() {
+    let note = "All dimensions are in millimetres unless noted; the contractor checks every wall, door and window on site before ordering.";
+    let inputs = [
+        ("right", r"\pxqr;AB CD EF GH".to_string()),
+        ("prose", note.to_string()),
+        ("capitals and numbers", note.to_uppercase() + " DN 100, 2.5%, +3.20"),
+        ("two paragraphs", format!("{note}\\P{note}")),
+        ("a tall word", format!("{note} {{\\H3x;tall}} {note}")),
+        ("a hanging list", format!("\\pxi-4,l4,t4;1.\t{note}\\P2.\t{note}")),
+        ("indented", format!("\\pxi3,l2,r2;{note}")),
+        ("tabs", note.replace(' ', "\t")),
+        ("tracked and wide", format!("\\W1.5;\\T1.5;{note}")),
+        ("stacks", r"\S1/2; ".repeat(20)),
+        ("last word sinks", format!(r"{note} \S1/g;")),
+        ("many widest letters", "mmm mm mmmm ".repeat(8)),
+        ("bare slashes", r"\S/; ".repeat(40)),
+        ("tracked stacks", format!("\\T3;{}", r"\S1/2; ".repeat(40))),
+        ("narrow words", r"{\W0.1;A} ".repeat(30)),
+        ("indent given last", format!("{note} \\pxr3;")),
+        ("indent out of range", format!("\\pxr3;\\pxr99999;{note}")),
+        ("cleared stops", format!("\\pxt50;A\\P\\pxtz;{}", note.replace(' ', "\t"))),
+        ("a stop past the column", format!("\\pxt2,70;{}", "A\t".repeat(12))),
+        ("an indent after a stop that can't be read", format!("\\pxt2,-,r3;{}", "A ".repeat(12))),
+    ];
+    let mut failures = Vec::new();
+    for (name, s) in &inputs {
+        for width in [6.0, 20.0, 55.0] {
+            for attach in 1u8..=9 {
+                for exact in [false, true] {
+                    let t = mtext(s, 1.0, attach, 1.0, exact, width);
+                    check_contains(name, &t, &mut failures);
+                    let (b, (_, layout)) = (the_box(&t), rendered(&t));
+                    if layout.height() > 5.0 && b.height() > 1.8 * layout.height() {
+                        failures.push(format!("{} width {width}\n    box height {} against {}", describe(name, &t), b.height(), layout.height()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Where the words nearly fill the column, the box may count a break the text does not have: tall or
+/// deep words then share a line, or come sooner, than it counts.
+#[test]
+fn a_wrapped_mtext_box_holds_tall_words_that_wrap_later_than_counted() {
+    let inputs = [
+        r"a {\H10x;B}",
+        r"a {\H3x;\OA}",
+        r"{\H3x;g} l",
+        r"\A2;\S1^g; l",
+        r"a a a a a a a a {\H6x;Bg} a a a",
+        r"a a a a a a a a\P{\H6x;\OBg}\Pa a a a a a a a",
+        r"A A {\H10x;\W0.1;A} {\H10x;\W0.1;A} A A A A {\H10x;\W0.1;A} {\H10x;\W0.1;A} A A",
+        r"A A\PA A {\H10x;\W0.1;A} {\H8x;\W0.1;A} A A A {\H4x;\W0.2;A} {\H10x;\W0.1;A} {\H10x;\W0.1;A} A A",
+        "b {\\H20x;A}\t",
+    ];
+    let mut failures = Vec::new();
+    for s in inputs {
+        for width in (2..60).map(|w| f64::from(w) / 4.0) {
+            for attach in [1, 4, 7] {
+                for (spacing, exact) in [(1.0, false), (1.0, true), (0.25, false), (0.25, true)] {
+                    check_contains("tall", &mtext(s, 1.0, attach, spacing, exact, width), &mut failures);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} boxes:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A tab past the column starts an empty line, as tall as the text before the tab and not as the
+/// tallest of the paragraph.
+#[test]
+fn an_empty_line_after_a_tab_adds_little_to_a_wrapped_mtext_box() {
+    let height = |s: &str| the_box(&mtext(s, 1.0, 1, 1.0, false, 1.0)).height();
+    let (plain, tabbed) = (height(r"{\H100x;A}b"), height("{\\H100x;A}b\t"));
+    assert!(tabbed - plain < 10.0, "{plain} without the tab, {tabbed} with it");
+}
+
+/// A tab moves the text on, but the line stays as tall as its characters.
+#[test]
+fn a_tall_tab_does_not_make_an_mtext_box_taller() {
+    for width in [0.0, 30.0] {
+        for (tabbed, plain) in [("A\\H10x;\t", "A"), ("A{\\H10x;\t}B", "A B"), ("{\\H10x;\t}A", "A")] {
+            let height = |s: &str| the_box(&mtext(s, 1.0, 1, 1.0, false, width)).height();
+            let (with, without) = (height(tabbed), height(plain));
+            assert!(with < without + 1.0, "{tabbed:?} in {width}: {with} tall, {without} without the tab");
+        }
+    }
+}
+
 /// Lines break only between words, so a word wider than its column is drawn past it: to the side, or
-/// sides, that the attachment or the paragraph's alignment leaves free. Only the sides are compared:
-/// the box doesn't count the lines a column wraps the text to.
+/// sides, that the attachment or the paragraph's alignment leaves free.
 #[test]
 fn an_mtext_box_holds_a_word_wider_than_its_column() {
     let inputs = [
@@ -361,10 +453,7 @@ fn an_mtext_box_holds_a_word_wider_than_its_column() {
         for attach in 1u8..=9 {
             for width in [0.5, 4.0] {
                 let t = mtext(s, 1.0, attach, 1.0, false, width);
-                let ((ink, _), b) = (rendered(&t), the_box(&t));
-                if b.min.x > ink.min.x + 1e-6 || b.max.x < ink.max.x - 1e-6 {
-                    failures.push(format!("{}\n    box {b:?}\n    ink {ink:?}", describe(name, &t)));
-                }
+                check_contains(name, &t, &mut failures);
             }
         }
     }

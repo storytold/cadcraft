@@ -208,6 +208,7 @@
 	Drawing Limits	图形界限
 	Drawing Utilities	图形实用工具
 	Drawings (DWG, DXF)	图形 (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	光栅图像 (PNG, JPEG, BMP, TIFF)
 	Dynamic Dimensions	动态标注
 	Dynamic Input	动态输入
 	Dynamic Input (F12)	动态输入 (F12)
@@ -1390,6 +1391,8 @@
 	Check for Updates…	检查更新…
 	CADCraft is up to date.	CADCraft 已是最新版本。
 	Could not check for updates.	无法检查更新。
+	Check for Updates	检查更新
+	Release updates are disabled for this development build.	此开发版本已禁用正式版更新。
 	Add a drawing file as a block library	将图形文件添加为块库
 	Add a folder of drawings or a drawing file to use its blocks.	添加包含图形的文件夹或图形文件，以使用其中的块。
 	Block Libraries	块库
@@ -1569,3 +1572,6 @@ menu	View	视图
 	Layout from Template...	来自样板的布局...
 	Image	图像
 	Adjust...	调整...
+
+# QLEADER's Settings command.
+	Leader Settings	引线设置

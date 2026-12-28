@@ -140,10 +140,8 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
     } else if mode == UndoMode::Back {
         let st = s.state()?;
         let confirm = on_param(p, "confirm").unwrap_or(true);
-        // Back ends an open BEgin group first, which drops the marks set inside it.
         let depth = st.undo.len();
-        let top = st.undo_ctl.group.map_or(depth, |g| g.min(depth));
-        let mark = st.undo_ctl.marks.iter().copied().rfind(|m| *m <= top);
+        let mark = st.undo_ctl.marks.iter().copied().rfind(|m| *m <= depth);
         // Cancelling a command that changed the drawing first records one more step to take back.
         let depth = depth + usize::from(s.cancel_step_baseline()?.is_some());
         let will_undo = mark != Some(depth) && (mark.is_some() || confirm);
@@ -152,6 +150,14 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
         let aborts_routine = s.running.is_some() && s.lisp_waiting();
         if (aborts_routine || will_undo)
             && let Some(why) = s.undo_barrier_before_cancel()?
+        {
+            return Err(EngineError::Other(why));
+        }
+        // A step further down stops Back too: refuse before anything is taken back. The steps of a
+        // LISP routine are known only once it has ended (see `undo_back`).
+        if !s.lisp_waiting()
+            && !s.lisp_groups_undo()
+            && let Some(why) = s.state()?.back_barrier(confirm, s.cancel_step_baseline()?.map(|d| &**d), &[])
         {
             return Err(EngineError::Other(why));
         }
@@ -227,13 +233,19 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// UNDO Back: undo to the last mark (which goes with it), or with no mark everything when
-/// `confirm` is true.
+/// `confirm` is true. A mark set inside the open BEgin group leaves the group open: ending it first
+/// would drop that mark and undo past it.
 fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
+    if let Some(why) = s.state()?.back_barrier(confirm, None, &s.lisp_steps_back()) {
+        return Err(EngineError::Other(why));
+    }
     let st = s.state_mut()?;
-    st.end_undo_group();
-    let depth = st.undo.len();
-    st.undo_ctl.marks.retain(|m| *m <= depth);
-    let target = match st.undo_ctl.marks.pop() {
+    st.drop_undone_marks();
+    if !st.mark_in_group() {
+        st.end_undo_group();
+    }
+    let mark = st.undo_ctl.marks.last().copied();
+    let target = match mark {
         Some(m) => m,
         None if confirm => 0,
         None => return undo_state(s, "Nothing undone"),
@@ -245,6 +257,10 @@ fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
             Some(l) => labels.push(l),
             None => break,
         }
+    }
+    // Reached: the mark goes with it.
+    if mark.is_some() {
+        s.state_mut()?.undo_ctl.marks.pop();
     }
     let msg = match (labels.is_empty(), target) {
         (true, 0) => "Everything has been undone".to_string(),
