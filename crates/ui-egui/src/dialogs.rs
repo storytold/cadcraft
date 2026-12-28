@@ -50,6 +50,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         });
         ctx.request_repaint();
     }
+    // A request to scroll Drafting Settings dies with the window it was for.
+    app.scroll_to_osnap &= app.ui.dialog.as_deref().is_some_and(|d| d.starts_with("dsettings"));
     let Some(d) = app.ui.dialog.clone() else { return };
     let mut open = close != Close::Now;
     match d.as_str() {
@@ -58,7 +60,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "layers" => crate::layers::dialog(app, ctx, &mut open),
         "qselect" => crate::quick::qselect_dialog(app, ctx, &mut open),
         "parameters" => crate::parametric::parameters_dialog(app, ctx, &mut open),
-        "dsettings" => dsettings(app, ctx, &mut open),
+        "dsettings" | "dsettings:osnap" => dsettings(app, ctx, &mut open),
         "units" => units(app, ctx, &mut open),
         "saveas" => crate::saveas::dialog(app, ctx, &mut open),
         "hatch" => crate::hatchdlg::dialog(app, ctx, &mut open),
@@ -90,7 +92,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     }
     // A dialog that closed by opening another (Plot Preview back to Plot) keeps the new one.
     if !open && app.ui.dialog.as_deref() == Some(d.as_str()) {
-        app.ui.dialog = None;
+        // Drafting Settings opened over the Array window (`'OSNAP`): that window comes back.
+        app.ui.dialog = (d.starts_with("dsettings") && app.array_dlg.is_some()).then(|| "array".into());
     }
 }
 
@@ -160,7 +163,12 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             }
             tracking_options(ui, s);
             ui.separator();
-            ui.heading(crate::tl!("Object Snap"));
+            let heading = ui.heading(crate::tl!("Object Snap"));
+            // Not while egui is still measuring the new window: the scroll would be lost.
+            if app.scroll_to_osnap && !ui.is_sizing_pass() {
+                heading.scroll_to_me(Some(egui::Align::TOP));
+                app.scroll_to_osnap = false;
+            }
             let mut on = s.osmode & cadcraft_engine::snap::mode::OFF == 0;
             if ui.checkbox(&mut on, crate::tl!("Object Snap On (F3)")).changed() {
                 if on {

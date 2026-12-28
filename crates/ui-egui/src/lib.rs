@@ -456,6 +456,8 @@ pub struct CadApp {
     pub quit_requested: bool,
     /// Close the open dialog as its title bar's × does ([`dialogs::show`]).
     pub(crate) close_dialog: dialogs::Close,
+    /// Drafting Settings was just asked for at its Object Snap section.
+    pub(crate) scroll_to_osnap: bool,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -608,6 +610,7 @@ impl CadApp {
             frame_ms: 0.0,
             quit_requested: false,
             close_dialog: dialogs::Close::No,
+            scroll_to_osnap: false,
             quit_confirmed: false,
             closing: None,
             save_loss: None,
@@ -946,6 +949,15 @@ impl CadApp {
         {
             return self.start_or_error(&name);
         }
+        // `'OSNAP` while a command waits for input: the window opens and the command keeps waiting.
+        if self.session.prompting()
+            && let Some(word) = text.split_whitespace().next()
+            && word.starts_with('\'')
+            && word == text.trim()
+            && menus::open_typed_osnap(self, word)
+        {
+            return None;
+        }
         let mut unknown = None;
         if !self.session.prompting() {
             let first = text.split_whitespace().next().unwrap_or("");
@@ -976,6 +988,9 @@ impl CadApp {
                 name
             };
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
+            if alone && !lisp_wins && menus::open_typed_osnap(self, first) {
+                return None;
+            }
             if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
                 // say the name was not used rather than drop it unseen. `name` is the command as it

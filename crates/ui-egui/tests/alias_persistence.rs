@@ -149,6 +149,23 @@ fn a_profile_one_byte_over_the_limit_is_refused_safely() {
     assert_eq!(b.run("options", json!({})).unwrap(), defaults, "an oversized profile changes nothing");
 }
 
+/// A user's own alias of a name that opens a window (MO, OS) keeps its command, with inputs too.
+#[test]
+fn a_user_alias_of_mo_or_os_wins_over_the_windows() {
+    let _one = lock();
+    let mut a = app();
+    a.session.execute("new", &json!({})).unwrap();
+    a.run("aliasedit", json!({ "set": { "mo": "line", "os": "circle" } })).unwrap();
+    a.ui.show_palettes = false;
+    for (typed, command) in [("mo", "line"), ("mo 0,0", "line"), ("os", "circle")] {
+        a.cmdline(typed);
+        assert_eq!(a.session.running.as_ref().map(|r| r.id.as_str()), Some(command), "{typed}");
+        assert!(!a.ui.show_palettes && a.ui.dialog.is_none(), "{typed}");
+        a.session.cancel();
+    }
+    a.run("aliasedit", json!({ "clear": true })).unwrap();
+}
+
 #[test]
 fn a_loaded_alias_file_survives_with_its_path_and_reinit_rereads_it() {
     let _one = lock();

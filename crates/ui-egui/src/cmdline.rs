@@ -1121,7 +1121,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
                 );
                 if resp.clicked() {
                     app.cmd.buffer.clear();
-                    app.start(&s.id.to_ascii_lowercase());
+                    // Picking a row is typing its name: OSNAP opens its settings.
+                    let id = s.id.to_ascii_lowercase();
+                    if !crate::menus::open_typed_osnap(app, &id) {
+                        app.start(&id);
+                    }
                 }
             }
         }
