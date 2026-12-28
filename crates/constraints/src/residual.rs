@@ -312,6 +312,18 @@ impl Built {
         out.resize(start + self.rows, 0.0);
     }
 
+    /// Whether residual `row` is a length, which rounding makes larger far from the origin. The others
+    /// compare directions or curvatures.
+    pub fn is_length(&self, row: usize) -> bool {
+        use ConstraintKind as K;
+        match (self.kind, self.form) {
+            (K::Parallel | K::Perpendicular | K::Angular, _) | (K::Smooth, Form::LL) => false,
+            (_, Form::EndOn { .. }) => row < 1,
+            (_, Form::Contact | Form::Join { .. }) => row < 2,
+            _ => true,
+        }
+    }
+
     fn eval_inner(&self, model: &Model, values: &[f64], out: &mut Vec<f64>) -> Option<()> {
         ResidualEval { built: self, model, values, out }.evaluate()
     }

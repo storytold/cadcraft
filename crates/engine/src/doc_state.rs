@@ -33,6 +33,18 @@ pub struct DocState {
     /// UNDO marks, BEgin/End group and Control (see [`undoctl`]).
     pub undo_ctl: undoctl::UndoCtl,
     pub selection: Vec<Handle>,
+    /// The selection windows that picked objects of [`DocState::selection`] with no command
+    /// running, with the selected objects each picked: STRETCH with this selection moves the
+    /// vertices inside them, as when its own crossing window picks the objects.
+    pub selection_windows: Vec<(crate::select::SelectArea, Vec<Handle>)>,
+    /// The drawing the selection windows were drawn over: once it changes (a grip edit moves a
+    /// vertex out of a window) the windows no longer say what to stretch.
+    pub selection_windows_doc: std::sync::Weak<Drawing>,
+    /// The objects of [`DocState::selection`] that a selection window picked, kept when an edit
+    /// leaves the windows behind: a later window over one of them stretches it, where an object
+    /// selected by a pick keeps moving whole. Forgotten with the windows when something else
+    /// replaces the selection (a command, UNDO, REDO).
+    pub selection_windowed: std::collections::HashSet<Handle>,
     pub previous_selection: Vec<Handle>,
     pub path: Option<String>,
     pub title: String,
@@ -52,6 +64,9 @@ pub struct DocState {
     /// How many times the Block Editor was opened or closed: each puts another drawing on show in
     /// this document, so a point given before it was given in another drawing.
     pub(crate) editor_epoch: u64,
+    /// Which drawing this document shows: 0 for its own, another number for each opening of the
+    /// Block Editor. BCLOSE brings back the number with the drawing.
+    pub(crate) shown_drawing_id: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -135,6 +150,9 @@ impl DocState {
             redo: Vec::new(),
             undo_ctl: undoctl::UndoCtl::default(),
             selection: Vec::new(),
+            selection_windows: Vec::new(),
+            selection_windows_doc: std::sync::Weak::new(),
+            selection_windowed: std::collections::HashSet::new(),
             previous_selection: Vec::new(),
             path,
             title: title.into(),
@@ -142,6 +160,7 @@ impl DocState {
             regens: 0,
             names_epoch: 0,
             editor_epoch: 0,
+            shown_drawing_id: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -171,12 +190,56 @@ impl DocState {
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
+        self.forget_windows();
         self.follow_block_copies();
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
         self.expire_names();
         cur
+    }
+    /// Forget the windows that picked the selection: STRETCH then moves its objects whole.
+    pub(crate) fn forget_windows(&mut self) {
+        self.selection_windows.clear();
+        self.selection_windowed.clear();
+    }
+    /// Forget what the windows say of objects that are not selected.
+    pub(crate) fn prune_windows(&mut self) {
+        if self.selection_windows.is_empty() && self.selection_windowed.is_empty() {
+            return;
+        }
+        let kept: std::collections::HashSet<Handle> = self.selection.iter().copied().collect();
+        self.selection_windows.retain_mut(|(_, hs)| {
+            hs.retain(|h| kept.contains(h));
+            !hs.is_empty()
+        });
+        self.selection_windowed.retain(|h| kept.contains(h));
+    }
+    /// Whether the drawing is still the one the selection windows were drawn over.
+    pub(crate) fn windows_apply(&self) -> bool {
+        std::sync::Weak::ptr_eq(&self.selection_windows_doc, &Arc::downgrade(&self.doc))
+    }
+    /// Record the window `area` that picked `hits`, over a selection that was `before`. An object
+    /// already selected by a pick keeps moving whole, as in STRETCH's own selection; one selected
+    /// by a window takes this window too, also after an edit left its earlier windows behind.
+    pub(crate) fn add_window(&mut self, area: crate::select::SelectArea, mut hits: Vec<Handle>, before: &[Handle]) {
+        let before: std::collections::HashSet<Handle> = before.iter().copied().collect();
+        hits.retain(|h| !before.contains(h) || self.selection_windowed.contains(h));
+        if hits.is_empty() {
+            return;
+        }
+        if !self.windows_apply() {
+            self.selection_windows.clear();
+            self.selection_windows_doc = Arc::downgrade(&self.doc);
+        }
+        self.selection_windowed.extend(hits.iter().copied());
+        // The same window drawn again adds no entry.
+        if let Some((_, hs)) = self.selection_windows.iter_mut().find(|(a, _)| *a == area) {
+            let known: std::collections::HashSet<Handle> = hs.iter().copied().collect();
+            hs.extend(hits.into_iter().filter(|h| !known.contains(h)));
+        } else {
+            self.selection_windows.push((area, hits));
+        }
     }
     /// Names given to records without handles (an INSERT's ATTRIBs and SEQEND) stop holding: the
     /// records of the drawing they were given for may be gone or replaced. They are never given
@@ -195,6 +258,7 @@ impl DocState {
             return;
         }
         self.doc = doc;
+        self.follow_block_copies();
         self.expire_names();
     }
     /// A first-frame fit belongs to the same tab as the view it will replace.

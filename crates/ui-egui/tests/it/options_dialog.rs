@@ -29,7 +29,11 @@ fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> String {
 
 /// Two frames (windows fade in), returning the painted text of the last.
 fn render(app: &mut CadApp, ctx: &egui::Context) -> String {
-    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+    render_sized(app, ctx, egui::vec2(1600.0, 1000.0))
+}
+
+fn render_sized(app: &mut CadApp, ctx: &egui::Context, size: egui::Vec2) -> String {
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
     let mut text = String::new();
     for _ in 0..2 {
         app.logic(ctx);
@@ -195,6 +199,27 @@ fn every_tab_renders() {
     let _: Value = serde_json::from_str(&a.profile_json()).unwrap();
 }
 
+/// The greyed-out width field, brought into its range, is no choice of the user's.
+#[test]
+fn showing_the_display_tab_over_a_narrow_drawing_keeps_the_command_line_width_automatic() {
+    let mut a = app();
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    a.ui.show_palettes = false;
+    a.ui.show_toolsets = false;
+    for docked in [false, true] {
+        a.run("options", json!({ "dockCommandLine": docked })).unwrap();
+        a.ui.dialog = None;
+        render_sized(&mut a, &ctx, egui::vec2(340.0, 900.0));
+        assert!(a.canvas.rect.unwrap().width() < 360.0, "narrower than the least width to set");
+        a.ui.dialog = Some("options:display".into());
+        for _ in 0..2 {
+            assert!(render_sized(&mut a, &ctx, egui::vec2(340.0, 900.0)).contains("Automatic"));
+        }
+        assert_eq!(a.ui.cmdline_width, None, "docked: {docked}");
+    }
+}
+
 #[test]
 fn selection_highlight_settings_set_save_and_show_in_the_selection_tab() {
     let mut a = app();
@@ -293,6 +318,57 @@ fn the_visual_effect_choices_set_their_variables() {
         h.run_steps(2);
         assert_eq!(h.state().session.settings.selectioneffect, v, "{label}");
     }
+}
+
+/// Options ▸ User Preferences: the wheel zoom speed and direction apply at once, stay after Close,
+/// come back after a restart and go back to the defaults with Reset.
+#[test]
+fn zoom_settings_on_user_preferences_apply_at_once_and_survive_a_restart() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut a = app();
+    let usual = a.session.wheel_zoom_factor(40.0);
+    a.ui.dialog = Some("options:preferences".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(3);
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::SpinButton, "Mouse wheel zoom speed").accesskit_node().locate();
+    h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_node,
+        target_tree,
+        data: Some(ActionData::NumericValue(20.0)),
+    }));
+    h.run_steps(2);
+    let slower = h.state().session.wheel_zoom_factor(40.0);
+    assert!(slower > 1.0 && slower < usual, "a smaller step: {slower}");
+    h.get_by_label("Reverse wheel zoom direction").click();
+    h.run_steps(2);
+    let chosen = h.state().session.wheel_zoom_factor(40.0);
+    assert!(chosen < 1.0, "reversed: {chosen}");
+
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(h.state().session.wheel_zoom_factor(40.0), chosen, "Close keeps the change");
+
+    let mut b = app();
+    b.load_profile(&h.state().profile_json());
+    assert_eq!(b.session.wheel_zoom_factor(40.0), chosen, "after a restart");
+
+    h.state_mut().ui.dialog = Some("options:profiles".into());
+    h.run_steps(3);
+    h.get_by_label("Reset to Defaults").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.wheel_zoom_factor(40.0), usual);
 }
 
 #[test]

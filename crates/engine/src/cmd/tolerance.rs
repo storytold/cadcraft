@@ -147,10 +147,13 @@ fn run_tolerance(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// TOLERANCE at the command line: characteristic, two tolerance values, up to three datums,
 /// then the location.
-struct ToleranceM {
+pub(crate) struct ToleranceM {
     step: usize,
     line: GdtLine,
     style: String,
+    /// Asked for QLEADER's Tolerance annotation: the frame goes at the leader's end, so the
+    /// prompts end after the datums, without a location.
+    embedded: bool,
 }
 
 const SYMBOL_KW: &[&str] = &[
@@ -176,7 +179,17 @@ const VALUE: Accept = Accept { point: false, number: false, text: false, select:
 
 impl ToleranceM {
     fn new(s: &Session) -> Self {
-        ToleranceM { step: 0, line: GdtLine { symbol: Some(GdtSymbol::Position), ..Default::default() }, style: current_dimstyle(s) }
+        ToleranceM { step: 0, line: GdtLine { symbol: Some(GdtSymbol::Position), ..Default::default() }, style: current_dimstyle(s), embedded: false }
+    }
+    /// The prompts without the location: the frame's contents are taken with
+    /// [`ToleranceM::frame_text`] once input ends with [`Step::Done`]; [`Step::Cancel`] is an
+    /// empty frame.
+    pub(crate) fn embedded(s: &Session) -> Self {
+        ToleranceM { embedded: true, ..ToleranceM::new(s) }
+    }
+    /// The frame's contents as asked so far.
+    pub(crate) fn frame_text(&self) -> String {
+        self.text()
     }
     fn text(&self) -> String {
         cadcraft_doc::compose_frame(&GdtFrame { lines: vec![self.line.clone()], ..Default::default() })
@@ -187,7 +200,7 @@ impl ToleranceM {
             s.echo("The feature control frame is empty.");
             return Step::Cancel;
         }
-        Step::Continue
+        if self.embedded { Step::Done } else { Step::Continue }
     }
 }
 
@@ -278,6 +291,7 @@ pub(crate) fn explode(d: &Drawing, e: &Entity, t: &Tolerance) -> Vec<Entity> {
     let g = cadcraft_render::tolerance_in(d, t);
     let st = d.dim_style(&t.style).cloned().unwrap_or_default();
     let wf = d.text_style(&st.text_style).map(|s| s.width_factor).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(1.0);
+    let oblique = d.text_style(&st.text_style).map(|s| s.oblique).filter(|a| a.is_finite()).unwrap_or(0.0);
     let mk = |color: Color, kind| {
         let mut common = e.common.clone();
         if color != Color::ByBlock {
@@ -317,7 +331,7 @@ pub(crate) fn explode(d: &Drawing, e: &Entity, t: &Tolerance) -> Vec<Entity> {
                 value: tx.value.clone(),
                 rotation: tx.rotation,
                 width_factor: wf,
-                oblique: 0.0,
+                oblique,
                 style: st.text_style.clone(),
                 halign: Default::default(),
                 valign: Default::default(),
