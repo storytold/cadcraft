@@ -775,3 +775,78 @@ fn saving_an_edited_xref_brings_no_second_spelling_for_xdata() {
         assert_eq!(has_layer(&back, "étage"), on_it, "layers {:?}", back.layers.iter().map(|l| &l.name).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn a_value_that_names_a_different_layer_is_never_respelled() {
+    let mut s = Session::new();
+    for n in ["Étage", "Etage", "Ètage"] {
+        s.execute("layer.new", &json!({ "name": n })).unwrap();
+    }
+    line(&mut s);
+    let other = s.doc().unwrap().model.iter().next().unwrap().handle;
+    // Names that differ in more than case: another accent, none, one spelled with a combining
+    // accent, one letter more. As a file can hold them.
+    let held = ["etage", "ètage", "e\u{301}tage", "étages"];
+    let xdata: Vec<RawTag> = std::iter::once(tag(1001, "OTHERAPP")).chain(held.iter().map(|n| tag(1003, n))).collect();
+    s.doc_mut().unwrap().modify_entity(other, |e| e.common.xdata = xdata.clone()).unwrap();
+    let layers: Vec<String> = floors(s.doc().unwrap()).iter().map(|n| n.to_string()).collect();
+    // OOPS brings `étage` back, which takes the name `Étage`.
+    let h = line(&mut s);
+    let brought = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(brought, |e| e.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "étage")]).unwrap();
+    s.execute("erase", &json!({ "handles": [h] })).unwrap();
+    s.execute("oops", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.entity(other).unwrap().common.xdata, xdata);
+    assert_eq!(floors(d), layers);
+    let mut expected: Vec<&str> = held.iter().copied().chain(["Étage"]).collect();
+    expected.sort_unstable();
+    assert_eq!(values(d, 1003), expected);
+}
+
+#[test]
+fn an_empty_cancelled_or_refused_route_changes_no_value_and_no_undo() {
+    crate::refedit_xref::hooks();
+    let dir = folder("no-op");
+    let mut source = Session::new();
+    source.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    line(&mut source);
+    let site = dir.0.join("site.dxf");
+    std::fs::write(&site, cadcraft_io::write(source.doc().unwrap(), &site).unwrap()).unwrap();
+    let host = dir.0.join("host.dxf");
+    std::fs::write(&host, cadcraft_io::write(&Drawing::new_metric(), &host).unwrap()).unwrap();
+
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    let xref = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    line(&mut s);
+    let kept = s.doc().unwrap().model.iter().last().unwrap().handle;
+    // As a file can hold it: a route that brought `étage` in would respell it.
+    let xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "étage")];
+    s.doc_mut().unwrap().modify_entity(kept, |e| e.common.xdata = xdata.clone()).unwrap();
+    let state = |s: &Session| (s.doc().unwrap().entity(kept).unwrap().common.xdata.clone(), s.state().unwrap().undo.len());
+
+    let before = state(&s);
+    assert!(s.execute("pasteclip", &json!({})).is_err(), "the clipboard is empty");
+    assert_eq!(state(&s), before);
+    s.execute("copyclip", &json!({ "handles": [kept.hex()] })).unwrap();
+    s.cmdline("pasteclip").unwrap();
+    s.cancel();
+    assert!(s.running.is_none());
+    assert_eq!(state(&s), before);
+
+    s.execute("refedit", &json!({ "handle": xref })).unwrap();
+    line(&mut s);
+    let drawn = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(drawn, |e| e.common.xdata = xdata.clone()).unwrap();
+    // The file changes under the edit, so REFCLOSE refuses to write it.
+    line(&mut source);
+    std::fs::write(&site, cadcraft_io::write(source.doc().unwrap(), &site).unwrap()).unwrap();
+    let file = std::fs::read(&site).unwrap();
+    let before = state(&s);
+    let refused = s.execute("refclose", &json!({ "option": "save" }));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(state(&s), before);
+    assert_eq!(std::fs::read(&site).unwrap(), file);
+}
