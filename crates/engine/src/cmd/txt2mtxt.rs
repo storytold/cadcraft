@@ -129,12 +129,13 @@ type Item = (Handle, EntityKind, Bounds2);
 /// to right. Texts turned alike are ordered along and across their own direction.
 fn top_down(d: &Drawing, items: Vec<Item>) -> Vec<Item> {
     let mut texts: Vec<Placed> = items.into_iter().map(|item| placed(d, item)).collect();
-    if let Some(turn) = texts.first().map(|t| t.rotation)
+    // The same text to compare with and the same order of level texts, however they were selected.
+    if let Some(turn) = texts.iter().map(|t| t.rotation).min_by(f64::total_cmp)
         && texts.iter().all(|t| Vec2::from_angle(t.rotation).dist(Vec2::from_angle(turn)) < 1e-6)
     {
         texts.iter_mut().for_each(|t| t.start = t.start.rotate(-turn));
     }
-    texts.sort_by(|a, b| b.middle().total_cmp(&a.middle()));
+    texts.sort_by(|a, b| b.middle().total_cmp(&a.middle()).then(a.start.x.total_cmp(&b.start.x)));
     // One text at a time: it is on the line of those before it when it is beside them all.
     let mut lines: Vec<Vec<Placed>> = Vec::new();
     for t in texts {
@@ -175,10 +176,7 @@ fn placed(d: &Drawing, item: Item) -> Placed {
     let drawn = |rotation: f64| if upright { 0.0 } else { rotation };
     let (start, height, rotation) = match &item.1 {
         // A justified TEXT starts where its alignment point puts it, whatever start point is stored.
-        EntityKind::Text(t) => {
-            let t = Text { rotation: drawn(t.rotation), ..t.clone() };
-            (super::text_justify::text_start(d, &t), d.text_height(&t), t.rotation)
-        }
+        EntityKind::Text(t) => super::text_justify::text_drawn(d, &Text { rotation: drawn(t.rotation), ..t.clone() }),
         EntityKind::MText(m) => {
             let m = MText { rotation: drawn(m.rotation), ..m.clone() };
             (super::text_justify::mtext_start(d, &m), d.mtext_height(&m), m.rotation)

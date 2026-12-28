@@ -189,6 +189,70 @@ fn turned_texts_are_combined_in_the_order_they_read() {
     }
 }
 
+/// Aligned and Fit text is ordered by the height and the direction it is drawn with between its two
+/// points, not by the ones stored beside them.
+#[test]
+fn texts_between_two_points_are_ordered_as_they_are_drawn() {
+    use cadcraft_doc::HAlign::{Aligned, Fit};
+    // Alignment, stored height and rotation, and the start of each baseline.
+    let cases = [
+        (Aligned, 10.0, 0.0, [(10.0, 3.0), (0.0, 0.0)]),
+        (Aligned, 1.0, std::f64::consts::PI, [(0.0, 10.0), (0.0, 0.0)]),
+        (Fit, 1.0, std::f64::consts::PI, [(0.0, 10.0), (0.0, 0.0)]),
+        (Fit, 1.0, std::f64::consts::PI, [(0.0, 0.0), (10.0, 0.0)]),
+    ];
+    for (halign, height, rotation, starts) in cases {
+        for reversed in [false, true] {
+            let mut s = Session::new();
+            let mut hs = Vec::new();
+            for ((x, y), text) in starts.into_iter().zip(["ONE", "TWO"]) {
+                let r = s.execute("text", &json!({"at": [x, y], "text": text, "height": height})).unwrap();
+                hs.push(r["handle"].as_str().unwrap().to_string());
+            }
+            for h in handles(&hs) {
+                let fit = |e: &mut cadcraft_doc::Entity| {
+                    let EntityKind::Text(t) = &mut e.kind else { panic!("a TEXT") };
+                    let end = t.insert.xy() + cadcraft_geom::Vec2::new(3.0, 0.0);
+                    (t.halign, t.rotation, t.align_pt) = (halign, rotation, Some(end.to3(0.0)));
+                };
+                s.doc_mut().unwrap().modify_entity(h, fit).unwrap();
+            }
+            if reversed {
+                hs.reverse();
+            }
+            s.execute("txt2mtxt", &json!({"handles": hs})).unwrap();
+            let got = &mtexts(&s)[0].1.contents;
+            assert!(got.find("ONE") < got.find("TWO"), "{halign:?} {starts:?}, reversed {reversed}: {got}");
+        }
+    }
+}
+
+/// The order does not depend on the order of selection, also for texts with their middles level or
+/// turned a hair apart.
+#[test]
+fn the_order_from_the_top_down_does_not_depend_on_the_selection() {
+    let quarter = 90.0;
+    let hair = 4e-5;
+    let level = [(10.0, 4.5, 1.0, 0.0), (0.0, -2.0, 10.0, 0.0), (20.0, 2.5, 1.0, 0.0)];
+    let turned = [(0.0, 0.0, 1.0, quarter), (0.0, 10.0, 1.0, quarter - hair), (0.0, 20.0, 1.0, quarter + hair)];
+    for texts in [level, turned] {
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]].map(|order| {
+            let mut s = Session::new();
+            let hs: Vec<_> = texts
+                .iter()
+                .zip(["one", "two", "three"])
+                .map(|((x, y, height, rotation), text)| {
+                    let r = s.execute("text", &json!({"at": [x, y], "text": text, "height": height, "rotation": rotation}));
+                    r.unwrap()["handle"].clone()
+                })
+                .collect();
+            s.execute("txt2mtxt", &json!({"handles": order.map(|i: usize| hs[i].clone())})).unwrap();
+            mtexts(&s)[0].1.contents.clone()
+        });
+        assert!(orders.iter().all(|o| *o == orders[0]), "{orders:?}");
+    }
+}
+
 /// An MTEXT is ordered by its first line, whichever corner it is attached by.
 #[test]
 fn an_mtext_is_on_the_line_of_the_text_beside_its_first_line() {

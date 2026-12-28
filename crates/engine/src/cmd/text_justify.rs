@@ -132,10 +132,12 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
     }
 }
 
-/// Where the baseline of `t` starts as it is drawn, at the height it is drawn at when it has none
-/// of its own ([`Drawing::text_height`]).
-pub(super) fn text_start(d: &Drawing, t: &Text) -> Vec2 {
-    frame(d, &Text { height: d.text_height(t), ..t.clone() }).start
+/// Where the baseline of `t` starts as it is drawn, and the height and rotation it is drawn with:
+/// between its points when it is aligned or fit, at the height of its style when it has none of its
+/// own ([`Drawing::text_height`]).
+pub(super) fn text_drawn(d: &Drawing, t: &Text) -> (Vec2, f64, f64) {
+    let f = frame(d, &Text { height: d.text_height(t), ..t.clone() });
+    (f.start, f.height, f.rot)
 }
 
 /// Where the baseline of the first line of `m` starts, whatever corner it is attached by: a line's
