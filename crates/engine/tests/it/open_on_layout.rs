@@ -378,12 +378,24 @@ fn a_pending_fit_follows_a_renamed_sheet_through_undo_and_redo() {
 
 #[test]
 fn undoing_a_swap_of_sheet_names_keeps_each_view_and_its_pending_fit() {
+    check_swapped_views(false);
+}
+
+#[test]
+fn undoing_a_swap_and_an_extra_tab_keeps_each_view_and_its_pending_fit() {
+    check_swapped_views(true);
+}
+
+fn check_swapped_views(add_tab: bool) {
     use serde_json::json;
 
     let mut s = pending_sheet();
     s.execute("undo", &json!({"mode": "begin"})).unwrap();
     for (from, to) in [("A", "Temp"), ("B", "A"), ("Temp", "B")] {
         s.execute("layout.rename", &json!({"from": from, "to": to})).unwrap();
+    }
+    if add_tab {
+        s.execute("layout.new", &json!({"name": "C"})).unwrap();
     }
     s.execute("undo", &json!({"mode": "end"})).unwrap();
     assert_eq!(s.layout_space(), Space::Paper("B".into()));
@@ -405,6 +417,53 @@ fn undoing_a_swap_of_sheet_names_keeps_each_view_and_its_pending_fit() {
     s.fit_on_first_frame().unwrap();
     let sheet = cadcraft_render::paper::sheet(s.doc().unwrap(), "B").unwrap();
     assert!(paper(&s).1 / 3.0 >= sheet.size.x);
+}
+
+/// The first switch to B with no session view, as when Undo brings a deleted tab back.
+fn first_fit_of_b(s: &Session) -> (Vec2, f64) {
+    let mut plain = open(&file(Some(1), None, [None, None]));
+    plain.viewport_px = s.viewport_px;
+    plain.execute("layout.set", &serde_json::json!({"name": "B"})).unwrap();
+    paper(&plain)
+}
+
+#[test]
+fn undoing_a_replacement_fits_the_restored_sheet_instead_of_showing_the_replacements_zoom() {
+    use serde_json::json;
+
+    let mut s = pending_sheet();
+    s.execute("undo", &json!({"mode": "begin"})).unwrap();
+    s.execute("layout.delete", &json!({"name": "B"})).unwrap();
+    s.execute("layout.new", &json!({"name": "C"})).unwrap();
+    s.execute("layout.set", &json!({"name": "C"})).unwrap();
+    assert!(s.state_mut().unwrap().set_view(View { center: A.0, height: A.1, twist: 0.0 }));
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    s.execute("undo", &json!({"mode": "end"})).unwrap();
+
+    s.undo().unwrap();
+    s.execute("layout.set", &json!({"name": "B"})).unwrap();
+    assert_ne!(paper(&s), A);
+    assert_eq!(paper(&s), first_fit_of_b(&s));
+    s.redo().unwrap();
+    assert_eq!(s.layout_space(), Space::Model);
+}
+
+#[test]
+fn undoing_a_copy_with_the_same_name_and_order_leaves_the_removed_tab() {
+    use serde_json::json;
+
+    let mut s = pending_sheet();
+    s.execute("undo", &json!({"mode": "begin"})).unwrap();
+    s.execute("layout.delete", &json!({"name": "B"})).unwrap();
+    s.execute("layout.copy", &json!({"from": "A", "to": "B"})).unwrap();
+    s.execute("undo", &json!({"mode": "end"})).unwrap();
+    s.execute("layout.set", &json!({"name": "B"})).unwrap();
+    s.state_mut().unwrap().request_first_frame_fit();
+    s.undo().unwrap();
+    assert_eq!(s.layout_space(), Space::Model);
+    s.execute("layout.set", &json!({"name": "B"})).unwrap();
+    assert!(!s.state().unwrap().first_frame_fit_pending());
+    assert_eq!(paper(&s), first_fit_of_b(&s));
 }
 
 #[test]

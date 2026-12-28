@@ -198,58 +198,38 @@ impl DocState {
         self.expire_names();
     }
     /// A first-frame fit belongs to the same tab as the view it will replace.
-    fn view_spaces_mut(&mut self) -> impl Iterator<Item = &mut Space> {
-        std::iter::once(&mut self.space).chain(&mut self.first_frame_fits).chain(self.views.iter_mut().map(|(sp, _)| sp))
-    }
-
     pub(crate) fn rename_layout_view(&mut self, from: &Space, to: Space) {
-        for space in self.view_spaces_mut() {
+        let cached = self.views.iter_mut().map(|(sp, _)| sp);
+        for space in std::iter::once(&mut self.space).chain(&mut self.first_frame_fits).chain(cached) {
             if *space == *from {
                 space.clone_from(&to);
             }
         }
     }
 
-    /// Undo/redo can rename a sheet even while another tab is shown. Follow
-    /// the current tab and any sheet still waiting for its first paint.
-    pub(crate) fn follow_layout(&mut self, before: &Drawing) {
-        if before.layouts.iter().map(|l| &l.name).eq(self.doc.layouts.iter().map(|l| &l.name)) {
+    /// Keep a view with its sheet through Undo and Redo. A single group can
+    /// swap names, edit entities and replace a tab in the very same position.
+    fn follow_layout(&mut self, before: &Drawing) {
+        let same = before.layouts.iter().zip(self.doc.layouts.iter()).all(|(a, b)| a.name == b.name && Arc::ptr_eq(&a.tab_identity, &b.tab_identity));
+        if same && before.layouts.len() == self.doc.layouts.len() {
             return;
         }
-        // A group of renames can swap two names. When the same tabs are still
-        // in place, translate every view once, using its position before Undo.
-        if before.layouts.iter().map(|l| l.tab_order).eq(self.doc.layouts.iter().map(|l| l.tab_order)) {
-            let after = Arc::clone(&self.doc);
-            for space in self.view_spaces_mut() {
-                if let Space::Paper(name) = space
-                    && let Some(i) = before.layouts.position_by_name(name)
-                    && *name != after.layouts[i].name
-                {
-                    name.clone_from(&after.layouts[i].name);
-                }
+
+        let names: std::collections::HashMap<_, _> = self.doc.layouts.iter().map(|l| (Arc::as_ptr(&l.tab_identity), &l.name)).collect();
+        let follow = |space: &mut Space| {
+            let Space::Paper(name) = space else { return true };
+            let Some(sheet) = before.layout(name) else { return false };
+            let Some(&now) = names.get(&Arc::as_ptr(&sheet.tab_identity)) else { return false };
+            if name != now {
+                name.clone_from(now);
             }
-            return;
-        }
-        let current = (!self.first_frame_fit_pending()).then(|| self.space.clone());
-        for from in self.first_frame_fits.clone().into_iter().chain(current) {
-            let Space::Paper(name) = &from else { continue };
-            if self.doc.layouts.iter().any(|l| l.name == *name) {
-                continue;
-            }
-            // Same tab order, with a name the previous drawing did not have.
-            let renamed =
-                before.layouts.iter().find(|l| l.name == *name).and_then(|old| {
-                    self.doc.layouts.iter().find(|l| l.tab_order == old.tab_order && !before.layouts.iter().any(|b| b.name == l.name))
-                });
-            if let Some(to) = renamed.map(|l| Space::Paper(l.name.clone())) {
-                self.rename_layout_view(&from, to);
-            } else {
-                self.first_frame_fits.retain(|sp| *sp != from);
-                if self.space == from {
-                    self.space = Space::Model;
-                    self.mspace = None;
-                }
-            }
+            true
+        };
+        self.views.retain_mut(|(space, _)| follow(space));
+        self.first_frame_fits.retain_mut(follow);
+        if !follow(&mut self.space) {
+            self.space = Space::Model;
+            self.mspace = None;
         }
     }
     /// The space edits, picks and snaps act on: model space inside an active viewport.

@@ -536,6 +536,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     d.layouts.push(Layout {
         name: to.clone(),
         tab_order: order,
+        tab_identity: Default::default(),
         page: src.page,
         entities: store,
         view: src.view,
