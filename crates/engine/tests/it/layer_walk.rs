@@ -167,6 +167,31 @@ fn keep_leaves_nothing_hidden_selected() {
     }
 }
 
+/// Nor does Keep leave one selected when it changes no layer, and a name it refuses leaves it so.
+#[test]
+fn keep_that_changes_no_layer_clears_the_selection_too() {
+    for typed in [false, true] {
+        let mut s = session();
+        s.execute("laywalk", &json!({ "layers": ["0"] })).unwrap();
+        let wall = doc(&s).model.iter().find(|e| e.common.layer == "A-WALL").unwrap().handle;
+        s.set_selection(vec![wall]);
+        let before = doc(&s);
+        assert!(s.execute("laywalk", &json!({ "layers": ["NOPE"] })).is_err());
+        assert_eq!(s.selection(), [wall]);
+        if typed {
+            for t in ["LAYWALK", "0", "K"] {
+                s.cmdline(t).unwrap();
+            }
+        } else {
+            let r = s.execute("laywalk", &json!({ "layers": ["0"] })).unwrap();
+            assert_eq!(r["changed"], false);
+        }
+        assert!(Arc::ptr_eq(&doc(&s), &before), "typed: {typed}");
+        let _ = s.execute("erase", &json!({}));
+        assert!(doc(&s).entity(wall).is_some(), "typed: {typed}");
+    }
+}
+
 /// Objects drawn next should plot: a layer that doesn't only becomes current when no other is kept.
 #[test]
 fn keep_makes_a_layer_that_plots_current() {
@@ -272,6 +297,26 @@ fn previous_layer_turns_a_kept_layer_off_again() {
     let r = s.execute("layerp", &json!({})).unwrap();
     assert_eq!(doc(&s).header.str("CLAYER", ""), "B-TEXT");
     assert!(doc(&s).layer("B-TEXT").unwrap().visible() && r["message"].as_str().unwrap().contains("B-TEXT"), "{r}");
+}
+
+/// A layer made later under the name of the one that was current is another layer: Previous Layer
+/// doesn't go to it, as it may be off.
+#[test]
+fn previous_layer_does_not_go_to_a_new_layer_of_the_old_current_name() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "X", "current": true })).unwrap();
+    s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "B", "on": false })).unwrap();
+    s.execute("laywalk", &json!({ "layers": ["B"] })).unwrap();
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "B");
+    // Deleted, and made again; or renamed from another layer.
+    s.execute("layer.delete", &json!({ "name": "X" })).unwrap();
+    s.execute("layer.new", &json!({ "name": "Y" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "Y", "newName": "X", "on": false })).unwrap();
+    s.execute("layerp", &json!({})).unwrap();
+    let d = doc(&s);
+    assert_eq!(d.header.str("CLAYER", ""), "B");
+    assert!(d.layer("B").unwrap().visible());
 }
 
 /// A name can start with a space; typed after a comma, a space is only between names.

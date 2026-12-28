@@ -156,6 +156,8 @@ fn keep_shown(s: &mut Session, keep: &HashSet<String>) -> Result<Value> {
     let mut layers = d.layers.to_vec();
     let shown = layers.iter().filter(|l| keep.contains(&key(&l.name))).count();
     if !set_shown(&mut layers, keep) {
+        // No step is taken, but what is selected may be out of view all the same.
+        s.set_selection(Vec::new());
         return Ok(json!({ "shown": shown, "changed": false, "message": "The drawing already shows only these layers." }));
     }
     let current = d.header.str("CLAYER", "0");

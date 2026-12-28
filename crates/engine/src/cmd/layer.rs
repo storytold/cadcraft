@@ -399,12 +399,14 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
     // The current layer can't be frozen, and what is drawn on one that is off isn't seen. So one that
     // was so then gives way to the layer that was current then (LAYWALK shows a layer and makes it
-    // current), or stays in view when there is no such layer to go back to.
+    // current), or stays in view when there is no such layer to go back to. The copy has to hold that
+    // layer, on: one it dropped (deleted since) isn't the layer of that name made later.
     let hidden = |name: &str| layers.iter().any(|l| !l.visible() && l.name.eq_ignore_ascii_case(name));
+    let was_shown = |name: &str| layers.iter().any(|l| l.visible() && l.name.eq_ignore_ascii_case(name));
     let (now, then) = (d.header.str("CLAYER", "0"), d.header.str(LAYERP_CURRENT, ""));
     let mut stays = false;
     if hidden(&now) && !then.is_empty() && !then.eq_ignore_ascii_case(&now) {
-        match d.layer(&then).map(|l| l.name.clone()).filter(|n| !hidden(n)) {
+        match d.layer(&then).map(|l| l.name.clone()).filter(|n| was_shown(n)) {
             Some(name) => d.header.set_str("CLAYER", &name),
             None => stays = true,
         }
