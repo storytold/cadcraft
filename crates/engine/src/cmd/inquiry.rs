@@ -1427,14 +1427,14 @@ fn run_readability(s: &mut Session, _p: &Value) -> Result<Value> {
     let texts_in_layouts: usize = d.layouts.iter().flat_map(|l| l.entities.iter()).map(|e| texts_of(d, e).len()).sum();
     let texts_in_block_defs: usize = d.blocks.values().flat_map(|b| b.entities.iter()).map(|e| texts_in_definition(d, e, "", 1).len()).sum();
     let keep_all = |_: &TextHit| true;
-    let walk = nested_texts(d, &d.model, &keep_all);
+    let walk = nested_texts(d, &d.model, &keep_all, &|_| true);
     // The reference expansion can give up too (its work or depth cap): the counts it fed are
     // partial then, like the text walk's.
     let (exp_truncated, exp_depth_capped) = x.gave_up();
     let mut texts_in_blocks = walk.hits.len();
     let (mut truncated, mut depth_capped) = (walk.truncated || exp_truncated, walk.depth_capped || exp_depth_capped);
     for l in &d.layouts {
-        let w = nested_texts(d, &l.entities, &keep_all);
+        let w = nested_texts(d, &l.entities, &keep_all, &|_| true);
         texts_in_blocks += w.hits.len();
         truncated |= w.truncated;
         depth_capped |= w.depth_capped;
