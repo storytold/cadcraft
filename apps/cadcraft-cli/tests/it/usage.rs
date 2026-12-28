@@ -935,6 +935,33 @@ fn drawing_output_during_refedit_leaves_input_untouched() {
     }
 }
 
+/// A REFCLOSE inside the Block Editor ends the edit in the editor's copy only: the drawing written
+/// is the host's, which still has the edit open, so the output is refused the same way.
+#[test]
+fn drawing_output_after_refclose_in_block_editor_leaves_input_untouched() {
+    let s = Scratch::new("refclose-in-editor");
+    let host = drawing_with_block(&s);
+    let before = std::fs::read(&host).expect("read input");
+    for flag in ["--save", "--export"] {
+        let r = invoke(&[
+            "run",
+            &host,
+            "--cmd",
+            r#"refedit {"name":"Rail"}"#,
+            "--cmd",
+            r#"bedit {"name":"<Current Drawing>"}"#,
+            "--cmd",
+            r#"refclose {"option":"save"}"#,
+            "--in-place",
+            flag,
+            &host,
+        ]);
+        assert_eq!(r.code, 1, "{flag}: {}", r.stderr);
+        assert!(r.stderr.contains("REFCLOSE"), "{}", r.stderr);
+        assert_eq!(std::fs::read(&host).expect("read input"), before);
+    }
+}
+
 /// An output that is an input file is refused before any work (exit 2, the input untouched) unless
 /// `--in-place` allows it; the same file under another spelling counts, another existing file doesn't.
 #[test]

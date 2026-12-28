@@ -151,7 +151,9 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, ba
     let state = s.state()?;
     // Both flags accept drawings and images. Only images show the Block Editor's work in progress.
     let drawing = if Format::from_path(out).is_some_and(Format::is_drawing) {
-        if state.doc.refedit.is_some() {
+        // The drawing written is the host's, so a reference edit left open there counts too: a
+        // REFCLOSE inside the Block Editor ends it only in the editor's copy.
+        if state.doc.refedit.is_some() || state.drawing().refedit.is_some() {
             return Err(OutputError::ReferenceEditOpen.into());
         }
         state.drawing().clone()
