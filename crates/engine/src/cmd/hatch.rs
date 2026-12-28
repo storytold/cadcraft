@@ -1167,12 +1167,27 @@ impl DrawOrder {
     }
 }
 
+/// Vertex visits the parity tests of one [`FillArea`] may make before it counts every box that
+/// overlaps the bounds of the fill as filled.
+const MAX_FILL_TEST_WORK: usize = 50_000_000;
+
+/// How many times the tolerance of a [`FillArea`] may grow (fourfold each time) to keep the
+/// tessellation of its loops within the shared point budget.
+const MAX_TOL_GROWTHS: usize = 4;
+
 /// The area a hatch fills, without the islands its style leaves empty.
 struct FillArea {
     loops: Vec<Vec<Vec2>>,
     bounds: Bounds2,
     /// Overlaps up to this wide and high are a touch.
     gap: Vec2,
+    /// Whether the loops are tessellated as the tolerance asks. Not when even the coarsest
+    /// tolerance tried spends the point budget, which turns the later arcs into chords.
+    exact: bool,
+    /// Vertices of all the loops: what one parity test visits.
+    verts: usize,
+    /// What the parity tests may still visit.
+    work: std::cell::Cell<usize>,
 }
 
 impl FillArea {
@@ -1182,9 +1197,31 @@ impl FillArea {
         // By the smallest loop: next to a large or distant one, a small circle must stay round.
         let least = |size: fn(&Bounds2) -> f64| boxes.iter().map(size).filter(|v| *v > 0.0).fold(f64::INFINITY, f64::min);
         let or_zero = |v: f64| if v.is_finite() { v } else { 0.0 };
-        let tol = 1e-4 * or_zero(least(|b| b.width().max(b.height())));
+        let mut tol = 1e-4 * or_zero(least(|b| b.width().max(b.height())));
         let gap = Vec2::new(or_zero(least(Bounds2::width)), or_zero(least(Bounds2::height))) * 1e-6;
-        Self { loops: cadcraft_render::hatch_fill_loops(h, tol), bounds, gap }
+        // Many large curves next to a small loop could spend the budget the loops share: a coarser
+        // tolerance keeps the arcs that come later round enough to test.
+        let mut exact = true;
+        if tol > 0.0 {
+            let mut growths = 0;
+            while spends_budget(h, tol) {
+                if growths == MAX_TOL_GROWTHS {
+                    exact = false;
+                    break;
+                }
+                growths += 1;
+                tol *= 4.0;
+            }
+        }
+        let loops = cadcraft_render::hatch_fill_loops(h, tol);
+        let verts = loops.iter().map(Vec::len).sum();
+        Self { loops, bounds, gap, exact, verts, work: std::cell::Cell::new(MAX_FILL_TEST_WORK) }
+    }
+
+    /// Whether `p` is in the filled area (odd parity), or `None` when the work left is spent.
+    fn filled(&self, p: Vec2) -> Option<bool> {
+        self.work.set(self.work.get().checked_sub(self.verts)?);
+        Some(self.loops.iter().filter(|l| point_in_polygon(l, p)).count() % 2 == 1)
     }
 
     /// Whether some of the box `b` is filled. A box that only touches the fill, such as that of the
@@ -1200,12 +1237,49 @@ impl FillArea {
         if !overlap {
             return false;
         }
+        // The loops are not the fill: the best guess is the box of the fill.
+        if !self.exact {
+            return true;
+        }
         let inner = Bounds2 { min: min + gap * 0.5, max: max - gap * 0.5 };
-        // Without an edge of the fill in it, the box is filled as a whole or not at all.
+        // Both sides of an edge are sampled this close to it: inside the box, as `inner` is
+        // `gap / 2` from its sides.
+        let side = gap.x.min(gap.y) * 0.25;
         let edges = || self.loops.iter().flat_map(|l| l.iter().zip(l.iter().cycle().skip(1)));
-        edges().any(|(p, q)| cadcraft_render::clip::clip_segment(*p, *q, &inner).is_some())
-            || self.loops.iter().filter(|l| point_in_polygon(l, inner.center())).count() % 2 == 1
+        for (p, q) in edges() {
+            let Some((a, c)) = cadcraft_render::clip::clip_segment(*p, *q, &inner) else { continue };
+            let d = *q - *p;
+            let len = d.len();
+            // An edge that leaves the fill on both sides unfilled is one that cancelled with another
+            // under odd parity, such as the shared edge of two loops that overlap.
+            let sides = if len > 0.0 && side > 0.0 {
+                let n = Vec2::new(-d.y, d.x) * (side / len);
+                let m = a.mid(c);
+                (self.filled(m + n), self.filled(m - n))
+            } else {
+                (Some(true), Some(true))
+            };
+            match sides {
+                (Some(false), Some(false)) => {}
+                // Filled next to it, or the work is spent: count it.
+                _ => return true,
+            }
+        }
+        // Without an edge of the fill beside filled area in it, the box is filled as a whole or not
+        // at all.
+        self.filled(inner.center()).unwrap_or(true)
     }
+}
+
+/// Whether tessellating the loops of `h` within `tol`, one after the other, spends the point budget
+/// the fill loops share ([`cadcraft_geom::MAX_TESSELLATED_POINTS`]). Duplicates of a loop spend it
+/// here too, though the fill loops tessellate them once: a coarser tolerance is the safe side.
+fn spends_budget(h: &Hatch, tol: f64) -> bool {
+    let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+    h.loops.iter().any(|l| {
+        Polyline { vertices: l.vertices.clone(), closed: true }.tessellate_within(tol, &mut budget);
+        budget == 0
+    })
 }
 
 fn run_hatch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1865,6 +1939,43 @@ mod tests {
     /// The closed 4000 × 2000 polyline the older LISP routines draw before they hatch it.
     fn lisp_rectangle(s: &mut Session) {
         s.cmdline("(command \"_.pline\" '(0 0) '(4000 0) '(4000 2000) '(0 2000) \"_c\")").unwrap();
+    }
+
+    /// A hatch whose loops are the circles `(centre, radius)`, in this order.
+    fn hatch_of_circles(circles: &[(Vec2, f64)]) -> Hatch {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        s.execute("hatch", &json!({ "points": [[5, 5]] })).unwrap();
+        let mut h = only_hatch(&s).1;
+        let at = |x: f64, y: f64| PolyVertex { p: Vec2::new(x, y), bulge: 1.0, ..PolyVertex::default() };
+        h.loops = circles
+            .iter()
+            .map(|(c, r)| HatchLoop { vertices: vec![at(c.x - r, c.y), at(c.x + r, c.y)], outer: true, boundary_flags: None, sources: Vec::new() })
+            .collect();
+        h
+    }
+
+    #[test]
+    fn fill_area_keeps_a_small_circle_round_after_many_large_ones() {
+        let mut circles: Vec<(Vec2, f64)> = (0..800).map(|i| (Vec2::new(10_000.0 + 2100.0 * f64::from(i), 0.0), 1000.0)).collect();
+        circles.push((Vec2::ZERO, 0.5));
+        let fill = FillArea::of(&hatch_of_circles(&circles));
+        assert!(fill.exact);
+        let inside = |c: f64| Bounds2 { min: Vec2::new(-c, -c), max: Vec2::new(c, c) };
+        // In the small circle, and in its box corner, which the circle does not reach.
+        assert!(fill.reaches(&inside(0.25)));
+        assert!(!fill.reaches(&Bounds2 { min: Vec2::new(0.4, 0.4), max: Vec2::new(0.5, 0.5) }));
+    }
+
+    #[test]
+    fn fill_area_takes_the_box_of_the_fill_when_the_arcs_spend_the_budget_at_any_tolerance() {
+        let mut circles: Vec<(Vec2, f64)> = (0..12_000).map(|i| (Vec2::new(10_000.0 + 2100.0 * f64::from(i), 0.0), 1000.0)).collect();
+        circles.push((Vec2::ZERO, 0.5));
+        let fill = FillArea::of(&hatch_of_circles(&circles));
+        assert!(!fill.exact);
+        assert!(fill.reaches(&Bounds2 { min: Vec2::new(0.4, 0.4), max: Vec2::new(0.5, 0.5) }));
+        // Still not a box outside the fill.
+        assert!(!fill.reaches(&Bounds2 { min: Vec2::new(-10.0, 5000.0), max: Vec2::new(-5.0, 5010.0) }));
     }
 
     #[test]

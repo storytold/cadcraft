@@ -446,6 +446,24 @@ fn a_new_hatch_goes_over_a_pattern_with_a_background() {
     assert_eq!(order(&s), [first, below, second, outer, boundary]);
 }
 
+/// An edge two outlines share cancels under odd parity: the image over it is over no filled area,
+/// unless it reaches the part that is filled.
+#[test]
+fn a_new_hatch_hides_no_label_over_an_image_on_an_edge_that_cancels() {
+    // The second triangle lies in the first, and their long sides share the diagonal; the fill is
+    // the first triangle without the second, which is left of x = 50.
+    for (x, filled) in [(110.0, false), (0.0, true)] {
+        let mut s = Session::new();
+        let text = made(&mut s, "text", json!({ "at": [1, 5], "height": 2, "text": "R1" }))[0];
+        let img = image(&mut s, x);
+        let a = made(&mut s, "pline", json!({ "points": [[0, 0], [200, 0], [0, 200]], "closed": true }))[0];
+        let b = made(&mut s, "pline", json!({ "points": [[50, 0], [200, 0], [50, 150]], "closed": true }))[0];
+        let hatch = made(&mut s, "hatch", json!({ "handles": hex(&[a, b]), "pattern": "SOLID" }))[0];
+        let want = if filled { [text, img, hatch, a, b] } else { [hatch, text, img, a, b] };
+        assert_eq!(order(&s), want, "image at {x}");
+    }
+}
+
 #[test]
 fn hatchedit_separate_keeps_the_new_hatches_over_the_image() {
     let mut s = Session::new();
