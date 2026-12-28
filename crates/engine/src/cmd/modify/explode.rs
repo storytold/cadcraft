@@ -104,15 +104,20 @@ pub(crate) struct SkewedBlocks {
     /// by case), whether the reference was in plan (an array's items have their heights only then),
     /// and the objects' places in it.
     names: HashMap<(String, bool, std::ops::Range<usize>), String>,
-    /// The `*E` names, in upper case, that objects of the drawing refer to, defined or not.
+    /// The `*E` names, in upper case, that objects and dimension styles of the drawing refer to, defined or not.
     referred: Option<HashSet<String>>,
 }
 
-/// The names for blocks of [`keep_skewed`] that objects of `d` refer to. One without a definition
+/// The names for blocks of [`keep_skewed`] that objects and dimension styles of `d` refer to. One without a definition
 /// is not free: the reference would draw the new block.
 fn referred_names(d: &cadcraft_doc::Drawing) -> HashSet<String> {
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     let mut names = HashSet::new();
+    // The arrowheads that dimension styles name.
+    for st in &d.dim_styles {
+        names
+            .extend([&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block].into_iter().map(|n| n.trim().to_ascii_uppercase()));
+    }
     for e in stores.flat_map(|s| s.iter()) {
         let arrows: Vec<String> = match &e.kind {
             EntityKind::Dimension(dm) => override_arrows(dm).collect(),

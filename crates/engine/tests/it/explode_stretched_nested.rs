@@ -267,3 +267,26 @@ fn skewed_references_of_two_blocks_are_not_mixed_up() {
         }
     }
 }
+
+/// A name that only a dimension style gives an arrowhead is not given to a block of EXPLODE either,
+/// in any of the style's four arrowhead fields.
+#[test]
+fn a_name_of_a_dimension_style_arrowhead_is_not_given_to_a_new_block() {
+    for field in 0..4 {
+        let mut s = doors(&[35.0]);
+        let mut style = cadcraft_engine::doc::DimStyle { name: "Arrows".into(), ..Default::default() };
+        let arrow = match field {
+            0 => &mut style.arrow_block,
+            1 => &mut style.arrow_block1,
+            2 => &mut style.arrow_block2,
+            _ => &mut style.leader_arrow_block,
+        };
+        *arrow = " *e1 ".into();
+        s.doc_mut().unwrap().dim_styles.push(style);
+        let h = place(&mut s, [2.0, 1.0], false);
+        s.execute("explode", &json!({"handles": [h]})).unwrap();
+        let blocks = model_blocks(&s);
+        assert!(blocks.len() == 1 && blocks[0] == "*E2", "field {field}: {blocks:?}");
+        assert!(s.doc().unwrap().block("*E1").is_none(), "field {field}");
+    }
+}
