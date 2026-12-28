@@ -77,8 +77,19 @@ pub(crate) fn cloud_vertices(boundary: &[Vec2], arc_len: f64, per_edge: bool, re
     Some(out.into_iter().map(|p| PolyVertex::with_bulge(p, b)).collect())
 }
 
+/// A locked object can supply an outline only when the original will stay. Check again
+/// after the Reverse prompt, since the layer lock or DELOBJ may have changed.
+fn source_to_erase(s: &Session, h: Handle) -> Result<Option<Handle>> {
+    let erase = s.doc()?.header.f64("DELOBJ", 1.0) != 0.0;
+    if erase && curves::is_locked(s, h) {
+        return Err(other("The source object is locked."));
+    }
+    Ok(erase.then_some(h))
+}
+
 fn object_outline(s: &Session, h: Handle) -> Result<Vec<Vec2>> {
     let e = curves::entity(s, h)?;
+    source_to_erase(s, h)?;
     let tol = 1e-3;
     let pts = match &e.kind {
         EntityKind::LwPolyline(p) if p.closed => Polyline { vertices: p.vertices.clone(), closed: true }.tessellate(tol),
@@ -126,11 +137,14 @@ const REVCLOUD_APP: &str = "RevcloudProps";
 /// revision cloud from a polyline). A cloud made from `src`, an object of the current space,
 /// copies its properties. DELOBJ 0 keeps that source object alongside the cloud.
 fn add_cloud(s: &mut Session, vs: Vec<PolyVertex>, calligraphy: bool, arc_len: f64, src: Option<Handle>) -> Result<Handle> {
-    if let Some(src) = src
-        && s.doc()?.space_of(src) != Some(s.space())
-    {
-        return Err(bad("revcloud", format!("object {} is not in the current space; switch to its layout first", src.hex())));
-    }
+    let erase = if let Some(src) = src {
+        if s.doc()?.space_of(src) != Some(s.space()) {
+            return Err(bad("revcloud", format!("object {} is not in the current space; switch to its layout first", src.hex())));
+        }
+        source_to_erase(s, src)?
+    } else {
+        None
+    };
     let h = s.add_entity(cloud_entity(vs, calligraphy, arc_len))?;
     let mut common = match src {
         Some(src) => curves::entity(s, src)?.common,
@@ -150,9 +164,7 @@ fn add_cloud(s: &mut Session, vs: Vec<PolyVertex>, calligraphy: bool, arc_len: f
     ]);
     let d = s.doc_mut()?;
     d.modify_entity(h, |e| e.common = common)?;
-    if let Some(src) = src
-        && d.header.f64("DELOBJ", 1.0) != 0.0
-    {
+    if let Some(src) = erase {
         d.remove_entity(src);
     }
     Ok(h)
