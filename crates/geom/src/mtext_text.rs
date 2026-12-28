@@ -184,8 +184,7 @@ pub fn wrap_advance(c: char) -> Option<f64> {
         'Ì'..='Ï' | 'ì'..='ï' => 0.6,
         'à'..='å' | 'ç'..='ë' | 'ñ'..='ö' | 'ø'..='ý' | 'ÿ' => 0.9,
         'À'..='Å' | 'Ç'..='Ë' | 'Ñ'..='Ö' | 'Ø'..='Ý' | 'Ÿ' => 1.0,
-        // Greek and Cyrillic use a fallback glyph, like a digit when no font supplies one.
-        '\u{0370}'..='\u{052f}' if c.is_alphabetic() => 1.0,
+        // Fallback fonts can advance Greek and Cyrillic letters by more than a cap height.
         _ => return None,
     })
 }
@@ -603,10 +602,10 @@ impl Lines<'_> {
         }
     }
 
-    /// Keep the widest-glyph allowance for non-ASCII text outside dynamic columns. Here an
-    /// extra wrap can add a whole column to the box.
+    /// Keep the widest-glyph allowance for non-ASCII text unless a height limit makes an
+    /// extra wrap add a whole column to the box.
     fn wrap_width(&self, c: char) -> f64 {
-        if c.is_ascii() || self.columns.is_dynamic() { wrap_advance(c).unwrap_or(self.advance) } else { self.advance }
+        if c.is_ascii() || self.columns.has_height_limit { wrap_advance(c).unwrap_or(self.advance) } else { self.advance }
     }
 
     /// The character `c` (`None`: not one that is measured) at `height` and width `factor`.

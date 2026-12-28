@@ -36,6 +36,8 @@ struct Place {
 pub(crate) struct ColumnFlow<'a> {
     /// The height of each column; the last one repeats. Empty: the text has no such columns.
     heights: &'a [f64],
+    /// Even with no height limit, explicit column breaks still apply.
+    pub has_height_limit: bool,
     base: f64,
     spacing: LineSpacing,
     at: Place,
@@ -47,11 +49,8 @@ pub(crate) struct ColumnFlow<'a> {
 impl<'a> ColumnFlow<'a> {
     pub fn new(heights: &'a [f64], base: f64, spacing: LineSpacing) -> Self {
         let at = Place { column: 0, filled: 0.0, empty: true };
-        Self { heights, base, spacing, at, started: false, force: false }
-    }
-
-    pub fn is_dynamic(&self) -> bool {
-        !self.heights.is_empty()
+        let has_height_limit = heights.iter().any(|h| h.is_finite() && *h > 0.0);
+        Self { heights, has_height_limit, base, spacing, at, started: false, force: false }
     }
 
     /// The columns the text so far takes.
@@ -76,7 +75,7 @@ impl<'a> ColumnFlow<'a> {
 
     /// Flow a paragraph on, given the tallest two words of each of its lines.
     pub fn paragraph(&mut self, words: &[f64], own: ParagraphSpacing) {
-        if !self.is_dynamic() {
+        if self.heights.is_empty() {
             return;
         }
         if std::mem::take(&mut self.force) && !self.at.empty && self.at.column + 1 < MAX_COLUMNS {

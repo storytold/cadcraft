@@ -561,5 +561,34 @@ fn dynamic_columns_do_not_double_the_drawn_width() {
             failures.push(format!("{name}: box {} wide, layout {} in {} columns", b.width(), layout.bounds.width(), layout.column_bounds.len()));
         }
     }
+    // The stroke font can draw these letters from a wider fallback font.
+    for word in ["МММММ ", "ΩΩΩΩΩ "] {
+        let columns = MTextColumns {
+            kind: cadcraft_doc::MTextColumnType::Dynamic,
+            count: 1,
+            gutter: 2.0,
+            height: 9.0,
+            auto_height: true,
+            ..Default::default()
+        };
+        let t = MText { columns: Some(columns), ..mtext(&word.repeat(40), 1.0, 1, 1.0, false, 10.8) };
+        let laid = cadcraft_render::layout_mtext_entity(&Drawing::default(), &t).bounds;
+        let b = the_box(&t);
+        if !b.expand(1e-6).contains_box(&laid) {
+            failures.push(format!("{word}: box {b:?} misses columns {laid:?}"));
+        }
+    }
+
+    // Without a height limit the same wrapped lines set the height as in a static column.
+    let unbounded = |kind| {
+        let columns = MTextColumns { kind, count: 1, height: 0.0, ..Default::default() };
+        MText { columns: Some(columns), ..mtext(&"ééééé ".repeat(40), 1.0, 1, 1.0, false, 10.0) }
+    };
+    let mut t = unbounded(cadcraft_doc::MTextColumnType::Dynamic);
+    let b = the_box(&t);
+    let fixed = the_box(&unbounded(cadcraft_doc::MTextColumnType::Static));
+    assert!((b.height() - fixed.height()).abs() < 1e-6, "{b:?} against {fixed:?}");
+    t.contents.push_str(r"\Nnext");
+    assert!(the_box(&t).width() > b.width());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
