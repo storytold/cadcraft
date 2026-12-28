@@ -21,7 +21,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
     let spans = mirror_spans(s.doc()?, hs, m);
-    edit_entities(s, hs, copy, &pairs, |e| {
+    edit_entities(s, hs, copy, &pairs, m, |e| {
         // Of the callers, only grip MIRROR reflects.
         transform_reading_forward(&mut e.kind, m, spans.get(&e.handle).copied());
         e.common.transform_moves(m);
@@ -34,7 +34,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
 pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool, pairs: &[(Handle, Handle)]) -> Result<Vec<Handle>> {
     crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, pairs, |e| {
+    edit_entities(s, hs, copy, pairs, m, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
@@ -47,7 +47,7 @@ pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3
 pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, &[], |e| {
+    edit_entities(s, hs, copy, &[], m, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
@@ -170,6 +170,57 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3, span: Option<f64>) {
     }
 }
 
+/// Reflection reverses the endpoint order of arcs. Check the actual output
+/// handles after copies have been remapped, so unselected sources stay alone.
+fn mirror_dimension_ends(d: &mut cadcraft_doc::Drawing, mirrored: &[Handle], copy: bool) -> Result<()> {
+    use cadcraft_doc::AssocSnap::{End, Start};
+    let reversed: std::collections::HashSet<_> = mirrored
+        .iter()
+        .copied()
+        .filter(|&h| match d.entity(h).map(|e| &e.kind) {
+            Some(EntityKind::Arc(_)) => true,
+            Some(EntityKind::Ellipse(e)) => (cadcraft_geom::ccw_sweep(e.start, e.end) - cadcraft_geom::TAU).abs() >= 1e-9,
+            _ => false,
+        })
+        .collect();
+    if reversed.is_empty() {
+        return Ok(());
+    }
+    // Only copies can reference newly allocated handles. In place, a linked
+    // dimension may be outside the selection, even on a different sheet.
+    let selected: std::collections::HashSet<_> = mirrored.iter().copied().collect();
+    let linked = |e: &Entity| {
+        let EntityKind::Dimension(dm) = &e.kind else { return false };
+        // A reflected DIMARC exchanged p13 and p14. If only its arc
+        // moved, keep Start and End in their slots: recompute will put
+        // the new counter-clockwise endpoints there.
+        if matches!(dm.kind, cadcraft_doc::DimKind::ArcLength) && !selected.contains(&e.handle) {
+            return false;
+        }
+        dm.assoc.iter().any(|a| reversed.contains(&a.handle) && matches!(a.snap, Start | End))
+    };
+    let dims: Vec<_> = if copy {
+        mirrored.iter().copied().filter(|&h| d.entity(h).is_some_and(|e| linked(e))).collect()
+    } else {
+        d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).filter(|e| linked(e)).map(|e| e.handle).collect()
+    };
+    for h in dims {
+        d.modify_entity(h, |e| {
+            let EntityKind::Dimension(dm) = &mut e.kind else { return };
+            for a in &mut dm.assoc {
+                if reversed.contains(&a.handle) {
+                    a.snap = match a.snap {
+                        Start => End,
+                        End => Start,
+                        _ => continue,
+                    };
+                }
+            }
+        })?;
+    }
+    Ok(())
+}
+
 /// `k` moved by `m` as MIRROR and grip MIRROR move an object: MTEXT has no backwards or
 /// upside-down flags, so a reflection keeps its angle and it reads forward like a TEXT (#1169).
 /// A reflected block reference is another matter: its contents turn with it (EXPLODE), so this
@@ -254,7 +305,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
     let spans = mirror_spans(s.doc()?, hs, m);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied()))
+    edit_entities(s, hs, copy, &pairs, m, |e| mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied()))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -266,7 +317,7 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
     let originals = if copy { Some(s.state()?.doc.clone()) } else { None };
-    edit_entities(s, hs, copy, &pairs, |e| {
+    edit_entities(s, hs, copy, &pairs, &m, |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
         // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
@@ -343,6 +394,7 @@ pub(super) fn edit_entities(
     hs: &[Handle],
     copy: bool,
     pairs: &[(Handle, Handle)],
+    m: &Mat3,
     edit: impl Fn(&mut Entity),
 ) -> Result<Vec<Handle>> {
     // A clipped viewport and its boundary transform together (F15): transforming either
@@ -390,10 +442,14 @@ pub(super) fn edit_entities(
     let had = d.groups.len();
     let mut out = Vec::new();
     let mut copies = Vec::new();
+    let mut copied_dims = Vec::new();
     for (h, sp, mut ne) in candidates {
         let nh = d.new_handle();
         ne.handle = nh;
         if let Some(st) = d.space_mut(&sp) {
+            if matches!(&ne.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty()) {
+                copied_dims.push(nh);
+            }
             st.push(ne);
             out.push(nh);
             copies.push((h, nh));
@@ -412,6 +468,15 @@ pub(super) fn edit_entities(
     }
     if copy && !copies.is_empty() {
         let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
+        // A source may come after its dimension. Use only this set of copies,
+        // leaving references to objects outside the set as the command chose.
+        let turn = (m.is_mirroring() || m.rotation() != 0.0).then_some(m);
+        for dim in copied_dims {
+            d.modify_entity(dim, |e| {
+                let EntityKind::Dimension(dm) = &mut e.kind else { return };
+                crate::assoc::remap_copied_links(dm, &map, turn);
+            })?;
+        }
         // A hatch copied together with its boundary follows the copied boundary.
         for (_, h) in &copies {
             let Some(EntityKind::Hatch(mut x)) = d.entity(*h).map(|e| e.kind.clone()) else { continue };
@@ -433,6 +498,9 @@ pub(super) fn edit_entities(
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
         crate::cmd::groups::tell_added(s, had);
+    }
+    if m.is_mirroring() {
+        mirror_dimension_ends(s.doc_mut()?, &out, copy)?;
     }
     Ok(out)
 }

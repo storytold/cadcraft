@@ -73,6 +73,31 @@ pub struct Dimension {
 }
 
 impl Dimension {
+    pub(super) fn transform(&mut self, t3: &dyn Fn(&mut Vec3), rot: f64, s: f64, mirror: bool) {
+        for p in [&mut self.defpt, &mut self.text_mid, &mut self.p13, &mut self.p14, &mut self.p15, &mut self.p16] {
+            t3(p);
+        }
+        // DIMARC measures counter-clockwise from p13 to p14. Reflecting
+        // reverses that order, even for a dimension with no links.
+        if mirror && matches!(self.kind, DimKind::ArcLength) {
+            std::mem::swap(&mut self.p13, &mut self.p14);
+            for link in &mut self.assoc {
+                match link.point.as_str() {
+                    "p13" => link.point = "p14".into(),
+                    "p14" => link.point = "p13".into(),
+                    _ => {}
+                }
+            }
+        }
+        if let DimKind::Linear { rotation } = &mut self.kind {
+            // A mirror reflects the dimension line's direction about the mirror line:
+            // `rot` is twice the mirror line's angle, so `a` lands at `rot - a`.
+            *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
+        }
+        self.marks.transform(t3, rot, s, mirror);
+        self.block = None;
+    }
+
     /// Key in [`Dimension::overrides`] where `DIMTEDIT` Left/Center/Right on a linear or aligned
     /// dimension saves the dimension's previous `textInside` (`DIMTIX`) override (`null` for none)
     /// so `Home` can restore it. Not a DXF dimension variable: saved in `CADCRAFT` xdata rather

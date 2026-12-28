@@ -347,12 +347,22 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
     }
     let d = s.doc_mut()?;
     let mut out = Vec::new();
+    // A dimension's grip can precede its source. Reserve all copy handles first.
+    let mut copy_handles = std::collections::HashMap::new();
+    if copy {
+        for (h, _) in &edits {
+            copy_handles.insert(*h, d.new_handle());
+        }
+    }
     let mut copies = Vec::new();
     for (h, mut ne) in edits {
         if copy {
             let Some(sp) = d.space_of(h) else { continue };
             crate::assoc::refresh_copy(&mut ne, d);
-            let nh = d.new_handle();
+            let nh = copy_handles[&h];
+            if let EntityKind::Dimension(dm) = &mut ne.kind {
+                crate::assoc::remap_copied_links(dm, &copy_handles, None);
+            }
             if let Some(st) = d.space_mut(&sp) {
                 super::blocks::roomtag::cut(&mut ne);
                 st.push(Entity { handle: nh, ..ne });
