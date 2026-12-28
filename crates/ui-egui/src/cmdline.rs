@@ -515,10 +515,17 @@ fn paste_into_buffer(buffer: &mut String, text: &str) {
 /// hostile text payload is cloned or normalised.
 pub(crate) const MAX_PASTED_BUFFER_BYTES: usize = 64 * 1024;
 
-/// Whether this Esc only closed the hover grip menu, so the command line leaves it alone. Not when
-/// an Enter before it in the same pass started a command: then the Esc is that command's too.
-fn menu_took_escape(app: &mut CadApp) -> bool {
-    std::mem::take(&mut app.canvas.esc_taken) && !app.session.prompting()
+/// Escape at the command line. One that only closed the hover grip menu is left alone, so the
+/// selection stays; not when an Enter before it in the same pass started a command: then the Esc is
+/// that command's too.
+fn escape_key(app: &mut CadApp, ctx: &egui::Context) {
+    if std::mem::take(&mut app.canvas.esc_taken) && !app.session.prompting() {
+        return;
+    }
+    // A held Esc's repeats reach no one: the window's cancel comes once per press.
+    // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
+    let reaches = esc_reaches_open(app, ctx);
+    escape_with(app, reaches);
 }
 
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
@@ -645,14 +652,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             egui::Event::Ime(_) => {}
             egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
                 Key::Enter => submit(app),
-                // This Esc closed the hover grip menu; the selection stays.
-                Key::Escape if menu_took_escape(app) => {}
-                // A held Esc's repeats reach no one: the window's cancel comes once per press.
-                // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
-                Key::Escape => {
-                    let reaches = esc_reaches_open(app, ctx);
-                    escape_with(app, reaches);
-                }
+                Key::Escape => escape_key(app, ctx),
                 Key::Backspace => {
                     let press = KeyPress { repeat, plain: !(modifiers.alt || modifiers.ctrl || modifiers.command) };
                     let erase = backspace_erases(
