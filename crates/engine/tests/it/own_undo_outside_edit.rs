@@ -316,9 +316,31 @@ fn pedit_decurve_keeps_an_outside_move() {
     s.cmdline("D").unwrap();
     let moved = vertices(&s, h);
     assert!(moved.iter().all(|v| v.p.y > 50.0 && v.bulge == 0.0), "straight, where it was moved: {moved:?}");
+    assert!(s.log.iter().any(|l| l.contains("not put back")), "the command line says why: {:?}", s.log);
     // From here on Decurve goes back to the polyline as it was moved.
     typed(&mut s, &["S", "D"]);
     assert_eq!(vertices(&s, h), moved);
+}
+
+/// Decurve puts back only vertices, so an outside edit of anything else is no reason to lose them.
+#[test]
+fn pedit_decurve_restores_the_vertices_after_an_outside_edit_that_leaves_them() {
+    for step in ["F", "S"] {
+        for edit in [json!({ "width": 2 }), json!({ "closed": true })] {
+            let mut s = session(&[]);
+            let h = one_polyline(&mut s, step);
+            let mut p = edit;
+            p["handles"] = json!([h.hex()]);
+            s.execute("properties.set", &p).unwrap();
+            let EntityKind::LwPolyline(set) = s.doc().unwrap().entity(h).unwrap().kind.clone() else { panic!() };
+            s.cmdline("D").unwrap();
+            let EntityKind::LwPolyline(now) = s.doc().unwrap().entity(h).unwrap().kind.clone() else { panic!() };
+            assert_eq!(now.vertices.len(), 4, "{step} {p}: the vertices drawn");
+            assert!((now.const_width, now.closed) == (set.const_width, set.closed), "{step} {p}: the outside edit stays");
+            assert!(set.const_width == 2.0 || set.closed, "{step} {p}: the edit is made");
+            assert!(!s.log.iter().any(|l| l.contains("not put back")), "{:?}", s.log);
+        }
+    }
 }
 
 #[test]
@@ -331,6 +353,7 @@ fn pedit_decurve_keeps_a_move_made_before_the_first_option() {
     move_up(&mut s, h);
     s.cmdline("D").unwrap();
     assert!(vertices(&s, h).iter().all(|v| v.p.y > 50.0), "{:?}", vertices(&s, h));
+    assert!(!s.log.iter().any(|l| l.contains("not put back")), "nothing was lost: {:?}", s.log);
 }
 
 #[test]

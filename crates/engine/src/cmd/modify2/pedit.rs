@@ -882,6 +882,8 @@ pub(super) struct PeditM {
     left: Option<std::sync::Arc<Entity>>,
     /// Steps were given up because of an outside edit.
     outdated: bool,
+    /// The vertices Decurve would have put back were given up because of an outside edit.
+    lost_original: bool,
     /// Multiple: the polylines being edited, their selection, and the drawing before each option
     /// (with those polylines and their Decurve record) for Undo.
     pub(super) multi: Vec<Handle>,
@@ -959,8 +961,16 @@ impl PeditM {
         self.history.retain(|(k, _)| matches!(k, EntityKind::Spline(_)));
         self.split_off.clear();
         self.joined.clear();
-        // Decurve goes back to the polyline as that edit left it.
-        self.original = self.poly(s).map(|p| p.vertices);
+        let vertices = |k: &EntityKind| match k {
+            EntityKind::LwPolyline(p) => Some(p.vertices.clone()),
+            _ => None,
+        };
+        let (was, is) = (vertices(&left.kind), vertices(&now.kind));
+        // Decurve puts back only vertices: after an edit of those it goes back to what that edit left.
+        if was != is {
+            self.lost_original |= self.original.is_some() && self.original != was;
+            self.original = is;
+        }
     }
     pub(super) fn snapshot(&mut self, s: &Session) {
         if let Some(h) = self.h
@@ -1190,6 +1200,9 @@ impl Interactive for PeditM {
                             (Some(mut pl), Some(orig)) => {
                                 pl.vertices = orig.into_iter().map(|v| PolyVertex { bulge: 0.0, ..v }).collect();
                                 set_kind(s, h, EntityKind::LwPolyline(pl))?;
+                                if std::mem::take(&mut self.lost_original) {
+                                    s.echo("The vertices from before Fit or Spline are not put back: the polyline was changed outside this command.");
+                                }
                             }
                             _ => {
                                 self.history.truncate(before);
