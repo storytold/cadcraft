@@ -21,6 +21,49 @@
   A fast, open-source CAD workflow: the command line, object snaps, layers,
   dimensions, hatches, blocks and DXF drawings you already know. It runs natively on macOS,
   Windows, Linux and FreeBSD, and in the browser via WebAssembly.<br>
+
+
+## CADCraft Elec
+
+> نسخة تجريبية معدلة من CADCraft مفتوح المصدر، تضيف أدوات للكهرباء والإحداثيات.
+>
+> An experimental modified version of the open-source CADCraft, adding electrical and coordinate tools.
+
+### إمكانيات المشروع
+
+- تبويب **Electrical** لأدوات الكهرباء: لوحات وبريكرات وكابلات وأعمدة إنارة وتأريض.
+- توزيع إضاءة داخلية بأمر **LAYL**.
+- إحداثيات بأمر **COR** باختيارات **Center / Corners / Total**.
+- تنظيف الرسم بأوامر **Purge / Overkill**.
+- خصائص التحديد وإعدادات **DIMSTYLE**.
+- دعم الخطوط العربية والإنجليزية.
+- عرض **Side by Side** لمقارنة الرسومات جنبًا إلى جنب.
+
+### Project capabilities
+
+- An **Electrical** tab with electrical tools: panels, breakers, cables, lighting poles and earthing/grounding.
+- Indoor lighting layout with the **LAYL** command.
+- Coordinates with the **COR** command, with **Center / Corners / Total** options.
+- Drawing cleanup with **Purge / Overkill**.
+- Selection properties and **DIMSTYLE** settings.
+- Arabic and English font support.
+- **Side by Side** view for comparing drawings.
+
+> تنبيه: الصور التالية رسوم توضيحية للواجهة.
+>
+> Note: The images below are illustrative diagrams of the interface.
+
+![General view](docs/elec-screenshots/01-general-view-home.png)
+
+![Electrical tab](docs/elec-screenshots/02-electrical-tab.png)
+
+![Application menu](docs/elec-screenshots/03-application-menu.png)
+
+![Properties and DIMSTYLE](docs/elec-screenshots/04-properties-dimstyle.png)
+
+![Cleanup, coordinates and lighting tools](docs/elec-screenshots/05-tools-cleanup-coords-lighting.png)
+
+![Side by Side](docs/elec-screenshots/06-side-by-side.png)
   <i>By the ArtCraft team.</i>
 </p>
 
