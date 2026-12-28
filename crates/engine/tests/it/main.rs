@@ -184,6 +184,7 @@ mod locked_move_undo;
 mod loops;
 mod malformed_handles;
 mod matchprop;
+mod mbuttonpan;
 mod measure_distance_snapping;
 mod measureinit;
 mod metric_linetypes;
