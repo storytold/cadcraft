@@ -1073,8 +1073,9 @@ fn insert_bounds<'a>(
         if let Some(c) = ins.clip.as_ref().filter(|c| c.active()) {
             let outline: Vec<Vec2> = c.polygon().into_iter().map(|p| m.apply(p)).collect();
             let cb = Bounds2::from_points(outline.iter().copied());
-            // One the reference's scale flattens cuts nothing.
-            let cuts = !c.inverted && cadcraft_geom::shoelace(&outline).abs() > 1e-18;
+            // One the reference's scale flattens cuts nothing: the renderer refuses an outline
+            // with no area or a width or height of 1e-12 or less, and draws the attributes whole.
+            let cuts = !c.inverted && cadcraft_geom::shoelace(&outline).abs() > 1e-18 && cb.width() > 1e-12 && cb.height() > 1e-12;
             let frame_counts = if count.off_counts { d.header.i64("XCLIPFRAME", 2) != 0 } else { !inside.zero_hidden };
             if frame_counts {
                 b = if c.inverted { b.union(&cb) } else { cb };
@@ -1941,6 +1942,8 @@ mod tests {
         assert!(boxed(3, 1.0, None).max.y > 5.0 && boxed(3, 1.0, Some(&clip)).max.y < 1.0 + 1e-9);
         // A clip that a zero scale flattens cuts nothing, so the attributes show whole.
         assert!(boxed(3, 0.0, Some(&clip)).max.y > 5.0);
+        // So does one thinner than the renderer's 1e-12, though it still has an area.
+        assert!(boxed(3, 1e-13, Some(&clip)).max.y > 5.0);
     }
 
     /// An OLE2FRAME at large coordinates, with its OLE data header holding the frame's corners
