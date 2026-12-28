@@ -1035,6 +1035,22 @@ fn japanese_takes_one_form_and_needs_a_japanese_font() {
     } else {
         assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("Japanese font")));
         assert_eq!(with_language("ja", || Preference::Japanese.name()), "Japanese");
+        // The other routes that set the language warn the same way instead of failing
+        // silently: `ui.set` and the Options JSON form.
+        let ctx = egui::Context::default();
+        for route in ["ui.set", "options"] {
+            app.run("ui.language", json!({"lang": "en"})).unwrap();
+            app.status = None;
+            if route == "ui.set" {
+                let (request, _) = crate::ControlRequest::new("ui.set", json!({ "interfaceLanguage": "ja" }));
+                let _ = crate::control::handle(&mut app, &ctx, &request);
+            } else {
+                app.run("options", json!({ "interfaceLanguage": "ja" })).unwrap();
+            }
+            assert_eq!(app.ui.interface_language, Preference::Japanese, "{route}");
+            assert_eq!(app.language(), "en", "{route}");
+            assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("Japanese font")), "{route}: {:?}", app.status);
+        }
     }
 }
 

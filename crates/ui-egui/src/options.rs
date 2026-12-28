@@ -415,6 +415,7 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     }
     if let Some(l) = ui.language {
         app.ui.interface_language = l;
+        crate::menus::warn_if_language_font_missing(app);
     }
     if let Some(f) = ui.save_format {
         app.ui.save_format = f;

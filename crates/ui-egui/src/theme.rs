@@ -1312,7 +1312,7 @@ pub fn shows_hangul(language: &str) -> bool {
 /// embedded Georgian face, தமிழ் an installed Tamil font ([`tamil_font`]) or the embedded Tamil face,
 /// বাংলা an installed Bangla font ([`bangla_font`]) or the embedded Bangla face, and ไทย an
 /// installed Thai font ([`thai_font`]) or the embedded Thai face, and 日本語 an installed
-/// Japanese font ([`japanese_font`]) or the embedded Japanese face.
+/// Japanese font ([`japanese_font`], which also validates an embedded `Jpan` face).
 pub fn can_show(language: &str) -> bool {
     match language {
         "ko" => shows_hangul("ko"),
@@ -1323,7 +1323,7 @@ pub fn can_show(language: &str) -> bool {
         "ta" => tamil_font().is_some() || embedded_script("Taml"),
         "bn" => bangla_font().is_some() || embedded_script("Beng"),
         "th" => thai_font().is_some() || embedded_script("Thai"),
-        "ja" => japanese_font().is_some() || embedded_script("Jpan"),
+        "ja" => japanese_font().is_some(),
         // Traditional Chinese needs a Hant face (or an installed CJK font, which covers
         // both scripts); a Hans-only embedded face lacks Traditional-only glyphs.
         "zh-TW" => cjk_face_for("zh-TW").is_some() || embedded_script("Hant"),
@@ -1662,6 +1662,25 @@ mod tests {
         if let Some(path) = super::tamil_font() {
             let face = std::fs::read(path).ok().and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().next());
             assert!(face.is_some_and(|f| super::covers_tamil(&f)), "{}", path.display());
+        }
+    }
+
+    /// A Japanese font counts only when a face has every Japanese character the interface
+    /// shows: malformed files and Latin-only faces are rejected, and an embedded `Jpan` face
+    /// is held to the same coverage check (`can_show("ja")` is `japanese_font().is_some()`,
+    /// never the script tag alone).
+    #[test]
+    fn japanese_font_needs_every_character_of_the_japanese_interface() {
+        let letters = super::japanese_letters();
+        assert!("日本語画層寸法図面".chars().all(|c| letters.contains(&c)), "{letters:?}");
+        assert!(letters.iter().all(|c| matches!(c, '\u{3000}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}')));
+        let latin_only = egui::FontDefinitions::default().font_data["Hack"].font.as_ref().as_ref().to_vec();
+        for bytes in [vec![], vec![0xff; 32], vec![0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], latin_only] {
+            assert!(cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).iter().all(|f| !super::covers_japanese(f)));
+        }
+        assert_eq!(super::can_show("ja"), super::japanese_font().is_some());
+        if let Some(face) = super::japanese_font() {
+            assert!(super::covers_japanese(face));
         }
     }
 

@@ -528,7 +528,11 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                     if let Err(error) = crate::docking::validate(&u.docking) {
                         return err(error);
                     }
+                    let language_changed = u.interface_language != app.ui.interface_language;
                     app.ui = u;
+                    if language_changed {
+                        crate::menus::warn_if_language_font_missing(app);
+                    }
                     ok(serde_json::to_value(&app.ui).unwrap_or_default())
                 }
                 Err(e) => err(e),

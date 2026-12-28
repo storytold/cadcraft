@@ -401,16 +401,12 @@ const NO_JAPANESE_FONT: &str = if cfg!(target_arch = "wasm32") {
     "No Japanese font is installed, so the interface stays in English. Install one (Noto Sans CJK JP or IPA Gothic) and restart CADCraft to use Japanese."
 };
 
-fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if id != "ui.language" {
-        return None;
-    }
-    let Some(preference) = params.get("lang").and_then(Value::as_str).and_then(crate::i18n::Preference::parse) else {
-        return Some(Err(format!("language must be {}", crate::i18n::Preference::codes())));
-    };
-    app.ui.interface_language = preference;
-    let shown = app.language();
-    if shown != preference.resolve(&app.system_languages) {
+/// Warn in the status bar when the chosen interface language cannot be shown for lack of a
+/// font, so every route that sets it (`ui.language`, Options, `ui.set`) says why the
+/// interface stays English instead of failing silently.
+pub(crate) fn warn_if_language_font_missing(app: &mut CadApp) {
+    let preference = app.ui.interface_language;
+    if app.language() != preference.resolve(&app.system_languages) {
         app.set_status(match preference.resolve(&app.system_languages) {
             "ko" => {
                 "No font covers the Korean interface, so it stays in English. Install a Hangul font (Malgun Gothic or Nanum Gothic), or build with a Hang/Kore craft-fonts face."
@@ -428,7 +424,18 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }
-    Some(Ok(json!({"interfaceLanguage": preference.code(), "shown": shown})))
+}
+
+fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id != "ui.language" {
+        return None;
+    }
+    let Some(preference) = params.get("lang").and_then(Value::as_str).and_then(crate::i18n::Preference::parse) else {
+        return Some(Err(format!("language must be {}", crate::i18n::Preference::codes())));
+    };
+    app.ui.interface_language = preference;
+    warn_if_language_font_missing(app);
+    Some(Ok(json!({"interfaceLanguage": preference.code(), "shown": app.language()})))
 }
 
 fn run_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
