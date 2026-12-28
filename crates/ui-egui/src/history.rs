@@ -30,9 +30,9 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
 /// is); after that it comes back where it was.
 pub(crate) fn open_palette(app: &mut CadApp) -> Result<Value, String> {
     let panel = Panel::DrawingHistory;
-    let first = !app.ui.docking.layout.contains(&panel) && !app.ui.docking.hidden.iter().any(|(p, _)| *p == panel);
+    let first = !app.ui.docking.layout().contains(&panel) && !app.ui.docking.hidden().iter().any(|(p, _)| *p == panel);
     let r = crate::docking::command(app, false, &json!({ "operation": "open", "panel": panel.id() }))?;
-    if first && app.ui.docking.layout.contains(&Panel::Layers) {
+    if first && app.ui.docking.layout().contains(&Panel::Layers) {
         let moved = json!({ "operation": "move", "panel": panel.id(), "target": Panel::Layers.id(), "zone": "bottom" });
         if let Ok(r) = crate::docking::command(app, false, &moved) {
             return Ok(r);

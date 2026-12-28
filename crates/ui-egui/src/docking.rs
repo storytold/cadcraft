@@ -569,6 +569,7 @@ impl PanelGlyph {
         static PROPERTIES: PanelGlyph = PanelGlyph(Icon::Properties);
         static EXTERNAL_REFS: PanelGlyph = PanelGlyph(Icon::Attach);
         static BLOCKS: PanelGlyph = PanelGlyph(Icon::Blocks);
+        static DRAWING_HISTORY: PanelGlyph = PanelGlyph(Icon::Undo);
         match panel {
             Panel::Canvas => None,
             Panel::ToolSets => Some(&TOOL_SETS),
@@ -577,6 +578,7 @@ impl PanelGlyph {
             Panel::Properties => Some(&PROPERTIES),
             Panel::ExternalRefs => Some(&EXTERNAL_REFS),
             Panel::Blocks => Some(&BLOCKS),
+            Panel::DrawingHistory => Some(&DRAWING_HISTORY),
         }
     }
 }
