@@ -481,6 +481,11 @@ pub trait Interactive: Send {
     fn attribute_entry(&self) -> Option<AttribEntry> {
         None
     }
+    /// The settings dialog the command waits on, by name (QLEADER's Settings: "qleader"): the UI
+    /// shows it and answers Enter when it closes. Typed answers still work.
+    fn settings_dialog(&self) -> Option<&'static str> {
+        None
+    }
     /// The images, values in common and values set of the running IMAGEADJUST, for the Adjust
     /// Image window and the canvas, which shows them before they are kept.
     fn image_adjust(&self) -> Option<crate::ImageAdjust> {

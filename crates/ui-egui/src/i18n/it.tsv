@@ -270,6 +270,7 @@ menu	Modify	Edita
 	Drawing Template (DWT)	Modello di disegno (DWT)
 	Drawing Utilities	Utilità disegno
 	Drawings (DWG, DXF)	Disegni (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Immagini raster (PNG, JPEG, BMP, TIFF)
 	SVG drawings (SVG, SVGZ)	Disegni SVG (SVG, SVGZ)
 	Dynamic	Dinamico
 	Dynamic Dimensions	Quote dinamiche
@@ -1383,6 +1384,8 @@ menu	Modify	Edita
 	Check for Updates…	Verifica aggiornamenti…
 	CADCraft is up to date.	CADCraft è aggiornato.
 	Could not check for updates.	Impossibile verificare gli aggiornamenti.
+	Check for Updates	Verifica aggiornamenti
+	Release updates are disabled for this development build.	Gli aggiornamenti di rilascio sono disattivati per questa build di sviluppo.
 	Edit Reference	Modifica riferimento
 	Saving writes {file}	Il salvataggio scrive {file}
 	{n} in the working set	{n} nel gruppo di lavoro

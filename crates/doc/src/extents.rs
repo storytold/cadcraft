@@ -798,11 +798,20 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
     // before testing glyph geometry. The style's width factor and inline codes scale the runs, as the
     // layout does. East Asian wide characters take more ([`cadcraft_geom::mtext_size`]).
     let (width_factor, oblique) = d.text_style(&t.style).map_or((1.0, 0.0), |s| (s.width_factor, s.oblique));
+    let setting = cadcraft_geom::MTextSetting {
+        height: t.height,
+        advance: (STROKE_ADV_MAX + 1.6) / 6.0,
+        line_spacing: t.line_spacing,
+        line_spacing_exact: t.line_spacing_exact,
+        width_factor,
+        oblique,
+        column: t.width,
+    };
     let cadcraft_geom::MTextSize { width: estimate, word, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
-        cadcraft_geom::mtext_size(&t.contents, t.height, (STROKE_ADV_MAX + 1.6) / 6.0, t.line_spacing, t.line_spacing_exact, width_factor, oblique);
+        cadcraft_geom::mtext_size(&t.contents, &setting);
     if t.width > 0.0 {
-        // The estimate does not wrap, so a wrapped text is never boxed shorter than one plain-height
-        // line per shown line, whatever heights its inline codes set.
+        // A text with a wrap width is never boxed shorter than one plain-height line per paragraph,
+        // whatever heights its inline codes set.
         let lines = cadcraft_geom::plain_mtext(&t.contents).split('\n').count().max(1);
         h = h.max(t.height * 1.66 * lines as f64);
     }

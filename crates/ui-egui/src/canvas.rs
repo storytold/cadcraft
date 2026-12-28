@@ -472,6 +472,12 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
 }
 
 fn handle_button_navigation(app: &mut CadApp, nav: &Navigation<'_>, inside: bool) {
+    // MBUTTONPAN 0: the middle button opens the object snap menu instead (and with panning goes
+    // the double click's Zoom Extents), so it never moves the view.
+    if !app.session.settings.mbuttonpan {
+        app.canvas.pan_last = None;
+        return;
+    }
     let p = nav.pointer;
     let middle_pressed = nav.response.ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Middle));
     let focused = nav.response.ctx.input(|i| i.focused);
@@ -1283,6 +1289,15 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     let navigation = Navigation { rect, tiles: &tiles, response: &resp, xf, pointer };
     let Some((inside, on_menu)) = navigate_canvas(app, ui, &navigation) else { return };
+    // A dialog the running command waits on (QLEADER's Leader Settings, INSERT's Edit Attributes) is
+    // modal: the drawing beside it takes no press, click, double-click or right-click while it is up.
+    // Wheel zoom and middle-button pan above still work. A press that went down before the dialog
+    // came up is dropped too, so its release is no grip click or selection window corner.
+    let dialog = command_dialog_up(app);
+    if dialog {
+        app.canvas.press = None;
+    }
+    let inside = inside && !dialog;
     let PointerInput { hover_pos, mods, middle_down, pressed_primary, pressed_secondary, dbl_primary, .. } = pointer;
     // Re-read the view after navigation.
     let view = app.session.state().map(|s| s.view()).unwrap_or(view);
@@ -1395,11 +1410,13 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // A quick right-click is Enter (the classic CAD default): it enters what was typed, ends the
     // input of a running command, and between commands repeats the last one. Held, it opens the
     // command menu or the shortcut menu (Repeat, Clipboard, …). Shift/Ctrl+right-click opens the
-    // object snap menu.
+    // object snap menu, and so does a middle click with MBUTTONPAN 0.
     let idle = !app.session.prompting();
     if inside && pressed_secondary {
         app.canvas.snap_menu = mods.shift || mods.ctrl;
     }
+    let middle_clicked = inside && !app.session.settings.mbuttonpan && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Middle));
+    crate::context_menu::middle_snap_menu(app, ui, middle_clicked);
     // Right-click on a grip with options (polyline vertex, line end…) opens the grip menu.
     if inside && pressed_secondary && idle && !app.canvas.snap_menu {
         app.canvas.grip_menu = grip_at(app, &xf, hover_pos).filter(|g| !grip_options(app, *g).is_empty());
@@ -1558,6 +1575,12 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
         Some(hit) => app.session.input_snapped(hit),
         None => app.session.input(Input::Point(p)),
     }
+}
+
+/// Whether the running command waits on a dialog of its own (QLEADER's Leader Settings, INSERT's
+/// Edit Attributes with ATTDIA 1). A script, LISP routine or JSON call gets no such dialog.
+pub(crate) fn command_dialog_up(app: &CadApp) -> bool {
+    app.session.settings_dialog().is_some() || app.session.attribute_entry().is_some()
 }
 
 /// Act on a press at `pos`: at a prompt the point goes in (snapped as the cursor would be there);
