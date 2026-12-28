@@ -429,6 +429,9 @@ impl DocState {
                 if let Some(r) = Refused::of(&View { center, height, twist }) {
                     return Err(r);
                 }
+                // The view is kept in the drawing, but it moves no object: the selection windows go on
+                // applying if they did.
+                let windows_apply = self.windows_apply();
                 let doc = Arc::make_mut(&mut self.doc);
                 if let Some(store) = doc.space_mut(&self.space.clone()) {
                     store.modify(h, |e| {
@@ -438,6 +441,9 @@ impl DocState {
                             x.twist = twist;
                         }
                     });
+                }
+                if windows_apply {
+                    self.selection_windows_doc = Arc::downgrade(&self.doc);
                 }
             }
             return Ok(());
