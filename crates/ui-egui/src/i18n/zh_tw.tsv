@@ -1711,7 +1711,7 @@
 	Select object on target layer	選取目標圖層上的物件
 	Select object to break dimension	選取要斷開標註的物件
 	Select object to clip viewport	選取要裁剪視埠的物件
-	Select object to count or [List/Spaces]	選取要計數的物件，或 [List(清單)/Spaces(空間)]
+	Select object to count or [List/Spaces]	選取要計數的物件，或 [清單(List)/空間(Spaces)]
 	Select object to dimension	選取要標註的物件
 	Select object to divide	選取要等分的物件
 	Select object to extend or shift-select to trim	選取要延伸的物件，或按住 Shift 選取以修剪
