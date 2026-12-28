@@ -357,7 +357,7 @@ fn breaks_and_data_links_roundtrip_and_the_block_draws_the_parts() {
 #[test]
 fn names_outside_the_code_page_keep_a_tables_styles_and_formulas() {
     cadcraft_io::dwg_worker::allow_in_process();
-    for name in ["Doors", "Uși și ferestre", "门窗表", r"\U+00E9", "2^3^ 4^J"] {
+    for name in ["Doors", "Uși și ferestre", "门窗表", r"\U+00E9", r"a\b \\U+00E9 \M+5BCFE", "2^3^ 4^J"] {
         let mut d = Drawing::new_metric();
         let mut st = TableStyle { name: "Schedule".into(), ..TableStyle::default() };
         for n in 0..4 {
@@ -425,21 +425,27 @@ fn a_dwg_note_names_the_table_whose_formulas_are_not_kept() {
     }
 }
 
-/// A power is one character of a DWG, not the six of its JSON escape, so a schedule of 500 rows
-/// keeps its formulas (review of #5162).
+/// A power is one character of a DWG, not the six of its JSON escape, and a backslash two, as in
+/// JSON, so a schedule of 500 rows of powers or 150 of file paths keeps its formulas (review of
+/// #5162).
 #[test]
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 fn powers_take_no_more_of_a_dwg_than_they_need() {
     cadcraft_io::dwg_worker::allow_in_process();
-    let row = |r: usize| vec![TableCell::default(), TableCell { formula: Some(format!("=3.14*(B{}/2)^2", r + 3)), ..Default::default() }];
-    let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; 500], cells: (0..500).map(row).collect(), ..Table::default() };
-    let mut d = Drawing::new_metric();
-    d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
-    for version in [Version::R2000, Version::R2004, Version::R2010, Version::R2018] {
-        let options = SaveOptions { version: Some(version), binary: false };
-        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
-        assert!(first_table(&back).cells == table.cells, "{version:?}");
-        assert_eq!(cadcraft_io::dwg_notes(&d, version), Vec::<String>::new(), "{version:?}");
+    let power = |r: usize| format!("=3.14*(B{}/2)^2", r + 3);
+    let path = |r: usize| format!(r#"=CONCAT("\\srv\a\b\c\d\e\f\g\h\i\j\k\", A{})"#, r + 1);
+    let schedules: [(usize, &dyn Fn(usize) -> String); 2] = [(500, &power), (150, &path)];
+    for (rows, formula) in schedules {
+        let row = |r: usize| vec![TableCell::default(), TableCell { formula: Some(formula(r)), ..Default::default() }];
+        let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; rows], cells: (0..rows).map(row).collect(), ..Table::default() };
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+        for version in [Version::R2000, Version::R2004, Version::R2010, Version::R2018] {
+            let options = SaveOptions { version: Some(version), binary: false };
+            let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
+            assert!(first_table(&back).cells == table.cells, "{version:?} {rows}");
+            assert_eq!(cadcraft_io::dwg_notes(&d, version), Vec::<String>::new(), "{version:?} {rows}");
+        }
     }
 }
 

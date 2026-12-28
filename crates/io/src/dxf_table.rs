@@ -18,7 +18,7 @@ use crate::dxf_ext::{APP, xdata, xdata_chunks};
 pub(crate) const CELLSTYLES: &str = "CELLSTYLES";
 /// Marker of the extra table data in an ACAD_TABLE's xdata.
 pub(crate) const TABLEX: &str = "TABLEX";
-/// Largest JSON payload read back.
+/// Largest JSON payload read back, a caret's or a backslash's escape counted as what it stands for.
 const MAX_PAYLOAD: usize = 8 << 20;
 /// The documented cell types of a TABLESTYLE, in file order.
 pub(crate) const CELL_TYPES: [&str; 3] = [CellStyle::DATA, CellStyle::HEADER, CellStyle::TITLE];
@@ -33,12 +33,15 @@ fn payload(tags: &[Tag], marker: &str) -> Option<String> {
             continue;
         }
         let s = t.str();
-        if out.len() + s.len() > MAX_PAYLOAD {
+        // An escape is at most six times what it stands for.
+        if out.len() + s.len() > 6 * MAX_PAYLOAD {
             return None;
         }
         out.push_str(&s);
     }
-    Some(out)
+    // `^` is one byte of the JSON and `\\` two, where their escapes are six.
+    let added = 5 * out.matches(CARET).count() + 4 * out.matches(BACKSLASH).count();
+    (out.len().saturating_sub(added) <= MAX_PAYLOAD).then_some(out)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -345,10 +348,8 @@ fn is_table_json() -> impl FnMut(&Tag) -> bool {
     }
 }
 
-/// Write the tables' JSON for the bridge to a DWG of `version`: its carets as a DXF's `^ `, which
-/// takes one character of the DWG where the JSON's `\u005e` takes six (a formula has one for each
-/// power), and in as few strings as the DWG allows. A caret before a space stays: acadrust writes
-/// both of `^` and `^ ` back as `^ `.
+/// Write the tables' JSON for the bridge to a DWG of `version`: its carets and backslashes as
+/// [`short_escapes`] has them, and in as few strings as the DWG allows.
 pub(crate) fn table_json_to_bridge(tags: &mut Vec<Tag>, version: Version) {
     let mut is_json = is_table_json();
     let mut out = Vec::with_capacity(tags.len());
@@ -367,12 +368,25 @@ pub(crate) fn table_json_to_bridge(tags: &mut Vec<Tag>, version: Version) {
     *tags = out;
 }
 
+/// `json` with its escapes of carets and backslashes as short as a DWG can keep them: a caret as a
+/// DXF's `^ `, one character of the DWG where `\u005e` takes six (a formula has one for each
+/// power), and a backslash as JSON's `\\`, two where `\u005c` takes six (a Windows path has many).
+/// The escape stays where the short form would be read as something else: a caret before a space,
+/// as acadrust writes both of `^` and `^ ` back as `^ `, and a backslash before `U+` or `M+`, as
+/// `\\U+00E9` holds the DWG's escape of a character.
+fn short_escapes(json: &str) -> String {
+    // serde_json writes control characters as escapes, so the JSON holds none to mistake for these.
+    let carets = json.replace("\\u005e ", "\0").replace(CARET, "^").replace('\0', "\\u005e ");
+    // After the carets: `\\` before `u005e` as typed would look like a caret's escape.
+    let kept = carets.replace("\\u005cU+", "\u{1}U+").replace("\\u005cM+", "\u{1}M+");
+    kept.replace(BACKSLASH, "\\\\").replace('\u{1}', BACKSLASH)
+}
+
 /// JSON text in `1000` strings of at most 250 units of a DWG of `version`: characters since 2007,
 /// before it bytes, of which a character outside the code page takes seven.
 fn bridge_strings(json: &str, version: Version) -> Vec<Tag> {
-    let short = json.replace("\\u005e ", "\0").replace(CARET, "^").replace('\0', "\\u005e ");
     let (mut out, mut cur, mut size) = (Vec::new(), String::new(), 0);
-    for c in short.chars() {
+    for c in short_escapes(json).chars() {
         let n = if c.is_ascii() || version >= Version::R2007 { c.len_utf16() } else { 7 * c.len_utf16() };
         if size + n > 250 {
             out.push(Tag::s(1000, std::mem::take(&mut cur)));
@@ -402,6 +416,8 @@ pub(crate) fn table_json_from_bridge(tags: &mut [Tag]) {
 
 /// A caret in our JSON.
 const CARET: &str = "\\u005e";
+/// A backslash in our JSON, as [`xdata_chunks`] writes it.
+const BACKSLASH: &str = "\\u005c";
 
 /// Most bytes of one application's extended data on one object of a DWG: its size is a signed 16-bit
 /// number, and acadrust leaves out the whole of a larger one.
@@ -477,6 +493,20 @@ mod tests {
         let c = xdata_chunks(&s);
         assert!(c.iter().all(|x| x.len() <= 250));
         assert_eq!(c.concat(), s);
+    }
+
+    /// The limit on the payload counts a caret and a backslash as typed, not as their escapes, so
+    /// what fitted before they were escaped still does (review of #5162).
+    #[test]
+    fn escapes_do_not_count_against_the_payload_limit() {
+        // Over 9 MiB as escaped, under 2 MiB as typed.
+        let name = format!("S{}", "^".repeat(199));
+        let t = Table { row_styles: vec![name; 8000], cells: vec![Vec::new(); 8000], ..Table::default() };
+        let mut tags = vec![Tag::s(1001, APP)];
+        tags.extend(table_xdata(&t).into_iter().map(|s| Tag::s(1000, s)));
+        let mut back = Table { cells: t.cells.clone(), ..Table::default() };
+        read_table_xdata(&tags, &mut back);
+        assert!(back.row_styles == t.row_styles, "{} row styles read", back.row_styles.len());
     }
 
     #[test]
