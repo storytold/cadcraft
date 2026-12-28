@@ -25,6 +25,7 @@ mod burst;
 mod description;
 mod dyngrip;
 mod extract;
+mod frame;
 pub(crate) mod refedit;
 pub(crate) mod roomtag;
 pub(in crate::cmd) mod wblock;
@@ -108,6 +109,7 @@ pub fn specs() -> Vec<CommandSpec> {
         extract::attout_spec(),
         attin::attin_spec(),
         description::description_spec(),
+        frame::frame_spec(),
     ]
     .into_iter()
     .chain(attribs::attdisp_menu_specs())
