@@ -212,8 +212,10 @@ impl Session {
                 return r;
             }
             let mut last = self.last_point3();
-            // The second point of `getdist` is level with the first, which isn't LASTPOINT.
-            if let Some(z) = self.lisp_dist_z() {
+            // An offset to the second point of `getdist` is level with the first, which isn't LASTPOINT.
+            // `@` alone is no offset: it is LASTPOINT itself, with its own Z.
+            let offset = tt.chars().any(|c| !matches!(c, '@' | '*') && !c.is_whitespace());
+            if let Some(z) = self.lisp_dist_z().filter(|_| offset) {
                 last.z = z;
             }
             if let Some(p) = self.parse_typed_point3(tt, last) {

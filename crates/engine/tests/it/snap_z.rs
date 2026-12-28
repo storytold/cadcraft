@@ -193,6 +193,48 @@ fn getdist_measures_with_the_z_of_both_points() {
     }
 }
 
+/// `@` alone answers `getdist` with LASTPOINT itself, at its own Z and not at the first point's.
+#[test]
+fn getdist_measures_to_lastpoint_at_its_own_z() {
+    for (last, d) in [("3,4,19", 13.0), ("0,0", 7.0)] {
+        for at in ["@", "@*"] {
+            let mut s = Session::new();
+            s.cmdline("point").unwrap();
+            s.cmdline(last).unwrap();
+            s.cmdline("(setq d (getdist '(0 0 7)))").unwrap();
+            s.cmdline(at).unwrap();
+            match s.lisp_eval("d", false, true, Vec::new()) {
+                Ok(Some(Ok(v))) => assert!((v.as_number().unwrap() - d).abs() < 1e-9, "{at} at {last}: {v:?}"),
+                other => panic!("{at} at {last}: {other:?}"),
+            }
+        }
+    }
+}
+
+/// A corner LIMITS takes with Enter leaves the same LASTPOINT as the same corner typed: on the UCS
+/// plane in a routine, at world Z 0 by hand.
+#[test]
+fn a_default_corner_is_level_with_a_typed_one() {
+    let session = || {
+        let mut s = Session::new();
+        s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+        s.execute("limits", &serde_json::json!({ "min": [0, 0], "max": [12, 9] })).unwrap();
+        s
+    };
+    for given in [["0,0", "12,9"], ["", ""]] {
+        let mut s = session();
+        let [lower, upper] = given;
+        s.cmdline(&format!(r#"(progn (command "_.LIMITS" "{lower}" "{upper}") (command "_.POINT" "@1,0"))"#)).unwrap();
+        assert_eq!(points(&s), vec![Vec3::new(13.0, 9.0, 5.0)], "in a routine, {given:?}");
+
+        let mut s = session();
+        for t in ["limits", lower, upper, "point", "@1,0"] {
+            s.cmdline(t).unwrap();
+        }
+        assert_eq!(points(&s), vec![Vec3::new(13.0, 9.0, 0.0)], "by hand, {given:?}");
+    }
+}
+
 /// In a UCS raised to z = 5, a routine sees a point's Z from the UCS plane and the drawing keeps
 /// it in the world; a point given without a Z is on that plane.
 #[test]
