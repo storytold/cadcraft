@@ -5676,6 +5676,28 @@ fn recovered_heading(bsave: bool) {
     assert_eq!(area(&mut r, t), "GIA: 24.00 m²");
 }
 
+/// A drawing file written while the Block Editor is open (the CLI's `--save`) shows the labels of
+/// a heading BSAVE saved the way SAVE writes them, and the drawing open stays as it is.
+#[test]
+fn drawing_for_output_brings_the_labels_of_a_saved_heading_up_to_date() {
+    let mut d = studio(4, &[("NAME", "ROOM"), ("AREA", "NIA: 0.00 m²")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    run(&mut s, "bedit", json!({"name":"TAG"}));
+    let def = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "AREA")).unwrap().handle;
+    run(&mut s, "textedit", json!({"handle":def.hex(),"text":"GIA: 0.00 m²"}));
+    run(&mut s, "bsave", json!({}));
+    let host = s.state().unwrap().drawing().clone();
+    let EntityKind::Insert(stale) = &host.entity(t).unwrap().kind else { panic!("not a reference") };
+    assert_ne!(stale.attribs.iter().find(|a| a.tag == "AREA").unwrap().text.value, "GIA: 20.00 m²", "BSAVE leaves the labels for BCLOSE");
+    let (written, _) = cadcraft_engine::cmd::file::drawing_for_output(&s).unwrap();
+    let EntityKind::Insert(label) = &written.entity(t).unwrap().kind else { panic!("not a reference") };
+    let shown = label.attribs.iter().find(|a| a.tag == "AREA").unwrap().text.value.clone();
+    assert_eq!(shown, "GIA: 20.00 m²");
+    assert!(Arc::ptr_eq(&host, s.state().unwrap().drawing()), "the drawing open stays as it is");
+}
+
 /// A heading BSAVE put in the block, with the editor still open and a later edit BSAVE refuses: the
 /// labels the saved heading left out of date are brought up to date in the recovery file, so
 /// RECOVER keeps their links; only the labels the refused edit changes are held.

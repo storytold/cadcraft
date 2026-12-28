@@ -94,7 +94,7 @@ reached", malformed source is a reader error, and every built-in checks its argu
   vl-symbol-name vl-symbol-value vl-filename-base vl-filename-extension vl-filename-directory`
 - **Strings, more:** `vl-string-position vl-string-elt vl-string-mismatch`
 - **Numbers, more:** `boole`
-- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates)
+- **Geometry:** `polar distance angle inters trans` (`trans` between the WCS (0), the current UCS (1), display coordinates (2, 3: the WCS in a plan view) and an object's OCS (an entity name or an extrusion direction); `getpoint` and friends answer in the current UCS and `command` takes UCS points, while entity lists stay in world coordinates, except that a circle, arc, solid or trace in a tilted plane lists group 10 to 13 in that plane's own coordinates, with its normal in group 210 (an arc's groups 50 and 51 are angles in that plane too; one facing straight down also lists its centre, its normal and its angles that way, as a saved file has them))
 - **Curves:** `vlax-curve-getStartParam vlax-curve-getEndParam vlax-curve-getStartPoint
   vlax-curve-getEndPoint vlax-curve-getDistAtParam vlax-curve-getParamAtDist
   vlax-curve-getPointAtParam vlax-curve-getPointAtDist vlax-curve-getParamAtPoint
@@ -182,7 +182,11 @@ the list has, so call `entget` again before the next `entmod` of that hatch: giv
 once more, `entmod` draws the lines in it. A hatch's list doesn't hold the objects its loops
 were made from, so `entmod` keeps them while the list leaves the hatch associative (71), every
 loop with its outline and role (92) and the elevation it had; a list that changes any of those
-leaves the hatch not associative. A hatch made by `entmake` is not associative either. `(regapp "APP")` returns the name
+leaves the hatch not associative. A hatch made by `entmake` is not associative either. A
+multileader's list names no multileader style, text style or block and holds no attribute
+values, so `entmod` keeps the ones the multileader has; it answers nil when the list gives a
+handle for one (340, 341, 343 or 344) that `entget` did not, turns block content
+on (296), or leaves the context, a leader or a leader line unclosed (301, 303, 305). `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.

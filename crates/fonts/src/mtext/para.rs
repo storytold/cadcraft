@@ -256,6 +256,75 @@ impl ParaProps {
     }
 }
 
+/// The side characters of the `\p…;` codes in `contents`, read as [`ParaProps::apply`] reads
+/// them: where each is, the key of its item (`q`, `i`, `l` or `r`, not a right tab) and the rest
+/// of the item. For `q` the place is that of the alignment letter, otherwise that of the key.
+fn side_codes(contents: &str) -> Vec<(usize, char, &str)> {
+    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
+    let mut out = Vec::new();
+    for token in Tokens::new(contents, StackMode::Structured) {
+        let Token::Argument('p', arg) = token else { continue };
+        let trimmed = arg.trim();
+        let items = trimmed.strip_prefix('x').unwrap_or(trimmed);
+        let mut in_tabs = false;
+        for item in items.split(',').map(str::trim) {
+            let mut cs = item.chars();
+            let Some(key) = cs.next() else { continue };
+            let rest = cs.as_str();
+            if in_tabs {
+                if matches!(key, 'c' | 'r' | 'd') || key.is_ascii_digit() || (matches!(key, '.' | '-') && units(item).is_some()) {
+                    continue;
+                }
+                in_tabs = false;
+            }
+            // `item` borrows from `contents`, so this is its place there.
+            let at = (item.as_ptr() as usize).saturating_sub(contents.as_ptr() as usize);
+            match key {
+                'q' => out.push((at + 1, key, rest)),
+                'i' | 'l' | 'r' => out.push((at, key, rest)),
+                't' => in_tabs = true,
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// `contents` with justified and distributed paragraphs aligned left instead. Where that lays out
+/// the same, those paragraphs are drawn left-aligned.
+pub fn unjustified(contents: &str) -> String {
+    let mut out = contents.to_string();
+    for (at, key, rest) in side_codes(contents) {
+        if key == 'q' && rest.starts_with(['j', 'd']) {
+            out.replace_range(at..=at, "l");
+        }
+    }
+    out
+}
+
+/// `contents` for text whose lines are reversed: its paragraphs' left and right alignment swap,
+/// and so do their left and right indents unless a first-line indent is set, which has no
+/// right-hand counterpart. With `justified_left` (justified and distributed paragraphs are drawn
+/// left-aligned, see [`unjustified`]) those become right-aligned too.
+pub fn swap_paragraph_sides(contents: &str, justified_left: bool) -> String {
+    let codes = side_codes(contents);
+    let first_line = codes.iter().any(|&(_, key, rest)| key == 'i' && units(rest).is_some_and(|v| v != 0.0));
+    let mut out = contents.to_string();
+    // Every replacement is one ASCII character for another, so the places stay.
+    for (at, key, rest) in codes {
+        let to = match key {
+            'q' if rest.starts_with('l') => "r",
+            'q' if rest.starts_with('r') => "l",
+            'q' if justified_left && rest.starts_with(['j', 'd']) => "r",
+            'l' if !first_line => "r",
+            'r' if !first_line => "l",
+            _ => continue,
+        };
+        out.replace_range(at..=at, to);
+    }
+    out
+}
+
 /// The labels of a list's paragraphs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListStyle {
