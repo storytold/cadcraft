@@ -112,26 +112,39 @@ fn stretching_a_block_measures_ordinates_along_the_same_axes_as_scale_xy() {
 }
 
 #[test]
-fn exploding_a_block_with_zero_x_scale_keeps_the_x_ordinate_zero() {
-    let mut s = Session::new();
-    s.cmdline("dimordinate 3,7 x 3,10").unwrap();
-    s.execute("block", &json!({"name":"B","base":[0,0],"handles":all(&s),"keep":"delete"})).unwrap();
-    let ins = s.execute("insert", &json!({"name":"B","at":[0,0],"rotation":90})).unwrap();
-    // A file can carry a zero scale even though SCALE XY refuses it.
-    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
-    s.doc_mut()
-        .unwrap()
-        .modify_entity(h, |e| {
-            if let EntityKind::Insert(i) = &mut e.kind {
-                i.scale.x = 0.0;
-            }
-        })
-        .unwrap();
-    s.execute("explode", &json!({"handles":[ins["handle"]]})).unwrap();
-    let d = s.doc().unwrap();
-    let EntityKind::Dimension(dm) = &d.model.iter().next().unwrap().kind else { panic!() };
-    let value = cadcraft_engine::render::dimension_in(d, dm).measurement;
-    assert!(value.abs() < 1e-9, "{value}");
+fn exploding_a_block_keeps_the_ordinate_on_its_measured_axis() {
+    // At the SCALE XY limits a tiny turn becomes 45 degrees after stretching.
+    let tiny = 1e-12_f64.to_degrees();
+    for (turn, rotation, sx, sy, want) in [
+        (0., 90, 0., 1., 0.),
+        (90., 0, 1., 0., 0.),
+        (tiny, 0, 1e-6, 1e6, (3e-6 + 7e6) / 2f64.sqrt()),
+        // Files can exceed those limits without collapsing either axis.
+        (1e-15_f64.to_degrees(), 0, 1e-15, 1., 7. / 2f64.sqrt()),
+    ] {
+        let mut s = Session::new();
+        s.execute("ucs", &json!({"option":"z","angle":turn})).unwrap();
+        s.cmdline("dimordinate *3,7 x *3,10").unwrap();
+        s.execute("ucs", &json!({"option":"world"})).unwrap();
+        s.execute("block", &json!({"name":"B","base":[0,0],"handles":all(&s),"keep":"delete"})).unwrap();
+        let ins = s.execute("insert", &json!({"name":"B","at":[0,0],"rotation":rotation})).unwrap();
+        // A file can carry a zero scale even though SCALE XY refuses it.
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.scale.x = sx;
+                    i.scale.y = sy;
+                }
+            })
+            .unwrap();
+        s.execute("explode", &json!({"handles":[ins["handle"]]})).unwrap();
+        let d = s.doc().unwrap();
+        let EntityKind::Dimension(dm) = &d.model.iter().next().unwrap().kind else { panic!() };
+        let value = cadcraft_engine::render::dimension_in(d, dm).measurement;
+        assert!((value - want).abs() < 1e-9 * want.max(1.), "{turn}: {value} instead of {want}");
+    }
 }
 
 #[test]

@@ -37,10 +37,14 @@ impl DimKind {
             let y = m.apply_vec(x.perp());
             if m.is_mirroring() { y.perp() } else { -y.perp() }
         };
-        // A zero block scale can erase the measured axis. Use the surviving
-        // axis to recover the turn, or keep the original if both disappeared.
-        if transformed_x == Vec2::ZERO {
-            transformed_x = if *x_type { -m.apply_vec(x.perp()).perp() } else { m.apply_vec(x) };
+        // A zero block scale or edge-on projection can leave only trig roundoff.
+        // Compare with the other axis well below SCALE XY's minimum ratio (1e-6 / 1e6).
+        // Keep even shorter axes in nonsingular transforms from files.
+        if m.det() == 0.0 {
+            let fallback = if *x_type { -m.apply_vec(x.perp()).perp() } else { m.apply_vec(x) };
+            if transformed_x.len() <= 1e-14 * fallback.len() {
+                transformed_x = fallback;
+            }
         }
         if transformed_x != Vec2::ZERO {
             *rotation = transformed_x.angle();
