@@ -750,7 +750,7 @@ impl CadApp {
             }
             Ok(Some(path)) => {
                 if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
-                    && let Err(e) = self.make_active(doc, &path).and_then(|()| then(self, path))
+                    && let Err(e) = i18n::with_language(self.language(), || self.make_active(doc, &path).and_then(|()| then(self, path)))
                 {
                     self.set_status(e);
                 }
