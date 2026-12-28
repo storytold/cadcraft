@@ -252,26 +252,26 @@ fn snapshot(cur: &Drawing, other: &Drawing, c: &Comparison, folders: &Folders) -
     let (renames, blocks_left_out) = copy_blocks(&mut d, other, there.iter().map(|(e, _)| *e), folders.there.as_deref(), &mut tinted);
 
     // The other drawing's objects first, so this drawing's are drawn over them.
-    let (compared, compared_members) = add_group(&mut d, "COMPARE_COMPARED", &there, &renames, folders.there.as_deref(), &mut tinted, Source::Other);
-    let (current, current_members) = add_group(&mut d, "COMPARE_CURRENT", &here, &Renames::new(), folders.here.as_deref(), &mut tinted, Source::Cur);
+    let (compared, compared_members) = add_group(&mut d, "COMPARE_COMPARED", &there, Some((other, &renames)), folders.there.as_deref(), &mut tinted);
+    let (current, current_members) = add_group(&mut d, "COMPARE_CURRENT", &here, None, folders.here.as_deref(), &mut tinted);
     remap_xdata(&mut d, &compared_members, &current_members, &tinted);
     let uncolored = tinted.uncolored;
     Ok(Snapshot { drawing: d, current, compared, counts: (here.len(), there.len()), truncated: diff.truncated, blocks_left_out, uncolored })
 }
 
-/// Add copies of `objs` to model space with new handles, their block references renamed by
-/// `renames` and their files rebased on `folder`, each painted in its comparison color, and
+/// Add copies of `objs` to model space with new handles, block references from `other` renamed
+/// and files rebased on `folder`, each painted in its comparison color, and
 /// group them as `name` (or `name_2`… when that group name is taken). Returns the group's name
 /// and member handles.
 fn add_group(
     d: &mut Drawing,
     name: &str,
     objs: &[(&Entity, Color)],
-    renames: &Renames,
+    other: Option<(&Drawing, &Renames)>,
     folder: Option<&Path>,
     tinted: &mut Tinted,
-    source: Source,
 ) -> (String, Vec<Handle>) {
+    let source = if other.is_some() { Source::Other } else { Source::Cur };
     tinted.source = source;
     let mut members = Vec::new();
     let mut copies = Vec::new();
@@ -288,7 +288,9 @@ fn add_group(
         copies.push((e.handle, h));
         tinted.source_map_mut(source).insert(e.handle, h);
         rebase(&mut copy.kind, folder);
-        rename_refs(&mut copy.kind, renames);
+        if let Some((drawing, renames)) = other {
+            rename_refs(&mut copy.kind, drawing, renames);
+        }
         paint(d, &mut copy, *color, tinted, 0);
         d.model.push(copy);
         members.push(h);
@@ -414,10 +416,12 @@ fn each_ref(k: &mut EntityKind, mut f: impl FnMut(&mut String)) {
 }
 
 /// Point the block references of an object at the names its blocks were copied under.
-fn rename_refs(k: &mut EntityKind, renames: &Renames) {
+fn rename_refs(k: &mut EntityKind, other: &Drawing, renames: &Renames) {
     each_ref(k, |n| {
-        if let Some(new) = renames.get(&n.to_ascii_uppercase()) {
-            n.clone_from(new);
+        // Even a shared definition needs its own spelling: the same reference can resolve
+        // to a different block in the snapshot.
+        if let Some(b) = other.block(n) {
+            n.clone_from(renames.get(&b.name).unwrap_or(&b.name));
         }
     });
 }
@@ -441,8 +445,8 @@ struct BlockCopy {
 /// colors because the nesting or copy limit was reached.
 #[derive(Default)]
 struct Tinted {
-    /// (comparison tag, "block", "table style" or "dimension style", upper-case name) → the
-    /// copy's name.
+    /// Copies by comparison tag, kind and name (exact definition name for blocks, upper case
+    /// for table and dimension styles).
     names: HashMap<(&'static str, &'static str, String), String>,
     uncolored: bool,
     /// Objects copied into block definitions so far, counted against [`MAX_COPIED`].
@@ -687,11 +691,11 @@ fn without_color_codes(s: &str) -> String {
 /// (the reference keeps the original block) for an xref, a missing block, or past the nesting
 /// and copy limits.
 fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, depth: usize) -> Option<String> {
-    let key = (tag(color), "block", name.to_ascii_uppercase());
+    let b = d.block(name)?.clone();
+    let key = (tag(color), "block", b.name.clone());
     if let Some(n) = tinted.names.get(&key) {
         return Some(n.clone());
     }
-    let b = d.block(name)?.clone();
     if b.xref_path.is_some() {
         return None;
     }
@@ -745,11 +749,11 @@ fn tinted_block(d: &mut Drawing, name: &str, color: Color, tinted: &mut Tinted, 
     Some(new)
 }
 
-/// The name each block copied from the other drawing has in the snapshot, by its upper-case
-/// name there.
+/// Snapshot names by exact definition name in the other drawing. Resolve references with
+/// Drawing::block first so alternate spellings of one definition still share a copy.
 type Renames = HashMap<String, String>;
 
-/// The definitions [`pair`] went through, by upper-case name in this drawing and in the other, with
+/// The definitions [`pair`] went through, by definition name in this drawing and in the other, with
 /// the lowest nesting depth each was reached at.
 #[derive(Default)]
 struct Paired {
@@ -763,7 +767,7 @@ impl Paired {
     /// the other drawing, and one here can stand for several there.
     fn add(&mut self, here: &str, there: &str, depth: usize) -> bool {
         let lower = |names: &mut HashMap<String, usize>, name: &str| {
-            let at = names.entry(name.to_ascii_uppercase()).or_insert(usize::MAX);
+            let at = names.entry(name.to_owned()).or_insert(usize::MAX);
             let new = depth < *at;
             *at = depth.min(*at);
             new
@@ -798,10 +802,10 @@ fn same_objects_reordered(a: &Block, b: &Block) -> bool {
 fn pair(mine: &Drawing, theirs: &Drawing, shared: Vec<(String, String)>, paired: &mut Paired, tinted: &mut Tinted, links: &mut HashSet<Handle>) {
     let mut todo: Vec<(String, String, usize)> = shared.into_iter().map(|(here, there)| (here, there, 0)).collect();
     while let Some((here, there, depth)) = todo.pop() {
-        if depth >= MAX_BLOCK_DEPTH || !paired.add(&here, &there, depth) {
+        let (Some(a), Some(b)) = (mine.block(&here), theirs.block(&there)) else { continue };
+        if depth >= MAX_BLOCK_DEPTH || !paired.add(&a.name, &b.name, depth) {
             continue;
         }
-        let (Some(a), Some(b)) = (mine.block(&here), theirs.block(&there)) else { continue };
         let by_handle = same_objects_reordered(a, b);
         for (e, t) in a.entities.iter().zip(b.entities.iter()) {
             let e = if by_handle { a.entities.get(t.handle).unwrap_or(e) } else { e };
@@ -855,18 +859,18 @@ fn copy_blocks<'a>(
             && theirs.work < super::MAX_BLOCK_WORK
     };
     while let Some(n) = frontier.pop() {
-        let key = n.to_ascii_uppercase();
-        if seen.contains(&key) {
+        let Some(b) = other.block(&n) else { continue };
+        let n = &b.name;
+        if seen.contains(n) {
             continue;
         }
         if seen.len() >= MAX_BLOCKS {
-            left_out |= other.block(&n).is_some_and(|b| !same(&mut mine, &mut theirs, &n, b));
+            left_out |= !same(&mut mine, &mut theirs, n, b);
             continue;
         }
-        seen.insert(key);
-        let Some(b) = other.block(&n) else { continue };
-        if same(&mut mine, &mut theirs, &n, b) {
-            shared.push((n.clone(), n));
+        seen.insert(n.clone());
+        if same(&mut mine, &mut theirs, n, b) {
+            shared.push((n.clone(), n.clone()));
             continue;
         }
         if tinted.copied.saturating_add(b.entities.len()) > MAX_COPIED {
@@ -882,7 +886,7 @@ fn copy_blocks<'a>(
     pair(d, other, shared, &mut paired, tinted, &mut links);
     // A handle can also name an object of a definition that none of the copied objects refers to.
     let linked = other.blocks.iter().filter(|(n, b)| {
-        paired.there.get(&n.to_ascii_uppercase()) != Some(&0)
+        paired.there.get(*n) != Some(&0)
             && !from_xref(b)
             && b.entities.iter().any(|e| links.contains(&e.handle))
             && same(&mut mine, &mut theirs, n, b)
@@ -893,11 +897,15 @@ fn copy_blocks<'a>(
     let mut renames = Renames::new();
     let mut taken: HashSet<String> = d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
     let mut next = NextFree::default();
-    for b in needed.iter().filter(|b| d.block(&b.name).is_none()) {
-        taken.insert(b.name.to_ascii_uppercase());
-        renames.insert(b.name.to_ascii_uppercase(), b.name.clone());
+    for b in &needed {
+        if taken.insert(b.name.to_ascii_uppercase()) {
+            renames.insert(b.name.clone(), b.name.clone());
+        }
     }
-    for b in needed.iter().filter(|b| d.block(&b.name).is_some()) {
+    for b in &needed {
+        if renames.contains_key(&b.name) {
+            continue;
+        }
         let is_taken = |n: &str| taken.contains(&n.to_ascii_uppercase());
         let free = if b.anonymous {
             let prefix: String = b.name.chars().take_while(|c| *c == '*' || c.is_ascii_alphabetic()).collect();
@@ -906,17 +914,17 @@ fn copy_blocks<'a>(
             next.find("block", &b.name, taken.len(), |i| suffixed(&b.name, i), is_taken)
         };
         taken.insert(free.to_ascii_uppercase());
-        renames.insert(b.name.to_ascii_uppercase(), free);
+        renames.insert(b.name.clone(), free);
     }
     for b in needed {
-        let Some(name) = renames.get(&b.name.to_ascii_uppercase()).cloned() else { continue };
+        let Some(name) = renames.get(&b.name).cloned() else { continue };
         let mut copy = Block { name: name.clone(), entities: EntityStore::new(), ..(*b).clone() };
         let mut objects = HashMap::new();
         for e in b.entities.iter() {
             let h = d.new_handle();
             let mut copied = Entity { handle: h, ..(**e).clone() };
             detach(&mut copied.kind);
-            rename_refs(&mut copied.kind, &renames);
+            rename_refs(&mut copied.kind, other, &renames);
             copy.entities.push(copied);
             objects.insert(e.handle, h);
             tinted.theirs.insert(h, vec![e.clone()]);

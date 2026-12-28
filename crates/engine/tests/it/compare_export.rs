@@ -1387,3 +1387,62 @@ fn a_compared_layout_renamed_in_the_other_drawing_is_shown_as_it_was() {
     assert_eq!(r["counts"]["compared"], 1, "{r}");
     assert!(r["message"].as_str().unwrap().contains("layout"), "{r}");
 }
+
+#[test]
+fn links_into_shared_blocks_distinguish_names_that_differ_only_in_case() {
+    let mut cur = Drawing::new_metric();
+    let targets = ["DOOR", "Door"].map(|name| {
+        let mut b = Block::new(name);
+        let h = cur.new_handle();
+        b.entities.push(Entity::new(h, line(3.0)));
+        cur.blocks.insert(name.into(), Arc::new(b));
+        h
+    });
+    let mut other = cur.clone();
+    let xdata = app_xdata("APP", "doors", &targets);
+    other.add(&Space::Model, Common { xdata, ..Common::default() }, line(30.0)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    assert_eq!(xdata_handles(&theirs[0], "APP"), targets);
+}
+
+/// Each reference links to the line it displays, whether the snapshot shares the definition
+/// with this drawing or copies it under a free name.
+#[test]
+fn links_into_inserted_blocks_follow_the_exact_definition() {
+    for shared in [true, false] {
+        let mut cur = Drawing::new_metric();
+        let mut other = Drawing::new_metric();
+        // In the other drawing "door" resolves to DOOR. Here it would find the empty block.
+        cur.blocks.insert("door".into(), Arc::new(Block::new("door")));
+        let parts = [("DOOR", "door", 3.0), ("Door", "Door", 4.0)];
+        for (name, reference, x) in parts {
+            let mut here = Block::new(name);
+            here.entities.push(Entity::new(cur.new_handle(), line(if shared { x } else { x + 1.0 })));
+            cur.blocks.insert(name.into(), Arc::new(here));
+            let mut there = Block::new(name);
+            let h = other.new_handle();
+            there.entities.push(Entity::new(h, line(x)));
+            other.blocks.insert(name.into(), Arc::new(there));
+            let xdata = app_xdata("APP", "line", &[h]);
+            other.add(&Space::Model, Common { xdata, ..Common::default() }, EntityKind::Insert(insert(reference))).unwrap();
+        }
+        let mut s = Session::empty();
+        s.open_drawing(other, "Other.dxf", None);
+        s.open_drawing(cur, "Cur.dxf", None);
+        s.execute("compare", &json!({ "document": 0 })).unwrap();
+        let r = s.execute("compareexport", &json!({})).unwrap();
+        let theirs = members(&s, r["compared"].as_str().unwrap());
+        assert_eq!(theirs.len(), parts.len());
+        for (e, (_, _, x)) in theirs.iter().zip(parts) {
+            let EntityKind::Insert(i) = &e.kind else { panic!("expected an insert") };
+            let b = s.doc().unwrap().block(&i.block).unwrap();
+            assert_eq!(ends(&s, &i.block), [x]);
+            assert_eq!(xdata_handles(e, "APP"), [b.entities.iter().next().unwrap().handle]);
+        }
+    }
+}
