@@ -1135,7 +1135,14 @@ fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, tone: cadcraft_render:
     if let Some(existing) = cache.get(&key) {
         return existing.clone();
     }
-    let img = if let Some(png) = encode_png(r, tone)
+    // The kept JPEG has the pixels as attached: not for an image whose brightness or contrast is adjusted.
+    let img = if tone == cadcraft_render::Tone::default()
+        && let Some(jpeg) = r.jpeg()
+        && let Ok(kimg) = KrillaImage::from_jpeg(jpeg.to_vec().into(), true)
+        && kimg.size() == (r.width(), r.height())
+    {
+        kimg
+    } else if let Some(png) = encode_png(r, tone)
         && let Ok(kimg) = KrillaImage::from_png(png.into(), true)
     {
         kimg
