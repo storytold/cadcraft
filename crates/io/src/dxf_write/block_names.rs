@@ -65,6 +65,23 @@ pub(super) fn renames(d: &Drawing) -> BTreeMap<String, String> {
     for e in stores.flat_map(|s| s.iter()) {
         repointed(&e.kind, &note);
     }
+    // The arrowheads of the styles and the header, and the blocks of the arrays: `apart` repoints
+    // these too.
+    for style in &d.dim_styles {
+        for arrow in [&style.arrow_block, &style.arrow_block1, &style.arrow_block2, &style.leader_arrow_block] {
+            note(arrow.trim());
+        }
+    }
+    for var in ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
+        if let Some(name) = d.header.get(var).and_then(|v| v.as_str()) {
+            note(name.trim());
+        }
+    }
+    for array in d.blocks.values().filter_map(|b| b.array.as_ref()) {
+        for name in std::iter::once(&array.source).chain(array.replaced.iter().map(|r| &r.block)) {
+            note(name.trim());
+        }
+    }
     taken.extend(named.into_inner());
     // The next number to try per base: the ones below it are taken, so many names of one base
     // cost one search between them.

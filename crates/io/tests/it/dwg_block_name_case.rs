@@ -184,6 +184,31 @@ fn a_standard_arrowhead_is_still_the_same_arrowhead_under_its_new_name() -> Test
     Ok(())
 }
 
+/// The arrowheads of a style and of the header, and the blocks of an array, can name a block that is
+/// not there too: the new name is none of those.
+#[test]
+fn the_new_name_is_not_one_a_style_a_header_or_an_array_waits_for() -> TestResult {
+    let mut d = siblings();
+    d.dim_styles.push(DimStyle { name: "ARROWS".into(), arrow_block: "tag_2".into(), ..DimStyle::default() });
+    d.header.set_str("DIMBLK1", "tag_3");
+    let array = ArrayParams {
+        source: "tag_4".into(),
+        kind: ArrayKind::Rect(RectArray { cols: 3, rows: 1, col_spacing: 20.0, row_spacing: 0.0, axis_angle: 0.0, row_elevation: 0.0 }),
+        levels: 1,
+        level_spacing: 0.0,
+        replaced: vec![ReplacedItem { i: 1, j: 0, level: 0, block: "tag_5".into() }],
+        editing: None,
+    };
+    define(&mut d, "*U9", []);
+    d.blocks.get_mut("*U9").map(Arc::make_mut).ok_or("no array")?.array = Some(array);
+    let back = through_dwg(&d, Version::R2018)?;
+    assert_eq!(drawn(&back, "tag_6"), "circle", "{:?}", back.blocks.keys());
+    let style = back.dim_style("ARROWS").ok_or("no style")?;
+    assert_eq!(drawn(&back, &style.arrow_block), "neither");
+    assert_eq!(drawn(&back, &back.header.str("DIMBLK1", "")), "neither");
+    Ok(())
+}
+
 #[test]
 fn the_new_name_is_free_and_noted() -> TestResult {
     let mut d = siblings();
