@@ -67,7 +67,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &MLine, rgb: Ink, 
 
 #[allow(clippy::too_many_arguments)]
 fn stroke(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, lt: Option<&cadcraft_doc::Linetype>, scale: f64, min: f64, pts: &[Vec2]) {
-    match lt.filter(|_| b.opts.linetypes) {
+    match lt.filter(|lt| b.opts.linetypes && !cadcraft_doc::library::is_soft_insulation(lt)) {
         Some(lt) => {
             for dash in linetype::apply(pts, lt, scale, min, b) {
                 match dash.as_slice() {

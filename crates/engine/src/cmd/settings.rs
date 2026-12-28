@@ -207,6 +207,8 @@ impl Interactive for SetvarM {
             None => Prompt::new("Enter variable name", accept).kw(&["?"]),
             Some(n) => {
                 let p = Prompt::new(format!("Enter new value for {n}"), accept);
+                // Only a layer's name: a quote is a value of its own elsewhere (`"` for inches in DIMPOST).
+                let p = if n == "CLAYER" { p.quoted_names() } else { p };
                 match crate::sysvars::get(s, n) {
                     Some(v) => p.default(show_value(&v)),
                     None => p,
@@ -241,6 +243,12 @@ impl Interactive for SetvarM {
                         Ok(Step::Continue)
                     }
                 }
+            }
+            // Quotes that hold no name (`""`) arrive as typed. The variable would take them as the
+            // current layer's name.
+            (Some(n), Input::Text(t)) if n == "CLAYER" && t.contains('"') => {
+                s.echo("A layer name cannot contain a quotation mark.");
+                Ok(Step::Continue)
             }
             (Some(n), Input::Text(t)) => match crate::sysvars::set(s, &n, &crate::sysvars::typed_value(&n, t)) {
                 Ok(()) => {

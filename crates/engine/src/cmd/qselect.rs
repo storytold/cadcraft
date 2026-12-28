@@ -233,7 +233,7 @@ fn type_matches(e: &Entity, ty: Option<&str>) -> bool {
     }
 }
 
-/// The candidate objects: the whole edit space (without proxies, which no selection takes in), or
+/// The candidate objects: the whole edit space (without proxies and a layout's own viewport, which no selection takes in), or
 /// the current selection.
 fn candidates(s: &Session, p: &Value) -> Result<Vec<Handle>> {
     let apply = str_param(p, "applyTo").unwrap_or("drawing").to_ascii_lowercase();
@@ -243,7 +243,13 @@ fn candidates(s: &Session, p: &Value) -> Result<Vec<Handle>> {
     let space = s.space();
     Ok(s.doc()?
         .space(&space)
-        .map(|st| st.iter().take(MAX_SCAN).filter(|e| !crate::select::kept_as_read(&e.kind)).map(|e| e.handle).collect())
+        .map(|st| {
+            st.iter()
+                .take(MAX_SCAN)
+                .filter(|e| !crate::select::kept_as_read(&e.kind) && !crate::select::is_sheet_viewport(&space, e))
+                .map(|e| e.handle)
+                .collect()
+        })
         .unwrap_or_default())
 }
 

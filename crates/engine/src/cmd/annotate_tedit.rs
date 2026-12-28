@@ -6,6 +6,7 @@ use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 use super::{dims_of, run_dimtedit, v3};
+use crate::cmd::props::LeftOut;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 #[derive(Default)]
@@ -25,7 +26,10 @@ impl TEditM {
         if let Some(o) = p.as_object_mut() {
             o.insert("handles".into(), json!([h.hex()]));
         }
-        run_dimtedit(s, &p)?;
+        let r = run_dimtedit(s, &p)?;
+        if let Some(m) = r.get("message").and_then(Value::as_str) {
+            s.echo(m.to_string());
+        }
         Ok(Step::Done)
     }
 }
@@ -39,7 +43,12 @@ impl Interactive for TEditM {
         if s.settings.pickfirst
             && let [h] = dims_of(s, &s.selection())[..]
         {
-            self.dim = Some(h);
+            // One that may not be changed is refused here, before a location is asked for that
+            // would change nothing: the command says why and asks for another.
+            match LeftOut::refuse(s, h) {
+                Ok(()) => self.dim = Some(h),
+                Err(e) => s.echo(e.to_string()),
+            }
         }
         Ok(Step::Continue)
     }
@@ -57,7 +66,10 @@ impl Interactive for TEditM {
             return Ok(match i {
                 Input::Pick(hs) => {
                     match dims_of(s, &hs).first() {
-                        Some(h) => self.dim = Some(*h),
+                        Some(h) => {
+                            LeftOut::refuse(s, *h)?;
+                            self.dim = Some(*h);
+                        }
                         None if hs.is_empty() => {}
                         None => s.echo("Object selected is not a dimension."),
                     }
