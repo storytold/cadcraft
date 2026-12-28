@@ -633,3 +633,48 @@ fn the_first_picture_decides_also_when_it_lands_where_the_drag_says() {
         assert!(ends(&s, h).1.near(at(first), 1e-9), "{:?}", ends(&s, h).1);
     }
 }
+
+/// The drag brings a segment's end onto the next vertex, so the segment after it has no length and no middle grip any more.
+/// The dragged vertex still ends where it was sent.
+#[test]
+fn a_dragged_vertex_goes_where_it_was_sent_when_the_next_segment_collapses() {
+    for grips in [[1, 0], [0, 1]] {
+        let mut d = Drawing::new_imperial();
+        let path = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)];
+        let poly = d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(polyline(&path))).unwrap();
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let hot = grips.map(|g| json!([poly.hex(), g]));
+        s.execute("grip.stretch", &json!({ "grips": hot, "delta": [0, 10], "handles": [poly.hex()] })).unwrap();
+        let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(poly).unwrap().kind else { panic!("a polyline") };
+        assert!(p.vertices[0].p.near(Vec2::new(0.0, 10.0), 1e-9), "{grips:?}: {:?}", p.vertices);
+    }
+}
+
+/// One picture lands exactly where the drag says with a line's end on its corner, and another one takes the line by its
+/// middle to a different place: the end still finishes on the first picture's corner.
+#[test]
+fn a_line_end_stays_on_its_picture_when_another_picture_takes_the_middle() {
+    for reversed in [false, true] {
+        let mut d = Drawing::new_imperial();
+        let l = line(&mut d, Vec2::ZERO, Vec2::new(10.0, 0.0));
+        let mut picture = |x: f64, size: Vec2| {
+            let mut k = image();
+            let EntityKind::Image(i) = &mut k else { unreachable!() };
+            (i.insert, i.size) = (Vec3::new(x, 0.0, 0.0), size);
+            d.add(&Space::Model, Common::default(), k).unwrap()
+        };
+        let (square, wide) = (picture(10.0, Vec2::new(2.0, 2.0)), picture(5.0, Vec2::new(2.0, 1.0)));
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let mut grips = vec![json!([square.hex(), 0]), json!([wide.hex(), 0]), json!([l.hex(), 1]), json!([l.hex(), 2])];
+        if reversed {
+            grips.reverse();
+        }
+        let handles = [l, square, wide].map(|h| h.hex());
+        s.execute("grip.stretch", &json!({ "grips": grips, "delta": [2, 2], "handles": handles })).unwrap();
+        let corner = corners(&s.doc().unwrap().entity(square).unwrap().kind)[0];
+        assert!(corner.near(Vec2::new(12.0, 2.0), 1e-9), "{corner:?}");
+        assert!(ends(&s, l).1.near(corner, 1e-9), "reversed {reversed}: {:?} / {corner:?}", ends(&s, l).1);
+    }
+}

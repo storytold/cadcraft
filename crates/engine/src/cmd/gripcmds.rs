@@ -301,12 +301,16 @@ type Target = (Handle, usize, Vec2);
 fn carried_along(d: &Drawing, &(h, j, _): &Target, delta: Vec2, view: Option<f64>) -> usize {
     let Some(e) = d.entity(h).filter(|e| !e.kind.is_picture()) else { return 0 };
     let old = shown_grips(d, e, view);
-    let Some(new) = old.get(j).and_then(|g| stretch_shown(d, e, j, *g + delta, view)) else { return 0 };
-    let new = shown_grips(d, &new, view);
-    if old.len() != new.len() {
-        return 0;
+    // A drag that takes the length from a polyline's segment takes its middle grip as well. A segment on either side of
+    // the moved part does so at one distance only, so one of these three keeps all the grips.
+    for by in [delta, delta * 0.5, delta * -0.5] {
+        let Some(new) = old.get(j).and_then(|g| stretch_shown(d, e, j, *g + by, view)) else { continue };
+        let new = shown_grips(d, &new, view);
+        if old.len() == new.len() {
+            return old.iter().zip(&new).filter(|(a, b)| b.near(**a + by, 1e-9 * (1.0 + b.len()))).count();
+        }
     }
-    old.iter().zip(&new).filter(|(a, b)| b.near(**a + delta, 1e-9 * (1.0 + b.len()))).count()
+    0
 }
 
 /// `targets` with those first whose grip takes the most of its object along: done after a grip that shapes the object,
@@ -369,15 +373,15 @@ fn follow_pictures(
     let view = s.anno_view();
     let rest: Vec<Target> = rest.iter().filter_map(|&(o, j)| Some((o, j, *shown_own_grips(d, d.entity(o)?, view).get(j)?))).collect();
     let mut targets: Vec<Target> = Vec::new();
-    // The grips a picture has decided: also one whose picture landed where the drag says, which needs no other edit.
+    // The first picture at a grip decides, also one that landed where the drag says: another picture can still take the
+    // object along by another grip.
     let mut decided = std::collections::HashSet::new();
     for &(h, i) in pictures {
         let Some(from) = d.entity(h).and_then(|e| shown_grips(d, e, view).get(i).copied()) else { continue };
         let Some(to) = out.iter().find(|(x, _)| *x == h).and_then(|(_, n)| shown_grips(d, n, view).get(i).copied()) else { continue };
         let tol = 1e-9 * (1.0 + from.len());
-        let lands = to.near(from + delta, tol);
         for &(o, j, at) in &rest {
-            if at.near(from, tol) && decided.insert((o, j)) && !lands {
+            if at.near(from, tol) && decided.insert((o, j)) {
                 targets.push((o, j, to));
             }
         }
