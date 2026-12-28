@@ -9,7 +9,7 @@
 # " or [" starts with an invisible U+200E LEFT-TO-RIGHT MARK, which keeps the bracket beside the options after it.
 # "Part of a name, or a pattern such as A-*" ends with the same mark, so that the pattern is not shown as *-A.
 # {path} in the message about a file name that a drawing can't store is wrapped in U+2066 LEFT-TO-RIGHT ISOLATE and
-# U+2069, so that a space or a sign at either end of the path is shown at that end.
+# U+2069, with U+200E after it, so that a space or a sign at either end of the path is shown at that end.
 # Command IDs, typed keywords, technology/product names and user data stay unchanged.
 	  Cancel  	  إلغاء  
 	  OK  	  موافق  
@@ -2977,7 +2977,7 @@ menu	View	عرض
 	{n} sheets	عدد الأوراق: {n}
 	{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):	عدد الأوراق في ملف PDF واحد: {n}، ولكل ورقة إعداد صفحة خاص بها (يمكن تغييره في مدير إعداد الصفحة):
 	{objects} written to "{path}".	تمت الكتابة إلى "{path}" ({objects}).
-	{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first.	لا يمكن تخزين اسم هذا الملف في الرسم. أزل أولاً الشرطة المائلة العكسية (\) من الاسم، أو المسافة أو علامة الاقتباس (") من أوله أو آخره. الملف: ⁦{path}⁩
+	{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first.	لا يمكن تخزين اسم هذا الملف في الرسم. أزل أولاً الشرطة المائلة العكسية (\) من الاسم، أو المسافة أو علامة الاقتباس (") من أوله أو آخره. الملف: ⁦{path}‎⁩
 	{property}: that value can't be used here.	{property}: لا يمكن استخدام هذه القيمة هنا.
 	{selected}/{total} selected	المحددة: {selected}/{total}
 	{sheet} (exports only this sheet)	{sheet} (تُصدَّر هذه الورقة فقط)
