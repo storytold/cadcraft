@@ -400,7 +400,12 @@ pub(super) fn entity_with_table_budget(
                 3 => DimKind::Diameter,
                 4 => DimKind::Radius,
                 5 => DimKind::Angular3P,
-                6 => DimKind::Ordinate { x_type: t.i(70).unwrap_or(0) & 64 != 0 },
+                // Group 51 is minus the angle from the OCS X axis to the UCS X axis.
+                6 => {
+                    let x_axis = Vec2::from_angle(-t.fd(51, 0.0).to_radians()).to3(0.0);
+                    let x_axis = if c.extrusion.z < 0.0 { ocs(&c, x_axis) } else { x_axis };
+                    DimKind::Ordinate { x_type: t.i(70).unwrap_or(0) & 64 != 0, rotation: cadcraft_geom::norm_angle(x_axis.xy().angle()) }
+                }
                 8 => DimKind::ArcLength,
                 _ => DimKind::Aligned,
             };

@@ -15,8 +15,12 @@ pub enum DimKind {
     Angular3P,
     Diameter,
     Radius,
+    /// The distance of `p13` from the datum `defpt` along the X axis (`x_type`) or the Y axis of
+    /// the UCS it was placed in, whose X axis runs at `rotation` (radians) in the world.
     Ordinate {
         x_type: bool,
+        #[serde(default)]
+        rotation: f64,
     },
     ArcLength,
 }

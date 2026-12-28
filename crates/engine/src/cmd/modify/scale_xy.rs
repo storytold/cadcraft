@@ -108,6 +108,11 @@ fn scaled(d: &Drawing, mut kind: EntityKind, paper: bool, m: &Mat3, ucs_angle: f
             if let DimKind::Linear { rotation } = &mut dm.kind {
                 *rotation = m.apply_vec(Vec2::from_angle(*rotation)).angle();
             }
+            if let DimKind::Ordinate { x_type, rotation } = &mut dm.kind {
+                // The axis it measures along; the other one stays square to it.
+                let quarter = if *x_type { 0.0 } else { std::f64::consts::FRAC_PI_2 };
+                *rotation = cadcraft_geom::norm_angle(m.apply_vec(Vec2::from_angle(*rotation + quarter)).angle() - quarter);
+            }
             dm.block = None;
             crate::assoc::remeasure(dm, d, paper);
         }
