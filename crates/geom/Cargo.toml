@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+craft-dxf = { workspace = true }
 serde = { workspace = true }
 
 # Analytic curves/surfaces and boundary topology (Apache-2.0).

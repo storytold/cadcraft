@@ -1,6 +1,6 @@
 # 3D modeling
 
-> **Last updated:** 2026-10-31 · **Change:** major (exact geometry, editing, 3D input/view controls and exchange) · **Target:** Autodesk AutoCAD 2027
+> **Last updated:** 2026-12-28 · **Change:** major (exact geometry, editing, 3D input/view controls and exchange) · **Target:** Autodesk AutoCAD 2027
 
 CADCraft combines persisted exact boundary geometry with grouped triangle display meshes.
 All operations run through engine commands, shared by the native app, command line, control
@@ -59,7 +59,7 @@ Coordinates are drawing units and angles are degrees. JSON points use world coor
 | `move3d` | `{handles?,offset:[dx,dy,dz]}` or `{handles?,from,to}` | objects, base, second point |
 | `rotate3d` | `{handles?,angle,axis?:"x"\|"y"\|"z"\|[point,point],base?}` | objects, axis, base, angle |
 | `scale3d` | `{handles?,factors:[sx,sy,sz],base?,tolerance?}` | current selection / JSON |
-| `ucs` | `{action:world\|previous\|set\|save\|named,origin?,xAxis?,yAxis?,name?}` | World, Previous, Origin, 3point, Named, Save |
+| `ucs3d` | `{action:world\|previous\|set\|save\|named,origin?,xAxis?,yAxis?,name?,replace?}` | World, Previous, Origin, 3point, Named, Save |
 | `view3d` | `{preset?\|azimuth?,elevation?,projection?,style?,...}` | standard view keyword |
 | `3dorbit` | `{azimuth?,elevation?,stop?}` | primary-button orbit drag |
 | `plan` | `{}` | return to 2D |
@@ -114,8 +114,9 @@ of 256 million classifications and a 65,536-piece cap bound the time and size of
 3D prompts accept absolute `x,y,z` and relative `@dx,dy,dz` in the active UCS. JSON points always
 remain world-space. Pointer picks intersect a view ray with the UCS plane; parallel rays are
 refused rather than dropping elevation. Endpoint, midpoint, face-center and nearest 3D snaps
-retain world Z. UCS supports an orthonormal frame, previous/world frames and named frames stored
-in the drawing's UCS table. Ordinary 2D prompts keep their existing plane behavior.
+retain world Z. UCS3D sets any orthonormal frame, tilted ones included; it shares the current UCS,
+Previous and the named UCSs with UCS, which keeps to the XY plane. While the UCS is tilted,
+ordinary 2D prompts read their points in the World UCS and say so.
 
 Drag the ViewCube to orbit, including from plan view. Drag its compass to rotate around the
 vertical axis. Faces, edges and corners snap the camera; Home selects SE isometric. Navigation
@@ -181,6 +182,7 @@ implemented. These limits are independent of the new exact geometry and editing 
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-28 | minor | Merged with v0.22.1: the tilted-frame UCS command is UCS3D, on the drawing's own current UCS; the UCS icon shows the axes in 3D views |
 | 2026-11-01 | patch | Boolean robustness notes; edge-touching unions refused with a reason; box-minus-cylinder, degenerate extrusion and save/reopen tests |
 | 2026-10-31 | minor | Review fixes: corner-preserving loft resampling, mesh-only fallback past exact limits, stale-record 3D transforms, IMPORT keeps groups/exact solids, IGES global/record/list correctness, glTF tree check, STL attributes, 3MF colours/welding, layout-tab 3D gating, MCP annotations |
 | 2026-10-31 | minor | Integrated with upstream v0.15.1; development update opt-out; profile, exchange and perspective-picking regressions |

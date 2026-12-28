@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod bool2d;
 mod bounds;
 pub mod brep;
 mod curve;
@@ -16,6 +17,7 @@ mod mat;
 mod mesh;
 mod mesh_boolean;
 pub mod mesh_slice;
+mod mtext_text;
 mod nurbs;
 pub mod region;
 mod spline;
@@ -24,15 +26,16 @@ mod vec;
 
 pub use bounds::Bounds2;
 pub use curve::{
-    Arc, Circle, Ellipse, Line, MAX_TESSELLATED_POINTS, PolyVertex, Polyline, Segment, arc_to_bulge, bulge_to_arc, point_in_polygon,
+    Arc, Circle, Ellipse, Line, LoopMoments, MAX_TESSELLATED_POINTS, PolyVertex, Polyline, Segment, arc_to_bulge, bulge_to_arc, point_in_polygon,
     polygon_centroid, shoelace,
 };
 pub use fillet::{CornerFit, TanCurve, tangent_circles};
 pub use intersect::{circle_circle, intersect_ext, intersect_segments, line_circle, line_line, line_line_infinite};
 pub use mat::{Mat3, Mat4};
 pub use mesh::{Mesh3, MeshError};
+pub use mtext_text::{MTextSetting, MTextSize, is_blank_mtext, is_wide, mtext_size, plain_mtext, wrap_advance};
 pub use spline::{MAX_DEGREE as MAX_SPLINE_DEGREE, Spline};
-pub use spline_fit::{FitOptions, KnotParam};
+pub use spline_fit::{FitOptions, KnotParam, MAX_INTERP_POINTS};
 pub use vec::{Vec2, Vec3};
 
 /// Geometric tolerance for coincidence tests in drawing units.
@@ -50,9 +53,10 @@ pub fn norm_angle(a: f64) -> f64 {
 }
 
 /// Counter-clockwise sweep from `start` to `end`, in `(0, 2π]`.
+/// Only (numerically) equal angles give a full turn; tiny genuine sweeps are kept.
 pub fn ccw_sweep(start: f64, end: f64) -> f64 {
     let s = norm_angle(end - start);
-    if s <= EPS { TAU } else { s }
+    if s <= 1e-14 { TAU } else { s }
 }
 
 /// True when angle `a` lies on the CCW sweep from `start` to `end` (inclusive, with tolerance).

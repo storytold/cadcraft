@@ -26,7 +26,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("slice_solid", "slice"),
     ("section_solid", "section"),
     ("scale_solid", "scale3d"),
-    ("set_ucs", "ucs"),
+    ("set_ucs", "ucs3d"),
     ("export_model", "export"),
     ("undo_edit", "undo"),
     ("redo_edit", "redo"),
@@ -56,7 +56,7 @@ pub(super) fn definitions() -> Vec<Value> {
             "shell" => {properties=json!({"handles":handles,"thickness":number,"openTop":{"type":"boolean"},"tolerance":{"type":"number","minimum":0.00001}});required=vec!["handles","thickness"]; "Hollow a straight convex polygonal exact prism with constant normal wall thickness; opens its upper face by default."}
             "slice"|"section" => {properties=json!({"handles":handles,"origin":point,"normal":point,"keep":{"type":"string","enum":["positive","negative","both"]}});required=vec!["handles","origin","normal"]; "Intersect grouped solids with a world-space plane. Slice replaces them with capped solid halves; section adds closed XYZ contours. Mesh intersection follows display tessellation."}
             "scale3d" => {properties=json!({"handles":handles,"factors":point,"base":point,"tolerance":{"type":"number","minimum":0.00001}});required=vec!["handles","factors"]; "Scale exact curves and surfaces by positive XYZ factors about a base point; topology ids stay stable."}
-            "ucs" => {properties=json!({"action":{"type":"string","enum":["world","previous","set","save","named"]},"origin":point,"xAxis":point,"yAxis":point,"name":{"type":"string"}});required=vec!["action"]; "Define, save or restore an orthonormal user coordinate system. Interactive typed XYZ coordinates are interpreted in that frame; JSON geometry remains world-space."}
+            "ucs3d" => {properties=json!({"action":{"type":"string","enum":["world","previous","set","save","named"]},"origin":point,"xAxis":point,"yAxis":point,"name":{"type":"string"},"replace":{"type":"boolean"}});required=vec!["action"]; "Define, save or restore an orthonormal user coordinate system, tilted ones included; saving over an existing name needs replace:true. Interactive typed XYZ coordinates are interpreted in that frame; JSON geometry remains world-space."}
             "export" => {properties=json!({"path":{"type":"string"},"format":{"type":"string","enum":["dxf","dwg","svg","png","pdf","obj","stl","gltf","glb","3mf","step","stp","iges","igs"]}}); "Export by filename extension or format (returns base64 data when path is omitted). Does not rename the drawing or mark it saved."}
             "undo"|"redo" => "Undo or redo one engine edit. Returns the affected command labels.",
             _ => {properties=json!({"params":{"type":"object"}});required=vec!["params"]; "Build a solid from profiles. Parameters follow the corresponding engine command; use list_commands to discover its full contract."}

@@ -11,7 +11,9 @@ fn app() -> CadApp {
     CadApp::new(Session::new(), Services::default())
 }
 
-/// One frame of the whole app with `events`; `look` reads the frame's input after `logic`.
+/// One frame of the whole app with `events`, with the frame input the shells give the runtime; `look` reads the
+/// frame's input after `logic` in the frame's first pass, the one that carries the input (a pass after a discard has
+/// none).
 fn frame<R>(
     app: &mut CadApp,
     ctx: &egui::Context,
@@ -20,11 +22,14 @@ fn frame<R>(
 ) -> (R, Vec<egui::epaint::ClippedShape>) {
     let raw =
         egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), events, ..Default::default() };
+    app.before_input(ctx);
     let mut seen = None;
     let mut out = ctx.run_ui(raw, |ui| {
         app.logic(ui.ctx());
         app.ui(ui);
-        seen = Some(look(ui.ctx()));
+        if ui.ctx().current_pass_index() == 0 {
+            seen = Some(look(ui.ctx()));
+        }
     });
     out.textures_delta.clear(); // no renderer here
     (seen.unwrap(), out.shapes)
@@ -46,6 +51,7 @@ fn opacity_of(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<u8> {
 fn about_fade(app: &mut CadApp) -> (u8, u8) {
     const TEXT: &str = "clean-room CAD application";
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     frame(app, &ctx, Vec::new(), |_| ()); // the app itself, before the dialog opens
     app.start("ui.dialog.about");
     let mut first = None;
@@ -84,6 +90,7 @@ fn dialogs_fade_in_only_while_animation_effects_show() {
 fn the_system_choice_follows_the_os_live() {
     let mut a = app();
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let animated = egui::Style::default().animation_time;
     assert_eq!(a.ui.animations, AnimationPref::System, "the default");
     for (system, time) in [(Some(false), 0.0), (Some(true), animated), (None, animated), (Some(false), 0.0)] {
@@ -110,10 +117,12 @@ fn wheel_scrolling_glides_only_while_animation_effects_show() {
     let scroll = |ctx: &egui::Context| ctx.input(|i| i.smooth_scroll_delta.y);
 
     let (mut a, ctx) = (app(), egui::Context::default());
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let (first, _) = frame(&mut a, &ctx, notches(), scroll);
     assert!(first < 0.0 && first > -3.0 * line, "egui spreads the notches over several frames: {first}");
 
     let (mut a, ctx) = (app(), egui::Context::default());
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     a.system_animations = Some(false);
     assert_eq!(frame(&mut a, &ctx, notches(), scroll).0, -3.0 * line, "all of it in the frame it arrives");
     assert_eq!(frame(&mut a, &ctx, Vec::new(), scroll).0, 0.0, "and nothing afterwards");
@@ -123,6 +132,7 @@ fn wheel_scrolling_glides_only_while_animation_effects_show() {
 /// area with `modifiers` held: the view height before over the height after each of 40 frames.
 fn wheel_zoom(app: &mut CadApp, modifiers: egui::Modifiers) -> Vec<f64> {
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let height = |app: &CadApp| app.session.state().map(|s| s.view().height).unwrap();
     frame(app, &ctx, Vec::new(), |_| ());
     let over = app.canvas.rect.unwrap().center();
@@ -156,7 +166,8 @@ fn zooming_the_drawing_with_the_wheel_never_glides_with_animation_effects_off() 
         a.system_animations = system;
         let notch = a.session.wheel_zoom_factor(f64::from(o.line_scroll_speed));
         let zoom = wheel_zoom(&mut a, egui::Modifiers::NONE);
-        assert!(notch > 1.0 && zoom.iter().all(|z| (z - notch).abs() < 1e-9), "{system:?}: {zoom:?}");
+        // It is a notch to the engine too: ZOOMFACTOR percent, 60 by default.
+        assert!((notch - 1.6).abs() < 1e-9 && zoom.iter().all(|z| (z - notch).abs() < 1e-9), "{system:?}: {zoom:?}");
     }
     // ⌘/Ctrl+wheel (a touchpad pinch, on Windows) is egui's zoom gesture, which glides there…
     let whole = f64::from((o.scroll_zoom_speed * o.line_scroll_speed).exp());

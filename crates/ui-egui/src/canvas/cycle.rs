@@ -12,6 +12,11 @@ pub(super) struct CycleList {
 }
 
 impl CycleList {
+    #[cfg(test)]
+    pub(super) fn new(at: Pos2, items: Vec<(Handle, String, String)>) -> Self {
+        Self { at, items, shift: false, rows: Vec::new() }
+    }
+
     pub(super) fn row_at(&self, p: Pos2) -> Option<Handle> {
         self.rows.iter().zip(&self.items).find(|(r, _)| r.contains(p)).map(|(_, (h, _, _))| *h)
     }
@@ -39,8 +44,9 @@ pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world:
         }
         return true;
     }
-    let (Some(hp), Some(w)) = (hover, world) else { return false };
-    if crate::dyngrips::at(app, xf, hover).is_some() || grip_at(app, xf, hover).is_some() {
+    // The 3D view picks the one object seen under the pointer.
+    let (Some(hp), Some(w), false) = (hover, world, super::showing_3d(app)) else { return false };
+    if crate::dyngrips::at(app, xf, hover).is_some() || crate::clipgrips::at(app, xf, hover).is_some() || grip_at(app, xf, hover).is_some() {
         return false;
     }
     let hs = app.session.cycling_candidates(w);
@@ -59,15 +65,18 @@ pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world:
 /// pick box where it started ends it.
 pub(super) fn shift_space_cycle(app: &mut CadApp, ui: &egui::Ui, hover: Option<Pos2>, world: Option<Vec2>) {
     let pick_px = (app.session.settings.pickbox.max(1.0) * 1.5) as f32;
-    let (Some(hp), Some(w)) = (hover, world) else {
+    let (Some(hp), Some(w), false) = (hover, world, super::showing_3d(app)) else {
         app.canvas.hover_cycle = None;
         return;
     };
     if app.canvas.hover_cycle.as_ref().is_some_and(|(a, _, _)| a.distance(hp) > pick_px) {
         app.canvas.hover_cycle = None;
     }
-    let pressed = ui
-        .input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Space, pressed: true, modifiers, .. } if modifiers.shift)));
+    // Shift+Space while a shortcut is being recorded is the recorder's.
+    let pressed = !crate::keys::recording(ui.ctx())
+        && ui.input(|i| {
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Space, pressed: true, modifiers, .. } if modifiers.shift))
+        });
     if pressed {
         // With the list open Shift+Space does nothing, and isn't Enter either.
         let next = match app.canvas.hover_cycle.take() {

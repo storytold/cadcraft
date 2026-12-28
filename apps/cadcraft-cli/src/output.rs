@@ -3,6 +3,8 @@ use super::error::Result;
 use cadcraft_engine::doc::Space;
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::{Session, View};
+use cadcraft_io::Format;
+use cadcraft_io::svg::SvgBackground;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -77,6 +79,8 @@ impl<'a> Streams<'a> {
 pub(crate) enum OutputError {
     #[error("--view current: the drawing has no model-space view")]
     NoModelView,
+    #[error("A block reference is being edited in place. Finish with REFCLOSE (Save or Discard) before saving.")]
+    ReferenceEditOpen,
     #[error("{}: {source}", path.display())]
     Write { path: PathBuf, source: std::io::Error },
 }
@@ -139,24 +143,51 @@ pub(crate) fn report_new_folder(folder: Option<std::path::PathBuf>, io: &mut Str
     }
 }
 
-pub(crate) fn export(s: &Session, out: &Path, io: &mut Streams) -> Result {
-    export_framed(s, out, None, io)
+pub(crate) fn export(s: &Session, out: &Path, background: SvgBackground, io: &mut Streams) -> Result {
+    export_framed(s, out, None, background, io)
 }
 
-pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, io: &mut Streams) -> Result {
-    let d = s.doc()?;
-    let bytes = match view3d_image(s, out)? {
-        Some(bytes) => bytes,
-        None => cadcraft_io::write_framed(d, out, window)?,
+pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, background: SvgBackground, io: &mut Streams) -> Result {
+    let state = s.state()?;
+    // Both flags accept drawings and images. Only images show the Block Editor's work in progress.
+    let is_drawing = Format::from_path(out).is_some_and(Format::is_drawing);
+    let (drawing, label_notes) = if is_drawing {
+        // The drawing written is the host's, so a reference edit left open there counts too: a
+        // REFCLOSE inside the Block Editor ends it only in the editor's copy.
+        if state.doc.refedit.is_some() || state.drawing().refedit.is_some() {
+            return Err(OutputError::ReferenceEditOpen.into());
+        }
+        // As SAVE does, the room labels first: a BSAVE leaves them for BCLOSE to bring up to date.
+        cadcraft_engine::cmd::file::drawing_for_output(s)?
+    } else {
+        (state.shown_drawing(), Vec::new())
+    };
+    let d = drawing.as_ref();
+    let (bytes, notes) = match view3d_image(s, d, out, background)? {
+        Some(bytes) => (bytes, Vec::new()),
+        None => cadcraft_io::write_framed_noted_with_background(d, out, window, background)?,
     };
     let folder = write_atomic(out, &bytes)?;
     report_new_folder(folder, io);
     io.errln(format_args!("wrote {} ({} bytes)", out.display(), bytes.len()));
+    // What the image draws short of the drawing (dashed runs past a dash limit drawn continuous).
+    for note in notes {
+        io.errln(format_args!("{}: {note}", out.display()));
+    }
+    if let Some(m) = cadcraft_engine::cmd::file::left_out_message(d, &out.to_string_lossy()) {
+        io.errln(format_args!("{m}"));
+    }
     if cadcraft_engine::cmd::file::drops_unknown(out) {
-        let lost = cadcraft_engine::cmd::file::not_saved(d);
-        if let Some(m) = cadcraft_engine::cmd::file::not_saved_message(&lost) {
-            io.errln(format_args!("{m}"));
+        for note in cadcraft_engine::cmd::file::dwg_notes(d) {
+            io.errln(format_args!("{note}"));
         }
+    }
+    for note in label_notes {
+        io.errln(format_args!("{note}"));
+    }
+    // The run ends with the session, so changes the file leaves out would be lost.
+    if is_drawing && state.block_unsaved() {
+        io.errln(format_args!("The Block Editor has changes that are not in this file; run BSAVE first to include them."));
     }
     Ok(())
 }
@@ -165,16 +196,16 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, io
 /// `None` for the plan view and for other formats, which export as usual. The png is drawn with a
 /// per-pixel depth test and is at most 2048 pixels on a side (the 2400x1600 frame is scaled down
 /// to 2048x1365); the svg is the vector painter's projection of the faces and lines.
-fn view3d_image(s: &Session, out: &Path) -> Result<Option<Vec<u8>>> {
+fn view3d_image(s: &Session, d: &cadcraft_engine::doc::Drawing, out: &Path, background: SvgBackground) -> Result<Option<Vec<u8>>> {
     let Some(v) = s.view3d else { return Ok(None) };
     let ext = out.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
-        "png" => Ok(Some(cadcraft_engine::cmd::view3d::render_png_of(s.doc()?, v, 2400, 1600)?.png)),
+        "png" => Ok(Some(cadcraft_engine::cmd::view3d::render_png_of(d, v, 2400, 1600)?.png)),
         "svg" => {
             let opts = cadcraft_render::Options { transparency: true, ..cadcraft_render::Options::default() };
             let camera = cadcraft_render::view3d::Camera3d { azimuth: v.azimuth, elevation: v.elevation };
-            let list = cadcraft_render::view3d::build_3d(s.doc()?, &Space::Model, &opts, camera);
-            Ok(Some(cadcraft_io::svg::export_list(&list, None).into_bytes()))
+            let list = cadcraft_render::view3d::build_3d(d, &Space::Model, &opts, camera);
+            Ok(Some(cadcraft_io::svg::export_list_with_background(&list, None, background).into_bytes()))
         }
         _ => Ok(None),
     }
@@ -190,7 +221,14 @@ pub(crate) fn undrawn_message(d: &cadcraft_engine::doc::Drawing, path: &str) -> 
         // not, which gets a note of its own.
         if let cadcraft_engine::doc::EntityKind::Unknown(u) = &e.kind {
             if u.is_ole_frame() && cadcraft_engine::doc::ole_frame(&u.tags).is_some() {
-                ole = ole.saturating_add(1);
+                // A bitmap is drawn inside the frame: nothing is left out.
+                if cadcraft_engine::doc::ole_key(&u.tags).and_then(|k| d.rasters.get_ole(k)).is_none() {
+                    ole = ole.saturating_add(1);
+                }
+                continue;
+            }
+            // One with proxy graphics draws them (#2697, #3438).
+            if !u.graphics.is_empty() {
                 continue;
             }
             let n = types.entry(u.dxf_type.as_str()).or_insert(0);
@@ -209,6 +247,34 @@ pub(crate) fn undrawn_message(d: &cadcraft_engine::doc::Drawing, path: &str) -> 
         lines.push(format!("{path}: {ole} OLE {objects} shown as the frame only (the OLE content is not drawn)"));
     }
     if lines.is_empty() { None } else { Some(lines.join("\n")) }
+}
+
+/// The hint when model space is empty while one or more paper-space layouts hold non-viewport
+/// entities, so a blank model-space image export tells the caller which layouts contain geometry.
+pub(crate) fn empty_model_layouts_message(d: &cadcraft_engine::doc::Drawing, path: &str) -> Option<String> {
+    if !d.model.is_empty() {
+        return None;
+    }
+    let mut layouts: Vec<_> = d.layouts.iter().collect();
+    layouts.sort_by_key(|l| l.tab_order);
+    let populated: Vec<String> = layouts
+        .into_iter()
+        .filter_map(|l| {
+            let n = l.entities.iter().filter(|e| !matches!(&e.kind, cadcraft_engine::doc::EntityKind::Viewport(_))).count();
+            if n == 0 {
+                return None;
+            }
+            let noun = if n == 1 { "entity" } else { "entities" };
+            Some(format!("{} ({n} {noun})", l.name))
+        })
+        .collect();
+    if populated.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{path}: model space is empty; geometry exists on paper-space layout(s): {} (plot a layout with `cadcraft-cli run` and `plot`)",
+        populated.join(", ")
+    ))
 }
 
 /// The reader's notes on what it left out of `path` (a damaged DWG's unreadable object records,
@@ -230,7 +296,13 @@ pub(crate) fn skipped_message(d: &cadcraft_engine::doc::Drawing, path: &str) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::read_note_messages;
+    use super::{empty_model_layouts_message, read_note_messages};
+    use cadcraft_engine::doc::{Entity, EntityKind, Line, Viewport};
+    use cadcraft_engine::geom::Vec3;
+
+    fn viewport_entity(handle: cadcraft_engine::doc::Handle, id: u32) -> Entity {
+        Entity::new(handle, EntityKind::Viewport(Viewport { id, ..Viewport::default() }))
+    }
 
     #[test]
     fn read_notes_become_one_warning_each() {
@@ -242,5 +314,59 @@ mod tests {
             read_note_messages(&d, "a.dwg"),
             vec!["a.dwg: DWG: 3 of 10 object records couldn't be read and were left out (LINE × 3); saving over the original file would lose them"]
         );
+    }
+
+    #[test]
+    fn empty_model_space_names_populated_paper_space_layouts() {
+        let mut d = cadcraft_engine::doc::Drawing::new_imperial();
+        assert!(empty_model_layouts_message(&d, "sheet.dxf").is_none());
+
+        // Layouts containing only viewport records (sheet id 1 or empty model viewports) are not geometry.
+        let vp1 = viewport_entity(d.new_handle(), 1);
+        let vp2 = viewport_entity(d.new_handle(), 2);
+        if let Some(layout) = d.layouts.iter_mut().find(|l| l.name == "Layout1") {
+            layout.entities.push(vp1);
+            layout.entities.push(vp2);
+        }
+        assert!(empty_model_layouts_message(&d, "viewports-only.dxf").is_none());
+
+        // A viewport plus one real entity counts as 1 entity.
+        let h = d.new_handle();
+        let line = Entity::new(h, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }));
+        if let Some(layout) = d.layouts.iter_mut().find(|l| l.name == "Layout1") {
+            layout.entities.push(line);
+        }
+        let msg = empty_model_layouts_message(&d, "sheet.dxf");
+        assert!(msg.as_deref().is_some_and(|m| m.contains("model space is empty") && m.contains("Layout1 (1 entity)")), "unexpected: {msg:?}");
+
+        // Multiple populated layouts are ordered by tab_order even when stored out of order.
+        let l2_a = Entity::new(d.new_handle(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 0.0, 0.0) }));
+        let l2_b = Entity::new(d.new_handle(), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) }));
+        if let Some(layout) = d.layouts.iter_mut().find(|l| l.name == "Layout2") {
+            layout.entities.push(l2_a);
+            layout.entities.push(l2_b);
+        }
+        d.layouts.reverse();
+        let msg = empty_model_layouts_message(&d, "multi.dxf");
+        assert_eq!(
+            msg.as_deref(),
+            Some(
+                "multi.dxf: model space is empty; geometry exists on paper-space layout(s): Layout1 (1 entity), Layout2 (2 entities) (plot a layout with `cadcraft-cli run` and `plot`)"
+            )
+        );
+    }
+
+    #[test]
+    fn populated_model_space_emits_no_empty_model_hint() {
+        let mut d = cadcraft_engine::doc::Drawing::new_imperial();
+        let h1 = d.new_handle();
+        let h2 = d.new_handle();
+        let l1 = Entity::new(h1, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) }));
+        let l2 = Entity::new(h2, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(0.0, 10.0, 0.0) }));
+        d.model.push(l1);
+        if let Some(layout) = d.layouts.iter_mut().find(|l| l.name == "Layout1") {
+            layout.entities.push(l2);
+        }
+        assert!(empty_model_layouts_message(&d, "both.dxf").is_none());
     }
 }

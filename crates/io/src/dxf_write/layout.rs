@@ -1,4 +1,5 @@
 use super::ctx::Ctx;
+use super::header::model_ucs;
 use super::{Bounds2, Drawing, Entity, EntityKind, Handle, HashMap, Layout, Vec2, Vec3, VportConfig, VportTile, W, dxf_ext};
 
 /// Layouts with viewports but without the paper-space viewport (id 1, the sheet itself), keyed
@@ -84,18 +85,39 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
         .find(|c| c.is_active() && c.tiles.len() == 1)
         .and_then(|c| c.tiles.first())
         .map_or(0.0, |t| cadcraft_geom::norm_angle(t.twist));
-    let (center, height) = match d.header.saved_view() {
-        Some(v) => v,
-        None if ext.is_empty() => (Vec2::new(6.0, 4.5), 9.0),
-        None if twist == 0.0 => (ext.center(), (ext.height().max(ext.width() / ASPECT) * 1.1).max(1e-6)),
+    let stored_single = d.vports.iter().find(|c| c.is_active() && c.tiles.len() == 1).and_then(|c| c.tiles.first());
+    // The stored single tile's own aspect (group 41) is the saved view's
+    // display aspect; a never-stored value, or an unusable one (subnormal,
+    // non-positive, non-finite), falls back to the normal aspect.
+    let stored_aspect = stored_single.and_then(|t| (t.aspect.is_normal() && t.aspect > 0.0).then_some(t.aspect)).unwrap_or(ASPECT);
+    // The extents fitted to a width and height through an aspect: a stored
+    // aspect too tiny to fit through (width / aspect overflows) retries with
+    // the normal fallback aspect, and that same aspect is what gets written —
+    // a height of 9 beside an unusable 1e-320 aspect shows nothing.
+    let fit = |width: f64, height: f64| -> (f64, f64) {
+        let fit = height.max(width / stored_aspect) * 1.1;
+        if fit.is_finite() {
+            (fit.max(1e-6), stored_aspect)
+        } else {
+            let fit = height.max(width / ASPECT) * 1.1;
+            (if fit.is_finite() { fit.max(1e-6) } else { 9.0 }, ASPECT)
+        }
+    };
+    let (center, height, aspect) = match d.header.saved_view() {
+        Some(v) => (v.0, v.1, stored_aspect),
+        None if ext.is_empty() => (Vec2::new(6.0, 4.5), 9.0, stored_aspect),
+        None if twist == 0.0 => {
+            let (height, aspect) = fit(ext.width(), ext.height());
+            (ext.center(), height, aspect)
+        }
         // The extents fitted as the turned view sees them.
         None => {
             let r = Bounds2::from_points(ext.corners().map(|p| p.rotate(twist)));
-            let height = r.height().max(r.width() / ASPECT) * 1.1;
-            (r.center().rotate(-twist), if height.is_finite() { height.max(1e-6) } else { 9.0 })
+            let (height, aspect) = fit(r.width(), r.height());
+            (r.center().rotate(-twist), height, aspect)
         }
     };
-    let single = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center, height, aspect: ASPECT, twist };
+    let single = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center, height, aspect, twist };
     let tiled = d.vports.iter().find(|c| c.is_active() && c.tiles.len() > 1);
     // The first `*ACTIVE` record is the one a reader takes the view from, so it carries the saved
     // view while keeping its own place on the screen and the tiles after it unchanged. Writing
@@ -119,6 +141,8 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
     records.extend(d.vports.iter().filter(|c| !c.is_active() && !c.name.is_empty()).flat_map(|c| c.tiles.iter().map(|t| (c.name.as_str(), t))));
     let th = table_head(w, "VPORT", records.len());
     let finite = |p: Vec2, or: Vec2| if p.is_finite() { p } else { or };
+    // The `*Active` records' group 72 as the drawing was read with it, if it was.
+    let circle_sides = d.header.get(dxf_ext::VPORT_CIRCLE_SIDES_KEY).and_then(|v| v.as_i64()).and_then(dxf_ext::circle_sides);
     for (name, t) in records {
         record_head(w, "VPORT", &th, "AcDbViewportTableRecord");
         w.s(2, name);
@@ -138,15 +162,48 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
         w.f(42, 50.0);
         w.f(50, d.header.f64("SNAPANG", 0.0));
         w.f(51, twist.to_degrees());
+        // Circle sides ([`dxf_ext::VPORT_CIRCLE_SIDES_KEY`]), carried as read on the `*Active` records.
+        if let Some(v) = circle_sides.filter(|_| name == VportConfig::ACTIVE) {
+            w.i(72, v);
+        }
+        // UCSICON: bit 1 shows the icon, bit 2 puts it at the UCS origin. A setting of the shown
+        // configuration (there is no header variable for it).
+        if name == VportConfig::ACTIVE {
+            w.i(74, d.header.i64("UCSICON", 3).clamp(0, 3));
+        }
+        // The shown configuration's tiles keep model space's current UCS (UCSVP 1).
+        if name == VportConfig::ACTIVE {
+            let ucs = model_ucs(d);
+            w.i(65, 1);
+            w.p(110, ucs.origin);
+            w.p(111, ucs.x_axis);
+            w.p(112, ucs.y_axis);
+            w.i(79, 0);
+            // The named UCS it is (none: unnamed). The UCS table comes after VPORT, so the
+            // handle is filled in once that table has given it one ([`W::vport_ucs`]).
+            if !ucs.name.is_empty() {
+                w.s(345, "0");
+                w.vport_ucs.push((w.t.len() - 1, ucs.name.to_ascii_uppercase()));
+            }
+            w.f(146, 0.0);
+        }
     }
     w.s(0, "ENDTAB");
 }
 
 pub(super) fn table_head(w: &mut W, name: &str, count: usize) -> String {
+    table_head_x(w, name, count, None)
+}
+
+/// A table's head, with its extension dictionary `xdict` when it has one.
+pub(super) fn table_head_x(w: &mut W, name: &str, count: usize, xdict: Option<&str>) -> String {
     let h = w.h();
     w.s(0, "TABLE");
     w.s(2, name);
     w.s(5, h.clone());
+    if let Some(x) = xdict {
+        w.group("ACAD_XDICTIONARY", 360, &[x]);
+    }
     w.s(330, "0");
     w.s(100, "AcDbSymbolTable");
     w.i(70, count as i64);

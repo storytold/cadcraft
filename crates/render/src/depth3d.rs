@@ -127,7 +127,7 @@ impl Scene {
                 continue;
             }
             let ctx = crate::pipeline::top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]);
-            let (ink, _, _, _, visible, _) = crate::props::resolve(&ctx, e, false);
+            let (ink, _, _, _, visible, _, _) = crate::props::resolve(&ctx, e, false);
             if !visible {
                 continue;
             }

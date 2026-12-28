@@ -189,7 +189,9 @@ mod tests {
         for b in cadcraft_doc::BUILTIN_PLOT_STYLE_TABLES {
             assert!(e.contains(b), "{b}: {e}");
         }
-        assert!(e.contains("and 490 more"), "{e}");
+        // At least the 490 of the drawing's own that are not listed (the user's plot style folder may add some).
+        let more = e.split(" and ").last().and_then(|t| t.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok());
+        assert!(more.is_some_and(|n| n >= 490), "{e}");
         assert!(e.len() < 1000, "{} bytes: {e}", e.len());
         assert!(RenderLook::from_params(&d, &json!({"plot_style": d.plot_style_tables[7].name.clone()})).is_ok());
     }

@@ -1,246 +1,164 @@
-//! UCS frame selection and named-frame commands.
+//! UCS3D: the current UCS by a full 3D origin and axes, tilted ones included, for the points typed
+//! and picked at 3D prompts ([`crate::Prompt::point3d`]).
+//!
+//! It works on the same current UCS, named UCSs and Previous history as UCS ([`super::ucs`]). UCS
+//! itself keeps to the XY plane, which 2D drafting needs: while the UCS is tilted, 2D prompts read
+//! their points in the World UCS and say so.
 
 use cadcraft_geom::Vec3;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad};
-use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, ucs::Frame};
+use super::ucs::save;
+use super::{CommandSpec, always, bad, str_param};
+use crate::ucs::{UcsFrame, named};
+use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
+
+const NAME: &str = "ucs3d";
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![CommandSpec::new("ucs", "User Coordinate System", run)
+    vec![CommandSpec::new(NAME, "User Coordinate System", run)
         .menu(&["View", "Coordinates", "User Coordinate System"])
-        .alias(&["ucs3d"])
-        .params("{action: world|previous|set|save|named, name?, origin?, xAxis?, yAxis?} → {name, origin, xAxis, yAxis}: select or define a right-handed UCS; typed XYZ in 3D prompts is expressed in the active UCS")
+        .params("{action: world|previous|set|save|named (default set), name? (named, save), replace?: bool (save over an existing name), origin?, xAxis?, yAxis?: [x,y,z] world numbers (set)} → {name, origin, xAxis, yAxis, zAxis}: the current UCS as `ucs` keeps it, but with any 3D axes; points typed at 3D prompts are read in it. 2D prompts read points in the World UCS while it is tilted out of the XY plane")
         .enabled(always)
-        .interactive(|_| Ok(Box::new(UcsM::default())))
-        .noundo()]
+        .interactive(|_| Ok(Box::new(Ucs3dM::default())))]
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Ask {
+    #[default]
     Action,
+    /// The new origin; the axes stay.
     Origin,
-    XAxis,
-    YAxis,
-    Name,
+    /// The next of the origin, X-axis point and XY-plane point.
+    ThreePoint,
+    Name {
+        save: bool,
+    },
 }
 
 #[derive(Default)]
-struct UcsM {
-    ask: Option<Ask>,
-    action: String,
+struct Ucs3dM {
+    ask: Ask,
     points: Vec<Vec3>,
 }
 
-impl UcsM {
-    fn run(&self, s: &mut Session) -> Result<Step> {
-        let params = if self.action == "set" {
-            let [origin, x, y] = self.points.as_slice() else { return Err(bad("ucs", "three points are required")) };
-            json!({"action":"set", "origin":[origin.x,origin.y,origin.z], "xAxis":[x.x-origin.x,x.y-origin.y,x.z-origin.z], "yAxis":[y.x-origin.x,y.y-origin.y,y.z-origin.z]})
-        } else {
-            json!({"action": self.action})
-        };
-        let result = run(s, &params)?;
-        if let Some(message) = result.get("message").and_then(Value::as_str) {
-            s.echo(message);
-        }
-        Ok(Step::Done)
-    }
-}
-
-impl Interactive for UcsM {
+impl Interactive for Ucs3dM {
     fn name(&self) -> &'static str {
-        "UCS"
+        "UCS3D"
     }
     fn prompt(&self, _s: &Session) -> Prompt {
-        match self.ask.unwrap_or(Ask::Action) {
+        match self.ask {
             Ask::Action => Prompt::new("Specify UCS option", Accept::TEXT).kw(&["World", "Previous", "Origin", "3point", "Named", "Save"]),
             Ask::Origin => Prompt::new("Specify new origin", Accept::POINT).point3d(),
-            Ask::XAxis => Prompt::new("Specify point on positive X axis", Accept::POINT).point3d(),
-            Ask::YAxis => Prompt::new("Specify point on positive Y side of the XY plane", Accept::POINT).point3d(),
-            Ask::Name => Prompt::new(if self.action == "save" { "Name for saved UCS" } else { "Name of UCS to restore" }, Accept::TEXT),
+            Ask::ThreePoint => {
+                let message = match self.points.len() {
+                    0 => "Specify new origin",
+                    1 => "Specify point on positive X axis",
+                    _ => "Specify point on positive Y side of the XY plane",
+                };
+                Prompt::new(message, Accept::POINT).point3d()
+            }
+            Ask::Name { save } => Prompt::new(if save { "Name for saved UCS" } else { "Name of UCS to restore" }, Accept::TEXT),
         }
     }
     fn input(&mut self, s: &mut Session, input: Input) -> Result<Step> {
-        match (self.ask.unwrap_or(Ask::Action), input) {
-            (_, Input::Cancel) => Ok(Step::Cancel),
+        // A layout tab picks in 2D: its points lie on z = 0.
+        let input = if let Input::Point(p) = input { Input::Point3(p.to3(0.0)) } else { input };
+        match (self.ask, input) {
+            (_, Input::Cancel) => return Ok(Step::Cancel),
             (Ask::Action, Input::Keyword(k) | Input::Text(k)) => {
-                self.action = match k.trim().to_ascii_lowercase().as_str() {
-                    "world" | "w" => "world".into(),
-                    "previous" | "p" => "previous".into(),
-                    "origin" | "o" => "origin".into(),
-                    "3point" | "3" => "set".into(),
-                    "named" | "n" => "named".into(),
-                    "save" | "s" => "save".into(),
-                    _ => return Err(bad("ucs", "choose World, Previous, Origin, 3point, Named or Save")),
+                self.ask = match k.trim().to_ascii_lowercase().as_str() {
+                    option @ ("world" | "w" | "previous" | "p") => {
+                        let action = if option.starts_with('w') { "world" } else { "previous" };
+                        run(s, &json!({ "action": action }))?;
+                        return Ok(Step::Done);
+                    }
+                    "origin" | "o" => Ask::Origin,
+                    "3point" | "3" => Ask::ThreePoint,
+                    "named" | "n" => Ask::Name { save: false },
+                    "save" | "s" => Ask::Name { save: true },
+                    _ => return Err(bad(NAME, "choose World, Previous, Origin, 3point, Named or Save")),
                 };
-                match self.action.as_str() {
-                    "world" | "previous" => self.run(s),
-                    "origin" => {
-                        self.ask = Some(Ask::Origin);
-                        Ok(Step::Continue)
-                    }
-                    "set" => {
-                        self.ask = Some(Ask::Origin);
-                        Ok(Step::Continue)
-                    }
-                    _ => {
-                        self.ask = Some(Ask::Name);
-                        Ok(Step::Continue)
-                    }
-                }
             }
             (Ask::Origin, Input::Point3(p)) => {
-                if self.action == "origin" {
-                    let current = s.active_ucs();
-                    let next = Frame::from_axes(p, current.x, current.y).ok_or_else(|| bad("ucs", "the new origin is invalid"))?;
-                    s.set_active_ucs(next)?;
-                    Ok(Step::Done)
-                } else {
-                    self.points.push(p);
-                    self.ask = Some(Ask::XAxis);
-                    Ok(Step::Continue)
+                let frame = s.ucs().with_origin(p);
+                s.set_ucs(frame, "")?;
+                return Ok(Step::Done);
+            }
+            (Ask::ThreePoint, Input::Point3(p)) => {
+                self.points.push(p);
+                if let [origin, x, xy] = self.points.as_slice() {
+                    let frame = UcsFrame::new(*origin, *x - *origin, *xy - *origin);
+                    if frame.is_none() {
+                        // The last point can be given again.
+                        self.points.pop();
+                    }
+                    s.set_ucs(frame.ok_or_else(|| bad(NAME, "the three points must not lie on one line"))?, "")?;
+                    return Ok(Step::Done);
                 }
             }
-            (Ask::Origin, Input::Point(p)) => self.input(s, Input::Point3(Vec3::new(p.x, p.y, 0.0))),
-            (Ask::XAxis, Input::Point3(p)) => {
-                self.points.push(p);
-                self.ask = Some(Ask::YAxis);
-                Ok(Step::Continue)
+            (Ask::Name { save }, Input::Text(name)) => {
+                run(s, &json!({ "action": if save { "save" } else { "named" }, "name": name.trim() }))?;
+                return Ok(Step::Done);
             }
-            (Ask::XAxis, Input::Point(p)) => self.input(s, Input::Point3(Vec3::new(p.x, p.y, 0.0))),
-            (Ask::YAxis, Input::Point3(p)) => {
-                self.points.push(p);
-                self.run(s)
-            }
-            (Ask::YAxis, Input::Point(p)) => self.input(s, Input::Point3(Vec3::new(p.x, p.y, 0.0))),
-            (Ask::Name, Input::Text(name)) => {
-                let mut p = json!({"action":self.action, "name":name.trim()});
-                if self.action == "save" {
-                    p["action"] = json!("save");
-                }
-                run(s, &p)?;
-                Ok(Step::Done)
-            }
-            _ => Err(bad("ucs", "a point or valid UCS option is required")),
+            _ => return Err(bad(NAME, "a point or valid UCS option is required")),
         }
+        Ok(Step::Continue)
     }
 }
 
-fn vec3(value: &Value) -> Option<Vec3> {
-    let a = value.as_array()?;
-    if a.len() != 3 {
-        return None;
+/// `[x, y, z]`, three finite numbers.
+fn vec3(p: &Value, key: &str) -> Result<Vec3> {
+    let numbers = p.get(key).and_then(Value::as_array).map(|a| a.iter().map(Value::as_f64).collect::<Vec<_>>());
+    match numbers.as_deref() {
+        Some([Some(x), Some(y), Some(z)]) if Vec3::new(*x, *y, *z).is_finite() => Ok(Vec3::new(*x, *y, *z)),
+        _ => Err(bad(NAME, format!("`{key}` must be three finite WCS numbers"))),
     }
-    let [Some(x), Some(y), Some(z)] = [a[0].as_f64(), a[1].as_f64(), a[2].as_f64()] else { return None };
-    let p = Vec3::new(x, y, z);
-    p.is_finite().then_some(p)
-}
-
-fn report(frame: Frame, name: &str) -> Value {
-    json!({ "name": name, "origin": [frame.origin.x, frame.origin.y, frame.origin.z],
-        "xAxis": [frame.x.x, frame.x.y, frame.x.z], "yAxis": [frame.y.x, frame.y.y, frame.y.z],
-        "zAxis": [frame.z.x, frame.z.y, frame.z.z] })
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let action = p.get("action").and_then(Value::as_str).unwrap_or("set").trim().to_ascii_lowercase();
-    let (frame, name) = match action.as_str() {
-        "world" | "wcs" => (Frame::WORLD, "WCS".to_string()),
+    let name = || str_param(p, "name").map(str::trim).filter(|n| !n.is_empty());
+    match str_param(p, "action").unwrap_or("set").trim().to_ascii_lowercase().as_str() {
+        "world" | "wcs" => s.set_ucs(UcsFrame::WORLD, "")?,
         "previous" | "p" => {
-            s.previous_ucs()?;
-            return Ok(report(s.active_ucs(), "Previous"));
+            if !s.ucs_previous()? {
+                return Err(bad(NAME, "there is no previous UCS"));
+            }
         }
         "named" => {
-            let name = p
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .ok_or_else(|| bad("ucs", "`name` is required for action `named`"))?;
-            let record =
-                s.doc()?.ucss.iter().find(|u| u.name.eq_ignore_ascii_case(name)).ok_or_else(|| bad("ucs", format!("no named UCS `{name}`")))?;
-            let frame = Frame::from_record(record).ok_or_else(|| bad("ucs", format!("named UCS `{name}` has an invalid basis")))?;
-            (frame, name.to_string())
+            let name = name().ok_or_else(|| bad(NAME, "`name` is required for action `named`"))?;
+            let (frame, kept) = named(s.doc()?, name).ok_or_else(|| bad(NAME, format!("no usable named UCS `{name}`")))?;
+            s.set_ucs(frame, &kept)?;
         }
         "save" => {
-            let name = p
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .ok_or_else(|| bad("ucs", "`name` is required for action `save`"))?;
-            if name.len() > 255 {
-                return Err(bad("ucs", "`name` must be at most 255 characters"));
-            }
-            let frame = s.active_ucs();
-            let record = frame.to_record(name.to_string());
-            let d = s.doc_mut()?;
-            if let Some(existing) = d.ucss.iter_mut().find(|u| u.name.eq_ignore_ascii_case(name)) {
-                *existing = record;
-            } else {
-                if d.ucss.len() >= 4096 {
-                    return Err(bad("ucs", "the drawing already has 4096 named coordinate systems"));
-                }
-                d.ucss.push(record);
-            }
-            return Ok(report(frame, name));
+            let name = name().ok_or_else(|| bad(NAME, "`name` is required for action `save`"))?;
+            let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
+            save(s, name, replace).map_err(|e| bad(NAME, e))?;
         }
         "set" => {
-            let origin = p.get("origin").and_then(vec3).ok_or_else(|| bad("ucs", "`origin` must be three finite WCS numbers"))?;
-            let x = p.get("xAxis").and_then(vec3).ok_or_else(|| bad("ucs", "`xAxis` must be three finite WCS numbers"))?;
-            let y = p.get("yAxis").and_then(vec3).ok_or_else(|| bad("ucs", "`yAxis` must be three finite WCS numbers"))?;
-            let frame = Frame::from_axes(origin, x, y)
-                .ok_or_else(|| bad("ucs", "the UCS origin and axes must be finite and X/Y axes nonzero and independent"))?;
-            let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Unnamed").to_string();
-            (frame, name)
+            let frame = UcsFrame::new(vec3(p, "origin")?, vec3(p, "xAxis")?, vec3(p, "yAxis")?)
+                .ok_or_else(|| bad(NAME, "the UCS axes must be nonzero and must not lie along each other"))?;
+            s.set_ucs(frame, "")?;
         }
-        _ => return Err(bad("ucs", "`action` must be world, previous, set, save or named")),
-    };
-    s.set_active_ucs(frame)?;
-    Ok(report(frame, &name))
+        _ => return Err(bad(NAME, "`action` must be world, previous, set, save or named")),
+    }
+    let (frame, name) = s.ucs_named();
+    let xyz = |v: Vec3| json!([v.x, v.y, v.z]);
+    Ok(json!({ "name": name, "origin": xyz(frame.origin), "xAxis": xyz(frame.x), "yAxis": xyz(frame.y), "zAxis": xyz(frame.z()) }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn set_named_previous_and_wcs_keep_session_frame_consistent() {
-        let mut s = Session::new();
-        let params = json!({"action":"set", "origin":[4,5,6], "xAxis":[0,1,0], "yAxis":[0,0,1]});
-        let out = run(&mut s, &params).unwrap();
-        assert_eq!(out["origin"], json!([4.0, 5.0, 6.0]));
-        assert!((s.active_ucs().to_world(Vec3::new(2.0, 3.0, 4.0)) - Vec3::new(8.0, 7.0, 9.0)).len() < 1e-9);
-        run(&mut s, &json!({"action":"save", "name":"Fixture"})).unwrap();
-        assert_eq!(s.doc().unwrap().ucss.len(), 1);
-        run(&mut s, &json!({"action":"world"})).unwrap();
-        assert_eq!(s.active_ucs(), Frame::WORLD);
-        run(&mut s, &json!({"action":"previous"})).unwrap();
-        assert_eq!(s.active_ucs().origin, Vec3::new(4.0, 5.0, 6.0));
-        run(&mut s, &json!({"action":"world"})).unwrap();
-        run(&mut s, &json!({"action":"named", "name":"fixture"})).unwrap();
-        assert_eq!(s.active_ucs().origin, Vec3::new(4.0, 5.0, 6.0));
+    fn near(a: Vec3, b: Vec3) -> bool {
+        (a - b).len() < 1e-9
     }
 
-    #[test]
-    fn invalid_frame_is_refused_without_changing_current_frame() {
-        let mut s = Session::new();
-        let before = s.active_ucs();
-        assert!(run(&mut s, &json!({"action":"set", "origin":[0,0,0], "xAxis":[1,0,0], "yAxis":[2,0,0]})).is_err());
-        assert_eq!(s.active_ucs(), before);
-    }
-
-    #[test]
-    fn typed_absolute_xyz_uses_active_ucs_for_a_solid_command() {
-        let mut s = Session::new();
-        let frame = Frame::from_axes(Vec3::new(4.0, 5.0, 6.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
-        s.set_active_ucs(frame).unwrap();
-        s.start("sphere").unwrap();
-        s.cmdline("1,2,3").unwrap();
-        s.cmdline("1").unwrap();
+    /// The centre of the box around the drawing's 3D faces.
+    fn faces_center(s: &Session) -> Vec3 {
         let mut lo = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-        let mut hi = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut hi = lo * -1.0;
         for entity in s.doc().unwrap().model.iter() {
             if let cadcraft_doc::EntityKind::Face3d(face) = &entity.kind {
                 for p in face.corners {
@@ -249,22 +167,87 @@ mod tests {
                 }
             }
         }
-        let center = (lo + hi) * 0.5;
-        assert!((center - Vec3::new(7.0, 6.0, 8.0)).len() < 1e-8);
+        (lo + hi) * 0.5
+    }
+
+    const TILTED: &str = r#"{"action":"set","origin":[4,5,6],"xAxis":[0,1,0],"yAxis":[0,0,1]}"#;
+
+    fn tilted() -> Session {
+        let mut s = Session::new();
+        run(&mut s, &serde_json::from_str(TILTED).unwrap()).unwrap();
+        s
     }
 
     #[test]
-    fn interactive_three_point_ucs_sets_a_right_handed_frame() {
+    fn a_tilted_ucs_is_set_saved_restored_and_shared_with_ucs() {
+        let mut s = tilted();
+        assert!(near(s.ucs().to_wcs3(Vec3::new(2.0, 3.0, 4.0)), Vec3::new(8.0, 7.0, 9.0)));
+        run(&mut s, &json!({"action": "save", "name": "Fixture"})).unwrap();
+        run(&mut s, &json!({"action": "world"})).unwrap();
+        assert!(s.ucs().is_world());
+        run(&mut s, &json!({"action": "previous"})).unwrap();
+        assert!(near(s.ucs().origin, Vec3::new(4.0, 5.0, 6.0)));
+        // UCS sets the same current UCS, and its World is this command's previous one.
+        s.execute("ucs", &json!({"option": "world"})).unwrap();
+        assert!(s.ucs().is_world());
+        let r = run(&mut s, &json!({"action": "named", "name": "fixture"})).unwrap();
+        assert_eq!((r["name"].as_str(), s.ucs_named().1.as_str()), (Some("Fixture"), "Fixture"));
+        assert!(near(s.ucs().origin, Vec3::new(4.0, 5.0, 6.0)));
+    }
+
+    #[test]
+    fn an_unusable_frame_is_refused_and_changes_nothing() {
+        let mut s = tilted();
+        let before = s.ucs();
+        assert!(run(&mut s, &json!({"action":"set", "origin":[0,0,0], "xAxis":[1,0,0], "yAxis":[2,0,0]})).is_err());
+        assert!(run(&mut s, &json!({"action":"set", "origin":[0,0], "xAxis":[1,0,0], "yAxis":[0,1,0]})).is_err());
+        assert_eq!(s.ucs(), before);
+    }
+
+    #[test]
+    fn setting_the_ucs_is_undone() {
         let mut s = Session::new();
-        s.start("ucs").unwrap();
+        s.execute(NAME, &serde_json::from_str(TILTED).unwrap()).unwrap();
+        assert!(!s.ucs().is_world());
+        s.execute("undo", &json!({})).unwrap();
+        assert!(s.ucs().is_world());
+    }
+
+    /// Points typed at a 3D prompt are read in the UCS itself, tilted or not; `*` reads them in the
+    /// World UCS and `@` measures from the last point along the UCS axes.
+    #[test]
+    fn typed_points_at_3d_prompts_use_the_tilted_ucs() {
+        for (points, center) in
+            [(["1,2,3", "1"], Vec3::new(7.0, 6.0, 8.0)), (["1,2", "1"], Vec3::new(4.0, 6.0, 8.0)), (["*1,2,3", "1"], Vec3::new(1.0, 2.0, 3.0))]
+        {
+            let mut s = tilted();
+            s.start("sphere").unwrap();
+            for p in points {
+                s.cmdline(p).unwrap();
+            }
+            assert!((faces_center(&s) - center).len() < 1e-8, "{points:?}: {:?}", faces_center(&s));
+        }
+        let mut s = tilted();
+        assert_eq!(s.last_point3(), Vec3::ZERO);
+        s.start("sphere").unwrap();
+        s.cmdline("1,2,3").unwrap();
+        s.cmdline("1").unwrap();
+        s.start("sphere").unwrap();
+        s.cmdline("@0,0,10").unwrap();
+        assert!(near(s.last_point3(), Vec3::new(17.0, 6.0, 8.0)), "{:?}", s.last_point3());
+    }
+
+    #[test]
+    fn three_points_set_a_right_handed_frame() {
+        let mut s = Session::new();
+        s.start(NAME).unwrap();
         s.input(Input::Keyword("3point".into())).unwrap();
         s.input(Input::Point3(Vec3::new(2.0, 3.0, 4.0))).unwrap();
         s.input(Input::Point3(Vec3::new(2.0, 5.0, 4.0))).unwrap();
         s.input(Input::Point3(Vec3::new(2.0, 3.0, 6.0))).unwrap();
-        let frame = s.active_ucs();
+        assert!(s.running.is_none());
+        let frame = s.ucs();
         assert_eq!(frame.origin, Vec3::new(2.0, 3.0, 4.0));
-        assert!((frame.x - Vec3::new(0.0, 1.0, 0.0)).len() < 1e-9);
-        assert!((frame.y - Vec3::new(0.0, 0.0, 1.0)).len() < 1e-9);
-        assert!((frame.z - Vec3::new(1.0, 0.0, 0.0)).len() < 1e-9);
+        assert!(near(frame.x, Vec3::new(0.0, 1.0, 0.0)) && near(frame.y, Vec3::new(0.0, 0.0, 1.0)) && near(frame.z(), Vec3::new(1.0, 0.0, 0.0)));
     }
 }

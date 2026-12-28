@@ -18,9 +18,11 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+cadcraft-constraints = { workspace = true }
 cadcraft-engine = { workspace = true }
 cadcraft-io = { workspace = true }
 cadcraft-mcp = { workspace = true }
+# The 3D camera's vector picture for `--view3d` SVG exports.
 cadcraft-render = { workspace = true }
 clap = { workspace = true }
 same-file = { workspace = true }

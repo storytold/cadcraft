@@ -265,7 +265,7 @@ pub fn build_3d_with_options(d: &Drawing, space: &Space, opts: &Options, camera:
             continue;
         }
         let ctx = crate::pipeline::top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]);
-        let (ink, lw, _, _, visible, _) = crate::props::resolve(&ctx, e, false);
+        let (ink, lw, _, _, visible, _, _) = crate::props::resolve(&ctx, e, false);
         if !visible {
             continue;
         }

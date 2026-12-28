@@ -36,7 +36,7 @@ pub(crate) fn show(app: &mut CadApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Projection");
-                craft_ui::ComboBox::from_id_salt("view3d-projection")
+                egui::ComboBox::from_id_salt("view3d-projection")
                     .selected_text(match options.projection {
                         Projection3d::Orthographic => "Orthographic",
                         Projection3d::Perspective => "Perspective",
@@ -51,7 +51,7 @@ pub(crate) fn show(app: &mut CadApp, ctx: &egui::Context) {
             }
             ui.horizontal(|ui| {
                 ui.label("Style");
-                craft_ui::ComboBox::from_id_salt("view3d-style")
+                egui::ComboBox::from_id_salt("view3d-style")
                     .selected_text(match options.style {
                         VisualStyle3d::Shaded => "Shaded",
                         VisualStyle3d::Flat => "Flat",

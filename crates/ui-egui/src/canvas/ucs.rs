@@ -3,7 +3,7 @@
 use cadcraft_doc::{Drawing, EntityKind, Space};
 #[cfg(test)]
 use cadcraft_engine::View3d;
-use cadcraft_engine::{snap::mode, ucs::Frame};
+use cadcraft_engine::{snap::mode, ucs::UcsFrame};
 use cadcraft_geom::{Vec2, Vec3};
 use egui::{Color32, Pos2, Stroke};
 
@@ -89,7 +89,7 @@ impl Snap3Index {
 /// `projected` is the camera-projected coordinate from the canvas transform. A parallel ray is
 /// refused so a point is never silently flattened onto WCS Z=0.
 #[cfg(test)]
-pub(super) fn point_on_ucs_plane(projected: Vec2, view: View3d, frame: Frame) -> Option<Vec3> {
+pub(super) fn point_on_ucs_plane(projected: Vec2, view: View3d, frame: UcsFrame) -> Option<Vec3> {
     if !projected.is_finite() {
         return None;
     }
@@ -102,15 +102,16 @@ pub(super) fn point_on_ucs_plane(projected: Vec2, view: View3d, frame: Frame) ->
     intersect_plane(ray_origin, toward, frame)
 }
 
-pub(super) fn intersect_plane(ray_origin: Vec3, ray_direction: Vec3, frame: Frame) -> Option<Vec3> {
+pub(super) fn intersect_plane(ray_origin: Vec3, ray_direction: Vec3, frame: UcsFrame) -> Option<Vec3> {
     if !ray_origin.is_finite() || !ray_direction.is_finite() {
         return None;
     }
-    let denominator = frame.z.dot(ray_direction);
+    let normal = frame.z();
+    let denominator = normal.dot(ray_direction);
     if !denominator.is_finite() || denominator.abs() <= 1e-10 {
         return None;
     }
-    let distance = frame.z.dot(frame.origin - ray_origin) / denominator;
+    let distance = normal.dot(frame.origin - ray_origin) / denominator;
     let point = ray_origin + ray_direction * distance;
     (distance.is_finite() && point.is_finite()).then_some(point)
 }
@@ -246,8 +247,8 @@ mod tests {
     #[test]
     fn orthographic_ray_intersects_tilted_ucs_and_refuses_parallel_plane() {
         let view = View3d { azimuth: -0.6, elevation: 0.5, orbiting: false };
-        let frame = Frame::from_axes(Vec3::new(3.0, 4.0, 2.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 1.0)).unwrap();
-        let p = frame.to_world(Vec3::new(2.0, -1.0, 0.0));
+        let frame = UcsFrame::new(Vec3::new(3.0, 4.0, 2.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 1.0)).unwrap();
+        let p = frame.to_wcs3(Vec3::new(2.0, -1.0, 0.0));
         let (projected, _) = cadcraft_render::view3d::Camera3d { azimuth: view.azimuth, elevation: view.elevation }.project(p);
         let hit = point_on_ucs_plane(projected, view, frame).unwrap();
         assert!((hit - p).len() < 1e-9);
@@ -255,7 +256,7 @@ mod tests {
         let vertical_view = View3d { azimuth: 0.0, elevation: 0.0, orbiting: false };
         // With a horizontal camera ray, a WCS XY plane is parallel to the ray. A vertical
         // plane would be perpendicular here and correctly produce an intersection.
-        assert!(point_on_ucs_plane(Vec2::ZERO, vertical_view, Frame::WORLD).is_none());
+        assert!(point_on_ucs_plane(Vec2::ZERO, vertical_view, UcsFrame::WORLD).is_none());
     }
 
     #[test]
@@ -288,7 +289,7 @@ mod tests {
     fn projector_ray_recovers_points_in_perspective_and_orthographic_views() {
         let drawing = Drawing::default();
         let camera = cadcraft_render::view3d::Camera3d { azimuth: -0.4, elevation: 0.55 };
-        let frame = Frame::WORLD;
+        let frame = UcsFrame::WORLD;
         let p = Vec3::new(0.3, 0.2, 0.0);
         for projection in [cadcraft_render::Projection3d::Perspective, cadcraft_render::Projection3d::Orthographic] {
             let options = cadcraft_render::Render3dOptions { projection, ..Default::default() };
