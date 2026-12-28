@@ -2958,20 +2958,10 @@ fn refedit_fades_objects_built_on_all_cores() {
     let paper = Space::Paper("Layout1".into());
     d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 100.0, 100.0, Vec2::new(5.0, 30.0), 100.0, 2))).unwrap();
     let working = working.unwrap();
-    d.refedit = Some(cadcraft_doc::RefEdit {
-        instance: 1,
-        block: "B".into(),
-        insert: cadcraft_doc::Handle(0xFFFF),
-        insert_was_visible: true,
-        space: Space::Model,
-        to_world: cadcraft_geom::Mat3::IDENTITY,
-        items: vec![cadcraft_doc::WorkItem { copy: working, source: None, imported: true, attached: false }],
-        ghosts: Vec::new(),
-        released: Vec::new(),
-        unlocked_images: Vec::new(),
-        path: Vec::new(),
-        xref: None,
-    });
+    let mut edit = cadcraft_doc::RefEdit::begin(&d, 1, "B".into(), cadcraft_doc::Handle(0xFFFF), Space::Model, cadcraft_geom::Mat3::IDENTITY);
+    edit.insert_was_visible = true;
+    edit.items = vec![cadcraft_doc::WorkItem { copy: working, source: None, imported: true, attached: false }];
+    d.refedit = Some(edit);
     let model = build(&d, &Space::Model, &on_screen(Options::default()));
     assert_eq!(model.prims.len(), 600);
     for (p, want) in model.prims.iter().zip((0..600).map(|k| if k == 300 { 0 } else { 50 })) {
