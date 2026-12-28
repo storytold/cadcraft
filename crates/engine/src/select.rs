@@ -274,8 +274,10 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
             return false;
         }
         let copies = (ins.rows.max(1) as usize).saturating_mul(ins.cols.max(1) as usize);
-        // Every copy of an array draws the attributes, also one of a missing or an empty block.
-        for a in &ins.attribs {
+        // Every copy of an array draws the attributes, also one of a missing or an empty block;
+        // one that ATTMODE or a visibility state hides is drawn at none.
+        let attmode = d.header.i64("ATTMODE", 1);
+        for a in ins.attribs.iter().filter(|a| cadcraft_render::attribute_shown(a.invisible, attmode) && !a.modes.hidden) {
             *left = left.saturating_sub((30 * a.text.value.len().max(1)).saturating_mul(copies));
             if *left == 0 {
                 return true;
@@ -4787,6 +4789,21 @@ mod hit_geom_cache_tests {
         assert!(heavy(&d, &labelled("NONE", 100, 300)), "an empty block");
         assert!(heavy(&d, &labelled("MISSING", 100, 300)), "a missing block");
         assert!(!heavy(&d, &labelled("MISSING", 1, 1)), "one label of a missing block");
+        // A label that ATTMODE or a visibility state hides is drawn at no copy, so it weighs nothing.
+        let hidden = |name: &str, rows: u32, cols: u32, invisible: bool, modes_hidden: bool| {
+            let mut a = attrib.clone();
+            a.invisible = invisible;
+            a.modes.hidden = modes_hidden;
+            Insert { attribs: vec![a], ..placed(name, rows, cols) }
+        };
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, true, false)), "an invisible label");
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, true)), "a label a visibility state hides");
+        assert!(heavy(&d, &hidden("ORDINARY", 100, 300, false, false)), "a visible label");
+        d.header.set_i64("ATTMODE", 2);
+        assert!(heavy(&d, &hidden("ORDINARY", 100, 300, true, false)), "an invisible label at ATTMODE 2");
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, true)), "hidden whatever ATTMODE says");
+        d.header.set_i64("ATTMODE", 0);
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, false)), "ATTMODE 0 shows no label");
     }
 
     /// A reference to a block too large to keep whole (2,500 rings of 300 points, a wide
