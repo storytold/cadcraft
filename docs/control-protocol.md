@@ -203,8 +203,9 @@ Shift-Tab to traverse controls and Enter/Space to activate them. The observed re
 the operating system's accessibility tree and does not establish physical input or screen-reader
 acceptance. Unregistered controls still report their actual focus ID, with a null label/role.
 
-The native host restores layout choices from `workspace-v3.json` and saves changes atomically.
-On first use it can read the earlier `workspace.json` without replacing it. The web host likewise
+The native host restores layout choices from `workspace-v4.json` and saves changes atomically.
+On first use it can read the newest earlier file (`workspace-v3.json` down to `workspace.json`)
+without replacing it. The web host likewise
 reads the previous panel layout record if its versioned record is absent. Older builds keep
 their own saved arrangement, so downgrading and upgrading does not destroy the new layout.
 It stores palette/toolset visibility, selected toolset, collapsed groups, command-line history
