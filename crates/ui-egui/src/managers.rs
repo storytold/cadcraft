@@ -1548,8 +1548,12 @@ fn apply_params(st: &PlotState) -> Value {
     });
     if let Some(o) = params.as_object_mut() {
         if custom_sheet(page) {
-            // Its device, size and margins: no paper has its name.
-            o.insert("device".into(), json!(device_label(page)));
+            // Its device, size and margins: no paper has its name. A device unknown here (another
+            // program's `DWG To PDF.pc3`) is left out, so the layout keeps it: `pagesetup` refuses it.
+            let label = device_label(page);
+            if label == "None" || cadcraft_engine::cmd::plotters::find_device(&page.device).is_some() {
+                o.insert("device".into(), json!(label));
+            }
             o.insert("width".into(), json!(page.width_mm));
             o.insert("height".into(), json!(page.height_mm));
             o.insert("margins".into(), json!(page.margins_mm));
@@ -2338,6 +2342,27 @@ mod plot_dialog_tests {
         apply_page_change(&mut st.page, "paper", &json!(cadcraft_engine::cmd::plotters::find_device("CADCraft PDF").unwrap().papers[0].name));
         assert!(!custom_sheet(&st.page));
         assert!(plot_params(&st, None).get("width").is_none());
+    }
+
+    /// Apply to Layout with another program's device (read from its drawing) on a sheet of the
+    /// user's own size leaves the device out, so `pagesetup` keeps the layout's rather than
+    /// refusing it as an unknown plotter (#3072), and the sheet is still applied.
+    #[test]
+    fn apply_to_layout_leaves_out_an_unknown_device() {
+        let mut st = state("Layout1");
+        st.page.device = "DWG To PDF.pc3".into();
+        apply_page_change(&mut st.page, "size", &json!({ "width": 594.0, "height": 5000.0, "landscape": true }));
+        assert!(custom_sheet(&st.page));
+        let apply = apply_params(&st);
+        assert!(apply.get("device").is_none(), "{apply}");
+        assert_eq!((apply["width"].as_f64(), apply["height"].as_f64()), (Some(594.0), Some(5000.0)));
+        let mut s = Session::new();
+        s.execute("pagesetup", &apply).unwrap();
+        let kept = plot_page(s.doc().unwrap(), "Layout1");
+        assert_eq!((kept.width_mm, kept.height_mm), (594.0, 5000.0));
+        // No device at all is still said, so a layout's device can be cleared.
+        st.page.device.clear();
+        assert_eq!(apply_params(&st)["device"], json!("None"));
     }
 
     /// One frame of the Plot dialog, open.
