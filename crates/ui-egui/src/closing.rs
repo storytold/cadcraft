@@ -17,6 +17,7 @@ use egui::{RichText, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
+use crate::save_behind::Then;
 use crate::theme::Tokens;
 
 /// The user's answer to "Save changes to …?".
@@ -70,6 +71,9 @@ impl CadApp {
     pub fn request_quit(&mut self) -> bool {
         if self.file_providers.busy() {
             self.set_status("Finish or cancel the pending file provider operation before quitting");
+            return true;
+        }
+        if self.once_saved(Then::Quit) {
             return true;
         }
         if self.quit_confirmed || !self.session.docs.iter().any(|d| d.is_dirty()) {
@@ -153,6 +157,8 @@ impl CadApp {
 
     /// Go on closing after the drawing `uid` was asked to save with result `r`.
     fn close_after_save(&mut self, uid: u64, r: Result<Value, String>) {
+        // A large drawing's file may still be being written; only one that is there lets it close.
+        let r = r.and_then(|v| self.wait_for_save().unwrap_or(Ok(v)));
         let saved = r.is_ok() && self.doc_index(uid).and_then(|i| self.session.docs.get(i)).is_some_and(|d| !d.is_dirty());
         match (saved, self.doc_index(uid)) {
             (true, Some(i)) => {
@@ -174,13 +180,16 @@ impl CadApp {
         }
     }
 
-    fn begin_close(&mut self, uids: Vec<u64>) {
+    pub(crate) fn begin_close(&mut self, uids: Vec<u64>) {
         if self.file_providers.busy() {
             self.set_status("Finish or cancel the pending file provider operation before closing");
             return;
         }
         if self.closing.is_some() {
             // A prompt is already open; it has to be answered first.
+            return;
+        }
+        if self.once_saved(Then::Close(uids.clone())) {
             return;
         }
         self.closing = Some(Closing { queue: uids.into(), asking: None, quit: false });
