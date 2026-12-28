@@ -47,7 +47,7 @@ impl Options {
             _ => return Err(bad(CMD, "expected an object")),
         };
         // The MCP tools count null as not given, and JSON Schema counts 2.0 as an integer.
-        let whole = |v: &Value| v.as_f64().filter(|n| n.fract() == 0. && (0. ..1e15).contains(n)).map(|n| json!(n as u64));
+        let whole = |v: &Value| v.as_f64().filter(|n| n.fract() == 0. && (0. ..u64::MAX as f64).contains(n)).map(|n| json!(n as u64));
         let given = given.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), whole(v).unwrap_or_else(|| v.clone())));
         let opts = Self::deserialize(Value::Object(given.collect())).map_err(|e| bad(CMD, e.to_string()))?;
         if [opts.tolerance, opts.angle_tolerance].iter().any(|v| !v.is_finite() || *v < 0.) {

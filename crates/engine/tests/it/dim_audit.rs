@@ -168,6 +168,17 @@ fn marks_need_review_where_nothing_says_how_long_a_foot_is() {
     }
 }
 
+/// It reads as a number of inches, but there is no f64 for that many millimetres.
+#[test]
+fn a_marked_label_too_large_to_convert_needs_review() {
+    let mut s = Session::new();
+    units(&mut s, 4);
+    linear(&mut s, 0., 25.4, "1e308\"");
+    let r = audit(&mut s, json!({}));
+    assert_eq!((&r["flaggedCount"], &r["reviewCount"]), (&json!(0), &json!(1)), "{r}");
+    assert_eq!(r["review"][0]["reason"], "text");
+}
+
 /// Dimensions are measured in plan, which can shorten a true 100 in any other plane.
 #[test]
 fn a_dimension_in_a_tilted_or_flipped_plane_needs_review() {
@@ -460,6 +471,7 @@ fn whole_floats_count_as_integers_and_null_as_not_given() {
     let r = audit(&mut s, json!({"limit":1.0, "offset":1.0, "tolerance":null, "layers":null, "layout":null, "checkChains":null}));
     assert_eq!(r["flagged"].as_array().unwrap().len(), 1, "{r}");
     assert_eq!(r["flagged"][0]["handle"], second);
+    assert_eq!(audit(&mut s, json!({"offset":1e15}))["flagged"], json!([]));
 }
 
 #[test]

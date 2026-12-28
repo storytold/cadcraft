@@ -53,7 +53,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimaudit", "Audit", dimaudit::run)
             .menu(&["Dimension", "Audit"])
             .params(dimaudit::PARAMS)
-            .noundo(),
+            .noundo()
+            .report_only(),
         CommandSpec::new("entities", "Query Entities", run_entities)
             .params("{type?, layer?, selected?: bool (default false; true = current selection in active space), brief?: bool (default false; true = handle, type, layer and a minimal geometry: references as block/insert/rotation/scale/{TAG: value} — a map by tag, repeated tags keep the last value, a MINSERT adds cols/rows and spacings — lines as endpoints, TEXT/MTEXT as insertion point and plain string; other kinds, polylines included, keep full geometry), window?: [[x,y],[x,y]], crossing?: bool (default true; false = entirely inside), xdata?: true | \"APP\" | [\"APP\", …] (add each entity's extended data {\"APP\": [[code, value], …]}; a name also keeps only entities carrying that application's data), limit?, offset?} → {count (all matches), returned, offset, entities (without brief, an insert's geometry.attribs[] each add effectiveLayer: the layer the attribute is on; `layer` filters the entities' own layer)}")
             .noundo(),

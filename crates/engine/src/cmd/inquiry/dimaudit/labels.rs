@@ -122,10 +122,10 @@ pub(super) fn read(d: &Drawing, e: &Entity, dm: &Dimension, paper: bool) -> Read
         let text = if dm.marks.inspect.is_some() { &plain_text(&dm.text) } else { &shown };
         let value = |inch| override_value(text, &style, dm.kind, inch);
         match value(inch(d, &style, paper)) {
-            Some(v) => (Some(v), None),
+            Some(v) if v.is_finite() => (Some(v), None),
             // It is a length, but nothing says how long its feet and inches are here.
             None if value(Some(1.)).is_some() => (None, Some("units")),
-            None => (None, Some("text")),
+            _ => (None, Some("text")),
         }
     };
     Reading { measured, measured_text, shown, angular, expected, rounded, factor, number, review }
