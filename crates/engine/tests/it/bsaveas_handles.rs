@@ -76,6 +76,28 @@ fn files(d: &Drawing) -> Vec<(String, Drawing)> {
 }
 
 #[test]
+fn export_keeps_the_editor_objects_apart_from_the_definition() {
+    crate::refedit_xref::hooks();
+    let mut s = editing_door();
+    line(&mut s, 5.0);
+    let next = s.doc().unwrap().next_handle();
+    let original = handles(s.doc().unwrap(), "DOOR");
+    for format in ["dwg", "dxf"] {
+        let out = run(&mut s, "export", json!({ "format": format }));
+        let bytes = cadcraft_engine::cmd::file::base64_decode(out["data"].as_str().unwrap()).unwrap();
+        let back = cadcraft_io::read(&bytes, format!("door.{format}")).unwrap();
+        let ys: Vec<_> = back.model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.a.y) } else { None }).collect();
+        assert_eq!(ys, [0.0, 2.0, 5.0], "{format}");
+        assert_eq!(lines(&back, "DOOR"), [10.0, 12.0], "{format}");
+        assert_eq!(handles(&back, "DOOR"), original, "{format}");
+        assert!(back.model.iter().all(|e| !original.contains(&e.handle)), "{format}");
+        let dictionary = |h| back.foreign.entities[&h].xdict.unwrap();
+        assert_ne!(dictionary(back.model.iter().next().unwrap().handle), dictionary(Handle(0x30)), "{format}");
+        assert_eq!(s.doc().unwrap().next_handle(), next, "EXPORT took handles from the editor");
+    }
+}
+
+#[test]
 fn both_blocks_come_back_from_dwg_and_dxf() {
     let mut s = editing_door();
     let source = s.doc().unwrap().block("DOOR").unwrap().clone();

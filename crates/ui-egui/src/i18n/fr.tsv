@@ -200,6 +200,7 @@
 	Drawing Limits	Limites du dessin
 	Drawing Utilities	Utilitaires de dessin
 	Drawings (DWG, DXF)	Dessins (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Images raster (PNG, JPEG, BMP, TIFF)
 	Dynamic Dimensions	Cotes dynamiques
 	Dynamic Input	Saisie dynamique
 	Dynamic Input (F12)	Saisie dynamique (F12)
@@ -1015,6 +1016,8 @@
 	Check for Updates…	Rechercher des mises à jour…
 	CADCraft is up to date.	CADCraft est à jour.
 	Could not check for updates.	Impossible de rechercher les mises à jour.
+	Check for Updates	Rechercher des mises à jour
+	Release updates are disabled for this development build.	Les mises à jour de version sont désactivées pour cette version de développement.
 	Add a drawing file as a block library	Ajouter un fichier de dessin comme bibliothèque de blocs
 	Add a folder of drawings or a drawing file to use its blocks.	Ajoutez un dossier de dessins ou un fichier de dessin pour utiliser ses blocs.
 	Block Libraries	Bibliothèques de blocs

@@ -206,6 +206,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "attdefdlg",
         "mtext_editor",
         "layers",
+        "laywalkdlg",
         "managers",
         "bedit",
         "palettes",
@@ -215,8 +216,12 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "quick",
         "vpscale",
         "options/dialog",
+        "options/dimensions",
+        "options/advanced",
+        "options/locations",
         "finddlg",
         "textdlg",
+        "qleaderdlg",
     ];
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
