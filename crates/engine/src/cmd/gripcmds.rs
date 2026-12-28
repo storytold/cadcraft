@@ -346,6 +346,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
         }
     }
     let d = s.doc_mut()?;
+    let had = d.groups.len();
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for (h, mut ne) in edits {
@@ -368,6 +369,10 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
         }
     }
     super::blocks::roomtag::relink(d, &copies);
+    if copy {
+        super::groups::replicate_groups_for_copies(d, &copies);
+        super::groups::tell_added(s, had);
+    }
     Ok(out)
 }
 

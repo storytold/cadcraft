@@ -557,8 +557,13 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         flags: src.flags,
         block_name: None,
     });
+    let copies: Vec<(Handle, Handle)> = copies.into_iter().collect();
     // The labels of the copy follow the copies of their outlines.
-    super::blocks::roomtag::relink(d, &copies.into_iter().collect::<Vec<_>>());
+    super::blocks::roomtag::relink(d, &copies);
+    // The sheet's groups come along, as unnamed groups of the copies.
+    let had = d.groups.len();
+    super::groups::replicate_groups_for_copies(d, &copies);
+    super::groups::tell_added(s, had);
     Ok(json!({ "name": to }))
 }
 

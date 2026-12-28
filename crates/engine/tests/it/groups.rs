@@ -187,6 +187,52 @@ fn copy_whole_group_replicates_group() {
     assert_eq!(hex(&gs[2].2), pasted);
 }
 
+/// Stretching every object of a group with the Copy option copies the whole group.
+#[test]
+fn a_grip_stretch_with_copy_keeps_a_whole_group() {
+    let (mut s, hs) = three_lines();
+    s.execute("group", &json!({ "name": "Pair", "description": "two lines", "handles": hex(&hs[..2]) })).unwrap();
+    let ends = |hs: &[Handle]| hs.iter().map(|h| json!([h.hex(), 1])).collect::<Vec<_>>();
+    let r = s.execute("grip.stretch", &json!({ "grips": ends(&hs[..2]), "delta": [5, 0], "copy": true })).unwrap();
+    let gs = groups(&s);
+    assert_eq!(gs.len(), 2);
+    assert_eq!((gs[1].0.as_str(), gs[1].1.as_str()), ("*A1", "two lines"));
+    assert_eq!(json!(hex(&gs[1].2)), r["handles"]);
+    // One object of the group makes no group, nor does a stretch without Copy.
+    s.execute("grip.stretch", &json!({ "grips": ends(&hs[..1]), "delta": [5, 0], "copy": true })).unwrap();
+    s.execute("grip.stretch", &json!({ "grips": ends(&hs[..2]), "delta": [5, 0] })).unwrap();
+    assert_eq!(groups(&s), gs);
+}
+
+/// A copied layout has groups of its own objects; the groups of the source and of model space stay
+/// as they are.
+#[test]
+fn a_copied_layout_keeps_its_groups() {
+    let (mut s, hs) = three_lines();
+    s.execute("group", &json!({ "name": "InModel", "handles": hex(&hs[..2]) })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let on_sheet: Vec<String> = [20, 25]
+        .iter()
+        .map(|y| s.execute("line", &json!({ "points": [[0, y], [10, y]] })).unwrap()["handles"][0].as_str().unwrap().to_string())
+        .collect();
+    s.execute("group", &json!({ "name": "Stamp", "description": "title", "selectable": false, "handles": on_sheet })).unwrap();
+    let before = groups(&s);
+
+    s.execute("layout.copy", &json!({ "from": "Layout1", "to": "Copy" })).unwrap();
+    let gs = groups(&s);
+    assert_eq!(gs[..2], before[..]);
+    assert_eq!(gs.len(), 3);
+    assert_eq!((gs[2].0.as_str(), gs[2].1.as_str()), ("*A1", "title"));
+    let d = s.doc().unwrap();
+    assert!(!d.groups[2].selectable);
+    let copy = d.layout("Copy").unwrap();
+    assert_eq!(gs[2].2.len(), 2);
+    assert!(gs[2].2.iter().all(|h| copy.entities.get(*h).is_some()), "the copies on the new sheet");
+
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(groups(&s), before, "undo takes the layout and its group back together");
+}
+
 #[test]
 fn a_group_cut_and_pasted_is_still_a_group() {
     let (mut s, hs) = three_lines();
