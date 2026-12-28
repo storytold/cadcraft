@@ -112,6 +112,29 @@ fn stretching_a_block_measures_ordinates_along_the_same_axes_as_scale_xy() {
 }
 
 #[test]
+fn exploding_a_block_with_zero_x_scale_keeps_the_x_ordinate_zero() {
+    let mut s = Session::new();
+    s.cmdline("dimordinate 3,7 x 3,10").unwrap();
+    s.execute("block", &json!({"name":"B","base":[0,0],"handles":all(&s),"keep":"delete"})).unwrap();
+    let ins = s.execute("insert", &json!({"name":"B","at":[0,0],"rotation":90})).unwrap();
+    // A file can carry a zero scale even though SCALE XY refuses it.
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.scale.x = 0.0;
+            }
+        })
+        .unwrap();
+    s.execute("explode", &json!({"handles":[ins["handle"]]})).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Dimension(dm) = &d.model.iter().next().unwrap().kind else { panic!() };
+    let value = cadcraft_engine::render::dimension_in(d, dm).measurement;
+    assert!(value.abs() < 1e-9, "{value}");
+}
+
+#[test]
 fn hatches_follow_only_their_sources() {
     for copy in [false, true] {
         let mut s = Session::new();

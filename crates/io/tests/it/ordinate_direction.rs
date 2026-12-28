@@ -48,6 +48,9 @@ fn tilted_ordinate_projects_the_ocs_direction_before_saving() {
     // At a 30 degree tilt about world Y, OCS X is world Y. Turning it back 90 degrees
     // puts the measured axis along world X in plan.
     let normal = "210\n0.5\n220\n0\n230\n0.8660254037844386\n";
+    // At a 60 degree tilt, the projected UCS axes run along (-1, 2) and (-1, -2).
+    // The feature lies on the latter, so its full plan distance is the Y ordinate.
+    let oblique = b"0\nSECTION\n2\nENTITIES\n0\nDIMENSION\n8\n0\n10\n0\n20\n0\n70\n38\n51\n-45\n210\n0.8660254037844386\n220\n0\n230\n0.5\n13\n-1\n23\n-2\n33\n1.7320508075688772\n14\n-2\n24\n0\n0\nENDSEC\n0\nEOF\n";
     let world_x = measured(&file(""));
     let world_y = measured(&file("51\n-90\n"));
     let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
@@ -58,6 +61,7 @@ fn tilted_ordinate_projects_the_ocs_direction_before_saving() {
         // Older drawings have no group 51 and keep their world measurements.
         (file(normal), world_x),
         (file(""), world_x),
+        (cadcraft_io::read(oblique, "a.dxf").unwrap(), 5f64.sqrt()),
     ] {
         assert!((measured(&d) - want).abs() < 1e-9, "in plan: {} instead of {want}", measured(&d));
         for name in ["a.dxf", "a.dwg"].into_iter().take(if dwg { 2 } else { 1 }) {

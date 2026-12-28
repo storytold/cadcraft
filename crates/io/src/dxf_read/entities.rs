@@ -8,6 +8,7 @@ use super::{
     Unknown, Vec2, Vec3, Viewport, ViewportUcs, Wipeout, record_slices,
 };
 use cadcraft_doc::PolyfaceMesh;
+use cadcraft_geom::{Mat3, Mat4};
 
 /// VIEWPORT groups that are not kept raw in [`Viewport::extra`]: those read into the model, and
 /// the view twist, direction and target (51, 16, 17), which say where the view centre is measured
@@ -401,11 +402,17 @@ pub(super) fn entity_with_table_budget(
                 4 => DimKind::Radius,
                 5 => DimKind::Angular3P,
                 // Group 51 is minus the angle from the OCS X axis to the UCS X axis.
-                // Project that direction into plan even when the tilted plane faces up.
+                // Tilt can make the projected axes oblique, so project the measured one.
                 // Without the group, keep measuring along the world axes as before.
                 6 => {
-                    let rotation = t.f(51).map_or(0.0, |angle| ocs(&c, Vec2::from_angle(-angle.to_radians()).to3(0.0)).xy().angle());
-                    DimKind::Ordinate { x_type: t.i(70).unwrap_or(0) & 64 != 0, rotation }
+                    let x_type = t.i(70).unwrap_or(0) & 64 != 0;
+                    let angle = t.f(51);
+                    let mut kind = DimKind::Ordinate { x_type, rotation: -angle.unwrap_or_default().to_radians() };
+                    if angle.is_some() {
+                        let m = Mat4::ocs(c.extrusion).m;
+                        kind.transform_ordinate_axis(&Mat3 { a: m[0][0], b: m[1][0], c: m[0][1], d: m[1][1], ..Mat3::IDENTITY });
+                    }
+                    kind
                 }
                 8 => DimKind::ArcLength,
                 _ => DimKind::Aligned,

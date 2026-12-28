@@ -31,13 +31,20 @@ impl DimKind {
     pub fn transform_ordinate_axis(&mut self, m: &Mat3) {
         let Self::Ordinate { x_type, rotation } = self else { return };
         let x = Vec2::from_angle(*rotation);
-        let transformed_x = if *x_type {
+        let mut transformed_x = if *x_type {
             m.apply_vec(x)
         } else {
             let y = m.apply_vec(x.perp());
             if m.is_mirroring() { y.perp() } else { -y.perp() }
         };
-        *rotation = transformed_x.angle();
+        // A zero block scale can erase the measured axis. Use the surviving
+        // axis to recover the turn, or keep the original if both disappeared.
+        if transformed_x == Vec2::ZERO {
+            transformed_x = if *x_type { -m.apply_vec(x.perp()).perp() } else { m.apply_vec(x) };
+        }
+        if transformed_x != Vec2::ZERO {
+            *rotation = transformed_x.angle();
+        }
     }
 }
 
