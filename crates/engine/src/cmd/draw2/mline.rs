@@ -135,7 +135,7 @@ impl Interactive for MlineM {
         match self.asking {
             1 => return Prompt::new("Enter justification type", curves::KW).kw(&["Top", "Zero", "Bottom"]).default(self.just.name().to_lowercase()),
             2 => return Prompt::new("Enter mline scale", Accept::NUMBER).default(format!("{:.2}", self.scale)),
-            3 => return Prompt::new("Enter mline style name or [?]", Accept::TEXT).default(self.style.name.clone()),
+            3 => return Prompt::new("Enter mline style name or [?]", Accept::TEXT).quoted_name().default(self.style.name.clone()),
             _ => {}
         }
         match self.pts.len() {

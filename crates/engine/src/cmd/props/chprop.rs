@@ -301,8 +301,10 @@ impl Interactive for ChpropM {
                 Prompt::new("New color", Accept::TEXT).kw(&["Truecolor"]).default(self.current(s, |e| e.common.color.name().to_ascii_uppercase()))
             }
             Ask::TrueColor => Prompt::new("Red,Green,Blue", Accept::TEXT),
-            Ask::Layer => Prompt::new("Enter new layer name", Accept::TEXT).default(self.current(s, |e| e.common.layer.clone())),
-            Ask::Linetype => Prompt::new("Enter new linetype name", Accept::TEXT).default(self.current(s, |e| e.common.linetype.clone())),
+            Ask::Layer => Prompt::new("Enter new layer name", Accept::TEXT).quoted_name().default(self.current(s, |e| e.common.layer.clone())),
+            Ask::Linetype => {
+                Prompt::new("Enter new linetype name", Accept::TEXT).quoted_name().default(self.current(s, |e| e.common.linetype.clone()))
+            }
             Ask::LtScale => {
                 Prompt::new("Specify new linetype scale", Accept::NUMBER).default(self.current(s, |e| format!("{:.4}", e.common.ltscale)))
             }

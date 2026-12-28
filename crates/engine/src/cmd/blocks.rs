@@ -665,7 +665,7 @@ impl Interactive for BlockM {
         match (&self.name, self.base) {
             (None, _) => match &self.existing {
                 Some(n) => Prompt::new(format!("Block \"{n}\" already exists. Redefine it?"), super::curves::KW).kw(&["Yes", "No"]).default("N"),
-                None => Prompt::new("Enter block name", Accept::TEXT).kw(&["?"]),
+                None => Prompt::new("Enter block name", Accept::TEXT).quoted_name().kw(&["?"]),
             },
             (Some(_), None) => Prompt::new("Specify insertion base point", Accept::POINT).kw(&["Annotative"]),
             _ => self.sel.prompt(),
@@ -1209,7 +1209,7 @@ impl Interactive for InsertM {
         match self.stage {
             InsStage::Name => {
                 let last = s.doc().map(|d| d.header.str("INSNAME", "")).unwrap_or_default();
-                let p = Prompt::new("Enter block name", Accept::TEXT).kw(&["?"]);
+                let p = Prompt::new("Enter block name", Accept::TEXT).quoted_name().kw(&["?"]);
                 if last.is_empty() { p } else { p.default(last) }
             }
             InsStage::Redefine => {

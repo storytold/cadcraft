@@ -236,7 +236,7 @@ pub(super) struct BlockAsk {
 impl BlockAsk {
     pub fn prompt(&self) -> Prompt {
         match self.step {
-            BlockStep::Name => Prompt::new("Enter block name", Accept::TEXT).kw(&["?"]),
+            BlockStep::Name => Prompt::new("Enter block name", Accept::TEXT).quoted_name().kw(&["?"]),
             BlockStep::Point => Prompt::new("Specify insertion point", Accept::POINT).kw(&["Basepoint", "Scale", "X", "Y", "Z", "Rotate"]),
             BlockStep::X => Prompt::new("Enter X scale factor, specify opposite corner", Accept::NUMBER).kw(&["Corner", "XYZ"]).default("1"),
             BlockStep::Y => Prompt::new("Enter Y scale factor", Accept::NUMBER).default("use X scale factor"),
