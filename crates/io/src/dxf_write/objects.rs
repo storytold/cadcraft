@@ -20,12 +20,10 @@ pub(super) fn table_style_obj(w: &mut W, d: &Drawing, s: &TableStyle, h: &str, d
         let style = if d.text_style(&cs.text_style).is_some() { cs.text_style.clone() } else { "Standard".to_string() };
         w.t.extend(crate::dxf_table::cell_type_tags(&cs, &style));
     }
-    let x = crate::dxf_table::cell_styles_xdata(s);
-    if !x.is_empty() {
-        w.s(1001, dxf_ext::APP);
-        for c in x {
-            w.s(1000, c);
-        }
+    w.s(1001, dxf_ext::APP);
+    w.s(1000, crate::dxf_table::ROW_ORDER);
+    for c in crate::dxf_table::cell_styles_xdata(s) {
+        w.s(1000, c);
     }
 }
 

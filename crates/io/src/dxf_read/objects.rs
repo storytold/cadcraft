@@ -258,12 +258,15 @@ impl<'a> Objects<'a> {
     }
 
     fn apply_table_styles(&self, d: &mut Drawing, ours: bool) {
+        // Older DWG saves lost even custom styles' xdata (#3132). Use the file's order for
+        // unmarked styles, including those another program added after a CADCraft save.
+        let old_file = ours && !self.table_styles.iter().any(|(_, tags)| crate::dxf_table::title_first(tags) == Some(true));
         // Table styles (named by their ACAD_TABLESTYLE dictionary entries); a later style of a
         // name replaces the first.
         let mut by_name = ByName::new(&d.table_styles, |s| &s.name);
         for (h, tags) in &self.table_styles {
             let Some(name) = self.names.get(h).filter(|n| !n.is_empty()) else { continue };
-            let st = crate::dxf_table::read_table_style(name, tags, ours);
+            let st = crate::dxf_table::read_table_style(name, tags, old_file);
             by_name.put(&mut d.table_styles, name, st);
         }
     }

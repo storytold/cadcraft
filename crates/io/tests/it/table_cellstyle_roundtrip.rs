@@ -327,12 +327,8 @@ fn title_precedes_header_in_the_saved_table_style() {
 fn plain_title_and_header_in_older_cadcraft_files_remain_implicit() {
     let d = Drawing::new_metric();
     let st = d.table_styles.iter().find(|s| s.name == "Standard").unwrap();
-    let mut tags = craft_dxf::parse(&cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
-    let style = tags.split_mut(|t| t.code == 0).find(|r| r.iter().any(|t| t.code == 100 && t.str() == "AcDbTableStyle")).unwrap();
-    let heights = style.iter_mut().filter(|t| t.code == 140);
-    for (tag, kind) in heights.zip([CellStyle::DATA, CellStyle::HEADER, CellStyle::TITLE]) {
-        *tag = craft_dxf::Tag::f(140, st.cell_style(kind).text_height);
-    }
+    let mut tags = older_dxf(&d, "Standard");
+    strip_last_style_xdata(&mut tags);
     let text = craft_dxf::write_ascii(&tags);
     let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
     assert_eq!(back.table_styles.iter().find(|s| s.name == st.name).unwrap(), st);
@@ -341,6 +337,7 @@ fn plain_title_and_header_in_older_cadcraft_files_remain_implicit() {
     let back = cadcraft_io::read_dxf(foreign.as_bytes()).unwrap();
     let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
     assert_eq!(read.cell_style(CellStyle::HEADER).text_height, st.cell_style(CellStyle::TITLE).text_height);
+    check_saved_rows(&foreign, read);
 }
 
 /// The groups of the table style `name` in the file of `d`, whose styles are written in order.
@@ -360,6 +357,83 @@ fn older_dxf(d: &Drawing, name: &str) -> Vec<craft_dxf::Tag> {
     style[title..header + (header - title)].rotate_left(header - title);
     tags.retain(|t| !(t.code == 1000 && t.str() == "TITLEFIRST"));
     tags
+}
+
+/// Strip the last TABLESTYLE's xdata to model a lost payload or a style from another writer.
+fn strip_last_style_xdata(tags: &mut Vec<craft_dxf::Tag>) {
+    let start = tags.iter().rposition(|t| t.code == 0 && t.str() == "TABLESTYLE").unwrap() + 1;
+    let end = start + tags[start..].iter().position(|t| t.code == 0).unwrap();
+    if let Some(i) = tags[start..end].iter().position(|t| t.code == 1001) {
+        tags.drain(start + i..end);
+    }
+}
+
+/// Read each generated input, save it in the same format, and reopen it.
+fn check_saved_rows(dxf: &str, expected: &TableStyle) {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut files = vec![("t.dxf", dxf.as_bytes().to_vec())];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        files.push(("t.dwg", craft_dwg::dxf_to_dwg(dxf.as_bytes()).unwrap()));
+    }
+    let mut mismatches = Vec::new();
+    for (file, bytes) in files {
+        let opened = cadcraft_io::read(&bytes, file).unwrap();
+        let saved = cadcraft_io::write(&opened, file).unwrap();
+        let reopened = cadcraft_io::read(&saved, file).unwrap();
+        for (stage, drawing) in [("open", &opened), ("reopen", &reopened)] {
+            let style = drawing.table_styles.iter().find(|s| s.name == expected.name).unwrap();
+            for kind in [CellStyle::TITLE, CellStyle::HEADER] {
+                let row = style.cell_style(kind);
+                if row != expected.cell_style(kind) {
+                    mismatches.push((file, stage, kind, row));
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}, expected {expected:?}");
+}
+
+/// Older DWG saves lost the style's xdata even for user-defined heights (#3132, #5231).
+#[test]
+fn older_custom_rows_survive_without_cell_styles() {
+    let mut d = Drawing::new_metric();
+    let st = &mut d.table_styles[0];
+    st.set_cell_style(CellStyle { text_height: 5.0, align: 4, ..st.cell_style(CellStyle::TITLE) });
+    let mut header = st.cell_style(CellStyle::HEADER);
+    header.text_height = 3.0;
+    header.fill = Some(Color::Index(2));
+    header.borders.bottom.visible = false;
+    st.set_cell_style(header);
+    let expected = st.clone();
+    let mut tags = older_dxf(&d, "Standard");
+    strip_last_style_xdata(&mut tags);
+    check_saved_rows(&craft_dxf::write_ascii(&tags), &expected);
+}
+
+/// An edit can give a new style exactly the heights of the old defaults in reverse.
+/// A style another writer added to the same file has no CADCraft markers of its own.
+#[test]
+fn edited_plain_and_added_styles_keep_the_new_row_order() {
+    let mut d = Drawing::new_metric();
+    for name in ["Standard", "Added"] {
+        if name == "Added" {
+            d.table_styles.push(TableStyle { name: name.into(), ..TableStyle::metric() });
+        }
+        let mut tags = craft_dxf::parse(&cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+        if name == "Added" {
+            strip_last_style_xdata(&mut tags);
+        }
+        let style = style_tags(&mut tags, &d, name);
+        let mut expected = TableStyle { name: name.into(), ..TableStyle::metric() };
+        let mut heights = style.iter_mut().filter(|t| t.code == 140).skip(1);
+        std::mem::swap(heights.next().unwrap(), heights.next().unwrap());
+        *style.iter_mut().filter(|t| t.code == 170).nth(1).unwrap() = craft_dxf::Tag::i(170, 4);
+        let title = expected.cell_style(CellStyle::TITLE);
+        let header = expected.cell_style(CellStyle::HEADER);
+        expected.set_cell_style(CellStyle { text_height: header.text_height, align: 4, ..title });
+        expected.set_cell_style(CellStyle { text_height: title.text_height, ..header });
+        check_saved_rows(&craft_dxf::write_ascii(&tags), &expected);
+    }
 }
 
 /// The groups of an older file are read in its order when its cell styles can't be (#5231).
