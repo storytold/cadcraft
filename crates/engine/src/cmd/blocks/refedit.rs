@@ -1210,9 +1210,18 @@ fn same_definition(h: &Block, s: &Block, prefix: &str, uses: &mut Vec<(Sym, Stri
         })
 }
 
+/// Whether linetype `name` is defined by both the host and `src` with different dash patterns (a
+/// built-in name, an empty one and one only either defines are not).
+fn linetype_differs(host: &Drawing, src: &Drawing, name: &str) -> bool {
+    let builtin = ["ByLayer", "ByBlock", "Continuous"].iter().any(|n| n.eq_ignore_ascii_case(name));
+    !builtin && matches!((host.linetype(name), src.linetype(name)), (Some(h), Some(s)) if h.pattern != s.pattern)
+}
+
 /// Copy host symbol `name` of kind `sym` into `src` when `src` lacks it, queueing what it uses.
 /// Refused when `src` defines a block `name` differently from the host: the objects written would
-/// show the file's block, not the one they showed in the host.
+/// show the file's block, not the one they showed in the host. The same goes for a linetype a
+/// copied dimension style names (a style bound with XBIND names one of this drawing's by a name
+/// of its own).
 fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name: &str, wanted: &mut Vec<(Sym, String)>) -> Result<()> {
     let name = name.to_string();
     {
@@ -1250,7 +1259,26 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                 {
                     wanted.push((Sym::Style, t.text_style.clone()));
                     wanted.extend(arrow_blocks(host, t, prefix));
-                    src.dim_styles.push(t.clone());
+                    let mut t = t.clone();
+                    // A style saved from an xref's dimension names the xref's linetypes.
+                    for l in load::dim_style_linetypes(&mut t) {
+                        if load::has_prefix(l, prefix) {
+                            l.drain(..prefix.len());
+                        } else {
+                            // The `Linetype` branch keeps a record the file has under that name:
+                            // the style would be drawn with the file's linetype, not this one's.
+                            if linetype_differs(host, src, l) {
+                                return Err(bad(
+                                    "refclose",
+                                    format!(
+                                        "dimension style \"{name}\" uses linetype \"{l}\" of this drawing, and the xref's drawing defines a different linetype of that name; rename it here (RENAME) or use REFCLOSE Discard"
+                                    ),
+                                ));
+                            }
+                            wanted.push((Sym::Linetype, l.clone()));
+                        }
+                    }
+                    src.dim_styles.push(t);
                 }
             }
             Sym::Block => {
@@ -1416,6 +1444,18 @@ pub(crate) fn undo_barrier(cur: &Drawing, snap: &Drawing) -> Option<String> {
     let x = snap.refedit.as_ref()?.xref.as_ref()?;
     let now = cur.block(&x.xref).and_then(|b| b.xref_stamp);
     (now != x.stamp).then(|| format!("The reference edit was saved to {}, so it can't be undone; the drawing stays as saved.", x.file))
+}
+
+/// Whether the step from `snap` to `after`, the drawing it led to, is a REFCLOSE Save that wrote an
+/// xref's file. [`undo_barrier`] also stops at a step that reloads or detaches the xref during its
+/// edit, and at a Discard after one; those wrote nothing. A save ends its edit and changes the
+/// xref's stamp in one step. A LISP routine's steps come as one: when that one also detaches the
+/// xref, it counts as a save, since it may hold one.
+pub(crate) fn saves_xref(snap: &Drawing, after: &Drawing) -> bool {
+    let Some(x) = snap.refedit.as_ref().and_then(|r| r.xref.as_ref()) else { return false };
+    let still_open = after.refedit.as_ref().and_then(|r| r.xref.as_ref()).is_some_and(|now| now.xref == x.xref && now.stamp == x.stamp);
+    let stamp = |d: &Drawing| d.block(&x.xref).and_then(|b| b.xref_stamp);
+    !still_open && stamp(after) != stamp(snap) && undo_barrier(after, snap).is_some()
 }
 
 /// Whether `h` may not be edited because a reference is being edited and it is not in the working set.

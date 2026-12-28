@@ -1,6 +1,10 @@
 //! Browser panel layout storage, independent of drawings and native workspace files.
 
-use cadcraft_ui_egui::{UiState, cmdline::MAX_LINES, docking};
+use cadcraft_ui_egui::{
+    UiState,
+    cmdline::{self, MAX_LINES},
+    docking,
+};
 use serde_json::{Value, json};
 
 #[cfg(any(test, target_arch = "wasm32"))]
@@ -27,6 +31,7 @@ pub fn save(ui: &UiState) -> Result<String, String> {
         "showToolsets": ui.show_toolsets,
         "showPalettes": ui.show_palettes,
         "historyLines": ui.history_lines,
+        "cmdlineWidth": ui.cmdline_width,
     })
     .to_string();
     if saved.len() > MAX_BYTES {
@@ -54,10 +59,17 @@ pub fn restore(ui: &mut UiState, saved: &str) -> Result<(), String> {
         Some(lines) => lines.as_u64().filter(|&n| n <= MAX_LINES as u64).ok_or("historyLines must be a whole number from 0 to 12")? as usize,
         None => ui.history_lines,
     };
+    // So do records written before the width was; null is the automatic width.
+    let cmdline_width = match value.get("cmdlineWidth") {
+        Some(Value::Null) => None,
+        Some(width) => Some(width.as_f64().and_then(cmdline::valid_width).ok_or("cmdlineWidth must be a number or null")?),
+        None => ui.cmdline_width,
+    };
     ui.docking = workspace;
     ui.show_toolsets = tools;
     ui.show_palettes = palettes;
     ui.history_lines = history_lines;
+    ui.cmdline_width = cmdline_width;
     Ok(())
 }
 
@@ -73,6 +85,7 @@ mod tests {
         source.run("ui.dock", json!({"operation":"float","panel":"toolSets","rect":[120,90,340,410]})).unwrap();
         source.run("ui.dock", json!({"operation":"close","panel":"properties"})).unwrap();
         source.run("ui.cmdline.lines", json!({"lines":5})).unwrap();
+        source.run("ui.cmdline.width", json!({"width":900})).unwrap();
         let saved = save(&source.ui).unwrap();
         let mut destination = CadApp::new(Session::default(), Services::default());
         destination.session.start("line").unwrap();
@@ -82,6 +95,7 @@ mod tests {
         assert_eq!(destination.ui.show_toolsets, source.ui.show_toolsets);
         assert_eq!(destination.ui.show_palettes, source.ui.show_palettes);
         assert_eq!(destination.ui.history_lines, 5);
+        assert_eq!(destination.ui.cmdline_width, Some(900.0));
         assert_eq!(destination.session.running.as_ref().map(|command| command.id.as_str()), Some("line"));
         assert_eq!(destination.session.doc().unwrap(), &before);
     }
