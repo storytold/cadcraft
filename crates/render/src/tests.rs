@@ -4432,6 +4432,39 @@ fn a_viewport_reaches_for_a_lineweight_inside_proxy_graphics() {
 }
 
 #[test]
+fn a_viewports_narrower_layer_override_leaves_the_reach_of_the_others() {
+    // The first viewport shows layer 0 with 1 mm lines: the second still draws the outline of its
+    // 30 mm line, 14 mm below it, that reaches in.
+    use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+    let square = cadcraft_doc::PlotStyleTable::color_dependent("square.ctb", "", |_| {
+        Some(cadcraft_doc::PlotStyle { end: cadcraft_doc::EndStyle::Square, ..cadcraft_doc::PlotStyle::object("x") })
+    });
+    let paper = Space::Paper("Layout1".into());
+    let mut d = Drawing::new_metric();
+    d.layers[0].lineweight = Lineweight::Mm100(3000);
+    let line = cadcraft_doc::Line { a: Vec3::new(-4.0, -18.0, 0.0), b: Vec3::new(4.0, -18.0, 0.0) };
+    d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+    let first = d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(4.0, 4.0), 8.0, 8.0, Vec2::ZERO, 8.0, 2))).unwrap();
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(104.0, 4.0), 8.0, 8.0, Vec2::ZERO, 8.0, 3))).unwrap();
+    let raw = |code, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+    let [dictionary, record, owner] = std::array::from_fn(|_| d.new_handle());
+    let kept = std::sync::Arc::make_mut(&mut d.foreign);
+    let role = ("LAYER".to_string(), "0".to_string());
+    kept.records.insert(role.clone(), ForeignExtra { xdict: Some(dictionary), ..ForeignExtra::default() });
+    kept.targets.insert(owner, role);
+    let tags = vec![raw(5, &dictionary.hex()), raw(3, "ADSK_XREC_LAYER_LINEWT_OVR"), raw(360, &record.hex())];
+    kept.objects.push(ForeignObject { handle: dictionary, kind: "DICTIONARY".into(), tags });
+    let tags = vec![raw(5, &record.hex()), raw(102, "{ADSK_LYR_LINEWT_OVERRIDE"), raw(335, &first.hex()), raw(91, "100"), raw(102, "}")];
+    kept.objects.push(ForeignObject { handle: record, kind: "XRECORD".into(), tags });
+    let narrowed = cadcraft_doc::vp_layers::seen_through(&d, first).unwrap();
+    assert_eq!(narrowed.layers[0].lineweight, Lineweight::Mm100(100), "the override applies in the first viewport");
+    let opts = Options { plot_style_table: Some(std::sync::Arc::new(square)), lineweights: true, ..Default::default() };
+    let l = build_plot(&d, &paper, &opts);
+    let in_second = |p: &DPrim| p.handle == VIEWPORT_CONTENT && p.kind == Kind::Tris && l.points(p).iter().any(|q| q.x > 99.0);
+    assert!(l.prims.iter().any(in_second));
+}
+
+#[test]
 fn viewport_outlines_stop_at_the_room_the_layout_has_left() {
     // Viewport contents get their plot style outlines before they are clipped into the layout's
     // list, which already holds the objects drawn before the viewport. Outlines made within the

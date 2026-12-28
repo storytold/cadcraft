@@ -122,6 +122,8 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
         return;
     }
     let s = vp.scale();
+    // Shared by the build's viewports: read before one viewport's overrides change the layers.
+    let widest = b.styles.filter(|t| t.shapes_lines() && b.opts.lineweights).map(|t| t.widest_mm(d));
     // The layers with the properties AutoCAD's VP overrides give them in this viewport.
     let seen_through = cadcraft_doc::vp_layers::seen_through(d, handle);
     let d = seen_through.as_ref().unwrap_or(d);
@@ -133,14 +135,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
     // A wide line a plot style draws as an outline reaches into the area from outside it: by half
     // the drawing's widest lineweight, and at a sharp join by the miter limit as far.
     let mm = unit_mm * b.opts.plot_scale;
-    let outlined = b.styles.is_some_and(|t| t.shapes_lines()) && mm.is_finite() && mm > 0.0;
-    let reach = if outlined {
-        let widest = pen::max_plotted_lineweight_mm(d, b.opts.lineweights, b.styles.map(|t| t.table()));
-        // Never under the widest standard lineweight: the scan misses proxy graphics and table borders.
-        widest.max(2.11) / 2.0 * pen::MITER_LIMIT / mm / s
-    } else {
-        0.0
-    };
+    let reach = widest.filter(|_| mm.is_finite() && mm > 0.0).map_or(0.0, |w| w / 2.0 * pen::MITER_LIMIT / mm / s);
     let win = mbox.expand(mbox.width().max(mbox.height()) * 0.05 + reach);
     // Block contents are culled to the same window, on paper: the model box of a viewport far from
     // the origin can lose its size to rounding (both x edges of a 1 x 1 area at 1e16 are 1e16), and

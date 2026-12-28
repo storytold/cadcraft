@@ -25,6 +25,7 @@ pub(crate) struct Styler {
     linetypes: Vec<Option<Option<Linetype>>>,
     shapes_lines: bool,
     decorated_linetypes: bool,
+    widest_mm: std::sync::OnceLock<f64>,
 }
 
 impl Styler {
@@ -54,12 +55,13 @@ impl Styler {
             .skip(cadcraft_doc::CTB_STYLES)
             .filter_map(|(i, s)| PlotStyleTable::rgb_key(&s.name).map(|rgb| (rgb, i)))
             .collect();
-        Styler { table, linetypes, shapes_lines, decorated_linetypes, rgb_indices }
+        Styler { table, linetypes, shapes_lines, decorated_linetypes, widest_mm: Default::default(), rgb_indices }
     }
 
-    /// The table the styles come from.
-    pub(crate) fn table(&self) -> &PlotStyleTable {
-        &self.table
+    /// The widest pen (mm) of drawing `d`, worked out once a build. Never under the widest standard
+    /// lineweight: the scan misses proxy graphics and table borders.
+    pub(crate) fn widest_mm(&self, d: &Drawing) -> f64 {
+        *self.widest_mm.get_or_init(|| crate::pen::max_plotted_lineweight_mm(d, true, Some(&self.table)).max(2.11))
     }
 
     /// Whether some style can make an object draw past its geometric box: line ends or joins
