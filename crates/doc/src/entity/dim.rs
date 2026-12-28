@@ -42,6 +42,8 @@ pub struct Dimension {
     pub text: String,
     #[serde(default = "standard")]
     pub style: String,
+    /// The measurement as DXF group 42 has it: a length with DIMLFAC applied, an angle in radians
+    /// ([`Self::with_factor`]).
     #[serde(default)]
     pub measurement: f64,
     #[serde(default)]
@@ -76,6 +78,16 @@ impl Dimension {
     /// so `Home` can restore it. Not a DXF dimension variable: saved in `CADCRAFT` xdata rather
     /// than `ACAD` `DSTYLE`.
     pub const TEXT_INSIDE_BEFORE: &str = "textInsideBeforeJust";
+
+    /// The [`Self::measurement`] of this dimension, in paper space (`paper`) or model space, when
+    /// its geometry measures `measured`: times the DIMLFAC of `style` and its own overrides. An
+    /// angle takes no factor.
+    pub fn with_factor(&self, measured: f64, style: &crate::DimStyle, paper: bool) -> f64 {
+        match self.kind {
+            DimKind::Angular | DimKind::Angular3P => measured,
+            _ => measured * style.with_overrides(&self.overrides).linear_factor_in(paper),
+        }
+    }
 }
 
 /// What dimension edits add to a dimension's drawing: DIMEDIT Oblique, DIMJOGLINE, DIMJOGGED,
@@ -193,6 +205,15 @@ pub enum AssocSnap {
     /// Vertex `index` of a polyline.
     Vertex {
         index: usize,
+    },
+    /// Centre of a polyline's arc segment, the one that starts at vertex `segment`.
+    SegmentCenter {
+        segment: usize,
+    },
+    /// On the circle of a polyline's arc segment at a fixed angle (radians) from its centre.
+    OnSegment {
+        segment: usize,
+        angle: f64,
     },
 }
 

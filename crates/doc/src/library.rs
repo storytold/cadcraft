@@ -8,6 +8,57 @@ use crate::{DashElement, Drawing, Linetype};
 
 pub mod files;
 
+/// CADCraft's original, non-text SHX shape (source and compiled file in crates/fonts/src/shx).
+pub const SOFT_INSULATION_SHAPE_FILE: &str = "cadcraft-soft-insulation-loop.shx";
+pub const SOFT_INSULATION_SHAPE_NUMBER: u16 = 1;
+/// The seamless shape extends a short distance before and after its advance. Reserve that
+/// distance at both ends of an open run. Measured from our own SHP: 31 units of a 136-unit advance.
+pub const SOFT_INSULATION_END_PAD_RATIO: f64 = 31.0 / 136.0;
+
+/// The native insulation motif advances by its carrier gap, meeting the next shape at the
+/// centre line. Other uses (e.g. rotated or differently offset) are ordinary SHX symbols.
+pub fn is_soft_insulation_gap(el: &DashElement) -> bool {
+    el.shape == Some(SOFT_INSULATION_SHAPE_NUMBER)
+        && el.text.is_none()
+        && el.style.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(SOFT_INSULATION_SHAPE_FILE))
+        && el.length < 0.0
+        && el.scale.is_finite()
+        && el.scale > 0.0
+        && (el.length.abs() - 136.0 * el.scale).abs() <= el.length.abs() * 1e-9
+        && el.offset.x == el.length
+        && el.offset.y == 0.0
+        && el.rotation == 0.0
+        && !el.absolute
+}
+
+/// The library carrier (a dot and a gap) with its seamless original shape. The dot makes
+/// the definition a conventional DXF linetype, with no horizontal connector between cells.
+pub fn is_soft_insulation(lt: &Linetype) -> bool {
+    matches!(lt.pattern.as_slice(), [dot, gap] if dot.length == 0.0
+        && dot.text.is_none() && dot.shape.is_none() && is_soft_insulation_gap(gap))
+}
+
+fn soft_insulation() -> Linetype {
+    // Original design: four SHX vector units per millimetre in the metric library,
+    // 400 units high, with an advance of 136. The adjoining flanks meet seamlessly.
+    let unit = 1.0 / (4.0 * 25.4);
+    let gap = -136.0 * unit;
+    Linetype {
+        name: "SOFT_INSULATION_100".into(),
+        description: "Soft insulation (100 mm high at scale 1 in a metric drawing)".into(),
+        pattern: vec![
+            DashElement::dash(0.0),
+            DashElement {
+                shape: Some(SOFT_INSULATION_SHAPE_NUMBER),
+                style: Some(SOFT_INSULATION_SHAPE_FILE.into()),
+                scale: unit,
+                offset: cadcraft_geom::Vec2::new(gap, 0.0),
+                ..DashElement::dash(gap)
+            },
+        ],
+    }
+}
+
 /// The standard linetype library, defined in inches. Load it into a drawing with
 /// [`standard_linetypes_for`], which scales it for metric drawings.
 pub fn standard_linetypes() -> Vec<Linetype> {
@@ -48,6 +99,7 @@ pub fn standard_linetypes() -> Vec<Linetype> {
             ],
         },
         s("ZIGZAG", "Zig zag /\\/\\/\\/\\/", &[0.0001, -0.2, 0.0001, -0.2]),
+        soft_insulation(),
     ]
 }
 
@@ -77,12 +129,39 @@ fn scaled(mut lt: Linetype, k: f64) -> Linetype {
 }
 
 /// A hatch pattern line family: angle (degrees), origin, offset (shift along, spacing), dashes.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PatternLine {
     pub angle: f64,
     pub origin: (f64, f64),
     pub delta: (f64, f64),
     pub dashes: Vec<f64>,
+    /// The numbers a file gave this line, kept so an unedited line writes back exactly what was
+    /// read (#4586). Not part of the line's identity: ignored by `==` and not serialised.
+    #[serde(default, skip)]
+    pub file: Option<FileLine>,
+}
+
+impl PartialEq for PatternLine {
+    fn eq(&self, other: &Self) -> bool {
+        self.angle == other.angle && self.origin == other.origin && self.delta == other.delta && self.dashes == other.dashes
+    }
+}
+
+/// A pattern line as a file held it (angle in degrees, base point, offset, dash lengths as drawn),
+/// with the unit-scale form derived from it and the hatch it was derived for. The writer reuses
+/// the file values only while the line and the hatch still equal what is recorded here.
+#[derive(Clone, Debug)]
+pub struct FileLine {
+    pub angle_deg: f64,
+    pub base: (f64, f64),
+    pub offset: (f64, f64),
+    pub dashes: Vec<f64>,
+    /// The line's `angle`, `origin`, `delta` and `dashes` as derived from the values above.
+    pub derived: (f64, (f64, f64), (f64, f64), Vec<f64>),
+    /// The hatch's angle (radians), effective pattern scale and origin it was derived under.
+    pub hatch_angle: f64,
+    pub hatch_scale: f64,
+    pub hatch_origin: (f64, f64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +172,7 @@ pub struct HatchPattern {
 }
 
 fn pl(angle: f64, origin: (f64, f64), delta: (f64, f64), dashes: &[f64]) -> PatternLine {
-    PatternLine { angle, origin, delta, dashes: dashes.to_vec() }
+    PatternLine { angle, origin, delta, dashes: dashes.to_vec(), file: None }
 }
 
 /// The standard hatch pattern library.
@@ -303,7 +382,7 @@ pub fn effective_hatch_pattern_scale(scale: f64) -> f64 {
 /// them. The hatch's angle turns the families and its scale spaces them, so a hatch of spacing
 /// `s` and lines at `a` stores angle `a`, scale `s` and these families.
 pub fn user_defined_lines(double: bool) -> Vec<PatternLine> {
-    let family = || PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: Vec::new() };
+    let family = || PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: Vec::new(), file: None };
     if double { vec![family(), PatternLine { angle: 90.0, ..family() }] } else { vec![family()] }
 }
 

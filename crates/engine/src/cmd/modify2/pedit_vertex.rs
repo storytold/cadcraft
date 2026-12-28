@@ -60,6 +60,7 @@ pub(super) fn break_poly(s: &mut Session, h: Handle, pl: &LwPolyline, i: usize, 
     for p in it {
         out.push(push_entity(s, &space, e.common.clone(), EntityKind::LwPolyline(p))?);
     }
+    crate::assoc::follow_arcs(s.doc_mut()?, pl, &out);
     Ok(out)
 }
 

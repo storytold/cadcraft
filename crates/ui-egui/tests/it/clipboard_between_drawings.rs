@@ -43,20 +43,17 @@ fn copy_in_one_drawing_and_paste_in_another() {
     app.session.set_selection(all);
     let mut h = harness(app);
     h.event(Event::Copy);
-    h.run_steps(2);
-    // The copy is mirrored to the system clipboard as text (what another drawing or another
-    // CADCraft window pastes): checked on a frame of its own, where egui's output is kept.
-    let text = {
-        let ctx = egui::Context::default();
-        cadcraft_ui_egui::framework::install_headless(&ctx);
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| cadcraft_ui_egui::clipboard::mirror(h.state(), ui.ctx()));
-        out.textures_delta.clear();
-        out.platform_output.commands.iter().find_map(|c| match c {
-            egui::OutputCommand::CopyText(t) => Some(t.clone()),
-            _ => None,
+    // Capture the exact text that the test window mirrored, including its per-copy marker.
+    // The output belongs to the last frame, so check it after each step.
+    let text = (0..5)
+        .find_map(|_| {
+            h.step();
+            h.output().platform_output.commands.iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
         })
-    };
-    let text = text.expect("the copy is on the system clipboard as text");
+        .expect("the copy is on the system clipboard as text");
     assert_eq!(
         h.state().session.clipboard.len(),
         2,

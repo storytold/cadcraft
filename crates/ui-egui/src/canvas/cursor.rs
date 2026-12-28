@@ -134,7 +134,9 @@ pub(super) fn draw_tracking(
 
 /// The rubber-band and snap-adjusted cursor point for the current prompt (the engine's
 /// `Session::snap_cursor`: object snaps, acquiring tracking points, grid, tracking paths, ortho).
-pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context) -> Vec2 {
+/// `shift` is the Shift of the press this point is for (the live modifier when hovering): it
+/// overrides ortho, so a Shift click keeps it even when Shift was let go before the button.
+pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context, shift: bool) -> Vec2 {
     let prompt = app.session.current_prompt();
     let wants_point = prompt.as_ref().is_some_and(cadcraft_engine::pointmod::accepts);
     let base = prompt.as_ref().and_then(|p| p.base);
@@ -149,7 +151,7 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
         }
         return raw;
     }
-    let (now, shift) = ctx.input(|i| (i.time, i.modifiers.shift));
+    let now = ctx.input(|i| i.time);
     let q =
         snap::tracking::CursorQuery { base, deferred, corner, aperture: app.session.settings.aperture / xf.scale, tol: 6.0 / xf.scale, now, shift };
     let r = app.session.snap_cursor(raw, &q);
