@@ -262,7 +262,7 @@ fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: 
 /// The lines of an MTEXT as TEXT, each where the MTEXT draws it: from its attachment point,
 /// wrapped to its width. `None` when it holds more text than a layout reads: the rest would be lost.
 fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText) -> Option<Vec<Entity>> {
-    let laid = cadcraft_render::layout_mtext_entity(d, m);
+    let laid = cadcraft_render::layout_mtext_rows_entity(d, m);
     if laid.cut_off {
         return None;
     }

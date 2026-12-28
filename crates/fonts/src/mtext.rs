@@ -88,7 +88,8 @@ pub struct MTextLayout {
     /// Where each of `lines` starts, on its baseline, in world coordinates.
     pub line_starts: Vec<Vec2>,
     /// Whether the geometry stops short: the layout reached its allowance of retained points
-    /// ([`Allowance`]) and the segments after that are not drawn.
+    /// ([`Allowance`]) and the segments after that are not drawn. Always `false` for
+    /// [`layout_mtext_rows`], which keeps no geometry.
     pub truncated: bool,
     /// Whether the contents went past the words one layout reads ([`MAX_ATOMS`]): the text after
     /// that is not in `lines`.
@@ -1188,6 +1189,18 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
 /// Lay out MTEXT: inline formatting runs, stacked fractions, paragraphs, word wrap to the
 /// column width and the attachment point.
 pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
+    layout_with(contents, p, true)
+}
+
+/// [`layout_mtext_with`] without the geometry: `lines`, `line_starts`, `cut_off`, `bounds` and
+/// `column_bounds` are the same, but no segment is shaped, so `pieces` and `strokes` are empty and
+/// `truncated` is `false`. For a caller that wants the rows of text and where they start.
+pub fn layout_mtext_rows(contents: &str, p: &MTextParams) -> MTextLayout {
+    layout_with(contents, p, false)
+}
+
+/// The layout of [`layout_mtext_with`], shaping the segments only when `shape` is set.
+fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
     let contents = unescape_codes(contents);
     let contents = contents.as_ref();
     let h = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
@@ -1197,7 +1210,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     let oblique = if p.oblique.is_finite() { p.oblique } else { 0.0 };
     let base = Fmt { font: p.font.clone(), height: h, color: None, under: false, over: false, wf, tracking: 1.0, oblique, valign: 1 };
     if para::needed(contents, p) {
-        return para::layout(contents, p, &base);
+        return para::layout(contents, p, &base, shape);
     }
     let (atoms, fmts) = parse(contents, base.clone());
     let fmt = |i: usize| fmts.get(i).unwrap_or(&base);
@@ -1253,6 +1266,9 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
             _ => -l.width,
         };
         out.line_starts.push(xf(Vec2::new(x0, top + base_y)));
+        if !shape {
+            continue;
+        }
         for it in &l.items {
             let Some(sg) = &it.seg else { continue };
             let fm = fmt(it.fmt);

@@ -683,7 +683,7 @@ fn next_tab(x: f64, pp: &ParaProps, h: f64) -> (f64, TabKind) {
     clippy::cast_precision_loss,
     reason = "Column indices are at most MAX_COLUMNS and gap counts at most MAX_ATOMS, so every usize converted here is exact in f64."
 )]
-pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextLayout {
+pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bool) -> MTextLayout {
     let height = base.height;
     let width = if params.width.is_finite() && params.width > 0.0 { params.width } else { 0.0 };
     let rotation = if params.rotation.is_finite() { params.rotation } else { 0.0 };
@@ -791,7 +791,8 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
         };
         let first_x = line.items.first().map_or(0.0, |item| item.x);
         out.line_starts.push(xf(Vec2::new(col_x + shift + first_x, top + base_y)));
-        for item in &line.items {
+        // Nothing is shaped for a layout of rows only.
+        for item in line.items.iter().filter(|_| shape) {
             let fm = fmt(item.fmt);
             if !allowance.left() {
                 out.truncated = true;

@@ -49,8 +49,19 @@ fn text_params(d: &Drawing, t: &cadcraft_doc::Text) -> (cadcraft_fonts::TextFont
 /// Lay out an MTEXT with its style's font, at the height it is laid out at
 /// ([`Drawing::mtext_height`]).
 pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
+    cadcraft_fonts::layout_mtext_with(&t.contents, &mtext_params(d, t))
+}
+
+/// [`layout_mtext_entity`] without the geometry: the rows of text, where each starts and the
+/// boxes, for a caller that draws nothing ([`cadcraft_fonts::layout_mtext_rows`]).
+pub fn layout_mtext_rows_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
+    cadcraft_fonts::layout_mtext_rows(&t.contents, &mtext_params(d, t))
+}
+
+/// What an MTEXT is laid out by: its own sizes and its style's font.
+fn mtext_params(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextParams {
     let ts = text_style(d, &t.style);
-    let params = cadcraft_fonts::MTextParams {
+    cadcraft_fonts::MTextParams {
         insert: t.insert.xy(),
         height: d.mtext_height(t),
         width: t.width,
@@ -70,8 +81,7 @@ pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fon
             reversed: c.flow_reversed,
         }),
         break_long_words: false,
-    };
-    cadcraft_fonts::layout_mtext_with(&t.contents, &params)
+    }
 }
 
 /// The ink of an MTEXT run with inline colour `c`: `rgb` (the object's) when there is none,
