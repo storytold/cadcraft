@@ -15,7 +15,7 @@ pub(in crate::cmd) use set::LeftOut;
 use set::run_set;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{EntityKind, Lineweight, Transparency};
+use cadcraft_doc::{EntityKind, Lineweight, TableStyle, Transparency};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, bool_or, f64_req, find_command, ok, point_req, str_param, targets};
@@ -1051,38 +1051,28 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
     if let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
-        let idx = match d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
-            Some(i) => i,
-            None => {
-                d.table_styles.push(cadcraft_doc::TableStyle { name: name.to_string(), ..Default::default() });
-                d.table_styles.len() - 1
-            }
-        };
-        let before = d.table_styles.get(idx).cloned();
-        if let Some(st) = d.table_styles.get_mut(idx) {
-            if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
-                st.text_height = h;
-            }
-            if let Some(m) = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0) {
-                st.margin = m;
-            }
-            if let Some(b) = p.get("title").and_then(Value::as_bool) {
-                st.title = b;
-            }
-            if let Some(b) = p.get("header").and_then(Value::as_bool) {
-                st.header = b;
-            }
+        let d = s.doc()?;
+        let idx = d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name));
+        let before = idx.map(|i| d.table_styles[i].clone()).unwrap_or_else(|| TableStyle { name: name.to_string(), ..Default::default() });
+        let mut next = before.clone();
+        if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
+            next.text_height = h;
         }
-        let cell_style = super::table::tablestyle_cell_style(d, name, p)?;
-        if let Some(before) = before {
-            super::table::restyle_tables(d, &before, cell_style);
+        if let Some(m) = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0) {
+            next.margin = m;
         }
-        if bool_or(p, "current", true) {
-            d.header.set_str("CTABLESTYLE", name);
+        if let Some(b) = p.get("title").and_then(Value::as_bool) {
+            next.title = b;
         }
+        if let Some(b) = p.get("header").and_then(Value::as_bool) {
+            next.header = b;
+        }
+        let cell_style = super::table::tablestyle_cell_style(&mut next, p)?;
+        let current = bool_or(p, "current", true) && !d.header.str("CTABLESTYLE", "Standard").eq_ignore_ascii_case(name);
+        super::table::restyle_tables(s, idx, before, next, cell_style, current.then_some(name))?;
     }
+    let d = s.doc()?;
     Ok(json!({ "current": d.header.str("CTABLESTYLE", "Standard"), "styles": serde_json::to_value(&d.table_styles).unwrap_or(Value::Null) }))
 }
 
