@@ -184,4 +184,27 @@ fn insert_keeps_blocks_named_like_any_xref_being_bound() {
     let mut reopened = Session::new();
     run(&mut reopened, "open", json!({ "path": path.to_string_lossy() }));
     assert_eq!(shown(&reopened), before);
+
+    // The wrapper and the nested circle block both flatten to sub$0$sub.
+    std::fs::write(dir.join("sub.dxf"), blocks_dxf(&[("sub", 11)])).unwrap();
+    let mut outer = Session::new();
+    let sub = run(&mut outer, "xattach", json!({ "path": dir.join("sub.dxf") }));
+    run(&mut outer, "block", json!({ "name": "sub$0$sub", "base": [0, 0], "handles": [sub["handle"]], "keep": "convert" }));
+    save(outer.doc().unwrap(), &dir.join("outer.dxf"));
+    let mut host = Session::new();
+    run(&mut host, "open", json!({ "path": path }));
+    run(&mut host, "xattach", json!({ "name": "sub", "path": "outer.dxf" }));
+    let before = shown(&host);
+    run(&mut host, "-xref", json!({ "option": "bind", "insert": true }));
+    run(&mut host, "qsave", json!({}));
+    let mut reopened = Session::new();
+    run(&mut reopened, "open", json!({ "path": path }));
+    let d = reopened.doc().unwrap();
+    let mut block = d.block("sub").unwrap();
+    let mut seen = std::collections::HashSet::new();
+    while let EntityKind::Insert(i) = &block.entities.iter().next().unwrap().kind {
+        assert!(seen.insert(&block.name), "cycle at {}", block.name);
+        block = d.block(&i.block).unwrap();
+    }
+    assert_eq!(shown(&reopened), before);
 }

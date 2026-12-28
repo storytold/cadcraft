@@ -163,13 +163,16 @@ fn insert_renames(d: &Drawing, keys: &[String]) -> crate::Result<HashMap<String,
     let roots: HashSet<_> = keys.iter().map(|k| k.to_ascii_uppercase()).collect();
     let mut taken = HashSet::new();
     let mut clashes = Vec::new();
+    // In block name order, the first spelling in each xref keeps the flattened name.
+    // Other xrefs can still share it. Unnamed blocks have their own numbering in bind_one.
+    let mut seen = HashSet::new();
     for old in d.blocks.keys() {
         if let Some((key, rest)) = split(old)
             && roots.contains(&key.to_ascii_uppercase())
         {
             let name = bound_name(d, Sym::Block, key, rest, true, None);
             let upper = name.to_ascii_uppercase();
-            if roots.contains(&upper) {
+            if roots.contains(&upper) || (!unnamed(rest) && !seen.insert((key.to_ascii_uppercase(), upper.clone()))) {
                 clashes.push((old, key, name));
             } else {
                 taken.insert(upper);
