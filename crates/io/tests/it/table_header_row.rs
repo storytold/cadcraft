@@ -157,3 +157,29 @@ fn an_older_table_has_the_title_row_it_says() {
         check(&saved, name);
     }
 }
+
+/// A DWG since 2010 has no place for the text heights an older table gives its rows: saved
+/// unedited, its cells have them.
+#[test]
+fn an_older_table_keeps_the_text_heights_of_its_rows_in_a_newer_dwg() {
+    let bytes = foreign(acadrust::DxfVersion::AC1018, true, |t| {
+        // The title and data rows; the header row has its style's.
+        t.legacy_style_override =
+            Some(acadrust::entities::table::LegacyTableStyleOverride { flags: 0x50_0000, row_heights: vec![0.5, 0.3], ..Default::default() });
+        let mut own = acadrust::entities::table::CellStyle::new();
+        own.legacy_override_bits = true;
+        own.override_flags = 0x20;
+        own.text_height = 0.7;
+        t.rows[3].cells[0].style = Some(own);
+    });
+    let d = cadcraft_io::read(&bytes, "parts.dwg").unwrap();
+    let heights = |t: &Table| t.cells.iter().map(|row| row.iter().map(|c| c.text_height).collect()).collect::<Vec<Vec<_>>>();
+    let read = table_of(&d);
+    assert_eq!((read.cells[0][0].text_height, read.cells[1][0].text_height, read.cells[3][0].text_height), (Some(0.5), None, Some(0.7)));
+    for version in [cadcraft_io::Version::R2004, cadcraft_io::Version::R2007, cadcraft_io::Version::R2010, cadcraft_io::Version::R2018] {
+        let opts = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+        let saved = table_of(&cadcraft_io::read(&cadcraft_io::write_with(&d, "parts.dwg", &opts).unwrap(), "parts.dwg").unwrap());
+        assert_eq!(heights(&saved), heights(&read), "{version:?}");
+        assert_eq!(kinds_of(&saved), kinds_of(&read), "{version:?}");
+    }
+}

@@ -8,7 +8,7 @@
 //! row and cell styles and the formulas go into CADCraft xdata (`TABLEX`, JSON).
 
 use cadcraft_color::Color;
-use cadcraft_doc::{CellBorder, CellStyle, DataLink, Lineweight, MAX_CELL_STYLES, MAX_TABLE_PARTS, Table, TableBreak, TableStyle};
+use cadcraft_doc::{CellBorder, CellStyle, DataLink, Lineweight, MAX_CELL_STYLES, MAX_TABLE_PARTS, RawTag, Table, TableBreak, TableStyle};
 use craft_dxf::Tag;
 use serde::{Deserialize, Serialize};
 
@@ -167,7 +167,9 @@ fn table_overrides(tags: &[Tag]) -> Vec<&Tag> {
 }
 
 /// The text heights an ACAD_TABLE itself gives its title, header and data rows (groups 140, one
-/// for each that its override flags name); `None`: as its table style says.
+/// for each that its override flags name); `None`: as its table style says. The flags are those of
+/// the Open Design Specification for .dwg files 5.4.1, page 224, which calls these heights row
+/// heights: 0x100000 title, 0x200000 header, 0x400000 data.
 pub(crate) fn own_row_text_heights(tags: &[Tag]) -> [Option<f64>; 3] {
     let overrides = table_overrides(tags);
     let flags = overrides.first().map_or(0, |t| t.i64());
@@ -191,6 +193,31 @@ pub(crate) fn set_row_text_heights(t: &mut Table, [title, header, data]: [Option
             cell.text_height.get_or_insert(height);
         }
     }
+}
+
+/// The groups of a table read from another program's file, with the text height of each cell in the
+/// cell itself, for a DWG since 2010: it has none for whole kinds of rows ([`own_row_text_heights`]).
+pub(crate) fn with_cell_text_heights(groups: &[RawTag], t: &Table) -> Vec<RawTag> {
+    let mut cells = (0..t.row_heights.len()).flat_map(|r| (0..t.col_widths.len()).map(move |c| t.cells.get(r)?.get(c)?.text_height));
+    let mut out = Vec::with_capacity(groups.len());
+    for (i, g) in groups.iter().enumerate() {
+        out.push(g.clone());
+        // A cell starts at its 171.
+        if g.code != 171 {
+            continue;
+        }
+        let Some(height) = cells.next().flatten() else { continue };
+        let mut in_value = false;
+        let own = groups.iter().skip(i + 1).take_while(|g| g.code != 171).any(|g| {
+            // In the cell's value (301 … 304) a 140 is a number.
+            in_value = (in_value || g.code == 301) && g.code != 304;
+            g.code == 140 && !in_value
+        });
+        if !own {
+            out.push(RawTag { code: 140, value: height.to_string() });
+        }
+    }
+    out
 }
 
 /// [`RowsOff`] of an ACAD_TABLE's groups.
