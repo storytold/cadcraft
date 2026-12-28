@@ -198,6 +198,12 @@ fn dimension_block_holds_the_text_background() {
     let solid = ents.iter().position(|e| matches!(e.kind, EntityKind::Solid(_)) && e.common.color == Color::Index(3));
     let mtext = ents.iter().position(|e| matches!(e.kind, EntityKind::MText(_)));
     assert!(solid.is_some() && solid < mtext, "the background before the text: {solid:?}, {mtext:?}");
-    let lines_after = ents.iter().skip(solid.unwrap_or(0)).filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
-    assert_eq!(lines_after, 6, "the frame after the background, the other lines before it");
+    // Top and bottom are a LINE each, an end is one polyline of two segments.
+    let segments = |e: &cadcraft_doc::Entity| match &e.kind {
+        EntityKind::Line(_) => 1,
+        EntityKind::LwPolyline(p) => p.vertices.len() - 1,
+        _ => 0,
+    };
+    let segments_after: usize = ents.iter().skip(solid.unwrap_or(0)).map(|e| segments(e)).sum();
+    assert_eq!(segments_after, 6, "the frame after the background, the other lines before it");
 }
