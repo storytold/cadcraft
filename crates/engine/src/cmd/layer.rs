@@ -378,12 +378,22 @@ const LAYERP: &str = "CADCRAFT_LAYERP";
 const LAYISO: &str = "CADCRAFT_LAYISO";
 /// The header variable that keeps the current layer of [`LAYERP`]'s copy.
 const LAYERP_CURRENT: &str = "CADCRAFT_LAYERPCURRENT";
+/// The header variable that says [`LAYERP`]'s copy is of a LAYWALK Keep, after which LAYERP keeps the
+/// current layer on when that turned it on. Any other copy leaves it empty.
+const LAYERP_KEEP: &str = "CADCRAFT_LAYERPKEEP";
 
 fn prev_push(d: &mut cadcraft_doc::Drawing) {
     let snap = serde_json::to_string(&d.layers).unwrap_or_default();
     d.header.set_str(LAYERP, &snap);
     let current = d.header.str("CLAYER", "0");
     d.header.set_str(LAYERP_CURRENT, &current);
+    d.header.set_str(LAYERP_KEEP, "");
+}
+
+/// [`prev_push`] for a LAYWALK Keep.
+fn prev_push_keep(d: &mut cadcraft_doc::Drawing) {
+    prev_push(d);
+    d.header.set_str(LAYERP_KEEP, "1");
 }
 
 /// Keep the layers for LAYERP before the first change a command makes. LAYERP undoes the whole
@@ -399,21 +409,21 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
     // The current layer can't be frozen, and what is drawn on one that is off isn't seen. So one that
     // was so then gives way to the layer that was current then (LAYWALK shows a layer and makes it
-    // current), or, when it is in view now, stays in view when there is no such layer to go back to:
-    // none was kept, it is the layer that is current now, or the copy has dropped it (deleted since)
-    // or has it off. A layer of that name made later is another layer. A current layer that is off
-    // now gets what the copy says, as any other layer: LAYERP never hides the layer in use, and
-    // doesn't turn on one that was off before and after.
+    // current), or, after a LAYWALK Keep that turned it on, stays in view when there is no such layer
+    // to go back to: none was kept, it is the layer that is current now, or the copy has dropped it
+    // (deleted since) or has it off. A layer of that name made later is another layer. After any
+    // other command, and for a current layer that is off now, the layers are put back as the copy
+    // has them, as any other layer.
     let hidden = |name: &str| layers.iter().any(|l| !l.visible() && l.name.eq_ignore_ascii_case(name));
     let was_shown = |name: &str| layers.iter().any(|l| l.visible() && l.name.eq_ignore_ascii_case(name));
     let (now, then) = (d.header.str("CLAYER", "0"), d.header.str(LAYERP_CURRENT, ""));
-    let shown_now = d.layer(&now).is_some_and(Layer::visible);
+    let keeps_on = d.layer(&now).is_some_and(Layer::visible) && !d.header.str(LAYERP_KEEP, "").is_empty();
     let mut stays = false;
     if hidden(&now) {
         let back = Some(&then).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(&now)).and_then(|t| d.layer(t));
         match back.map(|l| l.name.clone()).filter(|n| was_shown(n)) {
             Some(name) => d.header.set_str("CLAYER", &name),
-            None => stays = shown_now,
+            None => stays = keeps_on,
         }
     }
     // The settings of the layers the drawing has, not the table as it was: a layer keeps the name it

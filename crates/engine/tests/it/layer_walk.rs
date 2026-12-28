@@ -378,6 +378,29 @@ fn previous_layer_keeps_a_current_layer_that_was_off_in_view() {
     assert!(doc(&s).layer("X").unwrap().visible());
 }
 
+/// Only after a Keep does Previous Layer keep the current layer on: after another command that turns
+/// it on, it puts it back off as it was saved, and a Keep after that keeps it on again.
+#[test]
+fn previous_layer_after_another_command_puts_a_current_layer_back_off() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "X", "current": true })).unwrap();
+    s.execute("layer.set", &json!({ "name": "X", "on": false })).unwrap();
+    s.execute("layer.set", &json!({ "name": "X", "on": true })).unwrap();
+    let r = s.execute("layerp", &json!({})).unwrap();
+    assert_eq!(doc(&s).header.str("CLAYER", ""), "X");
+    assert!(!doc(&s).layer("X").unwrap().on);
+    assert_eq!(r["message"], "Restored previous layer states.");
+    s.execute("laywalk", &json!({ "layers": ["X"] })).unwrap();
+    assert!(doc(&s).layer("X").unwrap().visible());
+    s.execute("layerp", &json!({})).unwrap();
+    assert!(doc(&s).layer("X").unwrap().visible());
+    // A command after the Keep saves the copy again, without the Keep's mark.
+    s.execute("layer.set", &json!({ "name": "X", "on": false })).unwrap();
+    s.execute("layer.set", &json!({ "name": "X", "on": true })).unwrap();
+    s.execute("layerp", &json!({})).unwrap();
+    assert!(!doc(&s).layer("X").unwrap().on);
+}
+
 /// A current layer that is off before and after the change LAYERP takes back stays off: only the
 /// layer that was changed comes back.
 #[test]

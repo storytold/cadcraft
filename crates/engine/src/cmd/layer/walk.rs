@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::super::bad;
 use super::super::machines::{SelOutcome, SelectPhase};
 use super::merge::{self, NAME};
-use super::prev_push;
+use super::prev_push_keep;
 use crate::lisp::builtins::wild_match;
 use crate::{EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -169,7 +169,7 @@ fn keep_shown(s: &mut Session, keep: &HashSet<String>) -> Result<Value> {
         Some(names.first().map(|l| l.name.clone()))
     };
     let d = s.doc_mut()?;
-    prev_push(d);
+    prev_push_keep(d);
     for (l, new) in d.layers.iter_mut().zip(&layers) {
         l.on = new.on;
         l.frozen = new.frozen;
