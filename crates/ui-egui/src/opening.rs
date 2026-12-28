@@ -842,27 +842,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Drawing Window Colors (Options) leaves the drawing the Esc that cancels an open, and closes on the next one.
+    /// Drawing Window Colors (Options) leaves the Esc that cancels an open, over a drawing or the Start page, and closes on
+    /// the next one.
     #[test]
     fn the_escape_that_cancels_the_open_leaves_the_colors_window() {
         let dir = temp("esc-colors");
         let a = dir.join("a.dxf");
-        let mut app = CadApp::new(Session::new(), Services::default());
-        let ctx = egui::Context::default();
-        crate::framework::install_headless(&ctx);
-        app_frame(&mut app, &ctx, Vec::new());
-        app.ui.dialog = Some("options:display".into());
-        let window = egui::Id::unique("cc_options_window_colors");
-        ctx.data_mut(|d| d.insert_temp(window, true));
-        app_frame(&mut app, &ctx, Vec::new());
-        app.opening.start_with(&a, slow);
-        let shown = || ctx.data(|d| d.get_temp::<bool>(window)).unwrap_or(false);
-        assert!(shown());
-        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
-        assert!(!app.opening.busy(), "Esc cancelled the open");
-        assert!(shown(), "and left the window");
-        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
-        assert!(!shown(), "the next one closed it");
+        for start_tab in [false, true] {
+            let mut app = CadApp::new(Session::new(), Services::default());
+            app.ui.start_tab = start_tab;
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            app_frame(&mut app, &ctx, Vec::new());
+            app.ui.dialog = Some("options:display".into());
+            let window = egui::Id::unique("cc_options_window_colors");
+            ctx.data_mut(|d| d.insert_temp(window, true));
+            app_frame(&mut app, &ctx, Vec::new());
+            app.opening.start_with(&a, slow);
+            let shown = || ctx.data(|d| d.get_temp::<bool>(window)).unwrap_or(false);
+            assert!(shown());
+            app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+            assert!(!app.opening.busy(), "Esc cancelled the open (Start page {start_tab})");
+            assert!(shown(), "and left the window (Start page {start_tab})");
+            app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+            assert!(!shown(), "the next one closed it (Start page {start_tab})");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

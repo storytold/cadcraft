@@ -787,7 +787,7 @@ fn nothing_else(app: &CadApp) -> bool {
 /// nothing focused, Esc is the window's cancel, given once per press (never for key repeats).
 pub(crate) fn start_page_escape(app: &mut CadApp, ctx: &egui::Context) {
     if crate::framework::window_cancel_pending(ctx) && esc_reaches_open(app, ctx) {
-        app.cancel_opening();
+        app.canvas.esc_cancelled |= app.cancel_opening();
     }
 }
 
