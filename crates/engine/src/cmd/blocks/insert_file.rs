@@ -207,8 +207,11 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     // For an exploded insertion: in the block itself the links end.
     super::roomtag::relink_objects(&mut ents, &objects);
     // An array's source or replacement block named like the block defined here is not copied (the
-    // name is the new block's): the array would take the new block for its source.
-    let array_roots: Vec<String> = array_blocks(&b).chain(copied.iter().filter_map(|c| d.block(&c.to)).flat_map(|blk| array_blocks(blk))).collect();
+    // name is the new block's): the array would take the new block for its source. Only the arrays
+    // of the blocks the new one needs count: a copied block nothing here draws can't loop back.
+    let roots: Vec<String> = ents.iter().flat_map(object_blocks).chain(array_blocks(&b)).collect();
+    let needed = reachable(&d, roots);
+    let array_roots: Vec<String> = array_blocks(&b).chain(needed.iter().filter_map(|n| d.block(n)).flat_map(|blk| array_blocks(blk))).collect();
     if references_block(&d, &ents, &name) || super::blocks_reach(&d, array_roots, &name) {
         return Err(bad("insert", format!("Block \"{name}\" references itself.")));
     }
@@ -712,6 +715,40 @@ mod tests {
         let err = define_from(&mut s, &src, "Source", true, Some("Grid")).unwrap_err();
         assert!(err.to_string().contains("references itself"), "{err}");
         assert!(s.doc().unwrap().block("Source").is_none(), "nothing is defined");
+    }
+
+    /// Only the arrays the new block needs can make it reference itself: an array block of the
+    /// file that its model space does not use, whose source draws a block named like the file, is
+    /// copied along without harm; one that the model space uses is refused.
+    #[test]
+    fn an_unused_array_does_not_make_a_file_reference_itself() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray};
+        let build = |used: bool| {
+            let mut src = Drawing::new_metric();
+            let mut source = Block::new("*U1");
+            source.entities.push(reference(0x40, "chair"));
+            src.blocks.insert("*U1".into(), Arc::new(source));
+            let mut array = Block::new("*U2");
+            let rect = RectArray { cols: 2, rows: 2, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 };
+            array.array = Some(ArrayParams {
+                source: "*U1".into(),
+                kind: ArrayKind::Rect(rect),
+                levels: 1,
+                level_spacing: 0.0,
+                replaced: Vec::new(),
+                editing: None,
+            });
+            src.blocks.insert("*U2".into(), Arc::new(array));
+            let line: cadcraft_doc::Line = serde_json::from_value(json!({ "a": [0, 0, 0], "b": [1, 0, 0] })).unwrap();
+            src.model.push(if used { reference(0x41, "*U2") } else { Entity::new(Handle(0x41), EntityKind::Line(line)) });
+            src
+        };
+        let mut s = Session::new();
+        define_from(&mut s, &build(false), "chair", false, None).unwrap();
+        assert!(s.doc().unwrap().block("chair").is_some(), "the file is inserted");
+        let mut s = Session::new();
+        let err = define_from(&mut s, &build(true), "chair", false, None).unwrap_err();
+        assert!(err.to_string().contains("references itself"), "{err}");
     }
 
     /// A block that only an unused dimension style's arrowhead needs is copied, then dropped with
