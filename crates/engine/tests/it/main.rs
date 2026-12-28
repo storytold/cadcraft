@@ -230,6 +230,7 @@ mod overkill;
 mod own_undo_outside_edit;
 mod parallel_display_list;
 mod paste_image;
+mod pasted_xdata_links;
 mod pedit_heights;
 mod pedit_multiple;
 mod pedit_splinedit;

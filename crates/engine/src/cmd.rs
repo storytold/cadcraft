@@ -70,6 +70,7 @@ mod ucs;
 mod utility;
 pub(crate) mod view;
 pub use view::WHEEL_NOTCH;
+mod xdata_links;
 
 pub mod curves;
 pub mod helpers;
