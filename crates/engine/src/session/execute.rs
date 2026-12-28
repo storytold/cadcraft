@@ -90,12 +90,12 @@ impl Session {
         let mut in_routine = None;
         // The drawing this edit started from, so a command that has not changed the drawing yet
         // does not later record this step as its own when it is cancelled.
-        let started = before.as_ref().map(|(doc, _, uid)| (Arc::clone(doc), *uid));
+        let started = before.as_ref().map(|(doc, _, _, uid)| (Arc::clone(doc), *uid));
         // This command already changed the drawing. Park that baseline under the new edit, or
         // finishing would undo both as one step.
         let parked = (!grouped && spec.undoable)
             .then(|| {
-                let (doc, _, uid) = before.as_ref()?;
+                let (doc, _, _, uid) = before.as_ref()?;
                 let run = self.running.as_ref()?;
                 // The command belongs to the drawing it started in. Another drawing's edit is its own.
                 if run.doc_uid != *uid || !find_command(&run.id).is_some_and(|c| c.undoable) || Arc::ptr_eq(&run.before, doc) {

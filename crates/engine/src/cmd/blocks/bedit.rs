@@ -294,7 +294,7 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     }
     notes.into_iter().for_each(|n| s.echo(n));
     // LAYDEL in the editor erases the drawing's objects too. Not at BSAVE: an Undo after it brings them back.
-    crate::cmd::groups::after_command(s, None);
+    crate::cmd::groups::after_command(s, None, s.try_state().map(|st| st.uid));
     crate::cmd::constraints::purge(s)?;
     Ok(json!({ "block": name, "saved": saved }))
 }
