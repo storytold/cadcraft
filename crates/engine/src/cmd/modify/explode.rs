@@ -270,13 +270,17 @@ fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText)
         // As the layout reads it: a file can store one that is no width.
         (if s.width_factor.is_finite() && s.width_factor > 0.0 { s.width_factor } else { 1.0 }, s.oblique)
     });
+    // The TEXTs do not keep the MTEXT's xdata (EXPLODE drops it from the pieces of an object): leave
+    // it out of the properties each row copies.
+    let mut common = e.common.clone();
+    common.xdata.clear();
     let texts = laid
         .lines
         .into_iter()
         .zip(laid.line_starts)
         .map(|(value, at)| Entity {
             handle: Handle(0),
-            common: e.common.clone(),
+            common: common.clone(),
             kind: EntityKind::Text(cadcraft_doc::Text {
                 insert: at.to3(m.insert.z),
                 align_pt: None,
@@ -547,7 +551,20 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
     for _ in 0..splined {
         s.echo("A spline leader was exploded into a polyline that approximates its curve.");
     }
-    explode_with(s, hs, explode_kind)
+    // An MTEXT with more text than a layout reads stays whole (see `explode_mtext`): said so.
+    let d = s.doc()?;
+    let mtexts: Vec<Handle> = hs
+        .iter()
+        .filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| matches!(e.kind, EntityKind::MText(_))))
+        .copied()
+        .collect();
+    let exploded = explode_with(s, hs, explode_kind)?;
+    let d = s.doc()?;
+    let kept = mtexts.iter().filter(|h| d.entity(**h).is_some()).count();
+    for _ in 0..kept {
+        s.echo("An MTEXT with more text than a layout reads can't be exploded.");
+    }
+    Ok(exploded)
 }
 
 /// A block reference with more than one row or column (MINSERT).

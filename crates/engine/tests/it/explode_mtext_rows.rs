@@ -86,6 +86,7 @@ fn an_mtext_past_the_limit_of_a_layout_is_not_exploded() {
         let contents = format!("{codes}first{}last", " ".repeat(200_001));
         let h = s.execute("mtext", &json!({ "at": [0, 0], "text": contents, "height": 1 })).unwrap()["handle"].clone();
         s.execute("explode", &json!({ "handles": [h] })).unwrap();
+        assert!(s.log.iter().any(|l| l.contains("can't be exploded")), "{codes}: {:?}", s.log.len());
         let d = s.doc().unwrap();
         let kinds: Vec<_> = d.model.iter().map(|e| &e.kind).collect();
         assert!(matches!(kinds[..], [EntityKind::MText(m)] if m.contents == contents), "{codes}: {} objects", kinds.len());
