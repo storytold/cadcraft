@@ -13,6 +13,7 @@ mod curve;
 mod drawing;
 pub mod eval;
 pub mod input;
+mod macro_expr;
 mod objects;
 pub mod read;
 mod startup;
@@ -189,6 +190,13 @@ struct RoutineSteps {
     /// at the prompt of, and the one that command interrupted when it is transparent. What they
     /// did is their own undo step, not the routine's ([`Session::lisp_host_ends`]).
     hosts: u8,
+}
+
+/// The running routine's U and REDO steps, as [`Session::checkpoint`] keeps them.
+pub(crate) struct KeptSteps {
+    uid: u64,
+    undo: std::collections::VecDeque<crate::Snapshot>,
+    redo: std::collections::VecDeque<crate::Snapshot>,
 }
 
 /// What a run may use (see [`value`]'s memory notes).
@@ -679,6 +687,7 @@ impl Session {
             } else if let Some((last, number)) = self.person_last.clone() {
                 // The routine's own commands ran after it: the person's command is the repeat.
                 self.last_command = Some(last);
+                self.repeat_lisp = None;
                 self.last_command_number = number;
             }
         }
@@ -1018,6 +1027,16 @@ impl Session {
         crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
     }
 
+    /// The drawing before each step U would take back of the running routine, last first; empty when
+    /// none runs in the active drawing.
+    pub(crate) fn lisp_steps_back(&self) -> Vec<&Drawing> {
+        if self.routine_steps().is_none() {
+            return Vec::new();
+        }
+        let steps = &self.lisp.steps;
+        steps.undo.iter().rev().chain(&steps.barrier).map(|s| &*s.doc).collect()
+    }
+
     /// Whether the running routine has an undo step of its own that `U` would take back before
     /// reaching the drawing's undo stack.
     pub(crate) fn lisp_has_undo_step(&self) -> bool {
@@ -1068,6 +1087,21 @@ impl Session {
         if let Ok(st) = self.state() {
             self.lisp.steps.base = Some((st.doc.clone(), st.selection.clone()));
             self.lisp.steps.redo.clear();
+        }
+    }
+
+    /// The steps of the routine running in the active drawing, to put back with
+    /// [`Self::lisp_restore_steps`] when an edit that recorded one is refused after all.
+    pub(crate) fn lisp_keep_steps(&self) -> Option<KeptSteps> {
+        let uid = self.routine_steps()?;
+        Some(KeptSteps { uid, undo: self.lisp.steps.undo.clone(), redo: self.lisp.steps.redo.clone() })
+    }
+
+    /// Put back what [`Self::lisp_keep_steps`] kept, if that routine still runs.
+    pub(crate) fn lisp_restore_steps(&mut self, kept: KeptSteps) {
+        if self.lisp.active && self.lisp.steps.uid == kept.uid {
+            self.lisp.steps.undo = kept.undo;
+            self.lisp.steps.redo = kept.redo;
         }
     }
 

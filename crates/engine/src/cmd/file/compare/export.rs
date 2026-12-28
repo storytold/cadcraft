@@ -23,11 +23,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_doc::color::{Color, Rgb};
-use cadcraft_doc::{Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, EntityStore, Group, Handle, Layer, MAX_BLOCK_DEPTH, RawTag, TableStyle};
+use cadcraft_doc::{Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, EntityStore, Group, Handle, Layer, MAX_BLOCK_DEPTH, TableStyle};
 use serde_json::{Value, json};
 
 use super::super::super::{CommandSpec, bad};
-use super::{Comparison, MAX_OBJECTS, Signer};
+use super::{Comparison, MAX_OBJECTS, Signer, Truncation};
+use crate::cmd::xdata_links::{has_handles, remap_handles};
 use crate::{Result, Session};
 
 /// Only in this drawing, or changed in it (the overlay's color).
@@ -54,21 +55,21 @@ pub(super) fn spec() -> CommandSpec {
 }
 
 /// What [`snapshot`] made: the drawing, the two group names, how many objects each holds,
-/// whether a drawing had more objects than were compared, whether the other drawing had more
+/// whether a comparison budget left objects unexamined, whether the other drawing had more
 /// blocks to copy than [`MAX_BLOCKS`], and whether a block was left in its own colors.
 struct Snapshot {
     drawing: Drawing,
     current: String,
     compared: String,
     counts: (usize, usize),
-    truncated: bool,
+    truncated: Truncation,
     blocks_left_out: bool,
     uncolored: bool,
 }
 
 fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.state()?;
-    let (uid, cur, title, cur_folder) = (st.uid, st.doc.clone(), st.title.clone(), folder_of(st.path.as_deref()));
+    let (uid, cur, title, cur_folder) = (st.uid, st.shown_drawing(), st.title.clone(), folder_of(st.path.as_deref()));
     let c = s.compare.as_ref().filter(|c| c.uid == uid).ok_or_else(|| bad("compareexport", "no comparison: run COMPARE first"))?;
     let open = c.other_uid.and_then(|id| s.docs.iter().find(|d| d.uid == id));
     let closed = c.other_uid.is_some() && open.is_none();
@@ -91,9 +92,7 @@ fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     if layout_gone {
         notes.push("the other drawing no longer has the compared layout, so it is shown as it was when COMPARE ran".to_string());
     }
-    if truncated {
-        notes.push(format!("only the first {MAX_OBJECTS} objects of each drawing were compared"));
-    }
+    notes.extend(truncated.notes());
     if blocks_left_out {
         notes.push("some blocks of the other drawing were too many or too large to copy".to_string());
     }
@@ -107,7 +106,7 @@ fn run(s: &mut Session, _p: &Value) -> Result<Value> {
         "current": current,
         "compared": compared,
         "counts": { "current": counts.0, "compared": counts.1 },
-        "truncated": truncated || blocks_left_out || uncolored,
+        "truncated": truncated.any() || blocks_left_out || uncolored,
         "message": format!("The comparison was exported to the new drawing {name}{notes}."),
     }))
 }
@@ -301,24 +300,6 @@ fn add_group(
         d.groups.push(Group { name: name.clone(), description: String::new(), selectable: true, members: members.clone() });
     }
     (name, members)
-}
-
-/// Point each group 1005 handle in `xdata` at what `lookup` gives for it. A handle of an object the
-/// snapshot does not have becomes 0, no object, so it never names an unrelated one there.
-/// `linked`: the room label link is live, [`relink`](crate::cmd::blocks::roomtag::relink) wrote it.
-fn remap_handles(xdata: &mut [RawTag], linked: bool, lookup: impl Fn(Handle) -> Option<Handle>) {
-    let mut skip = false;
-    for t in xdata {
-        if t.code == 1001 {
-            skip = linked && t.value.trim().eq_ignore_ascii_case(crate::cmd::blocks::roomtag::APP);
-        } else if t.code == 1005 && !skip {
-            t.value = Handle::parse_hex(t.value.trim()).and_then(&lookup).unwrap_or(Handle(0)).hex();
-        }
-    }
-}
-
-fn has_handles(e: &Entity) -> bool {
-    e.common.xdata.iter().any(|t| t.code == 1005)
 }
 
 /// Whether a definition is an xref or came with one.
