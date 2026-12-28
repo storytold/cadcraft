@@ -21,7 +21,7 @@ pub(super) fn attedit_spec() -> CommandSpec {
     CommandSpec::new("attedit", "Single...", run)
         .menu(&["Modify", "Object", "Attribute", "Single..."])
         .alias(&["ate", "eattedit"])
-        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with one `handle`, or `handles` that are one reference); constant attributes are left alone; among several `handles` the references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out and multiline attributes, attributes whose value has line breaks and values with line breaks are left alone; no handle: the first selected object} → {changed, locked?, outside?, unknownTags?, constantTags?, multilineTags?}")
+        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with one `handle`, or `handles` that are one reference); constant attributes are left alone; among several `handles` the references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out and multiline attributes, attributes whose value has line breaks and values with line breaks are left alone; no handle: the first selected object} → {changed, locked?, outside?, unknownTags?, constantTags?, multilineTags?, warnings?: a line break given to a single-line attribute, which saving makes a space}")
         .interactive(|_| Ok(Box::new(AtteditM::default())))
 }
 
@@ -51,7 +51,7 @@ fn text_of(v: &Value) -> Option<String> {
 
 /// `r` with `unknownTags`: the keys of `values` that block reference `h` has no attribute for
 /// (left out when there are none).
-pub(super) fn with_unknown_tags(s: &Session, h: Handle, values: &Map<String, Value>, mut r: Value) -> Value {
+fn with_unknown_tags(s: &Session, h: Handle, values: &Map<String, Value>, mut r: Value) -> Value {
     let tags: Vec<&str> = match s.doc().ok().and_then(|d| d.entity(h)).map(|e| &e.kind) {
         Some(EntityKind::Insert(i)) => i.attribs.iter().map(|a| a.tag.as_str()).collect(),
         _ => Vec::new(),
@@ -82,9 +82,33 @@ fn with_unknown_tags_of_all(s: &Session, hs: &[Handle], values: &Map<String, Val
     r
 }
 
+/// Say in `r` and on the command line that the single-line attributes `tags` were given a line break
+/// (nothing when there are none): a drawing file has none in them, so saving makes it a space.
+fn warn_line_breaks(s: &mut Session, r: &mut Value, tags: &[String]) {
+    if !tags.is_empty() {
+        let note = format!("A single-line attribute can't keep a line break: saving the drawing makes it a space. Attributes: {}", tags.join(", "));
+        crate::cmd::file::report_notes(s, r, vec![note]);
+    }
+}
+
+/// `r` as INSERT answers for the new block reference `h`, given `values`: with [`with_unknown_tags`],
+/// and [`warn_line_breaks`] for the values given.
+pub(super) fn inserted(s: &mut Session, h: Handle, values: &Map<String, Value>, r: Value) -> Value {
+    let mut r = with_unknown_tags(s, h, values, r);
+    let tags: Vec<String> = match s.doc().ok().and_then(|d| d.entity(h)).map(|e| &e.kind) {
+        Some(EntityKind::Insert(i)) => {
+            let broken = |a: &&Attrib| a.multiline.is_none() && value_for(values, &a.tag).is_some_and(|v| v.contains(['\n', '\r']));
+            i.attribs.iter().filter(broken).map(|a| a.tag.clone()).collect()
+        }
+        _ => Vec::new(),
+    };
+    warn_line_breaks(s, &mut r, &tags);
+    r
+}
+
 /// An attribute a batch edit leaves alone: a multiline attribute (its text is drawn from the multiline
 /// content, which a value edit does not reach) or a value with line breaks.
-fn keeps_lines(a: &Attrib) -> bool {
+pub(super) fn keeps_lines(a: &Attrib) -> bool {
     a.multiline.is_some() || a.text.value.contains(['\n', '\r'])
 }
 
@@ -171,11 +195,15 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("attedit", "every reference is on a locked layer or not in the working set"));
     }
     let mut n = 0;
+    let mut broken: Vec<String> = Vec::new();
     for h in &free {
         s.doc_mut()?.modify_entity(*h, |e| {
             if let EntityKind::Insert(i) = &mut e.kind {
                 for (j, a) in i.attribs.iter_mut().enumerate().filter(|(j, a)| !a.constant && !kept(*j, a)) {
                     if let Some(v) = given(j, &a.tag) {
+                        if a.multiline.is_none() && v.contains(['\n', '\r']) {
+                            broken.push(a.tag.clone());
+                        }
                         set_value(&mut a.text, v);
                         n += 1;
                     }
@@ -205,6 +233,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     {
         o.insert("multilineTags".into(), json!(multiline));
     }
+    warn_line_breaks(s, &mut r, &broken);
     Ok(r)
 }
 

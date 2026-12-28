@@ -77,6 +77,7 @@ impl Session {
             return Err(EngineError::Disabled(id.into(), why));
         }
         self.last_command = Some(id.to_string());
+        self.repeat_lisp = None;
         self.last_command_number = self.commands_started;
         if self.command_origin == Origin::Person {
             self.count_person_start(id);
@@ -197,6 +198,13 @@ impl Session {
         }
     }
 
+    /// The routine Repeat runs, when [`Session::repeat_command`] names one: a shortcut can start a
+    /// routine named like a built-in command, whose name alone would start the built-in one.
+    pub fn repeat_routine(&self) -> Option<&str> {
+        let last = self.repeat_command().filter(|_| !self.lisp_running())?;
+        self.repeat_lisp.as_ref().filter(|(name, _)| name == last).map(|(name, _)| name.as_str())
+    }
+
     /// The number in `commands_started` of the start that [`Session::repeat_command`] names.
     pub fn repeat_command_number(&self) -> u64 {
         // While a routine runs its own input or a script it started, as in `repeat_command`.
@@ -206,12 +214,45 @@ impl Session {
         self.last_command_number
     }
 
+    /// Whether the active drawing's LISP defines the command `name` (`(defun c:NAME …)`), also
+    /// while a routine runs.
+    pub fn defines_lisp_command(&self, name: &str) -> bool {
+        self.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(name))
+    }
+
+    /// Start the command `name` the active drawing's LISP defines, and only that: a built-in
+    /// command or alias of the same name is never run instead. A command or routine that waits is
+    /// cancelled first, as any command start does; a name the drawing doesn't define cancels nothing.
+    /// Refused when that cancel (a routine's `*error*`) switched drawings.
+    pub fn start_lisp(&mut self, name: &str) -> Result<()> {
+        self.lisp_settle_answer();
+        if !self.defines_lisp_command(name) {
+            return Err(EngineError::UnknownCommand(name.to_string()));
+        }
+        self.last_polar = None;
+        self.pick_hint = None;
+        // Only with something to cancel: with nothing running, a cancel clears the selection.
+        if self.running.is_some() || self.lisp_waiting() {
+            let target = self.state()?.uid;
+            self.cancel();
+            self.require_history_target(target, name)?;
+        }
+        // The cancelled routine's `*error*` handler can itself wait, or drop the command.
+        if self.lisp_running() {
+            return Err(EngineError::Other("a LISP routine is already running".into()));
+        }
+        let f = self.lisp_command(name).ok_or_else(|| EngineError::UnknownCommand(name.to_string()))?;
+        self.start_lisp_command(&name.to_ascii_lowercase(), f)
+    }
+
     /// Run the LISP-defined command `lower` (`f` is its `c:` function) as a command start.
     fn start_lisp_command(&mut self, lower: &str, f: crate::lisp::value::Value) -> Result<()> {
         self.commands_started = self.commands_started.wrapping_add(1);
         if self.running.is_some() {
             self.cancel();
         }
+        // A selection window begun while idle ends, as at the start of a built-in command.
+        self.pending_window = None;
         self.last_command = Some(lower.to_string());
         self.last_command_number = self.commands_started;
         self.repeat_lisp = self.state().ok().map(|s| (lower.to_string(), s.uid));
@@ -349,6 +390,7 @@ impl Session {
             self.echo(format!(">>{}", spec.id.to_ascii_uppercase()));
         } else {
             self.last_command = Some(spec.id.to_string());
+            self.repeat_lisp = None;
             self.last_command_number = self.commands_started;
             self.echo(format!("Command: {}", spec.id.to_ascii_uppercase()));
         }
@@ -366,7 +408,7 @@ impl Session {
                 let doc_uid = st.uid;
                 if nested {
                     self.suspended = self.running.take();
-                    self.suspended_input = self.take_pending_input();
+                    self.suspended_input = self.take_pending_input(spec.id);
                 }
                 self.running = Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid });
                 self.pending_window = None;
@@ -510,6 +552,11 @@ impl Session {
     /// kept it, or failed before it).
     fn input_to_command(&mut self, input: Input) -> (Result<()>, bool) {
         if self.running.is_none() {
+            if input == Input::Enter
+                && let Some(routine) = self.repeat_routine().map(str::to_string)
+            {
+                return (self.start_lisp(&routine), true);
+            }
             if input == Input::Enter
                 && let Some(last) = self.repeat_command().map(str::to_string)
             {
@@ -729,7 +776,9 @@ impl Session {
                         }
                         self.last_point_z = (*p, self.point_z);
                     }
-                    if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
+                    if self.suspended.is_none()
+                        && let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12)
+                    {
                         self.last_segment = Some((b, *p));
                     }
                     // A temporary tracking point (TT) serves one point.
@@ -929,17 +978,23 @@ impl Session {
                 if let Some(mode) = &mut pending.select_mode {
                     mode.pts.clear();
                 }
-                pending.last_point = None;
             }
+            self.restore_last_point(&pending);
             self.point_mods = pending.point_mods;
             self.pending_window = pending.window;
             self.select_mode = pending.select_mode;
             self.select_single = pending.select_single;
-            // The points given to the transparent command are not what `@` is measured from.
-            if let Some((p, z)) = pending.last_point {
-                self.last_point = p;
-                self.last_point_z = z;
-            }
+        }
+    }
+
+    /// The points given to a transparent command are not what `@` is measured from after it, unless
+    /// it leaves the drawing or space they were given in.
+    fn restore_last_point(&mut self, pending: &PendingInput) {
+        if let Some((p, z)) = pending.last_point
+            && pending.space == self.pick_space()
+        {
+            self.last_point = p;
+            self.last_point_z = z;
         }
     }
 
@@ -956,12 +1011,14 @@ impl Session {
         self.suspended_input.point_mods.len() + self.point_mods.len()
     }
 
-    /// Take what is pending at the prompt, for a transparent command to run inside it.
-    fn take_pending_input(&mut self) -> PendingInput {
+    /// Take what is pending at the prompt, for the transparent command `id` to run inside it.
+    fn take_pending_input(&mut self, id: &str) -> PendingInput {
+        // ID and DIST leave a point for `@`; what is already pending still comes first.
+        let sets_last_point = matches!(id, "id" | "dist");
         let has_points = self.pending_window.is_some() || self.select_mode.is_some() || self.point_mods.iter().any(|f| f.has_point());
         PendingInput {
             space: self.pick_space(),
-            last_point: has_points.then_some((self.last_point, self.last_point_z)),
+            last_point: (has_points || !sets_last_point).then_some((self.last_point, self.last_point_z)),
             point_mods: std::mem::take(&mut self.point_mods),
             window: self.pending_window.take(),
             select_mode: self.select_mode.take(),
@@ -989,7 +1046,8 @@ impl Session {
                     self.finish(nested, true);
                 }
                 self.running = self.suspended.take();
-                self.suspended_input = PendingInput::default();
+                let pending = std::mem::take(&mut self.suspended_input);
+                self.restore_last_point(&pending);
             }
             let _ = self.feed(Some(Input::Cancel));
         } else {
@@ -1007,6 +1065,12 @@ impl Session {
     /// The text the running command edits in place ([`Interactive::text_editor`]).
     pub fn text_editor(&self) -> Option<crate::TextEditor> {
         self.running.as_ref().and_then(|r| r.machine.text_editor())
+    }
+
+    /// The settings dialog the running command waits on ([`Interactive::settings_dialog`]): the
+    /// UI shows it, and answers Enter when it closes.
+    pub fn settings_dialog(&self) -> Option<&'static str> {
+        self.running.as_ref().and_then(|r| r.machine.settings_dialog())
     }
 
     /// The attribute values the running command asks for in the Edit Attributes dialog
@@ -1176,6 +1240,51 @@ impl Session {
     /// `None`: the drawing.
     pub fn display_only(&self) -> Option<DisplayOnly> {
         [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.display_only(self))
+    }
+
+    /// The drawing the drawing area shows: the one being edited, unless the running command shows
+    /// another in its place ([`Interactive::shown_doc`]), also while a transparent command
+    /// interrupts it.
+    pub fn shown_doc(&self) -> Result<Arc<Drawing>> {
+        match [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.shown_doc(self)) {
+            Some(d) => Ok(d),
+            None => Ok(self.state()?.doc.clone()),
+        }
+    }
+
+    /// The state of LAYWALK while it runs, for its window; `None` also while a transparent
+    /// command interrupts it.
+    pub fn layer_walk(&self) -> Option<crate::LayerWalk> {
+        self.running.as_ref()?.machine.layer_walk(self)
+    }
+
+    /// Show `chosen` (lower-case layer names) and the `held` layers in the running LAYWALK.
+    pub fn set_layer_walk(&mut self, chosen: Option<std::collections::HashSet<String>>, held: std::collections::HashSet<String>) {
+        if let Some(mut r) = self.running.take() {
+            r.machine.set_layer_walk(self, chosen, held);
+            self.running = Some(r);
+        }
+    }
+
+    /// Tell the waiting commands, the running one and the one a transparent command interrupts, that
+    /// a program's edit changed the drawing ([`Interactive::doc_edited`]).
+    /// `uid` is the drawing that was edited: only the commands of the drawing on show hear of it.
+    pub(super) fn notify_doc_edited(&mut self, uid: u64) {
+        if !self.state().is_ok_and(|st| st.uid == uid) {
+            return;
+        }
+        if let Some(mut r) = self.running.take() {
+            if r.doc_uid == uid {
+                r.machine.doc_edited(self);
+            }
+            self.running = Some(r);
+        }
+        if let Some(mut r) = self.suspended.take() {
+            if r.doc_uid == uid {
+                r.machine.doc_edited(self);
+            }
+            self.suspended = Some(r);
+        }
     }
 
     /// The active command's preview as a transform of existing objects (see
