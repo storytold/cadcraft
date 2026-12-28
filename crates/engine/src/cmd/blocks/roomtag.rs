@@ -1038,6 +1038,10 @@ impl Look {
         defs.iter().map(|a| (a.tag.clone(), decoded(&a.text.value), a.text.value.clone())).collect()
     }
 
+    fn ambiguous(&self, link: &Link, matches: usize) -> bool {
+        matches > 1 || self.fields.iter().filter(|(tag, ..)| tag.eq_ignore_ascii_case(&link.field)).count() > 1
+    }
+
     /// The default of attribute `tag`, as drawn and as stored.
     fn default(&self, tag: &str) -> Option<(&str, &str)> {
         self.fields.iter().find(|(t, ..)| t.eq_ignore_ascii_case(tag)).map(|(_, drawn, stored)| (drawn.as_str(), stored.as_str()))
@@ -1419,6 +1423,24 @@ fn left_out(scope: &Scope, whole_store: bool, label: Handle, outline: Handle) ->
     whole_store && scope.worked().is_some_and(|w| !w.contains(&label) && !w.contains(&outline))
 }
 
+/// The calculated field to omit from line-break warnings. As in `out_of_date`, an
+/// edit in place and ambiguous tags leave the entered text alone.
+pub(super) fn refreshed_field(d: &Drawing, h: Handle) -> Option<String> {
+    let e = d.entity(h)?;
+    let link = Link::of(e)?;
+    let EntityKind::Insert(ins) = &e.kind else { return None };
+    if d.refedit.as_ref().is_some_and(|r| r.owns(h)) {
+        return None;
+    }
+    let matches = ins.attribs.iter().filter(|a| a.tag.eq_ignore_ascii_case(link.displayed_field())).count();
+    let look = Look::of(d, &ins.block);
+    // The sample can put a line break back. Keep the warning even while the label shows ####.
+    if look.ambiguous(&link, matches) || look.default(&link.field).is_some_and(|(drawn, _)| drawn.contains(['\n', '\r'])) {
+        return None;
+    }
+    Some(link.displayed_field().to_string())
+}
+
 /// The labels of `d` to change. `before` was up to date: a label is worked out again only when it,
 /// its outline or their [`same_context`] changed since. With `received`, only those of a file just read that keep what they show.
 fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: &Scope, received: bool) -> (Vec<Edit>, Refreshed) {
@@ -1465,7 +1487,7 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: &Scope, received: b
             let look = looks.entry(&ins.block).or_insert_with(|| Look::of(d, &ins.block));
             // Another program can add a second attribute with the tag, or give the tag to another field.
             // Which one holds the area is not known then, so what they show stays as it is.
-            let ambiguous = fields.len() > 1 || look.fields.iter().filter(|(tag, ..)| tag.eq_ignore_ascii_case(&link.field)).count() > 1;
+            let ambiguous = look.ambiguous(&link, fields.len());
             // A local edit can change the sample while the reference still shows the old format.
             // Only labels read from a file can carry text entered elsewhere under a reused tag.
             let protect = if ambiguous {

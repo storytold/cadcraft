@@ -98,6 +98,21 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `control.methods` | | Every method this server answers: `{method, params, description}`. Headless (`cadcraft-cli mcp`) lists only the methods it serves. |
 | `ping` | | Replies `"pong"`. A cheap health check. |
 
+To fit the entire model when opening drawings, call `engine.execute` with
+`{"command":"options","params":{"ZOOMONOPEN":1}}` before opening the file.
+Use `0` (the default) to restore the saved model view when available. With either value,
+a layout keeps its saved sheet view. When the file has no view for that sheet, OPEN
+reports `saved_view: false`. The desktop fits the visible content again when it knows
+the canvas size, unless you already changed the view.
+
+With the option on, the desktop fits Model at its actual canvas size the
+first time it is shown. If no model geometry has bounds after loading references or
+repairing the drawing, a usable saved view is kept. Saving writes the current view, so
+saving immediately after a fit replaces the previous saved view with the fitted one.
+Changing this setting leaves open drawings at their current zoom. NEW uses the template's
+starting view. Without one, it fits the model on the first frame. An empty template
+still opens on its drawing limits.
+
 To run a command listed by `engine.commands`, put its id in `params.command` and its arguments
 in the nested `params.params` object, using `engine.execute` as the top-level method. This
 includes `open` and `document.bytes`, and the UI commands in the desktop app's catalog.
@@ -203,8 +218,9 @@ Shift-Tab to traverse controls and Enter/Space to activate them. The observed re
 the operating system's accessibility tree and does not establish physical input or screen-reader
 acceptance. Unregistered controls still report their actual focus ID, with a null label/role.
 
-The native host restores layout choices from `workspace-v3.json` and saves changes atomically.
-On first use it can read the earlier `workspace.json` without replacing it. The web host likewise
+The native host restores layout choices from `workspace-v4.json` and saves changes atomically.
+On first use it can read the newest earlier file (`workspace-v3.json` down to `workspace.json`)
+without replacing it. The web host likewise
 reads the previous panel layout record if its versioned record is absent. Older builds keep
 their own saved arrangement, so downgrading and upgrading does not destroy the new layout.
 It stores palette/toolset visibility, selected toolset, collapsed groups, command-line history

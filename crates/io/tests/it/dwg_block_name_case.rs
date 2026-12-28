@@ -212,7 +212,11 @@ fn the_new_name_is_not_one_a_style_a_header_or_an_array_waits_for() -> TestResul
 #[test]
 fn the_new_name_is_free_and_noted() -> TestResult {
     let mut d = siblings();
-    assert!(matches!(dwg_notes(&d).as_slice(), [note] if note.contains("\"tag\" as \"tag_2\"")), "{:?}", dwg_notes(&d));
+    assert!(
+        matches!(dwg_notes(&d, Version::R2018).as_slice(), [note] if note.contains("\"tag\" as \"tag_2\"")),
+        "{:?}",
+        dwg_notes(&d, Version::R2018)
+    );
     define(&mut d, "Tag_2", []);
     // The block of a layout has this name.
     d.layouts.push(Layout { block_name: Some("TAG_3".into()), ..Layout::new("Sheet", 7) });
@@ -232,8 +236,8 @@ fn the_new_name_is_free_and_noted() -> TestResult {
     assert_eq!(back.blocks.len(), count, "{:?}", back.blocks.keys());
     assert_eq!(back.block("Tag_2").map(|b| b.entities.len()), Some(0), "the block that had the name keeps it");
     assert!(back.blocks.keys().all(|n| n.len() <= 255));
-    assert_eq!(dwg_notes(&back), Vec::<String>::new());
-    let notes = dwg_notes(&d).concat();
+    assert_eq!(dwg_notes(&back, Version::R2018), Vec::<String>::new());
+    let notes = dwg_notes(&d, Version::R2018).concat();
     let given: Vec<&str> = notes.split(" as \"").skip(1).filter_map(|n| n.split('"').next()).collect();
     assert!(given.len() == 3 && given.iter().all(|n| back.blocks.contains_key(*n)), "the note has the names of the file: {notes}");
     let kept_for = |block: &str| {
@@ -250,7 +254,11 @@ fn the_new_name_is_free_and_noted() -> TestResult {
 fn an_xref_keeps_its_name() {
     let mut d = siblings();
     d.blocks.get_mut("tag").map(Arc::make_mut).expect("tag").xref_path = Some("tag.dwg".into());
-    assert!(matches!(dwg_notes(&d).as_slice(), [note] if note.contains("\"TAG\" as \"TAG_2\"")), "{:?}", dwg_notes(&d));
+    assert!(
+        matches!(dwg_notes(&d, Version::R2018).as_slice(), [note] if note.contains("\"TAG\" as \"TAG_2\"")),
+        "{:?}",
+        dwg_notes(&d, Version::R2018)
+    );
 }
 
 fn viewport(frozen_layers: Vec<String>) -> Viewport {

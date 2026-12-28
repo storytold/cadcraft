@@ -113,14 +113,16 @@ fn links_in_xdata_to_a_layer_and_to_the_objects_own_records_are_kept() {
     let layer = doc.foreign.targets.iter().find(|(_, k)| (k.0.as_str(), k.1.as_str()) == ("LAYER", "0")).unwrap().0.hex();
     // A layer of the file that nothing uses: WBLOCK leaves it out.
     s.execute("layer.new", &json!({ "name": "UNUSED", "current": false })).unwrap();
-    let unused = Handle(0x90);
-    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign).targets.insert(unused, ("LAYER".into(), "UNUSED".into()));
+    // Nor are a group and an attribute of a reference that stays behind in the new file.
+    let left = [(Handle(0x90), ("LAYER", "UNUSED")), (Handle(0x91), ("NOD/ACAD_GROUP", "PAIR")), (Handle(0x92), ("ATTRIB", "102/TAG/0"))];
+    let kept = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    kept.targets.extend(left.map(|(h, (kind, name))| (h, (kind.into(), name.into()))));
     let part = line(&mut s, [0.0, 0.0], [4.0, 0.0]);
     s.execute("properties.set", &json!({ "handles": [part], "xdata": { "ACME": [[1005, layer]] } })).unwrap();
     s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [part] })).unwrap();
     let insert = s.execute("insert", &json!({ "name": "PART", "at": [0, 0] })).unwrap()["handle"].clone();
     // 203 is the state of a dynamic block, which stays behind, and 102 a line that is not written.
-    let named = json!([[1005, layer], [1005, "201"], [1005, "202"], [1005, "203"], [1005, "102"], [1005, unused.hex()]]);
+    let named = json!([[1005, layer], [1005, "201"], [1005, "202"], [1005, "203"], [1005, "102"], [1005, "90"], [1005, "91"], [1005, "92"]]);
     s.execute("properties.set", &json!({ "handles": ["100"], "xdata": { "ACME": named } })).unwrap();
     for (from, d) in written(&mut s, &json!({ "handles": ["100", insert] })) {
         let links = |e: &Entity| -> Vec<Handle> {
@@ -134,7 +136,7 @@ fn links_in_xdata_to_a_layer_and_to_the_objects_own_records_are_kept() {
         assert!(is_layer(named[0]), "{from}: the layer, {named:?}");
         assert_eq!(Some(named[1]), d.foreign.entities[&e.handle].xdict, "{from}: its dictionary");
         assert!(object(named[2]).is_some_and(|o| o.tags.iter().any(|t| t.value == "KEEP_ME")), "{from}: the record");
-        assert_eq!(named[3..], [Handle(0); 3], "{from}: what is not written");
+        assert_eq!(named[3..], [Handle(0); 5], "{from}: what is not written");
         let member = d.block("PART").unwrap().entities.iter().next().unwrap();
         assert!(is_layer(links(member)[0]), "{from}: the layer, from the block");
     }
