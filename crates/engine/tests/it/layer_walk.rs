@@ -378,6 +378,23 @@ fn previous_layer_keeps_a_current_layer_that_was_off_in_view() {
     assert!(doc(&s).layer("X").unwrap().visible());
 }
 
+/// A current layer that is off before and after the change LAYERP takes back stays off: only the
+/// layer that was changed comes back.
+#[test]
+fn previous_layer_leaves_a_current_layer_that_is_off_off() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "X", "current": true })).unwrap();
+    s.execute("layer.new", &json!({ "name": "Y" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "X", "on": false })).unwrap();
+    s.execute("layer.set", &json!({ "name": "Y", "on": false })).unwrap();
+    let r = s.execute("layerp", &json!({})).unwrap();
+    let d = doc(&s);
+    assert!(d.layer("Y").unwrap().on);
+    assert_eq!(d.header.str("CLAYER", ""), "X");
+    assert!(!d.layer("X").unwrap().on);
+    assert_eq!(r["message"], "Restored previous layer states.");
+}
+
 /// A name can start with a space; typed after a comma, a space is only between names.
 #[test]
 fn a_name_is_looked_up_as_it_is_first() {

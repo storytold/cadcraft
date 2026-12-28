@@ -399,18 +399,21 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     let layers: Vec<Layer> = serde_json::from_str(&d.header.str(LAYERP, "")).map_err(|_| bad("layerp", "No previous layer state."))?;
     // The current layer can't be frozen, and what is drawn on one that is off isn't seen. So one that
     // was so then gives way to the layer that was current then (LAYWALK shows a layer and makes it
-    // current), or stays in view when there is no such layer to go back to: none was kept, it is the
-    // layer that is current now, or the copy has dropped it (deleted since) or has it off. A layer of
-    // that name made later is another layer.
+    // current), or, when it is in view now, stays in view when there is no such layer to go back to:
+    // none was kept, it is the layer that is current now, or the copy has dropped it (deleted since)
+    // or has it off. A layer of that name made later is another layer. A current layer that is off
+    // now gets what the copy says, as any other layer: LAYERP never hides the layer in use, and
+    // doesn't turn on one that was off before and after.
     let hidden = |name: &str| layers.iter().any(|l| !l.visible() && l.name.eq_ignore_ascii_case(name));
     let was_shown = |name: &str| layers.iter().any(|l| l.visible() && l.name.eq_ignore_ascii_case(name));
     let (now, then) = (d.header.str("CLAYER", "0"), d.header.str(LAYERP_CURRENT, ""));
+    let shown_now = d.layer(&now).is_some_and(Layer::visible);
     let mut stays = false;
     if hidden(&now) {
         let back = Some(&then).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(&now)).and_then(|t| d.layer(t));
         match back.map(|l| l.name.clone()).filter(|n| was_shown(n)) {
             Some(name) => d.header.set_str("CLAYER", &name),
-            None => stays = true,
+            None => stays = shown_now,
         }
     }
     // The settings of the layers the drawing has, not the table as it was: a layer keeps the name it
