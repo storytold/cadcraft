@@ -1,5 +1,5 @@
 //! XREF Bind, Insert type: the drawing's own block replaces the xref's block of the same name, but
-//! not an unnamed one (`*U1`, `*D1`), whose name is only a number each file gives.
+//! not an unnamed one (`*U1`, `*D1`) or one named like an xref being bound.
 
 use std::path::Path;
 
@@ -152,4 +152,36 @@ fn bind_keeps_a_block_without_a_name() {
 fn bind_keeps_unnamed_blocks_whose_names_differ_only_in_case() {
     bind_keeps(&[("*U1", 7)], &[("*U1", 3), ("*u1", 4)]);
     bind_keeps(&[("Plan", 7)], &[("*U1", 3), ("*u1", 4)]);
+}
+
+#[test]
+fn insert_keeps_blocks_named_like_any_xref_being_bound() {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("xref-insert-roots");
+    let path = dir.join("host.dxf");
+    std::fs::write(&path, blocks_dxf(&[("site$0$site", 7)])).unwrap();
+    std::fs::write(dir.join("site.dxf"), blocks_dxf(&[("site", 3), ("ROAD", 4), ("site$1$site", 5)])).unwrap();
+    std::fs::write(dir.join("road.dxf"), blocks_dxf(&[("Site", 6)])).unwrap();
+    let mut s = Session::new();
+    run(&mut s, "open", json!({ "path": path.to_string_lossy() }));
+    for name in ["site", "road"] {
+        run(&mut s, "xattach", json!({ "path": format!("{name}.dxf") }));
+    }
+    let before = shown(&s);
+    run(&mut s, "-xref", json!({ "option": "bind", "insert": true }));
+    // Check for a cycle before following the inserts in shown().
+    let d = s.doc().unwrap();
+    for root in ["site", "road"] {
+        let block = d.block(root).unwrap();
+        assert!(block.xref_path.is_none());
+        for e in block.entities.iter() {
+            let EntityKind::Insert(i) = &e.kind else { panic!("expected an insert") };
+            assert!(!i.block.eq_ignore_ascii_case("site") && !i.block.eq_ignore_ascii_case("road"), "{root} inserts {}", i.block);
+        }
+    }
+    assert_eq!(shown(&s), before);
+    run(&mut s, "qsave", json!({}));
+    let mut reopened = Session::new();
+    run(&mut reopened, "open", json!({ "path": path.to_string_lossy() }));
+    assert_eq!(shown(&reopened), before);
 }

@@ -394,10 +394,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
             let names = named(s, "-xref", p)?;
             let insert = bool_or(p, "insert", false);
             let mut d = s.doc()?.clone();
-            let mut notes = Vec::new();
-            for n in &names {
-                notes.extend(bind::bind(&mut d, n, insert)?);
-            }
+            let notes = bind::bind(&mut d, &names, insert)?;
             *s.doc_mut()? = d;
             for n in &names {
                 s.echo(format!("Xref \"{n}\" bound."));
