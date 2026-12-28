@@ -389,14 +389,16 @@ fn what_the_app_left_out_of_a_file_is_reported() {
     std::fs::write(&drawing, "").expect("write the drawing to open");
     let (addr, _rx) = fake_app(|req| match req["method"].as_str() {
         Some("app.open") => json!({"result": {"index": 0, "warnings": ["2 records were skipped"]}}),
-        Some("app.save") => json!({"result": {"path": "out.dwg", "bytes": 10, "notSaved": {"WIPEOUT": 3}, "createdFolder": "/plans/new"}}),
+        Some("app.save") => {
+            json!({"result": {"path": "out.dwg", "bytes": 10, "notSaved": {"WIPEOUT": 3}, "createdFolder": "/plans/new", "warnings": ["a dash pattern was shortened"]}})
+        }
         _ => json!({"result": null}),
     });
     let out = run(&["--connect", &addr, drawing.to_str().expect("utf-8 temp dir"), "--save", "out.dwg"]);
     let _ = std::fs::remove_file(&drawing);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    for said in ["2 records were skipped", "3 WIPEOUT", "/plans/new"] {
+    for said in ["2 records were skipped", "3 WIPEOUT", "/plans/new", "a dash pattern was shortened"] {
         assert!(stderr.contains(said), "{said}: {stderr}");
     }
 }

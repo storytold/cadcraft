@@ -51,10 +51,12 @@ the second: run BSAVE or REFCLOSE first.
 Without a file or `--metric` the steps act on the drawing the app has open. Before the first
 request, paths are made absolute, script files are read, a `--commands` file and its parameters are
 checked, drawing files are checked to be readable regular files, `--save` and `--export` must name a
-file type that can be written, and every value is checked. The first refused or unanswered request
+file type that can be written, and the values of `run`'s own options are checked. The app checks a
+command's parameters when that command runs, after the steps before it. The first refused or unanswered request
 stops the run (exit 1, naming the step). A script's command-line output goes to stderr, as headless. So does
 what the app's replies say a file left out: the notes from reading a drawing, and after a save
-the objects the format doesn't keep, a folder that had to be made, and fonts AutoCAD on Windows
+the objects the format doesn't keep, the app's other notes on the file (such as a dash pattern the
+format shortens), a folder that had to be made, and fonts AutoCAD on Windows
 doesn't have.
 
 A run keeps to one connection. The control client opens a new connection by itself to resend a

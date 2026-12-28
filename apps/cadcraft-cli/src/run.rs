@@ -582,8 +582,8 @@ fn report_opened(r: &Value, io: &mut Streams) {
 }
 
 /// What the app's reply to `app.save` or `document.bytes` says about the file at `path`: a folder it
-/// had to make, the objects the format left out (`notSaved`) and the fonts AutoCAD on Windows doesn't
-/// have.
+/// had to make, the objects the format left out (`notSaved`), what it holds changed or an image draws
+/// short (`warnings`) and the fonts AutoCAD on Windows doesn't have.
 /// The app shows these on its own command line; the run must not print only "saved".
 fn report_saved(path: &str, r: &Value, io: &mut Streams) {
     if let Some(folder) = r.get("createdFolder").and_then(Value::as_str) {
@@ -592,6 +592,9 @@ fn report_saved(path: &str, r: &Value, io: &mut Streams) {
     let lost: Vec<String> = r.get("notSaved").and_then(Value::as_object).into_iter().flatten().map(|(kind, n)| format!("{n} {kind}")).collect();
     if !lost.is_empty() {
         io.errln(format_args!("not saved in {path} (the app's command line says why): {}", lost.join(", ")));
+    }
+    for note in r.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+        io.errln(format_args!("{path}: {note}"));
     }
     let fonts: Vec<String> = r
         .get("nonPortableFonts")
