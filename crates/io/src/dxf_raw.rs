@@ -1525,22 +1525,27 @@ fn reconcile(
 /// names the scale the contexts are written at ([`Drawing::current_anno_scale`]), 1:1 when the
 /// drawing's names none of its scales. `None` when the file had none.
 fn current_scale(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
-    drawing_variable(f, "CANNOSCALE", d.current_anno_scale().name)
+    drawing_variable(f, "CANNOSCALE", d.current_anno_scale().name, false)
 }
 
 /// The current table style, kept beside `CANNOSCALE`, brought up to date the same way: a DWG has
-/// it nowhere else.
+/// it nowhere else. A record that another variable of the dictionary names too is left as it is,
+/// so the style never takes the value of another setting.
 fn current_table_style(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
-    drawing_variable(f, "CTABLESTYLE", d.header.str("CTABLESTYLE", "Standard"))
+    drawing_variable(f, "CTABLESTYLE", d.header.str("CTABLESTYLE", "Standard"), true)
 }
 
-/// The variable `name` of the kept variable dictionary with the value `to`, by its handle.
-fn drawing_variable(f: &Foreign, name: &str, to: String) -> Option<(String, ForeignObject)> {
+/// The variable `name` of the kept variable dictionary with the value `to`, by its handle; with
+/// `alone`, only when no other entry of the dictionary names the same record.
+fn drawing_variable(f: &Foreign, name: &str, to: String, alone: bool) -> Option<(String, ForeignObject)> {
     let vars = f.dictionary.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("AcDbVariableDictionary"))?.1;
     let object = |h: &str| f.objects.iter().find(|o| o.handle.hex() == norm(h));
     let dict = object(&vars.hex())?;
     let at = dict.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(name))?;
     let var = dict.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360))?;
+    if alone && dict.tags.iter().filter(|t| matches!(t.code, 350 | 360) && norm(&t.value) == norm(&var.value)).count() > 1 {
+        return None;
+    }
     let mut o = object(&var.value)?.clone();
     o.tags.iter_mut().find(|t| t.code == 1)?.value = to;
     Some((o.handle.hex(), o))
