@@ -389,11 +389,12 @@ impl EntityKind {
                 for p in [&mut d.defpt, &mut d.text_mid, &mut d.p13, &mut d.p14, &mut d.p15, &mut d.p16] {
                     t3(p);
                 }
-                if let DimKind::Linear { rotation } | DimKind::Ordinate { rotation, .. } = &mut d.kind {
-                    // A mirror reflects the direction measured along about the mirror line:
+                if let DimKind::Linear { rotation } = &mut d.kind {
+                    // A mirror reflects the dimension line's direction about the mirror line:
                     // `rot` is twice the mirror line's angle, so `a` lands at `rot - a`.
                     *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
                 }
+                d.kind.transform_ordinate_axis(m);
                 d.marks.transform(&t3, rot, s, mirror);
                 d.block = None;
             }

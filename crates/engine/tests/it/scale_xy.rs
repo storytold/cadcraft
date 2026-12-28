@@ -82,6 +82,36 @@ fn measurement_changes_but_label_height_does_not() {
 }
 
 #[test]
+fn stretching_a_block_measures_ordinates_along_the_same_axes_as_scale_xy() {
+    // Both features are on their measured axis, so after stretching, the full
+    // distance to the datum is still the ordinate. X and Y now tilt differently.
+    for typed in ["*10,10 x *5,15", "*-10,10 y *-5,15"] {
+        let mut s = Session::new();
+        s.execute("ucs", &json!({"option":"z","angle":45})).unwrap();
+        s.cmdline(&format!("dimordinate {typed}")).unwrap();
+        s.execute("ucs", &json!({"option":"world"})).unwrap();
+        s.execute("block", &json!({"name":"B","base":[0,0],"handles":all(&s),"keep":"retain"})).unwrap();
+        s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":1})).unwrap();
+        let ins = s.execute("insert", &json!({"name":"B","at":[0,0],"scale":[2,1]})).unwrap();
+        s.execute("explode", &json!({"handles":[ins["handle"]]})).unwrap();
+
+        let d = s.doc().unwrap();
+        let values: Vec<_> = d
+            .model
+            .iter()
+            .filter_map(|e| {
+                let EntityKind::Dimension(dm) = &e.kind else { return None };
+                Some(cadcraft_engine::render::dimension_in(d, dm).measurement)
+            })
+            .collect();
+        let want = Vec2::new(20., 10.).len();
+        assert_eq!(values.len(), 2);
+        assert!((values[0] - want).abs() < 1e-9, "SCALE XY {typed}: {values:?} instead of {want}");
+        assert!((values[1] - want).abs() < 1e-9, "EXPLODE {typed}: {values:?} instead of {want}");
+    }
+}
+
+#[test]
 fn hatches_follow_only_their_sources() {
     for copy in [false, true] {
         let mut s = Session::new();

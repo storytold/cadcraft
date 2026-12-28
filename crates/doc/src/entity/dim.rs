@@ -1,7 +1,7 @@
 use super::block::Insert;
 use super::common::Handle;
 use super::text::MText;
-use super::{Deserialize, GSpline, Serialize, Vec2, Vec3, one, standard, yes};
+use super::{Deserialize, GSpline, Mat3, Serialize, Vec2, Vec3, one, standard, yes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +23,22 @@ pub enum DimKind {
         rotation: f64,
     },
     ArcLength,
+}
+
+impl DimKind {
+    /// Unequal scales can turn the two axes by different amounts. Transform the
+    /// measured one, then recover the stored X direction, accounting for reflections.
+    pub fn transform_ordinate_axis(&mut self, m: &Mat3) {
+        let Self::Ordinate { x_type, rotation } = self else { return };
+        let x = Vec2::from_angle(*rotation);
+        let transformed_x = if *x_type {
+            m.apply_vec(x)
+        } else {
+            let y = m.apply_vec(x.perp());
+            if m.is_mirroring() { y.perp() } else { -y.perp() }
+        };
+        *rotation = transformed_x.angle();
+    }
 }
 
 /// A dimension. Definition points follow DXF: `defpt` (10: dimension line point),

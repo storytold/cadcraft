@@ -42,3 +42,28 @@ fn group_51_turns_the_axes_the_other_way() {
     assert!((measured(&world) - 10.0 * 30f64.to_radians().cos()).abs() < 1e-9, "without the group: the world axes");
     assert_eq!(group_51(&world), None);
 }
+
+#[test]
+fn tilted_ordinate_projects_the_ocs_direction_before_saving() {
+    // At a 30 degree tilt about world Y, OCS X is world Y. Turning it back 90 degrees
+    // puts the measured axis along world X in plan.
+    let normal = "210\n0.5\n220\n0\n230\n0.8660254037844386\n";
+    let world_x = measured(&file(""));
+    let world_y = measured(&file("51\n-90\n"));
+    let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
+    cadcraft_io::dwg_worker::allow_in_process();
+    for (d, want) in [
+        (file(&format!("51\n90\n{normal}")), world_x),
+        (file(&format!("51\n0\n{normal}")), world_y),
+        // Older drawings have no group 51 and keep their world measurements.
+        (file(normal), world_x),
+        (file(""), world_x),
+    ] {
+        assert!((measured(&d) - want).abs() < 1e-9, "in plan: {} instead of {want}", measured(&d));
+        for name in ["a.dxf", "a.dwg"].into_iter().take(if dwg { 2 } else { 1 }) {
+            let bytes = cadcraft_io::write(&d, name).unwrap();
+            let read = cadcraft_io::read(&bytes, name).unwrap();
+            assert!((measured(&read) - want).abs() < 1e-9, "{name}: {}", measured(&read));
+        }
+    }
+}
