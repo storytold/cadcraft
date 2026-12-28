@@ -408,6 +408,37 @@ fn a_single_line_attribute_keeps_the_justification_of_its_subclass() {
     }
 }
 
+/// An embedded-object marker (101) with nothing after it starts no multiline text: the attribute
+/// is a single-line one and keeps the justification of its subclass.
+#[test]
+fn an_embedded_marker_with_nothing_after_it_leaves_the_attribute_single_line() {
+    let reference_side = single_line(1).replacen("280\n1\n0\nSEQEND", "280\n1\n101\nEmbedded Object\n0\nSEQEND", 1);
+    assert_ne!(reference_side, single_line(1));
+    let d = read_dxf(reference_side.as_bytes()).unwrap();
+    let a = &reference(&d).attribs[0];
+    assert!(a.multiline.is_none());
+    assert_eq!((a.text.halign, a.text.align_pt.map(|p| (p.x, p.y))), (HAlign::Center, Some((110.0, 53.0))));
+
+    let (head, rest) = FIXTURE.split_once("7 Standard\n72 1\n11 10\n").expect("the definition");
+    let (_, tail) = rest.split_once("0 ENDBLK").expect("its end");
+    let own = "7 Standard\n100 AcDbAttributeDefinition\n280 0\n3 Site\n2 LABEL\n70 0\n72 1\n11 10\n21 3\n31 0\n74 1\n280 1\n";
+    let d = read_dxf(dxf(&format!("{head}{own}101 Embedded Object\n0 ENDBLK{tail}")).as_bytes()).unwrap();
+    let a = definition(&d);
+    assert!(a.multiline.is_none());
+    assert_eq!((a.text.halign, a.text.align_pt.map(|p| (p.x, p.y))), (HAlign::Center, Some((10.0, 3.0))));
+}
+
+/// An application's group (102) may hold the subclass marker's text: the text's own justification
+/// before the real marker still counts.
+#[test]
+fn a_marker_inside_an_application_group_is_not_the_attribute_subclass() {
+    let src = FIXTURE.replacen("0 ATTDEF\n5 31\n", "0 ATTDEF\n5 31\n102 {ACME\n100 AcDbAttributeDefinition\n102 }\n", 1);
+    assert_ne!(src, FIXTURE);
+    let d = read_dxf(dxf(&src).as_bytes()).unwrap();
+    let t = &definition(&d).text;
+    assert_eq!((t.halign, t.valign, t.align_pt.map(|p| (p.x, p.y))), (HAlign::Center, VAlign::Bottom, Some((10.0, 3.0))));
+}
+
 #[test]
 fn files_before_2007_get_single_line_attributes() {
     let d = read_dxf(dxf(FIXTURE).as_bytes()).unwrap();

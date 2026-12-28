@@ -52,7 +52,8 @@ pub(super) fn attrib_text_groups(own: &[Tag], multiline: bool) -> Cow<'_, [Tag]>
     if !multiline {
         return Cow::Borrowed(own);
     }
-    let at = own.iter().position(|t| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).unwrap_or(own.len());
+    // An application's group (102) may hold anything, the marker's text included.
+    let at = outside_app(own).find(|(_, t)| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).map_or(own.len(), |(i, _)| i);
     let (text, attrib) = own.split_at(at);
     Cow::Owned(text.iter().chain(attrib.iter().filter(|t| !matches!(t.code, 71 | 72 | 73 | 11 | 21 | 31))).cloned().collect())
 }
@@ -242,7 +243,7 @@ pub(super) fn attdef(tags: &[Tag], c: &mut Common) -> Attrib {
     // A multiline definition has its text as embedded MTEXT after its own groups.
     let (own, embedded) = split_embedded(tags);
     let multiline = multiline_attrib(embedded, c);
-    let text_groups = attrib_text_groups(own, embedded.is_some());
+    let text_groups = attrib_text_groups(own, multiline.is_some());
     let own = T(own);
     let mut text = text_from(&T(&text_groups), true);
     if flatten_tilted(&mut text, &own) {

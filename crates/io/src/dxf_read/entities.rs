@@ -975,7 +975,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
             // A multiline attribute has its text as embedded MTEXT after its own groups.
             let (own, embedded) = split_embedded(t2);
             let multiline = multiline_attrib(embedded, &common(&tt));
-            let text_groups = attrib_text_groups(own, embedded.is_some());
+            let text_groups = attrib_text_groups(own, multiline.is_some());
             let own = T(own);
             let mut text = text_from(&T(&text_groups), true);
             // An ATTRIB keeps no plane of its own: one in a tilted plane is drawn as seen from above,
