@@ -23,6 +23,10 @@
   Windows, Linux and FreeBSD, and in the browser via WebAssembly.<br>
 
 
+- **الخطوط:** خطوط عربية وإنجليزية مدمجة في البرنامج، مع إمكانية إضافة خطوط إضافية بامتدادات `.ttf` / `.otf` / `.ttc` / `.otc` / `.shx` في مجلد `fonts`.
+- **Fonts:** Built-in Arabic and English fonts, with the ability to add extra `.ttf` / `.otf` / `.ttc` / `.otc` / `.shx` fonts in the `fonts` folder.
+
+
 ### إصلاحات هذه النسخة / Fixes in this version
 
 تم تلافي أخطاء ظهرت في النسخة الأخرى، مثل عدم فاعلية بعض الأوامر، ومشاكل التقريب بالماوس (Zoom)، كما أُضيفت خاصية اليد لإمساك الورقة والتحرك بسلاسة (**Pan**).
