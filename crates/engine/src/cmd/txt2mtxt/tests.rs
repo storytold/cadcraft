@@ -280,7 +280,7 @@ fn wide_mtext_sorts_by_the_start_of_its_first_line() {
         let m = s.execute("mtext", &json!({"at": [at, 9], "width": 30, "height": 1, "justify": justify, "text": contents})).unwrap();
         let x = s.execute("text", &json!({"at": [5, 9], "height": 1, "text": "x"})).unwrap();
         s.execute("txt2mtxt", &json!({"handles": [m["handle"], x["handle"]]})).unwrap();
-        assert_eq!(mtexts(&s)[0].1.contents, format!("x\\P{contents}"), "{justify}");
+        assert_eq!(mtexts(&s)[0].1.contents, format!("x\\P{contents}"), "{justify} {contents}");
     }
 }
 

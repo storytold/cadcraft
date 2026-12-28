@@ -789,8 +789,8 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
         };
         let offset = |gap: usize| Vec2::new(col_x + shift + per_gap * gap as f64, top + base_y);
         if i == 0 {
-            let start = line.items.first().map_or_else(|| offset(0), |item| offset(item.gap) + Vec2::new(item.x, 0.0));
-            out.first_line_start = xf(start);
+            let (gap, x) = line.items.first().map_or((0, line.width), |item| (item.gap, item.x));
+            out.first_line_start = xf(offset(gap) + Vec2::new(x, 0.0));
         }
         for item in &line.items {
             let fm = fmt(item.fmt);
@@ -833,6 +833,13 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_right_aligned_first_line_starts_at_the_right_edge() {
+        let p = MTextParams { width: 30.0, attach: 7, ..MTextParams::new(Vec2::new(10.0, 9.0), 1.0) };
+        let start = super::super::layout_mtext_with(r"\pxl35;\pqr;\Psecond", &p).first_line_start;
+        assert!((start.x - (p.insert.x + p.width)).abs() < 1e-9, "{start:?}");
+    }
 
     #[test]
     fn plain_contents_lay_out_as_the_plain_path() {
