@@ -1020,6 +1020,16 @@ impl Session {
         crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
     }
 
+    /// The drawing before each step U would take back of the running routine, last first; empty when
+    /// none runs in the active drawing.
+    pub(crate) fn lisp_steps_back(&self) -> Vec<&Drawing> {
+        if self.routine_steps().is_none() {
+            return Vec::new();
+        }
+        let steps = &self.lisp.steps;
+        steps.undo.iter().rev().chain(&steps.barrier).map(|s| &*s.doc).collect()
+    }
+
     /// Whether the running routine has an undo step of its own that `U` would take back before
     /// reaching the drawing's undo stack.
     pub(crate) fn lisp_has_undo_step(&self) -> bool {

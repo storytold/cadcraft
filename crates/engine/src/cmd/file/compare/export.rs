@@ -23,11 +23,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_doc::color::{Color, Rgb};
-use cadcraft_doc::{Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, EntityStore, Group, Handle, Layer, MAX_BLOCK_DEPTH, RawTag, TableStyle};
+use cadcraft_doc::{Block, CellStyle, DimStyle, Drawing, Entity, EntityKind, EntityStore, Group, Handle, Layer, MAX_BLOCK_DEPTH, TableStyle};
 use serde_json::{Value, json};
 
 use super::super::super::{CommandSpec, bad};
 use super::{Comparison, MAX_OBJECTS, Signer, Truncation};
+use crate::cmd::xdata_links::{has_handles, remap_handles};
 use crate::{Result, Session};
 
 /// Only in this drawing, or changed in it (the overlay's color).
@@ -299,24 +300,6 @@ fn add_group(
         d.groups.push(Group { name: name.clone(), description: String::new(), selectable: true, members: members.clone() });
     }
     (name, members)
-}
-
-/// Point each group 1005 handle in `xdata` at what `lookup` gives for it. A handle of an object the
-/// snapshot does not have becomes 0, no object, so it never names an unrelated one there.
-/// `linked`: the room label link is live, [`relink`](crate::cmd::blocks::roomtag::relink) wrote it.
-fn remap_handles(xdata: &mut [RawTag], linked: bool, lookup: impl Fn(Handle) -> Option<Handle>) {
-    let mut skip = false;
-    for t in xdata {
-        if t.code == 1001 {
-            skip = linked && t.value.trim().eq_ignore_ascii_case(crate::cmd::blocks::roomtag::APP);
-        } else if t.code == 1005 && !skip {
-            t.value = Handle::parse_hex(t.value.trim()).and_then(&lookup).unwrap_or(Handle(0)).hex();
-        }
-    }
-}
-
-fn has_handles(e: &Entity) -> bool {
-    e.common.xdata.iter().any(|t| t.code == 1005)
 }
 
 /// Whether a definition is an xref or came with one.
