@@ -77,6 +77,16 @@ fn choices_settle_and_become_saveas_parameters() {
     assert_eq!(with_extension("/tmp/plan", "dxf"), "/tmp/plan.dxf");
     assert_eq!(with_extension("/tmp/plan.DXF", "dxf"), "/tmp/plan.DXF");
     assert_eq!(with_extension("/tmp/plan.dwg", "dxf"), "/tmp/plan.dwg.dxf", "the chosen type is the type written");
+    // JPEG: `.jpg` and `.jpeg` both name it, and either picked name is kept.
+    assert_eq!(FileType::from_ext("jpg"), Some(FileType::Jpeg));
+    assert_eq!(FileType::from_ext(".JPEG"), Some(FileType::Jpeg));
+    let jpeg = SaveAsState { file_type: FileType::Jpeg, ..st.clone() };
+    assert_eq!(jpeg.suggested_name("Plan.dwg"), "Plan.jpg");
+    assert_eq!(jpeg.params("a.jpg"), json!({ "path": "a.jpg" }));
+    assert_eq!(with_extension("/tmp/plan.jpg", "jpg"), "/tmp/plan.jpg");
+    assert_eq!(with_extension("/tmp/plan.JPEG", "jpg"), "/tmp/plan.JPEG");
+    assert_eq!(with_extension("/tmp/plan.png", "jpg"), "/tmp/plan.png.jpg");
+    assert_eq!(with_extension("/tmp/plan.jpeg", "png"), "/tmp/plan.jpeg.png");
     assert!(SaveVersion::ALL.iter().all(|v| version_label(*v).starts_with("AutoCAD ")));
 }
 
