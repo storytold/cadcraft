@@ -54,6 +54,9 @@ pub struct DocState {
     /// How many times the Block Editor was opened or closed: each puts another drawing on show in
     /// this document, so a point given before it was given in another drawing.
     pub(crate) editor_epoch: u64,
+    /// Which drawing this document shows: 0 for its own, another number for each opening of the
+    /// Block Editor. BCLOSE brings back the number with the drawing.
+    pub(crate) shown_drawing_id: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -149,6 +152,7 @@ impl DocState {
             regens: 0,
             names_epoch: 0,
             editor_epoch: 0,
+            shown_drawing_id: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -435,6 +439,12 @@ impl DocState {
                 if let Some(r) = Refused::of(&View { center, height, twist }) {
                     return Err(r);
                 }
+                // A view change moves no objects. Release the matching weak reference while writing
+                // so Arc::make_mut doesn't move the drawing and invalidate canvas caches on every step.
+                let windows_apply = self.windows_apply();
+                if windows_apply {
+                    self.selection_windows_doc = std::sync::Weak::new();
+                }
                 let doc = Arc::make_mut(&mut self.doc);
                 if let Some(store) = doc.space_mut(&self.space.clone()) {
                     store.modify(h, |e| {
@@ -444,6 +454,9 @@ impl DocState {
                             x.twist = twist;
                         }
                     });
+                }
+                if windows_apply {
+                    self.selection_windows_doc = Arc::downgrade(&self.doc);
                 }
             }
             return Ok(());

@@ -351,6 +351,16 @@ fn refuse_case_clash(d: &Drawing, cmd: &str, names: &[String], all: bool) -> Res
     Ok(())
 }
 
+/// Refuse to change a loaded xref while REFEDIT edits it in place: REFCLOSE Save would write what
+/// the xref shows then (another file's objects, or none) over the file the edit began with.
+fn refuse_while_edited(d: &Drawing, names: &[String]) -> Result<()> {
+    let edited = d.refedit.as_ref().and_then(|r| r.xref.as_ref()).map(|x| x.xref.as_str());
+    match names.iter().find(|n| edited.is_some_and(|e| e.eq_ignore_ascii_case(n))) {
+        Some(n) => Err(bad("-xref", format!("xref \"{n}\" is being edited in place; finish with REFCLOSE first"))),
+        None => Ok(()),
+    }
+}
+
 fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
     let option = str_param(p, "option").unwrap_or("?").trim().to_ascii_lowercase();
     let host = host(s);
@@ -364,6 +374,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "reload" | "r" => {
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             let out = load::load_each(s.doc_mut()?, &names, host.as_deref(), false);
             echo_all(s, &out);
             Ok(
@@ -372,6 +383,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "unload" | "u" => {
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             for n in &names {
                 load::unload(s.doc_mut()?, n);
                 s.echo(format!("Xref \"{n}\" unloaded."));
@@ -380,6 +392,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "detach" | "d" => {
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             refuse_case_clash(s.doc()?, "-xref", &names, true)?;
             let mut erased = 0;
             for n in &names {
@@ -392,12 +405,10 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "bind" | "b" => {
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             let insert = bool_or(p, "insert", false);
             let mut d = s.doc()?.clone();
-            let mut notes = Vec::new();
-            for n in &names {
-                notes.extend(bind::bind(&mut d, n, insert)?);
-            }
+            let notes = bind::bind(&mut d, &names, insert)?;
             *s.doc_mut()? = d;
             for n in &names {
                 s.echo(format!("Xref \"{n}\" bound."));
@@ -413,6 +424,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         "path" | "p" => {
             let path = str_param(p, "path").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("-xref", "`path` is required"))?.to_string();
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             refuse_case_clash(s.doc()?, "-xref", &names, false)?;
             let d = s.doc_mut()?;
             for n in &names {

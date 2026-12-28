@@ -189,6 +189,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         clip_frames: false,
         view_twist: 0.0,
         view_center: cadcraft_geom::Vec2::ZERO,
+        thin_text: None,
     };
     if view_only {
         let t = Tokens::get();

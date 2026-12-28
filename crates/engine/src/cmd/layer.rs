@@ -288,6 +288,7 @@ pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> 
         if !valid_name(nn) {
             return Err(bad("layer.set", "invalid layer name"));
         }
+        super::blocks::refedit::check_rename(d, "layer.set", &old)?;
         if let Some(l) = d.layers.colliding_on_rename(&old, nn) {
             return Err(bad("layer.set", format!("layer `{}` already exists", l.name)));
         }
