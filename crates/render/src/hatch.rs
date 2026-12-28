@@ -259,8 +259,8 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
 }
 
 /// [`fill_loop_indices`], and whether the island style was applied: false when the loops are too many
-/// to test ([`MAX_ISLAND_WORK`]), and all are kept.
-fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
+/// to test (`MAX_ISLAND_WORK`), and all are kept.
+pub fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
     // Source loops that are the same boundary up to start vertex and winding are tessellated once and
