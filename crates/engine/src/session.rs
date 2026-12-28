@@ -7,6 +7,7 @@ use super::{
     lisp, pointmod, prompt, select, snap, sysvars, units,
 };
 
+mod checkpoint;
 mod cmdline;
 mod execute;
 mod files;
@@ -14,6 +15,7 @@ mod interactive;
 mod picking;
 mod zoom;
 
+pub use checkpoint::Checkpoint;
 pub(crate) use picking::group_10;
 
 /// What is pending at a command's prompt besides the prompt itself, kept while a transparent

@@ -636,3 +636,67 @@ fn a_refused_call_leaves_the_undo_and_redo_steps_as_they_were() {
     a.session.redo().unwrap();
     assert_eq!(a.session.doc().unwrap().model.len(), 2, "the user's redo step still brings the circle back");
 }
+
+/// Points the running command (or the waiting routine) is given.
+fn point(a: &mut CadApp, x: f64, y: f64) {
+    a.session.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(x, y))).unwrap();
+}
+
+/// How many objects model space has.
+fn objects(a: &CadApp) -> usize {
+    a.session.doc().unwrap().model.len()
+}
+
+/// A call the engine refuses after its `dimStyle` was applied.
+fn refused(a: &mut CadApp) {
+    let r = a.run("options", json!({ "dimStyle": { "DIMTXT": 9 }, "PICKBOX": "bad" }));
+    assert!(r.is_err(), "{r:?}");
+}
+
+/// Review of #2166: a command waiting for input during a refused call does not record the refused
+/// style as its undo step when it ends, and the redo steps stay.
+#[test]
+fn a_refused_call_does_not_become_the_step_of_a_waiting_command() {
+    let mut a = app();
+    let before = current(&mut a, "DIMTXT");
+    a.session.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    a.session.undo().unwrap();
+    a.session.start("line").unwrap();
+    refused(&mut a);
+    a.session.cancel();
+    assert_eq!(a.session.undo().unwrap(), None, "the cancelled LINE recorded a step");
+    a.session.redo().unwrap();
+    assert_eq!(objects(&a), 1, "the user's redo step is gone");
+    assert_eq!(current(&mut a, "DIMTXT"), before);
+}
+
+/// Review of #2166: a command that has drawn already keeps its whole undo step over a refused call.
+#[test]
+fn a_refused_call_keeps_the_undo_step_of_a_command_that_has_drawn() {
+    let mut a = app();
+    let before = current(&mut a, "DIMTXT");
+    a.session.start("line").unwrap();
+    point(&mut a, 0.0, 0.0);
+    point(&mut a, 5.0, 0.0);
+    refused(&mut a);
+    point(&mut a, 5.0, 5.0);
+    a.session.cancel();
+    assert_eq!(objects(&a), 2);
+    a.session.undo().unwrap();
+    assert_eq!(objects(&a), 0, "one Undo takes the whole LINE back");
+    assert_eq!(current(&mut a, "DIMTXT"), before);
+}
+
+/// Review of #2166: U inside a waiting LISP routine still takes back the routine's last command,
+/// not the refused style change.
+#[test]
+fn a_refused_call_leaves_the_steps_of_a_waiting_routine() {
+    let mut a = app();
+    let code = r#"(progn (command "_.LINE" "0,0" "5,0" "") (getpoint) (command "_.U") (getpoint))"#;
+    a.session.lisp_eval(code, false, false, Vec::new()).unwrap();
+    assert_eq!(objects(&a), 1);
+    refused(&mut a);
+    point(&mut a, 1.0, 1.0);
+    assert_eq!(objects(&a), 0, "U took the refused change back instead of LINE");
+    a.session.cancel();
+}

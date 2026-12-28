@@ -186,6 +186,13 @@ struct RoutineSteps {
     hosts: u8,
 }
 
+/// The running routine's U and REDO steps, as [`Session::checkpoint`] keeps them.
+pub(crate) struct KeptSteps {
+    uid: u64,
+    undo: std::collections::VecDeque<crate::Snapshot>,
+    redo: std::collections::VecDeque<crate::Snapshot>,
+}
+
 /// What a run may use (see [`value`]'s memory notes).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
@@ -1001,6 +1008,21 @@ impl Session {
         if let Ok(st) = self.state() {
             self.lisp.steps.base = Some((st.doc.clone(), st.selection.clone()));
             self.lisp.steps.redo.clear();
+        }
+    }
+
+    /// The steps of the routine running in the active drawing, to put back with
+    /// [`Self::lisp_restore_steps`] when an edit that recorded one is refused after all.
+    pub(crate) fn lisp_keep_steps(&self) -> Option<KeptSteps> {
+        let uid = self.routine_steps()?;
+        Some(KeptSteps { uid, undo: self.lisp.steps.undo.clone(), redo: self.lisp.steps.redo.clone() })
+    }
+
+    /// Put back what [`Self::lisp_keep_steps`] kept, if that routine still runs.
+    pub(crate) fn lisp_restore_steps(&mut self, kept: KeptSteps) {
+        if self.lisp.active && self.lisp.steps.uid == kept.uid {
+            self.lisp.steps.undo = kept.undo;
+            self.lisp.steps.redo = kept.redo;
         }
     }
 

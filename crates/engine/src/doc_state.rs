@@ -8,17 +8,6 @@ pub struct Snapshot {
     pub selection: Vec<Handle>,
 }
 
-/// What [`DocState::checkpoint`] kept of a drawing: the drawing, its undo and redo steps, UNDO's settings and
-/// markers, and the selection.
-#[derive(Clone, Debug)]
-pub struct Checkpoint {
-    doc: Arc<Drawing>,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
-    undo_ctl: undoctl::UndoCtl,
-    selection: Vec<Handle>,
-}
-
 /// [`DocState::drawn_in_viewport`] looks its handles up one by one while there is fewer than one
 /// of them for every `LOOKUP_COST` objects of model space, and passes over model space once
 /// otherwise. Timed on drawings of 40,000 and of 200,000 lines, the two cost the same at about
@@ -179,28 +168,6 @@ impl DocState {
     /// else.
     pub(crate) fn expire_names(&mut self) {
         self.names_epoch = self.names_epoch.wrapping_add(1);
-    }
-    /// Keep the drawing as it is, with its undo and redo steps, to put back with [`Self::restore_checkpoint`] when what
-    /// follows is refused. Putting it back is not an undo: it leaves no redo step behind, and a command's undo step
-    /// (which may record nothing, with UNDO Control None) need not be known.
-    pub fn checkpoint(&self) -> Checkpoint {
-        Checkpoint {
-            doc: Arc::clone(&self.doc),
-            undo: self.undo.clone(),
-            redo: self.redo.clone(),
-            undo_ctl: self.undo_ctl.clone(),
-            selection: self.selection.clone(),
-        }
-    }
-    /// Put back what [`Self::checkpoint`] kept: the drawing, the undo and redo steps exactly as they were, and the
-    /// selection. The drawing is shown as changed, so it is drawn again.
-    pub fn restore_checkpoint(&mut self, kept: Checkpoint) {
-        self.restore_drawing(kept.doc);
-        self.undo = kept.undo;
-        self.redo = kept.redo;
-        self.undo_ctl = kept.undo_ctl;
-        self.selection = kept.selection;
-        self.revision += 1;
     }
     /// Show `doc` again. It is a drawing this document already showed; its handle seed may be an
     /// older one, but new handles still start above the drawing's floor
