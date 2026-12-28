@@ -290,3 +290,23 @@ fn a_name_of_a_dimension_style_arrowhead_is_not_given_to_a_new_block() {
         assert!(s.doc().unwrap().block("*E1").is_none(), "field {field}");
     }
 }
+
+/// A name that only an associative array keeps, as its source or as a replacement outside its item
+/// grid (which comes back when the array grows), is not given to a new block either.
+#[test]
+fn a_name_kept_by_an_array_is_not_given_to_a_new_block() {
+    use cadcraft_engine::doc::{ArrayKind, ArrayParams, Block, RectArray, ReplacedItem};
+    for (source, outside) in [("*e1", "Leaf"), ("Leaf", "*e1")] {
+        let mut s = doors(&[35.0]);
+        let kind = ArrayKind::Rect(RectArray { cols: 1, rows: 1, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 });
+        let replaced = vec![ReplacedItem { i: 1, j: 0, level: 0, block: outside.into() }];
+        let array = ArrayParams { source: source.into(), kind, levels: 1, level_spacing: 0.0, replaced, editing: None };
+        let holder = Block { array: Some(array), ..Block::new("Holder") };
+        s.doc_mut().unwrap().blocks.insert("Holder".into(), holder.into());
+        let h = place(&mut s, [2.0, 1.0], false);
+        s.execute("explode", &json!({"handles": [h]})).unwrap();
+        let blocks = model_blocks(&s);
+        assert!(blocks.len() == 1 && blocks[0] == "*E2", "{source}, {outside}: {blocks:?}");
+        assert!(s.doc().unwrap().block("*E1").is_none(), "{source}, {outside}");
+    }
+}

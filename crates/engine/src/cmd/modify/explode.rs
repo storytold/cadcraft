@@ -104,12 +104,12 @@ pub(crate) struct SkewedBlocks {
     /// by case), whether the reference was in plan (an array's items have their heights only then),
     /// and the objects' places in it.
     names: HashMap<(String, bool, std::ops::Range<usize>), String>,
-    /// The `*E` names, in upper case, that objects and dimension styles of the drawing refer to, defined or not.
+    /// The `*E` names, in upper case, that objects, dimension styles and associative arrays of the drawing refer to, defined or not.
     referred: Option<HashSet<String>>,
 }
 
-/// The names for blocks of [`keep_skewed`] that objects and dimension styles of `d` refer to. One without a definition
-/// is not free: the reference would draw the new block.
+/// The names for blocks of [`keep_skewed`] that objects, dimension styles and associative arrays of
+/// `d` refer to. One without a definition is not free: the reference would draw the new block.
 fn referred_names(d: &cadcraft_doc::Drawing) -> HashSet<String> {
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     let mut names = HashSet::new();
@@ -117,6 +117,11 @@ fn referred_names(d: &cadcraft_doc::Drawing) -> HashSet<String> {
     for st in &d.dim_styles {
         names
             .extend([&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block].into_iter().map(|n| n.trim().to_ascii_uppercase()));
+    }
+    // The source and the replacements of an associative array, also those outside its item grid,
+    // which come back when the array grows.
+    for a in d.blocks.values().filter_map(|b| b.array.as_ref()) {
+        names.extend(std::iter::once(&a.source).chain(a.replaced.iter().map(|r| &r.block)).map(|n| n.to_ascii_uppercase()));
     }
     for e in stores.flat_map(|s| s.iter()) {
         let arrows: Vec<String> = match &e.kind {
