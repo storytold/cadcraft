@@ -705,6 +705,18 @@ mod tests {
         app.session.state().unwrap().uid
     }
 
+    /// What a command says about the answer of such a dialog is in the interface language too.
+    #[test]
+    fn a_deferred_dialog_answers_in_the_interface_language() {
+        let (mut app, _, answer) = deferred_app();
+        app.run("ui.language", json!({ "lang": "es" })).unwrap();
+        app.pick_then(crate::Pick::Open, |_, _| Err(crate::tl!("Cancel").to_string())).unwrap().unwrap();
+        answer.borrow_mut().take().unwrap()(Some("plan.dxf".into()));
+        app.finish_pick(&egui::Context::default());
+        assert_eq!(status(&app), crate::i18n::with_language("es", || crate::tl!("Cancel").to_string()));
+        assert_ne!(status(&app), "Cancel");
+    }
+
     /// Where the host shows its dialogs without waiting (macOS, #1527), the command acts on the
     /// path in a later frame, and no second dialog opens while one is up.
     #[test]

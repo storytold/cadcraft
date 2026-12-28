@@ -1242,6 +1242,51 @@ impl Session {
         [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.display_only(self))
     }
 
+    /// The drawing the drawing area shows: the one being edited, unless the running command shows
+    /// another in its place ([`Interactive::shown_doc`]), also while a transparent command
+    /// interrupts it.
+    pub fn shown_doc(&self) -> Result<Arc<Drawing>> {
+        match [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.shown_doc(self)) {
+            Some(d) => Ok(d),
+            None => Ok(self.state()?.doc.clone()),
+        }
+    }
+
+    /// The state of LAYWALK while it runs, for its window; `None` also while a transparent
+    /// command interrupts it.
+    pub fn layer_walk(&self) -> Option<crate::LayerWalk> {
+        self.running.as_ref()?.machine.layer_walk(self)
+    }
+
+    /// Show `chosen` (lower-case layer names) and the `held` layers in the running LAYWALK.
+    pub fn set_layer_walk(&mut self, chosen: Option<std::collections::HashSet<String>>, held: std::collections::HashSet<String>) {
+        if let Some(mut r) = self.running.take() {
+            r.machine.set_layer_walk(self, chosen, held);
+            self.running = Some(r);
+        }
+    }
+
+    /// Tell the waiting commands, the running one and the one a transparent command interrupts, that
+    /// a program's edit changed the drawing ([`Interactive::doc_edited`]).
+    /// `uid` is the drawing that was edited: only the commands of the drawing on show hear of it.
+    pub(super) fn notify_doc_edited(&mut self, uid: u64) {
+        if !self.state().is_ok_and(|st| st.uid == uid) {
+            return;
+        }
+        if let Some(mut r) = self.running.take() {
+            if r.doc_uid == uid {
+                r.machine.doc_edited(self);
+            }
+            self.running = Some(r);
+        }
+        if let Some(mut r) = self.suspended.take() {
+            if r.doc_uid == uid {
+                r.machine.doc_edited(self);
+            }
+            self.suspended = Some(r);
+        }
+    }
+
     /// The active command's preview as a transform of existing objects (see
     /// [`Interactive::drag`]), with its extra rubber-band geometry as entities.
     pub fn drag(&self, cursor: Vec2) -> Option<(Drag, Vec<Entity>)> {

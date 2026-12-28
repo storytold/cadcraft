@@ -291,6 +291,7 @@ pub(crate) fn explode(d: &Drawing, e: &Entity, t: &Tolerance) -> Vec<Entity> {
     let g = cadcraft_render::tolerance_in(d, t);
     let st = d.dim_style(&t.style).cloned().unwrap_or_default();
     let wf = d.text_style(&st.text_style).map(|s| s.width_factor).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(1.0);
+    let oblique = d.text_style(&st.text_style).map(|s| s.oblique).filter(|a| a.is_finite()).unwrap_or(0.0);
     let mk = |color: Color, kind| {
         let mut common = e.common.clone();
         if color != Color::ByBlock {
@@ -330,7 +331,7 @@ pub(crate) fn explode(d: &Drawing, e: &Entity, t: &Tolerance) -> Vec<Entity> {
                 value: tx.value.clone(),
                 rotation: tx.rotation,
                 width_factor: wf,
-                oblique: 0.0,
+                oblique,
                 style: st.text_style.clone(),
                 halign: Default::default(),
                 valign: Default::default(),
