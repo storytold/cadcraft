@@ -471,6 +471,7 @@ fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let gone = Space::Paper(name.clone());
     let st = s.state_mut()?;
     st.views.retain(|(sp, _)| sp != &gone);
+    st.first_frame_fits.retain(|sp| sp != &gone);
     if st.space == gone {
         st.space = Space::Model;
         st.mspace = None;
@@ -500,15 +501,8 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (old, new) = (Space::Paper(from.clone()), Space::Paper(to.clone()));
     let st = s.state_mut()?;
-    for (sp, _) in st.views.iter_mut() {
-        if *sp == old {
-            *sp = new.clone();
-        }
-    }
     let uid = st.uid;
-    if st.space == old {
-        st.space = new.clone();
-    }
+    st.rename_layout_view(&old, new.clone());
     // The points of a waiting command are still in this layout.
     for run in [&mut s.running, &mut s.suspended].into_iter().flatten() {
         for points_in in [&mut run.points_in, &mut run.mods_in].into_iter().flatten().filter(|p| p.0 == uid && p.2 == old) {
@@ -553,6 +547,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     d.layouts.push(Layout {
         name: to.clone(),
         tab_order: order,
+        tab_identity: Default::default(),
         page: src.page,
         entities: store,
         view: src.view,
