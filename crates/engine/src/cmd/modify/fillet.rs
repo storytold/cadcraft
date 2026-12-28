@@ -321,7 +321,7 @@ impl FilletM {
 
     /// Try exactly the edit a second pick would make. This also covers a pair of
     /// segments on the same polyline and a corner that turns two objects into one.
-    fn preview_corner(&self, s: &Session, cursor: Vec2) -> Option<Vec<EntityKind>> {
+    fn preview_corner(&self, s: &Session, cursor: Vec2) -> Option<Vec<Entity>> {
         let (first, p) = self.first?;
         if self.asking != 0 || self.ask.is_some() || self.polyline || !cursor.is_finite() {
             return None;
@@ -365,7 +365,18 @@ impl FilletM {
         // No trim leaves both inputs untouched. Parallel lines can also keep
         // one of the originals. Draw just what changes and the new corner.
         let changed = work.doc().ok()?.model.iter().filter(|e| (e.handle != a || e.kind != one.kind) && (e.handle != b || e.kind != two.kind));
-        Some(changed.map(|e| e.kind.clone()).collect())
+        // A trimmed polyline still measures elevation along its extrusion.
+        // Keep the current preview style, without exposing scratch handles.
+        let common = s.current_common();
+        Some(
+            changed
+                .map(|e| Entity {
+                    handle: Handle(0),
+                    common: cadcraft_doc::Common { extrusion: e.common.extrusion, ..common.clone() },
+                    kind: e.kind.clone(),
+                })
+                .collect(),
+        )
     }
 
     /// One fillet/chamfer done: carry on in Multiple mode, else finish.
@@ -468,7 +479,7 @@ impl Interactive for FilletM {
     fn after_input(&mut self, s: &Session) {
         self.undo.leave(s);
     }
-    fn preview(&self, s: &Session, cursor: Vec2) -> Vec<EntityKind> {
+    fn preview_objects(&self, s: &Session, cursor: Vec2) -> Vec<Entity> {
         self.preview_corner(s, cursor).unwrap_or_default()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

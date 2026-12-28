@@ -388,8 +388,8 @@ fn fillet_polyline_keeps_an_arc_that_is_no_corner() {
 }
 
 #[test]
-fn corner_preview_of_an_untrimmed_mirrored_polyline_keeps_its_world_elevation() {
-    for command in ["FILLET T N R 2", "CHAMFER T N D 2 2"] {
+fn corner_preview_of_a_mirrored_polyline_keeps_its_world_elevation() {
+    for (command, trim) in [("FILLET T N R 2", false), ("CHAMFER T N D 2 2", false), ("FILLET R 2", true), ("CHAMFER D 2 2", true)] {
         let mut s = Session::new();
         let vertices = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
         let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 5.0, plinegen: false };
@@ -397,15 +397,17 @@ fn corner_preview_of_an_untrimmed_mirrored_polyline_keeps_its_world_elevation() 
         s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion = Vec3::new(0.0, 0.0, -1.0)).unwrap();
         s.script(&format!("{command} 5,0\n")).unwrap();
         let preview = s.preview(Vec2::new(10.0, 5.0));
-        let [corner] = preview.as_slice() else { panic!("expected one loose corner for {command}") };
+        let [corner] = preview.as_slice() else { panic!("expected one preview for {command}") };
         s.cmdline("10,5").unwrap();
-        let actual = &s.doc().unwrap().model.last().unwrap().kind;
-        match actual {
-            EntityKind::Arc(a) => assert_eq!(a.center.z, -5.0),
-            EntityKind::Line(l) => assert_eq!((l.a.z, l.b.z), (-5.0, -5.0)),
+        let actual = s.doc().unwrap().model.last().unwrap();
+        match (&actual.kind, trim) {
+            (EntityKind::Arc(a), false) => assert_eq!(a.center.z, -5.0),
+            (EntityKind::Line(l), false) => assert_eq!((l.a.z, l.b.z), (-5.0, -5.0)),
+            (EntityKind::LwPolyline(pl), true) => assert_eq!(pl.elevation * actual.common.extrusion.z, -5.0),
             _ => panic!("missing corner for {command}"),
         }
-        assert_eq!(&corner.kind, actual, "{command}");
+        assert_eq!(corner.kind, actual.kind, "{command}");
+        assert_eq!(corner.common.extrusion, actual.common.extrusion, "{command}");
     }
 }
 
