@@ -84,6 +84,38 @@ fn multileader_styles_and_current_style_round_trip() {
     assert_eq!(r.header.str("CMLEADERSTYLE", ""), "Callout");
 }
 
+/// A DWG holds the current table style only in its variable dictionary, which is kept as read: it
+/// is read from there, and a later change is written there.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn current_table_style_round_trips_through_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let reopen = |d: &Drawing| cadcraft_io::read(&cadcraft_io::write(d, "t.dwg").expect("save"), "t.dwg").expect("reopen");
+    let mut d = Drawing::new_metric();
+    d.table_styles.push(TableStyle { name: "Doors".into(), ..TableStyle::default() });
+    d.table_styles.push(TableStyle { name: "Rooms".into(), ..TableStyle::default() });
+    d.header.set_str("CTABLESTYLE", "Doors");
+    let mut back = reopen(&d);
+    assert_eq!(back.header.str("CTABLESTYLE", ""), "Doors");
+    back.header.set_str("CTABLESTYLE", "Rooms");
+    let back = reopen(&back);
+    assert_eq!(back.header.str("CTABLESTYLE", ""), "Rooms");
+    // The header of a DXF comes before the dictionary, which can be older.
+    let written = write_dxf(&back);
+    let var = |style: &str| format!("DictionaryVariables\r\n280\r\n0\r\n  1\r\n{style}\r\n");
+    let dxf = written.replace(&var("Rooms"), &var("Doors"));
+    assert_ne!(dxf, written);
+    for dxf in [dxf.replace("$CTABLESTYLE", "$ctablestyle"), dxf.clone()] {
+        assert_eq!(read_dxf(dxf.as_bytes()).expect("reopen").header.str("CTABLESTYLE", ""), "Rooms");
+    }
+    // A header that names no style of the file leaves it to the dictionary.
+    let at = dxf.find("$CTABLESTYLE").expect("header variable");
+    for name in ["", "Windows"] {
+        let unknown = format!("{}{}", &dxf[..at], dxf[at..].replacen("Rooms", name, 1));
+        assert_eq!(read_dxf(unknown.as_bytes()).expect("reopen").header.str("CTABLESTYLE", ""), "Doors", "{name:?}");
+    }
+}
+
 #[test]
 fn current_table_style_round_trips() {
     let mut d = Drawing::new_imperial();

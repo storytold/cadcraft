@@ -329,6 +329,9 @@ impl VplayerM {
 }
 
 impl Interactive for VplayerM {
+    fn holds_point(&self) -> bool {
+        matches!(&self.stage, Stage::Select(_, _, picked) if !picked.is_empty())
+    }
     fn name(&self) -> &'static str {
         "VPLAYER"
     }
