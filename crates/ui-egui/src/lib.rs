@@ -40,6 +40,7 @@ pub mod docking;
 mod drawing_fonts;
 pub mod fault;
 pub mod framework;
+pub mod qleaderdlg;
 // The Find and Replace window behind the FIND command.
 pub mod arraydlg;
 pub mod finddlg;
@@ -278,6 +279,9 @@ pub struct Services {
     /// `None` where there is no native file dialog: the desktop without one asks for the name,
     /// and the web (no file system) says to drop the file (`no_file_system`).
     pub pick_lisp: Option<Box<dyn Fn(&str) -> Option<String>>>,
+    /// Pick a raster image file for IMAGEATTACH ([`Pick::Image`]). `None` where there is no
+    /// native file dialog: IMAGEATTACH then asks for the file name at the command line.
+    pub pick_image: Option<Box<dyn Fn() -> Option<String>>>,
     /// The host has no file system to read a path from (the browser): a dropped file's contents
     /// are what it loads, and APPLOAD says so instead of asking for a name it cannot read.
     pub no_file_system: bool,
@@ -297,7 +301,7 @@ pub type AtExitFn = Box<dyn FnOnce()>;
 
 /// The file dialog to show: Open, PDFIMPORT's PDF picker, Save with the suggested file name,
 /// APPLOAD's `.lsp` picker or ALIASEDIT's `.pgp` picker, starting in the given folder (empty
-/// for the default one).
+/// for the default one), or IMAGEATTACH's raster image picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Open,
@@ -307,6 +311,7 @@ pub enum Pick {
     PlotStyleSave(String),
     Lisp(String),
     Pgp(String),
+    Image,
 }
 
 /// Shows a file dialog without waiting for it and calls the callback (from any thread) with the
@@ -372,6 +377,10 @@ pub struct CadApp {
     /// Why the last drawing could not be opened, until [`CadApp::take_open_error`] reads it or a
     /// later drawing opens.
     open_error: Option<String>,
+    /// Bumped each time PLOT opens its dialog, so it starts again from the page setup.
+    pub(crate) plot_generation: u32,
+    /// Bumped each time a preview starts, so the window renders the drawing as it is now.
+    pub(crate) preview_generation: u32,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     /// The Save As dialog's choices while it is open ([`saveas`]).
@@ -472,6 +481,8 @@ pub struct CadApp {
     pub fault: fault::UiFault,
     /// The notice shown while autosave fails (see [`autosave::failure_notice`]).
     pub autosave_notice: Option<autosave::AutosaveNotice>,
+    /// The Leader Settings dialog's draft while QLEADER waits on it ([`qleaderdlg`]).
+    pub qleader_dlg: Option<qleaderdlg::QLeaderDlgState>,
     /// The Command Aliases dialog while open ([`aliasdlg`]).
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
@@ -558,6 +569,8 @@ impl CadApp {
             cmd: cmdline::CmdLine::default(),
             status: None,
             open_error: None,
+            plot_generation: 0,
+            preview_generation: 0,
             opening: opening::Opening::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
@@ -607,6 +620,7 @@ impl CadApp {
             gpu_notice: None,
             fault: fault::UiFault::default(),
             autosave_notice: None,
+            qleader_dlg: None,
             alias_dlg: None,
             hatch_dlg: None,
             rename_dlg: None,
@@ -661,6 +675,7 @@ impl CadApp {
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
             Pick::Pgp(_) => self.services.pick_pgp.is_some(),
+            Pick::Image => self.services.pick_image.is_some(),
         };
         if !available {
             return None;
@@ -696,6 +711,7 @@ impl CadApp {
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
             Pick::Pgp(dir) => self.services.pick_pgp.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),
+            Pick::Image => self.services.pick_image.as_ref().and_then(|f| f()),
         };
         // The person at the window answered the dialog, whoever asked for it.
         self.opening.unattended = false;
@@ -1126,9 +1142,9 @@ impl CadApp {
         // PDFIMPORT takes its path as text: a name that is not Unicode is refused as opening it is.
         let Some(text) = path.to_str() else { return self.open_path(path) };
         // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
-        // INSERT's Edit Attributes, or the options of a PDF dropped just before, stays.
+        // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
         let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some();
-        if busy || self.session.attribute_entry().is_some() {
+        if busy || canvas::command_dialog_up(self) {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
         }

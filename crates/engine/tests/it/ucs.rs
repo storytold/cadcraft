@@ -743,7 +743,8 @@ fn deleting_a_named_ucs_clears_it_in_every_space() {
 
 /// Renaming a named UCS keeps it current in model space and in every layout, and in the UCS
 /// Previous histories. With the old name left there, a save and reopen found no UCS of that name
-/// and the current one came back unnamed.
+/// and the current one came back unnamed. Another UCS whose name differs only by a trailing space
+/// (read from a file) is not the current one: renaming it leaves them all alone.
 #[test]
 fn renaming_a_named_ucs_keeps_it_current() {
     cadcraft_io::dwg_worker::allow_in_process();
@@ -758,8 +759,11 @@ fn renaming_a_named_ucs_keeps_it_current() {
         // SITE is in the history, then current.
         typed(&mut s, &["ucs na r SITE", "ucs w", "ucs na r SITE"]);
     }
-    s.execute("rename", &json!({"table": "ucs", "from": "site", "to": "PLOT"})).unwrap();
     let current = |d: &cadcraft_engine::doc::Drawing| [Space::Model, Space::Paper(layout.clone())].map(|sp| cadcraft_engine::ucs::current(d, &sp).1);
+    s.doc_mut().unwrap().ucss.push(cadcraft_engine::ucs::UcsFrame::WORLD.record("SITE "));
+    s.execute("rename", &json!({"table": "ucs", "from": "SITE ", "to": "OTHER"})).unwrap();
+    assert_eq!(current(s.doc().unwrap()), ["SITE", "SITE"], "another UCS was renamed");
+    s.execute("rename", &json!({"table": "ucs", "from": "site", "to": "PLOT"})).unwrap();
     assert_eq!(current(s.doc().unwrap()), ["PLOT", "PLOT"]);
     for name in ["t.dxf", "t.dwg"] {
         let back = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
