@@ -222,8 +222,10 @@ impl PeditM {
                     Input::Text(t) => number(t).filter(|f| *f >= 0.0 && f.is_finite()).ok_or_else(|| other("Requires a non-negative distance."))?,
                     _ => 0.0,
                 };
-                self.join_all(s, fuzz)?;
                 self.phase = PPhase::MMain;
+                let result = self.join_all(s, fuzz);
+                s.set_selection(self.multi.clone());
+                result?;
                 Ok(Step::Continue)
             }
             _ => Ok(Step::Continue),
@@ -307,7 +309,6 @@ impl PeditM {
         let added = before - kept.len();
         s.echo(format!("{added} segments added to polyline"));
         self.multi = kept;
-        s.set_selection(self.multi.clone());
         Ok(())
     }
 }

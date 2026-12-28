@@ -923,21 +923,35 @@ fn join_options_refuse_other_spaces() {
 
 #[test]
 fn join_options_refuse_saved_sets_from_another_tab() {
-    for (cmd, draw, params, y) in join_sources() {
-        let mut s = Session::new();
-        let source = h(&s.execute(draw, &params).unwrap());
-        s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
-        let line = h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap());
-        s.cmdline(r#"(setq ss (ssget "_L"))"#).unwrap();
-        s.execute("layout.set", &json!({"name":"Model"})).unwrap();
-        let before = s.doc().unwrap().clone();
-        s.cmdline(&format!(r#"(command "{cmd}" (list 2 {y}) "J" ss "")"#)).unwrap();
-        assert!(s.log.iter().any(|l| l.contains("not in the same space")), "{:?}", s.log);
-        for hex in [source, line] {
-            let handle = Handle::parse_hex(&hex).unwrap();
-            assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
-        }
+    check_saved_set(join_sources()[0].clone());
+}
+
+#[test]
+fn join_options_pedit_refuses_saved_sets_from_another_tab() {
+    check_saved_set(join_sources()[1].clone());
+}
+
+fn check_saved_set((cmd, draw, params, y): (&str, &str, Value, i32)) {
+    let mut s = Session::new();
+    let source = h(&s.execute(draw, &params).unwrap());
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let line = h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap());
+    s.cmdline(r#"(setq ss (ssget "_L"))"#).unwrap();
+    s.execute("layout.set", &json!({"name":"Model"})).unwrap();
+    let before = s.doc().unwrap().clone();
+    s.cmdline(&format!(r#"(command "{cmd}" (list 2 {y}) "J" ss "")"#)).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("not in the same space")), "{:?}", s.log);
+    let curve = Handle::parse_hex(&source).unwrap();
+    assert_eq!(s.selection(), [curve], "{cmd}");
+    for hex in [source, line] {
+        let handle = Handle::parse_hex(&hex).unwrap();
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
     }
+    s.cmdline("R").unwrap();
+    assert_ne!(s.doc().unwrap().entity(curve), before.entity(curve));
+    s.cmdline(r#"(command "J" ss "" "U" "")"#).unwrap();
+    assert_eq!(s.doc().unwrap().entity(curve), before.entity(curve));
+    assert!(s.running.is_none(), "{}", s.prompt_text());
 }
 
 #[test]
@@ -956,6 +970,18 @@ fn join_options_check_all_of_pedit_multiple() {
         s.cmdline(token).unwrap();
     }
     assert!(s.log.iter().any(|l| l.contains("not in the same space")), "{:?}", s.log);
+    assert_eq!(s.selection(), picks);
+    for &handle in &picks {
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+    s.cmdline("R").unwrap();
+    for &handle in &picks {
+        assert_ne!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+    for token in ["J", "1", "U", ""] {
+        s.cmdline(token).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
     for handle in picks {
         assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
     }

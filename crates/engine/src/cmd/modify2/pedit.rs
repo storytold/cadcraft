@@ -1245,7 +1245,12 @@ impl Interactive for PeditM {
                 }
                 SelOutcome::Done(hs) => {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
-                    check_join_space(s.doc()?, std::iter::once(&h).chain(&hs))?;
+                    if let Err(err) = check_join_space(s.doc()?, std::iter::once(&h).chain(&hs)) {
+                        self.join = SelectPhase::default();
+                        self.phase = PPhase::Main;
+                        s.set_selection(vec![h]);
+                        return Err(err);
+                    }
                     let before = self.history.len();
                     self.snapshot(s);
                     let was = polylines(s, &[h]);

@@ -577,11 +577,12 @@ impl SplineditM {
             SelOutcome::Done(handles) => {
                 self.sub = Sub::Main;
                 let before = curves::entity(s, h)?.kind;
-                let removed = join(s, h, sp, &handles)?;
+                let result = join(s, h, sp, &handles);
+                s.set_selection(vec![h]);
+                let removed = result?;
                 self.history.push(before);
                 s.echo(format!("{} object(s) joined into the spline", removed.len()));
                 self.joined.push((self.history.len(), removed));
-                s.set_selection(vec![h]);
             }
         }
         Ok(())
