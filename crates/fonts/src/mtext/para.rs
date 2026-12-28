@@ -8,7 +8,7 @@
 use cadcraft_geom::{Bounds2, Vec2};
 
 use super::{
-    Atom, Fmt, MAX_ATOMS, MTextLayout, MTextParams, MTextPiece, Seg, break_wide, decodes_empty, num, parse, run_width, seg_plain, seg_shape,
+    Atom, Fmt, MAX_ATOMS, MTextLayout, MTextParams, MTextPiece, Seg, break_wide, decodes_empty, num, parse, push_seg_plain, run_width, seg_shape,
     seg_trail, seg_width, space_width_in, split_thai,
 };
 
@@ -645,7 +645,7 @@ impl<'a> LineBuilder<'a> {
                 self.line.trail = seg_trail(segment, self.format(*format));
             }
             self.line.max_h = self.line.max_h.max(self.format(*format).height);
-            self.line.text.push_str(&seg_plain(segment));
+            push_seg_plain(&mut self.line.text, segment);
             self.line.items.push(Item { seg: segment.clone(), fmt: *format, x: self.line.width, gap: self.line.gaps });
             self.line.width += segment_width;
             self.last_format = *format;
@@ -769,7 +769,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let reversed = cols.is_some_and(|spec| spec.reversed);
     let insert = params.insert;
     let xf = |point: Vec2| insert + point.rotate(rotation);
-    let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), ..Default::default() };
+    let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), cut_off: atoms.len() > MAX_ATOMS, ..Default::default() };
     let mut allowance = super::Allowance::new();
     for (line, (column, base_y)) in lines.iter().zip(placed) {
         let pp = paragraphs.props(line.para);

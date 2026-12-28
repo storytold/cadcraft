@@ -47,19 +47,47 @@ fn an_exploded_mtext_keeps_its_lines_in_place() {
     }
 }
 
+/// The values of the TEXTs an MTEXT with these contents explodes into, sorted.
+fn exploded(contents: &str) -> Vec<String> {
+    let mut s = Session::new();
+    let h = s.execute("mtext", &json!({ "at": [0, 0], "text": contents, "height": 1 })).unwrap()["handle"].clone();
+    s.execute("explode", &json!({ "handles": [h] })).unwrap();
+    let texts = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.value.clone()) } else { None });
+    let mut values: Vec<_> = texts.collect();
+    values.sort_unstable();
+    values
+}
+
 /// The TEXTs keep every space typed inside a line and at its start, in the plain layout and in the
 /// one for paragraph codes.
 #[test]
 fn an_exploded_mtext_keeps_its_typed_spaces() {
     for codes in ["", "\\pxql;"] {
+        assert_eq!(exploded(&format!("{codes}TEL:     123\\P   note")), ["   note", "TEL:     123"], "{codes}");
+    }
+}
+
+/// A whole number stays apart from its stacked fraction, and a stack with nothing below leaves no
+/// slash, in both layouts.
+#[test]
+fn an_exploded_mtext_reads_its_stacks_as_typed() {
+    for codes in ["", "\\pxql;"] {
+        for (typed, text) in [("1'-6\\S1/2;\"", "1'-6 1/2\""), ("m\\S2^;", "m2"), ("H\\S7/8;", "H7/8")] {
+            assert_eq!(exploded(&format!("{codes}{typed}")), [text], "{codes}{typed}");
+        }
+    }
+}
+
+/// A layout reads a limited number of words and spaces: an MTEXT with more stays whole.
+#[test]
+fn an_mtext_past_the_limit_of_a_layout_is_not_exploded() {
+    for codes in ["", "\\pxql;"] {
         let mut s = Session::new();
-        let contents = format!("{codes}TEL:     123\\P   note");
+        let contents = format!("{codes}first{}last", " ".repeat(200_001));
         let h = s.execute("mtext", &json!({ "at": [0, 0], "text": contents, "height": 1 })).unwrap()["handle"].clone();
         s.execute("explode", &json!({ "handles": [h] })).unwrap();
         let d = s.doc().unwrap();
-        let mut values: Vec<_> =
-            d.model.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t.value.as_str()) } else { None }).collect();
-        values.sort_unstable();
-        assert_eq!(values, ["   note", "TEL:     123"], "{codes}");
+        let kinds: Vec<_> = d.model.iter().map(|e| &e.kind).collect();
+        assert!(matches!(kinds[..], [EntityKind::MText(m)] if m.contents == contents), "{codes}: {} objects", kinds.len());
     }
 }

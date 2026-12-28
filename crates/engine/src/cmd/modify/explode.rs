@@ -260,14 +260,18 @@ fn inherit_from_reference(d: &cadcraft_doc::Drawing, reference: &Entity, piece: 
 }
 
 /// The lines of an MTEXT as TEXT, each where the MTEXT draws it: from its attachment point,
-/// wrapped to its width.
-fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText) -> Vec<Entity> {
+/// wrapped to its width. `None` when it holds more text than a layout reads: the rest would be lost.
+fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText) -> Option<Vec<Entity>> {
     let laid = cadcraft_render::layout_mtext_entity(d, m);
+    if laid.cut_off {
+        return None;
+    }
     let (width_factor, oblique) = d.text_style(&m.style).map_or((1.0, 0.0), |s| {
         // As the layout reads it: a file can store one that is no width.
         (if s.width_factor.is_finite() && s.width_factor > 0.0 { s.width_factor } else { 1.0 }, s.oblique)
     });
-    laid.lines
+    let texts = laid
+        .lines
         .into_iter()
         .zip(laid.line_starts)
         .map(|(value, at)| Entity {
@@ -288,7 +292,8 @@ fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText)
                 upside_down: false,
             }),
         })
-        .collect()
+        .collect();
+    Some(texts)
 }
 
 /// The entities of a boundary's lines and arcs, on the object's layer and style and at its height
@@ -480,7 +485,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
                 .then(|| faces.into_iter().map(|f| Entity { handle: Handle(0), common: e.common.clone(), kind: EntityKind::Face3d(f) }).collect())
         }
         EntityKind::MLine(m) => Some(crate::cmd::draw2::mline::explode(e, m)),
-        EntityKind::MText(m) => Some(explode_mtext(d, e, m)),
+        EntityKind::MText(m) => explode_mtext(d, e, m),
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
         EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),

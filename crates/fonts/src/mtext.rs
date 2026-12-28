@@ -90,6 +90,9 @@ pub struct MTextLayout {
     /// Whether the geometry stops short: the layout reached its allowance of retained points
     /// ([`Allowance`]) and the segments after that are not drawn.
     pub truncated: bool,
+    /// Whether the contents went past the words one layout reads ([`MAX_ATOMS`]): the text after
+    /// that is not in `lines`.
+    pub cut_off: bool,
 }
 
 /// The points all the segments of one layout may keep together, each counted for both copies the
@@ -165,7 +168,7 @@ enum Atom {
 
 /// Upper bound on parsed atoms (words, spaces and paragraph breaks) per MTEXT. Hostile contents
 /// are cut here: once more than this many atoms are parsed, `parse` stops reading and the rest
-/// of the contents is silently dropped from the layout. There is no warning to the caller.
+/// of the contents is dropped from the layout, which says so in [`MTextLayout::cut_off`].
 const MAX_ATOMS: usize = 200_000;
 /// Scale of stacked text relative to the surrounding text.
 const STACK_SCALE: f64 = 0.7;
@@ -1001,8 +1004,22 @@ fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64, budget: &Allowance) -> Shap
 fn seg_plain(seg: &Seg) -> String {
     match seg {
         Seg::Text(t) => t.replace('\u{a0}', " "),
-        Seg::Stack(a, b, _) => format!("{a}/{b}"),
+        // Nothing below: the upper text alone, as in `plain_mtext`.
+        Seg::Stack(a, b, _) => format!("{a}/{b}").trim_end_matches('/').to_string(),
     }
+}
+
+/// Add a segment to a line's plain text, with a space between a whole number and its stacked
+/// fraction, as in `plain_mtext`. That space is not drawn. Returns the characters added, the
+/// space first.
+fn push_seg_plain(text: &mut String, seg: &Seg) -> (usize, usize) {
+    let plain = seg_plain(seg);
+    let mixed = matches!(seg, Seg::Stack(..)) && text.ends_with(|c: char| c.is_ascii_digit()) && plain.starts_with(|c: char| c.is_ascii_digit());
+    if mixed {
+        text.push(' ');
+    }
+    text.push_str(&plain);
+    (usize::from(mixed), plain.chars().count())
 }
 
 /// One laid-out piece of a line: a segment (`None`: the space between two words), its format,
@@ -1153,10 +1170,9 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
                             line.trail = seg_trail(segment, fmt(*format));
                         }
                         line.max_h = line.max_h.max(fmt(*format).height);
-                        let at = line.chars;
-                        let plain = seg_plain(segment);
-                        line.chars += plain.chars().count();
-                        line.text.push_str(&plain);
+                        let (gap, added) = push_seg_plain(&mut line.text, segment);
+                        let at = line.chars + gap;
+                        line.chars = at + added;
                         line.items.push(Item { seg: Some(segment.clone()), fmt: *format, x: line.width, w: segment_width, at });
                         line.width += segment_width;
                         last_fmt = *format;
@@ -1228,7 +1244,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     };
     let insert = p.insert;
     let xf = |q: Vec2| insert + q.rotate(rotation);
-    let mut out = MTextLayout { lines: lines.iter().map(|l| l.text.clone()).collect(), ..Default::default() };
+    let mut out = MTextLayout { lines: lines.iter().map(|l| l.text.clone()).collect(), cut_off: atoms.len() > MAX_ATOMS, ..Default::default() };
     let mut allowance = Allowance::new();
     for (l, base_y) in lines.iter().zip(baselines) {
         let x0 = match col {
