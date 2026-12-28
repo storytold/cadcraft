@@ -199,10 +199,25 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
         d.model.push(e);
     }
     super::roomtag::relink(&mut d, &copies);
-    // What CADCraft doesn't model goes along too: -WBLOCK erases the objects it writes.
-    let kept = src.foreign.for_copies_elsewhere(&mut copies.iter().copied().collect(), || d.new_handle());
+    // What CADCraft doesn't model goes along too: -WBLOCK erases the objects it writes. The map gains
+    // the copies of their dictionaries, of the records in these and of attributes.
+    let mut copies: BTreeMap<Handle, Handle> = copies.into_iter().collect();
+    let kept = src.foreign.for_copies_elsewhere(&mut copies, || d.new_handle());
     d.foreign = std::sync::Arc::new(kept);
     super::purge::purge_unused(&mut d);
+    // The objects in the blocks keep their handles, and can name a written object too. The objects of
+    // a block written by its name can be here twice, in the block too: each names those it is with.
+    let in_blocks: BTreeMap<Handle, Handle> = d.blocks.values().flat_map(|b| b.entities.iter().map(|e| (e.handle, e.handle))).collect();
+    let mut links = in_blocks.clone();
+    links.extend(copies);
+    // A layer or another record saving writes itself is still named by its handle in the source: it
+    // gives it the new one. A handle of anything else becomes 0: here it can be another object's.
+    let foreign = d.foreign.clone();
+    let record = |links: &BTreeMap<Handle, Handle>, h: Handle| foreign.targets.contains_key(&h) && !links.contains_key(&h);
+    crate::cmd::xdata_links::follow(&mut d.model, &links, |h| record(&links, h));
+    links.extend(in_blocks);
+    let blocks: Vec<String> = d.blocks.keys().cloned().collect();
+    crate::cmd::xdata_links::follow_in_blocks(&mut d, &blocks, &links, |h| record(&links, h));
     d
 }
 

@@ -39,6 +39,7 @@ pub use dim::{
 pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
 pub use hatch::{
     fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
+    styled_loops as hatch_styled_loops,
 };
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
@@ -1060,7 +1061,7 @@ pub use pipeline::{
 pub use plotted_blocks::plotted_blocks;
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
-pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
+pub use text_entity::{fitted_text_entity, layout_mtext_entity, mtext_background, place_text_entity, style_font, text_align};
 pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
 pub use viewports::{clip_list, viewport_clip, viewport_content};
