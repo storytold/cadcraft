@@ -464,6 +464,30 @@ fn a_new_hatch_hides_no_label_over_an_image_on_an_edge_that_cancels() {
     }
 }
 
+/// An edge shared with another loop in part borders fill along the rest of it; and fill that is
+/// narrower than the distance a sample is taken at is still found.
+#[test]
+fn a_new_hatch_goes_over_an_image_on_fill_beside_an_edge_that_is_shared_in_part() {
+    // Only the middle square (45, 45) to (55, 55) is filled, over the image; each of its sides is part
+    // of a longer side of a pinwheel rectangle, shared with the next at its middle.
+    let mut s = Session::new();
+    let img = image(&mut s, -20.0);
+    let rects = [[[0, 0], [100, 100]], [[0, 0], [55, 45]], [[55, 0], [100, 55]], [[45, 55], [100, 100]], [[0, 45], [45, 100]]]
+        .map(|[a, b]| rect(&mut s, a, b));
+    let hatch = made(&mut s, "hatch", json!({ "handles": hex(&rects), "pattern": "SOLID", "style": "normal" }))[0];
+    let mut want = vec![img, hatch];
+    want.extend(rects);
+    assert_eq!(order(&s), want);
+    // A strip of 0.001 between two triangles crosses the image.
+    let mut s = Session::new();
+    let text = made(&mut s, "text", json!({ "at": [1, 5], "height": 2, "text": "R1" }))[0];
+    let img = image(&mut s, 19950.0);
+    let a = made(&mut s, "pline", json!({ "points": [[0, 0], [20000, 0], [0, 20000]], "closed": true }))[0];
+    let b = made(&mut s, "pline", json!({ "points": [[0.001, 0.001], [19999.998, 0.001], [0.001, 19999.998]], "closed": true }))[0];
+    let hatch = made(&mut s, "hatch", json!({ "handles": hex(&[a, b]), "pattern": "SOLID" }))[0];
+    assert_eq!(order(&s), [text, img, hatch, a, b]);
+}
+
 #[test]
 fn hatchedit_separate_keeps_the_new_hatches_over_the_image() {
     let mut s = Session::new();
