@@ -440,8 +440,10 @@ fn should_pick_file_path(id: &str, params: &Value) -> bool {
 
 /// A user's QSAVE: a drawing with no file yet picks one, and saving over a file that would lose
 /// content asks first ([`crate::save_loss`]), then saving over a file another program changed
-/// ([`crate::save_changed`]). `None` lets the engine save. JSON calls carry params and never get
-/// here; they report the loss in their result, and the engine refuses the changed file.
+/// ([`crate::save_changed`]). A large drawing is still being written when this returns
+/// ([`crate::save_behind`]). `None`, without a drawing, lets the engine answer. JSON calls carry
+/// params and never get here; they report the loss in their result, and the engine refuses the
+/// changed file.
 fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
     if app.file_providers.enabled() {
         return Some(crate::file_provider_app::save(app, false));
@@ -449,11 +451,14 @@ fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
     if app.session.state().is_ok_and(|s| s.path.is_none()) {
         return run_ui_command(app, "ui.saveas.pick", &Value::Null);
     }
-    if app.hold_lossy_save() {
+    if app.save_again_later() || app.hold_lossy_save() {
         return Some(Ok(Value::Null));
     }
     let path = app.session.state().ok().and_then(|s| s.path.clone())?;
-    app.hold_changed_save(&path, crate::save_changed::Save::Qsave).then_some(Ok(Value::Null))
+    if app.hold_changed_save(&path, crate::save_changed::Save::Qsave) {
+        return Some(Ok(Value::Null));
+    }
+    Some(app.user_save_now(false))
 }
 
 fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -579,7 +584,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
                     return Ok(Value::Null);
                 }
-                app.session.execute("saveas", &params).map_err(|e| e.to_string())
+                app.start_user_save("saveas", &params)
             })
             .unwrap_or(Ok(Value::Null))
         }
