@@ -40,11 +40,23 @@ fn a_long_layer_description_keeps_its_start_in_a_dwg_before_2007() {
 /// The bytes are those of the drawing's own code page, not of UTF-8 or of escapes.
 #[test]
 fn a_description_the_code_page_holds_is_kept_whole() {
-    let text = "стена".repeat(40);
-    let mut d = drawing(&text);
-    d.header.set_str("DWGCODEPAGE", "ANSI_1251");
-    assert_eq!(description(&reopen(&d, Version::R2004)), text);
-    assert_eq!(dwg_notes(&d, Version::R2004), Vec::<String>::new());
+    for (page, text) in [("ANSI_1251", "стена".repeat(40)), ("JOHAB", "가".repeat(100))] {
+        let mut d = drawing(&text);
+        d.header.set_str("DWGCODEPAGE", page);
+        assert_eq!(description(&reopen(&d, Version::R2004)), text, "{page}");
+        assert_eq!(dwg_notes(&d, Version::R2004), Vec::<String>::new(), "{page}");
+    }
+}
+
+#[test]
+fn a_johab_description_over_the_limit_keeps_its_start() {
+    let long = "가".repeat(200);
+    let mut d = drawing(&long);
+    d.header.set_str("DWGCODEPAGE", "JOHAB");
+    let back = reopen(&d, Version::R2004);
+    let kept = description(&back);
+    assert!(!kept.is_empty() && kept.len() < long.len() && long.starts_with(kept), "{kept:?}");
+    assert!(matches!(dwg_notes(&d, Version::R2004).as_slice(), [note] if note.contains("WALLS")));
 }
 
 #[test]
