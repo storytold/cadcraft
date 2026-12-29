@@ -155,14 +155,16 @@ pub(super) struct DashLinetype {
     names: String,
     /// Linetypes from the file that are already loaded, asked about one at a time.
     reloads: Vec<Linetype>,
-    /// Drawing on which the pending confirmations were based. A weak reference distinguishes
-    /// even a deleted and identically recreated definition, without keeping a drawing alive.
+    /// The document and Block Editor context that owns the queue.
+    reload_context: (u64, u64),
+    /// Drawing state on which the current question was based. A weak reference catches even
+    /// a deletion and identical recreation before the answer, without keeping a drawing alive.
     reload_doc: Weak<Drawing>,
 }
 
 impl DashLinetype {
     pub(super) fn new() -> Self {
-        DashLinetype { ask: Ask::Option, names: String::new(), reloads: Vec::new(), reload_doc: Weak::new() }
+        DashLinetype { ask: Ask::Option, names: String::new(), reloads: Vec::new(), reload_context: (0, 0), reload_doc: Weak::new() }
     }
 
     fn list(s: &mut Session) {
@@ -220,9 +222,49 @@ impl DashLinetype {
         }
         // `reloads` is asked from its end: reversed, the questions follow the file's order.
         self.reloads.reverse();
-        self.reload_doc = Arc::downgrade(&s.state()?.doc);
-        self.ask = if self.reloads.is_empty() { Ask::Option } else { Ask::Reload };
+        let st = s.state()?;
+        self.reload_context = (st.uid, st.editor_epoch());
+        self.prompt_reload(s)
+    }
+
+    /// Ask about the next still-loaded linetype against the current drawing state.
+    fn prompt_reload(&mut self, s: &mut Session) -> Result<()> {
+        while let Some(lt) = self.reloads.last() {
+            let st = s.state()?;
+            if st.doc.linetype(&lt.name).is_some() {
+                self.reload_doc = Arc::downgrade(&st.doc);
+                self.ask = Ask::Reload;
+                return Ok(());
+            }
+            s.echo(format!("Linetype {} is no longer loaded. Skipping reload.", lt.name));
+            self.reloads.pop();
+        }
+        self.reload_doc = Weak::new();
+        self.ask = Ask::Option;
         Ok(())
+    }
+
+    fn reload(&mut self, s: &mut Session, yes: bool) -> Result<()> {
+        let st = s.state()?;
+        if self.reload_context != (st.uid, st.editor_epoch()) {
+            self.reloads.clear();
+            s.echo("The active drawing changed. Load the linetypes again to confirm reloading.");
+        } else if yes && !self.reload_doc.ptr_eq(&Arc::downgrade(&st.doc)) {
+            // Refuse the outstanding answer, then ask again using the parsed definitions.
+            s.echo("The drawing changed. Reload confirmation expired.");
+        } else if let Some(lt) = self.reloads.pop()
+            && yes
+        {
+            let name = lt.name.clone();
+            if needs_put(s.doc()?, &lt, true) {
+                let mut out = Loaded::default();
+                put(s.doc_mut()?, lt, true, &mut out);
+                s.echo(format!("Linetype {name} reloaded."));
+            } else {
+                s.echo(format!("Linetype {name} unchanged."));
+            }
+        }
+        self.prompt_reload(s)
     }
 }
 
@@ -274,32 +316,7 @@ impl Interactive for DashLinetype {
                 self.ask = Ask::LoadFile;
             }
             Ask::LoadFile => self.load(s, &t)?,
-            Ask::Reload => {
-                if !self.reload_doc.ptr_eq(&Arc::downgrade(&s.state()?.doc)) {
-                    self.reloads.clear();
-                    self.ask = Ask::Option;
-                    s.echo("The drawing changed. Load the linetypes again to confirm reloading.");
-                    return Ok(Step::Continue);
-                }
-                let yes = !t.to_ascii_lowercase().starts_with('n');
-                if let Some(lt) = self.reloads.pop() {
-                    let name = lt.name.clone();
-                    if yes {
-                        if needs_put(s.doc()?, &lt, true) {
-                            let mut out = Loaded::default();
-                            put(s.doc_mut()?, lt, true, &mut out);
-                            // Our own confirmed edit does not invalidate the next question.
-                            self.reload_doc = Arc::downgrade(&s.state()?.doc);
-                            s.echo(format!("Linetype {name} reloaded."));
-                        } else {
-                            s.echo(format!("Linetype {name} unchanged."));
-                        }
-                    }
-                }
-                if self.reloads.is_empty() {
-                    self.ask = Ask::Option;
-                }
-            }
+            Ask::Reload => self.reload(s, !t.to_ascii_lowercase().starts_with('n'))?,
             Ask::Set if t == "?" => Self::list(s),
             Ask::Set if t.is_empty() => self.ask = Ask::Option,
             Ask::Set => {
