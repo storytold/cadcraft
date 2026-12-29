@@ -287,9 +287,9 @@ fn typed_dxfout_asks_before_it_replaces_a_file() {
     assert!(is_dxf(&std::fs::read(&out).unwrap()));
 
     // Enter on the default name, with the drawing's .dxf there.
-    let dwg = dir.join("house.dwg");
-    s.execute("saveas", &json!({"path": dwg.display().to_string()})).unwrap();
+    // Saved as DXF: a DWG would need a DWG worker.
     let next = dir.join("house.dxf");
+    s.execute("saveas", &json!({"path": next.display().to_string()})).unwrap();
     std::fs::write(&next, b"mine").unwrap();
     s.cmdline("DXFOUT").unwrap();
     s.cmdline("").unwrap();
