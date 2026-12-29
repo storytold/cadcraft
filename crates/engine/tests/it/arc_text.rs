@@ -323,6 +323,69 @@ fn explode_keeps_the_letters_of_a_downward_style() {
     assert!(before.min.dist(after.min) < 1e-6 && before.max.dist(after.max) < 1e-6, "{before:?} {after:?}");
 }
 
+/// Letters of an SHX font and of the big font beside it are each still drawn with their own font.
+#[test]
+fn explode_keeps_both_fonts_of_a_text_with_a_big_font() {
+    // Of our own making: an A that is one line up, and a square for the character 0x82A0 (あ).
+    let (main, big) = ("cadcraft-arc-main.shx", "cadcraft-arc-big.shx");
+    for (name, source) in [
+        (main, "*0,4,cadcraft arc main\n6,2,0,0\n*65,5,UCA\n1,064,040,0\n"),
+        (big, "*BIGFONT 2,1,081,09F\n*0,4,cadcraft arc big\n8,0,0,0\n*082A0,7,square\n1,080,084,088,08C,080,0\n"),
+    ] {
+        cadcraft_fonts::shx::register(name, &cadcraft_fonts::shx::compile(source).unwrap()).unwrap();
+    }
+    // A drawing can name the files with the folders they were in elsewhere.
+    for folder in ["", "C:\\fonts\\"] {
+        let (font, big_font) = (format!("{folder}{main}"), format!("{folder}{big}"));
+        let (mut s, h) = session(ArcText { font, big_font, value: "AあA".into(), ..text() });
+        let before = drawn(&s);
+        s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+        let after = drawn(&s);
+        let near = |p: &Vec2, all: &[Vec2]| all.iter().any(|q| q.dist(*p) < 0.02);
+        assert!(before.iter().all(|p| near(p, &after)) && after.iter().all(|p| near(p, &before)), "{folder}: {before:?} {after:?}");
+    }
+}
+
+/// No text along an arc has the shape one gets in a block drawn wider than high. EXPLODE of the block leaves it in one,
+/// with the shape it had, and gives the rest; a block with nothing else stays whole.
+#[test]
+fn explode_of_an_unevenly_scaled_block_leaves_the_text_its_shape() {
+    for with_line in [true, false] {
+        let mut d = Drawing::new_imperial();
+        let mut b = cadcraft_engine::doc::Block::new("B");
+        for kind in std::iter::once(EntityKind::ArcText(text())).chain(with_line.then(|| {
+            let (a, b) = (Vec2::new(-9.0, 0.0).to3(0.0), Vec2::new(9.0, 1.0).to3(0.0));
+            EntityKind::Line(cadcraft_engine::doc::Line { a, b })
+        })) {
+            let handle = d.new_handle();
+            b.entities.push(cadcraft_engine::doc::Entity { handle, common: Common::default(), kind });
+        }
+        d.blocks.insert("B".into(), std::sync::Arc::new(b));
+        let mut s = Session::empty();
+        s.open_drawing(d, "a.dxf", None);
+        s.execute("insert", &json!({ "name": "B", "at": [3, 4], "scale": [2, 1], "rotation": 0 })).unwrap();
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        let before = drawn(&s);
+        assert!(before.len() > 20, "{before:?}");
+        let _ = s.execute("explode", &json!({ "handles": [h.hex()] }));
+        let after = drawn(&s);
+        let near = |p: &Vec2, all: &[Vec2]| all.iter().any(|q| q.dist(*p) < 1e-6);
+        assert!(before.iter().all(|p| near(p, &after)) && after.iter().all(|p| near(p, &before)), "{with_line}: {before:?} {after:?}");
+        let model = &s.doc().unwrap().model;
+        assert_eq!(model.iter().count(), 1 + usize::from(with_line));
+        assert_eq!(model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count(), usize::from(with_line));
+    }
+}
+
+/// The line under a text on a nearly straight arc turns by less than the two angles of an arc can tell apart.
+#[test]
+fn explode_keeps_the_line_under_a_text_on_a_nearly_straight_arc() {
+    let (mut s, h) = session(ArcText { radius: 1e16, align: ArcTextAlign::Left, underline: true, ..text() });
+    s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+    let lines = s.doc().unwrap().model.iter().filter(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.xy().dist(l.b.xy()) > 1.0)).count();
+    assert_eq!(lines, 1);
+}
+
 /// A size no TEXT is drawn at, or a width no MTEXT is: it stays one object, not other letters.
 #[test]
 fn explode_leaves_what_its_pieces_cannot_show() {
