@@ -280,7 +280,13 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
     // converter's output.
     let most = cadcraft_geom::MAX_INTERP_POINTS - usize::from(closed);
     let rebuilt = (2..=most).contains(&fit.len());
-    if spacing.is_some() && rebuilt || !sp.is_valid() && fit.len() >= 2 {
+    // The converter's interpolation also takes an end tangent as a direction, so one of another
+    // length than 1 is rebuilt as ours, which takes the length. Only in plan: ours has no heights.
+    let heights = t.all_f(31);
+    let level = heights.windows(2).all(|w| w.first() == w.get(1));
+    let sized = |v: Vec3| v.z == 0.0 && v.len() > 1e-12 && (v.len() - 1.0).abs() > 1e-9;
+    let stretched = from_dwg && level && [12, 13].into_iter().any(|c| t.f(c).is_some() && sized(t.p(c)));
+    if (spacing.is_some() || stretched) && rebuilt || !sp.is_valid() && fit.len() >= 2 {
         sp = Spline::fit_with_end_derivatives(&fit, sp.closed, fit_opts);
     } else if !sp.is_valid() && sp.control.len() >= 2 {
         sp = Spline::from_control(sp.control.clone(), degree);
