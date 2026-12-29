@@ -28,6 +28,9 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
     Some(crate::docking::command(app, false, &json!({"operation":"open","panel":"plotStyles"})))
 }
 
+/// A description being typed: the drawing it is typed in, the table's name and place, and the text.
+type Draft = (egui::Id, String, String, String);
+
 /// Where a table made with "New..." from a plot style table menu is used.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Assign {
@@ -49,7 +52,11 @@ pub(crate) fn open_from(app: &mut CadApp, ctx: &egui::Context, table: Option<&st
     }
     if let Some(assign) = new_for {
         let has_folder = cadcraft_engine::cmd::plotstyle_folder::location().is_some();
-        set_temp(ctx, POP, Pop::New(NewForm { folder: has_folder, assign: Some(assign), ..NewForm::default() }));
+        set_temp(
+            ctx,
+            POP,
+            Pop::New(NewForm { drawing: Some(crate::palettes::drawing_id(app)), folder: has_folder, assign: Some(assign), ..NewForm::default() }),
+        );
     }
     app.ui.dialog = Some(match back {
         Some(b) => format!("stylesmanager:{b}"),
@@ -73,6 +80,8 @@ enum Pop {
     None,
     New(NewForm),
     Rename {
+        /// The drawing the window was opened in ([`crate::palettes::drawing_id`]).
+        drawing: Option<egui::Id>,
         from: String,
         to: String,
         /// The folder's file rather than the drawing's table.
@@ -97,6 +106,8 @@ enum Pop {
 /// The New plot style table window's fields.
 #[derive(Clone, Default)]
 struct NewForm {
+    /// The drawing the window was opened in ([`crate::palettes::drawing_id`]).
+    drawing: Option<egui::Id>,
     name: String,
     named: bool,
     /// The table to start from; empty for one that keeps every object property.
@@ -186,7 +197,7 @@ fn finish(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool, mu
                             },
                         );
                     } else if let Some(name) = result["name"].as_str() {
-                        ctx.data_mut(|d| d.remove_temp::<(String, String, String)>(egui::Id::unique("pstyle_desc")));
+                        ctx.data_mut(|d| d.remove::<Draft>(egui::Id::unique("pstyle_desc")));
                         set_temp(&ctx, "pstyle_sel", name.to_owned());
                         set_temp(&ctx, "pstyle_where", DRAWING.to_owned());
                     }
@@ -218,7 +229,7 @@ fn finish(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool, mu
                 f.error = e;
                 set_temp(ctx, POP, Pop::New(f));
             }
-            (Pop::Rename { from, to, folder, .. }, Err(e)) => set_temp(ctx, POP, Pop::Rename { from, to, folder, error: e }),
+            (Pop::Rename { drawing, from, to, folder, .. }, Err(e)) => set_temp(ctx, POP, Pop::Rename { drawing, from, to, folder, error: e }),
             (pop @ (Pop::New(_) | Pop::Rename { .. }), Ok(v)) => {
                 let (mut folder, assign, renamed) = match pop {
                     Pop::New(f) => (f.folder, f.assign, None),
@@ -253,7 +264,7 @@ fn finish(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool, mu
                 if let Some(n) = v["name"].as_str() {
                     set_temp(ctx, "pstyle_sel", n.to_owned());
                     set_temp(ctx, "pstyle_where", DRAWING.to_owned());
-                    ctx.data_mut(|d| d.remove_temp::<(String, String, String)>(egui::Id::unique("pstyle_desc")));
+                    ctx.data_mut(|d| d.remove::<Draft>(egui::Id::unique("pstyle_desc")));
                 }
                 set_temp(ctx, POP, Pop::None);
             }
@@ -277,7 +288,13 @@ fn drawing_table(app: &CadApp, name: &str) -> Option<cadcraft_doc::PlotStyleTabl
 /// The New, Rename or Delete window over the manager; returns the command its button runs.
 fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
     let pop = temp::<Pop>(ctx, POP).unwrap_or_default();
-    if matches!(pop, Pop::None) {
+    // New and Rename act on the drawing in front, so they close when that is no longer theirs; Replace and Delete check below.
+    let here = crate::palettes::drawing_id(app);
+    let elsewhere = matches!(&pop, Pop::New(NewForm { drawing, .. }) | Pop::Rename { drawing, .. } if *drawing != Some(here));
+    if elsewhere {
+        set_temp(ctx, POP, Pop::None);
+    }
+    if elsewhere || matches!(pop, Pop::None) {
         return None;
     }
     let t = Tokens::get();
@@ -384,7 +401,7 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                     }
                 });
             }
-            Pop::Rename { from, to, folder, error: e } => {
+            Pop::Rename { from, to, folder, error: e, .. } => {
                 ui.label(RichText::new(crate::tf!("Rename {name}", name = from.as_str())).strong());
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -545,16 +562,17 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
         _ => crate::tl!("built-in"),
     };
     // The description being typed belongs to one entry: a drawing table and a folder table can
-    // share a name, so the draft is kept with both.
+    // share a name, and so can the tables of two drawings, so the draft is kept with all three.
+    let drawing = crate::palettes::drawing_id(app);
     let (shown_sel, shown_place) = (sel.clone(), place);
-    let mut description = temp::<(String, String, String)>(ctx, "pstyle_desc")
-        .filter(|(n, w, _)| n.eq_ignore_ascii_case(&sel) && *w == place)
-        .map(|(_, _, v)| v)
+    let mut description = temp::<Draft>(ctx, "pstyle_desc")
+        .filter(|(of, n, w, _)| *of == drawing && n.eq_ignore_ascii_case(&sel) && *w == place)
+        .map(|(_, _, _, v)| v)
         .unwrap_or_else(|| table.as_ref().map(|x| x.description.clone()).unwrap_or_default());
     let busy = !matches!(temp::<Pop>(ctx, POP).unwrap_or_default(), Pop::None);
     let linetypes: Vec<String> =
         d.linetypes.iter().map(|l| l.name.clone()).filter(|n| !n.eq_ignore_ascii_case("ByLayer") && !n.eq_ignore_ascii_case("ByBlock")).collect();
-    let mut new_style = temp::<String>(ctx, "pstyle_new").unwrap_or_default();
+    let mut new_style = temp::<(egui::Id, String)>(ctx, "pstyle_new").filter(|(of, _)| *of == drawing).map(|(_, v)| v).unwrap_or_default();
     let mut open_folder: Option<String> = None;
     let mut action: Action = None;
     let set = |table: &str, style: Value| Some(("stylesmanager", json!({ "action": "set", "name": table, "style": style })));
@@ -577,11 +595,11 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 set_temp(
                     ctx,
                     POP,
-                    Pop::New(NewForm { named: named_sel, from: sel.clone(), from_where: (place != BUILTIN).then_some(place), folder: folder.is_some(), ..NewForm::default() }),
+                    Pop::New(NewForm { drawing: Some(drawing), named: named_sel, from: sel.clone(), from_where: (place != BUILTIN).then_some(place), folder: folder.is_some(), ..NewForm::default() }),
                 );
             }
             if ui.add_enabled(!busy && (in_folder || in_drawing), egui::Button::new(crate::tl!("Rename..."))).clicked() {
-                set_temp(ctx, POP, Pop::Rename { from: sel.clone(), to: sel.clone(), folder: in_folder, error: String::new() });
+                set_temp(ctx, POP, Pop::Rename { drawing: Some(drawing), from: sel.clone(), to: sel.clone(), folder: in_folder, error: String::new() });
             }
             if ui.add_enabled(!busy && (in_folder || in_drawing), egui::Button::new(crate::tl!("Delete..."))).clicked() && let Ok(state) = app.session.state() {
                     set_temp(ctx, POP, Pop::Delete { drawing: state.uid, name: sel.clone(), folder: in_folder });
@@ -599,7 +617,7 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
         ui.label(RichText::new(where_text).color(t.text_dim));
         ui.horizontal(|ui| {
             let l = ui.label(crate::tl!("Description"));
-            let r = ui.add_enabled(table.is_some(), egui::TextEdit::singleline(&mut description).desired_width(ui.available_width().clamp(100.,420.))).labelled_by(l.id);
+            let r = ui.add_enabled(table.is_some(), egui::TextEdit::singleline(&mut description).id(egui::Id::unique(("pstyle_desc_edit", drawing))).desired_width(ui.available_width().clamp(100.,420.))).labelled_by(l.id);
             let done = r.lost_focus() && table.as_ref().is_some_and(|x| x.description != description);
             if done {
                 action = Some(("stylesmanager", json!({ "action": "set", "name": shown_sel, "description": description })));
@@ -659,7 +677,7 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
             ui.separator();
             ui.horizontal(|ui| {
                 let label = ui.label(crate::tl!("New style"));
-                ui.add(egui::TextEdit::singleline(&mut new_style).desired_width(160.0)).labelled_by(label.id);
+                ui.add(egui::TextEdit::singleline(&mut new_style).id(egui::Id::unique(("pstyle_new_edit", drawing))).desired_width(160.0)).labelled_by(label.id);
                 if ui.add_enabled(!new_style.trim().is_empty(), egui::Button::new(crate::tl!("Add"))).clicked() {
                     action = set(&table.name, json!({ "name": new_style.trim() }));
                     new_style.clear();
@@ -688,9 +706,9 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
     // A draft typed for the entry shown this frame stays with that entry; another one chosen
     // now starts from its own table's description next frame.
     if sel == shown_sel && place == shown_place {
-        set_temp(ctx, "pstyle_desc", (sel.clone(), place.to_string(), description));
+        set_temp(ctx, "pstyle_desc", (drawing, sel.clone(), place.to_string(), description));
     } else {
-        ctx.data_mut(|d| d.remove_temp::<(String, String, String)>(egui::Id::unique("pstyle_desc")));
+        ctx.data_mut(|d| d.remove::<Draft>(egui::Id::unique("pstyle_desc")));
     }
     set_temp(ctx, "pstyle_sel", sel);
     set_temp(ctx, "pstyle_where", place.to_string());
@@ -701,7 +719,7 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
     {
         p["where"] = json!(shown_place);
     }
-    set_temp(ctx, "pstyle_new", new_style);
+    set_temp(ctx, "pstyle_new", (drawing, new_style));
     if let Some(dir) = open_folder
         && let Some(Err(e)) = app.services.open_folder.as_ref().map(|open| open(&dir))
     {
