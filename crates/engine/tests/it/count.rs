@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use cadcraft_engine::doc::geom::Vec3;
+use cadcraft_engine::doc::geom::{Vec2, Vec3};
 use cadcraft_engine::doc::{Block, CellStyle, Circle, Common, Drawing, Entity, EntityKind, Handle, Insert, Space, TextStyle};
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
@@ -258,6 +258,65 @@ fn hostile_nesting_is_bounded() {
     assert_eq!(r["blocks"]["L15"], json!(u64::MAX), "counts saturate: {r}");
     assert!(r["blocks"]["LOOP"].as_u64().unwrap() >= 1, "{r}");
     assert!(r["blocks"].get("L16").is_none(), "nesting stops at MAX_BLOCK_DEPTH: {r}");
+}
+
+/// What COUNT, COUNT of one block, COUNTLIST and COUNTTABLE answer for `block` in model space.
+fn every_count_form(s: &mut Session, block: &str) -> [(&'static str, Value); 4] {
+    [("count", json!({})), ("count", json!({"block": block})), ("countlist", json!({})), ("counttable", json!({"at": [0, -20]}))]
+        .map(|(cmd, p)| (cmd, s.execute(cmd, &p).unwrap()))
+}
+
+/// Every form says its counts are partial, and `selfCheck` names `cap` as the only reason.
+fn assert_partial(s: &mut Session, block: &str, cap: &str) {
+    for (cmd, r) in every_count_form(s, block) {
+        let caps: Vec<&String> = r["selfCheck"]["caps"].as_object().unwrap().keys().collect();
+        assert_eq!(caps, [cap], "{cmd}: {}", r["selfCheck"]);
+        assert_eq!(r["truncated"].as_bool(), Some(cap == "work"), "{cmd}: {r}");
+        let message = r["message"].as_str().unwrap();
+        assert!(message.contains("counts are partial"), "{cmd}: {message}");
+    }
+}
+
+#[test]
+fn counts_cut_off_by_the_depth_limit_say_they_are_partial() {
+    let mut s = plates();
+    for (cmd, r) in every_count_form(&mut s, "BOLT") {
+        let message = r["message"].as_str().unwrap();
+        assert!(!message.contains("partial"), "{cmd} hit no limit: {message}");
+    }
+    define(&mut s, "LOOP", vec![insert("LOOP", 0.0, 1, 1)]);
+    put(&mut s, &Space::Model, insert("LOOP", 0.0, 1, 1));
+    assert_partial(&mut s, "LOOP", "blockDepth");
+    // The command line prints only the message.
+    s.cmdline("counttable").unwrap();
+    s.input(Input::Point(Vec2::new(0.0, -40.0))).unwrap();
+    assert!(s.log.last().is_some_and(|l| l.contains("counts are partial")), "{:?}", s.log.last());
+}
+
+/// Nothing to report is not the same as nothing there: an array block that holds itself has no
+/// name to list.
+#[test]
+fn an_empty_count_cut_off_by_a_limit_says_it_is_partial() {
+    let mut s = Session::new();
+    define(&mut s, "*U1", vec![insert("*U1", 0.0, 1, 1)]);
+    put(&mut s, &Space::Model, insert("*U1", 0.0, 1, 1));
+    for cmd in ["count", "countlist"] {
+        let r = s.execute(cmd, &json!({})).unwrap();
+        assert!(r["message"].as_str().unwrap().contains("counts are partial"), "{cmd}: {r}");
+    }
+    let e = s.execute("counttable", &json!({"at": [0, 0]})).unwrap_err().to_string();
+    assert!(e.contains("counts are partial"), "{e}");
+}
+
+#[test]
+fn counts_cut_off_by_the_work_limit_say_they_are_partial() {
+    let mut s = Session::new();
+    // Each reference to WIDE merges its 500 names, so 10,100 of them pass the limit of 5,000,000
+    // merges. Each of the four commands does that work again, so this is slower than its neighbours.
+    define(&mut s, "WIDE", (0..500).map(|i| insert(&format!("N{i}"), 0.0, 1, 1)).collect());
+    define(&mut s, "MANY", (0..10_100).map(|_| insert("WIDE", 0.0, 1, 1)).collect());
+    put(&mut s, &Space::Model, insert("MANY", 0.0, 1, 1));
+    assert_partial(&mut s, "WIDE", "work");
 }
 
 /// #1440: COUNT says which objects it scanned, which it counted, and why the rest were skipped.

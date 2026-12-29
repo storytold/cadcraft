@@ -268,6 +268,19 @@ fn check_of(t: &Tally) -> SelfCheck {
     check
 }
 
+/// The lines a tally's message ends with when a limit stopped the count short, so its numbers are
+/// too low; empty when it covered everything.
+fn partial_lines(t: &Tally) -> String {
+    let mut lines = String::new();
+    if t.truncated {
+        lines.push_str("\n  (nesting too large: counts are partial)");
+    }
+    if t.depth_capped {
+        lines.push_str(&format!("\n  (nesting deeper than {MAX_BLOCK_DEPTH} levels: counts are partial)"));
+    }
+    lines
+}
+
 /// A translation-free signature of an object's geometry: objects with equal keys are copies of
 /// each other (moved, not rotated or scaled). Coordinates are rounded to 1e-6.
 fn shape_key(k: &EntityKind) -> Option<String> {
@@ -308,7 +321,7 @@ fn count_line(name: &str, n: u64, nested: u64) -> String {
 fn list(t: &Tally, scope: &Scope) -> Value {
     let wh = scope.label();
     let message = if t.blocks.is_empty() {
-        format!("No block references in {wh}.")
+        format!("No block references in {wh}.{}", partial_lines(t))
     } else {
         let mut m = format!("Block references in {wh}:");
         for (name, n) in &t.blocks {
@@ -316,9 +329,7 @@ fn list(t: &Tally, scope: &Scope) -> Value {
             m.push_str(&count_line(name, *n, t.nested.get(name).copied().unwrap_or(0)));
         }
         m.push_str(&format!("\n  Total: {}", t.blocks.values().fold(0u64, |a, b| a.saturating_add(*b))));
-        if t.truncated {
-            m.push_str("\n  (nesting too large: counts are partial)");
-        }
+        m.push_str(&partial_lines(t));
         m
     };
     let total = t.blocks.values().fold(0u64, |a, b| a.saturating_add(*b));
@@ -340,7 +351,8 @@ fn count_block(d: &Drawing, scope: &Scope, nested: bool, b: &str) -> Value {
     let n = t.blocks.get(&name).copied().unwrap_or(0);
     let k = t.nested.get(&name).copied().unwrap_or(0);
     let wh = scope.label();
-    let message = if k > 0 { format!("Block {name}: {n} in {wh} ({k} nested).") } else { format!("Block {name}: {n} in {wh}.") };
+    let mut message = if k > 0 { format!("Block {name}: {n} in {wh} ({k} nested).") } else { format!("Block {name}: {n} in {wh}.") };
+    message.push_str(&partial_lines(&t));
     json!({
         "block": name,
         "count": n,
@@ -438,7 +450,7 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     let scope = Scope::parse(s, CMD, p, false)?;
     let t = tally(s.doc()?, &scope, bool_or(p, "nested", true), None);
     if t.blocks.is_empty() {
-        return Err(bad(CMD, format!("No block references in {}.", scope.label())));
+        return Err(bad(CMD, format!("No block references in {}.{}", scope.label(), partial_lines(&t))));
     }
     let cells: Vec<Vec<String>> = t.blocks.iter().map(|(name, n)| vec![name.clone(), n.to_string()]).collect();
     let header = Some(vec!["Name".to_string(), "Count".to_string()]);
@@ -480,9 +492,11 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
         check.cap("tableRows", u64::try_from(rows).unwrap_or(u64::MAX));
         message.push_str(&format!("\n  (table row limit: {left_out} block(s) left out)"));
     }
+    message.push_str(&partial_lines(&t));
     let mut r = json!({
         "handle": h.hex(),
         "rows": rows,
+        "truncated": t.truncated,
         "selfCheck": check.to_json(),
         "message": message,
     });
