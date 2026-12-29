@@ -241,11 +241,12 @@ fn with_table_style_variable(d: &Drawing) -> Option<Drawing> {
     let kept = d.foreign.dictionary.iter().find(|(k, _)| is_key(k)).and_then(|(_, h)| d.foreign.objects.iter().position(|o| o.handle == *h));
     let entry = |o: &ForeignObject| o.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(VARIABLE));
     // A reader takes "Standard" where no record names a table style.
-    let named = kept.and_then(|i| d.foreign.objects.get(i)).and_then(|o| o.tags.get(entry(o)? + 1)).and_then(|t| {
-        let listed = Handle::parse_hex(t.value.trim())?;
-        let record = d.foreign.objects.iter().find(|o| o.handle == listed)?;
-        record.tags.iter().find(|t| t.code == 1)
-    });
+    let named =
+        kept.and_then(|i| d.foreign.objects.get(i)).and_then(|o| o.tags.get(entry(o)? + 1).filter(|t| matches!(t.code, 350 | 360))).and_then(|t| {
+            let listed = Handle::parse_hex(t.value.trim())?;
+            let record = d.foreign.objects.iter().find(|o| o.handle == listed)?;
+            record.tags.iter().find(|t| t.code == 1)
+        });
     let names_a_style = named.is_some_and(|v| d.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(v.value.trim())));
     if name.eq_ignore_ascii_case("Standard") && !names_a_style {
         return None;
@@ -310,6 +311,24 @@ fn without_lone_table_style(d: &Drawing) -> Option<Drawing> {
     let dictionary = d.foreign.objects.iter().find(|o| o.handle == *handle)?;
     let mut keys = dictionary.tags.iter().filter(|t| t.code == 3);
     if !keys.next()?.value.trim().eq_ignore_ascii_case("CTABLESTYLE") || keys.next().is_some() {
+        return None;
+    }
+    // Another object that points at the dictionary or its record would lose the pointer (it is
+    // written as 0) when they are left out: they stay, and the DWG writer takes them as they are.
+    let var = dictionary
+        .tags
+        .get(dictionary.tags.iter().position(|t| t.code == 3)? + 1)
+        .filter(|t| matches!(t.code, 350 | 360))
+        .and_then(|t| Handle::parse_hex(t.value.trim()));
+    let ours = |h: Handle| h == dictionary.handle || Some(h) == var;
+    let pointed_at = d
+        .foreign
+        .objects
+        .iter()
+        .filter(|o| !ours(o.handle))
+        .any(|o| o.tags.iter().any(|t| crate::dxf_raw::is_pointer(t.code) && Handle::parse_hex(t.value.trim()).is_some_and(ours)))
+        || d.foreign.dictionary.iter().any(|(k, h)| !is_key(k) && ours(*h));
+    if pointed_at {
         return None;
     }
     let mut out = d.clone();

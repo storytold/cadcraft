@@ -6935,3 +6935,37 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
     let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
     assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
 }
+
+/// A variable dictionary that lists only the current table style is left out of the text for the DWG
+/// writer, which then adds its full one (#3972), unless a record of the file points at the dictionary
+/// or its variable: that pointer would be written as 0.
+#[test]
+fn a_lone_table_style_variable_that_a_record_points_at_stays_in_the_dwg_bridge() {
+    let src = |pointer: &str| {
+        format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nACME\n350\n14\n3\nAcDbVariableDictionary\n350\n12\n\
+             0\nDICTIONARY\n5\n12\n330\n10\n100\nAcDbDictionary\n281\n1\n3\nCTABLESTYLE\n350\n13\n\
+             0\nDICTIONARYVAR\n5\n13\n330\n12\n100\nDictionaryVariables\n280\n0\n1\nStandard\n\
+             0\nXRECORD\n5\n14\n330\n10\n100\nAcDbXrecord\n280\n1\n{pointer}0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    let pointed_at = |pointer: &str| {
+        let d = read(src(pointer).as_bytes(), "x.dxf").unwrap();
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+        let pairs = dxf_pairs(&bridge);
+        let record = dxf_records(&pairs, "XRECORD").into_iter().find(|r| group(r, "340").is_some());
+        let variables = dxf_records(&pairs, "DICTIONARYVAR").len();
+        (record.and_then(|r| group(r, "340")).map(str::to_string), variables)
+    };
+    let (target, variables) = pointed_at("340\n13\n");
+    assert!(target.is_some_and(|t| t != "0"), "the pointer to the variable is kept");
+    assert_eq!(variables, 1);
+    let (target, variables) = pointed_at("340\n12\n");
+    assert!(target.is_some_and(|t| t != "0"), "the pointer to the dictionary is kept");
+    assert_eq!(variables, 1);
+    // Nothing points at them: they are left out.
+    let (target, variables) = pointed_at("");
+    assert_eq!(target, None);
+    assert_eq!(variables, 0);
+}
