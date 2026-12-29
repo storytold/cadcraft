@@ -171,10 +171,27 @@ fn options_proxy_objects_choice_is_a_named_combo_box_with_its_value() {
 }
 
 #[test]
+fn docked_linetype_manager_exposes_the_load_menu() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    menus::activate(&mut app, "linetype");
+    let mut h = harness(app);
+    h.run_steps(6);
+    let panel = h.get_by_role_and_label(Role::TabPanel, "Linetype Manager");
+    panel.get_by_role_and_label(Role::Button, "Load...").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::MenuItem, "All").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Load...").click();
+    h.run_steps(4);
+    h.get_by_label("Every library linetype is loaded.");
+}
+
+#[test]
 fn linetype_scale_field_is_visible_below_a_scrolling_list() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.run("linetype", json!({ "load": "*" })).unwrap();
-    menus::activate(&mut app, "linetype");
+    // The command opens a docked panel in a drawing. Exercise the fallback dialog here.
+    app.ui.dialog = Some("linetype".into());
     let mut h = harness(app);
     h.run_steps(6);
     let window = h.get_by_role_and_label(Role::Dialog, "Linetype Manager").rect();
