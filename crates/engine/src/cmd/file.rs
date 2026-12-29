@@ -1802,20 +1802,20 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
         report_lost(s, &mut r, "drawing.dxf", version, &lost);
     }
     if r.get("path").and_then(Value::as_str).is_some_and(is_drawing_file) {
-        let uid = s.state()?.uid;
-        report_fonts(s, &mut r, uid);
+        let (uid, d) = (s.state()?.uid, s.state()?.drawing().clone());
+        report_fonts(s, &mut r, uid, &d);
     }
     Ok(r)
 }
 
 /// Name the text styles whose font in the saved file AutoCAD on Windows doesn't have: in the
 /// result, and at the command line when the list changed since the last save. Styles from an xref
-/// (`XREF|name`) aren't saved: AutoCAD takes them from the xref.
-fn report_fonts(s: &mut Session, r: &mut Value, uid: u64) {
+/// (`XREF|name`) aren't saved: AutoCAD takes them from the xref. `d`: what the file holds of the
+/// drawing `uid`.
+fn report_fonts(s: &mut Session, r: &mut Value, uid: u64, d: &Drawing) {
     use cadcraft_fonts::windows::{missing_on_windows, windows_font, written_font};
     let portable = r.get("portableFonts").and_then(Value::as_bool).unwrap_or(false);
     let Some(st) = s.docs.iter_mut().find(|st| st.uid == uid) else { return };
-    let d = st.drawing();
     let fonts: Vec<(String, String)> = d
         .text_styles
         .iter()
