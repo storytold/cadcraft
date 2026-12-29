@@ -29,7 +29,11 @@ fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> String {
 
 /// Two frames (windows fade in), returning the painted text of the last.
 fn render(app: &mut CadApp, ctx: &egui::Context) -> String {
-    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+    render_sized(app, ctx, egui::vec2(1600.0, 1000.0))
+}
+
+fn render_sized(app: &mut CadApp, ctx: &egui::Context, size: egui::Vec2) -> String {
+    let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
     let mut text = String::new();
     for _ in 0..2 {
         app.logic(ctx);
@@ -138,7 +142,7 @@ fn hostile_saved_profiles_are_ignored() {
         "[]".into(),
         r#"{"sysvars": "PICKBOX"}"#.into(),
         r#"{"sysvars": {"PICKBOX": "x", "LUNITS": 4, "FONTALT": "evil.ttf"}, "modelBackground": "red", "snapMarkerSize": -1}"#.into(),
-        format!(r#"{{"sysvars": {{"PICKBOX": 5}}, "pad": "{}"}}"#, "x".repeat(70_000)),
+        format!(r#"{{"sysvars": {{"PICKBOX": 5}}, "pad": "{}"}}"#, "x".repeat(options::MAX_PROFILE_BYTES)),
     ] {
         let mut b = app();
         b.load_profile(&bad);
@@ -150,6 +154,7 @@ fn hostile_saved_profiles_are_ignored() {
 fn model_background_reaches_the_drawing_area_tokens() {
     let mut a = app();
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     let frame = |a: &mut CadApp| {
         let mut out = ctx.run_ui(Default::default(), |ui| a.ui(ui));
         out.textures_delta.clear();
@@ -173,6 +178,7 @@ fn model_background_reaches_the_drawing_area_tokens() {
 fn every_tab_renders() {
     let mut a = app();
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     for (tab, label) in [
         ("display", "Crosshair size"),
         ("files", "Save new drawings as"),
@@ -191,6 +197,27 @@ fn every_tab_renders() {
     assert!(render(&mut a, &ctx).contains("Crosshair size"));
     assert_eq!(options::PROFILE_KEY, "cadcraft.profile");
     let _: Value = serde_json::from_str(&a.profile_json()).unwrap();
+}
+
+/// The greyed-out width field, brought into its range, is no choice of the user's.
+#[test]
+fn showing_the_display_tab_over_a_narrow_drawing_keeps_the_command_line_width_automatic() {
+    let mut a = app();
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    a.ui.show_palettes = false;
+    a.ui.show_toolsets = false;
+    for docked in [false, true] {
+        a.run("options", json!({ "dockCommandLine": docked })).unwrap();
+        a.ui.dialog = None;
+        render_sized(&mut a, &ctx, egui::vec2(340.0, 900.0));
+        assert!(a.canvas.rect.unwrap().width() < 360.0, "narrower than the least width to set");
+        a.ui.dialog = Some("options:display".into());
+        for _ in 0..2 {
+            assert!(render_sized(&mut a, &ctx, egui::vec2(340.0, 900.0)).contains("Automatic"));
+        }
+        assert_eq!(a.ui.cmdline_width, None, "docked: {docked}");
+    }
 }
 
 #[test]
@@ -215,6 +242,7 @@ fn selection_highlight_settings_set_save_and_show_in_the_selection_tab() {
 
     // The Selection tab is laid out as AutoCAD's.
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     a.cmdline("options");
     a.ui.dialog = Some("options:selection".into());
     let text = render(&mut a, &ctx);
@@ -232,15 +260,23 @@ fn selection_highlight_settings_set_save_and_show_in_the_selection_tab() {
     ] {
         assert!(text.contains(label), "{label} missing from:\n{text}");
     }
-    // HIGHLIGHT, SELECTIONEFFECT and PREVIEWEFFECT are typed, not offered (as in AutoCAD), so
-    // the highlight can't be switched off or changed by accident.
+    // HIGHLIGHT is typed, not offered (as in AutoCAD), so the highlight can't be switched off by
+    // accident; the effects are in Visual Effect Settings, not on the tab.
     for label in ["Highlight selected objects", "Preview effect", "Dashed"] {
         assert!(!text.contains(label), "{label} offered");
     }
-    // Visual Effect Settings: the selection area and the preview filter.
+    // Visual Effect Settings: the preview and selection effects, the selection area and the
+    // preview filter.
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_visual_effects"), true));
     let text = render(&mut a, &ctx);
     for label in [
+        "Selection Preview Effect",
+        "Dash",
+        "Thicken",
+        "Both",
+        "Selected Objects Effect",
+        "Dashed",
+        "Selection color",
         "Selection Area Effect",
         "Indicate selection area",
         "Window selection color:",
@@ -251,4 +287,184 @@ fn selection_highlight_settings_set_save_and_show_in_the_selection_tab() {
     ] {
         assert!(text.contains(label), "{label} missing from:\n{text}");
     }
+}
+
+/// Visual Effect Settings: each preview and selection effect choice sets its variable.
+#[test]
+fn the_visual_effect_choices_set_their_variables() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut a = app();
+    a.cmdline("options");
+    a.ui.dialog = Some("options:selection".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_visual_effects"), true));
+    h.run_steps(2);
+    for (label, v) in [("Thicken", 1), ("Both", 2), ("Dash", 0)] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(h.state().session.settings.previeweffect, v, "{label}");
+    }
+    for (label, v) in [("Dashed", 0), ("Selection color", 1), ("Dashed", 0)] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(h.state().session.settings.selectioneffect, v, "{label}");
+    }
+}
+
+/// Options ▸ User Preferences: the wheel zoom speed and direction apply at once, stay after Close,
+/// come back after a restart and go back to the defaults with Reset.
+#[test]
+fn zoom_settings_on_user_preferences_apply_at_once_and_survive_a_restart() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut a = app();
+    let usual = a.session.wheel_zoom_factor(40.0);
+    a.ui.dialog = Some("options:preferences".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(3);
+    let (target_node, target_tree) = h.get_by_role_and_label(Role::SpinButton, "Mouse wheel zoom speed").accesskit_node().locate();
+    h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::SetValue,
+        target_node,
+        target_tree,
+        data: Some(ActionData::NumericValue(20.0)),
+    }));
+    h.run_steps(2);
+    let slower = h.state().session.wheel_zoom_factor(40.0);
+    assert!(slower > 1.0 && slower < usual, "a smaller step: {slower}");
+    h.get_by_label("Reverse wheel zoom direction").click();
+    h.run_steps(2);
+    let chosen = h.state().session.wheel_zoom_factor(40.0);
+    assert!(chosen < 1.0, "reversed: {chosen}");
+
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(h.state().ui.dialog.is_none());
+    assert_eq!(h.state().session.wheel_zoom_factor(40.0), chosen, "Close keeps the change");
+
+    let mut b = app();
+    b.load_profile(&h.state().profile_json());
+    assert_eq!(b.session.wheel_zoom_factor(40.0), chosen, "after a restart");
+
+    h.state_mut().ui.dialog = Some("options:profiles".into());
+    h.run_steps(3);
+    h.get_by_label("Reset to Defaults").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.wheel_zoom_factor(40.0), usual);
+}
+
+#[test]
+fn reset_brings_back_hidden_menu_bar_toolbar_and_status_bar() {
+    // #1240: with the in-window menu bar, the toolbar and the status bar hidden, OPTIONS ▸ Reset
+    // to Defaults (typed, or from the right-click menu) is the way back.
+    let mut a = app();
+    let d = cadcraft_ui_egui::UiState::default();
+    a.ui.in_window_menu = !d.in_window_menu;
+    a.ui.show_toolbar = false;
+    a.ui.show_status_bar = false;
+    a.ui.show_command_line = false;
+    a.ui.show_palettes = false;
+    a.run("options", json!({"reset": true})).unwrap();
+    assert_eq!(a.ui.in_window_menu, d.in_window_menu);
+    assert_eq!(a.ui.show_toolbar, d.show_toolbar);
+    assert_eq!(a.ui.show_status_bar, d.show_status_bar);
+    assert_eq!(a.ui.show_command_line, d.show_command_line);
+    assert_eq!(a.ui.show_palettes, d.show_palettes);
+}
+
+#[test]
+fn zoom_on_open_is_a_keyboard_setting_kept_with_the_profile() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut a = app();
+    a.ui.dialog = Some("options:files".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(3);
+    let label = "Zoom to model extents on open";
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
+    let previous = "Automatic save file location";
+    h.get_by_role_and_label(Role::TextInput, previous).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, previous).accesskit_node().is_focused());
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().is_focused());
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+    if let Ok(directory) = std::env::var("CRAFT_UI_VISUAL_DIR") {
+        std::fs::create_dir_all(&directory).unwrap();
+        h.render().unwrap().save(format!("{directory}/cad-zoom-on-open.png")).unwrap();
+    }
+    let mut restored = app();
+    restored.load_profile(&h.state().profile_json());
+    assert_eq!(restored.run("options", json!({})).unwrap()["ZOOMONOPEN"], 1);
+    assert!(restored.run("options", json!({"ZOOMONOPEN": 2})).is_err());
+}
+
+#[test]
+fn the_open_and_save_tab_sets_what_proxy_objects_become_through_the_options_command() {
+    let mut a = app();
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    a.ui.dialog = Some("options:files".into());
+    let text = render(&mut a, &ctx);
+    assert!(text.contains("Proxy objects of opened drawings") && text.contains("Stay as they were read"), "{text}");
+    // The choice is the profile variable the OPTIONS JSON form sets, so a script does the same.
+    a.run("options", json!({"PROXYOBJECTSIMPORT": 2})).unwrap();
+    assert_eq!(a.session.settings.proxy_objects_import, 2);
+    assert!(render(&mut a, &ctx).contains("Become blocks"));
+    // It is kept with the profile.
+    let mut b = app();
+    b.load_profile(&a.profile_json());
+    assert_eq!(b.session.settings.proxy_objects_import, 2);
+    assert!(a.run("options", json!({"PROXYOBJECTSIMPORT": 3})).is_err(), "a value out of range is refused");
+}
+
+/// With the suite's `AI-MCP` flag the AI Agents tab is the shared Agents page (folders and the
+/// closed-app choice, no switch of its own); without it, one line pointing to the launcher.
+#[test]
+fn the_ai_agents_tab_shows_the_launchers_switch() {
+    use cadcraft_ui_egui::agents::Agents;
+    use craft_automation::agents::{AgentLink, AgentSwitch};
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    let mut a = app();
+    a.ui.dialog = Some("options:agents".into());
+    a.agents = Agents::new(AgentLink::new(None, "CADCraft test"), AgentSwitch::fixed(false, true), None);
+    let text = render(&mut a, &ctx);
+    assert!(text.contains("ArtCraft Launcher") && !text.contains("Folder agents can save to"), "{text}");
+    a.agents = Agents::new(AgentLink::new(None, "CADCraft test"), AgentSwitch::fixed(true, false), None);
+    let text = render(&mut a, &ctx);
+    for shown in ["Control Port", "Folder agents can open from", "Folder agents can save to", "is closed"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    assert!(!text.contains("Allow Agent Control"), "the launcher's switch decides: {text}");
 }
