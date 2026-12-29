@@ -145,6 +145,9 @@ impl LineM {
 }
 
 impl Interactive for LineM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty() || self.first.is_some()
+    }
     fn name(&self) -> &'static str {
         "LINE"
     }
@@ -369,6 +372,9 @@ impl PlineM {
 }
 
 impl Interactive for PlineM {
+    fn holds_point(&self) -> bool {
+        !self.verts.is_empty()
+    }
     fn name(&self) -> &'static str {
         "PLINE"
     }

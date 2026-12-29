@@ -462,7 +462,9 @@ impl Session {
         // The sheet is fitted, not the viewport MSPACE may have entered before the first paint: a
         // view set there is written to the viewport's own view, which a first fit must not edit.
         // As DocState::set_model_view_quiet does, take MSPACE out for the fit and put it back.
-        let mspace = self.state_mut()?.mspace.take();
+        let st = self.state_mut()?;
+        st.first_frame_fits.retain(|space| *space != st.space);
+        let mspace = st.mspace.take();
         let px = self.viewport_px;
         let fitted = self.state_mut().map(|st| fit_paper_view(st, px));
         let said = match fitted {

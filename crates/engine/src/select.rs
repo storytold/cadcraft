@@ -273,8 +273,12 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
         if depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
             return false;
         }
-        for a in &ins.attribs {
-            *left = left.saturating_sub(30 * a.text.value.len().max(1));
+        let copies = (ins.rows.max(1) as usize).saturating_mul(ins.cols.max(1) as usize);
+        // Every copy of an array draws the attributes, also one of a missing or an empty block;
+        // one that ATTMODE or a visibility state hides is drawn at none.
+        let attmode = d.header.i64("ATTMODE", 1);
+        for a in ins.attribs.iter().filter(|a| cadcraft_render::attribute_shown(a.invisible, attmode) && !a.modes.hidden) {
+            *left = left.saturating_sub((30 * a.text.value.len().max(1)).saturating_mul(copies));
             if *left == 0 {
                 return true;
             }
@@ -283,7 +287,6 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
         if blk.entities.is_empty() {
             return false;
         }
-        let copies = (ins.rows.max(1) as usize).saturating_mul(ins.cols.max(1) as usize);
         for _ in 0..copies {
             for be in blk.entities.iter() {
                 // At least 1 each, so an array of empty objects ends the count too.
@@ -1217,6 +1220,26 @@ impl TextBoxes {
         single.chain(arrays)
     }
 
+    /// Add `placed`, the boxes of the first copy of the block reference `ins` in drawing
+    /// coordinates, for each of its copies. `to` places the reference in the drawing.
+    fn add_copies(&mut self, ins: &cadcraft_doc::Insert, to: cadcraft_geom::Mat3, mut placed: Vec<Vec<Vec2>>) {
+        let (rows, cols) = ins.array_size();
+        if (rows, cols) == (1, 1) {
+            self.single.append(&mut placed);
+        } else if !placed.is_empty() {
+            // (With no box placed there is none to repeat, only copies to go through.)
+            let step = (to.apply_vec(ins.copy_offset(0, 1)), to.apply_vec(ins.copy_offset(1, 0)));
+            // Copies on top of each other are one.
+            let count = |step: Vec2, n: u32| if step == Vec2::ZERO { 1 } else { n };
+            self.arrays.push(TextArray {
+                bounds: Bounds2::from_points(placed.iter().flatten().copied()),
+                boxes: placed,
+                step,
+                size: (count(step.0, cols), count(step.1, rows)),
+            });
+        }
+    }
+
     fn bytes(&self) -> usize {
         let boxes = |b: &[Vec<Vec2>]| b.iter().map(|o| size_of::<Vec<Vec2>>() + size_of_val(&**o)).sum::<usize>();
         boxes(&self.single) + self.arrays.iter().map(|a| size_of::<TextArray>() + boxes(&a.boxes)).sum::<usize>()
@@ -1397,15 +1420,18 @@ fn reference_text_outlines<'a>(
     let attmode = d.header.i64("ATTMODE", 1);
     let block = d.block(&ins.block);
     let definitions = attribute_definitions(block);
+    let mut attributes: Vec<Vec<Vec2>> = Vec::new();
     for a in &ins.attribs {
         if !work.take() {
-            return;
+            break;
         }
         let shown = attribute_drawn(d, a, &definitions, (layer, outer), attmode, view.frozen());
         if let Some(o) = shown.then(|| attribute_box(d, a)).flatten() {
-            work.out.single.push(o.into_iter().map(|q| to.apply(q)).collect());
+            attributes.push(o.into_iter().map(|q| to.apply(q)).collect());
         }
     }
+    // Every copy of an array shows them, also when the block is missing.
+    work.out.add_copies(ins, to, attributes);
     let Some(blk) = block else { return };
     // The shown text of the block, in block coordinates: its own TEXT and MTEXT, a constant
     // attribute definition's value unless the reference carries an attribute of that tag (then
@@ -1465,21 +1491,7 @@ fn reference_text_outlines<'a>(
             }
             placed.push(o.iter().map(|q| m.apply(*q)).collect::<Vec<Vec2>>());
         }
-        let (rows, cols) = ins.array_size();
-        if (rows, cols) == (1, 1) {
-            work.out.single.append(&mut placed);
-        } else if !placed.is_empty() {
-            // (With no work left there is no box to repeat, only copies to go through.)
-            let step = (to.apply_vec(ins.copy_offset(0, 1)), to.apply_vec(ins.copy_offset(1, 0)));
-            // Copies on top of each other are one.
-            let count = |step: Vec2, n: u32| if step == Vec2::ZERO { 1 } else { n };
-            work.out.arrays.push(TextArray {
-                bounds: Bounds2::from_points(placed.iter().flatten().copied()),
-                boxes: placed,
-                step,
-                size: (count(step.0, cols), count(step.1, rows)),
-            });
-        }
+        work.out.add_copies(ins, to, placed);
     }
     // Every nested reference entered takes one unit of work, so a huge array costs no more than
     // the work left.
@@ -4987,6 +4999,34 @@ mod hit_geom_cache_tests {
         empty.entities.push(Entity::new(Handle(3), polyline(Vec::new())));
         d.blocks.insert("EMPTY".into(), Arc::new(empty));
         assert!(heavy(&d, &placed("EMPTY", 60_000, 60_000)));
+        // Every copy of an array draws the attributes: the reference's label counts in each, also
+        // where the block is light, empty or missing.
+        d.blocks.insert("NONE".into(), Arc::new(Block::new("NONE")));
+        let text = serde_json::json!({"insert": Vec3::ZERO, "height": 1.0, "value": "0123456789"});
+        let attrib: cadcraft_doc::Attrib = serde_json::from_value(serde_json::json!({"tag": "T", "text": text})).unwrap();
+        let labelled = |name: &str, rows: u32, cols: u32| Insert { attribs: vec![attrib.clone()], ..placed(name, rows, cols) };
+        assert!(!heavy(&d, &placed("ORDINARY", 100, 300)), "30,000 copies of a light block weigh 120,000");
+        assert!(!heavy(&d, &labelled("ORDINARY", 1, 1)), "one label");
+        assert!(!heavy(&d, &labelled("ORDINARY", 10, 10)), "a small array of labels");
+        assert!(heavy(&d, &labelled("ORDINARY", 100, 300)), "a label at each of 30,000 copies");
+        assert!(heavy(&d, &labelled("NONE", 100, 300)), "an empty block");
+        assert!(heavy(&d, &labelled("MISSING", 100, 300)), "a missing block");
+        assert!(!heavy(&d, &labelled("MISSING", 1, 1)), "one label of a missing block");
+        // A label that ATTMODE or a visibility state hides is drawn at no copy, so it weighs nothing.
+        let hidden = |name: &str, rows: u32, cols: u32, invisible: bool, modes_hidden: bool| {
+            let mut a = attrib.clone();
+            a.invisible = invisible;
+            a.modes.hidden = modes_hidden;
+            Insert { attribs: vec![a], ..placed(name, rows, cols) }
+        };
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, true, false)), "an invisible label");
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, true)), "a label a visibility state hides");
+        assert!(heavy(&d, &hidden("ORDINARY", 100, 300, false, false)), "a visible label");
+        d.header.set_i64("ATTMODE", 2);
+        assert!(heavy(&d, &hidden("ORDINARY", 100, 300, true, false)), "an invisible label at ATTMODE 2");
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, true)), "hidden whatever ATTMODE says");
+        d.header.set_i64("ATTMODE", 0);
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, false)), "ATTMODE 0 shows no label");
     }
 
     /// A reference to a block too large to keep whole (2,500 rings of 300 points, a wide
