@@ -41,21 +41,23 @@ fn aligned(v: &Viewport, model: &[Vec2], paper: &[Vec2]) -> Result<Viewport> {
             if !apart(*p, *p2) {
                 return Err(other("The two points on the sheet are the same."));
             }
-            // Seen at full size from the first point, with that at the origin: a view centre may be
-            // far from both, and at the scale there was the points may be next to one.
-            v.view_center = *m;
-            let full = Viewport { center: Default::default(), view_height: v.height, ..v.clone() };
-            let (now, want) = (full.model_to_paper(*m2), *p2 - *p);
-            v.view_height = v.height * (now.len() / want.len());
-            let turn = v.view_twist() + want.angle() - now.angle();
+            // Match the model and sheet offsets, with the model mirrored for a view from below.
+            let mut model_delta = *m2 - *m;
+            if v.from_below {
+                model_delta.x = -model_delta.x;
+            }
+            let paper_delta = *p2 - *p;
+            v.view_height = v.height * (model_delta.len() / paper_delta.len());
+            let turn = paper_delta.angle() - model_delta.angle();
             let turn = turn.sin().atan2(turn.cos());
             v.twist = if turn.abs() < 1e-12 { 0.0 } else { turn };
             (*m, *p)
         }
         _ => return Err(bad(CMD, "`model` and `paper` must hold the same number of points: one or two each")),
     };
-    v.view_center = first;
-    v.view_center = first - (v.paper_to_model(to) - first);
+    // Invert the sheet offset with a zero model centre to keep small pans at large coordinates.
+    v.view_center = Vec2::ZERO;
+    v.view_center = first - v.paper_to_model(to);
     let usable = v.view_height.is_finite() && v.view_height > MIN_VIEW && v.scale().is_finite() && v.scale() > 0.0;
     if !usable || !v.view_center.is_finite() || !v.twist.is_finite() {
         return Err(other("The view these points give is too small or too large."));

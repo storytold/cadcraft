@@ -80,11 +80,16 @@ fn one_pair_of_points_pans_and_two_pairs_also_scale_and_turn() {
         assert!(v.model_to_paper(p(300.0, 40.0)).near(p(25.0, 70.0), 1e-9), "{v:?}");
         assert_eq!((v.view_height, v.twist, v.from_below), (before.view_height, before.twist, before.from_below), "one pair only pans");
 
-        s.execute("alignspace", &json!({ "handle": h.hex(), "model": [[300, 40], [1300, 40]], "paper": [[25, 70], [25, 30]] })).unwrap();
+        let pairs = json!({ "handle": h.hex(), "model": [[300, 40], [1300, 40]], "paper": [[25, 70], [25, 30]] });
+        s.execute("alignspace", &pairs).unwrap();
         let v = viewport(&s, h);
         assert!(v.model_to_paper(p(300.0, 40.0)).near(p(25.0, 70.0), 1e-9), "{v:?}");
         assert!(v.model_to_paper(p(1300.0, 40.0)).near(p(25.0, 30.0), 1e-9), "{v:?}");
         assert_eq!((v.center, v.width, v.height, v.from_below), (before.center, before.width, before.height, from_below), "the frame stays");
+        let revision = s.state().unwrap().revision;
+        let again = s.execute("alignspace", &pairs).unwrap();
+        assert_eq!(again["changed"], false, "the same points already meet: {again}");
+        assert_eq!(s.state().unwrap().revision, revision);
     }
 }
 
@@ -96,6 +101,23 @@ fn points_far_from_the_origin_still_meet() {
     let v = viewport(&s, h);
     assert!(v.model_to_paper(a).near(p(20.0, 30.0), 1e-6) && v.model_to_paper(b).near(p(60.0, 60.0), 1e-6), "{v:?}");
     assert_eq!(v.twist, 0.0, "both run the same way, so the view isn't turned");
+}
+
+#[test]
+fn a_small_pan_at_large_model_coordinates_still_aligns_the_points() {
+    let (mut s, [h, _]) = session();
+    let x = 2.0_f64.powi(53);
+    let (a, b) = (p(x, 0.0), p(x + 16_384.0, 0.0));
+    let center = viewport(&s, h).center.xy();
+    let (pa, pb) = (center + p(1.0 / 1024.0, 0.0), center + p(16.0 + 1.0 / 1024.0, 0.0));
+    let pairs = [([a.x, a.y], [pa.x, pa.y]), ([b.x, b.y], [pb.x, pb.y])];
+    for count in [1, 2] {
+        change(&mut s, h, |v| v.view_height = v.height * 1024.0);
+        let (model, paper): (Vec<_>, Vec<_>) = pairs[..count].iter().copied().unzip();
+        s.execute("alignspace", &json!({ "handle": h.hex(), "model": model, "paper": paper })).unwrap();
+        let v = viewport(&s, h);
+        assert!(v.model_to_paper(a).near(pa, 1e-9) && v.model_to_paper(b).near(pb, 1e-9), "{count} pairs: {v:?}");
+    }
 }
 
 /// The scale the viewport had says nothing about the one it gets, however small or large it was.
@@ -123,9 +145,17 @@ fn a_viewport_locked_meanwhile_is_not_left() {
     point(&mut s, 150.0, 50.0);
     point(&mut s, 1200.0, 180.0);
     s.execute("viewport.set", &json!({ "handle": right.hex(), "locked": true })).unwrap();
-    let _ = s.input(Input::Enter);
+    let (was, revision) = (viewport(&s, right), s.state().unwrap().revision);
+    let locked = format!("Viewport {} is locked", right.hex());
     let inside = |s: &Session| s.state().unwrap().active_viewport().map(|(h, _)| h);
-    assert_eq!(inside(&s), Some(right));
+    for input in [Input::Enter, Input::Point(p(1400.0, 180.0))] {
+        let mark = s.log_mark();
+        s.input(input).unwrap();
+        assert!(s.log_since(mark).iter().any(|m| m.starts_with(&locked)), "{:?}", s.log_since(mark));
+        assert_eq!(inside(&s), Some(right));
+        assert_eq!(viewport(&s, right), was);
+        assert_eq!(s.state().unwrap().revision, revision);
+    }
     s.cancel();
     assert_eq!(inside(&s), Some(left), "where the command started");
 }
@@ -193,15 +223,25 @@ fn a_command_started_in_a_viewport_ends_in_it() {
 fn a_locked_viewport_keeps_its_view_and_another_can_be_chosen() {
     let (mut s, [left, right]) = session();
     s.execute("viewport.set", &json!({ "handle": left.hex(), "locked": true })).unwrap();
-    let was = viewport(&s, left);
+    let (was, revision) = (viewport(&s, left), s.state().unwrap().revision);
+    let locked = format!("Viewport {} is locked", left.hex());
     let e = s.execute("alignspace", &json!({ "handle": left.hex(), "model": [[0, 0]], "paper": [[50, 50]] })).unwrap_err();
-    assert!(e.to_string().contains("locked"), "{e}");
+    assert!(e.to_string().contains(&locked), "{e}");
     assert_eq!(viewport(&s, left), was);
+    assert_eq!(s.state().unwrap().revision, revision);
 
     s.execute("mspace", &json!({ "handle": left.hex() })).unwrap();
+    let revision = s.state().unwrap().revision;
+    let mark = s.log_mark();
     starts(&mut s);
+    assert!(s.log_since(mark).iter().any(|m| m.starts_with(&locked)), "{:?}", s.log_since(mark));
     assert!(asked(&s).contains("Select viewport"), "{}", asked(&s));
-    assert!(s.input(Input::Point(p(50.0, 50.0))).is_err() || asked(&s).contains("Select viewport"));
+    let mark = s.log_mark();
+    s.input(Input::Point(p(50.0, 50.0))).unwrap();
+    assert!(s.log_since(mark).iter().any(|m| m.starts_with(&locked)), "{:?}", s.log_since(mark));
+    assert!(asked(&s).contains("Select viewport"), "{}", asked(&s));
+    assert_eq!(viewport(&s, left), was);
+    assert_eq!(s.state().unwrap().revision, revision);
     point(&mut s, 150.0, 50.0);
     assert_eq!(s.state().unwrap().active_viewport().map(|(h, _)| h), Some(right));
 }
