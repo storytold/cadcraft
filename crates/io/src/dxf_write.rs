@@ -442,6 +442,9 @@ pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
 
 /// The notes of [`dwg_notes`] on the linetypes, extended data texts and tables a DWG of `version` cuts.
 fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
+    // Of the drawing the file is written from, as in [`dwg_bridge`].
+    let renamed = block_names::apart(d);
+    let d = renamed.as_ref().unwrap_or(d);
     let max = DWG_MAX_LINETYPE_ELEMENTS;
     let short_texts = version < Version::R2007;
     let long_linetypes = d.linetypes.iter().any(|l| l.pattern.len() > max);
