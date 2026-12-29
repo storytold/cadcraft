@@ -724,15 +724,16 @@ impl Remembered {
 enum Output<'a> {
     /// The app writes it: Save As for a drawing file, an export for an image.
     AppSave,
-    /// The app sends the drawing (`document.bytes`) and this process writes `file`. Save As would
+    /// The app sends a drawing snapshot (`document.bytes`) and this process writes `file`. Save As would
     /// give the open drawing the copy's name, and EXPORT writes the block while the Block Editor is
     /// open.
     Copy { file: &'a Path, format: &'static str },
 }
 
 /// `run --connect`: the same drawings and steps, sent to the running app's control channel on one
-/// connection ([`App`]). Script files are read, drawings checked to be readable and every path
-/// resolved before the first request, so a bad argument changes nothing in the open drawing.
+/// connection ([`App`]). Before the first request, script files are read, drawing files are
+/// checked to be readable, and drawing and output paths are made absolute. The app resolves paths
+/// inside scripts and command parameters when those steps run.
 fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Streams) -> Result {
     let mut opens: Vec<(String, &'static str, Value)> = Vec::new();
     for d in &a.drawings {

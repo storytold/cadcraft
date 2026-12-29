@@ -205,11 +205,12 @@ impl Background {
 /// drawing is used. --script, --script-file and --cmd steps run in the order given, and each
 /// --cmd prints its JSON result on one line (JSON lines); a command with no result prints nothing.
 /// --commands FILE runs a JSON array of {"command": "...", "params": {...}} entries in order like
-/// --cmd steps; it cannot be combined with --script, --script-file or --cmd, and paths inside its
-/// params are relative to the current working directory (not the JSON file's folder). Unlike --cmd,
-/// it trims leading and trailing whitespace from each "command"; an empty or whitespace-only ID is
-/// still a usage error (exit 2). The file is UTF-8, or UTF-16 with a byte-order mark (as Windows
-/// PowerShell 5.1 writes with `>`), and is limited to 16 MiB.
+/// --cmd steps. It cannot be combined with --script, --script-file or --cmd. Relative paths in
+/// params resolve in the CLI's working directory in a headless run and in the app's working
+/// directory with --connect. Unlike --cmd, it trims leading and trailing whitespace from each
+/// "command". An empty or whitespace-only ID is still a usage error (exit 2). The file is UTF-8,
+/// or UTF-16 with a byte-order mark (as Windows PowerShell 5.1 writes with `>`), and is limited
+/// to 16 MiB.
 /// With --commands, --params-file F.json loads a JSON object of template parameters (also UTF-8 or
 /// UTF-16 with a byte-order mark, at most 16 MiB) and repeatable --param K=V adds or overrides them
 /// (a valid JSON value, otherwise a string); both require --commands. In an entry's params, a
@@ -249,12 +250,14 @@ impl Background {
   FILE opens in the app and --metric starts a new metric drawing there; without either, the
   steps act on the drawing the app has open. --save is the app's Save As: the drawing takes
   the new name (not that of an image). --export writes a copy and the drawing keeps its name.
+  A DXF, DWG or DWT export refreshes room labels in the copy only.
   The app doesn't report block changes not saved by BSAVE or an open reference edit, so run
   BSAVE or REFCLOSE first: the notes and the refusal described above for a drawing file are
   headless only (--save is still refused during a reference edit).
-  Before anything is sent, paths are made absolute, script files are read and drawing files
-  are checked to be readable. A --script's output goes to stderr, as headless, and so does
-  what the app says a file left out.
+  Before anything is sent, FILE, --save and --export paths are made absolute, script files are
+  read and drawing files are checked to be readable. The app resolves relative paths inside
+  scripts and inside --cmd and --commands params in its own working directory.
+  A --script's output goes to stderr, as headless, and so does what the app says a file left out.
   A run keeps to one connection: if the app restarts part-way, the run stops there (exit 1)
   instead of sending the remaining steps to the new session.
   {last} is checked against the id of the drawing the app has open (ui.inspect's uid): if a
@@ -264,6 +267,9 @@ impl Background {
   --sample, --window, --view and --background are headless only.
 
 --commands templates:
+  Relative paths in params resolve in the CLI's working directory in a headless run and in
+  the app's working directory with --connect, whether written in the template or supplied as
+  parameter values.
   --params-file F.json is a JSON object of parameters; --param K=V parses K's value as JSON when
   valid, otherwise keeps it as a string, and overrides the file on the same key. Both need
   --commands.

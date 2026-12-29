@@ -514,7 +514,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo(),
         CommandSpec::new("document.bytes", "Drawing as bytes", run_bytes)
-            .params("{format?: dxf, version?: 2000…2018, binary?: bool, portableFonts?: bool} → {data: base64, warnings?: what an image draws short of the drawing}")
+            .params("{format?: dxf, version?: 2000…2018, binary?: bool, portableFonts?: bool} → {data: base64, warnings?: room label or format notes}")
             .noundo(),
         CommandSpec::new("script", "Run Script...", run_script)
             .menu(&["Tools", "Run Script..."])
@@ -1445,27 +1445,37 @@ fn run_cycle(s: &mut Session, forward: bool) -> Result<Value> {
     Ok(json!({ "index": i }))
 }
 
+fn bytes_name(p: &Value) -> String {
+    let fmt = str_param(p, "format").unwrap_or("dxf");
+    format!("drawing.{fmt}")
+}
+
+/// Whether `document.bytes` serializes a drawing snapshot.
+pub(crate) fn bytes_for_drawing(p: &Value) -> bool {
+    is_drawing_file(bytes_name(p))
+}
+
 fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_background("document.bytes", p)?;
-    let fmt = str_param(p, "format").unwrap_or("dxf");
     let opts = save_options("document.bytes", p)?;
-    let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
-    let lost = host_dwg_lost(s, version);
-    let name = format!("drawing.{fmt}");
-    // A drawing file is the drawing outside the Block Editor; an image is what is shown.
-    refresh_output(s, &name)?;
-    let state = s.state()?;
-    let d = if is_drawing_file(&name) { state.drawing().clone() } else { state.shown_drawing() };
+    let name = bytes_name(p);
+    let version = opts.version.unwrap_or_else(|| drawing_version(s, &name));
+    // Refresh the host snapshot for a drawing file. Images still render what is shown.
+    let (d, label_notes) = if is_drawing_file(&name) {
+        drawing_for_output(s)?
+    } else {
+        update_room_labels(s)?;
+        (s.state()?.shown_drawing(), Vec::new())
+    };
     let (bytes, notes) = write_bytes(&d, "document.bytes", &name, &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);
-    if drops_unknown(format!("drawing.{fmt}")) {
-        report_not_saved(s, &mut r, &lost);
-        let notes = s.try_state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
-        report_dwg_notes(s, &mut r, notes);
-    } else if is_dxf_file(format!("drawing.{fmt}")) {
-        let lost = host_dxf_lost(s, version);
-        report_lost(s, &mut r, "drawing.dxf", version, &lost);
+    report_notes(s, &mut r, label_notes);
+    if drops_unknown(&name) {
+        report_not_saved(s, &mut r, &not_saved_as(&d, version));
+        report_dwg_notes(s, &mut r, dwg_notes(&d));
+    } else if is_dxf_file(&name) {
+        report_lost(s, &mut r, "drawing.dxf", version, &dxf_lost(&d, version));
     }
     Ok(r)
 }

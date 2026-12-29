@@ -116,7 +116,9 @@ DXF bytes through `engine.execute` (one request per line):
 
 The `open` example assumes the app was started from the repository root; otherwise use a path
 to an existing drawing accessible to the app. `document.bytes` defaults to DXF and returns
-base64-encoded bytes in the result's `data` field. The `command` alias can be used identically:
+base64-encoded bytes in the result's `data` field. For drawing formats (DXF, DWG and DWT),
+it refreshes room labels in the serialized copy only and includes any room label warnings in
+`warnings`. The `command` alias can be used identically:
 
 ```json
 {"id":6,"method":"command","params":{"command":"document.bytes","params":{}}}

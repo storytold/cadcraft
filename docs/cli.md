@@ -16,7 +16,7 @@ scripts and the JSON command forms in [customization.md](customization.md).
 | Exit codes | `0` success, `1` the command failed (including a file it could not read, such as a missing input drawing, `--script-file` or `--commands` file), `2` usage error. |
 | Streams | Results on stdout. `info` and `commands` print pretty JSON, or one line with `--compact`; `run` prints one JSON line per `--cmd` or `--commands` entry result (JSON lines); a command with no result (JSON `null`) prints no line. Errors (`error: …`), warnings and `wrote …` lines on stderr. `mcp` speaks MCP on stdout and writes nothing else there. |
 | Usage errors | An unknown or repeated flag, a missing or malformed value (`--window`, `--view`, `--cmd` JSON, `--param` `K=V`, a sample name), flags that conflict (`--window` with `--view`) or that need another (`run --window` without `--export`, `--param` / `--params-file` without `--commands`) stop before any work, with exit 2. `--script`, `--script-file`, `--cmd`, `--param` and `run`'s files repeat and run in command-line order; the last `--param` for a key wins. Static `--commands` template validation also exits 2 before opening any drawing (see below). |
-| `--commands` files | `run --commands F.json` runs a JSON array of `{"command": "...", "params": {...}}` entries in order like `--cmd` steps. It conflicts with `--script`, `--script-file`, `--cmd` and another `--commands`. `params` defaults to `{}` and must be an object; paths inside it resolve against the current working directory, not the file's folder. `command` is trimmed, and an empty or whitespace-only ID is a usage error. The file may be UTF-8 (an optional BOM is dropped) or UTF-16 with a little- or big-endian BOM (as Windows PowerShell 5.1 `>` and `Out-File` write), and may be at most 16 MiB. Every entry is validated before any drawing opens or `--save`/`--export` writes. A file that cannot be read exits 1; malformed content or an over-limit file exits 2. |
+| `--commands` files | `run --commands F.json` runs a JSON array of `{"command": "...", "params": {...}}` entries in order like `--cmd` steps. It conflicts with `--script`, `--script-file`, `--cmd` and another `--commands`. `params` defaults to `{}` and must be an object; relative paths in `params` resolve in the CLI's working directory in a headless run and in the app's working directory with `--connect`. `command` is trimmed, and an empty or whitespace-only ID is a usage error. The file may be UTF-8 (an optional BOM is dropped) or UTF-16 with a little- or big-endian BOM (as Windows PowerShell 5.1 `>` and `Out-File` write), and may be at most 16 MiB. Every entry is validated before any drawing opens or `--save`/`--export` writes. A file that cannot be read exits 1; malformed content or an over-limit file exits 2. |
 | Outputs that replace an input | `convert IN OUT` and `run FILE… --save OUT` / `--export OUT` refuse an OUT that is the same file as an input (any spelling or symlink of it): usage error, exit 2, nothing opened or written. `--in-place` allows it for drawings, never for the `--commands` or `--params-file` input (those are always refused). A save a script or `--cmd` runs is the engine's. |
 | Values starting with `-` | Written with `=`: `--window=-10,-10,10,10`, `--export=-plan.png`. |
 | SVG background | `--background white\|transparent` (and `PLOT` / `EXPORT`'s `background` option) controls the SVG page background only. `transparent` omits the full-page white rectangle; opaque drawing entities such as `WIPEOUT` still paint white as before. |
@@ -43,15 +43,17 @@ as `mcp --connect` sends it: a file is `app.open`, `--metric` is `new {"metric":
 `engine.execute`, and `--save` is `app.save` (the app's Save As: the drawing takes the new name, but
 not that of an image). `--export` writes a copy and the drawing keeps its name: `app.save` for an
 image; for a drawing file, `document.bytes`, whose reply `run` writes to the file itself (a reply holds
-at most 256 MiB, about 190 MiB of drawing). To save the open drawing to its own file, use `--save`.
+at most 256 MiB, about 190 MiB of drawing). DXF, DWG and DWT exports refresh room labels in the
+copy only. To save the open drawing to its own file, use `--save`.
 With the Block Editor open, a drawing file holds the drawing and an image shows the block, as headless.
 The app doesn't report changes BSAVE hasn't saved or a reference edit that is still open, so unlike
 headless, `run` can't warn that a drawing file leaves the first out, nor refuse an `--export` during
 the second: run BSAVE or REFCLOSE first.
 Without a file or `--metric` the steps act on the drawing the app has open. Before the first
-request, paths are made absolute, script files are read, a `--commands` file and its parameters are
-checked, drawing files are checked to be readable regular files, `--save` and `--export` must name a
-file type that can be written, and the values of `run`'s own options are checked. The app checks a
+request, paths given as drawing arguments or to `--save` or `--export` are made absolute. Script
+files are read, a `--commands` file and its parameters are checked, drawing files are checked to be
+readable regular files, `--save` and `--export` must name a file type that can be written, and the
+values of `run`'s own options are checked. The app checks a
 command's parameters when that command runs, after the steps before it. The first refused or unanswered request
 stops the run (exit 1, naming the step). A script's command-line output goes to stderr, as headless. So does
 what the app's replies say a file left out: the notes from reading a drawing, and after a save
@@ -113,9 +115,10 @@ path or convert it with `wslpath -w`.
 `run --commands F.json` runs a JSON array of `{"command": "...", "params": {...}}` entries in order
 (see [customization.md](customization.md) for command JSON forms). A template entry may use only
 the keys `command`, `params`, `as` and `append_to`; `params` defaults to `{}` and must be a JSON
-object. Paths inside `params` are still relative to the current working directory (with `--connect`
-the app runs the entries and resolves them in its own folder: see above). Plain command arrays
-without template syntax behave as before, and `{last}` keeps its existing meaning.
+object. Relative paths in `params`, whether written in the template or supplied as parameter
+values, resolve in the CLI's working directory in a headless run. With `--connect`, the CLI sends
+those paths unchanged and the app resolves them in its own working directory. Plain command
+arrays without template syntax behave as before, and `{last}` keeps its existing meaning.
 
 ### Parameters
 
