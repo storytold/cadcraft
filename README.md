@@ -611,3 +611,21 @@ Forks and modified versions must remove them.
 </p>
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. Drag a panel header to a target edge or another header. Its context menu offers Float panel, Move to group, and Close panel. Existing panel toggles reopen panels at their saved location; Reset Panel Layout restores the app layout. Floating panels remain inside the current app window.
+
+## Known issues / ملاحظات معروفة
+
+Some issues have appeared in the following areas:
+
+- Selection, including multi-selection and Shift unselection (deselecting with Shift)
+- Hatch menus and options
+- Font choices in the toolbar
+
+Fixes are in progress, and a corrected version will be published after trial.
+
+ظهرت بعض المشكلات في المجالات التالية:
+
+- التحديد، بما في ذلك التحديد المتعدد وإلغاء التحديد باستخدام مفتاح Shift
+- قوائم وخيارات التظليل (Hatch)
+- اختيارات الخطوط في شريط الأدوات
+
+الإصلاحات جارية، وسيتم نشر نسخة مصححة بعد التجربة.
