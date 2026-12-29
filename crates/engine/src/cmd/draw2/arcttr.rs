@@ -199,13 +199,17 @@ fn between(a: Pick, b: Pick, r: f64) -> Option<Vec<Circle>> {
     let center = match (a.0, b.0) {
         (TanObj::Line(l), TanObj::Line(k)) => {
             let turned = (l.b - l.a).normalized().cross((k.b - k.a).normalized()).abs();
-            if turned > (rounding(&[l.a, l.b, k.a, k.b]) / l.len().min(k.len())).max(1e-9) {
+            // Each line turns as far as its own ends are rounded: a short one more than a long one.
+            let bound = rounding(&[l.a, l.b]) / l.len() + rounding(&[k.a, k.b]) / k.len();
+            if turned > bound.max(1e-9) {
                 return None;
             }
             l.project(m).lerp(k.project(m), 0.5)
         }
         (TanObj::Circle(x), TanObj::Circle(y)) if x.center.near(y.center, (1e-9 * x.radius.max(y.radius)).max(rounding(&[x.center, y.center]))) => {
-            x.center + (m - x.center).normalized() * ((x.radius + y.radius) / 2.0)
+            // Picks on opposite sides can have the center midway: then the first pick says where.
+            let way = [m, a.1].into_iter().map(|p| (p - x.center).normalized()).find(|d| d.len() > 0.5);
+            x.center + way.unwrap_or(Vec2::new(1.0, 0.0)) * ((x.radius + y.radius) / 2.0)
         }
         _ => return None,
     };

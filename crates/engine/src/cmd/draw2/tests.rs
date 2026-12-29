@@ -427,7 +427,25 @@ fn arc_ttr_fills_the_gap_of_a_slot() {
         s.execute("arc.ttr", &with(&p, "side", json!(side))).unwrap();
         let arc = as_arc(&last(&s));
         assert!(arc.center.near(Vec2::new(0.0, 25.0), 1e-9) && arc.mid_point().near(Vec2::new(x, 25.0), 1e-9), "{arc:?}");
+        let mut ends = [arc.start_point(), arc.end_point()];
+        ends.sort_by(|p, q| p.y.total_cmp(&q.y));
+        assert!(ends[0].near(Vec2::new(0.0, 20.0), 1e-9) && ends[1].near(Vec2::new(0.0, 30.0), 1e-9), "{ends:?}");
+        assert!((arc.sweep() - std::f64::consts::PI).abs() < 1e-9, "{arc:?}");
     }
+    // Points given on opposite sides, with the common center midway between them.
+    s.execute("arc.ttr", &json!({"h1": inner, "p1": [25, 0], "h2": outer, "p2": [-25, 0], "radius": 5})).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(25.0, 0.0), 1e-9), "{arc:?}");
+}
+
+#[test]
+fn arc_ttr_of_a_long_and_a_very_short_line_is_no_slot() {
+    let mut s = Session::new();
+    let long = line_h(&mut s, json!([[0, 0], [1e9, 0]]));
+    let short = line_h(&mut s, json!([[0, 0], [0, 1e-6]]));
+    s.execute("arc.ttr", &json!({"h1": long, "p1": [1, 0], "h2": short, "p2": [0, 1e-6], "radius": 1})).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(1.0, 1.0), 1e-6) && arc.radius == 1.0, "{arc:?}");
 }
 
 #[test]
