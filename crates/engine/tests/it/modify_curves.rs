@@ -701,6 +701,32 @@ fn trim_cuts_a_spline_at_the_far_ends_of_two_arcs_that_run_on_into_each_other() 
     }
 }
 
+/// An arc that is a circle but for a very small opening is cut at both sides of the opening: it
+/// does not run on into itself. A closed spline keeps the piece in the opening, also in Quick mode.
+#[test]
+fn trim_cuts_a_spline_at_the_ends_of_an_arc_that_almost_closes() {
+    let on = |rad: f64| Vec2::new(5.0, 0.0).rotate(rad);
+    let whole = round_spline();
+    let half = Spline {
+        control: whole.control[..5].to_vec(),
+        weights: whole.weights[..5].to_vec(),
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+        closed: false,
+        ..whole.clone()
+    };
+    // The middle of the opening: between two samples, and at a knot.
+    for middle in [1.8, std::f64::consts::FRAC_PI_2] {
+        let arc = cadcraft_doc::Arc { center: Vec2::ZERO.to3(0.0), radius: 5.0, start: middle + 5e-9, end: middle - 5e-9 + std::f64::consts::TAU };
+        let arc = [EntityKind::Arc(arc)];
+        let at = (on(middle).x, on(middle).y);
+        for quick in [false, true] {
+            assert_ends(&trim_along(&whole, &arc, on(4.0), 0.0, quick), &[at, at]);
+            assert_ends(&trim_along(&half, &arc, on(0.5), 0.0, quick), &[(-5.0, 0.0), at]);
+            assert_ends(&trim_along(&half, &arc, on(2.8), 0.0, quick), &[at, (5.0, 0.0)]);
+        }
+    }
+}
+
 /// A closed spline that starts at an end of the edge, on a stretch that runs on past it.
 #[test]
 fn trim_cuts_a_closed_spline_that_starts_at_the_end_of_an_edge() {
@@ -741,6 +767,27 @@ fn trim_finds_no_cut_where_a_straight_spline_meets_the_end_of_an_edge_in_line() 
     let sp = s.add_entity(EntityKind::Spline(straight)).unwrap().hex();
     let e = s.execute("trim", &json!({ "handle": sp, "pick": [1, 0] })).unwrap_err().to_string();
     assert!(e.contains("does not intersect"), "{e}");
+}
+
+/// A straight spline in line with an edge that comes to its end and turns back there is not cut:
+/// from outside it does not intersect the edge, and from inside it lies along it. One that passes
+/// the end is cut there, also when a sample is exactly at the end.
+#[test]
+fn trim_does_not_cut_a_straight_spline_that_turns_back_at_the_end_of_an_edge() {
+    for turn in [0.0, 0.3] {
+        let straight = |x: [f64; 3]| Spline::from_control(x.map(|x| Vec2::new(x, 0.0).rotate(turn)).to_vec(), 2);
+        let line = edge(&[(0.0, 0.0), (10.0, 0.0)], turn);
+        for (x, pick, answer) in [([-1.0, 1.0, -1.0], -0.5, "does not intersect"), ([1.0, -1.0, 1.0], 0.5, "lies along a cutting edge")] {
+            let mut s = Session::new();
+            s.add_entity(line.clone()).unwrap();
+            let sp = s.add_entity(EntityKind::Spline(straight(x))).unwrap().hex();
+            let pick = Vec2::new(pick, 0.0).rotate(turn);
+            let e = s.execute("trim", &json!({ "handle": sp, "pick": [pick.x, pick.y] })).unwrap_err().to_string();
+            assert!(e.contains(answer), "{x:?}: {e}");
+        }
+        let left = trim_along(&straight([-2.0, 0.0, 2.0]), &[line], Vec2::new(-1.0, 0.0).rotate(turn), turn, false);
+        assert_ends(&left, &[(0.0, 0.0), (2.0, 0.0)]);
+    }
 }
 
 #[test]

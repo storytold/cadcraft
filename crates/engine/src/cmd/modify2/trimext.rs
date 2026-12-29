@@ -112,9 +112,11 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
         if sp.closed && !whole && cut_at_seam(&rests) && on_segment(c, eval(lo)) {
             found.extend([lo, hi]);
         }
-        for (t, end) in edge_ends(&eval, ts, &rests, c) {
+        // Compared with the crossings only: the two ends of an arc that almost closes are close, too.
+        let crossings = found.len();
+        for (t, end) in edge_ends(&eval, ts, &rests, size, c) {
             let p = eval(t);
-            let known = found.iter().any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
+            let known = found.iter().take(crossings).any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
             // Another edge can run on from there, such as the next segment of a polyline.
             if !known && !cut.iter().any(|next| runs_on(c, end, next, size)) {
                 found.push(t);
@@ -132,31 +134,44 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
     (out, along)
 }
 
-/// Where the curve reaches an end of the cutting segment `c` within a stretch along its line or
-/// circle: the parameter, and which end it is, as in [`past_end`] (#5386).
-fn edge_ends(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], rests: &[Rest], c: &Segment) -> Vec<(f64, bool)> {
+/// Where the curve passes an end of the cutting segment `c` within a stretch along its line or
+/// circle: the parameter, and which end it is, as in [`past_end`] (#5386). One that only comes to
+/// the end, within rounding of `size`, and turns back does not pass it.
+fn edge_ends(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], rests: &[Rest], size: f64, c: &Segment) -> Vec<(f64, bool)> {
     let mut out = Vec::new();
+    let tol = match c {
+        Segment::Line(_) => 1e-9 * size,
+        Segment::Arc { arc, .. } => 1e-9 * size / arc.radius,
+    };
     for r in rests.iter().filter(|r| !r.spot) {
         let run = ts.iter().copied().filter(|t| (r.from..=r.to).contains(t)).map(|t| (t, eval(t))).collect::<Vec<_>>();
-        for ((a, p), (b, q)) in run.iter().zip(run.iter().skip(1)) {
-            for end in [false, true] {
-                let (fa, fb) = (past_end(c, end, *p), past_end(c, end, *q));
+        for end in [false, true] {
+            let past: Vec<f64> = run.iter().map(|(_, p)| past_end(c, end, *p)).collect();
+            for (i, (((a, _), (b, _)), (fa, fb))) in run.iter().zip(run.iter().skip(1)).zip(past.iter().zip(past.iter().skip(1))).enumerate() {
                 // On a circle the sign also changes across from the end: that is no end.
                 let across = matches!(c, Segment::Arc { .. }) && (fa - fb).abs() >= std::f64::consts::PI;
-                if (fa > 0.0) == (fb > 0.0) || across {
+                if (*fa > 0.0) == (*fb > 0.0) || across {
+                    continue;
+                }
+                // The samples nearest to these two that are clear of the end.
+                let (before, after) = past.split_at(i + 1);
+                let clear = |f: &&f64| f.abs() > tol;
+                if let (Some(f), Some(g)) = (before.iter().rev().find(clear), after.iter().find(clear))
+                    && (*f > 0.0) == (*g > 0.0)
+                {
                     continue;
                 }
                 let (mut a, mut b) = (*a, *b);
                 for _ in 0..80 {
                     let m = (a + b) / 2.0;
-                    if (past_end(c, end, eval(m)) > 0.0) == (fa > 0.0) {
+                    if (past_end(c, end, eval(m)) > 0.0) == (*fa > 0.0) {
                         a = m;
                     } else {
                         b = m;
                     }
                 }
                 // The side still on the segment.
-                out.push((if fa > 0.0 { b } else { a }, end));
+                out.push((if *fa > 0.0 { b } else { a }, end));
             }
         }
     }
@@ -173,7 +188,12 @@ fn runs_on(c: &Segment, end: bool, next: &Segment, size: f64) -> bool {
     if len <= gap {
         return false;
     }
-    let d = (1e-7 * size).min(len / 2.0);
+    // Not across the opening of an arc that is almost a circle, which would lead back onto the arc.
+    let opening = |s: &Segment| match s {
+        Segment::Arc { arc, .. } if arc.sweep() < TAU - 1e-9 => (TAU - arc.sweep()) * arc.radius,
+        _ => f64::INFINITY,
+    };
+    let d = (1e-7 * size).min(len / 2.0).min(opening(c) / 2.0).min(opening(next) / 2.0);
     // The end, the point `d` past it and how far past an end of `next` still counts as on it.
     let (at, ahead, slack) = match (c, next) {
         (Segment::Line(l), Segment::Line(_)) => {
