@@ -14,12 +14,12 @@
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-/// Monotonic counter making temporary names unique within this process without a RNG dependency.
-static SEQ: AtomicU64 = AtomicU64::new(0);
+use craft_atomic::{AtomicFs, RealFs, RenameRetry};
 
 /// Locks held from destination metadata inspection through rename, so concurrent writes cannot
 /// combine permissions from one version of a path with the group of another.
@@ -56,13 +56,32 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let path = resolved.as_deref().unwrap_or(path);
     let lock = path_lock(path);
     let _guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let permissions = match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Some(meta.permissions()),
-        Ok(_) => None,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
+    let result = match std::fs::symlink_metadata(path) {
+        // Unix allows replacing a file its owner cannot write in a writable folder. The shared
+        // writer checks for write access to the file itself, so keep the rename-only path here.
+        #[cfg(unix)]
+        Ok(old) if old.is_file() && old.mode() & 0o200 == 0 => write_atomic_with_locked(path, Some(old.permissions()), |file| file.write_all(bytes)),
+        // craft-atomic adopts the group when the mode grants it access. Keep it on
+        // private drawings too, so a later chmod still grants access to the same group.
+        #[cfg(unix)]
+        Ok(old) if old.is_file() && old.mode() & 0o070 == 0 => craft_atomic::atomic_write_with(path, |file| {
+            if file.metadata()?.gid() != old.gid() {
+                let _ = RealFs.set_group(file, old.gid());
+            }
+            file.write_all(bytes)
+        }),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => craft_atomic::atomic_write(path, bytes),
     };
-    write_atomic_with_locked(path, permissions, |file| file.write_all(bytes))
+    // Our callers treat an error as “the old file is still there”. A failed directory
+    // flush comes after the rename and must not trigger a retry or a second backup.
+    match result {
+        Err(e) if craft_atomic::written_but_not_flushed(&e) => {
+            log::warn!("{e}");
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// The topmost folder missing above `path`: what [`write_atomic_making_folders`] will create.
@@ -107,6 +126,9 @@ pub fn write_atomic_with_permissions(
     write_atomic_with_locked(path, permissions, fill)
 }
 
+// Backups and private autosaves must replace a link itself and take the caller's
+// permissions from creation. craft-atomic's regular replacement follows links and
+// restores the old mode after the callback, which could widen a private backup.
 fn write_atomic_with_locked(path: &Path, permissions: Option<Permissions>, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     let (mut file, tmp) = create_temp(&dir, permissions.as_ref())?;
@@ -118,14 +140,14 @@ fn write_atomic_with_locked(path: &Path, permissions: Option<Permissions>, fill:
         }
         fill(&mut file)?;
         file.flush()?;
-        file.sync_all()
+        craft_atomic::sync_file(&file)
     })();
     if let Err(e) = write {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
     drop(file);
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    if let Err(e) = craft_atomic::retry_rename(RenameRetry::platform(), || std::fs::rename(&tmp, path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -138,10 +160,10 @@ fn write_atomic_with_locked(path: &Path, permissions: Option<Permissions>, fill:
 /// (the user is not a member of it), the group bits are dropped rather than handed to another group.
 #[cfg(unix)]
 fn keep_group(file: &File, path: &Path, permissions: Permissions) -> Permissions {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+    use std::os::unix::fs::PermissionsExt;
     let Ok(old) = std::fs::symlink_metadata(path) else { return permissions };
     // A file already in the old group needs no change (and a restrictive syscall policy may refuse a no-op fchown).
-    if !old.is_file() || file.metadata().is_ok_and(|m| m.gid() == old.gid()) || fchown(file, None, Some(old.gid())).is_ok() {
+    if !old.is_file() || file.metadata().is_ok_and(|m| m.gid() == old.gid()) || RealFs.set_group(file, old.gid()).is_ok() {
         return permissions;
     }
     Permissions::from_mode(permissions.mode() & !0o070)
@@ -151,12 +173,7 @@ fn keep_group(file: &File, path: &Path, permissions: Permissions) -> Permissions
 /// rename in the directory, not in the file). Best effort: some file systems (network shares)
 /// refuse to sync a directory, and the file itself is already on disk.
 fn sync_dir(dir: &Path) {
-    #[cfg(unix)]
-    if let Ok(d) = File::open(dir) {
-        let _ = d.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
+    let _ = RealFs.sync_dir(dir);
 }
 
 /// Resolve `path` when it is a symlink, or return `None` if it is not one.
@@ -197,15 +214,11 @@ fn finish_target(current: &Path) -> io::Result<Option<PathBuf>> {
 /// Create a fresh, exclusively-owned temporary file inside `dir`, returning its handle and path.
 ///
 /// `create_new(true)` opens with `O_CREAT | O_EXCL`, which refuses to follow or reuse an existing
-/// entry (including a symlink), closing the plant-a-symlink race. Names are unpredictable enough to
-/// avoid collisions in practice, and genuine collisions are retried with a new name.
+/// entry (including a symlink), closing the plant-a-symlink race. Collisions are retried with a new name.
 fn create_temp(dir: &Path, permissions: Option<&Permissions>) -> io::Result<(File, PathBuf)> {
-    let pid = std::process::id();
     let mut last_err = None;
     for _ in 0..MAX_TRIES {
-        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-        let tmp = dir.join(format!(".cadcraft-tmp-{pid}-{seq}-{nanos}"));
+        let tmp = dir.join(craft_atomic::temp_name("cadcraft"));
         match create_exclusive(&tmp, permissions) {
             Ok(file) => return Ok((file, tmp)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -236,6 +249,9 @@ fn create_exclusive(path: &Path, permissions: Option<&Permissions>) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
 
     #[test]
     fn creates_missing_parent_directories() {
@@ -270,10 +286,48 @@ mod tests {
         write_atomic(&dest, b"new bytes").unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"new bytes");
         // No temporary files left behind.
-        let leftovers: Vec<_> =
-            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(".cadcraft-tmp")).collect();
+        let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n != "out.bin").collect();
         assert!(leftovers.is_empty(), "left temp files: {leftovers:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn saving_over_a_drawing_keeps_its_creation_date() {
+        #[cfg(target_os = "macos")]
+        use std::os::macos::fs::FileTimesExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::FileTimesExt;
+
+        let dir = std::env::temp_dir().join(format!("cadcraft-aw-date-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("drawing.dxf");
+        let file = File::create(&path).unwrap();
+        let yesterday = std::time::SystemTime::now() - std::time::Duration::from_secs(86400);
+        file.set_times(std::fs::FileTimes::new().set_created(yesterday)).unwrap();
+        let created = file.metadata().unwrap().created().unwrap();
+        drop(file);
+        write_atomic(&path, b"saved").unwrap();
+        let after = std::fs::metadata(&path).unwrap().created().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(after, created);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streamed_replacement_keeps_its_own_mode_and_leaves_the_link_target_alone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("cadcraft-aw-bak-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("drawing.bak");
+        let target = dir.join("other");
+        std::fs::write(&target, b"untouched").unwrap();
+        symlink(&target, &path).unwrap();
+        write_atomic_with_permissions(&path, || Ok(Some(Permissions::from_mode(0o600))), |file| file.write_all(b"backup")).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"untouched");
+        assert_eq!(std::fs::read(&path).unwrap(), b"backup");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A write into a folder whose entries can be listed syncs that folder without failing, and
@@ -312,6 +366,15 @@ mod tests {
         write_atomic(&dest, b"new").unwrap();
         let got = std::fs::metadata(&dest).unwrap();
         assert_eq!((got.gid(), got.mode() & 0o777), (want.gid(), 0o640));
+        // The group is still significant on a private file and on a read-only
+        // drawing in a directory where we can rename files.
+        for mode in [0o600, 0o444, 0o464] {
+            std::fs::set_permissions(&dest, Permissions::from_mode(mode)).unwrap();
+            write_atomic(&dest, &mode.to_be_bytes()).unwrap();
+            let got = std::fs::metadata(&dest).unwrap();
+            assert_eq!((got.gid(), got.mode() & 0o777), (want.gid(), mode));
+            assert_eq!(std::fs::read(&dest).unwrap(), mode.to_be_bytes());
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

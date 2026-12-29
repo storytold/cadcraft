@@ -855,6 +855,7 @@ dependencies = [
  "cadcraft-io",
  "cadcraft-render",
  "chrono",
+ "craft-atomic",
  "craft-control",
  "craft-csv",
  "craft-docpath",
