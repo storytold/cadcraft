@@ -215,20 +215,28 @@ fn font_switch(a: &str) -> Option<TextFont> {
             _ => {}
         }
     }
+    // A comma can also be part of a font's own name: of an installed font, or of an SHX file (whose folder isn't).
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let whole = || crate::ttf::find(name).is_some() || (file.contains(',') && crate::shx::find(file).is_some());
     Some(styled_face(name, bold, italic).unwrap_or_else(|| match name.split_once(',') {
-        // A comma can also be part of an installed font's own name.
-        Some((main, big)) if crate::ttf::find(name).is_none() => TextFont::resolve_style(main, big, false),
+        Some((main, big)) if !whole() => TextFont::resolve_style(main, big, false),
         _ => TextFont::resolve(name),
     }))
 }
 
-/// The bold or italic face of the font `name`, when it is installed as one of its own.
+/// The bold or italic face of the font `name` (a family, or a file with or without its extension), when it is
+/// installed as one of its own.
 pub fn styled_face(name: &str, bold: bool, italic: bool) -> Option<TextFont> {
     let style = match (bold, italic) {
         (true, true) => "bold italic",
         (true, false) => "bold",
         (false, true) => "italic",
         (false, false) => return None,
+    };
+    let name = name.trim();
+    let name = match name.rsplit_once('.') {
+        Some((stem, kind)) if ["ttf", "otf", "ttc", "otc"].iter().any(|k| kind.eq_ignore_ascii_case(k)) => stem,
+        _ => name,
     };
     [format!("{name} {style}"), format!("{name}-{}", style.replace(' ', "")), format!("{name}{}", if bold { "bd" } else { "i" })]
         .iter()
@@ -1316,6 +1324,10 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/names.rs"]
+mod names;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1807,6 +1819,35 @@ mod tests {
         let l = lay("{\\fNoSuchFontAnywhere|b1;AB}", 0.0);
         assert!(!l.strokes.is_empty());
         assert!(l.pieces.iter().all(|p| p.shaped.glyphs.is_empty()));
+    }
+
+    /// A comma divides an SHX font from its big font, unless a file has one in its own name.
+    #[test]
+    fn font_switch_finds_an_shx_font_with_a_comma_in_its_name() {
+        // Of our own making: an A that is one line up.
+        let font = crate::shx::compile("*0,4,cadcraft comma test\n6,2,0,0\n*65,5,UCA\n1,064,040,0\n").unwrap();
+        crate::shx::register("cadcraft-comma,main.shx", &font).unwrap();
+        crate::shx::register("cadcraft-comma-big.shx", &font).unwrap();
+        for name in ["cadcraft-comma,main.shx", "nowhere.shx,C:/fonts/cadcraft-comma-big.shx"] {
+            assert!(font_switch(name).unwrap().is_shx(), "{name}");
+        }
+        // The folder of the big font does not make the two names one: the font named first is still looked for.
+        let TextFont::Shx(both) = font_switch("nowhere.shx,C:/fonts/cadcraft-comma-big.shx").unwrap() else { panic!("SHX") };
+        assert!(both.main.is_none() && both.big.is_some());
+    }
+
+    /// A style names its font by file: the bold face is looked for by that name without its extension.
+    #[test]
+    fn styled_face_of_a_font_named_by_its_file() {
+        for (file, style) in [("cadcraft-faces.ttf", "Regular"), ("cadcraft-facesbd.ttf", "Bold"), ("cadcraft-faces-italic.ttf", "Italic")] {
+            crate::ttf::register(file, names::font_with_names("CADCraft Faces", style));
+        }
+        for name in ["cadcraft-faces", "cadcraft-faces.ttf", "CADCRAFT-FACES.TTF "] {
+            for (bold, italic, file) in [(true, false, "cadcraft-facesbd.ttf"), (false, true, "cadcraft-faces-italic.ttf")] {
+                let Some(TextFont::Outline(face)) = styled_face(name, bold, italic) else { panic!("{name}: no {file}") };
+                assert!(Some(face) == crate::ttf::find(file), "{name}: {file}");
+            }
+        }
     }
 
     /// Stroke-font geometry that isn't a missing-glyph box (Latin letters here).

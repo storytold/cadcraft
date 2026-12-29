@@ -449,8 +449,13 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
 /// The MTEXT codes for the font, face and width of a text along an arc drawn with `(font, big font)`.
 fn font_code((name, big): &(String, String), t: &cadcraft_doc::ArcText) -> String {
     // A name can't hold what ends or divides the code. The folder of a file is not part of its name.
-    let clean = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).trim().replace([';', '|', ',', '{', '}'], "");
-    let (name, big) = (clean(name), clean(big));
+    let clean = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).trim().replace([';', '|', '{', '}'], "");
+    let (mut name, mut big) = (clean(name), clean(big));
+    // Between two names a comma divides them; alone, a font can have one in its name.
+    if !big.is_empty() {
+        name = name.replace(',', "");
+        big = big.replace(',', "");
+    }
     let shapes = !big.is_empty() || name.to_ascii_lowercase().ends_with(".shx");
     let font = if name.is_empty() {
         String::new()
