@@ -298,7 +298,9 @@ impl Paragraph {
         let value = value.strip_suffix(['x', 'X']).unwrap_or(value).trim();
         let number = value.parse::<f64>().ok().filter(|v| v.abs() <= MAX_UNITS);
         match mode {
-            None | Some('*') => self.spacing.lines = None,
+            // Only the whole item `*` resets; the renderer ignores an item such as `*oops`.
+            None => self.spacing.lines = None,
+            Some('*') if item == "*" => self.spacing.lines = None,
             Some('m' | 'e' | 'd') if value == "*" => self.spacing.lines = None,
             Some(mode @ ('m' | 'e' | 'd')) => {
                 if let Some(factor) = number.filter(|v| *v > 0.0) {
@@ -951,6 +953,44 @@ fn formatted_mtext(s: &str, setting: &MTextSetting<'_>) -> Walked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The columns the estimate counts for `s` in columns 5 wide and `heights` tall, with text 1 high.
+    fn columns(s: &str, heights: &[f64], line_spacing: f64, exact: bool) -> usize {
+        let setting = MTextSetting {
+            height: 1.0,
+            advance: 1.0,
+            line_spacing,
+            line_spacing_exact: exact,
+            width_factor: 1.0,
+            oblique: 0.0,
+            column: 5.0,
+            column_heights: heights,
+        };
+        mtext_size(s, &setting).columns
+    }
+
+    /// An unknown spacing item such as `*oops` changes nothing, as in the renderer: only a bare `*`
+    /// returns to the entity's spacing.
+    #[test]
+    fn a_spacing_item_resets_only_when_it_is_a_bare_star() {
+        let lines = "AAAAA ".repeat(9);
+        // Nine lines in columns 9 high: five fit at the entity's spacing, three at the doubled one.
+        assert_eq!(columns(&format!(r"\pxsm2;{lines}"), &[9.0], 1.0, false), 3);
+        assert_eq!(columns(&format!(r"\pxsm2;\pxs*oops;{lines}"), &[9.0], 1.0, false), 3);
+        assert_eq!(columns(&format!(r"\pxsm2;\pxs*;{lines}"), &[9.0], 1.0, false), 2);
+        assert_eq!(columns(&format!(r"\pxsm2;\pxs;{lines}"), &[9.0], 1.0, false), 2);
+    }
+
+    /// With exact spacing under the text height, a tall line that starts a column takes its full
+    /// height: the count after a paragraph of mixed heights stays at the columns the renderer needs.
+    #[test]
+    fn exact_spacing_under_the_text_height_keeps_the_columns_after_a_mixed_paragraph() {
+        let word = |height: f64, n: usize| format!(r"{{\H{height}x;{}}} ", "A".repeat(n));
+        let first: String = [(0.5, 8), (4.0, 1), (0.1, 40), (0.1, 40)].iter().map(|&(h, n)| word(h, n)).collect();
+        let next = word(4.0, 1).repeat(11);
+        // By the renderer's rules the second paragraph reaches the third column.
+        assert!(columns(&format!(r"{first}\P{next}"), &[5.0], 0.25, true) >= 3);
+    }
 
     /// Codes past the renderer's limit change no paragraph, so they take no copy of the tab stops: a
     /// long text of nothing but `\p` codes would otherwise hold one for each.

@@ -69,7 +69,10 @@ impl<'a> ColumnFlow<'a> {
         if full || at.empty {
             Place { column: at.column + usize::from(full), filled: height, empty: false }
         } else {
-            Place { filled: at.filled + step, ..at }
+            // A line is at least as deep as it is tall: with a step below its height (exact or
+            // tight spacing) this keeps a column that is later reached by a line that starts a
+            // column at its full height from looking emptier than it can be.
+            Place { filled: (at.filled + step).max(height), ..at }
         }
     }
 
