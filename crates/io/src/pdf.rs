@@ -841,6 +841,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         min_dash: 0.0,
         text: true,
         linetypes: true,
+        curves: false,
         fill: true,
         lineweights,
         view_height: 0.0,
