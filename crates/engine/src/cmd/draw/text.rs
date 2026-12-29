@@ -1,6 +1,6 @@
 use super::{
     Accept, EntityKind, HAlign, Input, Interactive, MText, PolyVertex, Prompt, Result, Session, Step, Text, VAlign, Value, Vec2, added, bad, bool_or,
-    f64_or, lwpoly, number, point_req, str_param, v3,
+    f64_or, lwpoly, number, point_req, raised, str_param, v3,
 };
 
 /// Justification code → (halign, valign).
@@ -44,18 +44,26 @@ pub(crate) fn spans_baseline(h: HAlign) -> bool {
     matches!(h, HAlign::Aligned | HAlign::Fit)
 }
 
-/// The width of `s` in text style `style`'s font as the text is drawn: with the style's big font
-/// and vertical flag ([`cadcraft_render::style_font`]); the stroke font without a style.
-pub(crate) fn styled_width(style: Option<&cadcraft_doc::TextStyle>, s: &str, height: f64, width_factor: f64) -> f64 {
+/// How far apart the two points of aligned or fit text `s` are that keep it at its own size
+/// ([`cadcraft_fonts::fit_width`]), in text style `style`'s font as the text is drawn: with the
+/// style's big font and vertical flag ([`cadcraft_render::style_font`]); the stroke font without a style.
+pub(crate) fn styled_width(style: Option<&cadcraft_doc::TextStyle>, s: &str, height: f64, width_factor: f64, oblique: f64) -> f64 {
     let font = style.map_or_else(|| cadcraft_fonts::TextFont::resolve(""), cadcraft_render::style_font);
-    cadcraft_fonts::text_width(&font, s, height, width_factor)
+    cadcraft_fonts::fit_width(&font, s, height, width_factor, oblique)
 }
 
 /// The second baseline point that keeps aligned or fit text `s`, started at `at` along
 /// `rotation`, at its own size: its width away. Never `at` itself, which would lose the text's
 /// direction (an empty text gets one height).
-pub(crate) fn baseline_end(style: Option<&cadcraft_doc::TextStyle>, s: &str, height: f64, width_factor: f64, at: Vec2, rotation: f64) -> Vec2 {
-    let w = styled_width(style, s, height, width_factor);
+pub(crate) fn baseline_end(
+    style: Option<&cadcraft_doc::TextStyle>,
+    s: &str,
+    height: f64,
+    (width_factor, oblique): (f64, f64),
+    at: Vec2,
+    rotation: f64,
+) -> Vec2 {
+    let w = styled_width(style, s, height, width_factor, oblique);
     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-6) };
     at + Vec2::from_angle(rotation) * w
 }
@@ -150,6 +158,8 @@ enum TextAsk {
 
 pub(super) struct TextM {
     at: Option<Vec2>,
+    /// The Z of the start point ([`Session::point_z`]): every line lies at it, as in AutoCAD.
+    z: f64,
     height: Option<f64>,
     rotation: Option<f64>,
     justify: (HAlign, VAlign),
@@ -166,6 +176,7 @@ impl TextM {
     pub(super) fn new(s: &Session) -> Self {
         TextM {
             at: None,
+            z: 0.0,
             height: None,
             rotation: None,
             justify: (HAlign::Left, VAlign::Baseline),
@@ -237,6 +248,7 @@ impl TextM {
             return false;
         }
         self.at = Some(at);
+        self.z = if t.insert.z.is_finite() { t.insert.z } else { 0.0 };
         self.height = Some(h);
         self.rotation = Some(r);
         self.justify = j;
@@ -327,6 +339,7 @@ impl Interactive for TextM {
             (None, _, _, Input::Keyword(k)) if k == "Style" => self.ask = Some(TextAsk::Style),
             (None, _, _, Input::Point(p)) => {
                 self.at = Some(p);
+                self.z = s.point_z();
                 // A fixed-height style isn't asked for a height.
                 self.height = fixed_height(s.doc()?, &self.style(s));
             }
@@ -355,7 +368,7 @@ impl Interactive for TextM {
                     return Err(crate::EngineError::Other("The next line would be placed beyond the drawing's limits.".into()));
                 }
                 let k = make_text(s, &self.style(s), at, &t, h, r, self.justify);
-                s.add_entity(k)?;
+                s.add_entity(raised(k, self.z))?;
                 self.line += 1;
                 if self.single_line {
                     return Ok(Step::Done);

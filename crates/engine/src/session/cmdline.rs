@@ -75,7 +75,7 @@ impl Session {
                     let id = cmd::resolve_alias(&name.to_ascii_lowercase());
                     let r = self.execute(&id, &params)?;
                     if !r.is_null() {
-                        self.echo(r.to_string());
+                        self.echo_result(&id, r);
                     }
                     return Ok(());
                 }
@@ -101,6 +101,18 @@ impl Session {
                 Some(more) => rest = more,
                 None => return Ok(()),
             }
+        }
+    }
+
+    /// Echo what a typed `cmd {json}` call of command `id` returned. With no file system a
+    /// plotted or exported file comes back as base64 `data`, which a person can't use: the
+    /// history leaves it out and says how to get a download instead (#134).
+    fn echo_result(&mut self, id: &str, mut r: Value) {
+        let file = self.no_file_system && matches!(id, "plot" | "-plot" | "exportpdf" | "publish" | "pdfbook" | "export");
+        let hidden = file && leave_out_data(&mut r);
+        self.echo(r.to_string());
+        if hidden {
+            self.echo("The file is not shown here. To get it as a file, add \"path\" with a file name.".to_string());
         }
     }
 
@@ -292,6 +304,19 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// Remove the base64 `data` of a file result: the result's own, and each sheet's or book's
+/// (PUBLISH, PDFBOOK). True when there was any.
+fn leave_out_data(r: &mut Value) -> bool {
+    let take = |v: &mut Value| v.as_object_mut().is_some_and(|o| o.remove("data").is_some());
+    let mut any = take(r);
+    for key in ["sheets", "books"] {
+        for one in r.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            any |= take(one);
+        }
+    }
+    any
 }
 
 /// Typed text that is LISP: `(expression)` or `!variable`.

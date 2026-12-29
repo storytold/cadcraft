@@ -5,10 +5,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Insert, MAX_BLOCK_DEPTH, Space};
+use cadcraft_doc::{CellStyle, Drawing, Entity, EntityKind, Handle, Insert, MAX_BLOCK_DEPTH, Space};
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
 
+use super::super::table::{fit_all_rows, fit_columns, make_table, text_col_width};
 use super::super::{bad, bool_or, point_req, str_param, targets};
 
 use super::SelfCheck;
@@ -244,6 +245,11 @@ fn tally(d: &Drawing, scope: &Scope, nested: bool, want: Option<&str>) -> Tally 
 /// The self-check for a COUNT-style result: what was scanned, counted and skipped, and the caps
 /// that stopped it.
 fn self_check(t: &Tally) -> Value {
+    check_of(t).to_json()
+}
+
+/// [`self_check`], still open for the caps of what is done with the tally.
+fn check_of(t: &Tally) -> SelfCheck {
     let mut check = SelfCheck::new();
     check.found(t.found);
     check.analyzed(t.analyzed);
@@ -259,7 +265,7 @@ fn self_check(t: &Tally) -> Value {
     if t.depth_capped {
         check.cap("blockDepth", u64::try_from(MAX_BLOCK_DEPTH).unwrap_or(u64::MAX));
     }
-    check.to_json()
+    check
 }
 
 /// A translation-free signature of an object's geometry: objects with equal keys are copies of
@@ -427,6 +433,7 @@ fn table_style(s: &Session) -> cadcraft_doc::TableStyle {
 /// covered (and refused: no block references in scope is an error, not an empty table).
 pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "counttable";
+    const TITLE: &str = "Block Count";
     let at = point_req(CMD, p, "at")?;
     let scope = Scope::parse(s, CMD, p, false)?;
     let t = tally(s.doc()?, &scope, bool_or(p, "nested", true), None);
@@ -435,14 +442,56 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let cells: Vec<Vec<String>> = t.blocks.iter().map(|(name, n)| vec![name.clone(), n.to_string()]).collect();
     let header = Some(vec!["Name".to_string(), "Count".to_string()]);
-    let table = super::super::table::make_table(&table_style(s), at, cells.len(), 2, None, None, Some("Block Count"), header, &cells);
+    let st = table_style(s);
+    let mut table = make_table(&st, at, cells.len(), 2, None, None, Some(TITLE), header, &cells);
+    fit_columns(&mut table, &st);
+    // That is an estimate from the table style. Measure what is drawn, in the style of its cell, and
+    // widen where it needs more, so that each text stays on one line.
+    let d = s.doc()?;
+    let ts = st.cell_style(CellStyle::TITLE);
+    let mut title = text_col_width(TITLE.chars().count(), ts.text_height, ts.margin_h);
+    for mut tx in cadcraft_render::table_geometry(d, &table).texts {
+        tx.wrap_width = 0.0;
+        let b = cadcraft_render::layout_table_text(d, &tx).bounds;
+        let margin = st.cell_style(table.cell_style_name(tx.row, tx.col)).margin_h;
+        let needed = b.max.x - b.min.x + 2.0 * margin + tx.height;
+        // The first row is the title, over all columns.
+        if tx.row == 0 {
+            title = title.max(needed);
+        } else if let Some(w) = table.col_widths.get_mut(tx.col) {
+            *w = w.max(needed);
+        }
+    }
+    // Short names leave less room than the title needs: the columns share what is missing.
+    let missing = title - table.col_widths.iter().sum::<f64>();
+    if missing > 0.0 {
+        let share = missing / table.col_widths.len() as f64;
+        table.col_widths.iter_mut().for_each(|w| *w += share);
+    }
+    // Last: a row grows for the width its text has now, and never shrinks.
+    fit_all_rows(s.doc()?, &mut table);
+    // A table holds only so many rows: report what is in it, and how many names are not.
+    let rows = table.cells.len().saturating_sub(usize::from(table.title) + usize::from(table.header));
+    let left_out = cells.len().saturating_sub(rows);
     let h = s.add_entity(EntityKind::Table(table))?;
-    Ok(json!({
+    let mut check = check_of(&t);
+    let mut message = format!("Table of {rows} block(s) inserted.");
+    if left_out > 0 {
+        check.cap("tableRows", u64::try_from(rows).unwrap_or(u64::MAX));
+        message.push_str(&format!("\n  (table row limit: {left_out} block(s) left out)"));
+    }
+    let mut r = json!({
         "handle": h.hex(),
-        "rows": cells.len(),
-        "selfCheck": self_check(&t),
-        "message": format!("Table of {} block(s) inserted.", cells.len()),
-    }))
+        "rows": rows,
+        "selfCheck": check.to_json(),
+        "message": message,
+    });
+    if left_out > 0
+        && let Some(o) = r.as_object_mut()
+    {
+        o.insert("leftOut".into(), json!(left_out));
+    }
+    Ok(r)
 }
 
 /// Echo a result's `message` at the command line, one line at a time.

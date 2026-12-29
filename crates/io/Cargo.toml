@@ -16,6 +16,7 @@ craft-dxf = { workspace = true }
 craft-dwg = { workspace = true }
 craft-svg = { workspace = true }
 craft-image-codecs = { workspace = true }
+craft-mime = { workspace = true }
 cadcraft-render = { workspace = true }
 cadcraft-fonts = { workspace = true }
 thiserror = { workspace = true }

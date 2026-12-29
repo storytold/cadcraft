@@ -175,7 +175,8 @@ fn an_edited_named_page_setup_keeps_its_foreign_data() {
     let text = String::from_utf8(write(&d, "edited.dxf").unwrap()).unwrap();
     let saved = records(&text);
     assert_eq!(group(&saved[0].1, 2), Some("CADCraft PDF"));
-    // Fields CADCraft does not model stay as the file had them.
+    // Fields CADCraft does not model (6) stay as the file had them, and so does a plot offset
+    // (46) the edit did not change.
     assert_eq!(group(&saved[0].1, 6), Some("Named view"));
     assert_eq!(group(&saved[0].1, 46), Some("1.5"));
     // The other setup is untouched.
@@ -500,8 +501,9 @@ fn a_setup_whose_whole_page_is_replaced_keeps_its_name() {
     let saved = &records(&text)[0].1;
     assert_eq!(group(saved, 1), Some("A3 for checking"));
     assert_eq!(group(saved, 2), Some("CADCraft PDF"));
-    // Groups CADCraft doesn't model stay as the file had them, however the page was built.
-    assert_eq!((group(saved, 6), group(saved, 46), group(saved, 47)), (Some("Named view"), Some("1.5"), Some("2.5")));
+    // Groups CADCraft doesn't model stay as the file had them, however the page was built. The plot
+    // offset (46, 47) is modelled, so it is the new page's: none here.
+    assert_eq!((group(saved, 6), group(saved, 46), group(saved, 47)), (Some("Named view"), Some("0.0"), Some("0.0")));
     // And so do its plot flags CADCraft doesn't model (A3 has 32 and 512).
     assert_eq!(group(saved, 70).unwrap().trim().parse::<i64>().unwrap() & (32 | 512), 32 | 512);
     assert_foreign_data_kept(&text, "page replaced");
@@ -627,7 +629,8 @@ fn a_setup_whose_handle_an_entity_has_is_written_as_its_own_object() {
 
 #[test]
 fn a_setup_given_another_setups_page_is_saved_with_it() {
-    // "Model draft" has groups of its own CADCraft doesn't model (6, 46, 47).
+    // "Model draft" has values of its own: group 6, which CADCraft doesn't model, and the plot
+    // offset (46, 47).
     let src = source();
     let at = src.find("1\nModel draft\n2\n").unwrap();
     let own = src[at..].replacen("6\nNamed view\n", "6\nOther view\n", 1).replacen("46\n1.5\n47\n2.5\n", "46\n3.5\n47\n4.5\n", 1);
@@ -637,15 +640,16 @@ fn a_setup_given_another_setups_page_is_saved_with_it() {
     let back = read(text.as_bytes(), "copied.dxf").unwrap();
     let got: Vec<(&str, &str, &str)> = back.page_setups.iter().map(|s| (s.name.as_str(), s.page.device.as_str(), s.page.paper.as_str())).collect();
     assert_eq!(got, [("A3 for checking", "None", "ISO A4 (210.00 x 297.00 MM)"), ("Model draft", "None", "ISO A4 (210.00 x 297.00 MM)")]);
-    // Its own groups CADCraft doesn't model and its foreign data stay.
+    // Its own groups CADCraft doesn't model and its foreign data stay; the plot offset (46, 47) is
+    // part of the page it was given.
     let saved = &records(&text)[0].1;
-    assert_eq!((group(saved, 6), group(saved, 46), group(saved, 47)), (Some("Named view"), Some("1.5"), Some("2.5")));
+    assert_eq!((group(saved, 6), group(saved, 46), group(saved, 47)), (Some("Named view"), Some("3.5"), Some("4.5")));
     assert_foreign_data_kept(&text, "copied page");
 }
 
 /// `source()` with "Model draft" given baselines of its own that differ from those of "A3 for
 /// checking": the paper size the other way round with no rotation (the same sheet), standard
-/// scale 27 where A3 has 26 (both at 1:100), and its own groups 6, 46 and 47. Their plot flags
+/// scale 27 where A3 has 26 (both at 1:100), and its own group 6 and plot offset (46, 47). Their plot flags
 /// already differ (688 and 1168).
 fn source_with_other_baselines() -> String {
     let src = source();
@@ -673,9 +677,10 @@ fn a_page_copied_between_setups_keeps_every_baseline_of_its_own() {
     let flags: i64 = group(&saved, 70).unwrap().trim().parse().unwrap();
     // Bits CADCraft doesn't model (32, 512) are A3's; ModelType follows the setup (a layout one).
     assert_eq!(flags & (32 | 512 | 1024), 32 | 512, "{saved:?}");
-    // A3's paper convention (portrait size, a quarter turn), standard scale and own groups.
+    // A3's paper convention (portrait size, a quarter turn), standard scale and own groups; the plot
+    // offset (46, 47) is part of the page it was given.
     assert_eq!([44, 45, 73, 75].map(|c| group(&saved, c)), [Some("297.0"), Some("420.0"), Some("1"), Some("26")]);
-    assert_eq!([6, 46, 47].map(|c| group(&saved, c)), [Some("Named view"), Some("1.5"), Some("2.5")]);
+    assert_eq!([6, 46, 47].map(|c| group(&saved, c)), [Some("Named view"), Some("3.5"), Some("4.5")]);
     let back = read(text.as_bytes(), "baselines.dxf").unwrap();
     let page = &back.page_setups[0].page;
     assert_eq!(

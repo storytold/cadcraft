@@ -2,6 +2,7 @@
 //! RENAME.
 
 mod change;
+pub(crate) use change::common_elevation;
 mod chprop;
 mod dash_units;
 mod matchprop;
@@ -14,7 +15,7 @@ pub(in crate::cmd) use set::LeftOut;
 use set::run_set;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{EntityKind, Lineweight, Transparency};
+use cadcraft_doc::{EntityKind, Lineweight, TableStyle, Transparency};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, bool_or, f64_req, find_command, ok, point_req, str_param, targets};
@@ -23,7 +24,7 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
+        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo().report_only(),
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
              <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
@@ -32,7 +33,8 @@ pub fn specs() -> Vec<CommandSpec> {
              layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
              refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
-             multileaders: text?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
+             multileaders: text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
+             polylines: closed?, width? (not on 3D ones), 3D polylines: vertex?: index from 0, with vertexX/Y/Z?, \
              xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
              → {changed: objects that took at least one key, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
@@ -609,6 +611,7 @@ pub(super) fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     // changed: their text changes with it. Only making it current keeps that geometry.
     if before.as_ref() != d.text_styles.get(idx) {
         regen_dims_using_text_style(d, &name)?;
+        super::table::refit_text_style(d, &name);
     }
     if bool_or(p, "current", true) {
         d.header.set_str("TEXTSTYLE", &name);
@@ -638,22 +641,28 @@ pub fn text_styles_in_use(d: &cadcraft_doc::Drawing) -> Vec<String> {
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     for st in stores {
         for e in st.iter() {
-            out.extend(super::blocks::object_attribs(e).iter().flat_map(attrib_text_styles));
-            match &e.kind {
-                EntityKind::Text(t) => out.push(t.style.clone()),
-                EntityKind::MText(t) => out.push(t.style.clone()),
-                EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
-                EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
-                // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
-                EntityKind::Dimension(dm) => out.extend(
-                    dm.overrides
-                        .iter()
-                        .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle"))
-                        .filter_map(|(_, v)| super::blocks::purge::override_name(v)),
-                ),
-                _ => {}
-            }
+            out.extend(object_text_styles(e));
         }
+    }
+    out
+}
+
+/// The text styles object `e` names itself, its attributes' and its overrides' included.
+pub(in crate::cmd) fn object_text_styles(e: &cadcraft_doc::Entity) -> Vec<String> {
+    let mut out: Vec<String> = super::blocks::object_attribs(e).iter().flat_map(attrib_text_styles).collect();
+    match &e.kind {
+        EntityKind::Text(t) => out.push(t.style.clone()),
+        EntityKind::MText(t) => out.push(t.style.clone()),
+        EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
+        EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
+        // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
+        EntityKind::Dimension(dm) => out.extend(
+            dm.overrides
+                .iter()
+                .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle"))
+                .filter_map(|(_, v)| super::blocks::purge::override_name(v)),
+        ),
+        _ => {}
     }
     out
 }
@@ -666,6 +675,7 @@ fn attrib_text_styles(a: &cadcraft_doc::Attrib) -> impl Iterator<Item = String> 
 fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let from = str_param(p, "from").ok_or_else(|| bad("style.rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("style.rename", "`to` is required"))?.to_string();
+    super::blocks::refedit::check_rename(s.doc()?, "style.rename", &from)?;
     let d = s.doc_mut()?;
     if from.eq_ignore_ascii_case("Standard") {
         return Err(bad("style.rename", "the Standard style cannot be renamed"));
@@ -912,6 +922,7 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let from = str_param(p, "from").ok_or_else(|| bad("dimstyle.rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("dimstyle.rename", "`to` is required"))?.to_string();
     let to = super::dimstyle_cli::check_name(&to).map_err(|_| bad("dimstyle.rename", "bad style name"))?;
+    super::blocks::refedit::check_rename(s.doc()?, "dimstyle.rename", &from)?;
     let d = s.doc_mut()?;
     if from.eq_ignore_ascii_case("Standard") {
         return Err(bad("dimstyle.rename", "the Standard style cannot be renamed"));
@@ -1042,34 +1053,28 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
     if let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
-        let idx = match d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
-            Some(i) => i,
-            None => {
-                d.table_styles.push(cadcraft_doc::TableStyle { name: name.to_string(), ..Default::default() });
-                d.table_styles.len() - 1
-            }
-        };
-        if let Some(st) = d.table_styles.get_mut(idx) {
-            if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
-                st.text_height = h;
-            }
-            if let Some(m) = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0) {
-                st.margin = m;
-            }
-            if let Some(b) = p.get("title").and_then(Value::as_bool) {
-                st.title = b;
-            }
-            if let Some(b) = p.get("header").and_then(Value::as_bool) {
-                st.header = b;
-            }
+        let d = s.doc()?;
+        let idx = d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name));
+        let before = idx.map(|i| d.table_styles[i].clone()).unwrap_or_else(|| TableStyle { name: name.to_string(), ..Default::default() });
+        let mut next = before.clone();
+        if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
+            next.text_height = h;
         }
-        super::table::tablestyle_cell_style(d, name, p)?;
-        if bool_or(p, "current", true) {
-            d.header.set_str("CTABLESTYLE", name);
+        if let Some(m) = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0) {
+            next.margin = m;
         }
+        if let Some(b) = p.get("title").and_then(Value::as_bool) {
+            next.title = b;
+        }
+        if let Some(b) = p.get("header").and_then(Value::as_bool) {
+            next.header = b;
+        }
+        let cell_style = super::table::tablestyle_cell_style(&mut next, p)?;
+        let current = bool_or(p, "current", true) && !d.header.str("CTABLESTYLE", "Standard").eq_ignore_ascii_case(name);
+        super::table::restyle_tables(s, idx, before, next, cell_style, current.then_some(name))?;
     }
+    let d = s.doc()?;
     Ok(json!({ "current": d.header.str("CTABLESTYLE", "Standard"), "styles": serde_json::to_value(&d.table_styles).unwrap_or(Value::Null) }))
 }
 
@@ -1140,6 +1145,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let table = str_param(p, "table").unwrap_or("layer").to_ascii_lowercase();
     let from = str_param(p, "from").ok_or_else(|| bad("rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").ok_or_else(|| bad("rename", "`to` is required"))?.to_string();
+    super::blocks::refedit::check_rename(s.doc()?, "rename", &from)?;
     match table.as_str() {
         "layer" => {
             // The command body, not `execute`: RENAME records the one undo step.
@@ -1173,34 +1179,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             let st = d.linetypes.by_name_mut(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
             st.name = to.clone();
             cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LTYPE"], &from, &to);
-            // References follow the new name.
-            let fix = |n: &mut String| {
-                if n.eq_ignore_ascii_case(&from) {
-                    *n = to.clone();
-                }
-            };
-            d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
-            d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
-            if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
-                d.header.set_str("CELTYPE", &to);
-            }
-            let users = |st: &cadcraft_doc::EntityStore| -> Vec<cadcraft_doc::Handle> {
-                st.iter().filter(|e| e.common.linetype.eq_ignore_ascii_case(&from)).map(|e| e.handle).collect()
-            };
-            let mut hs = users(&d.model);
-            hs.extend(d.layouts.iter().flat_map(|l| users(&l.entities)));
-            for h in hs {
-                d.modify_entity(h, |e| fix(&mut e.common.linetype))?;
-            }
-            for block in d.blocks.values_mut() {
-                let hs = users(&block.entities);
-                if !hs.is_empty() {
-                    let b = std::sync::Arc::make_mut(block);
-                    for h in hs {
-                        b.entities.modify(h, |e| fix(&mut e.common.linetype));
-                    }
-                }
-            }
+            rename::linetype_uses(d, &from, &to)?;
             d.rename_proxy_linetype(&from, &to);
         }
         _ => return Err(bad("rename", "unsupported table")),

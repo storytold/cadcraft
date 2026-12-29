@@ -39,6 +39,19 @@ fn drafting_settings_menu_opens_the_dialog() {
     assert_eq!(app.session.settings.gridmajor, 10);
 }
 
+/// PARAMETERS opens the Parameters Manager and PARAMETERSCLOSE closes it, and no other dialog.
+#[test]
+fn parameters_commands_open_and_close_the_dialog() {
+    let (mut app, _) = app();
+    app.cmdline("PAR");
+    assert_eq!(app.ui.dialog.as_deref(), Some("parameters"));
+    app.cmdline("PARAMETERSCLOSE");
+    assert!(app.ui.dialog.is_none());
+    app.ui.dialog = Some("units".into());
+    app.cmdline("PARAMETERSCLOSE");
+    assert_eq!(app.ui.dialog.as_deref(), Some("units"));
+}
+
 /// The Properties menu item shows the Properties palette.
 #[test]
 fn properties_menu_shows_the_palette() {
@@ -95,6 +108,16 @@ fn without_a_file_system_a_typed_open_name_is_reported_not_dropped() {
     app.cmdline("OPEN");
     assert_eq!(picks.get(), 3);
     assert!(!app.session.log[before..].iter().any(|l| l.contains("no file system")), "{:?}", app.session.log);
+}
+
+/// The engine leaves a plotted file out of the command history where the host has no file system
+/// (`Session::no_file_system`), so the app has to pass its host's flag on.
+#[test]
+fn a_typed_plot_keeps_to_whether_the_host_has_a_file_system() {
+    for no_file_system in [false, true] {
+        let app = CadApp::new(Session::new(), Services { no_file_system, ..Services::default() });
+        assert_eq!(app.session.no_file_system, no_file_system);
+    }
 }
 
 /// A command typed with the Greek keyboard layout active is the Latin name's keys for the

@@ -27,14 +27,33 @@ impl Session {
         self.lisp.support_dir.as_deref()
     }
 
+    /// Make the startup files wait for the drawing `uid` (`None`: for none). A host holds them
+    /// for a blank drawing that stands in while a file is read, so that they load into the
+    /// drawing that stays.
+    pub fn hold_lisp_startup(&mut self, uid: Option<u64>) {
+        self.lisp.startup_held = uid;
+    }
+
+    /// Whether LISP has run in the drawing `uid`, which then has an environment of its own.
+    pub fn lisp_ran_in(&self, uid: u64) -> bool {
+        self.lisp.envs.contains_key(&uid)
+    }
+
+    /// Whether the drawing `uid` still has its startup files to come: they wait while it is held or
+    /// a command runs ([`Session::lisp_tick`]). A host keeps back what has to follow them.
+    pub fn lisp_startup_pending(&self, uid: u64) -> bool {
+        self.lisp.support_dir.is_some() && !self.lisp.autoloaded.contains(&uid)
+    }
+
     /// Load the startup files into the active drawing, once (from [`Session::lisp_tick`]).
     pub(crate) fn lisp_autoload(&mut self) {
         let Some(dir) = self.lisp.support_dir.clone() else { return };
-        if self.lisp.active {
+        // A running command would take what a startup file types with `(command …)`: wait for it.
+        if self.lisp.active || self.running.is_some() {
             return;
         }
         let Ok(uid) = self.state().map(|s| s.uid) else { return };
-        if !self.lisp.autoloaded.insert(uid) {
+        if self.lisp.startup_held == Some(uid) || !self.lisp.autoloaded.insert(uid) {
             return;
         }
         let per_drawing = self.settings.acadlspasdoc;
@@ -55,5 +74,31 @@ impl Session {
         if matches!(self.lisp_var("S::STARTUP"), Value::Func(_) | Value::Subr(_)) {
             let _ = self.lisp_eval("(S::STARTUP)", false, true, Vec::new());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Session;
+
+    #[test]
+    fn startup_files_wait_while_held_for_a_stand_in() {
+        let dir = crate::temp_dir::TempDir::new("stand-in-startup");
+        dir.file("acaddoc.lsp", "(setq ran 1)");
+        let mut s = Session::empty();
+        s.new_drawing(true);
+        let uid = s.state().unwrap().uid;
+        s.set_lisp_support_dir(Some(dir.to_path_buf()));
+        s.hold_lisp_startup(Some(uid));
+        s.lisp_tick();
+        assert!(!s.lisp_ran_in(uid));
+        // A command started meanwhile goes on undisturbed; the files follow it.
+        s.start("line").unwrap();
+        s.hold_lisp_startup(None);
+        s.lisp_tick();
+        assert!(!s.lisp_ran_in(uid));
+        s.cancel();
+        s.lisp_tick();
+        assert!(s.lisp_ran_in(uid));
     }
 }
