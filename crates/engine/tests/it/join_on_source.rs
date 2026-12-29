@@ -667,6 +667,29 @@ fn join_refuses_a_saved_set_entirely_on_another_sheet() {
     s.script("JOIN\n").unwrap();
     assert!(s.running.is_none());
     assert_eq!(objects(&s), before);
+    assert!(s.selection().is_empty(), "the next command would get the other sheet's lines");
+}
+
+/// A refused JOIN leaves only the objects of the current space selected, and a set with one arc
+/// here neither offers cLose nor closes it.
+#[test]
+fn join_of_a_mixed_set_with_one_arc_here_drops_the_other_sheets_objects() {
+    let mut s = Session::new();
+    let foreign = line(&mut s, [5.0, 0.0], [7.0, 0.0]);
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    let before = s.doc().unwrap().clone();
+    s.set_selection(vec![foreign, a]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(s.selection(), [a]);
+    for h in [foreign, a] {
+        assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+    }
+    // In JSON, `close` asks for just that.
+    s.set_selection(vec![foreign, a]);
+    s.execute("join", &json!({"close":true})).unwrap();
+    assert!(matches!(s.doc().unwrap().entity(a).unwrap().kind, EntityKind::Circle(_)));
 }
 
 /// A selection set can include a line on another sheet. Even across a gap, JOIN would

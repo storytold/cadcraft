@@ -675,17 +675,13 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     Ok(Some(src_h))
 }
 
-/// A selection set can cover the whole drawing. Standalone JOIN has no source yet,
-/// so only objects in the current editing space can take part.
-pub(super) fn retain_current_space(s: &Session, hs: &mut Vec<Handle>) -> Result<()> {
+/// Leave only the objects of the current editing space in the selection set `hs`: it can cover the
+/// whole drawing, and JOIN has no source yet that would tell the space. True when some were left out.
+pub(super) fn retain_current_space(s: &Session, hs: &mut Vec<Handle>) -> Result<bool> {
     let store = s.doc()?.space(&s.space());
     let before = hs.len();
     hs.retain(|h| store.is_some_and(|st| st.contains(*h)));
-    // A mixed set reduced to one arc must not turn into a request to close it.
-    if hs.len() < before && hs.len() < 2 {
-        return Err(EngineError::Other("Select at least two objects to join in the current space.".into()));
-    }
-    Ok(())
+    Ok(hs.len() < before)
 }
 
 pub(super) fn run_join(s: &mut Session, p: &Value) -> Result<Value> {
