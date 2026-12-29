@@ -84,7 +84,13 @@ fn with_unknown_tags_of_all(s: &Session, hs: &[Handle], values: &Map<String, Val
 
 /// Say in `r` and on the command line that the single-line attributes `tags` were given a line break
 /// (nothing when there are none): a drawing file has none in them, so saving makes it a space.
-fn warn_line_breaks(s: &mut Session, r: &mut Value, tags: &[String]) {
+fn warn_line_breaks(s: &mut Session, h: Handle, r: &mut Value, mut tags: Vec<String>) {
+    // ROOMTAG already replaced this value. After ATTEDIT the same calculation runs at the end of the command.
+    if !tags.is_empty()
+        && let Some(field) = s.try_doc().and_then(|d| super::roomtag::refreshed_field(d, h))
+    {
+        tags.retain(|tag| !tag.eq_ignore_ascii_case(&field));
+    }
     if !tags.is_empty() {
         let note = format!("A single-line attribute can't keep a line break: saving the drawing makes it a space. Attributes: {}", tags.join(", "));
         crate::cmd::file::report_notes(s, r, vec![note]);
@@ -102,7 +108,7 @@ pub(super) fn inserted(s: &mut Session, h: Handle, values: &Map<String, Value>, 
         }
         _ => Vec::new(),
     };
-    warn_line_breaks(s, &mut r, &tags);
+    warn_line_breaks(s, h, &mut r, tags);
     r
 }
 
@@ -233,7 +239,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     {
         o.insert("multilineTags".into(), json!(multiline));
     }
-    warn_line_breaks(s, &mut r, &broken);
+    if let [h] = free.as_slice() {
+        warn_line_breaks(s, *h, &mut r, broken);
+    }
     Ok(r)
 }
 

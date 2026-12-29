@@ -12,7 +12,9 @@
 //!   box again. Typing and Backspace in the first box edit only the first value
 //!   ([`type_in_first`], [`backspace_in_first`]); a separator typed there moves to the second box.
 //! - Enter sends the entry with `@` in front when it is measured from the last point (relative is
-//!   the default; DYNPICOORDS = 1 makes it absolute), and fills an empty box from the cursor.
+//!   the default; DYNPICOORDS = 1 makes it absolute), and fills an empty box from the cursor. At
+//!   TK's "Next point" a locked value applies to the point before the run holds the cursor on its
+//!   axis, and Enter with a locked value fills the empty box from that point too.
 //! - A plain number and Enter stays direct distance entry; `@`/`#` entries, keywords and command
 //!   names go through untouched.
 //!

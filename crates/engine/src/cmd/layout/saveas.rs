@@ -133,7 +133,7 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let version = own_version(&t, &path);
     report_lost(s, &mut r, &path, version, &lost_writing(&t, &path, version));
     if drops_unknown(&path) {
-        report_dwg_notes(s, &mut r, dwg_notes(&t));
+        report_dwg_notes(s, &mut r, dwg_notes(&t, version));
     }
     Ok(r)
 }
