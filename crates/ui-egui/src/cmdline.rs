@@ -656,7 +656,11 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
                 Key::Enter => submit(app),
                 // A held Esc's repeats reach no one: the window's cancel comes once per press.
-                Key::Escape => escape_key(app, ctx),
+                // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
+                Key::Escape => {
+                    let reaches = esc_reaches_open(app, ctx);
+                    escape_with(app, reaches);
+                }
                 Key::Backspace => {
                     let press = KeyPress { repeat, plain: !(modifiers.alt || modifiers.ctrl || modifiers.command) };
                     let erase = backspace_erases(
@@ -784,18 +788,6 @@ pub(crate) fn start_page_escape(app: &mut CadApp, ctx: &egui::Context) {
     if crate::framework::window_cancel_pending(ctx) && esc_reaches_open(app, ctx) {
         app.cancel_opening();
     }
-}
-
-/// Esc pressed at the command line. Drafting Settings over Browse Layers closes first:
-/// cancelling would end the walk.
-fn escape_key(app: &mut CadApp, ctx: &egui::Context) {
-    if app.lay_walk.is_some() && app.ui.dialog.as_deref() == Some("dsettings:osnap") {
-        app.close_dialog = crate::dialogs::Close::Asked;
-        return;
-    }
-    // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
-    let reaches = esc_reaches_open(app, ctx);
-    escape_with(app, reaches);
 }
 
 /// [`escape`]; with `may_cancel_open` false (an Esc a dialog, menu or popup also reads) it leaves

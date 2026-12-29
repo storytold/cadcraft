@@ -6,7 +6,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Drawing, EntityKind, Space};
 use cadcraft_engine::snap::mode;
 use cadcraft_ui_egui::control::{ControlRequest, Outcome, handle};
-use cadcraft_ui_egui::{CadApp, Services, cmdline, menus};
+use cadcraft_ui_egui::{CadApp, Services, cmdline};
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
@@ -150,71 +150,46 @@ fn closing_the_settings_opened_over_the_array_window_brings_it_back() {
     h.run_steps(3);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("array"));
     assert_eq!(running(h.state()), Some("arrayrect"));
+    // Esc is the command line's here: it ends the array and leaves the settings open.
+    typed(h.state_mut(), "'osnap");
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (OPENED, None));
 }
 
-/// LAYWALK ends when another window takes the place of its own, but not for `'OSNAP`: the walk
-/// waits, and its window comes back however the settings are closed.
+/// LAYWALK ends when another window takes the place of its own, so during a walk OSNAP stays on
+/// the command line: it switches object snap and the walk goes on.
 #[test]
-fn the_settings_opened_during_laywalk_leave_the_walk_running() {
+fn osnap_during_laywalk_leaves_the_walk_and_its_window() {
     let mut h = harness(800.0);
     h.state_mut().cmdline("laywalk");
     h.run_steps(3);
-    assert_eq!(h.state().ui.dialog.as_deref(), Some("laywalk"));
-    for how in ["x", "Esc", "Close"] {
-        typed(h.state_mut(), "'osnap");
+    typed(h.state_mut(), "'osnap");
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!((app.ui.dialog.as_deref(), running(app), snap_on(app)), (Some("laywalk"), Some("laywalk"), false));
+}
+
+/// Picking OSNAP from the AutoComplete list is typing it.
+#[test]
+fn osnap_picked_from_autocomplete_opens_the_settings() {
+    for by_click in [false, true] {
+        let mut h = harness(800.0);
+        h.event(egui::Event::Text("os".into()));
         h.run_steps(3);
-        assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (OPENED, Some("laywalk")), "{how}: open");
-        match how {
-            "x" => h.get_by_label("Close window").click(),
-            "Esc" => h.key_press(egui::Key::Escape),
-            _ => {
-                let ctx = h.ctx.clone();
-                menus::activate_native(h.state_mut(), &ctx, "close");
-            }
+        if by_click {
+            h.get_by_label_contains("OSNAP").click();
+        } else {
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(3);
+            h.key_press(egui::Key::ArrowUp);
+            h.run_steps(3);
+            h.key_press(egui::Key::Enter);
         }
         h.run_steps(4);
-        assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (Some("laywalk"), Some("laywalk")), "{how}: closed");
+        assert_eq!((h.state().ui.dialog.as_deref(), snap_on(h.state())), (OPENED, true), "click: {by_click}");
     }
-    // With its own window back, Esc ends the walk as before.
-    h.key_press(egui::Key::Escape);
-    h.run_steps(4);
-    assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (None, None));
-}
-
-/// Enter ends the walk while the settings are still up: Esc then cancels the next command.
-#[test]
-fn a_walk_ended_under_the_settings_leaves_esc_to_the_next_command() {
-    let mut h = harness(800.0);
-    h.state_mut().cmdline("laywalk");
-    h.run_steps(3);
-    typed(h.state_mut(), "'osnap");
-    h.run_steps(3);
-    typed(h.state_mut(), "");
-    h.run_steps(3);
-    assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (OPENED, None));
-    typed(h.state_mut(), "line");
-    typed(h.state_mut(), "0,0");
-    h.key_press(egui::Key::Escape);
-    h.run_steps(4);
-    assert_eq!(running(h.state()), None);
-}
-
-/// The same when another drawing is opened while the settings are up: that ends the walk.
-#[test]
-fn another_drawing_under_the_settings_leaves_esc_to_its_commands() {
-    let mut h = harness(800.0);
-    h.state_mut().cmdline("laywalk");
-    h.run_steps(3);
-    typed(h.state_mut(), "'osnap");
-    h.run_steps(3);
-    h.state_mut().session.open_drawing(Drawing::new_metric(), "Other", None);
-    h.run_steps(3);
-    assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (OPENED, None));
-    typed(h.state_mut(), "line");
-    typed(h.state_mut(), "0,0");
-    h.key_press(egui::Key::Escape);
-    h.run_steps(4);
-    assert_eq!(running(h.state()), None);
 }
 
 /// The whole window, `height` points high.

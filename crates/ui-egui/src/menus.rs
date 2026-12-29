@@ -501,7 +501,8 @@ fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String>
 }
 
 /// Drafting Settings scrolled to Object Snap, for OSNAP or one of its aliases typed by hand
-/// (`'OSNAP` too, which leaves the running command alone). `false` for any other name. F3, the
+/// (`'OSNAP` too, which leaves the running command alone). `false` for any other name, and during
+/// LAYWALK. F3, the
 /// status bar, calls with parameters, scripts and LISP do not come here: they keep toggling or
 /// setting object snap in the engine.
 pub(crate) fn open_typed_osnap(app: &mut CadApp, word: &str) -> bool {
@@ -517,6 +518,11 @@ pub(crate) fn open_typed_osnap(app: &mut CadApp, word: &str) -> bool {
     }
     let command = cadcraft_engine::cmd::file::user_alias_command(&name).unwrap_or_else(|| cadcraft_engine::cmd::resolve_alias(&name));
     if command != "osnap" {
+        return false;
+    }
+    // LAYWALK ends when another window takes the place of its own: during a walk OSNAP stays on
+    // the command line.
+    if app.session.layer_walk().is_some() || app.session.suspended.as_ref().is_some_and(|r| r.id == "laywalk") {
         return false;
     }
     app.ui.dialog = Some("dsettings:osnap".into());

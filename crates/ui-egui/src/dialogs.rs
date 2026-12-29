@@ -94,16 +94,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     }
     // A dialog that closed by opening another (Plot Preview back to Plot) keeps the new one.
     if !open && app.ui.dialog.as_deref() == Some(d.as_str()) {
-        app.ui.dialog = window_under(app, &d);
-    }
-}
-
-/// The window Drafting Settings was opened over (`'OSNAP`), which comes back when it closes.
-fn window_under(app: &CadApp, closed: &str) -> Option<String> {
-    if closed == "dsettings:osnap" && app.lay_walk.is_some() {
-        Some(crate::laywalkdlg::DIALOG.into())
-    } else {
-        (closed.starts_with("dsettings") && app.array_dlg.is_some()).then(|| "array".into())
+        // Drafting Settings opened over the Array window (`'OSNAP`): that window comes back.
+        app.ui.dialog = (d.starts_with("dsettings") && app.array_dlg.is_some()).then(|| "array".into());
     }
 }
 
