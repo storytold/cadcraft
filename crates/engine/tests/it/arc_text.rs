@@ -68,7 +68,7 @@ fn strokes(s: &Session) -> Vec<Line> {
             let points = list.points(p);
             match p.kind {
                 Kind::Tris | Kind::Mask => {
-                    points.chunks_exact(3).flat_map(|t| [line(t[0], t[1]), line(t[1], t[2]), line(t[2], t[0])]).collect::<Vec<_>>()
+                    points.as_chunks::<3>().0.iter().flat_map(|&[a, b, c]| [line(a, b), line(b, c), line(c, a)]).collect::<Vec<_>>()
                 }
                 _ => points.windows(2).map(|w| line(w[0], w[1])).collect(),
             }
