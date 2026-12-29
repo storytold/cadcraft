@@ -587,3 +587,18 @@ fn an_arc_that_is_flat_within_the_tolerance_stays_points() {
     let out = svg::export_window(&d, &Space::Model, Some(window(Vec2::ZERO)));
     assert!(stroked(&out).is_empty() && out.contains("<polyline"), "{out}");
 }
+
+/// Half of a very flat ellipse, far out, with its ends on the short axis: radii shortened by one
+/// amount would be scaled back to another shape.
+#[test]
+fn half_a_flat_far_ellipse_keeps_its_shape() {
+    let center = Vec2::new(1.0e9, 0.0);
+    let mut d = Drawing::new_metric();
+    let kind =
+        Ellipse { center: Vec3::new(center.x, center.y, 0.0), major: Vec3::new(100.0, 0.0, 0.0), ratio: 1.0e-4, start: PI / 2.0, end: 1.5 * PI };
+    add(&mut d, EntityKind::Ellipse(kind));
+    let steps = written(&d, center);
+    assert_eq!(letters(&steps), "MA");
+    let far = all(&steps).iter().map(|q| center.x - q.x).fold(0.0, f64::max);
+    assert!((far - 100.0).abs() <= 1e-3, "reaches {far}");
+}

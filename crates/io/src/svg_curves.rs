@@ -55,10 +55,11 @@ pub(crate) fn path(curve: &Curve, at: impl Fn(Vec2) -> [f64; 2], dp: usize) -> O
                     // Of a half turn the ends are opposite each other, where the centre a viewer
                     // finds moves by the square root of any rounding. Radii a hair short make it
                     // scale them up to the ends and put the centre half way between (SVG F.6.6).
+                    // Both by the same factor: the scaling keeps their ratio, so it must be right.
                     // The ends are off by the last digit written, or by what their numbers hold.
                     let rounding = (2.0 * 10f64.powi(-(dp as i32))).max(16.0 * f64::EPSILON * center.x.abs().max(center.y.abs()));
-                    let short = if (step.abs() - PI).abs() < 1e-6 { rounding } else { 0.0 };
-                    put(&mut d, "A", &[rx - short, ry - short, turn])?;
+                    let short = if (step.abs() - PI).abs() < 1e-6 { (rounding / rx.min(ry)).min(0.5) } else { 0.0 };
+                    put(&mut d, "A", &[rx * (1.0 - short), ry * (1.0 - short), turn])?;
                     write!(d, " {large} {flag} ").ok()?;
                     put(&mut d, "", &[x, y])?;
                 }

@@ -255,6 +255,8 @@ fn twist_view(list: &mut DisplayList, opts: &Options) {
         return;
     }
     let c = opts.view_center;
+    // The kept curves are not turned: the turned points say the shape.
+    list.curves.clear();
     // An infinite line keeps two entries: its base point and its unit direction. The direction
     // turns as a vector, and neither entry is in the bounds (the builder never adds them).
     let mut role = vec![VertRole::Point; list.verts.len()];
