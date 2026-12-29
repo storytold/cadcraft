@@ -154,6 +154,18 @@ fn attach_loads_the_file_and_saving_keeps_only_the_reference() {
 }
 
 #[test]
+fn attach_keeps_the_height_of_its_insertion_point() {
+    hooks();
+    let dir = folder("attach-z");
+    save(&site(), &dir.join("site.dxf"));
+    let mut s = Session::new();
+    let path = dir.join("site.dxf").to_string_lossy().into_owned();
+    s.execute("xattach", &json!({ "path": path, "at": [100, 0, 25] })).unwrap();
+    let at = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.insert) } else { None });
+    assert_eq!(at, Some(Vec3::new(100.0, 0.0, 25.0)));
+}
+
+#[test]
 fn xref_layer_overrides_survive_save_and_reopen_in_dxf_and_dwg() {
     // #886: a colour and a freeze set in the host on the xref's layers are the host's (AutoCAD,
     // VISRETAIN = 1), so they come back after saving and reopening instead of the xref's own.
