@@ -1542,6 +1542,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
     let lts = same("ltscale", &|e| format!("{:.4}", e.common.ltscale));
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
+    let link = same("hyperlink", &|e| e.common.hyperlink().map(|l| l.address()).unwrap_or_default());
     let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
     layers.sort_by_key(|name| crate::layers::natural_lower(name));
     let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
@@ -1653,6 +1654,11 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
                 }
             });
         });
+    });
+    prop_row(ui, "Hyperlink", |ui| {
+        if let Some(address) = edit_field(ui, ui.scope_id().with(("hyperlink", ids)), link.clone()) {
+            set = Some(json!({ "handles": ids, "hyperlink": address }));
+        }
     });
     let real = |v: f64| format!("{v:.4}");
     let realx = |v: f64| exact(real(v), v);

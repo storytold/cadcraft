@@ -20,6 +20,7 @@ mod gripcmds;
 mod griphot;
 pub(crate) mod groups;
 pub(crate) mod hatch;
+mod hyperlink;
 mod image;
 pub use image::adjust::{ImageAdjust, ImageSettings};
 pub(crate) mod inquiry;
@@ -246,6 +247,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(exchange::specs());
         v.extend(image::specs());
         v.extend(props::specs());
+        v.extend(hyperlink::specs());
         v.extend(inquiry::specs());
         v.extend(settings::specs());
         v.extend(options::specs());

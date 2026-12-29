@@ -12,6 +12,7 @@ use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::{parse_color, parse_transparency};
+use crate::cmd::hyperlink::LinkEdit;
 use crate::cmd::layout::{MIN_VIEW, parse_scale, view_height_at};
 use crate::cmd::{bad, point_value, str_param, targets};
 use crate::properties::{LINE_PITCH, is_dim_linetype, join_post, split_post};
@@ -53,6 +54,7 @@ const SET_KEYS: &[&str] = &[
     "altPrefix",
     "altSuffix",
     "xdata",
+    "hyperlink",
     // An insert's, hatch's or layout viewport's scale; a dimension's overall scale is `dimScale`
     // (or DIMSCALE).
     "scale",
@@ -486,6 +488,17 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    let link = p.get("hyperlink").filter(|v| !v.is_null()).map(LinkEdit::from_json).transpose().map_err(|m| bad("properties.set", m))?;
+    if let Some(link) = &link {
+        for h in &hs {
+            let Some(e) = d.entity(*h) else { continue };
+            let mut after = e.common.xdata.clone();
+            if let Some(changes) = &xd {
+                super::xdata::apply(&mut after, changes);
+            }
+            link.apply(&mut after).map_err(|m| bad("properties.set", format!("{}: {m}", h.hex())))?;
+        }
+    }
     // A multileader's landing length; zero is no landing (#3134).
     if let Some(v) = p.get("dogleg").filter(|v| !v.is_null())
         && !v.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0)
@@ -610,6 +623,10 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(changes) = &xd {
                 super::xdata::apply(&mut e.common.xdata, changes);
                 took.insert("xdata");
+            }
+            // Checked above: it doesn't fail here.
+            if link.as_ref().is_some_and(|link| link.apply(&mut e.common.xdata).unwrap_or(false)) {
+                took.insert("hyperlink");
             }
         })?;
         changed += usize::from(!taken.is_empty());
