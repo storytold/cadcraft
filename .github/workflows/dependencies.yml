@@ -45,7 +45,7 @@ jobs:
       # cargo-deny version pdfcraft's gate runs.
       - name: Install cargo-deny
         id: install
-        uses: step-security/taiki-e-install-action@v2.87.32
+        uses: step-security/taiki-e-install-action@v2.90.11
         with:
           tool: cargo-deny@0.20.2
       - name: Licences, sources and bans
