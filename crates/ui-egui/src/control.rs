@@ -365,7 +365,10 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             app.session.lisp_settle_answer();
             app.session.take_refusal();
             // A running command that refused the input has echoed why, and keeps asking.
+            let saves = app.save_mark();
             let error = app.cmdline(text).or_else(|| app.session.take_refusal());
+            // Who asked reads the file next: a save this line started is over when this returns.
+            let error = app.finish_typed_save(&saves).or(error);
             let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
