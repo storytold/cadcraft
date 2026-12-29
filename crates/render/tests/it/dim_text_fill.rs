@@ -188,9 +188,9 @@ fn an_arc_symbol_of_a_block_is_drawn_over_the_background() {
 #[test]
 fn the_marks_of_a_moved_dimension_are_drawn_over_the_background() {
     let off = Vec3::new(30.0, 20.0, 0.0);
-    let framed = |label: &str, rate: &str| {
+    let framed = |shape: u8, label: &str, rate: &str| {
         let mut dm = dimension();
-        dm.marks.inspect = Some(cadcraft_doc::Inspection { shape: 1, label: label.into(), rate: rate.into() });
+        dm.marks.inspect = Some(cadcraft_doc::Inspection { shape, label: label.into(), rate: rate.into() });
         dm
     };
     let arc = Dimension {
@@ -200,7 +200,14 @@ fn the_marks_of_a_moved_dimension_are_drawn_over_the_background() {
         p14: Vec3::new(-5.0, 0.0, 0.0),
         ..dimension()
     };
-    for (case, dm) in [("a frame", framed("", "")), ("a frame with a label and a rate", framed("A", "100%")), ("an arc symbol", arc)] {
+    let cases = [
+        ("a round frame", framed(0, "", "")),
+        ("a round frame with a label and a rate", framed(0, "A", "100%")),
+        ("an angular frame", framed(1, "", "")),
+        ("an angular frame with a label and a rate", framed(1, "A", "100%")),
+        ("an arc symbol", arc),
+    ];
+    for (case, dm) in cases {
         let mut d = Drawing::new_imperial();
         d.dim_styles.push(DimStyle { arc_symbol: 1, ..style(1, Color::ByBlock) });
         let marks = |dm: &Dimension| -> Vec<Vec<Vec2>> {
