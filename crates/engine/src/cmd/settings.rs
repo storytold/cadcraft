@@ -176,9 +176,16 @@ fn run_dsettings(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_setvar(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("setvar", "`name` is required"))?;
     let v = p.get("value").ok_or_else(|| bad("setvar", "`value` is required"))?;
+    // FONTALT and FONTFALLBACK are process-wide font settings: set to the value they have, they
+    // change nothing, so the drawing is not redrawn for them.
+    let font = matches!(name.trim().to_ascii_uppercase().as_str(), "FONTALT" | "FONTFALLBACK");
+    let was = font.then(|| crate::sysvars::get(s, name));
     crate::sysvars::set(s, name, v)?;
-    s.touch();
-    Ok(json!({ "name": name.to_ascii_uppercase(), "value": crate::sysvars::get(s, name) }))
+    let now = crate::sysvars::get(s, name);
+    if !font || was.as_ref() != Some(&now) {
+        s.touch();
+    }
+    Ok(json!({ "name": name.to_ascii_uppercase(), "value": now }))
 }
 
 /// A system variable value as the command line shows it.
