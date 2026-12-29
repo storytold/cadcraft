@@ -241,6 +241,9 @@ fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
     }
     let st = s.state_mut()?;
     st.drop_undone_marks();
+    if st.undo_ctl.marks.is_empty() && !confirm {
+        return undo_state(s, "Nothing undone");
+    }
     if !st.mark_in_group() {
         st.end_undo_group();
     }
