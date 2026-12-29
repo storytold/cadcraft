@@ -291,6 +291,9 @@ impl Interactive for SeqM {
             }
         }
     }
+    fn holds_point(&self) -> bool {
+        self.delegate.as_ref().is_none_or(Interactive::holds_point)
+    }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         if let Some(d) = &self.delegate {
             return d.preview(s, c);

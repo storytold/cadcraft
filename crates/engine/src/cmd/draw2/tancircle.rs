@@ -152,7 +152,7 @@ impl Interactive for TanCircleM {
             return Vec::new();
         };
         let mut out = vec![line(p2, c)];
-        out.extend(curves::ttr(o1, p1, o2, p2, p2.dist(c)).map(|k| circle(k.center, k.radius)));
+        out.extend(curves::ttr(o1, p1, o2, p2, p2.dist(c)).map(|k| raised(circle(k.center, k.radius), self.z)));
         out
     }
 }
