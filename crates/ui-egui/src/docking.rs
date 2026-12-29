@@ -104,9 +104,12 @@ fn tabs(panel: Panel) -> Node<Panel> {
 /// The saved panel arrangement: craft-ui's workspace over CADCraft's panels.
 pub type Workspace = craft_behavior::dock::Workspace<Panel>;
 
-/// The saved panel identities changed with the Text Style Manager. Version 2 uses the
-/// same dock columns and can still be read; older versions used split frames.
-pub const LAYOUT_VERSION: u32 = 3;
+/// The version of the saved layout, and of the file or storage key it is saved under. A build
+/// drops the saved keys it does not know, so raise it for a new key too: older builds then write
+/// to a place of their own. Version 4 came with the command line's width, version 3 with the
+/// panel of the Text Style Manager. Both, and version 2, use the same dock columns and can still
+/// be read; older versions used split frames.
+pub const LAYOUT_VERSION: u32 = 4;
 
 /// Layouts of older compatible versions can be migrated into the new storage slot.
 pub fn supports_layout_version(version: u64) -> bool {

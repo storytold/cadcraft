@@ -22,9 +22,9 @@ pub struct ApploadDlgState {
     pub error: Option<String>,
     /// Last inline confirmation message.
     pub notice: Option<String>,
-    /// Whether a command was already prompting when the dialog opened (so a command started
-    /// while the dialog was open is not cancelled when loading a file).
-    was_prompting: bool,
+    /// Monotonic token of the command or LISP prompt already active when the dialog opened, so
+    /// Load cancels that prior command while refusing to cancel any new command started meanwhile.
+    prior_prompt: Option<u64>,
     /// Cached entries currently missing on disk (refreshed on open and list changes, never per frame).
     missing: HashSet<String>,
     /// `APPLOAD` invoked again while open: bring the window to the front on the next frame.
@@ -53,7 +53,7 @@ pub(crate) fn open(app: &mut CadApp) {
         st.raise = true;
         return;
     }
-    let mut st = ApploadDlgState { was_prompting: app.session.prompting(), ..ApploadDlgState::default() };
+    let mut st = ApploadDlgState { prior_prompt: app.session.prompt_token(), ..ApploadDlgState::default() };
     if let Ok(visible) = app.session.lisp_startup_suite_visible() {
         st.refresh_missing(&visible);
     }
@@ -69,7 +69,7 @@ fn remember_dir(app: &mut CadApp, path: &str) {
 
 /// Load `path` interactively (preserving `getpoint`/`pause` waits) while reporting invalid,
 /// missing, or unparseable files as inline errors before closing the dialog.
-fn load_interactive(app: &mut CadApp, path: &str, was_prompting: &mut bool) -> Result<(), String> {
+fn load_interactive(app: &mut CadApp, path: &str, prior_prompt: &mut Option<u64>) -> Result<(), String> {
     let trimmed = path.trim().trim_matches('"');
     if trimmed.is_empty() {
         return Err("Enter or browse for a .lsp file first.".to_string());
@@ -87,16 +87,17 @@ fn load_interactive(app: &mut CadApp, path: &str, was_prompting: &mut bool) -> R
         return Err("Open a drawing before loading a LISP file.".to_string());
     }
     let text = cadcraft_engine::lisp::builtins::read_text_file(trimmed).ok_or_else(|| format!("{trimmed}: can't read the file"))?;
-    // Cancel a command that was already running before the dialog opened (matching main's
-    // APPLOAD), but refuse to cancel a command started while the dialog was open.
+    // Cancel only the exact command that was already running before the dialog opened (matching
+    // main's APPLOAD), refusing to cancel any new command started while the dialog was open.
     if app.session.prompting() {
-        if !*was_prompting {
+        let now = app.session.prompt_token();
+        if prior_prompt.is_none() || now != *prior_prompt {
             let msg = "APPLOAD: another command started while the dialog was open; finish it and run APPLOAD again.".to_string();
             app.set_status(msg.clone());
             return Err(msg);
         }
         app.session.cancel();
-        *was_prompting = false;
+        *prior_prompt = None;
     }
     remember_dir(app, trimmed);
     match app.session.lisp_load(trimmed, &text, false) {
@@ -122,8 +123,8 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     };
-    if !app.session.prompting() {
-        st.was_prompting = false;
+    if st.prior_prompt.is_some() && app.session.prompt_token() != st.prior_prompt {
+        st.prior_prompt = None;
     }
     let mut action: Option<Action> = None;
     let tokens = Tokens::get();
@@ -254,7 +255,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         return;
     }
 
-    let mut was_prompting = st.was_prompting;
+    let mut prior_prompt = st.prior_prompt;
     // Put state back before running any picker callback (sync pickers run inside `pick_then_open`).
     app.appload_dlg = Some(st);
 
@@ -337,28 +338,28 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         Some(Action::LoadPath) => {
             let path = app.appload_dlg.as_ref().map(|s| s.path.clone()).unwrap_or_default();
-            match load_interactive(app, &path, &mut was_prompting) {
+            match load_interactive(app, &path, &mut prior_prompt) {
                 Ok(()) => {
                     *open = false;
                     app.appload_dlg = None;
                 }
                 Err(e) => {
                     if let Some(st) = app.appload_dlg.as_mut() {
-                        st.was_prompting = was_prompting;
+                        st.prior_prompt = prior_prompt;
                         st.error = Some(e);
                         st.notice = None;
                     }
                 }
             }
         }
-        Some(Action::LoadSelected(path)) => match load_interactive(app, &path, &mut was_prompting) {
+        Some(Action::LoadSelected(path)) => match load_interactive(app, &path, &mut prior_prompt) {
             Ok(()) => {
                 *open = false;
                 app.appload_dlg = None;
             }
             Err(e) => {
                 if let Some(st) = app.appload_dlg.as_mut() {
-                    st.was_prompting = was_prompting;
+                    st.prior_prompt = prior_prompt;
                     st.error = Some(e);
                     st.notice = None;
                 }

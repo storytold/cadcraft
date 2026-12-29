@@ -2,15 +2,10 @@
 //! three ask for a file, PREVIEW shows the plot in a window. Calls with parameters (scripts, the
 //! control channel, MCP) never get here and never open a dialog: they run the engine commands.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use egui::TextureHandle;
 use serde_json::{Value, json};
 
 use crate::{CadApp, Pick};
-
-/// Bumped each time PREVIEW is started, so the window renders the drawing as it is now.
-static PREVIEW_GEN: AtomicU32 = AtomicU32::new(0);
 
 /// Handle a typed or menu-invoked file exchange command (`id` may be an alias).
 pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
@@ -19,7 +14,7 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
     let stem = stem.unwrap_or_else(|| "Drawing".into());
     match id {
         "preview" | "pre" => {
-            PREVIEW_GEN.fetch_add(1, Ordering::Relaxed);
+            app.preview_generation = app.preview_generation.wrapping_add(1);
             app.ui.dialog = Some("preview".into());
             Ok(Value::Null)
         }
@@ -291,20 +286,21 @@ const FROM_PLOT: &str = "cc_plot_preview_from_plot";
 /// Show the Plot dialog's settings as they plot (PLOT with `params`, a PNG); Print... and Close
 /// return to the dialog.
 pub(crate) fn preview_plot(app: &mut CadApp, ctx: &egui::Context, params: Value, info: String, dialog: &'static str) {
-    let generation = PREVIEW_GEN.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    app.preview_generation = app.preview_generation.wrapping_add(1);
+    let generation = app.preview_generation;
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FROM_PLOT), FromPlot { generation, params, info, dialog }));
     app.ui.dialog = Some("preview".into());
 }
 
 /// The Plot dialog's request, when the current preview is the one it asked for.
-fn from_plot(ctx: &egui::Context) -> Option<FromPlot> {
-    ctx.data(|d| d.get_temp::<FromPlot>(egui::Id::unique(FROM_PLOT))).filter(|f| f.generation == PREVIEW_GEN.load(Ordering::Relaxed))
+fn from_plot(app: &CadApp, ctx: &egui::Context) -> Option<FromPlot> {
+    ctx.data(|d| d.get_temp::<FromPlot>(egui::Id::unique(FROM_PLOT))).filter(|f| f.generation == app.preview_generation)
 }
 
 /// Render the plot preview of the current layout (or model), or of the Plot dialog's settings,
 /// as a texture.
 fn render(app: &mut CadApp, ctx: &egui::Context) -> Result<(TextureHandle, String), String> {
-    if let Some(f) = from_plot(ctx) {
+    if let Some(f) = from_plot(app, ctx) {
         let r = app.session.execute("plot", &f.params).map_err(|e| e.to_string())?;
         let png = r["data"].as_str().and_then(cadcraft_engine::cmd::file::base64_decode).ok_or("the preview has no image")?;
         let tex = preview_texture(ctx, &png)?;
@@ -475,7 +471,7 @@ pub fn publish_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 /// The Plot Preview window: the sheet as it plots, with Print and Close.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let id = egui::Id::unique("cc_plot_preview");
-    let generation = PREVIEW_GEN.load(Ordering::Relaxed);
+    let generation = app.preview_generation;
     let cached = ctx.data(|d| d.get_temp::<Preview>(id)).filter(|p| p.generation == generation);
     let preview = match cached {
         Some(p) => p,
@@ -486,7 +482,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
     };
     let (mut close, mut print) = (false, false);
-    let from_plot = from_plot(ctx).map(|f| f.dialog);
+    let from_plot = from_plot(app, ctx).map(|f| f.dialog);
     let exports = from_plot == Some("exportpdf");
     egui::Window::new("Plot Preview").open(open).collapsible(false).resizable(false).show(ctx, |ui| {
         match &preview.shown {
@@ -707,6 +703,18 @@ mod tests {
 
     fn uid(app: &CadApp) -> u64 {
         app.session.state().unwrap().uid
+    }
+
+    /// What a command says about the answer of such a dialog is in the interface language too.
+    #[test]
+    fn a_deferred_dialog_answers_in_the_interface_language() {
+        let (mut app, _, answer) = deferred_app();
+        app.run("ui.language", json!({ "lang": "es" })).unwrap();
+        app.pick_then(crate::Pick::Open, |_, _| Err(crate::tl!("Cancel").to_string())).unwrap().unwrap();
+        answer.borrow_mut().take().unwrap()(Some("plan.dxf".into()));
+        app.finish_pick(&egui::Context::default());
+        assert_eq!(status(&app), crate::i18n::with_language("es", || crate::tl!("Cancel").to_string()));
+        assert_ne!(status(&app), "Cancel");
     }
 
     /// Where the host shows its dialogs without waiting (macOS, #1527), the command acts on the

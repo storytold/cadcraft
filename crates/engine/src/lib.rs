@@ -64,7 +64,7 @@ pub use cmd::blocks::WblockPicks;
 pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
-pub use cmd::{ImageAdjust, ImageSettings};
+pub use cmd::{ImageAdjust, ImageSettings, LayerWalk, WalkLayer};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
 
 /// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
@@ -84,8 +84,11 @@ mod view;
 
 pub use doc_state::{DocState, Snapshot};
 pub use error::{EngineError, Result};
-pub use last_used::{LastUsed, LeaderOrder, LeaderType, MLeaderOptions};
+pub use last_used::{
+    LastUsed, LeaderOrder, LeaderType, MLeaderOptions, QLeaderAnnotation, QLeaderAttach, QLeaderReuse, QLeaderReused, QLeaderSettings,
+};
 pub use running::{PendingWindow, Running};
+pub use session::Checkpoint;
 pub use settings::Settings;
 pub use view::{ModelTile, ModelTiles, View};
 
@@ -95,6 +98,44 @@ pub fn build_version() -> &'static str {
     static VERSION: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| format!("{} ({})", env!("CARGO_PKG_VERSION"), option_env!("CADCRAFT_BUILD_SHA").unwrap_or("dev")));
     &VERSION
+}
+
+/// Apply the user's dimension defaults to the current dimension style of a new drawing (values a
+/// style refuses are skipped).
+pub fn apply_dim_defaults(defaults: &serde_json::Map<String, serde_json::Value>, d: &mut Drawing) {
+    if defaults.is_empty() {
+        return;
+    }
+    let name = d.header.str("DIMSTYLE", "Standard");
+    if let Some(style) = d.dim_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case(&name)) {
+        let _ = style.apply_fields(defaults);
+        d.sync_dim_vars();
+    }
+}
+
+impl Session {
+    /// Keep `defaults` for new drawings; open drawings keep their styles.
+    pub fn set_dim_defaults(&mut self, defaults: serde_json::Map<String, serde_json::Value>) {
+        self.dim_defaults = defaults;
+    }
+
+    /// The profile's defaults at start-up: kept for new drawings and, when the open drawing is
+    /// the untouched first one (no file, nothing drawn or undoable), given to it too, since the
+    /// startup drawing is made before the profile is read.
+    pub fn restore_dim_defaults(&mut self, defaults: serde_json::Map<String, serde_json::Value>) {
+        self.set_dim_defaults(defaults);
+        if let [only] = self.docs.as_mut_slice()
+            && only.path.is_none()
+            && only.undo.is_empty()
+            && only.redo.is_empty()
+            && only.doc.model.is_empty()
+        {
+            let mut d = (*only.doc).clone();
+            apply_dim_defaults(&self.dim_defaults, &mut d);
+            only.doc = std::sync::Arc::new(d);
+            only.saved = only.doc.clone();
+        }
+    }
 }
 
 /// Who started the command running now ([`Session::start`]): a person at the command line or
@@ -122,6 +163,8 @@ pub struct Session {
     pub settings: Settings,
     room_label_defaults: cmd::blocks::roomtag::Defaults,
     pub running: Option<Running>,
+    /// Monotonic token assigned to each started interactive command or LISP run.
+    prompt_seq: u64,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
     /// How many commands a person started ([`Origin::Person`], transparent ones left out): a
@@ -251,6 +294,10 @@ pub struct Session {
     /// SIngle typed at "Select objects": the next selection ends the prompt.
     pub select_single: bool,
     pub untitled_counter: u32,
+    /// Dimension style values the user keeps for new drawings (the Options dialog's Dimensions
+    /// tab, saved in the profile): DIM* variables or style field names, applied to the current
+    /// dimension style of every drawing [`Session::new_drawing`] makes. Empty: the built-in style.
+    pub dim_defaults: serde_json::Map<String, serde_json::Value>,
     /// The last dimension created (DIMCONTINUE / DIMBASELINE).
     pub last_dim: Option<Handle>,
     /// Options remembered between invocations of interactive commands.
@@ -311,6 +358,7 @@ impl Session {
             settings: Settings::default(),
             room_label_defaults: Default::default(),
             running: None,
+            prompt_seq: 0,
             commands_started: 0,
             person_starts: 0,
             person_last: None,
@@ -360,6 +408,7 @@ impl Session {
             select_mode: None,
             select_single: false,
             untitled_counter: 0,
+            dim_defaults: serde_json::Map::new(),
             last_dim: None,
             last_used: LastUsed::default(),
             clipboard_source: None,
@@ -442,11 +491,35 @@ impl Session {
     pub(crate) fn stored_selection(&self) -> Vec<Handle> {
         self.state().map(|s| s.selection.clone()).unwrap_or_default()
     }
+    /// Select `sel` in place of what was selected, and forget the windows that picked that
+    /// ([`DocState::selection_windows`]).
     pub fn set_selection(&mut self, sel: Vec<Handle>) {
         if let Ok(st) = self.state_mut() {
+            st.forget_windows();
+        }
+        self.select_keeping_windows(sel);
+    }
+
+    /// [`Session::set_selection`] for a pick that adds to the selection or removes from it: the
+    /// windows stay for the objects that were and still are selected.
+    pub(crate) fn select_keeping_windows(&mut self, sel: Vec<Handle>) {
+        if let Ok(st) = self.state_mut() {
+            // Switching layouts empties the selection without going through here.
+            st.prune_windows();
             let mut seen = std::collections::HashSet::new();
             st.selection = sel.into_iter().filter(|h| seen.insert(*h)).collect();
+            st.prune_windows();
         }
+    }
+
+    /// The selection windows that picked the current selection's objects (see
+    /// [`DocState::selection_windows`]), or `None` when the drawing changed since they were drawn.
+    pub fn selection_windows(&self) -> Option<Vec<(select::SelectArea, Vec<Handle>)>> {
+        let Ok(st) = self.state() else { return Some(Vec::new()) };
+        if st.selection_windows.is_empty() {
+            return Some(Vec::new());
+        }
+        st.windows_apply().then(|| st.selection_windows.clone())
     }
 
     /// Message on the command line history.

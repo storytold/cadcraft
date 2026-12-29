@@ -273,3 +273,28 @@ fn loading_from_dialog_cancels_a_command_started_before_the_dialog_opened() {
     assert_eq!(circles, 1, "the circle from the loaded routine was drawn: {:?}", app.session.log);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn loading_from_dialog_does_not_cancel_command_that_replaced_prior_command() {
+    let dir = temp_dir("replace-prior");
+    let path = write(&dir, "simple.lsp", "(setq loaded 1)");
+    let (mut app, _asked) = app_with_picker(Some(path));
+
+    // Start LINE, open APPLOAD, then replace LINE with CIRCLE before clicking Load.
+    app.start("line");
+    app.start("appload");
+    assert_eq!(app.ui.dialog.as_deref(), Some("appload"));
+    app.start("circle");
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("circle"));
+    let mut h = harness(app);
+    h.run_steps(2);
+    h.get_by_label("Browse...").click();
+    h.run_steps(2);
+    h.get_by_label("Load").click();
+    h.run_steps(2);
+
+    let app = h.state();
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("circle"), "CIRCLE was not cancelled");
+    assert!(app.ui.dialog.as_deref() == Some("appload"), "dialog stays open with refusal");
+    let _ = std::fs::remove_dir_all(&dir);
+}

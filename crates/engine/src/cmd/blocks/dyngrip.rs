@@ -253,7 +253,11 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
+        let (doc_uid, drawing) = (st.uid, st.shown_drawing_id);
+        let points_in = Some((doc_uid, drawing, st.edit_space()));
+        let token = self.next_prompt_token();
+        self.running =
+            Some(Running { token, id: "grip".into(), machine, before, started, selection_before, doc_uid, drawing, points_in, mods_in: None });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);

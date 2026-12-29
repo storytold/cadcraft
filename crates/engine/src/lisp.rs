@@ -13,6 +13,7 @@ mod curve;
 mod drawing;
 pub mod eval;
 pub mod input;
+mod macro_expr;
 mod objects;
 pub mod read;
 mod startup;
@@ -175,6 +176,8 @@ pub struct LispState {
     acad_loaded: bool,
     /// Currently evaluating a startup file (`acad.lsp`, `acaddoc.lsp`, or Startup Suite).
     in_startup: bool,
+    /// A drawing whose startup files wait ([`Session::hold_lisp_startup`]).
+    startup_held: Option<u64>,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
     /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).
@@ -201,6 +204,13 @@ struct RoutineSteps {
     /// at the prompt of, and the one that command interrupted when it is transparent. What they
     /// did is their own undo step, not the routine's ([`Session::lisp_host_ends`]).
     hosts: u8,
+}
+
+/// The running routine's U and REDO steps, as [`Session::checkpoint`] keeps them.
+pub(crate) struct KeptSteps {
+    uid: u64,
+    undo: std::collections::VecDeque<crate::Snapshot>,
+    redo: std::collections::VecDeque<crate::Snapshot>,
 }
 
 /// What a run may use (see [`value`]'s memory notes).
@@ -241,6 +251,7 @@ pub(crate) struct InputTarget {
 
 /// A routine on its way: the machine, what it waits for, and its undo step.
 struct Run {
+    token: u64,
     machine: Machine,
     /// The drawing it runs in.
     uid: u64,
@@ -411,7 +422,9 @@ impl Session {
         // What an earlier routine left when it ended in a later frame or at a later input, where
         // no call was waiting for it, is not this one's.
         self.lisp_last = None;
+        let token = self.next_prompt_token();
         self.lisp.run = Some(Box::new(Run {
+            token,
             machine,
             uid,
             waiting: None,
@@ -692,6 +705,7 @@ impl Session {
             } else if let Some((last, number)) = self.person_last.clone() {
                 // The routine's own commands ran after it: the person's command is the repeat.
                 self.last_command = Some(last);
+                self.repeat_lisp = None;
                 self.last_command_number = number;
             }
         }
@@ -806,6 +820,7 @@ impl Session {
     /// A panic escaped the LISP machinery outside a routine's steps: end the routine, if any,
     /// with an error, so the session stays usable.
     fn lisp_internal_error(&mut self, msg: &str) {
+        self.lisp.in_startup = false;
         let msg = format!("internal error: {msg}");
         if self.lisp.run.is_some() {
             if let Some(r) = self.lisp.run.as_mut() {
@@ -827,6 +842,14 @@ impl Session {
     pub fn lisp_abort(&mut self, msg: &str) {
         if self.lisp.run.is_some() {
             self.lisp_error(LispError::quit(msg));
+        }
+    }
+
+    /// The space change ended the running command, `nested` when it ran inside another. A routine
+    /// paused for an input of it stops, as with Esc: its next forms count on that command.
+    pub(crate) fn lisp_paused_command_ended(&mut self, nested: bool) {
+        if self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause)) && (!nested || r.pause_nested)) {
+            self.lisp_abort("Function cancelled");
         }
     }
 
@@ -852,6 +875,12 @@ impl Session {
             Need::Get(req) => Some(req.prompt(&self.input_ucs())),
             _ => None,
         }
+    }
+
+    /// Monotonic token of the currently waiting LISP `get…` prompt, if any.
+    pub(crate) fn lisp_prompt_token(&self) -> Option<u64> {
+        let run = self.lisp.run.as_ref()?;
+        matches!(run.waiting.as_ref(), Some(Need::Get(_))).then_some(run.token)
     }
 
     /// The rubber band of a waiting `get…` function: a rectangle from `getcorner`'s corner, a
@@ -1031,6 +1060,16 @@ impl Session {
         crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
     }
 
+    /// The drawing before each step U would take back of the running routine, last first; empty when
+    /// none runs in the active drawing.
+    pub(crate) fn lisp_steps_back(&self) -> Vec<&Drawing> {
+        if self.routine_steps().is_none() {
+            return Vec::new();
+        }
+        let steps = &self.lisp.steps;
+        steps.undo.iter().rev().chain(&steps.barrier).map(|s| &*s.doc).collect()
+    }
+
     /// Whether the running routine has an undo step of its own that `U` would take back before
     /// reaching the drawing's undo stack.
     pub(crate) fn lisp_has_undo_step(&self) -> bool {
@@ -1081,6 +1120,21 @@ impl Session {
         if let Ok(st) = self.state() {
             self.lisp.steps.base = Some((st.doc.clone(), st.selection.clone()));
             self.lisp.steps.redo.clear();
+        }
+    }
+
+    /// The steps of the routine running in the active drawing, to put back with
+    /// [`Self::lisp_restore_steps`] when an edit that recorded one is refused after all.
+    pub(crate) fn lisp_keep_steps(&self) -> Option<KeptSteps> {
+        let uid = self.routine_steps()?;
+        Some(KeptSteps { uid, undo: self.lisp.steps.undo.clone(), redo: self.lisp.steps.redo.clone() })
+    }
+
+    /// Put back what [`Self::lisp_keep_steps`] kept, if that routine still runs.
+    pub(crate) fn lisp_restore_steps(&mut self, kept: KeptSteps) {
+        if self.lisp.active && self.lisp.steps.uid == kept.uid {
+            self.lisp.steps.undo = kept.undo;
+            self.lisp.steps.redo = kept.redo;
         }
     }
 
