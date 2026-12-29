@@ -340,7 +340,7 @@
 	Enter rectangle width	長方形の幅を入力
 	Enter scale factor	尺度係数を入力
 	Enter text	文字を入力
-	Enter text (use \P for new paragraphs)	文字を入力（新しい段落には \\P を使用）
+	Enter text (use \P for new paragraphs)	文字を入力（新しい段落には \P を使用）
 	Enter the number of segments	セグメント数を入力
 	Enter twist direction of helix	らせんのねじれ方向を入力
 	Entire drawing	図面全体
@@ -2757,7 +2757,7 @@ menu	Edit	編集
 	Edit Xref in Place	外部参照をその場で編集
 	End	終了
 	Enter Full Screen	全画面表示
-	Enter text (use \\P for new paragraphs)	文字を入力（新しい段落には \\\\P を使用）
+	Enter text (use \\P for new paragraphs)	文字を入力（新しい段落には \\P を使用）
 	Explode Block	ブロックを分解
 	Export Layout to Model...	レイアウトをモデルへ書き出し...
 	Field...	フィールド...
@@ -2859,7 +2859,7 @@ menu	Edit	編集
 	*VARIES* values stay as each image has them until you change them.	*VARIES* の値は、変更するまで各イメージの値のままです。
 	, 	、 
 	A multiline style with this name already exists.	この名前のマルチライン スタイルはすでに存在します。
-	A name has up to 31 characters and none of < > / \ " : ; ? * | , = `	名前は最大 31 文字で、< > / \\ " : ; ? * | , = ` を含められません
+	A name has up to 31 characters and none of < > / \ " : ; ? * | , = `	名前は最大 31 文字で、< > / \ " : ; ? * | , = ` を含められません
 	Adjust Image	イメージを調整
 	Angle: enter 10 to 170 degrees	角度: 10 から 170 度を入力
 	Another command started while the file dialog was open; choose Layout from Template again.	ファイル ダイアログが開いている間に別のコマンドが開始されました。「テンプレートからレイアウト」をもう一度選んでください。
