@@ -116,6 +116,10 @@ impl SelectThen {
                 Ok(Step::Continue)
             }
             Op::Join => {
+                if let Err(e) = super::break_join::retain_current_space(s, &mut self.objs) {
+                    s.echo(e.to_string());
+                    return Ok(Step::Done);
+                }
                 if let [h] = self.objs[..]
                     && s.doc()?.entity(h).is_some_and(|e| crate::cmd::modify2::closed_kind(&e.kind).is_some())
                 {

@@ -675,8 +675,24 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     Ok(Some(src_h))
 }
 
+/// A selection set can cover the whole drawing. Standalone JOIN has no source yet,
+/// so only objects in the current editing space can take part.
+pub(super) fn retain_current_space(s: &Session, hs: &mut Vec<Handle>) -> Result<()> {
+    let store = s.doc()?.space(&s.space());
+    let before = hs.len();
+    hs.retain(|h| store.is_some_and(|st| st.contains(*h)));
+    // A mixed set reduced to one arc must not turn into a request to close it.
+    if hs.len() < before && hs.len() < 2 {
+        return Err(EngineError::Other("Select at least two objects to join in the current space.".into()));
+    }
+    Ok(())
+}
+
 pub(super) fn run_join(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
+    let mut hs = targets(s, p)?;
+    if p.get("handles").is_none_or(Value::is_null) && p.get("handle").is_none_or(Value::is_null) {
+        retain_current_space(s, &mut hs)?;
+    }
     if p.get("close").and_then(Value::as_bool) == Some(true) {
         let h = crate::cmd::modify2::join_close(s, &hs)?;
         return Ok(json!({ "handle": h.hex() }));
