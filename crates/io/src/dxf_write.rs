@@ -242,7 +242,8 @@ fn with_table_style_variable(d: &Drawing) -> Option<Drawing> {
     let entry = |o: &ForeignObject| o.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(VARIABLE));
     // A reader takes "Standard" where no record names a table style.
     let named = kept.and_then(|i| d.foreign.objects.get(i)).and_then(|o| o.tags.get(entry(o)? + 1)).and_then(|t| {
-        let record = d.foreign.objects.iter().find(|o| o.handle.hex().eq_ignore_ascii_case(t.value.trim()))?;
+        let listed = Handle::parse_hex(t.value.trim())?;
+        let record = d.foreign.objects.iter().find(|o| o.handle == listed)?;
         record.tags.iter().find(|t| t.code == 1)
     });
     let names_a_style = named.is_some_and(|v| d.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(v.value.trim())));
@@ -261,7 +262,9 @@ fn with_table_style_variable(d: &Drawing) -> Option<Drawing> {
             Some(at) if o.tags.get(at + 1).is_some_and(|t| matches!(t.code, 350 | 360)) => {
                 o.tags.get_mut(at + 1)?.value = record.hex();
             }
-            _ => {
+            // A key with no handle after it: the reader stops at the first such key.
+            Some(at) => o.tags.insert(at + 1, group(350, record.hex())),
+            None => {
                 let at = o.tags.iter().position(|t| t.code >= 1000).unwrap_or(o.tags.len());
                 o.tags.splice(at..at, listed);
             }
@@ -295,6 +298,22 @@ fn with_table_style_variable(d: &Drawing) -> Option<Drawing> {
             group(281, "0".into()),
         ]);
     }
+    Some(out)
+}
+
+/// The drawing without a variable dictionary that lists the current table style and nothing else,
+/// as [`with_table_style_variable`] makes one: the DWG writer then adds the dictionary with every
+/// variable AutoCAD writes, which it doesn't do beside a dictionary that has entries.
+fn without_lone_table_style(d: &Drawing) -> Option<Drawing> {
+    let is_key = |key: &str| key.trim().eq_ignore_ascii_case("AcDbVariableDictionary");
+    let (_, handle) = d.foreign.dictionary.iter().find(|(k, _)| is_key(k))?;
+    let dictionary = d.foreign.objects.iter().find(|o| o.handle == *handle)?;
+    let mut keys = dictionary.tags.iter().filter(|t| t.code == 3);
+    if !keys.next()?.value.trim().eq_ignore_ascii_case("CTABLESTYLE") || keys.next().is_some() {
+        return None;
+    }
+    let mut out = d.clone();
+    Arc::make_mut(&mut out.foreign).dictionary.retain(|(k, _)| !is_key(k));
     Some(out)
 }
 
@@ -379,6 +398,8 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
     let renamed = block_names::apart(d);
     let d = renamed.as_ref().unwrap_or(d);
+    let without = without_lone_table_style(d);
+    let d = without.as_ref().unwrap_or(d);
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
