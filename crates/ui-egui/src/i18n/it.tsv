@@ -1484,6 +1484,7 @@ menu	Modify	Edita
 	Plot to file	Stampa su file
 	Save the plot as a PDF file you choose after OK, instead of printing it	Salva la stampa in un file PDF scelto dopo OK, invece di stamparla
 	This device writes a file: OK asks where	Questo dispositivo scrive un file: OK chiede dove
+	This device has no {own}: the sheet is on {paper}. Tick Fit to paper or choose another paper.	Questo dispositivo non ha {own}: il foglio è su {paper}. Spunta Adatta al foglio o scegli un altro formato.
 	Looking for printers…	Ricerca delle stampanti…
 	Refresh printers	Aggiorna stampanti
 	Ask the system for its printers again (a printer just added or switched on)	Chiede di nuovo al sistema le sue stampanti (una stampante appena aggiunta o accesa)
@@ -1596,4 +1597,4 @@ menu	Modify	Edita
 	Drawing list	Elenco disegni
 	Scroll tabs left	Scorri le schede a sinistra
 	Scroll tabs right	Scorri le schede a destra
-	This device has no {own}: the sheet is on {paper}. Tick Fit to paper or choose another paper.	Questo dispositivo non ha {own}: il foglio è su {paper}. Spunta Adatta al foglio o scegli un altro formato.
+	Exit	Esci

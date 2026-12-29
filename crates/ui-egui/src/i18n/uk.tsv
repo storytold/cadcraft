@@ -1508,6 +1508,7 @@
 	Plot to file	Друк у файл
 	Save the plot as a PDF file you choose after OK, instead of printing it	Зберегти друк у PDF-файл, який ви виберете після OK, замість друку
 	This device writes a file: OK asks where	Цей пристрій записує файл: «Гаразд» запитає, куди
+	This device has no {own}: the sheet is on {paper}. Tick Fit to paper or choose another paper.	Цей пристрій не має {own}: аркуш на {paper}. Позначте «Вписати в папір» або виберіть інший папір.
 	Looking for printers…	Пошук принтерів…
 	Refresh printers	Оновити принтери
 	Ask the system for its printers again (a printer just added or switched on)	Знову запитати в системи її принтери (щойно доданий або увімкнений принтер)
@@ -1790,4 +1791,4 @@
 	Drawing list	Список креслень
 	Scroll tabs left	Прокрутити вкладки ліворуч
 	Scroll tabs right	Прокрутити вкладки праворуч
-	This device has no {own}: the sheet is on {paper}. Tick Fit to paper or choose another paper.	Цей пристрій не має {own}: аркуш на {paper}. Позначте «Вписати в папір» або виберіть інший папір.
+	Exit	Вийти
