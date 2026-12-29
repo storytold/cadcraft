@@ -344,6 +344,8 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     }
     // A new polyline goes in the source's space, whichever space is current.
     let space = first.and_then(|h| d.space_of(h)).unwrap_or_else(|| s.space());
+    // The dimensions on the arcs of the polylines go along to the joined one.
+    let was = crate::cmd::modify2::polylines(s, &hs.iter().copied().filter(|h| used(h)).collect::<Vec<_>>());
     let doc = s.doc_mut()?;
     // A polyline source takes the other pieces and keeps its handle (AutoCAD 2024: "1 segments
     // added to polyline").
@@ -355,6 +357,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
             doc.remove_entity(*h);
         }
         doc.modify_entity(src, |e| e.kind = EntityKind::LwPolyline(onto))?;
+        crate::assoc::follow_join(doc, &was, src);
         s.set_selection(Vec::new());
         return Ok(Some(src));
     }
@@ -375,6 +378,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     if let Some(st) = doc.space_mut(&space) {
         st.push(Entity { handle: nh, common, kind });
     }
+    crate::assoc::follow_join(doc, &was, nh);
     s.set_selection(Vec::new());
     Ok(Some(nh))
 }

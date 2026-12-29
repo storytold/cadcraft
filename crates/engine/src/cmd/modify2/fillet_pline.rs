@@ -280,8 +280,11 @@ fn polyline_and_other(
         vs = curves::reverse_vertices(&vs, false);
     }
     set_kind(s, hp, EntityKind::LwPolyline(LwPolyline { vertices: vs, ..pl.clone() }))?;
+    // The dimensions on the arcs of both go along.
+    let theirs = other_pl.map(|(op, _)| (ho, op.clone()));
     let d = s.doc_mut()?;
     crate::assoc::follow_arcs(d, pl, &[hp]);
+    crate::assoc::follow_join(d, &theirs.into_iter().collect(), hp);
     d.remove_entity(ho);
     Ok(Some(hp))
 }
@@ -348,8 +351,11 @@ fn arc_segment_and_other(
         out.extend(vs.get(k + 1..).unwrap_or_default().iter().copied());
     }
     set_kind(s, hp, EntityKind::LwPolyline(LwPolyline { vertices: out, ..pl.clone() }))?;
+    // The dimensions on the arcs of both go along.
+    let theirs = other_pl.map(|(op, _)| (ho, op.clone()));
     let d = s.doc_mut()?;
     crate::assoc::follow_arcs(d, pl, &[hp]);
+    crate::assoc::follow_join(d, &theirs.into_iter().collect(), hp);
     d.remove_entity(ho);
     Ok(Some(hp))
 }
