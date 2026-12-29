@@ -187,8 +187,18 @@ fn runs_on(c: &Segment, end: bool, next: &Segment, size: f64) -> bool {
         }
         _ => return false,
     };
-    let within = |p: Vec2, slack: f64| [false, true].iter().all(|e| past_end(next, *e, p) <= slack);
-    within(at, slack) && within(ahead, 0.0) && side_of(next, ahead).abs() <= touch_tol(size, ahead)
+    // How far a point is past the nearer end of `next`. On an arc that is measured from its middle: a
+    // point on an arc of more than half a circle can be nearer to an end the other way round.
+    let over = |p: Vec2| match next {
+        Segment::Line(_) => past_end(next, false, p).max(past_end(next, true, p)),
+        Segment::Arc { arc: o, .. } => {
+            let half = o.sweep() / 2.0;
+            let off = norm_angle(o.center.angle_to(p) - (o.start + half));
+            off.min(TAU - off) - half
+        }
+    };
+    let there = over(at) <= slack && side_of(next, at).abs() <= gap;
+    there && over(ahead) <= 0.0 && side_of(next, ahead).abs() <= touch_tol(size, ahead)
 }
 
 /// How far a point on the line or circle of `c` is past one end of `c` (its second with `end`): a

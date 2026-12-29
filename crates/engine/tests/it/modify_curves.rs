@@ -640,9 +640,25 @@ fn trim_cuts_a_spline_at_the_end_of_an_edge_that_does_not_run_on_into_the_next()
             let left = trim_along(curve, &[line(2.0, 4.0), other], Vec2::new(3.0, 0.0), 0.0, quick);
             assert_ends(&left, &[(0.0, 0.0), (2.0, 0.0), (4.0, 0.0), (20.0, 0.0)]);
         }
+        // Nor into one that crosses the spline right after that end: the cut stays at the end itself.
+        let across = edge(&[(4.000002, -1.0), (4.000002, 1.0)], 0.0);
+        let left = trim_along(&straight, &[line(2.0, 4.0), across], Vec2::new(3.0, 0.0), 0.0, quick);
+        assert!(left.len() == 4 && (left[2].x - 4.0).abs() < 1e-9, "{left:?}");
         // Two edges end to end are one.
         let left = trim_along(&straight, &[line(2.0, 4.0), line(4.0, 6.0)], Vec2::new(3.0, 0.0), 0.0, quick);
         assert_ends(&left, &[(0.0, 0.0), (2.0, 0.0), (6.0, 0.0), (20.0, 0.0)]);
+    }
+}
+
+/// A closed spline of degree 2 along the circle of radius 5 around the origin, from angle 0.
+fn round_spline() -> Spline {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let round = [(5.0, 0.0), (5.0, 5.0), (0.0, 5.0), (-5.0, 5.0), (-5.0, 0.0), (-5.0, -5.0), (0.0, -5.0), (5.0, -5.0), (5.0, 0.0)];
+    Spline {
+        weights: vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+        closed: true,
+        ..Spline::from_control(round.map(|(x, y)| Vec2::new(x, y)).to_vec(), 2)
     }
 }
 
@@ -650,15 +666,8 @@ fn trim_cuts_a_spline_at_the_end_of_an_edge_that_does_not_run_on_into_the_next()
 /// is an end of the edge.
 #[test]
 fn trim_cuts_a_spline_at_the_ends_of_an_arc_it_runs_along() {
-    let w = std::f64::consts::FRAC_1_SQRT_2;
     let on = |deg: f64| Vec2::new(5.0, 0.0).rotate(deg.to_radians());
-    let round = [(5.0, 0.0), (5.0, 5.0), (0.0, 5.0), (-5.0, 5.0), (-5.0, 0.0), (-5.0, -5.0), (0.0, -5.0), (5.0, -5.0), (5.0, 0.0)];
-    let whole = Spline {
-        weights: vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
-        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
-        closed: true,
-        ..Spline::from_control(round.map(|(x, y)| Vec2::new(x, y)).to_vec(), 2)
-    };
+    let whole = round_spline();
     for (from, to, pick, away) in [(30.0, 80.0, 50.0, 200.0), (-40.0, 30.0, 10.0, 200.0), (0.0, 60.0, 20.0, 200.0), (300.0, 0.0, 330.0, 100.0)] {
         for quick in [false, true] {
             let mut s = Session::new();
@@ -670,6 +679,24 @@ fn trim_cuts_a_spline_at_the_ends_of_an_arc_it_runs_along() {
                 let left = trim_along(&whole, std::slice::from_ref(&arc), on(at), 0.0, quick);
                 assert_ends(&left, &want.map(|p| (p.x, p.y)));
             }
+        }
+    }
+}
+
+/// Two arcs end to end are one edge, also where one of them is more than half the circle.
+#[test]
+fn trim_cuts_a_spline_at_the_far_ends_of_two_arcs_that_run_on_into_each_other() {
+    let on = |deg: f64| Vec2::new(5.0, 0.0).rotate(deg.to_radians());
+    for (from, mid, to, picks) in [(0.0, 30.0, 300.0, [15.0, 170.0, 330.0]), (20.0, 250.0, 310.0, [130.0, 280.0, 350.0])] {
+        let mut s = Session::new();
+        for (a, b) in [(from, mid), (mid, to)] {
+            s.execute("arc", &json!({ "center": [0, 0], "radius": 5, "start": a, "end": b })).unwrap();
+        }
+        let arcs: Vec<EntityKind> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+        let mut want = [on(from), on(to)];
+        want.sort_by(|a, b| a.x.total_cmp(&b.x));
+        for pick in picks {
+            assert_ends(&trim_along(&round_spline(), &arcs, on(pick), 0.0, false), &want.map(|p| (p.x, p.y)));
         }
     }
 }
