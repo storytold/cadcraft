@@ -84,13 +84,23 @@ fn a_link_and_other_data_are_counted_together() {
 /// one meanwhile, the command ends.
 #[test]
 fn another_space_shown_meanwhile_ends_the_prompts() {
-    let (mut s, h) = lines(1);
-    s.execute("select", &json!({ "handles": h })).unwrap();
-    s.start("hyperlink").unwrap();
-    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
-    let _ = s.cmdline("https://example.com");
-    assert!(s.running.is_none());
-    assert_eq!(link(&s, &h[0]), None);
+    for selected_first in [true, false] {
+        let (mut s, h) = lines(1);
+        if selected_first {
+            s.execute("select", &json!({ "handles": h })).unwrap();
+        }
+        s.start("hyperlink").unwrap();
+        if !selected_first {
+            s.cmdline("all").unwrap();
+            // Enter ends the selection.
+            s.cmdline("").unwrap();
+        }
+        assert!(s.prompt_text().contains("ddress"), "{}", s.prompt_text());
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let _ = s.cmdline("https://example.com");
+        assert!(s.running.is_none(), "{selected_first}");
+        assert_eq!(link(&s, &h[0]), None, "{selected_first}");
+    }
 }
 
 /// A call that changes nothing, one that only asks and a refused one leave no undo step.
