@@ -27,6 +27,9 @@ fn wipeout_from_polyline(s: &mut Session, h: Handle, erase: bool) -> Result<Hand
     if p.vertices.iter().any(|v| v.bulge.abs() > 1e-12) {
         return Err(other("Polylines with arc segments cannot be used for wipeouts."));
     }
+    if erase && curves::is_locked(s, h) {
+        return Err(other("The source object is locked."));
+    }
     let nh = s.add_entity(EntityKind::Wipeout(Wipeout { boundary: p.vertices.iter().map(|v| v.p).collect() }))?;
     if erase {
         s.doc_mut()?.remove_entity(h);
@@ -57,6 +60,9 @@ pub(super) struct WipeoutM {
 }
 
 impl Interactive for WipeoutM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty() || self.poly.is_some()
+    }
     fn name(&self) -> &'static str {
         "WIPEOUT"
     }
@@ -72,8 +78,18 @@ impl Interactive for WipeoutM {
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match (self.phase, i) {
-            (1, Input::Point(p)) => {
-                let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
+            // A point picks the polyline under it; a selection set (`(ssget)` given to LISP's
+            // `command`) gives its first object in the current space.
+            (1, i @ (Input::Point(_) | Input::Pick(_))) => {
+                let h = match i {
+                    Input::Point(p) => curves::pick_at(s, p),
+                    Input::Pick(hs) => {
+                        let (d, space) = (s.doc()?, s.space());
+                        hs.into_iter().find(|&h| d.space_of(h).as_ref() == Some(&space))
+                    }
+                    _ => None,
+                };
+                let h = h.ok_or_else(|| other("*Invalid selection*"))?;
                 let e = curves::entity(s, h)?;
                 if !matches!(&e.kind, EntityKind::LwPolyline(pl) if pl.closed) {
                     return Err(other("Select a closed polyline."));

@@ -129,7 +129,7 @@ enum Scale {
 enum Offset {
     /// Centred on the printable area.
     Center,
-    /// From the printable area's lower left corner, in the answered paper units.
+    /// From the sheet corner for Layout, otherwise the printable corner, in the answered paper units.
     At(f64, f64),
 }
 
@@ -471,18 +471,83 @@ impl PlotM {
         !self.on_layout(s) && self.device(s).is_some_and(|d| d.output == PlotOutput::Svg)
     }
 
-    /// The offset: answered, else none (centred where only that is available).
+    /// Whether the plot is of a layout's stored window or extents, which sit on the sheet by the
+    /// page setup's centring and plot offset (#3821).
+    fn places_stored_area(&self, s: &Session) -> bool {
+        // Choosing Layout replaces the stored window or extents.
+        if !self.on_layout(s) || self.a.area == Some(Area::Layout) {
+            return false;
+        }
+        if self.form == Form::PageSetup {
+            // The stored placement is edited whatever device the page is set for.
+            return self.page(s).is_some_and(|p| {
+                let saved = cadcraft_render::paper::saved_plot(&p);
+                saved.window.is_some() || saved.extents
+            });
+        }
+        matches!(self.plotted_area(s), "Window" | "Extents")
+    }
+
+    /// Only -PAGESETUP can change a whole sheet's offset, including when switching to Layout.
+    fn edits_layout_offset(&self, s: &Session) -> bool {
+        self.form == Form::PageSetup && (self.a.area == Some(Area::Layout) || self.stored_area(s) == "layout")
+    }
+
+    /// The offset to store or print, in the units shown at the prompt.
     fn offset(&self, s: &Session) -> Offset {
-        self.a.offset.unwrap_or(if self.center_only(s) { Offset::Center } else { Offset::At(0.0, 0.0) })
+        if let Some(o) = self.a.offset {
+            return o;
+        }
+        if self.center_only(s) {
+            return Offset::Center;
+        }
+        let placed = self.places_stored_area(s);
+        if let Some(p) = self.page(s) {
+            let sheet = p.plot_area.eq_ignore_ascii_case("layout") && self.scale(s) != Scale::Fit && self.extension(s) != "svg";
+            if !placed && !sheet && !self.edits_layout_offset(s) {
+                return Offset::At(0.0, 0.0);
+            }
+            let unit = self.unit_mm(s);
+            // A stored pair the plots refuse (a value not finite or past the limit) counts as none.
+            let valid = p.plot_offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_OFFSET_MM);
+            let [x, y] = if valid { p.plot_offset.map(|v| v / unit) } else { [0.0; 2] };
+            return if placed && p.center { Offset::Center } else { Offset::At(x, y) };
+        }
+        Offset::At(0.0, 0.0)
+    }
+
+    /// The `plot` / `pagesetup` parameters of an answered offset on a layout's stored area: its
+    /// centring, and its plot offset in millimetres when not centred. Empty when not answered.
+    fn placement_params(&self, s: &Session, offset_key: &str) -> Vec<(&'static str, Value)> {
+        if !self.places_stored_area(s) {
+            return Vec::new();
+        }
+        match self.a.offset {
+            Some(Offset::Center) => vec![("center", json!(true))],
+            Some(Offset::At(x, y)) => {
+                let unit = self.unit_mm(s);
+                vec![("center", json!(false)), (if offset_key == "offset" { "offset" } else { "plotOffset" }, json!([x * unit, y * unit]))]
+            }
+            None => Vec::new(),
+        }
     }
 
     /// The area a plot of the layout covers, as its keyword: the plot window its page setup
-    /// stores when that is a real one and the device places it, else its sheet. Another stored
-    /// area (extents, display, limits) changes nothing in a plot.
+    /// stores when that is a real one, its extents when that is what it stores and the device
+    /// places them (#3821), else its sheet. Another stored area (display, limits) changes nothing
+    /// in a plot.
     fn plotted_area(&self, s: &Session) -> &'static str {
         let window = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).window.is_some());
-        // An SVG plot of a layout shows its whole sheet.
-        if window && self.device(s).is_none_or(|d| d.output != PlotOutput::Svg) { "Window" } else { "Layout" }
+        let extents = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).extents);
+        // An SVG plot of a layout places its saved window, but shows the whole sheet for saved extents.
+        let svg = self.device(s).is_some_and(|d| d.output == PlotOutput::Svg);
+        if window {
+            "Window"
+        } else if extents && !svg {
+            "Extents"
+        } else {
+            "Layout"
+        }
     }
 
     /// Whether lineweights are plotted: answered, else the page setup's, else yes.
@@ -640,6 +705,16 @@ impl PlotM {
         if self.a.area == Some(Area::Layout) {
             o.insert("plotArea".into(), json!("layout"));
         }
+        // A sheet keeps its centre flag. Only Window and Extents use it.
+        if self.edits_layout_offset(s)
+            && let Some(Offset::At(x, y)) = self.a.offset
+        {
+            let unit = self.unit_mm(s);
+            o.insert("plotOffset".into(), json!([x * unit, y * unit]));
+        }
+        for (k, v) in self.placement_params(s, "plotOffset") {
+            o.insert(k.into(), v);
+        }
         match self.scale(s) {
             Scale::Fit => {
                 o.insert("scaleToFit".into(), json!(true));
@@ -704,6 +779,11 @@ impl PlotM {
                     o.insert("offset".into(), json!([x * unit, y * unit]));
                 }
             }
+        } else {
+            // Only Window and Extents accept a one-off placement.
+            for (k, v) in self.placement_params(s, "offset") {
+                o.insert(k.into(), v);
+            }
         }
         o.insert("fit".into(), json!(self.scale(s) == Scale::Fit));
         if self.a.styles == Some(false) {
@@ -759,9 +839,13 @@ impl PlotM {
             }
         }
         if self.form == Form::PageSetup || self.a.save {
-            match super::run_pagesetup(s, &self.setup_params(s)) {
-                Ok(_) => s.echo(format!("Page setup of layout \"{tab}\" saved.")),
-                Err(e) => s.echo(told(e)),
+            if let Some(why) = super::super::blocks::bedit::refused_layout_edit_in_editor(s) {
+                s.echo(why);
+            } else {
+                match super::run_pagesetup(s, &self.setup_params(s)) {
+                    Ok(_) => s.echo(format!("Page setup of layout \"{tab}\" saved.")),
+                    Err(e) => s.echo(told(e)),
+                }
             }
         }
         Ok(Step::Done)
@@ -840,7 +924,8 @@ impl Interactive for PlotM {
                     Offset::At(x, y) => format!("{},{}", number_text(x), number_text(y)),
                 };
                 let p = Prompt::new(format!("Enter plot offset in {units} (x,y)"), VALUE).default(default);
-                if layout { p } else { p.kw(&["Center"]) }
+                // Only a window or extents can be centred on a layout.
+                if layout && !self.places_stored_area(s) { p } else { p.kw(&["Center"]) }
             }
             Ask::Styles => yes_no_q("Plot with plot styles?", true),
             Ask::Table => {
@@ -936,7 +1021,11 @@ impl Interactive for PlotM {
                 if let Some(k) = keyword(&i)? {
                     let plotted = self.plotted_area(s);
                     if k != plotted {
-                        let what = if plotted == "Window" { "stored plot window" } else { "sheet" };
+                        let what = match plotted {
+                            "Window" => "stored plot window",
+                            "Extents" => "stored plot extents",
+                            _ => "sheet",
+                        };
                         return Err(refuse(format!("This layout plots its {what}: no other plot area is available for a layout yet.")));
                     }
                     if k == "Layout" {
@@ -1009,11 +1098,18 @@ impl Interactive for PlotM {
                     if self.center_only(s) {
                         return Err(refuse("An SVG plot of model space keeps its extents view: only Center is available."));
                     }
-                    if self.on_layout(s) && (x != 0.0 || y != 0.0) {
-                        return Err(refuse("A layout plots its sheet in place: only the offset 0,0 is available."));
-                    }
                     let unit = self.unit_mm(s);
-                    if (x * unit).abs() > MAX_OFFSET_MM || (y * unit).abs() > MAX_OFFSET_MM {
+                    if self.on_layout(s)
+                        && !self.places_stored_area(s)
+                        && !self.edits_layout_offset(s)
+                        && let Offset::At(a, b) = self.offset(s)
+                    {
+                        // The displayed value can be rounded, especially in inches. Keep the exact stored pair.
+                        let same = |v, saved| v == saved || number_text(saved).parse::<f64>() == Ok(v);
+                        if !same(x, a) || !same(y, b) {
+                            return Err(refuse(format!("This sheet can only plot at the offset {},{}.", number_text(a), number_text(b))));
+                        }
+                    } else if (x * unit).abs() > MAX_OFFSET_MM || (y * unit).abs() > MAX_OFFSET_MM {
                         return Err(refuse("The offset is too large."));
                     }
                     self.a.offset = Some(Offset::At(x, y));
@@ -1075,6 +1171,9 @@ impl Interactive for PlotM {
                 let save = yes_no(&i, false)?;
                 if save && !self.on_layout(s) {
                     return Err(refuse("Model space page setups are not stored yet."));
+                }
+                if save && let Some(why) = super::super::blocks::bedit::refused_layout_edit_in_editor(s) {
+                    return Err(refuse(why));
                 }
                 self.a.save = save;
             }

@@ -58,6 +58,18 @@ fn shard_of(h: Handle) -> usize {
     ((h.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize) % SHARDS
 }
 
+/// Where the item whose key is `want` stands. Chunk ids and handles are given in growing order, so
+/// in most drawings they stand in it and a binary search finds them. Draw-order edits and files that
+/// keep their handles in another order break it: what the search misses is looked for one by one.
+fn position_near_order<T, K: Ord + Copy>(items: &[T], want: K, key: impl Fn(&T) -> K) -> Option<usize> {
+    items.binary_search_by_key(&want, &key).ok().or_else(|| items.iter().position(|x| key(x) == want))
+}
+
+/// Where `h` stands in a chunk.
+fn item_pos(items: &[Arc<Entity>], h: Handle) -> Option<usize> {
+    position_near_order(items, h, |e| e.handle)
+}
+
 impl EntityStore {
     pub fn new() -> Self {
         Self::default()
@@ -97,11 +109,12 @@ impl EntityStore {
         self.shards.get(shard_of(h)).and_then(|s| s.get(&h).copied())
     }
     fn chunk_pos(&self, id: u32) -> Option<usize> {
-        self.chunks.iter().position(|c| c.id == id)
+        position_near_order(&self.chunks, id, |c| c.id)
     }
     pub fn get(&self, h: Handle) -> Option<&Arc<Entity>> {
         let pos = self.chunk_pos(self.chunk_id(h)?)?;
-        self.chunks.get(pos)?.items.iter().find(|e| e.handle == h)
+        let items = &self.chunks.get(pos)?.items;
+        items.get(item_pos(items, h)?)
     }
     fn set_index(&mut self, h: Handle, chunk: Option<u32>) {
         if let Some(shard) = self.shards.get_mut(shard_of(h)) {
@@ -168,7 +181,7 @@ impl EntityStore {
         self.edited();
         let Some(c) = self.chunks.get_mut(pos) else { return false };
         let chunk = Arc::make_mut(c);
-        if let Some(slot) = chunk.items.iter_mut().find(|x| x.handle == e.handle) {
+        if let Some(slot) = item_pos(&chunk.items, e.handle).and_then(|i| chunk.items.get_mut(i)) {
             *slot = Arc::new(e);
             true
         } else {
@@ -181,7 +194,7 @@ impl EntityStore {
         self.edited();
         let c = self.chunks.get_mut(pos)?;
         let chunk = Arc::make_mut(c);
-        let i = chunk.items.iter().position(|x| x.handle == h)?;
+        let i = item_pos(&chunk.items, h)?;
         let e = chunk.items.remove(i);
         let empty = chunk.items.is_empty();
         if empty {
@@ -198,7 +211,7 @@ impl EntityStore {
         self.edited();
         let Some(c) = self.chunks.get_mut(pos) else { return false };
         let chunk = Arc::make_mut(c);
-        match chunk.items.iter_mut().find(|x| x.handle == h) {
+        match item_pos(&chunk.items, h).and_then(|i| chunk.items.get_mut(i)) {
             Some(slot) => {
                 f(Arc::make_mut(slot));
                 true
@@ -258,7 +271,7 @@ impl EntityStore {
     pub fn neighbours(&self, h: Handle) -> Option<(Option<Handle>, Option<Handle>)> {
         let pos = self.chunk_pos(self.chunk_id(h)?)?;
         let items = &self.chunks.get(pos)?.items;
-        let i = items.iter().position(|e| e.handle == h)?;
+        let i = item_pos(items, h)?;
         let below = match i.checked_sub(1) {
             Some(j) => items.get(j),
             None => pos.checked_sub(1).and_then(|p| self.chunks.get(p)).and_then(|c| c.items.last()),
@@ -286,7 +299,7 @@ impl EntityStore {
             return false;
         };
         let chunk = Arc::make_mut(c);
-        let i = chunk.items.iter().position(|x| x.handle == anchor).unwrap_or(chunk.items.len());
+        let i = item_pos(&chunk.items, anchor).unwrap_or(chunk.items.len());
         let i = if above { (i + 1).min(chunk.items.len()) } else { i };
         chunk.items.insert(i, e);
         let split = chunk.items.len() > 2 * CHUNK_MAX;

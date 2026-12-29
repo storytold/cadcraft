@@ -48,6 +48,8 @@ enum Stage {
 #[derive(Default)]
 pub struct VplayerM {
     stage: Stage,
+    /// Whether LAYERP's copy of the layers was taken: the whole session is one change for it.
+    kept: bool,
 }
 
 fn retry(msg: impl Into<String>) -> EngineError {
@@ -315,7 +317,7 @@ impl VplayerM {
                     }
                 };
                 for n in &layers {
-                    if let Err(e) = call(s, "layer.set", &json!({ "name": n, "newVpFreeze": frozen })) {
+                    if let Err(e) = crate::cmd::layer::set(s, &json!({ "name": n, "newVpFreeze": frozen }), &mut self.kept) {
                         s.echo(format!("Layer \"{n}\": {}", message(&e)));
                     }
                 }
@@ -327,6 +329,9 @@ impl VplayerM {
 }
 
 impl Interactive for VplayerM {
+    fn holds_point(&self) -> bool {
+        matches!(&self.stage, Stage::Select(_, _, picked) if !picked.is_empty())
+    }
     fn name(&self) -> &'static str {
         "VPLAYER"
     }
@@ -350,7 +355,7 @@ impl Interactive for VplayerM {
                     Change::Reset => "to reset",
                     Change::Color(_) => "to change color",
                 };
-                Prompt::new(format!("Enter layer name(s) {what}"), NAME)
+                Prompt::new(format!("Enter layer name(s) {what}"), NAME).quoted_names()
             }
             Stage::Apply(..) => {
                 if active(s).is_some() {
@@ -360,8 +365,8 @@ impl Interactive for VplayerM {
                 }
             }
             Stage::Select(..) => Prompt::new("Select viewports", Accept::POINT),
-            Stage::Newfrz => Prompt::new("Enter name(s) of new layers frozen in all viewports", NAME),
-            Stage::VisLayers => Prompt::new("Enter layer name(s) to change default viewport visibility", NAME),
+            Stage::Newfrz => Prompt::new("Enter name(s) of new layers frozen in all viewports", NAME).quoted_names(),
+            Stage::VisLayers => Prompt::new("Enter layer name(s) to change default viewport visibility", NAME).quoted_names(),
             Stage::VisDefault(_) => Prompt::new("Enter a default viewport visibility option", KW).kw(&["Frozen", "Thawed"]).default("Thawed"),
         }
     }

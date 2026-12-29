@@ -188,6 +188,74 @@ fn copy_whole_group_replicates_group() {
 }
 
 #[test]
+fn a_group_cut_and_pasted_is_still_a_group() {
+    let (mut s, hs) = three_lines();
+    s.execute("group", &json!({ "name": "Pair", "description": "two lines", "handles": hex(&hs[..2]) })).unwrap();
+    s.execute("cutclip", &json!({ "handles": hex(&hs[..2]) })).unwrap();
+    assert!(groups(&s).is_empty(), "the cut objects took their group along");
+    let r = s.execute("pasteclip", &json!({ "at": [50, 50] })).unwrap();
+    let gs = groups(&s);
+    assert_eq!(gs.len(), 1);
+    assert_eq!(gs[0].1, "two lines");
+    assert_eq!(json!(hex(&gs[0].2)), r["handles"]);
+}
+
+/// The handles of the copied objects name other objects, or none, in the drawing they are pasted into.
+#[test]
+fn pasting_into_another_drawing_takes_the_groups_of_the_copied_objects_only() {
+    for others in [0, 1, 40] {
+        let (mut s, hs) = three_lines();
+        s.execute("group", &json!({ "name": "Pair", "handles": hex(&hs[1..]) })).unwrap();
+        let from = s.active;
+        s.new_drawing(true);
+        for x in 0..others {
+            s.execute("line", &json!({ "points": [[x, 0], [x, 10]] })).unwrap();
+        }
+        let own: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+        own.iter().for_each(|h| {
+            s.execute("group", &json!({ "handles": [h.hex()] })).unwrap();
+        });
+        let to = s.active;
+
+        // The grouped pair brings its group.
+        s.active = from;
+        s.execute("copyclip", &json!({ "handles": hex(&hs[1..]) })).unwrap();
+        s.active = to;
+        let r = s.execute("pasteorig", &json!({})).unwrap();
+        let gs = groups(&s);
+        assert_eq!(gs.len(), own.len() + 1, "{others} objects there before");
+        assert_eq!(json!(hex(&gs.last().unwrap().2)), r["handles"], "{others} objects there before");
+
+        // An object in no group stays in none, whatever has its old handle here.
+        s.active = from;
+        s.execute("copyclip", &json!({ "handles": [hs[0].hex()] })).unwrap();
+        s.active = to;
+        s.execute("pasteorig", &json!({})).unwrap();
+        assert_eq!(groups(&s), gs, "{others} objects there before");
+    }
+}
+
+/// Another window gets the objects as DXF text on the system clipboard, their groups included.
+#[test]
+fn the_clipboard_text_for_another_window_keeps_groups() {
+    use cadcraft_engine::cmd::clipboard::{load_system_text, system_text};
+    crate::refedit_xref::hooks();
+    let (mut s, hs) = three_lines();
+    s.execute("group", &json!({ "name": "Pair", "description": "two lines", "handles": hex(&hs[1..]) })).unwrap();
+    s.execute("copyclip", &json!({ "handles": hex(&hs) })).unwrap();
+    let text = system_text(&s).unwrap();
+
+    let mut other = Session::new();
+    other.execute("line", &json!({ "points": [[0, 0], [0, 10]] })).unwrap();
+    assert!(load_system_text(&mut other, &text));
+    let r = other.execute("pasteclip", &json!({})).unwrap();
+    let gs = groups(&other);
+    assert_eq!(gs.len(), 1);
+    assert_eq!(gs[0].1, "two lines");
+    assert_eq!(json!(hex(&gs[0].2)), json!(r["handles"].as_array().unwrap()[1..]));
+}
+
+#[test]
 fn groupdisplaymode_sysvar() {
     let mut s = Session::new();
     let v = s.execute("getvar", &json!({ "name": "GROUPDISPLAYMODE" })).unwrap();

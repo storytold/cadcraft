@@ -231,6 +231,13 @@ pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.key_pressed(egui::Key::Escape)) || window_cancel_pending(ctx)
 }
 
+/// Take this pass's Escape, egui's key and the window's cancel, so that no later reader acts on it.
+pub(crate) fn take_escape(ctx: &egui::Context) -> bool {
+    let key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    let cancel = with_window_intents(ctx, false, |intents| intents.take(Intent::Cancel));
+    key || cancel
+}
+
 /// Whether the window's cancel (an Escape while nothing has framework focus) is there and untaken.
 pub(crate) fn window_cancel_pending(ctx: &egui::Context) -> bool {
     let mut pending = false;

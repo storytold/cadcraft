@@ -252,7 +252,19 @@ impl Session {
         let machine = crate::guard::Guarded::wrap(Box::new(edit));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: "grip".into(), machine, before, selection_before });
+        let started = before.clone();
+        let points_in = Some((st.uid, st.shown_drawing_id, st.edit_space()));
+        self.running = Some(Running {
+            id: "grip".into(),
+            machine,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing_id,
+            points_in,
+            mods_in: None,
+        });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);

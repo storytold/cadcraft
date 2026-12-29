@@ -31,6 +31,9 @@ pub(crate) const DRAG_DELAY: f64 = 0.25;
 /// a click made while the mouse moves drifts less (the moving clicks the tests make that open or
 /// close a window end 15 to 45 points from the press), so a release this far away was a drag.
 pub(crate) const SWEEP_DISTANCE: f32 = 150.0;
+/// How far (points) from the press a click may end and still clear the selection (PICKDESELECT):
+/// more than a click made while the mouse moves drifts, less than a window drawn in a hurry.
+const CLEAR_DISTANCE: f32 = 50.0;
 
 /// A primary-button press being held.
 #[derive(Clone, Copy, Debug)]
@@ -43,16 +46,44 @@ pub(crate) struct Press {
     /// The press went down on a grip with no command running, with these modifiers: it is a click
     /// on the grip if the button comes up near it ([`Self::grip_click`]).
     on_grip: Option<Modifiers>,
+    /// A held Shift+left press, with the modifiers of the press and whether a command was
+    /// prompting then: on release it is a Shift click unless it was a drag
+    /// ([`Self::shift_press`]).
+    shift_click: Option<(Modifiers, bool)>,
 }
 
 impl Press {
     pub(crate) fn new(origin: Pos2, opened_window: bool) -> Self {
-        Self { origin, left_at: None, opened_window, on_grip: None }
+        Self { origin, left_at: None, opened_window, on_grip: None, shift_click: None }
+    }
+
+    /// For a press that opened a window and came up at `pos` as a click: whether that is a click on
+    /// the spot, which may clear the selection (PICKDESELECT).
+    pub(crate) fn may_clear(&self, pos: Pos2) -> bool {
+        self.opened_window && pos.distance(self.origin) <= CLEAR_DISTANCE
     }
 
     /// A press on a grip with no command running, acted on when the button comes up.
     pub(crate) fn on_grip(origin: Pos2, modifiers: Modifiers) -> Self {
-        Self { origin, left_at: None, opened_window: false, on_grip: Some(modifiers) }
+        Self { origin, left_at: None, opened_window: false, on_grip: Some(modifiers), shift_click: None }
+    }
+
+    /// A Shift+left press, held until the button comes up: a drag (the Shift+drag Zoom Window, or
+    /// one that did not become it) drops it, and otherwise the release is a Shift click at the
+    /// press point with the modifiers of the press.
+    pub(crate) fn shift_click(origin: Pos2, modifiers: Modifiers, prompting: bool) -> Self {
+        Self { origin, left_at: None, opened_window: false, on_grip: None, shift_click: Some((modifiers, prompting)) }
+    }
+
+    /// Where the primary button went down.
+    pub(crate) fn origin(&self) -> Pos2 {
+        self.origin
+    }
+
+    /// The modifiers of a held Shift press and whether a command was prompting when it went down,
+    /// when it is one.
+    pub(crate) fn shift_press(&self) -> Option<(Modifiers, bool)> {
+        self.shift_click
     }
 
     /// For a press on a grip ([`Self::on_grip`]) whose button came up at `pos`: `Some` (where it

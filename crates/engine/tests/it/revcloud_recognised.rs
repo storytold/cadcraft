@@ -1,8 +1,8 @@
 //! Readers recognise a saved revision cloud (#1570): a closed polyline with `RevcloudProps`
 //! xdata whose every arc has bulge 0.520567 (they accept 0.02 either way; 0.5 was just outside).
 
-use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Drawing, EntityKind, Handle, RawTag};
+use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
 const BULGE: f64 = 0.520567050552;
@@ -70,6 +70,48 @@ fn every_way_of_drawing_a_cloud_is_recognised() {
     assert!(p.vertices.iter().all(|v| v.bulge < 0.0), "a reversed cloud keeps its arcs turned inward");
 }
 
+/// A selection set saved in another tab can hold objects of that space (#4971): a cloud is made only
+/// of one in the current space, and DELOBJ erases only that one.
+#[test]
+fn a_cloud_is_made_only_of_an_object_in_the_current_space() {
+    for delobj in [0, 1] {
+        let mut s = Session::new();
+        s.execute("setvar", &json!({"name": "DELOBJ", "value": delobj})).unwrap();
+        let elsewhere = h(&s.execute("rectang", &json!({"p1": [0, 0], "p2": [100, 50]})).unwrap());
+        s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+        let line = s.execute("line", &json!({"points": [[0, 0], [50, 0]]})).unwrap()["handles"][0].as_str().and_then(Handle::parse_hex).unwrap();
+        let here = h(&s.execute("circle", &json!({"center": [50, 50], "radius": 20})).unwrap());
+        let second = h(&s.execute("circle", &json!({"center": [150, 50], "radius": 10})).unwrap());
+        let before = s.doc().unwrap().entity_count();
+
+        // Only an object of another space: refused, and nothing is changed.
+        s.execute("revcloud", &json!({"handle": elsewhere.hex(), "arcLength": 5})).unwrap_err();
+        s.cmdline("revcloud a 5 5 o").unwrap();
+        let _ = s.input(Input::Pick(vec![elsewhere]));
+        assert!(s.prompt_text().contains("Select object"), "DELOBJ {delobj}: asks again: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().entity_count(), before, "DELOBJ {delobj}");
+        assert!(s.doc().unwrap().entity(elsewhere).is_some(), "DELOBJ {delobj}");
+
+        // Left for another tab before the last question: the same, and it asks for an object again.
+        s.input(Input::Pick(vec![here])).unwrap();
+        s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+        let _ = s.input(Input::Keyword("No".into()));
+        assert!(s.prompt_text().contains("Select object"), "DELOBJ {delobj}: asks again: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().entity_count(), before, "DELOBJ {delobj}");
+        s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+
+        // Mixed: the first one of this space that a cloud can be made of.
+        s.input(Input::Pick(vec![elsewhere, line, here, second])).unwrap();
+        s.input(Input::Keyword("No".into())).unwrap();
+        assert!(!s.prompting(), "{}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let cloud = d.space(&s.space()).unwrap().iter().last().unwrap().handle;
+        assert_cloud(d, cloud, 5.0);
+        assert!([elsewhere, line, second].iter().all(|h| d.entity(*h).is_some()), "DELOBJ {delobj}");
+        assert_eq!(d.entity(here).is_some(), delobj == 0, "DELOBJ {delobj}");
+    }
+}
+
 #[test]
 fn a_saved_cloud_reads_back_as_a_cloud() {
     let mut s = Session::new();
@@ -82,4 +124,39 @@ fn a_saved_cloud_reads_back_as_a_cloud() {
     let read = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
     let cloud = read.model.iter().find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).map(|e| e.handle).unwrap();
     assert_cloud(&read, cloud, 15.0);
+}
+
+#[test]
+fn a_cloud_skips_a_source_it_cannot_erase() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name": "DELOBJ", "value": 1})).unwrap();
+    let line = s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap()["handles"][0].as_str().and_then(Handle::parse_hex).unwrap();
+    let locked = h(&s.execute("circle", &json!({"center": [20, 0], "radius": 5})).unwrap());
+    let free = h(&s.execute("circle", &json!({"center": [40, 0], "radius": 5})).unwrap());
+    s.execute("layer.new", &json!({"name": "KEEP"})).unwrap();
+    s.execute("properties.set", &json!({"handles": [locked.hex()], "layer": "KEEP"})).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": true})).unwrap();
+
+    s.cmdline("revcloud a 2 2 o").unwrap();
+    s.input(Input::Pick(vec![line, locked, free])).unwrap();
+    s.input(Input::Keyword("No".into())).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(locked).is_some());
+    assert!(d.entity(free).is_none());
+    assert_cloud(d, last(&s), 2.0);
+
+    // Recheck at the last question, when the layer may have been locked since the pick.
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": false})).unwrap();
+    s.cmdline("revcloud o").unwrap();
+    s.input(Input::Pick(vec![locked])).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": true})).unwrap();
+    let before = s.doc().unwrap().entity_count();
+    let _ = s.input(Input::Keyword("No".into()));
+    assert!(s.prompt_text().contains("Select object"));
+    s.cancel();
+    assert!(s.execute("revcloud", &json!({"handle": locked.hex()})).is_err());
+    assert_eq!(s.doc().unwrap().entity_count(), before);
+    s.execute("setvar", &json!({"name": "DELOBJ", "value": 0})).unwrap();
+    s.execute("revcloud", &json!({"handle": locked.hex()})).unwrap();
+    assert!(s.doc().unwrap().entity(locked).is_some());
 }
