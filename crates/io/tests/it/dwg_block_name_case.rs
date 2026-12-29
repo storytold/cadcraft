@@ -249,6 +249,24 @@ fn the_new_name_is_free_and_noted() -> TestResult {
     Ok(())
 }
 
+/// Both names share the key of what is kept. What came with `tag` alone goes with it under its new
+/// name; with no spelling noted it stays with `TAG`, which keeps the name.
+#[test]
+fn what_came_with_the_second_block_follows_it() -> TestResult {
+    let key = |name: &str| ("BLOCK_RECORD".to_string(), name.to_string());
+    for (came_with, has_it, has_none) in [(Some("tag"), "TAG_2", "TAG"), (Some("TAG"), "TAG", "TAG_2"), (None, "TAG", "TAG_2")] {
+        let mut d = siblings();
+        let foreign = Arc::make_mut(&mut d.foreign);
+        foreign.records.insert(key("TAG"), ForeignExtra { xdata: vec![raw(1001, "ACME"), raw(1000, "note")], ..ForeignExtra::default() });
+        foreign.record_spellings.extend(came_with.map(|name| (key("TAG"), name.to_string())));
+        let back = through_dwg(&d, Version::R2018)?;
+        assert_eq!([drawn(&back, "TAG"), drawn(&back, "tag_2")], ["line", "circle"]);
+        let note = |name: &str| back.foreign.records.get(&key(name)).is_some_and(|x| x.xdata.contains(&raw(1000, "note")));
+        assert_eq!([note(has_it), note(has_none)], [true, false], "{came_with:?}");
+    }
+    Ok(())
+}
+
 /// The layers of an xref have its name before theirs, so the other block gets the new name.
 #[test]
 fn an_xref_keeps_its_name() {

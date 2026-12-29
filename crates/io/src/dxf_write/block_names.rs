@@ -139,12 +139,11 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
             out.blocks.insert(to.clone(), block);
         }
     }
-    // What is kept for a block goes by its name without ASCII case, and stays with the block that
-    // still has that name.
+    // What is kept for a block goes by its name without ASCII case: where another block still has
+    // that name, only what is known to be this one's follows it.
     for (from, to) in &names {
-        if !out.blocks.keys().any(|n| n.eq_ignore_ascii_case(from)) {
-            Foreign::rename_shared(&mut out.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], from, to);
-        }
+        let twin = out.blocks.keys().any(|n| n.eq_ignore_ascii_case(from));
+        Foreign::rename_block(&mut out.foreign, from, to, twin);
     }
     for var in ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
         if let Some(to) = out.header.get(var).and_then(|v| new(v.as_str()?.trim())) {
