@@ -1,5 +1,6 @@
 //! XREF Bind, Insert type: the drawing's own block replaces the xref's block of the same name, but
-//! not an unnamed one (`*U1`, `*D1`) or one named like an xref being bound.
+//! not an unnamed one (`*U1`, `*D1`), one named like an attached xref, or where a block would then
+//! insert itself.
 
 use std::path::Path;
 
@@ -152,6 +153,151 @@ fn bind_keeps_a_block_without_a_name() {
 fn bind_keeps_unnamed_blocks_whose_names_differ_only_in_case() {
     bind_keeps(&[("*U1", 7)], &[("*U1", 3), ("*u1", 4)]);
     bind_keeps(&[("Plan", 7)], &[("*U1", 3), ("*u1", 4)]);
+    // Only the first spelling reads as the name given to a block without one.
+    bind_keeps(&[("Plan", 7)], &[("A$TD_AUDIT_GENERATED_(1)", 3), ("A$td_audit_generated_(1)", 4)]);
+}
+
+/// Binds xref `name` alone with the Insert type, as the palette does.
+fn insert_one(s: &mut Session, name: &str) {
+    run(s, "-xref", json!({ "option": "bind", "names": name, "exact": true, "insert": true }));
+}
+
+/// Panics on a block that inserts itself, directly or through others.
+fn assert_no_cycle(d: &Drawing) {
+    fn walk<'a>(d: &'a Drawing, name: &str, path: &mut Vec<&'a str>) {
+        let Some(b) = d.block(name) else { return };
+        assert!(!path.contains(&b.name.as_str()), "cycle at {} after {path:?}", b.name);
+        path.push(&b.name);
+        for e in b.entities.iter() {
+            if let EntityKind::Insert(i) = &e.kind {
+                walk(d, &i.block, path);
+            }
+        }
+        path.pop();
+    }
+    for name in d.blocks.keys() {
+        walk(d, name, &mut Vec::new());
+    }
+}
+
+/// Saves the drawing and opens it again.
+fn reopen(s: &mut Session, path: &Path) -> Session {
+    run(s, "qsave", json!({}));
+    let mut reopened = Session::new();
+    run(&mut reopened, "open", json!({ "path": path }));
+    reopened
+}
+
+#[test]
+fn insert_binds_xrefs_named_like_each_others_blocks_one_at_a_time() {
+    crate::refedit_xref::hooks();
+    for order in [["site", "road"], ["road", "site"]] {
+        let dir = TempDir::new("xref-insert-successive");
+        let path = dir.join("host.dxf");
+        std::fs::write(&path, blocks_dxf(&[("Plan", 7)])).unwrap();
+        std::fs::write(dir.join("site.dxf"), blocks_dxf(&[("road", 3)])).unwrap();
+        std::fs::write(dir.join("road.dxf"), blocks_dxf(&[("site", 4)])).unwrap();
+        let mut s = Session::new();
+        run(&mut s, "open", json!({ "path": path }));
+        for name in ["site", "road"] {
+            run(&mut s, "xattach", json!({ "path": format!("{name}.dxf") }));
+        }
+        let before = shown(&s);
+        assert_eq!(before, [vec![7.0], vec![3.0], vec![4.0]]);
+
+        insert_one(&mut s, order[0]);
+        assert_no_cycle(s.doc().unwrap());
+        assert_eq!(shown(&s), before, "{order:?}");
+
+        // The block bound first is the drawing's own by now: it replaces the other xref's block
+        // of its name.
+        insert_one(&mut s, order[1]);
+        assert_no_cycle(s.doc().unwrap());
+        let first = if order[0] == "site" { 3.0 } else { 4.0 };
+        let bound = [vec![7.0], vec![first], vec![first]];
+        assert_eq!(shown(&s), bound, "{order:?}");
+        assert_eq!(shown(&reopen(&mut s, &path)), bound, "{order:?}: reopened");
+    }
+}
+
+#[test]
+fn insert_does_not_reuse_a_drawing_block_that_would_insert_itself() {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("xref-insert-host-cycle");
+    let path = dir.join("host.dxf");
+    std::fs::write(&path, blocks_dxf(&[("Plan", 7)])).unwrap();
+    std::fs::write(dir.join("site.dxf"), blocks_dxf(&[("Wrap", 3)])).unwrap();
+    std::fs::write(dir.join("road.dxf"), blocks_dxf(&[("site", 4)])).unwrap();
+    let mut s = Session::new();
+    run(&mut s, "open", json!({ "path": path }));
+    // The drawing's Wrap holds xref road, whose block is named like xref site.
+    let road = run(&mut s, "xattach", json!({ "path": "road.dxf" }));
+    run(&mut s, "block", json!({ "name": "Wrap", "base": [0, 0], "handles": [road["handle"]], "keep": "convert" }));
+    run(&mut s, "xattach", json!({ "path": "site.dxf" }));
+    assert_eq!(shown(&s), [vec![7.0], vec![4.0], vec![3.0]]);
+
+    // Wrap doesn't lead back to site yet, so it replaces site's block of that name.
+    insert_one(&mut s, "site");
+    assert_no_cycle(s.doc().unwrap());
+    let bound = [vec![7.0], vec![4.0], vec![4.0]];
+    assert_eq!(shown(&s), bound);
+
+    // Now site leads through Wrap to road: road's block of that name can't give way to it.
+    insert_one(&mut s, "road");
+    assert_no_cycle(s.doc().unwrap());
+    assert_eq!(shown(&s), bound);
+    assert_eq!(shown(&reopen(&mut s, &path)), bound);
+}
+
+#[test]
+fn insert_does_not_reuse_a_block_that_holds_the_xref() {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("xref-insert-holds-root");
+    let path = dir.join("host.dxf");
+    std::fs::write(&path, blocks_dxf(&[("Plan", 7)])).unwrap();
+    // The first xref brings Wrap, the second one's Wrap would hold itself by reusing it.
+    std::fs::write(dir.join("site.dxf"), blocks_dxf(&[("Wrap", 3)])).unwrap();
+    let mut s = Session::new();
+    run(&mut s, "open", json!({ "path": path }));
+    let site = run(&mut s, "xattach", json!({ "path": "site.dxf" }));
+    run(&mut s, "block", json!({ "name": "Wrap", "base": [0, 0], "handles": [site["handle"]], "keep": "convert" }));
+    let before = shown(&s);
+    assert_eq!(before, [vec![7.0], vec![3.0]]);
+
+    insert_one(&mut s, "site");
+    assert_no_cycle(s.doc().unwrap());
+    assert_eq!(shown(&s), before);
+    assert_eq!(shown(&reopen(&mut s, &path)), before);
+}
+
+/// Keeping the xref's Wrap brings its reference to Inner back, which closes another loop.
+#[test]
+fn insert_checks_a_kept_blocks_references_for_loops_too() {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("xref-insert-nested-loops");
+    let path = dir.join("host.dxf");
+    std::fs::write(&path, blocks_dxf(&[("Plan", 7)])).unwrap();
+    // The xref's Wrap inserts its Inner.
+    let mut source = Session::new();
+    let circle = run(&mut source, "circle", json!({ "center": [0, 0], "radius": 3 }));
+    run(&mut source, "block", json!({ "name": "Inner", "base": [0, 0], "handles": [circle["handle"]], "keep": "convert" }));
+    let inner = source.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    run(&mut source, "block", json!({ "name": "Wrap", "base": [0, 0], "handles": [inner], "keep": "convert" }));
+    save(source.doc().unwrap(), &dir.join("site.dxf"));
+    // The drawing's Wrap and Inner each hold the xref.
+    let mut s = Session::new();
+    run(&mut s, "open", json!({ "path": path }));
+    let first = run(&mut s, "xattach", json!({ "path": "site.dxf" }));
+    run(&mut s, "block", json!({ "name": "Wrap", "base": [0, 0], "handles": [first["handle"]], "keep": "convert" }));
+    let second = run(&mut s, "insert", json!({ "name": "site", "at": [0, 0] }));
+    run(&mut s, "block", json!({ "name": "Inner", "base": [0, 0], "handles": [second["handle"]], "keep": "convert" }));
+    let before = shown(&s);
+    assert_eq!(before, [vec![7.0], vec![3.0], vec![3.0]]);
+
+    insert_one(&mut s, "site");
+    assert_no_cycle(s.doc().unwrap());
+    assert_eq!(shown(&s), before);
+    assert_eq!(shown(&reopen(&mut s, &path)), before);
 }
 
 #[test]
