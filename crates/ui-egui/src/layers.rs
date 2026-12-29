@@ -26,9 +26,6 @@ struct LpmState {
     sort_desc: bool,
     state_name: String,
     state_sel: Option<String>,
-    /// Why the last Delete Layer was refused, shown in an alert until it is dismissed. The
-    /// command line behind the dialog is easy to miss (#2860).
-    not_deleted: Option<String>,
 }
 
 fn rgb32(r: Rgb) -> Color32 {
@@ -222,6 +219,20 @@ pub(crate) fn natural_lower(s: &str) -> String {
     s.to_lowercase()
 }
 
+/// Whether the delete alert belongs to the open manager and its active drawing.
+pub(crate) fn delete_alert_open(app: &CadApp) -> bool {
+    app.ui.dialog.as_deref() == Some("layers")
+        && app.layer_delete_refusal.as_ref().is_some_and(|(uid, _)| app.session.state().is_ok_and(|st| st.uid == *uid))
+}
+
+/// Drop a refusal when its manager or drawing is no longer active. Commands can switch away and
+/// back between frames, so check after dispatch as well as when drawing the dialogs.
+pub(crate) fn clear_inactive_delete_alert(app: &mut CadApp) {
+    if !delete_alert_open(app) {
+        app.layer_delete_refusal = None;
+    }
+}
+
 /// The Layer Properties Manager window.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
@@ -232,6 +243,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         return;
     };
+    let uid = dst.uid;
     let d = &dst.doc;
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
@@ -418,10 +430,20 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 );
             });
         });
-    not_deleted_alert(ctx, &mut st.not_deleted);
+    if *open
+        && delete_alert_open(app)
+        && let Some((_, text)) = &app.layer_delete_refusal
+        && not_deleted_alert(ctx, text, app.shows_modal())
+    {
+        app.layer_delete_refusal = None;
+        ctx.request_repaint();
+    }
     let refused = run_actions(app, actions);
-    if refused.is_some() {
-        st.not_deleted = refused;
+    if !*open {
+        app.layer_delete_refusal = None;
+    } else if let Some(message) = refused {
+        app.layer_delete_refusal = Some((uid, message));
+        ctx.request_repaint();
     }
     ctx.data_mut(|dd| dd.insert_temp(sid, st));
 }
@@ -440,9 +462,9 @@ fn run_actions(app: &mut CadApp, actions: Vec<(&str, Value)>) -> Option<String> 
     refused
 }
 
-/// The "Layer Not Deleted" alert while `message` holds a refusal; OK, Enter or Escape closes it.
-fn not_deleted_alert(ctx: &egui::Context, message: &mut Option<String>) {
-    let Some(text) = message.as_deref() else { return };
+/// Show the refusal and return whether the user dismissed it. `covered` accounts for a prompt
+/// drawn later in this pass, before egui knows it is the top modal.
+fn not_deleted_alert(ctx: &egui::Context, text: &str, covered: bool) -> bool {
     let mut close = false;
     let modal = crate::modal::instant(ctx, egui::Id::unique("lpm_not_deleted")).show(ctx, |ui| {
         ui.set_width(340.0);
@@ -454,13 +476,9 @@ fn not_deleted_alert(ctx: &egui::Context, message: &mut Option<String>) {
             close = ui.add(egui::Button::new(crate::tl!("OK")).min_size(vec2(84.0, 22.0))).clicked();
         });
     });
-    // Only as the top modal: a prompt opened above it (Save Changes) has the keys to itself.
-    if modal.is_top_modal {
-        close |= ctx.input(|i| i.key_pressed(egui::Key::Enter)) || crate::framework::escape_pressed(ctx);
-    }
-    if close {
-        *message = None;
-    }
+    !covered
+        && modal.is_top_modal
+        && (crate::framework::take_escape(ctx) || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) || close)
 }
 
 /// One Layer Properties Manager row.
@@ -877,8 +895,8 @@ mod tests {
         assert!(first > 0.0 && first < 700.0 && (last - first).abs() < 0.5, "window height drifted: {heights:?}");
     }
 
-    /// #2860: Delete Layer on a layer with objects keeps the layer and says why in an alert,
-    /// which stays until OK.
+    /// #2860: a refused Delete Layer explains why, takes its own dismissal keys, and belongs
+    /// to the open manager for that drawing.
     #[test]
     fn a_refused_delete_says_why_in_an_alert() {
         use egui_kittest::kittest::Queryable;
@@ -886,6 +904,7 @@ mod tests {
         app.run("layer.new", json!({ "name": "Walls", "current": true })).unwrap();
         app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
         app.run("layer.current", json!({ "name": "0" })).unwrap();
+        app.run("ui.dialog.layers", json!({})).unwrap();
         // The app's fonts: egui's defaults have no ▲ for the sort arrow. The accessibility check is
         // off because some of the dialog's controls (a combo box, the rows' spin boxes) have no
         // accessible names yet, which this test is not about.
@@ -898,8 +917,9 @@ mod tests {
             .with_accessibility_check(false);
         let mut h = builder.build_ui_state(
             |ui, app: &mut CadApp| {
-                let mut open = true;
-                dialog(app, ui.ctx(), &mut open);
+                crate::menus::shortcuts(app, ui.ctx());
+                crate::cmdline::keyboard(app, ui.ctx());
+                crate::dialogs::show(app, ui.ctx());
                 crate::closing::prompt(app, ui.ctx());
             },
             app,
@@ -915,21 +935,61 @@ mod tests {
         h.get_by_label("OK").click();
         h.run_steps(3);
         assert!(h.query_by_label(alert).is_none(), "OK closes the alert");
-        h.get_by_label("Delete Layer").click();
-        h.run_steps(3);
-        assert!(h.query_by_label(alert).is_some());
-        h.key_press(egui::Key::Escape);
-        h.run_steps(3);
-        assert!(h.query_by_label(alert).is_none(), "Escape closes the alert");
+        // With the drawing focused, these keys would otherwise clear or submit its command line.
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            h.get_by_label("Delete Layer").click();
+            h.run_steps(3);
+            assert!(h.query_by_label(alert).is_some());
+            h.state_mut().cmd.buffer = "LINE".into();
+            h.ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+            h.key_press(key);
+            h.run_steps(3);
+            assert!(h.query_by_label(alert).is_none(), "{key:?} closes the alert");
+            assert_eq!(h.state().cmd.buffer, "LINE", "{key:?} stays with the alert");
+            assert!(!h.state().session.prompting());
+        }
         // Save Changes opened above the alert takes the Escape alone.
         h.get_by_label("Delete Layer").click();
         h.run_steps(3);
-        assert!(h.state_mut().request_quit());
+        for settled_frames in [0, 3] {
+            assert!(h.state_mut().request_quit());
+            h.run_steps(settled_frames);
+            assert!(h.state().close_prompt().is_some());
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(h.state().close_prompt().is_none(), "Escape cancels Save Changes");
+            assert!(h.query_by_label(alert).is_some(), "the alert under it stays");
+        }
+
+        h.ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+        h.key_press(egui::Key::F1);
         h.run_steps(3);
-        assert!(h.state().close_prompt().is_some());
-        h.key_press(egui::Key::Escape);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("commands"));
+        h.state_mut().run("ui.dialog.layers", json!({})).unwrap();
         h.run_steps(3);
-        assert!(h.state().close_prompt().is_none(), "Escape cancels Save Changes");
-        assert!(h.query_by_label(alert).is_some(), "the alert under it stays");
+        assert!(h.query_by_label(alert).is_none(), "reopening the manager starts without an alert");
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.state_mut().run("ui.dialog.close", json!({})).unwrap();
+        h.state_mut().run("ui.dialog.layers", json!({})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "close and reopen between frames clears the alert");
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.state_mut().session.new_drawing(false);
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "the alert belongs to the previous drawing");
+        h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "returning to the drawing starts without an alert");
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+        h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "switching away and back between frames clears the alert");
     }
 }

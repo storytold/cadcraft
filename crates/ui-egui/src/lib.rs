@@ -457,6 +457,8 @@ pub struct CadApp {
     pub quit_requested: bool,
     /// Close the open dialog as its title bar's × does ([`dialogs::show`]).
     pub(crate) close_dialog: dialogs::Close,
+    /// The drawing UID and refusal shown by the Layer Properties Manager's delete alert.
+    layer_delete_refusal: Option<(u64, String)>,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -611,6 +613,7 @@ impl CadApp {
             frame_ms: 0.0,
             quit_requested: false,
             close_dialog: dialogs::Close::No,
+            layer_delete_refusal: None,
             quit_confirmed: false,
             closing: None,
             save_loss: None,
@@ -825,6 +828,7 @@ impl CadApp {
             _ => error.to_string(),
         });
         self.sync_bars();
+        layers::clear_inactive_delete_alert(self);
         if let Ok(v) = &r
             && let Some(m) = v.get("message").and_then(Value::as_str)
         {

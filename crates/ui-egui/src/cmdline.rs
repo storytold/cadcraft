@@ -525,12 +525,13 @@ pub(crate) const MAX_PASTED_BUFFER_BYTES: usize = 64 * 1024;
 /// While the MTEXT editor is open every key is the editor's: a line entered here would replace the
 /// whole text.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
-    // A dialog the running command waits on (QLEADER's Leader Settings) is modal: Enter and Escape
-    // are its OK and Cancel, not the command's Enter and cancel.
+    // Enter and Escape belong to the layer delete alert or the dialog the running command waits on
+    // (QLEADER's Leader Settings) while either is open.
     if crate::framework::widget_has_keyboard(ctx)
         || crate::keys::recording(ctx)
         || crate::mtext_editor::editing(app).is_some()
         || app.session.settings_dialog().is_some()
+        || crate::layers::delete_alert_open(app)
     {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
