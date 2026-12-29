@@ -17,6 +17,8 @@ use crate::{CadApp, Pick};
 mod battman;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The native Linetype Manager.
+pub(crate) mod linetype;
 /// The Multiline Style Manager (MLSTYLE).
 mod mlstyle;
 /// Named Viewports (View > Viewports > Named Viewports...).
@@ -30,7 +32,7 @@ pub(crate) use textstyle::fonts as installed_fonts;
 /// Open a manager for a typed or menu-invoked command. `None` if `id` has no manager here or the
 /// call carries parameters.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if !params.is_null() && id != "ui.panel.textstyles" {
+    if !params.is_null() && !matches!(id, "ui.panel.textstyles" | "ui.panel.linetypes") {
         return None;
     }
     // Both the command and the Window menu raise the same native panel. Outside a drawing
@@ -49,9 +51,21 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         }
         return Some(crate::docking::command(app, false, &json!({"operation":"open","panel":"textStyles"})));
     }
+    if matches!(id, "linetype" | "lt" | "ltype" | "ui.panel.linetypes") {
+        if app.ui.start_tab || app.opening.busy() || app.session.docs.is_empty() {
+            if !params.is_null() {
+                return Some(Err("Linetype Manager requires an active drawing workspace.".into()));
+            }
+            app.ui.dialog = Some("linetype".into());
+            return Some(Ok(Value::Null));
+        }
+        if app.ui.dialog.as_deref() == Some("linetype") {
+            app.ui.dialog = None;
+        }
+        return Some(crate::docking::command(app, false, &json!({"operation":"open","panel":"linetypes"})));
+    }
     let dialog = match id {
         "battman" => "battman",
-        "linetype" | "lt" | "ltype" => "linetype",
         "ddptype" | "ptype" => "ptype",
         "dimstyle" | "dimstyle.dimension" | "d" | "dst" | "ddim" => "dimstyle",
         "tablestyle" | "ts" => "tablestyle",
