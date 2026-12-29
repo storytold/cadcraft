@@ -31,10 +31,26 @@ use crate::{Result, Session};
 pub const BEHIND_FROM: usize = 5_000;
 
 /// Commands that read drawing files, save, or drop a drawing: they wait for the save under way, so
-/// each finds what it would have found when saving was one step.
-const WAITS: [&str; 15] = [
-    "qsave", "saveas", "close", "closeall", "open", "recover", "attach", "xattach", "xref", "-xref", "xopen", "refedit", "wblock", "compare",
+/// each finds what it would have found when saving was one step. (INSERT and MINSERT wait only once
+/// they read a file: most insert a block the drawing has.)
+const WAITS: [&str; 17] = [
+    "qsave",
+    "saveas",
+    "close",
+    "closeall",
+    "open",
+    "recover",
+    "attach",
+    "xattach",
+    "xref",
+    "-xref",
+    "xopen",
+    "refedit",
+    "wblock",
+    "compare",
     "script",
+    "import",
+    "layout.template",
 ];
 
 /// The save written while the user goes on.
@@ -159,7 +175,7 @@ impl Session {
         } else {
             report_lost(self, &mut r, "drawing.dxf", u.version, &w.lost);
         }
-        report_fonts(self, &mut r, u.uid);
+        report_fonts(self, &mut r, u.uid, &u.from);
         r
     }
 }
