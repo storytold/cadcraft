@@ -1127,8 +1127,10 @@ pub fn font_alt() -> String {
 /// drawn again for it.
 pub fn set_font_alt(name: &str) {
     let name = clean_name(name);
-    let before = std::mem::replace(&mut prefs().alt, name.clone());
-    if before != name {
+    // Held until the change is counted, so another thread that sees the value also sees the count.
+    let mut prefs = prefs();
+    if prefs.alt != name {
+        prefs.alt = name;
         changed();
     }
 }
@@ -1142,8 +1144,9 @@ pub fn fallback_fonts() -> String {
 /// has already changes nothing, as for [`set_font_alt`].
 pub fn set_fallback_fonts(list: &str) {
     let list = split_list(list);
-    let before = std::mem::replace(&mut prefs().fallback, list.clone());
-    if before != list {
+    let mut prefs = prefs();
+    if prefs.fallback != list {
+        prefs.fallback = list;
         changed();
     }
 }
