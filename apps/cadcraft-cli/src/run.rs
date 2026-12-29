@@ -776,12 +776,18 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
         outputs.push((app_path(p)?, Output::AppSave));
     }
     if let Some(p) = &a.export {
-        let output = match Format::from_path(p).filter(|f| f.is_drawing()) {
-            // A template is a DWG file.
-            Some(f) => Output::Copy { file: p, format: if f == Format::Dxf { "dxf" } else { "dwg" } },
-            None => Output::AppSave,
-        };
-        outputs.push((app_path(p)?, output));
+        match Format::from_path(p).filter(|f| f.is_drawing()) {
+            // A template is a DWG file. This process writes the copy and the app is sent only the
+            // format, so a name that isn't valid Unicode is fine: it only appears in messages.
+            Some(f) => {
+                let shown = match app_path(p) {
+                    Err(CliError::NotUnicode(abs)) => abs.to_string_lossy().into_owned(),
+                    other => other?,
+                };
+                outputs.push((shown, Output::Copy { file: p, format: if f == Format::Dxf { "dxf" } else { "dwg" } }));
+            }
+            None => outputs.push((app_path(p)?, Output::AppSave)),
+        }
     }
 
     let remote = cadcraft_mcp::Remote::connect(addr).map_err(|source| RunError::NotReachable { addr: addr.to_string(), source })?;

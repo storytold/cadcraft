@@ -90,10 +90,11 @@ the app's, so a name listed in such a field can count as one too. The block name
 `drawing.inspect`, for example, can join an `append_to` group, but they leave `{last}` as it was, as
 that command only reports. Chain from the command that made the object.
 
-Only the drawings, `--save` and `--export` paths are made absolute. A path inside a `--cmd`, a
-`--commands` entry or a script is the app's to resolve, in its own folder, so give those absolute. The app uses its
-own settings and fonts: `--config-dir`, `--fontalt` and `--fontfallback` apply to headless runs
-only.
+Only the drawings, `--save` and `--export` paths are made absolute, and a path the app is sent must
+be valid Unicode; the name of a drawing-file `--export`, which `run` writes itself, need not be. A
+path inside a `--cmd`, a `--commands` entry or a script is the app's to resolve, in its own folder,
+so give those absolute. The app uses its own settings and fonts: `--config-dir`, `--fontalt` and
+`--fontfallback` apply to headless runs only.
 
 `--sample`, `--window`, `--view` and `--background` are headless only, and so is the warning about
 an empty SVG. As for `mcp --connect`,
@@ -112,8 +113,9 @@ path or convert it with `wslpath -w`.
 `run --commands F.json` runs a JSON array of `{"command": "...", "params": {...}}` entries in order
 (see [customization.md](customization.md) for command JSON forms). A template entry may use only
 the keys `command`, `params`, `as` and `append_to`; `params` defaults to `{}` and must be a JSON
-object. Paths inside `params` are still relative to the current working directory. Plain command
-arrays without template syntax behave as before, and `{last}` keeps its existing meaning.
+object. Paths inside `params` are still relative to the current working directory (with `--connect`
+the app runs the entries and resolves them in its own folder: see above). Plain command arrays
+without template syntax behave as before, and `{last}` keeps its existing meaning.
 
 ### Parameters
 
