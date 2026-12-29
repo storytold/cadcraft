@@ -261,3 +261,43 @@ fn scale_in_properties_fits_a_mirrored_reference_turned_after_insert() {
         }
     }
 }
+
+/// MIRROR swaps left and right when it reverses the text. Scale must keep the resulting
+/// justification and angle together, so the ink stays on the same side of the base point.
+fn scale_reversed_attribute(x: i32, axes: &[[i32; 2]]) {
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [0, 0], "height": 2, "justify": "ML"})).unwrap();
+    let h = last(&s);
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [h], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "B", "at": [5, 5], "scale": [x, -1]})).unwrap();
+    for end in axes {
+        let h = last(&s);
+        s.execute("mirror", &json!({"handles": [h], "p1": [5, 5], "p2": end, "erase": true})).unwrap();
+    }
+    let h = last(&s);
+    let bounds = |s: &Session| cadcraft_geom::Bounds2::from_points(drawn(s));
+    let EntityKind::Insert(i) = &s.doc().unwrap().model.iter().last().unwrap().kind else { panic!("not a reference") };
+    let positive_x = i.scale.x > 0.0;
+    let before = bounds(&s);
+    s.execute("properties.set", &json!({"handles": [h], "scale": 2})).unwrap();
+    let after = bounds(&s);
+    assert!((before.min.x > 5.0 && after.min.x > 5.0) || (before.max.x < 5.0 && after.max.x < 5.0), "{before:?} to {after:?}");
+    if positive_x {
+        assert!((after.width() - 2.0 * before.width()).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn scale_after_a_vertical_mirror_keeps_the_reversed_attribute_on_its_side() {
+    scale_reversed_attribute(-1, &[[5, 6]]);
+}
+
+#[test]
+fn scale_after_two_mirrors_keeps_the_reversed_attribute_on_its_side() {
+    scale_reversed_attribute(1, &[[5, 6], [6, 5]]);
+}
+
+#[test]
+fn scale_after_a_mirror_with_negative_x_keeps_the_reversed_attribute_on_its_side() {
+    scale_reversed_attribute(1, &[[5, 6]]);
+}

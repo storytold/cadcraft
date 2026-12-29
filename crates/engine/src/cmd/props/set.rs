@@ -193,17 +193,24 @@ impl Prepared {
 }
 
 /// The rotation of the definition of each of `i`'s attributes: of attributes with one tag, the
-/// first is of the block's first definition with it, and so on.
+/// first is of the block's first definition with it, and so on. MIRROR can swap left and
+/// right and turn the text to match. Keep that angle when the justification differs.
 fn attdef_rotations(d: &Drawing, i: &Insert) -> Vec<Option<f64>> {
-    let mut defs: HashMap<String, std::collections::VecDeque<f64>> = HashMap::new();
+    let mut defs: HashMap<String, std::collections::VecDeque<&Text>> = HashMap::new();
     for e in d.block(&i.block).iter().flat_map(|b| b.entities.iter()) {
         if let EntityKind::AttDef(a) = &e.kind
             && !a.constant
         {
-            defs.entry(a.tag.to_ascii_uppercase()).or_default().push_back(a.text.rotation);
+            defs.entry(a.tag.to_ascii_uppercase()).or_default().push_back(&a.text);
         }
     }
-    i.attribs.iter().map(|a| defs.get_mut(&a.tag.to_ascii_uppercase())?.pop_front()).collect()
+    i.attribs
+        .iter()
+        .map(|a| {
+            let def = defs.get_mut(&a.tag.to_ascii_uppercase())?.pop_front()?;
+            (def.halign == a.text.halign).then_some(def.rotation)
+        })
+        .collect()
 }
 
 /// Give TEXT a justification. It keeps the point it is placed by, so the text moves (as
