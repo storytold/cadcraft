@@ -8,6 +8,9 @@ use cadcraft_engine::render::Kind;
 use cadcraft_engine::select::{pick, select_window};
 use serde_json::{Value, json};
 
+#[path = "../../../fonts/tests/support/sfnt.rs"]
+mod sfnt;
+
 /// "RING ROAD" over the top half of a circle of radius 20 about 5,5.
 fn text() -> ArcText {
     ArcText {
@@ -343,6 +346,33 @@ fn explode_keeps_both_fonts_of_a_text_with_a_big_font() {
         let after = drawn(&s);
         let near = |p: &Vec2, all: &[Vec2]| all.iter().any(|q| q.dist(*p) < 0.02);
         assert!(before.iter().all(|p| near(p, &after)) && after.iter().all(|p| near(p, &before)), "{folder}: {before:?} {after:?}");
+    }
+}
+
+/// A comma in the name of a font is part of the name when nothing but the font is named.
+#[test]
+fn explode_keeps_a_font_with_a_comma_in_its_name() {
+    // Of our own making: an A that is a triangle, and an SHX one that is one line up.
+    let outline = sfnt::bytes(&sfnt::Sfnt {
+        glyphs: &[sfnt::notdef(), sfnt::glyph(&[vec![(50, 0), (550, 0), (300, 700)]])],
+        cmap: &[(0x41, 0x41, 1 - 0x41)],
+        advance: 600,
+        lsb: 50,
+        metrics: 2,
+        fs_type: 0,
+        ink_box: [0, 0, 600, 700],
+        family: None,
+    });
+    cadcraft_fonts::ttf::register("cadcraft arc, wide.ttf", outline);
+    let shapes = cadcraft_fonts::shx::compile("*0,4,cadcraft arc comma\n6,2,0,0\n*65,5,UCA\n1,064,040,0\n").unwrap();
+    cadcraft_fonts::shx::register("cadcraft-arc,comma.shx", &shapes).unwrap();
+    for font in ["cadcraft arc, wide.ttf", "cadcraft-arc,comma.shx"] {
+        let (mut s, h) = session(ArcText { font: font.into(), value: "AAA".into(), ..text() });
+        let before = drawn(&s);
+        s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+        let after = drawn(&s);
+        let near = |p: &Vec2, all: &[Vec2]| all.iter().any(|q| q.dist(*p) < 0.02);
+        assert!(before.iter().all(|p| near(p, &after)) && after.iter().all(|p| near(p, &before)), "{font}: {before:?} {after:?}");
     }
 }
 
