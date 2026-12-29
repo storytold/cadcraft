@@ -814,9 +814,21 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
         width_factor,
         oblique,
         column: t.width,
+        column_heights: t.columns.as_ref().map_or(&[], |c| c.dynamic_heights()),
     };
-    let cadcraft_geom::MTextSize { width: estimate, word, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
-        cadcraft_geom::mtext_size(&t.contents, &setting);
+    let cadcraft_geom::MTextSize {
+        width: estimate,
+        word,
+        height: mut h,
+        mut rise,
+        mut fall,
+        offset,
+        lean_left,
+        lean_right,
+        attached,
+        placed,
+        columns,
+    } = cadcraft_geom::mtext_size(&t.contents, &setting);
     if t.width > 0.0 {
         // A text with a wrap width is never boxed shorter than one plain-height line per paragraph,
         // whatever heights its inline codes set.
@@ -856,7 +868,9 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
         // drawn past the first or the last one as it is past a single one.
         let left = (-anchor * t.width - x0).max(0.0);
         let right = (x1 - (1.0 - anchor) * t.width).max(0.0);
-        w = c.total_width(t.width);
+        // A DXF can give the actual count. The JSON and interactive defaults (1 and 2) can
+        // fall short, so keep the stored count as a minimum and allow the text to fill more.
+        w = c.width_of(columns.max(usize::from(c.count)), t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
         (rise, fall) = (0.0, 0.0);
         x0 = -anchor * w - left;
