@@ -320,9 +320,10 @@ impl Session {
             if !transparent && let Some(f) = self.lisp_command(&lower) {
                 return self.start_lisp_command(&lower, f);
             }
-            // A bare system variable name (ORTHOMODE, GRIDMODE…) acts as SETVAR on that variable.
+            // A bare system variable name (ORTHOMODE, GRIDMODE…) acts as SETVAR on that variable. It takes
+            // the `_` and `.` a command takes; a `-` asks for a command-line form, and a variable has none.
             let var = lower.to_ascii_uppercase();
-            if !name.starts_with(['_', '.', '-']) && sysvars::get(self, &var).is_some() {
+            if !name.trim_start_matches(['_', '.']).starts_with('-') && sysvars::get(self, &var).is_some() {
                 self.start_from(if transparent { "'setvar" } else { "setvar" }, origin)?;
                 return self.input(Input::Text(var));
             }

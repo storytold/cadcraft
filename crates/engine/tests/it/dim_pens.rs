@@ -154,25 +154,56 @@ fn angular_with_a_dashed_arc(s: &mut Session) -> Handle {
     Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()
 }
 
+/// A linear dimension with a DIMINSPECT frame, dashed by its style, round ends included.
+fn with_a_dashed_inspection_frame(s: &mut Session) -> Handle {
+    s.execute("linetype", &json!({"load": "DASHED"})).unwrap();
+    s.execute("dimstyle", &json!({"name": "Standard", "DIMLTYPE": "DASHED", "DIMLWD": 50, "DIMTXT": 8})).unwrap();
+    let r = s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [200, 0], "at": [100, 60]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    s.execute("diminspect", &json!({"handles": [h.hex()], "label": "A", "rate": "50%"})).unwrap();
+    h
+}
+
+/// An arc length dimension with its symbol, a small arc, over the text (DIMARCSYM 1), dashed by
+/// its style.
+fn arc_length_with_a_dashed_symbol(s: &mut Session) -> Handle {
+    s.execute("linetype", &json!({"load": "DASHED"})).unwrap();
+    s.execute("dimstyle", &json!({"name": "Standard", "DIMLTYPE": "DASHED", "DIMLWD": 50, "DIMTXT": 8, "DIMARCSYM": 1})).unwrap();
+    s.execute("arc", &json!({"center": [0, 0], "radius": 100, "start": 0, "end": 90})).unwrap();
+    let arc = s.doc().unwrap().model.last().unwrap().handle;
+    let r = s.execute("dimarc", &json!({"handle": arc.hex(), "at": [90, 90]})).unwrap();
+    Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()
+}
+
 /// Drawn from its `*D` block, and as the pieces EXPLODE leaves, a dimension's lines look as the
 /// dimension draws them: the same lineweights, and the same dashes in the same places, also
-/// along a dimension line that is an arc.
+/// along a dimension line that is an arc and along the marks drawn with the text.
 #[test]
 fn dimension_lines_look_the_same_from_the_block_and_exploded() {
     type Setup = fn(&mut Session) -> Handle;
-    let cases: [(&str, Setup); 4] = [
+    let cases: [(&str, Setup); 6] = [
         ("pens of the style", |s| dimension(s, own_style())),
         ("pens of the dimension", |s| dimension(s, json!({"name": "Standard"}))),
         ("pens of the layer", on_a_layer_with_pens),
         ("a dashed arc", angular_with_a_dashed_arc),
+        ("a dashed inspection frame", with_a_dashed_inspection_frame),
+        ("a dashed arc length symbol", arc_length_with_a_dashed_symbol),
     ];
+    let mut differ = Vec::new();
     for (case, setup) in cases {
         let mut s = Session::new();
         let h = setup(&mut s);
         let live = drawn(s.doc().unwrap());
         assert!(live.len() > 3, "{case}: dashes are drawn");
-        assert!(drawn(&with_its_block(s.doc().unwrap(), h)) == live, "{case}: from the block");
+        let block = drawn(&with_its_block(s.doc().unwrap(), h));
+        if block != live {
+            differ.push(format!("{case}: {} lines from the block, {} live", block.len(), live.len()));
+        }
         s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
-        assert!(drawn(s.doc().unwrap()) == live, "{case}: exploded");
+        let exploded = drawn(s.doc().unwrap());
+        if exploded != live {
+            differ.push(format!("{case}: {} lines exploded, {} live", exploded.len(), live.len()));
+        }
     }
+    assert!(differ.is_empty(), "{differ:#?}");
 }
