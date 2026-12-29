@@ -422,7 +422,7 @@ impl TextFont {
         if builtin {
             return TextFont::Stroke;
         }
-        ttf::find(alt_main).map_or(TextFont::Stroke, TextFont::Outline)
+        ttf::find_alt(alt_main).map_or(TextFont::Stroke, TextFont::Outline)
     }
     pub fn is_outline(&self) -> bool {
         matches!(self, TextFont::Outline(_))
