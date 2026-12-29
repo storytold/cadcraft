@@ -536,8 +536,9 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
 
 const HATCH_AREA_LIMIT: &str = "Too many hatch islands to measure the filled area.";
 
-/// Area of what a hatch fills according to its island style, and the length of its loops; `None` when comparing every
-/// loop with every other would take more than `max_work` (loops × vertices) or styled loops exhaust the point budget.
+/// Area of what a hatch fills according to its island style, and the length of its loops.
+/// Returns `None` when comparing the loops would exceed `max_work` (loops × vertices) or
+/// when the arcs needed to apply the island style cannot be resolved within the point budget.
 pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
     // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
     // island. The loops the fill keeps (a repeated loop once; an outer loop and an island

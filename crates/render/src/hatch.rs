@@ -275,40 +275,55 @@ pub fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
 pub fn styled_loops_with_budget(h: &Hatch, tol: f64, keep_spent: bool) -> (Vec<(usize, Vec<Vec2>)>, bool, bool) {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
-    // Source loops that are the same boundary up to start vertex and winding are tessellated once and
-    // share that tessellation, so a duplicate cannot be sampled coarser than its twin by the shared
-    // budget and then escape `dedup_roles`. Each keeps its own role: a repeat in the same role still
-    // collapses, and an outer loop still cancels against the same boundary as an island. An exact
-    // repeat goes here (the flags: seen as an island, as an outer loop), as `dedup_roles` stops looking
-    // for them once its budget is spent, sooner the finer the arcs are sampled.
-    let mut tessellated: std::collections::HashMap<Vec<[u64; 3]>, (Vec<Vec2>, [bool; 2])> = std::collections::HashMap::new();
-    let roled: Vec<(usize, bool, Vec<Vec2>)> = h
-        .loops
-        .iter()
-        .enumerate()
-        .filter_map(|(i, l)| {
-            let (pts, [island, outer]) = tessellated
-                .entry(canonical_key(&l.vertices))
-                .or_insert_with(|| (Polyline { vertices: l.vertices.clone(), closed: true }.tessellate_within(tol, &mut budget), [false; 2]));
-            let seen = if l.outer { outer } else { island };
-            (!std::mem::replace(seen, true)).then(|| (i, l.outer, pts.clone()))
-        })
-        .collect();
+    let roled = sample_loops(h, |p| Some(p.tessellate_within(tol, &mut budget))).unwrap_or_default();
     if budget == 0 && !keep_spent {
         return (Vec::new(), false, true);
     }
+    let (loops, styled) = apply_style(h, roled);
+    (loops, styled, budget == 0)
+}
+
+/// Apply the same deduplication and island-style rules as [`styled_loops`] for area measurement.
+/// Return `None` if the curves cannot be sampled without flattening arcs to chords.
+pub fn styled_loops_preserving_arcs(h: &Hatch, tol: f64) -> Option<(Vec<(usize, Vec<Vec2>)>, bool)> {
+    let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+    let roled = sample_loops(h, |p| p.tessellate_preserving_arcs(tol, &mut budget))?;
+    Some(apply_style(h, roled))
+}
+
+fn sample_loops(h: &Hatch, mut sample: impl FnMut(Polyline) -> Option<Vec<Vec2>>) -> Option<Vec<(usize, bool, Vec<Vec2>)>> {
+    use std::collections::hash_map::Entry;
+
+    // Exact copies share their samples even if `dedup_roles` runs out of comparisons.
+    // Keep each role so an outer loop can still cancel a matching island.
+    let mut tessellated = std::collections::HashMap::new();
+    let mut roled = Vec::new();
+    for (i, l) in h.loops.iter().enumerate() {
+        let (pts, [island, outer]) = match tessellated.entry(canonical_key(&l.vertices)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert((sample(Polyline { vertices: l.vertices.clone(), closed: true })?, [false; 2])),
+        };
+        let seen = if l.outer { outer } else { island };
+        if !std::mem::replace(seen, true) {
+            roled.push((i, l.outer, pts.clone()));
+        }
+    }
+    Some(roled)
+}
+
+fn apply_style(h: &Hatch, roled: Vec<(usize, bool, Vec<Vec2>)>) -> (Vec<(usize, Vec<Vec2>)>, bool) {
     let loops: Vec<(usize, Vec<Vec2>)> = dedup_roles(roled).into_iter().map(|(i, _, l)| (i, l)).collect();
     let max_depth = match h.style {
         1 => 1,
         2 => 0,
-        _ => return (loops, true, budget == 0),
+        _ => return (loops, true),
     };
     let verts: usize = loops.iter().map(|(_, l)| l.len()).sum();
     if loops.len().saturating_mul(verts) > MAX_ISLAND_WORK {
-        return (loops, false, budget == 0);
+        return (loops, false);
     }
     let depths = nesting_depths(&loops.iter().map(|(_, l)| l.as_slice()).collect::<Vec<_>>());
-    (loops.into_iter().zip(depths).filter(|(_, depth)| *depth <= max_depth).map(|(l, _)| l).collect(), true, budget == 0)
+    (loops.into_iter().zip(depths).filter(|(_, depth)| *depth <= max_depth).map(|(l, _)| l).collect(), true)
 }
 
 /// Start index of the least rotation of `s` (two-pointer scan, O(n)).
