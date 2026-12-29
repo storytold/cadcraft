@@ -5,7 +5,7 @@ use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Block, Circle, Common, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, Handle, Line, MText, Space};
 use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_render::raster::{RasterOptions, View, render};
-use cadcraft_render::{DisplayList, Kind, Options, build, dimension_geometry};
+use cadcraft_render::{DisplayList, Kind, Options, build, dim_block_entities, dimension_geometry, dimension_in};
 
 /// A linear dimension from (0, 0) to (10, 0) with its line at y = 5, in style "Fill".
 fn dimension() -> Dimension {
@@ -127,6 +127,60 @@ fn inspection_frame_is_drawn_over_the_background() {
     let g = dimension_geometry(&arc, &st, 1.0);
     let [sym] = g.text_marks.as_slice() else { panic!("one mark: {:?}", g.text_marks) };
     assert!(g.lines[*sym].len() == 13, "the 13-point arc over the text");
+}
+
+/// Drawn from the `*D` block saved for it, an arc length dimension's symbol over the text
+/// (DIMARCSYM 1), its only mark, comes after the text's background, and its dimension line, an
+/// arc too, before it: with the symbol as the polyline written now and as the LINEs of its
+/// pieces in blocks written by earlier versions.
+#[test]
+fn an_arc_symbol_of_a_block_is_drawn_over_the_background() {
+    let mut d = Drawing::new_imperial();
+    d.dim_styles.push(DimStyle { arc_symbol: 1, ..style(1, Color::ByBlock) });
+    let arc = Dimension {
+        kind: DimKind::ArcLength,
+        defpt: Vec3::new(0.0, 6.0, 0.0),
+        p13: Vec3::new(5.0, 0.0, 0.0),
+        p14: Vec3::new(-5.0, 0.0, 0.0),
+        p15: Vec3::ZERO,
+        block: Some("*D1".into()),
+        ..dimension()
+    };
+    let g = dimension_in(&d, &arc);
+    let [symbol] = g.text_marks.as_slice() else { panic!("one mark: {:?}", g.text_marks) };
+    let line = g.curves.iter().find(|i| *i != symbol).expect("the dimension line");
+    let (symbol, line) = (&g.lines[*symbol], &g.lines[*line]);
+
+    let now: Vec<EntityKind> = dim_block_entities(&d, &arc, "0", false).into_iter().map(|e| e.kind).collect();
+    let is_symbol = |k: &EntityKind| matches!(k, EntityKind::LwPolyline(p) if p.vertices.iter().map(|v| v.p).eq(symbol.iter().copied()));
+    assert!(now.iter().any(is_symbol), "the symbol is one polyline of the block");
+    let earlier: Vec<EntityKind> = now
+        .iter()
+        .flat_map(|k| match k {
+            k if is_symbol(k) => symbol.windows(2).map(|w| EntityKind::Line(Line { a: w[0].to3(0.0), b: w[1].to3(0.0) })).collect(),
+            k => vec![k.clone()],
+        })
+        .collect();
+
+    for (case, pieces) in [("a polyline", now), ("lines", earlier)] {
+        let mut d = d.clone();
+        let mut blk = Block::new("*D1");
+        for (kind, h) in pieces.into_iter().zip(1..) {
+            blk.entities.push(Entity::new(Handle(h), kind));
+        }
+        d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+        d.add(&Space::Model, Common::default(), EntityKind::Dimension(arc.clone())).unwrap();
+        let list = build(&d, &Space::Model, &Options::default());
+        let mask = list.prims.iter().position(|p| p.kind == Kind::Mask).expect("a background");
+        // The places in the drawing order of what is drawn along `run`.
+        let places = |run: &[Vec2]| -> Vec<usize> {
+            let on_run = |q: &Vec2| run.iter().any(|p| p.dist(*q) < 1e-4);
+            list.prims.iter().enumerate().filter(|(_, p)| p.kind == Kind::Polyline && list.points(p).iter().all(on_run)).map(|(i, _)| i).collect()
+        };
+        let (symbol, line) = (places(symbol), places(line));
+        assert!(!symbol.is_empty() && symbol.iter().all(|i| *i > mask), "{case}: the symbol {symbol:?} after the background {mask}");
+        assert!(!line.is_empty() && line.iter().all(|i| *i < mask), "{case}: the dimension line {line:?} before the background {mask}");
+    }
 }
 
 #[test]

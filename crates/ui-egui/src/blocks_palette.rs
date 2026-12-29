@@ -1002,7 +1002,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         if ui
             .button(crate::tl!("Insert a Drawing File..."))
-            .on_hover_text(crate::tl!("Place a DWG or DXF file in this drawing as a block, at scale 1 and rotation 0"))
+            .on_hover_text(crate::tl!("Place a DWG or DXF file in this drawing as a block; its place, scale and rotation are asked on the drawing"))
             .clicked()
         {
             act = Some(Act::InsertDrawing);

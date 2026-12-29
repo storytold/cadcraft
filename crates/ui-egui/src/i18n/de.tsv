@@ -201,6 +201,7 @@
 	Drawing Limits	Zeichnungsgrenzen
 	Drawing Utilities	Zeichnungsdienstprogramme
 	Drawings (DWG, DXF)	Zeichnungen (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Rasterbilder (PNG, JPEG, BMP, TIFF)
 	Dynamic Dimensions	Dynamische Bemaßungen
 	Dynamic Input	Dynamische Eingabe
 	Dynamic Input (F12)	Dynamische Eingabe (F12)
@@ -1042,6 +1043,8 @@
 	Check for Updates…	Nach Updates suchen…
 	CADCraft is up to date.	CADCraft ist auf dem neuesten Stand.
 	Could not check for updates.	Die Suche nach Updates ist fehlgeschlagen.
+	Check for Updates	Nach Updates suchen
+	Release updates are disabled for this development build.	Release-Updates sind für diesen Entwicklungs-Build deaktiviert.
 	Add a drawing file as a block library	Zeichnungsdatei als Blockbibliothek hinzufügen
 	Add a folder of drawings or a drawing file to use its blocks.	Fügen Sie einen Ordner mit Zeichnungen oder eine Zeichnungsdatei hinzu, um deren Blöcke zu verwenden.
 	Block Libraries	Blockbibliotheken

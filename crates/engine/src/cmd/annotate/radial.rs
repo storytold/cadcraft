@@ -67,6 +67,9 @@ impl RadialM {
 }
 
 impl Interactive for RadialM {
+    fn holds_point(&self) -> bool {
+        self.target.is_some()
+    }
     fn name(&self) -> &'static str {
         if self.diameter { "DIMDIAMETER" } else { "DIMRADIUS" }
     }

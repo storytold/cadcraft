@@ -269,6 +269,7 @@
 	Drawing Template (DWT)	Plantilla de dibujo (DWT)
 	Drawing Utilities	Utilidades de dibujo
 	Drawings (DWG, DXF)	Dibujos (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Imágenes ráster (PNG, JPEG, BMP, TIFF)
 	Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off.	Los dibujos que aún no tienen archivo se guardan en la versión predeterminada. 0 minutos desactiva el guardado automático.
 	Dynamic	Dinámico
 	Dynamic Dimensions	Cotas dinámicas
@@ -1261,6 +1262,8 @@
 	Check for Updates…	Buscar actualizaciones…
 	CADCraft is up to date.	CADCraft está actualizado.
 	Could not check for updates.	No se pudo buscar actualizaciones.
+	Check for Updates	Buscar actualizaciones
+	Release updates are disabled for this development build.	Las actualizaciones de versiones están desactivadas en esta compilación de desarrollo.
 	Add a drawing file as a block library	Añadir un archivo de dibujo como biblioteca de bloques
 	Add a folder of drawings or a drawing file to use its blocks.	Añada una carpeta de dibujos o un archivo de dibujo para usar sus bloques.
 	Block Libraries	Bibliotecas de bloques

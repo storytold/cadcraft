@@ -1408,6 +1408,10 @@ impl AreaM {
 }
 
 impl Interactive for AreaM {
+    fn holds_point(&self) -> bool {
+        // A finished area waiting for a typed height keeps no point; the first point of a height does.
+        !self.pts.is_empty() || self.height_from.is_some()
+    }
     fn name(&self) -> &'static str {
         if self.volume { "MEASUREGEOM" } else { "AREA" }
     }
