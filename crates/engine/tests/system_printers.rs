@@ -26,7 +26,7 @@ fn printers() -> Vec<PlotterConfig> {
         default_paper: "Letter".into(),
         papers: vec![
             DevicePaper { name: "Letter".into(), width: 215.9, height: 279.4, margins: [5.0; 4] },
-            DevicePaper { name: "Roll 24 in".into(), width: 609.6, height: 914.4, margins: [5.0; 4] },
+            DevicePaper { name: "Roll 24 in".into(), width: 609.6, height: 914.4, margins: [1.0, 2.0, 3.0, 4.0] },
             DevicePaper { name: "A4 (borderless)".into(), width: 210.0, height: 297.0, margins: [0.0; 4] },
             DevicePaper { name: "A4".into(), width: 210.0, height: 297.0, margins: [5.0; 4] },
         ],
@@ -119,6 +119,35 @@ fn a_layout_sheet_prints_on_the_printers_paper_of_its_size() {
 }
 
 #[test]
+fn caller_margins_do_not_override_system_printer_margins() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout":"Layout1","device":"Office_T120","paper":"A4","landscape":false})).unwrap();
+    let saved = [9.0; 4];
+    s.doc_mut().unwrap().layouts.by_name_mut("Layout1").unwrap().page.margins_mm = saved;
+
+    // Even with no paper override, an actual print uses the driver's printable area.
+    let params = json!({"layout":"Layout1","device":"Office_T120","margins":[0,0,0,0]});
+    s.execute("plot", &params).unwrap();
+    let opts = JOBS.lock().unwrap().pop().unwrap().4;
+    let page = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Paper("Layout1".into()), &cadcraft_io::PdfOptions::from_json(&opts)).unwrap();
+    assert_eq!(page.margins_mm, [5.0; 4]);
+    // Exporting without a media override is not a print: it still uses the saved sheet.
+    let r = s.execute("exportpdf", &params).unwrap();
+    let data = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
+    let opts: Value = serde_json::from_slice(&data).unwrap();
+    let page = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Paper("Layout1".into()), &cadcraft_io::PdfOptions::from_json(&opts)).unwrap();
+    assert_eq!(page.margins_mm, saved);
+
+    // A paper explicitly chosen on the printer takes the driver's margins instead.
+    let mut params = params;
+    params["paper"] = json!("A4");
+    s.execute("plot", &params).unwrap();
+    let opts = JOBS.lock().unwrap().pop().unwrap().4;
+    assert_eq!(opts["margins"], json!([5.0, 5.0, 5.0, 5.0]));
+}
+
+#[test]
 fn a_printed_model_plot_remembers_its_plot_style_table() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = session();
@@ -171,4 +200,57 @@ fn the_printer_paper_follows_the_sheet_plotted() {
     s.doc_mut().unwrap().layouts.by_name_mut("Layout1").unwrap().page.width_mm = 220.0;
     assert!(s.execute("plot", &json!({ "layout": "Layout1", "device": "Office_T120" })).is_err());
     assert!(JOBS.lock().unwrap().is_empty());
+}
+
+#[test]
+fn system_printer_margins_follow_each_sheet_orientation() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    for (name, landscape) in [("Layout1", false), ("Layout2", true)] {
+        s.execute("pagesetup", &json!({"layout":name,"device":"Office_T120","paper":"Roll 24 in","landscape":landscape})).unwrap();
+    }
+    let r =
+        s.execute("exportpdf", &json!({"layouts":["Layout1","Layout2"],"device":"Office_T120","paper":"Roll 24 in","margins":[0,0,0,0]})).unwrap();
+    let data = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
+    let opts: Value = serde_json::from_slice(&data).unwrap();
+    let options = cadcraft_io::PdfOptions::from_json(&opts);
+    for (name, expected) in [("Layout1", [1.0, 2.0, 3.0, 4.0]), ("Layout2", [4.0, 1.0, 2.0, 3.0])] {
+        let page = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Paper(name.into()), &options).unwrap();
+        assert_eq!(page.margins_mm, expected);
+    }
+    s.execute("plot", &json!({"layout":"Layout1","device":"Office_T120","landscape":true,"margins":[0,0,0,0]})).unwrap();
+    let opts = JOBS.lock().unwrap().pop().unwrap().4;
+    let page = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Paper("Layout1".into()), &cadcraft_io::PdfOptions::from_json(&opts)).unwrap();
+    assert_eq!(page.margins_mm, [4.0, 1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn resolved_driver_page_matches_the_print_after_saved_margins_change() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    let dev = printers().pop().unwrap();
+    s.execute("pagesetup", &json!({"layout":"Layout1","device":"Office_T120","paper":"Roll 24 in","landscape":true})).unwrap();
+    let saved = &mut s.doc_mut().unwrap().layouts.by_name_mut("Layout1").unwrap().page;
+    saved.paper = "Old roll name".into();
+    saved.width_mm += 0.2;
+    saved.margins_mm = [9.0; 4];
+
+    let effective = cadcraft_engine::cmd::plotters::system_printer_page(&dev, saved).unwrap();
+    assert_eq!(effective.paper, "Roll 24 in");
+    assert_eq!(effective.margins_mm, [4.0, 1.0, 2.0, 3.0]);
+    // The dialog names the resolved driver media, but a direct print need not name it.
+    for paper in [Some(effective.paper.as_str()), None] {
+        let mut params = json!({"layout":"Layout1","device":dev.name,"landscape":effective.landscape,"margins":[9,9,9,9]});
+        if let Some(paper) = paper {
+            params["paper"] = json!(paper);
+        }
+        s.execute("plot", &params).unwrap();
+        let opts = JOBS.lock().unwrap().pop().unwrap().4;
+        let page = cadcraft_io::pdf::page_for(s.doc().unwrap(), &Space::Paper("Layout1".into()), &cadcraft_io::PdfOptions::from_json(&opts)).unwrap();
+        assert_eq!(
+            (page.width_mm, page.height_mm, page.landscape, page.margins_mm),
+            (effective.width_mm, effective.height_mm, effective.landscape, effective.margins_mm)
+        );
+    }
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.margins_mm, [9.0; 4]);
 }

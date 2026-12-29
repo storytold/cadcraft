@@ -207,3 +207,44 @@ fn a_hatch_of_thousands_of_discs_is_filled() {
     let doc = pdf_doc(&d, json!({"fit": false, "scale": 1.0, "paper": "A1"}));
     assert!(crate::pdf_read::drawn(doc.content()).iter().any(|o| o.op.starts_with('f')), "nothing filled");
 }
+
+#[test]
+fn frame_pdf_rotates_portrait_printer_margins() {
+    let mut d = Drawing::new_metric();
+    line(&mut d, (0.0, 0.0), (100.0, 50.0));
+
+    let frame = json!({
+        "window": [[0, 0], [100, 50]],
+        "paper": "A4",
+        "landscape": true
+    });
+
+    let actual = clip(&pdf_doc(
+        &d,
+        json!({
+            "pages": [frame.clone()],
+            "margins": [10, 20, 30, 40],
+            "portraitMargins": true
+        }),
+    ));
+
+    let expected = clip(&pdf_doc(
+        &d,
+        json!({
+            "pages": [frame.clone()],
+            "margins": [40, 10, 20, 30]
+        }),
+    ));
+
+    let unrotated = clip(&pdf_doc(
+        &d,
+        json!({
+            "pages": [frame],
+            "margins": [10, 20, 30, 40]
+        }),
+    ));
+
+    assert_eq!(actual.len(), 4);
+    assert_ne!(expected, unrotated);
+    assert_eq!(actual, expected);
+}

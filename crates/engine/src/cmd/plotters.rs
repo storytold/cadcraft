@@ -398,13 +398,24 @@ pub(crate) fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a
 /// Whether `page`'s sheet is one of the user's own size (#4080): its name names no paper of `dev`
 /// (without a device, no standard size) of the same size.
 pub fn custom_paper(dev: Option<&PlotterConfig>, page: &PageSetup) -> bool {
+    named_paper_size(dev, page).is_none()
+}
+
+/// The actual dimensions used when plotting a page by its paper name rather than its size.
+pub fn named_paper_size(dev: Option<&PlotterConfig>, page: &PageSetup) -> Option<(f64, f64)> {
     const SAME_MM: f64 = 0.5;
     let (w, h) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
-    let same = |a: f64, b: f64| (a.min(b) - w).abs() <= SAME_MM && (a.max(b) - h).abs() <= SAME_MM;
-    match dev {
-        Some(d) => !device_paper(d, &page.paper).is_some_and(|pp| same(pp.width, pp.height)),
-        None => !cadcraft_render::paper_size(&page.paper).is_some_and(|ps| same(ps.width_mm, ps.height_mm)),
-    }
+    let (a, b) = match dev {
+        Some(d) => {
+            let pp = device_paper(d, &page.paper)?;
+            (pp.width, pp.height)
+        }
+        None => {
+            let ps = cadcraft_render::paper_size(&page.paper)?;
+            (ps.width_mm, ps.height_mm)
+        }
+    };
+    ((a.min(b) - w).abs() <= SAME_MM && (a.max(b) - h).abs() <= SAME_MM).then_some((a, b))
 }
 
 /// Give `page` a sheet of the user's own size, `w` × `h` mm (named in that order, stored portrait),
@@ -428,6 +439,18 @@ fn printer_paper<'a>(dev: &'a PlotterConfig, name: &str, width_mm: f64, height_m
     device_paper(dev, name).filter(same).or_else(|| dev.papers.iter().filter(same).find(bordered)).or_else(|| dev.papers.iter().find(same))
 }
 
+/// Resolve the paper and oriented printable area a dialog will use for a system printer.
+/// Match the printer's real media by name and size, or by size alone, just as printing does.
+pub fn system_printer_page(dev: &PlotterConfig, page: &PageSetup) -> Option<PageSetup> {
+    if !dev.system {
+        return None;
+    }
+    let paper = printer_paper(dev, &page.paper, page.width_mm, page.height_mm)?;
+    let mut page = page.clone();
+    set_paper(&mut page, paper);
+    Some(page)
+}
+
 /// A paper's stored portrait margins on the landscape sheet: the sheet's axes swap, so left and
 /// right become bottom and top (#1266).
 pub fn landscape_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
@@ -438,6 +461,27 @@ pub fn landscape_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
 /// its paper when its orientation turns (#1266).
 pub fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
     [b, r, t, l]
+}
+
+/// Margins in millimetres on the oriented sheet must leave a printable area.
+pub fn valid_page_margins(margins: [f64; 4], width: f64, height: f64, landscape: bool) -> bool {
+    cadcraft_render::paper::valid_page_margins(margins, width, height, landscape)
+}
+
+fn read_margins(cmd: &str, value: &Value) -> Result<[f64; 4]> {
+    serde_json::from_value::<[f64; 4]>(value.clone())
+        .ok()
+        .filter(|m| m.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)))
+        .ok_or_else(|| bad(cmd, "`margins` must be four millimetre values (left, bottom, right, top) from 0 to 1000"))
+}
+
+/// Read explicit margins without accepting missing sides or a sheet with no printable area.
+pub(crate) fn explicit_margins(cmd: &str, value: &Value, width: f64, height: f64, landscape: bool) -> Result<[f64; 4]> {
+    let margins = read_margins(cmd, value)?;
+    if !valid_page_margins(margins, width, height, landscape) {
+        return Err(bad(cmd, "`margins` must leave a printable area"));
+    }
+    Ok(margins)
 }
 
 fn set_paper(page: &mut PageSetup, p: &DevicePaper) {
@@ -535,6 +579,18 @@ pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
     (dev.output != want).then(|| format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str()))
 }
 
+/// Only Model takes the implicit device paper in a batch.
+fn plot_uses_default_paper(s: &Session, p: &Value, implicit_batch_paper: bool, layout: Option<&PageSetup>) -> Result<bool> {
+    if !implicit_batch_paper {
+        return Ok(layout.is_none());
+    }
+    Ok(match p.get("layouts") {
+        Some(Value::Array(names)) => names.iter().any(|name| name.as_str().is_some_and(|n| n.eq_ignore_ascii_case("model"))),
+        Some(Value::String(name)) if name.eq_ignore_ascii_case("all") => !s.doc()?.model.is_empty(),
+        _ => false,
+    })
+}
+
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
 /// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
 /// png, jpg or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
@@ -545,6 +601,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let given = str_param(p, "device").map(str::trim);
     // The sheet plotted: `layout`, else the one sheet `layouts` names, else the current tab.
     let only = p.get("layouts").and_then(Value::as_array).filter(|a| a.len() == 1).and_then(|a| a.first()?.as_str());
+    let several = p.get("layouts").is_some() && only.is_none();
     let layout = match str_param(p, "layout").or(only) {
         Some(n) if n.eq_ignore_ascii_case("model") => None,
         Some(n) => s.doc()?.layout(n).map(|l| l.page.clone()),
@@ -558,12 +615,23 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         Some(n) => Some(named_device(n).ok_or_else(|| unknown_device(cmd, n))?),
         None => layout.as_ref().and_then(|pg| named_device(&pg.device)),
     };
+    // Explicit margins must be well formed even if no device resolves a named paper for us.
+    // The renderer checks the final dimensions of each selected sheet.
+    if let Some(m) = p.get("margins").filter(|v| !v.is_null())
+        && !dev.as_ref().is_some_and(|d| d.system)
+    {
+        read_margins(cmd, m)?;
+    }
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     // Only a system printer chosen as the device prints (below): a `printer` passed with the
     // call is dropped, so EXPORTPDF always writes the PDF and PLOT without one writes its file.
     if let Some(o) = out.as_object_mut() {
         o.remove("printer");
         o.remove("printerPaper");
+        o.remove("keepLayoutMargins");
+        o.remove("keepLayoutPaper");
+        o.remove("modelLandscape");
+        o.remove("portraitMargins");
     }
     // The path's extension names the format, like EXPORT, unless a device is given; a given
     // device that writes another format is refused. EXPORTPDF always writes PDF.
@@ -602,6 +670,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         return Ok(out);
     };
     o.remove("device");
+    // Caller margins never override a system printer, even without a named paper.
+    if dev.system {
+        o.remove("margins");
+    }
     let output = if cmd == "exportpdf" { PlotOutput::Pdf } else { by_path.unwrap_or(dev.output) };
     o.insert("output".into(), json!(output.as_str()));
     o.insert("resolution".into(), json!(dev.resolution));
@@ -610,7 +682,11 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         (Some(w), Some(h)) if str_param(p, "paper").is_none() => Some((w, h)),
         _ => None,
     };
-    let paper = match str_param(p, "paper") {
+    // A batch without a paper override keeps each layout's own dimensions. Only Model
+    // takes the virtual device's default paper, regardless of the current tab.
+    let implicit_batch_paper = !dev.system && several && sized.is_none() && str_param(p, "paper").is_none();
+    let default_paper = plot_uses_default_paper(s, p, implicit_batch_paper, layout.as_ref())?;
+    let mut paper = match str_param(p, "paper") {
         Some(name) => match device_paper(&dev, name) {
             Some(pp) => Some(pp),
             None => {
@@ -620,7 +696,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         },
         // A layout keeps its page setup's paper; model space takes the device's default, unless
         // the plot gives its own sheet size.
-        None if layout.is_none() && sized.is_none() => dev.default_paper(),
+        None if default_paper && sized.is_none() => dev.default_paper(),
         None => None,
     };
     // A system printer named for this plot, with no file asked for, gets the plotter's PDF, on
@@ -642,6 +718,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             return Err(bad(cmd, format!("printer `{}` has no paper of the size asked for", dev.name)));
         };
         o.insert("printerPaper".into(), json!(on.name));
+        // The driver paper used for the job must also be the paper drawn by the PDF,
+        // even when it was found by the layout's saved dimensions or a custom size.
+        paper = Some(on);
     }
     if let Some(pp) = paper {
         o.remove("paper");
@@ -651,16 +730,49 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         }
         o.insert("width".into(), json!(pp.width));
         o.insert("height".into(), json!(pp.height));
+        if implicit_batch_paper {
+            o.insert("keepLayoutPaper".into(), json!(true));
+        }
         // The paper's margins belong to its stored portrait sheet; the plot draws on the sheet in
         // the orientation it names, so they turn to it (#1266).
-        let landscape = p.get("landscape").and_then(Value::as_bool).unwrap_or_else(|| match &layout {
-            Some(pg) => pg.landscape,
-            None => dev.orientation == Orientation::Landscape,
+        let requested_orientation = p.get("landscape").and_then(Value::as_bool);
+        let landscape = requested_orientation.unwrap_or_else(|| match &layout {
+            Some(pg) if !several => pg.landscape,
+            _ => dev.orientation == Orientation::Landscape,
         });
-        let [l, b, r, t] = pp.margins;
-        o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
-        if p.get("landscape").is_none() && layout.is_none() {
-            o.insert("landscape".into(), json!(landscape));
+        // A virtual plotter's defaults yield to the margins explicitly chosen for this sheet.
+        // System printers still use the printable area reported by the driver.
+        let margins = match p.get("margins").filter(|m| !m.is_null() && !dev.system) {
+            // Each frame supplies its own sheet. Several saved layouts can also have different
+            // orientations. Only the renderer knows their final printable area.
+            Some(m) if p.get("pages").is_some() || (several && requested_orientation.is_none()) => read_margins(cmd, m)?,
+            Some(m) => explicit_margins(cmd, m, pp.width, pp.height, landscape)?,
+            None => {
+                if dev.system {
+                    // The renderer turns these margins for each individual sheet.
+                    o.insert("portraitMargins".into(), json!(true));
+                    pp.margins
+                } else if landscape {
+                    landscape_margins(pp.margins)
+                } else {
+                    pp.margins
+                }
+            }
+        };
+        o.insert("margins".into(), json!(margins));
+        // For a list of sheets, the device's default margins are for Model, not an
+        // explicit change to each layout's saved page setup. Printers keep their own margins.
+        if !dev.system && p.get("layouts").is_some() && p.get("margins").is_none_or(Value::is_null) {
+            o.insert("keepLayoutMargins".into(), json!(true));
+        }
+        if requested_orientation.is_none() {
+            if several {
+                // Only Model takes the device orientation. Retain the saved orientation of
+                // each layout, regardless of which tab is current.
+                o.insert("modelLandscape".into(), json!(landscape));
+            } else if layout.is_none() {
+                o.insert("landscape".into(), json!(landscape));
+            }
         }
     }
     Ok(out)
