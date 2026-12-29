@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use cadcraft_geom::{Ellipse as GEllipse, Mat3};
+use cadcraft_geom::{Ellipse as GEllipse, Mat3, TAU, norm_angle};
 
 use super::{Entity, EntityKind, Handle, PolyVertex, Polyline, Result, Segment, Session, Value, Vec2, arc_at, json, line, lwpoly, targets, v3};
 use crate::cmd::blocks::purge::{leader_override_arrows, override_arrows};
@@ -358,7 +358,7 @@ const MAX_ARC_LETTERS: usize = 10_000;
 
 /// The letters of a text along an arc, each where it stands: a TEXT, or an MTEXT when the letters
 /// have a font of their own, which a TEXT can only take from its style, or the style sets a TEXT
-/// downwards. `None` when it draws nothing, has too many letters, or is of a size or width those
+/// downwards; and the lines under and over them, which run on between the letters, as arcs. `None` when it draws nothing, has too many letters, or is of a size or width those
 /// objects are not drawn at.
 fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::ArcText) -> Option<Vec<Entity>> {
     let letters = cadcraft_fonts::letters(&t.value);
@@ -379,15 +379,14 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
     let pieces: Vec<Entity> = letters
         .iter()
         .zip(&laid.letters)
-        .filter(|(l, _)| !l.text.trim().is_empty() || t.underline || l.underline || l.overline)
+        .filter(|(l, _)| !l.text.trim().is_empty())
         .map(|(l, place)| {
-            let (under, over) = (t.underline || l.underline, l.overline);
             let kind = match &switch {
                 None => EntityKind::Text(cadcraft_doc::Text {
                     insert: place.at.to3(t.center.z),
                     align_pt: None,
                     height: t.height,
-                    value: format!("{}{}{}", if under { "%%u" } else { "" }, if over { "%%o" } else { "" }, l.text),
+                    value: l.text.clone(),
                     rotation: place.rotation,
                     width_factor: t.width_factor,
                     oblique,
@@ -398,7 +397,6 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
                     upside_down: false,
                 }),
                 Some(font) => {
-                    let codes = format!("{font}{}{}", if under { "\\L" } else { "" }, if over { "\\O" } else { "" });
                     let mut m = cadcraft_doc::MText {
                         insert: place.at.to3(t.center.z),
                         height: t.height,
@@ -406,7 +404,7 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
                         attach: 7,
                         rotation: place.rotation,
                         style: t.style.clone(),
-                        contents: format!("{{{codes}{}}}", cadcraft_doc::mtext_literal(&l.text)),
+                        contents: format!("{{{font}{}}}", cadcraft_doc::mtext_literal(&l.text)),
                         line_spacing: 1.0,
                         line_spacing_exact: false,
                         columns: None,
@@ -421,6 +419,15 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
             };
             Entity { handle: Handle(0), common: common.clone(), kind }
         })
+        .chain(laid.rules.iter().map(|r| {
+            let (center, radius) = (t.center, r.radius);
+            let kind = if r.turn < TAU {
+                EntityKind::Arc(cadcraft_doc::Arc { center, radius, start: norm_angle(r.from), end: norm_angle(r.from + r.turn) })
+            } else {
+                EntityKind::Circle(cadcraft_doc::Circle { center, radius })
+            };
+            Entity { handle: Handle(0), common: common.clone(), kind }
+        }))
         .collect();
     (!pieces.is_empty()).then_some(pieces)
 }

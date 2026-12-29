@@ -104,6 +104,24 @@ fn the_link_is_written_while_the_text_is_on_its_arc() {
         .unwrap();
         assert_eq!(again(&d), None, "{:?}", d.entity(Handle(0x2B)).unwrap().kind);
     }
+    // A whole circle, and next to nothing of it, have both ends in the same place.
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::ArcText(_))).unwrap().handle;
+    d.modify_entity(h, |e| {
+        if let EntityKind::ArcText(t) = &mut e.kind {
+            t.end = t.start;
+        }
+    })
+    .unwrap();
+    for (sweep, linked) in [(0.0, Some(Handle(0x2B))), (1e-11, None)] {
+        d.modify_entity(Handle(0x2B), |e| {
+            e.kind = was.clone();
+            if let EntityKind::Arc(a) = &mut e.kind {
+                a.end = a.start + sweep;
+            }
+        })
+        .unwrap();
+        assert_eq!(again(&d), linked, "{sweep}");
+    }
 }
 
 /// A text without a font of its own goes on following its style after a save.

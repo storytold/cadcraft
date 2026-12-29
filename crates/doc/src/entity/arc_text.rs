@@ -259,7 +259,10 @@ impl ArcText {
     /// A box that holds the text whatever font it is drawn with, each letter up to `widest` heights
     /// wide and leaning by `oblique` (radians).
     pub fn room(&self, letters: usize, widest: f64, oblique: f64) -> Bounds2 {
-        let w = self.height * self.width_factor * widest;
+        // Fonts draw letters of next to no width at their full one: some set them as far apart, and
+        // some all in one place, which each then runs on from.
+        let thin = self.width_factor <= 1e-6;
+        let w = self.height * widest * if thin { 1.0 } else { self.width_factor };
         // The widest letters could sit anywhere along the arc, so the band runs over all of it.
         let Some((a, b)) = self.span_at(&vec![w; letters.min(MAX_ROOM_LETTERS)], self.spacing.max(0.0)) else { return Bounds2::EMPTY };
         // Pushed over each other, narrow letters go further than wide ones: back by the spacing at
@@ -273,11 +276,9 @@ impl ArcText {
         } / base;
         let (from, to) = ((a - back).min(self.start), (b + back).max(self.start + self.sweep()));
         let (from, to) = if letters > MAX_ROOM_LETTERS || to - from > TAU { (0.0, TAU) } else { (from, to) };
-        // Fonts draw a letter of next to no width at its full one, from where it stands.
-        let drawn = if self.width_factor > 1e-6 { w } else { self.height * widest };
         // The limit the fonts lean letters by.
         let lean = oblique.tan().clamp(-10.0, 10.0).abs() * ABOVE * self.height;
-        Bounds2::from_points(self.band((from, to), BELOW, ABOVE)).expand(drawn - w / 2.0 + if lean.is_finite() { lean } else { 0.0 })
+        Bounds2::from_points(self.band((from, to), BELOW, ABOVE)).expand(if thin { w } else { w / 2.0 } + if lean.is_finite() { lean } else { 0.0 })
     }
 
     pub(super) fn transform(&mut self, m: &Mat3) {

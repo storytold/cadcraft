@@ -202,9 +202,28 @@ fn exploded_letters_stay_where_they_were() {
         let near = |p: &Vec2, all: &[Vec2]| all.iter().any(|q| q.dist(*p) < 0.02);
         assert!(before.iter().all(|p| near(p, &after)) && after.iter().all(|p| near(p, &before)), "{name}");
     }
-    let (mut s, h) = session(ArcText { underline: true, value: "A B".into(), ..text() });
-    s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
-    assert!(s.doc().unwrap().model.iter().all(|e| matches!(&e.kind, EntityKind::Text(t) if t.value.starts_with("%%u"))));
+}
+
+/// The lines under and over the letters run on along the arc from one letter to the next.
+#[test]
+fn exploded_text_keeps_its_lines_along_the_arc() {
+    let font = |t: ArcText| ArcText { font: "txt.shx".into(), ..t };
+    let one = ArcText { underline: true, value: "A B".into(), ..text() };
+    let two = ArcText { value: "%%uA%%oB%%uC%%o D".into(), inward: true, ..text() };
+    let round = ArcText { underline: true, end: 0.0, align: ArcTextAlign::Left, spacing: 40.0, ..text() };
+    for (t, lines) in [(one.clone(), 1), (font(one), 1), (two, 2), (round, 1)] {
+        let (mut s, h) = session(t.clone());
+        let before = drawn(&s);
+        s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+        let model = &s.doc().unwrap().model;
+        let curves = model.iter().filter(|e| matches!(&e.kind, EntityKind::Arc(a) if a.center == t.center)).count()
+            + model.iter().filter(|e| matches!(&e.kind, EntityKind::Circle(c) if c.center == t.center)).count();
+        assert_eq!(curves, lines, "{}", t.value);
+        let after = drawn(&s);
+        // A tenth of a letter: the points of an arc are not at the same places.
+        let near = |p: &Vec2, all: &[Vec2]| all.windows(2).any(|w| (w[0].dist(*p) + w[1].dist(*p) - w[0].dist(w[1])) < 0.02);
+        assert!(before.iter().all(|p| near(p, &after)) && after.iter().all(|p| near(p, &before)), "{}", t.value);
+    }
 }
 
 /// A name that would end the MTEXT code it goes in can't add codes or text of its own.

@@ -36,6 +36,7 @@ pub use mtext::para::{
 pub use mtext::{
     MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_rows, layout_mtext_with, plain_mtext, styled_face, swap_red_blue,
 };
+pub use ttf::MAX_SHAPED_POINTS;
 
 mod craft_fonts;
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
