@@ -233,7 +233,12 @@ fn a_link_to_a_drawing_shows_its_place_there() {
         w.state_mut().finish_opening();
         let at_once = w.state().session.docs.len() == before + 2;
         settle(w.state_mut());
-        assert_eq!(plain(&w), [None, Some("Layout1".to_string()), Some("Layout2".to_string())]);
+        // Reads that end in two passes can come in either order.
+        for (name, layout) in [("site.dxf", "Layout1"), ("other.dxf", "Layout2")] {
+            let shown = w.state().session.docs.iter().find(|d| d.path.as_ref().is_some_and(|p| p.ends_with(name)));
+            assert_eq!(shown.and_then(|d| d.space.layout()), Some(layout), "{name}");
+        }
+        assert_eq!(plain(&w).len(), 3);
         for _ in 0..2 {
             w.state_mut().session.active = 1;
             w.state_mut().run("close", json!({})).unwrap();
