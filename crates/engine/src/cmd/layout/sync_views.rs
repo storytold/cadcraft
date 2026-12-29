@@ -35,10 +35,14 @@ fn is_locked(s: &Session, h: Handle) -> bool {
 }
 
 /// The viewports of layout `space` with a usable view, those turned off too: one can be picked, so
-/// `All` takes it.
+/// `All` takes it. A locked one keeps its view, whatever that is, and is reported.
 fn all_in(s: &Session, space: &Space) -> Result<Vec<Handle>> {
     let all = s.doc()?.space(space).into_iter().flat_map(|st| st.iter());
-    Ok(all.filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if !v.is_sheet())).map(|e| e.handle).filter(|h| viewport(s, *h).is_ok()).collect())
+    Ok(all
+        .filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if !v.is_sheet()))
+        .map(|e| e.handle)
+        .filter(|h| is_locked(s, *h) || viewport(s, *h).is_ok())
+        .collect())
 }
 
 /// `v` showing each point of the model where `master` would show it, were it that large.

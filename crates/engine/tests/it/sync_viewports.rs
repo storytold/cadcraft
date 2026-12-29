@@ -119,11 +119,14 @@ fn a_viewport_turned_off_is_lined_up_too() {
 /// A locked viewport keeps its view, so one that is of no use there is no reason to stop.
 #[test]
 fn a_locked_viewport_without_a_usable_view_is_passed_over() {
-    let (mut s, [a, b, c]) = session();
-    change(&mut s, b, |v| (v.view_height, v.locked) = (1e-13, true));
-    let r = s.execute("vpsync", &json!({ "master": a.hex(), "handles": [b.hex(), c.hex()] })).unwrap();
-    assert_eq!(r["locked"], json!([b.hex()]));
-    assert!(one_picture(&viewport(&s, a), &viewport(&s, c)));
+    for all in [false, true] {
+        let (mut s, [a, b, c]) = session();
+        change(&mut s, b, |v| (v.view_height, v.locked) = (1e-13, true));
+        let handles = if all { json!("all") } else { json!([b.hex(), c.hex()]) };
+        let r = s.execute("vpsync", &json!({ "master": a.hex(), "handles": handles })).unwrap();
+        assert_eq!(r["locked"], json!([b.hex()]));
+        assert!(one_picture(&viewport(&s, a), &viewport(&s, c)));
+    }
 }
 
 #[test]
