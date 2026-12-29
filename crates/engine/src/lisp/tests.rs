@@ -1684,6 +1684,26 @@ fn getvar_and_setvar_take_angle_variables_in_radians() {
 }
 
 #[test]
+fn lisp_and_scripts_keep_the_same_text_in_utf8_and_windows_1252() {
+    let path = std::env::temp_dir().join(format!("cadcraft-encoding-{}.lsp", std::process::id()));
+    let source = r#"(setq label "Größe €")"#;
+    let mut s = session();
+    for bytes in [b"(setq label \"Gr\xf6\xdfe \x80\")".as_slice(), source.as_bytes()] {
+        std::fs::write(&path, bytes).unwrap();
+        let read = format!(r#"(setq f (open {:?} "r") line (read-line f)) (close f) line"#, path);
+        assert_eq!(ok(&mut s, &read), format!("{source:?}"));
+        for command in ["appload", "script"] {
+            for params in [json!({"path": path}), json!({"data": crate::cmd::file::base64_encode(bytes)})] {
+                ok(&mut s, "(setq label nil)");
+                s.execute(command, &params).unwrap();
+                assert_eq!(ok(&mut s, "label"), r#""Größe €""#, "{command}: {params}");
+            }
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn appload_and_load() {
     let mut s = session();
     let r =

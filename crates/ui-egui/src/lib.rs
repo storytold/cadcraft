@@ -1465,7 +1465,7 @@ impl CadApp {
             return None;
         }
         if is_lisp_file(name) {
-            self.load_lisp(name, &String::from_utf8_lossy(bytes));
+            self.load_lisp(name, &cadcraft_engine::cmd::file::decode_script(bytes));
             return None;
         }
         let data = cadcraft_engine::cmd::file::base64_encode(bytes);

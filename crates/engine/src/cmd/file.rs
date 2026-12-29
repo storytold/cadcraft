@@ -525,6 +525,15 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Keep valid UTF-8 verbatim, including any leading byte order mark. For older
+/// scripts and Lisp files use the same decoder as linked tables.
+pub fn decode_script(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.into(),
+        Err(_) => craft_csv::decode_text(bytes).into(),
+    }
+}
+
 /// SCRIPT: run the lines of a `.scr` file, or the lines given as `text`, through
 /// [`Session::script`] — the same execution the CLI, MCP and the control channel already use, now
 /// reachable from the command line and menus.
@@ -537,13 +546,13 @@ fn run_script(s: &mut Session, p: &Value) -> Result<Value> {
             crate::file_access::check_read(path).map_err(|e| bad("script", e))?;
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_SCRIPT_BYTES).map_err(|e| bad("script", format!("{path}: {e}")))?;
-            String::from_utf8_lossy(&bytes).into_owned()
+            decode_script(&bytes).into_owned()
         }
         #[cfg(target_arch = "wasm32")]
         return Err(bad("script", "paths are not available on the web; pass `text` or `data`"));
     } else if let Some(data) = str_param(p, "data") {
         let bytes = base64_decode(data).ok_or_else(|| bad("script", "invalid base64"))?;
-        String::from_utf8_lossy(&bytes).into_owned()
+        decode_script(&bytes).into_owned()
     } else if let Some(text) = str_param(p, "text") {
         text.to_string()
     } else {
