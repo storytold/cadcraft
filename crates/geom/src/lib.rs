@@ -13,6 +13,7 @@ mod curve;
 mod fillet;
 mod intersect;
 mod mat;
+mod mtext_columns;
 mod mtext_text;
 mod nurbs;
 pub mod region;
