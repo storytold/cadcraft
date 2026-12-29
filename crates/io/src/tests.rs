@@ -6760,11 +6760,11 @@ fn outputs_past_a_render_limit_say_objects_are_left_out() {
     for (extra, left_out) in [(0, false), (1, true)] {
         let d = drawing_at_the_block_limit(extra);
         let says = |notes: &[String]| notes.contains(&note);
-        for name in ["a.pdf", "a.png", "a.svg"] {
+        for name in ["a.pdf", "a.png", "a.jpg", "a.svg"] {
             let (_, notes) = write_framed_noted(&d, name, None).unwrap();
             assert_eq!(says(&notes), left_out, "{name} export with {extra} extra visits: {notes:?}");
         }
-        for output in ["pdf", "png", "svg"] {
+        for output in ["pdf", "png", "jpg", "svg"] {
             let (_, notes) = plotter::plot_noted(&d, &Space::Model, &serde_json::json!({ "output": output })).unwrap();
             assert_eq!(says(&notes), left_out, "{output} plot with {extra} extra visits: {notes:?}");
         }

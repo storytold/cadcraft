@@ -4690,6 +4690,52 @@ fn runs_seen_through_a_viewport_are_counted_and_spend_the_layout_dash_budget() {
     assert_eq!(l.undashed, 2);
 }
 
+/// An array seen through a window measures its first copy's attributes to skip the copies out of
+/// view. A budget that ends in that measurement leaves no box to skip by, so the copies are tried
+/// and the list says something is left out (#4110).
+#[test]
+fn attributes_cut_off_while_an_array_measures_them_are_left_out() {
+    let mut d = Drawing::new_imperial();
+    d.blocks.insert("K".into(), std::sync::Arc::new(cadcraft_doc::Block::new("K")));
+    let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
+    (ins.rows, ins.cols, ins.row_spacing, ins.col_spacing) = (2, 2, 5.0, 5.0);
+    ins.attribs = vec![attrib("V")];
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    let view = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+    let area = Bounds2::from_points([Vec2::new(-5.0, -5.0), Vec2::new(15.0, 15.0)]);
+    let marked = |max_points: usize| {
+        let opts = Options::default();
+        let (points, prims, dashes) =
+            (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        let loops = std::sync::OnceLock::new();
+        let mut b = Builder {
+            list: DisplayList::default(),
+            opts: &opts,
+            plotting: false,
+            straight: false,
+            styles: None,
+            named: None,
+            shared_budget: None,
+            transparency: 0,
+            own_transparency: 0,
+            points: &points,
+            thinned: &std::sync::atomic::AtomicUsize::new(0),
+            max_points,
+            prims: &prims,
+            max_prims: MAX_DISPLAY_PRIMS,
+            dashes: &dashes,
+            max_dashes: MAX_DASH_ELEMENTS,
+            loops: &loops,
+            fade: None,
+            ole_keys: Default::default(),
+        };
+        crate::viewports::contents(&mut b, &d, (cadcraft_doc::Handle(1), &view), area, &crate::Clip::Rect(area), 1.0);
+        b.list.left_out
+    };
+    assert!(!marked(MAX_DISPLAY_POINTS), "nothing is left out within the budget");
+    assert!(marked(0), "the attributes are left out");
+}
+
 /// A cancelled build does not go on reading the model behind a spent block budget: its list is
 /// discarded, so it is left unmarked (#4110).
 #[test]
@@ -4713,6 +4759,7 @@ fn a_cancelled_build_stops_the_scan_behind_a_spent_block_budget() {
             transparency: 0,
             own_transparency: 0,
             points: &points,
+            thinned: &std::sync::atomic::AtomicUsize::new(0),
             max_points: MAX_DISPLAY_POINTS,
             prims: &prims,
             max_prims: MAX_DISPLAY_PRIMS,
@@ -4925,7 +4972,9 @@ fn objects_skipped_whatever_their_layer_are_not_left_out_by_a_spent_build() {
 #[test]
 fn a_skipped_reference_on_an_off_layer_counts_as_left_out() {
     let built = |frozen: bool| {
-        let mut d = Drawing::new_imperial();
+        // The first line is past the dash budget: drawn continuous, it fills the list exactly and
+        // marks it, so the reference after it is skipped without being visited.
+        let mut d = dashed_lines(&[]);
         for name in ["Off", "Tags"] {
             d.layers.push(cadcraft_doc::Layer { name: name.into(), ..Default::default() });
         }
@@ -4937,11 +4986,13 @@ fn a_skipped_reference_on_an_off_layer_counts_as_left_out() {
         tagged.common.layer = "Tags".into();
         block.entities.push(tagged);
         d.blocks.insert("B".into(), std::sync::Arc::new(block));
-        d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+        let long = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(750.0, 0.0, 0.0) });
+        d.add(&Space::Model, Common { linetype: "DASHED".into(), ..Default::default() }, long).unwrap();
         d.add(&Space::Model, Common { layer: "Off".into(), ..Default::default() }, insert_of("B")).unwrap();
-        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 2, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 2, MAX_DISPLAY_PRIMS, 100)
     };
     let (off, frozen) = (built(false), built(true));
+    assert_eq!((off.undashed, frozen.undashed), (1, 1));
     assert!(off.truncated && off.left_out, "its line on the layer that is on is not drawn");
     assert!(!frozen.left_out, "a frozen reference shows nothing");
 }
