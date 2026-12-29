@@ -111,21 +111,26 @@ pub(crate) fn placed_tool<R>(
         .output
 }
 
+fn page_strip(ui: &egui::Ui, title: &str) -> craft::ui::tabs::TabStrip<'static, usize> {
+    use craft::ui::runtime::env::Env;
+    use craft::ui::tabs::{DialogTabLook, TabStrip};
+    TabStrip::new(title.to_owned()).kind(Env::of(ui).get::<DialogTabLook>().kind()).natural_height(true)
+}
+
+pub(crate) fn page_tabs_width(ui: &egui::Ui, title: &str, labels: &[&str]) -> f32 {
+    page_strip(ui, title).ideal_width(ui, labels.iter().map(|label| craft::ui::tabs::Tab::new((*label).to_owned()))).ceil()
+}
+
 /// One tab stop for the pages of a tool, including the overflow menu
 /// when a translated title does not fit. Page keys stay stable across locales.
 pub(crate) fn page_tabs<const N: usize>(ui: &mut egui::Ui, title: &str, shown: usize, labels: [&str; N]) -> usize {
     use craft::behavior::{SelectionChange, keyed};
     use craft::ui::contract::{CollectionEvent, ShowCollection};
-    use craft::ui::runtime::env::Env;
-    use craft::ui::tabs::{DialogTabLook, Tab, TabStrip};
+    use craft::ui::tabs::Tab;
 
     let pages: [_; N] = std::array::from_fn(|i| (i, labels[i]));
     let source = keyed(&pages, |p| p.0).with_text(|p| p.1.into());
-    let strip = TabStrip::new(title.to_owned()).kind(Env::of(ui).get::<DialogTabLook>().kind()).natural_height(true).shown(shown).show_items(
-        ui,
-        &source,
-        &mut |key, _| Tab::new(labels[*key].to_owned()).id_salt(*key),
-    );
+    let strip = page_strip(ui, title).shown(shown).show_items(ui, &source, &mut |key, _| Tab::new(labels[*key].to_owned()).id_salt(*key));
     strip
         .picked
         .or_else(|| {

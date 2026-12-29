@@ -1723,14 +1723,37 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
     let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
     set_temp(ctx, PLOT_NOW, ok && unresolved);
     ok &= !unresolved;
-    // It plots the one sheet the preview showed, also with several ticked, and waits for the
-    // printers only while the dialog still holds what was shown.
-    let mut from_preview = ok;
-    // OK clicked in this frame, apart from a Print... that waited: it plots every ticked sheet.
-    let mut clicked = false;
-    let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
+    let (mut clicked, mut cancel, mut apply, mut pick, mut preview) = (false, false, false, false, false);
     let mut menu = None;
-    crate::dialogs::placed_tool(ctx, egui::Id::unique("Plot"), Dialog::new(title).opened(Bind::bound(open)), |ui| {
+    // The body can scroll when the sheet list is open. Keep the actions in
+    // the dialog footer, using the current selection and paper size.
+    let single = std::cell::Cell::new(st.sheets.len() == 1);
+    let dialog = Dialog::new(title).opened(Bind::bound(open)).footer(|ui, _| {
+        let sized = !size_invalid(ctx, salt, unit_mm);
+        Row::new().fill_width().show(ui, |ui, _| {
+            let hover = if model {
+                crate::tl!("Remember this plot style table for Model")
+            } else {
+                crate::tl!("Save these settings in the layout's page setup")
+            };
+            // Several sheets have no single setup to save. Export to PDF may offer
+            // different paper sizes than the layout's printer.
+            if single.get() && !export {
+                apply |= Button::new(crate::tl!("Apply to Layout")).enabled(sized).show(ui).response.on_hover_text(hover).clicked();
+            }
+            preview |= Button::new(crate::tl!("Preview"))
+                .enabled(sized)
+                .show(ui)
+                .response
+                .on_hover_text(crate::tl!("The sheet as these settings plot it"))
+                .clicked();
+        });
+        let plot = Button::new(crate::tl!("OK")).enabled(!unresolved && sized).show(ui).response;
+        let why = if unresolved { crate::tl!("Looking for the system printers") } else { crate::tl!("Type a paper size first") };
+        clicked |= plot.on_disabled_hover_text(why).clicked();
+        cancel |= Button::new(crate::tl!("Cancel")).show(ui).clicked();
+    });
+    crate::dialogs::placed_tool(ctx, egui::Id::unique("Plot"), dialog, |ui| {
         Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("plot_target").show(ui, |ui, _| {
             Text::new(crate::tl!("Layout")).show(ui);
             let layouts = targets.iter().map(|n| Entry::new(n.clone(), shown(n))).collect::<Vec<_>>();
@@ -1870,52 +1893,26 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                 sheet_sketch(ui, &st.page, &t);
             });
         }
-        crate::dialogs::rule(ui);
-        // After the size rows, so text they dropped this pass no longer holds the buttons.
-        let sized = !size_invalid(ctx, salt, unit_mm);
-        if !sized {
-            // A Print... from the preview is dropped once a size is wrong, also while the
-            // printers are still being listed: correcting it asks for another Print or OK.
-            set_temp(ctx, PLOT_NOW, false);
-            ok = false;
-        }
-        ui.horizontal(|ui| {
-            let hover = if model {
-                crate::tl!("Remember this plot style table for Model")
-            } else {
-                crate::tl!("Save these settings in the layout's page setup")
-            };
-            // With several sheets ticked there is no one page setup to save. Export to PDF keeps
-            // none: the papers it offers may not be the ones the layout's printer has.
-            if !several && !export && Button::new(crate::tl!("Apply to Layout")).enabled(sized).show(ui).response.on_hover_text(hover).clicked() {
-                action = Some(("pagesetup", apply_params(d, &st)));
-            }
-            preview = Button::new(crate::tl!("Preview"))
-                .enabled(sized)
-                .show(ui)
-                .response
-                .on_hover_text(crate::tl!("The sheet as these settings plot it"))
-                .clicked();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                cancel = Button::new(crate::tl!("Cancel")).show(ui).clicked();
-                let plot = Button::new(crate::tl!("OK")).enabled(!unresolved && sized).show(ui).response;
-                let why = if unresolved { crate::tl!("Looking for the system printers") } else { crate::tl!("Type a paper size first") };
-                clicked = plot.on_disabled_hover_text(why).clicked();
-                ok |= clicked;
-            });
-        });
+        single.set(!several);
         if unresolved {
             let shown = Text::new(crate::tf!("Looking for the printer {device}...", device = device)).show(ui);
             // Focus stays where it was, so the wait is announced.
             ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
         }
     });
-    set_temp(ctx, "plot_state", st.clone());
-    // An OK clicked in this frame is the user's own: it plots what the dialog holds, every ticked
-    // sheet, whether or not a Print... waited with it.
-    if clicked {
-        from_preview = false;
+    // Size edits can be committed or discarded in the same pass as a click.
+    // A bad size also drops a pending Print from the preview.
+    let sized = !size_invalid(ctx, salt, unit_mm);
+    if !sized {
+        set_temp(ctx, PLOT_NOW, false);
     }
+    // Print from the preview uses just the sheet it showed. A fresh click on
+    // OK takes precedence and plots every ticked sheet.
+    let from_preview = ok && !clicked;
+    ok = sized && (ok || clicked);
+    preview &= sized;
+    let action = (apply && single.get() && sized).then(|| ("pagesetup", apply_params(d, &st)));
+    set_temp(ctx, "plot_state", st.clone());
     if st != before {
         // What the preview showed is gone: a waiting Print... plots nothing, but an OK click stays.
         set_temp(ctx, PLOT_NOW, false);

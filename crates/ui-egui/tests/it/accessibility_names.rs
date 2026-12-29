@@ -220,3 +220,70 @@ fn drawing_tools_keep_footer_buttons_visible_in_a_short_window() {
         }
     }
 }
+
+/// A window shorter than a tool's form, with any interface face: the form scrolls and the actions
+/// under it stay in view, and Tab still reaches the form's last control, scrolled into view.
+#[test]
+fn tool_actions_stay_in_view_below_a_scrolled_form() {
+    for (tool, title, buttons, last) in [
+        ("hatch", "Hatch and Gradient", &["OK", "Cancel"][..], None),
+        ("plot", "Plot", &["Apply to Layout", "Preview", "OK", "Cancel"], Some("Plot style table")),
+    ] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("ui.sample", json!({})).unwrap();
+        app.ui.dialog = Some(tool.into());
+        let mut h =
+            Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(900.0, 440.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(9);
+        let dialog = h.get_by_role_and_label(Role::Dialog, title).rect();
+        let min_height = h.ctx.global_style().spacing.interact_size.y - 1.0;
+        for label in buttons {
+            let rect = h.query_all_by_role_and_label(Role::Button, label).last().unwrap().rect();
+            assert!(dialog.contains_rect(rect) && rect.height() >= min_height, "{label} clipped in {title} at {rect:?} in {dialog:?}");
+        }
+        let Some(name) = last else { continue };
+        // The modeless dialog shares focus with the drawing. Start in its first field.
+        h.get_by_role_and_label(Role::ComboBox, "Layout").focus();
+        h.run_steps(4);
+        let mut reached = None;
+        for _ in 0..60 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+            if let Some(control) = h.query_all_by_role_and_label(Role::ComboBox, name).find(|n| n.accesskit_node().is_focused()) {
+                reached = Some(control.rect());
+                break;
+            }
+        }
+        let rect = reached.unwrap_or_else(|| panic!("Tab never reaches {name} in {title}"));
+        let dialog = h.get_by_role_and_label(Role::Dialog, title).rect();
+        assert!(dialog.contains_rect(rect) && rect.height() >= min_height, "focused {name} out of view in {title} at {rect:?} in {dialog:?}");
+    }
+}
+
+/// The list on each page can scroll, but its tabs and the Close action should fit.
+#[test]
+fn options_pages_leave_room_for_tabs_and_close() {
+    let mut h = harness(CadApp::new(Session::new(), Services::default()));
+    for page in ["display", "files", "dimensions", "advanced"] {
+        h.state_mut().ui.dialog = Some(format!("options:{page}"));
+        h.run_steps(6);
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Options");
+        assert!(dialog.query_by_role_and_label(Role::Tab, "AI Agents").is_some(), "last tab hidden on {page}");
+        let rect = dialog.rect();
+        let close = dialog
+            .get_all_by_role_and_label(Role::Button, "Close")
+            .find(|button| button.rect().top() > rect.center().y)
+            .unwrap_or_else(|| panic!("missing Close action on {page}"))
+            .rect();
+        assert!(
+            rect.contains_rect(close) && close.height() >= h.ctx.global_style().spacing.interact_size.y - 1.0,
+            "Close clipped on {page} at {close:?} in {rect:?}"
+        );
+    }
+}

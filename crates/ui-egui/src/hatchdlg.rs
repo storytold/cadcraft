@@ -587,7 +587,19 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let title = if st.edit.is_empty() { crate::tl!("Hatch and Gradient") } else { crate::tl!("Hatch Edit") };
     // Esc cancels, as the Cancel button does.
     let mut action = if crate::framework::escape_pressed(ctx) { Action::Cancel } else { Action::None };
-    crate::dialogs::tool(ctx, egui::Id::unique("hatch_dialog"), Dialog::new(title.to_string()).opened(Bind::bound(open)), |ui| {
+    let ready = std::cell::Cell::new(false);
+    let mut picked = None;
+    let dialog = Dialog::new(title.to_string()).opened(Bind::bound(open)).footer(|ui, _| {
+        Row::new().fill_width().show(ui, |ui, _| {
+            if Button::new(crate::tl!("OK")).enabled(ready.get()).show(ui).clicked() {
+                picked = Some(Action::Ok);
+            }
+            if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
+                picked = Some(Action::Cancel);
+            }
+        });
+    });
+    crate::dialogs::tool(ctx, egui::Id::unique("hatch_dialog"), dialog, |ui| {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(340.0);
@@ -607,17 +619,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         if let Some(e) = &st.error {
             Text::new(e.to_string()).tone(Tone::Warn).show(ui);
         }
-        crate::dialogs::rule(ui);
-        Row::new().show(ui, |ui, _| {
-            let valid = st.fill.gradient || st.custom.as_ref().is_none_or(|draft| draft.encode().is_some());
-            let ready = valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty()));
-            if Button::new(crate::tl!("OK")).enabled(ready).show(ui).clicked() {
-                action = Action::Ok;
-            }
-            if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
-                action = Action::Cancel;
-            }
-        });
+        let valid = st.fill.gradient || st.custom.as_ref().is_none_or(|draft| draft.encode().is_some());
+        ready.set(valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty())));
         // OK is greyed until there is something to fill: say what is missing (#3512).
         if st.edit.is_empty() && st.points.is_empty() && st.handles.is_empty() {
             // The buttons are named as they are labelled, in the interface language.
@@ -629,6 +632,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.ctx().accesskit_node_builder(hint.id, |node| node.set_live(egui::accesskit::Live::Polite));
         }
     });
+    let action = picked.unwrap_or(action);
     app.hatch_dlg = Some(st);
     match action {
         Action::Ok => {

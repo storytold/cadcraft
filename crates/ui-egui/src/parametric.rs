@@ -597,7 +597,11 @@ fn act_take(app: &mut CadApp, act: Option<Act>, ui: &mut egui::Ui) -> Option<()>
                     field = field.request_focus(FocusRequest::Take);
                     edit.needs_focus = false;
                 }
-                let r = field.show(ui);
+                // A single click followed immediately by a double click can open
+                // the editor on the second release. Keep the selection through
+                // the final click of that gesture, even over the new text box.
+                let triple = ui.input(|i| i.pointer.button_triple_clicked(egui::PointerButton::Primary));
+                let r = field.select_all(triple).show(ui);
                 r.response.labelled_by(label.id);
                 if r.escaped {
                     done = Some(false);

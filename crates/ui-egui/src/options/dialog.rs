@@ -35,6 +35,7 @@ pub(super) const TABS: [(&str, &str); 10] = [
 ];
 
 const MIN_WIDTH: f32 = 580.0;
+const PREFERRED_WIDTH: f32 = 784.0;
 const MIN_TAB_HEIGHT: f32 = 200.0;
 
 /// Show the Options dialog (`name` is `"options"` or `"options:<tab>"`).
@@ -58,24 +59,36 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     }
     // A centred tool needs a stable hit target from its first frame. Seed the
     // height from the selected page, keeping the short pages compact.
-    let advanced_height = egui::Id::unique("cc_options_advanced_height");
-    let height = match tab {
+    let page_height = egui::Id::unique(("cc_options_height", tab));
+    let initial_height = match tab {
         "files" => 430.0,
         "selection" => 436.0,
         "display" => 422.0,
         "preferences" => 400.0,
-        "advanced" => ctx.data(|d| d.get_temp::<f32>(advanced_height)).unwrap_or(596.0),
+        "dimensions" => 476.0,
+        "advanced" => 596.0,
         _ => 316.0,
     };
-    // Leave room for the ten tabs on one line. A narrow window can use the strip's
-    // overflow menu, keeping the old minimum width for the settings grid.
-    let width = (ctx.content_rect().width() - 48.0).clamp(MIN_WIDTH, 784.0);
+    let height = ctx.data(|d| d.get_temp::<f32>(page_height)).unwrap_or(initial_height);
+    // Measure the translated tabs with the actual dialog font. Keep the usual
+    // width when they fit and let the strip handle overflow on small screens.
+    let tab_width = egui::Id::unique("cc_options_tab_width");
+    let preferred = ctx.data(|d| d.get_temp::<f32>(tab_width)).unwrap_or(PREFERRED_WIDTH);
+    let width = (ctx.content_rect().width() - 48.0).clamp(MIN_WIDTH, preferred);
     let dialog = Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(width + 16.0, height)));
     crate::dialogs::placed_tool(ctx, egui::Id::unique("cc_options"), dialog, |ui| {
         ui.set_width(width);
         let shown = TABS.iter().position(|(id, _)| *id == tab).unwrap_or_default();
         let tabs_top = ui.cursor().top();
-        let selected = crate::dialogs::page_tabs(ui, crate::tl!("Options"), shown, TABS.map(|(_, label)| crate::i18n::t(label)));
+        let labels = TABS.map(|(_, label)| crate::i18n::t(label));
+        // The ideal strip uses unselected labels. Allow room for the active tab
+        // and the inset at either end of a scrolling body.
+        let measured = (crate::dialogs::page_tabs_width(ui, crate::tl!("Options"), &labels) + 2.0 * ui.spacing().item_spacing.x).max(PREFERRED_WIDTH);
+        if preferred != measured {
+            ui.data_mut(|d| d.insert_temp(tab_width, measured));
+            ctx.request_discard("Options tab width changed");
+        }
+        let selected = crate::dialogs::page_tabs(ui, crate::tl!("Options"), shown, labels);
         if shown != selected {
             next_tab = Some(TABS[selected].0);
         }
@@ -109,13 +122,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
                 Text::new(crate::tl!("Changes apply at once and are kept for next time.")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             });
         });
-        // Fit the filtered list and JSON editor, keeping space for the dialog title.
-        if tab == "advanced" {
-            let measured = (ui.min_rect().height() + 40.0).ceil();
-            if (height - measured).abs() > 1.0 {
-                ui.data_mut(|d| d.insert_temp(advanced_height, measured));
-                ctx.request_discard("Options contents changed");
-            }
+        // Fit this page to its rows, including the action row and the title.
+        let measured = (ui.min_rect().height() + 40.0).ceil();
+        if (height - measured).abs() > 1.0 {
+            ui.data_mut(|d| d.insert_temp(page_height, measured));
+            ctx.request_discard("Options contents changed");
         }
     });
     if close {
