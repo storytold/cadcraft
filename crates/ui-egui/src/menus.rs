@@ -176,6 +176,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::wblock::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = crate::paste_special::route(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::layout_template::route(app, id, params) {
         return Some(r);
     }
@@ -1146,6 +1149,7 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(cmd_shift, Key::C), "copybase"),
         (sc(cmd, Key::C), "copyclip"),
         (sc(cmd, Key::X), "cutclip"),
+        (sc(Modifiers::COMMAND | Modifiers::ALT, Key::V), "pastespec"),
         (sc(cmd_shift, Key::V), "pasteblock"),
         (sc(cmd, Key::V), "pasteclip"),
         (sc(cmd, Key::Num1), "ui.panel.properties"),

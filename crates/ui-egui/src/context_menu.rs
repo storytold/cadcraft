@@ -30,7 +30,7 @@ use crate::CadApp;
 use crate::menus::{Entry, activate, entry_ui};
 
 /// Clipboard ▸ (AutoCAD's order).
-const CLIPBOARD: &[&str] = &["cutclip", "copyclip", "copybase", "pasteclip", "pasteblock", "pasteorig"];
+const CLIPBOARD: &[&str] = &["cutclip", "copyclip", "copybase", "pasteclip", "pasteblock", "pasteorig", "pastespec"];
 /// Isolate ▸ (object isolation commands).
 const ISOLATE: &[&str] = &["isolateobjects", "hideobjects", "unisolateobjects"];
 /// With a selection: commands that act on it, and its label when it differs from the command's.

@@ -68,7 +68,10 @@ impl Session {
         self.last_polar = None;
         self.pick_hint = None;
         if self.running.is_some() {
+            // As in `start`: a paste its cancellation starts is not the one the expectation is for.
+            let expects = self.paste_expects.take();
             self.cancel();
+            self.paste_expects = expects;
         }
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };

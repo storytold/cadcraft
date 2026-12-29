@@ -164,7 +164,7 @@ pub(super) fn run_pastetable(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handle": h.hex(), "rows": rows, "cols": cols }))
 }
 
-struct PasteTableM {
+pub(crate) struct PasteTableM {
     table: Table,
     rows: usize,
     cols: usize,
@@ -214,6 +214,14 @@ impl Session {
     /// Start interactive placement of a native `ACAD_TABLE` parsed from tab-delimited clipboard
     /// text (`tsv`), asking for an insertion point through the standard interactive command path.
     pub fn start_paste_table(&mut self, tsv: &str, text_height: Option<f64>) -> Result<()> {
+        let machine = self.table_to_paste(tsv, text_height)?;
+        self.last_paste_table = Some((tsv.to_string(), text_height));
+        let enabled = crate::find_command("pastetable").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
+        self.launch_interactive("pastetable", enabled, Box::new(machine))
+    }
+
+    /// The prompts that place the table parsed from `tsv`.
+    pub(crate) fn table_to_paste(&self, tsv: &str, text_height: Option<f64>) -> Result<PasteTableM> {
         if let Some(h) = text_height
             && !(h.is_finite() && h > 0.0 && h <= 1e9)
         {
@@ -232,9 +240,7 @@ impl Session {
             }
         };
         let table = build_table(doc, &st, Vec2::ZERO, &data, text_height);
-        self.last_paste_table = Some((tsv.to_string(), text_height));
-        let enabled = crate::find_command("pastetable").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
-        self.launch_interactive("pastetable", enabled, Box::new(PasteTableM { table, rows, cols }))
+        Ok(PasteTableM { table, rows, cols })
     }
 }
 

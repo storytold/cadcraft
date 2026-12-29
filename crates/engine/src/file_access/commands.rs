@@ -115,6 +115,7 @@ pub const NO_FILES: &[&str] = &[
     "pasteblock",
     "pasteimage",
     "pasteorig",
+    "pastespec",
     "pastetable",
     "erase.selection",
     "selectall",

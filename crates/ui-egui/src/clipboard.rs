@@ -215,9 +215,15 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     // Cells copied in a spreadsheet are several lines or columns of text; the clipboard is not read for
                     // a picture beside one word.
                     && text.contains(['\t', '\n'])
-                    && let Some(png) = system_picture().and_then(|i| png_of(&i))
+                    && let Some(png) = picture_beside_text(app).and_then(|i| png_of(&i))
                 {
                     out.push(ShortcutAction::PasteImage(png));
+                    continue;
+                }
+                // Paste Special offers all there is: this text, a picture beside it, and the objects this window holds.
+                if held.as_ref().is_some_and(|p| p.id == crate::paste_special::COMMAND) && !drawing_payload {
+                    let picture = picture_beside_text(app);
+                    crate::paste_special::open(app, text, picture);
                     continue;
                 }
                 // A paste asked for from a menu or the command line is the command that was held.
@@ -255,6 +261,10 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 let (answered, held) = take_answer(app);
                 // An answer to a paste that was given up (escaped, or another command started) pastes nothing.
                 if held.is_none() && answered.is_some() {
+                    continue;
+                }
+                if held.as_ref().is_some_and(|p| p.id == crate::paste_special::COMMAND) {
+                    crate::paste_special::open(app, String::new(), Some((*image).clone()));
                     continue;
                 }
                 // A paste other than the plain one asked for (Paste as Block, Paste to Original Coordinates, or one typed)
@@ -412,9 +422,15 @@ fn take_answer(app: &mut CadApp) -> (Option<u64>, Option<Pending>) {
     (answered, held)
 }
 
-/// The picture on the system clipboard next to its text, if it has one.
+/// The picture on the clipboard next to its text, if it has one and the host can read it.
+fn picture_beside_text(app: &CadApp) -> Option<egui::ColorImage> {
+    app.services.clipboard_picture.as_ref().and_then(|read| read())
+}
+
+/// The picture on the system clipboard ([`crate::Services::clipboard_picture`]). Only for the main thread: macOS
+/// takes its pasteboard from one thread at a time.
 #[cfg(not(target_arch = "wasm32"))]
-fn system_picture() -> Option<egui::ColorImage> {
+pub fn system_picture() -> Option<egui::ColorImage> {
     let image = arboard::Clipboard::new().ok()?.get_image().ok()?;
     // arboard gives no size before the pixels (they are already in memory here); a picture too large is not copied again into
     // a second buffer of ours.
@@ -424,22 +440,17 @@ fn system_picture() -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.bytes))
 }
 
-#[cfg(target_arch = "wasm32")]
-fn system_picture() -> Option<egui::ColorImage> {
-    None
-}
-
 /// The most bytes of pixels (four a pixel) of a clipboard picture that is pasted: the size of the largest picture file the
 /// engine takes.
 const MAX_PICTURE_BYTES: usize = 256 << 20;
 
 /// Whether a picture of `size` pixels has some and is within [`MAX_PICTURE_BYTES`].
-fn fits(size: [usize; 2]) -> bool {
+pub(crate) fn fits(size: [usize; 2]) -> bool {
     size[0] > 0 && size[1] > 0 && size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4)).is_some_and(|b| b <= MAX_PICTURE_BYTES)
 }
 
 /// The PNG file contents of a clipboard picture, or `None` when it has no pixels or is too large to encode.
-fn png_of(image: &egui::ColorImage) -> Option<Vec<u8>> {
+pub(crate) fn png_of(image: &egui::ColorImage) -> Option<Vec<u8>> {
     use image::ImageEncoder;
     // Before the pixels are copied and encoded: a picture larger than the command takes is not worth the memory.
     if !fits(image.size) {
@@ -555,7 +566,7 @@ fn active_doc(app: &CadApp) -> Option<u64> {
 }
 
 pub(crate) fn paste_id(id: &str) -> Option<&'static str> {
-    ["pasteclip", "pasteblock", "pasteorig"].into_iter().find(|p| *p == id)
+    ["pasteclip", "pasteblock", "pasteorig", crate::paste_special::COMMAND].into_iter().find(|p| *p == id)
 }
 
 /// Whether the menus offer `spec`. The paste commands count as available while a drawing is open
@@ -628,6 +639,12 @@ pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
         app.paste.cancel();
     }
     if let Some(p) = app.paste.request.take() {
+        // Paste Special opens a window, which takes the keyboard from the field that has it.
+        if p.id == crate::paste_special::COMMAND
+            && let Some(field) = ctx.memory(|m| m.focused())
+        {
+            ctx.memory_mut(|m| m.surrender_focus(field));
+        }
         // A focused text field would take the `Paste` itself.
         if crate::framework::widget_has_keyboard(ctx) {
             run_now(app, p);
@@ -636,8 +653,11 @@ pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
             let id = app.paste.next_id;
             app.paste.next_id += 1;
             app.paste.sent.push(Sent { id, frame, until: now + ANSWER_SECS });
-            ctx.request_repaint_after_secs(WAIT_SECS as f32);
-            app.paste.wait = Some((p, id, now + WAIT_SECS));
+            // The other pastes have this window's copy to fall back on. Paste Special would open without what was copied
+            // elsewhere, so it waits as long as the window may take to answer.
+            let wait = if late && p.id == crate::paste_special::COMMAND { ANSWER_SECS } else { WAIT_SECS };
+            ctx.request_repaint_after_secs(wait as f32);
+            app.paste.wait = Some((p, id, now + wait));
         }
     }
     // A request that can no longer be answered, or the time to give up, ends the wait; a `Paste`
