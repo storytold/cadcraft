@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle};
-use cadcraft_engine::geom::{Ellipse, Spline, Vec2};
+use cadcraft_engine::geom::{Ellipse, Spline, Vec2, Vec3};
 use serde_json::{Value, json};
 
 fn h(r: &Value) -> String {
@@ -577,7 +577,8 @@ fn trim_leaves_a_spline_that_lies_on_an_edge() {
 }
 
 /// The ends, turned back by `turn`, of what TRIM leaves of `curve` when it is picked at `pick` with
-/// `edges` in the drawing: in Quick mode, or with the handle.
+/// `edges` in the drawing: in Quick mode, or with the handle. The piece at the pick must be gone: the
+/// other piece of a closed spline has the same ends.
 fn trim_along(curve: &Spline, edges: &[EntityKind], pick: Vec2, turn: f64, quick: bool) -> Vec<Vec2> {
     let mut s = Session::new();
     for e in edges {
@@ -589,6 +590,12 @@ fn trim_along(curve: &Spline, edges: &[EntityKind], pick: Vec2, turn: f64, quick
         s.script(&format!("TRIM {},{}\n\n", pick.x, pick.y)).unwrap();
     } else {
         s.execute("trim", &json!({ "handle": sp, "pick": [pick.x, pick.y] })).unwrap();
+    }
+    for e in s.doc().unwrap().model.iter() {
+        if let EntityKind::Spline(left) = &e.kind {
+            let (_, near) = left.closest_param(pick).unwrap();
+            assert!(near.dist(pick) > 0.5, "the piece at {pick:?} is still there");
+        }
     }
     spline_ends_turned(&s, turn)
 }
@@ -617,6 +624,25 @@ fn trim_cuts_a_spline_at_the_ends_of_an_edge_it_runs_along() {
         // The edge runs past one end of the stretch.
         assert_ends(&trim(&[(-5.0, 2.0), (7.0, 2.0)], (5.0, 2.0)), &[start, (2.0, 2.0), (7.0, 2.0), end]);
         assert_ends(&trim(&[(-5.0, 2.0), (7.0, 2.0)], (8.0, 2.0)), &[start, (7.0, 2.0)]);
+    }
+}
+
+/// An edge only runs on into another that starts at its end: not into one past a gap, however fast
+/// the spline crosses it, nor into a line without length.
+#[test]
+fn trim_cuts_a_spline_at_the_end_of_an_edge_that_does_not_run_on_into_the_next() {
+    let straight = Spline::from_control([0.0, 10.0, 20.0].map(|x| Vec2::new(x, 0.0)).to_vec(), 1);
+    let fast = Spline { knots: vec![0.0, 0.0, 1e-8, 1.0, 1.0], ..straight.clone() };
+    let line = |a: f64, b: f64| edge(&[(a, 0.0), (b, 0.0)], 0.0);
+    let point = |x: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 0.0, 0.0) });
+    for quick in [false, true] {
+        for (curve, other) in [(&straight, line(10.0, 18.0)), (&fast, line(10.0, 18.0)), (&straight, point(6.0)), (&straight, point(4.0))] {
+            let left = trim_along(curve, &[line(2.0, 4.0), other], Vec2::new(3.0, 0.0), 0.0, quick);
+            assert_ends(&left, &[(0.0, 0.0), (2.0, 0.0), (4.0, 0.0), (20.0, 0.0)]);
+        }
+        // Two edges end to end are one.
+        let left = trim_along(&straight, &[line(2.0, 4.0), line(4.0, 6.0)], Vec2::new(3.0, 0.0), 0.0, quick);
+        assert_ends(&left, &[(0.0, 0.0), (2.0, 0.0), (6.0, 0.0), (20.0, 0.0)]);
     }
 }
 

@@ -112,13 +112,11 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
         if sp.closed && !whole && cut_at_seam(&rests) && on_segment(c, eval(lo)) {
             found.extend([lo, hi]);
         }
-        for (t, past) in edge_ends(&eval, ts, &rests, c) {
-            let (p, next) = (eval(t), eval((t + past * step).clamp(lo, hi)));
+        for (t, end) in edge_ends(&eval, ts, &rests, c) {
+            let p = eval(t);
             let known = found.iter().any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
             // Another edge can run on from there, such as the next segment of a polyline.
-            let holds =
-                |c: &Segment| side_of(c, next).abs() <= touch_tol(size, next) && [false, true].iter().all(|end| past_end(c, *end, next) <= 0.0);
-            if !known && !cut.iter().any(holds) {
+            if !known && !cut.iter().any(|next| runs_on(c, end, next, size)) {
                 found.push(t);
             }
         }
@@ -135,8 +133,8 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
 }
 
 /// Where the curve reaches an end of the cutting segment `c` within a stretch along its line or
-/// circle: the parameter, and 1 or -1 for the way the curve goes on past the end (#5386).
-fn edge_ends(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], rests: &[Rest], c: &Segment) -> Vec<(f64, f64)> {
+/// circle: the parameter, and which end it is, as in [`past_end`] (#5386).
+fn edge_ends(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], rests: &[Rest], c: &Segment) -> Vec<(f64, bool)> {
     let mut out = Vec::new();
     for r in rests.iter().filter(|r| !r.spot) {
         let run = ts.iter().copied().filter(|t| (r.from..=r.to).contains(t)).map(|t| (t, eval(t))).collect::<Vec<_>>();
@@ -158,11 +156,39 @@ fn edge_ends(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], rests: &[Rest], c: &Segment
                     }
                 }
                 // The side still on the segment.
-                out.push(if fa > 0.0 { (b, -1.0) } else { (a, 1.0) });
+                out.push((if fa > 0.0 { b } else { a }, end));
             }
         }
     }
     out
+}
+
+/// Whether the edge `next` runs on from one end of `c` (its second with `end`) along the same line
+/// or circle: it is there at that end, within rounding of `size`, and just past it. That is
+/// measured in the drawing, so that a gap between the edges counts however fast a curve crosses it.
+fn runs_on(c: &Segment, end: bool, next: &Segment, size: f64) -> bool {
+    let gap = 1e-9 * size;
+    let len = next.len();
+    // An edge no longer than the gap has no direction to run on in.
+    if len <= gap {
+        return false;
+    }
+    let d = (1e-7 * size).min(len / 2.0);
+    // The end, the point `d` past it and how far past an end of `next` still counts as on it.
+    let (at, ahead, slack) = match (c, next) {
+        (Segment::Line(l), Segment::Line(_)) => {
+            let (from, to) = if end { (l.a, l.b) } else { (l.b, l.a) };
+            (to, to + (to - from) / l.len().max(1e-300) * d, gap)
+        }
+        (Segment::Arc { arc, .. }, Segment::Arc { arc: o, .. }) if arc.center.dist(o.center) <= 1e-6 * size => {
+            let (angle, way) = if end { (arc.end, 1.0) } else { (arc.start, -1.0) };
+            let point = |a: f64| Vec2::polar(arc.center, arc.radius, a);
+            (point(angle), point(angle + way * d / arc.radius), gap / o.radius)
+        }
+        _ => return false,
+    };
+    let within = |p: Vec2, slack: f64| [false, true].iter().all(|e| past_end(next, *e, p) <= slack);
+    within(at, slack) && within(ahead, 0.0) && side_of(next, ahead).abs() <= touch_tol(size, ahead)
 }
 
 /// How far a point on the line or circle of `c` is past one end of `c` (its second with `end`): a
