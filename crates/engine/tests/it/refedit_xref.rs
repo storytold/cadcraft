@@ -1626,9 +1626,9 @@ fn a_style_saved_during_refedit_keeps_its_linetypes_in_the_xref() {
 }
 
 /// A style saved during REFEDIT that names a linetype of this drawing which the xref's file defines
-/// differently is refused, not written pointing at the file's linetype.
+/// with other dashes is written too, and the file keeps its own linetype of that name.
 #[test]
-fn a_style_naming_a_linetype_the_file_defines_differently_is_refused() {
+fn a_style_naming_a_linetype_the_file_defines_differently_is_saved() {
     hooks();
     let dir = folder("saveas-linetype-clash");
     let mut x = Session::new();
@@ -1646,11 +1646,13 @@ fn a_style_naming_a_linetype_the_file_defines_differently_is_refused() {
     let copy = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
     s.execute("dimoverride", &json!({ "handles": [copy.hex()], "DIMLTEX1": "HIDDEN" })).unwrap();
     s.execute("dimstyle.saveas", &json!({ "handles": [copy.hex()], "name": "NEW" })).unwrap();
-    let before = std::fs::read(&file).unwrap();
-    let err = s.execute("refclose", &json!({ "option": "save" })).expect_err("the clash is refused").to_string();
-    assert!(err.contains("HIDDEN"), "{err}");
-    assert_eq!(std::fs::read(&file).unwrap(), before, "the file is untouched");
-    assert!(s.doc().unwrap().refedit.is_some(), "the edit goes on");
+    let kept = read(&file).linetype("HIDDEN").expect("the file's own linetype").pattern.clone();
+    assert_ne!(s.doc().unwrap().linetype("HIDDEN").expect("the host's linetype").pattern, kept, "the two differ");
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    assert_eq!(back.linetype("HIDDEN").expect("still in the file").pattern, kept, "the file keeps its own dashes");
+    assert_eq!(back.dim_style("NEW").expect("the new style is in the file").ext_linetype1, "HIDDEN");
+    assert!(s.doc().unwrap().refedit.is_none(), "the edit is closed");
 }
 
 /// A drawing file `name` with a square outline, its associative hatch and a line apart from them.

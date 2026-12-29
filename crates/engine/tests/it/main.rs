@@ -29,6 +29,7 @@ mod attribute_tag_matching;
 mod attribute_tools;
 mod attribute_value_baseline;
 mod audit_read_notes;
+mod bare_sysvar_prefixes;
 mod base64_compat;
 mod bedit_layout_commands;
 mod bind_viewport;
