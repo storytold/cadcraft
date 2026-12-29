@@ -1517,6 +1517,22 @@ mod tests {
         assert_eq!(d.extents(&crate::Space::Model), Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)));
     }
 
+    /// The same with proxy graphics: an overflowing one is left out and the finite one beside it
+    /// still counts, instead of the whole proxy being dropped from the extents.
+    #[test]
+    fn extents_skip_an_overflowing_proxy_graphic() {
+        let mut d = Drawing::default();
+        let line = crate::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) };
+        let huge = crate::Circle { center: Vec3::new(1.5e308, 0.0, 0.0), radius: 1.5e308 };
+        let u = crate::Unknown {
+            dxf_type: "PROXY".into(),
+            tags: Vec::new(),
+            graphics: vec![Entity::new(crate::Handle(1), EntityKind::Line(line)), Entity::new(crate::Handle(2), EntityKind::Circle(huge))],
+        };
+        d.add(&crate::Space::Model, crate::Common::default(), EntityKind::Unknown(u)).unwrap();
+        assert_eq!(d.extents(&crate::Space::Model), Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(5.0, 5.0)));
+    }
+
     #[test]
     fn right_justified_text_is_left_of_alignment_point() {
         let b = bounds(EntityKind::Text(text(HAlign::Right, VAlign::Baseline)));
