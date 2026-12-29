@@ -395,7 +395,11 @@ fn run_vports(s: &mut Session, p: &Value) -> Result<Value> {
 fn delete_configs(d: &mut Drawing, gone: &[String], editing_block: bool) {
     d.vports.retain(|c| c.is_active() || !gone.contains(&c.name));
     if !editing_block {
-        Foreign::forget_shared(&mut d.foreign, &["VPORT"], |name| gone.iter().any(|old| name.eq_ignore_ascii_case(old.trim())));
+        // Kept data is shared by configurations with the same name ignoring case.
+        let left = &d.vports;
+        Foreign::forget_shared(&mut d.foreign, &["VPORT"], |name| {
+            gone.iter().any(|old| name.eq_ignore_ascii_case(old.trim())) && !left.iter().any(|c| name.eq_ignore_ascii_case(c.name.trim()))
+        });
     }
 }
 
