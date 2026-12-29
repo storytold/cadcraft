@@ -40,6 +40,8 @@ impl FileRef {
     /// Read the file and (re)define its block. Returns the block's name and how many links in the
     /// copied blocks' extension dictionaries were removed ([`define_from`]).
     pub fn define(&self, s: &mut Session, exploded: bool) -> Result<(String, usize)> {
+        // It may be the one being written now.
+        s.finish_save();
         let mut src = read_drawing(&self.path)?;
         let notes = super::roomtag::receive(&mut src).notes();
         // Exploded, its room labels follow their outlines again, though their dynamic blocks no
