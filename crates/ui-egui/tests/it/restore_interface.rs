@@ -282,6 +282,22 @@ fn menubar_started_right_after_a_restore_offers_the_bar_the_window_shows() {
     assert_eq!(prompt.default.as_deref(), Some("0"));
 }
 
+/// The same through the control channel: `cmdline.script` ends at the MENUBAR prompt and its reply
+/// names the default the window committed, not the one before the restore was applied.
+#[test]
+fn a_script_reply_at_the_menubar_prompt_shows_the_restored_default() {
+    let mut h = harness();
+    h.state_mut().set_native_menus(true);
+    h.state_mut().ui.in_window_menu = false;
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    let (req, _pending) = ControlRequest::new("cmdline.script", json!({"text": "restoreinterface\nmenubar"}));
+    let Outcome::Done(reply) = cadcraft_ui_egui::control::handle(h.state_mut(), &ctx, &req) else { panic!("no reply") };
+    let prompt = reply["result"]["state"]["prompt"].as_str().unwrap_or_default().to_string();
+    assert!(!h.state().ui.in_window_menu);
+    assert!(prompt.contains("MENUBAR") && prompt.contains("<0>"), "{reply}");
+}
+
 /// Palettes opened on request are not part of the default arrangement, so restoring closes them.
 /// The list is the dock's own, so a palette added later is covered.
 #[test]

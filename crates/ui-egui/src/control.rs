@@ -384,6 +384,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             let before = app.session.log_mark();
             let r = app.session.script(s("text").unwrap_or("")).map_err(|e| e.to_string());
             let out: Vec<String> = app.session.log_since(before).to_vec();
+            // A restore the script ran applies now, so a prompt it ended at (MENUBAR's default) reads the bars as they are.
+            app.sync_bars();
             match r {
                 Ok(()) => ok(json!({"output": out, "state": cmdline_state(app)})),
                 Err(e) => err(e),
