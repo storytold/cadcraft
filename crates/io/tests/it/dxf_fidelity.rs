@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use cadcraft_doc::{Common, DashElement, Drawing, EntityKind, Image, LayerState, Layout, Line, Linetype, Space};
+use cadcraft_doc::{Common, DashElement, Drawing, EntityKind, Handle, Image, LayerState, Layout, Line, Linetype, Polyline3d, RawTag, Space};
 use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_io::read_dxf;
 use craft_dxf::{Tag, records, sections};
@@ -902,10 +902,9 @@ fn assert_numbered(text: &str) {
     assert!(above.is_empty(), "handles {above:?} at or above $HANDSEED {seed:X}");
 }
 
-/// Saving CADCraft's own file again renumbers nothing: also the records its model makes under
-/// extension dictionaries, shape-file styles and an image's reactor.
-#[test]
-fn saving_again_renumbers_nothing() {
+/// The fixture with a layer state, a shape-file linetype, an image and a 3D polyline: records the
+/// model makes that have no name of their own.
+fn with_unnamed_records() -> Drawing {
     let mut d = read_dxf(fixture().as_bytes()).expect("read");
     let state = LayerState::new("Plan", d.layers.clone(), "0");
     d.layer_states.push(state);
@@ -926,8 +925,45 @@ fn saving_again_renumbers_nothing() {
         ..Image::default()
     };
     d.add(&Space::Model, Common::default(), EntityKind::Image(image)).expect("image");
-    let first = save(&d);
-    for kind in ["IMAGEDEF_REACTOR", "XRECORD"] {
+    let points = vec![Vec3::ZERO, Vec3::new(1.0, 0.0, 2.0), Vec3::new(3.0, 1.0, 0.0)];
+    d.add(&Space::Model, Common::default(), EntityKind::Polyline3d(Polyline3d { points, closed: false })).expect("polyline");
+    d
+}
+
+/// A link in extended data to a record without a name (a sequence end, a vertex, a shape-file
+/// style, an image's reactor) stays: the record keeps the handle the link has.
+#[test]
+fn links_to_records_without_a_name_stay() {
+    let first = save(&with_unnamed_records());
+    let handle = |kind: &str, wanted: &dyn Fn(&[Tag]) -> bool| {
+        recs(&first).into_iter().find(|(_, k, t)| k == kind && wanted(t)).and_then(|(_, _, t)| handle_of(&t)).expect(kind)
+    };
+    let links = [
+        handle("SEQEND", &|_| true),
+        handle("VERTEX", &|_| true),
+        handle("STYLE", &|t| val(t, 3).as_deref() == Some("ltypeshp.shx")),
+        handle("IMAGEDEF_REACTOR", &|_| true),
+    ];
+    let mut d = read_dxf(first.as_bytes()).expect("reopen");
+    let line = Handle::parse_hex("30C").expect("handle");
+    let link = |h: &String| RawTag { code: 1005, value: h.clone() };
+    d.modify_entity(line, |e| e.common.xdata.extend(links.iter().map(link))).expect("the LINE");
+    // Saved, and saved again after a reopen.
+    let second = save(&d);
+    let third = save(&read_dxf(second.as_bytes()).expect("reopen"));
+    for text in [second, third] {
+        let written: Vec<String> = record(&text, "30C").iter().filter(|t| t.code == 1005).map(|t| t.str().trim().to_string()).collect();
+        assert_eq!(written[1..], links, "after the link to layer WALLS");
+        assert_eq!(numbered(&text), numbered(&first));
+    }
+}
+
+/// Saving CADCraft's own file again renumbers nothing: also the records its model makes under
+/// extension dictionaries, shape-file styles, an image's reactor and a polyline's vertices.
+#[test]
+fn saving_again_renumbers_nothing() {
+    let first = save(&with_unnamed_records());
+    for kind in ["IMAGEDEF_REACTOR", "XRECORD", "VERTEX"] {
         assert!(recs(&first).iter().any(|r| r.1 == kind), "{kind}");
     }
     let second = save(&read_dxf(first.as_bytes()).expect("reopen"));

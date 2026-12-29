@@ -2044,6 +2044,8 @@ struct Map<'a> {
     roles: HashMap<ForeignKey, String>,
     /// Entities in the written file.
     entities: HashSet<String>,
+    /// Handles written records got back from the file: what named one in the file still does.
+    given_back: HashSet<Handle>,
     /// Stand-in handles of the scales new contexts name ([`Reconciled::scales`]).
     scales: &'a HashMap<String, ForeignKey>,
     /// Handles records of the written file hold, kept objects' new handles included.
@@ -2075,7 +2077,7 @@ impl Map<'_> {
         if let Some(role) = self.f.targets.get(&h) {
             return self.roles.get(role).cloned();
         }
-        self.entities.contains(&v).then_some(v)
+        (self.entities.contains(&v) || self.given_back.contains(&h)).then_some(v)
     }
 
     /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
@@ -2370,7 +2372,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let unknown = unknown_handles(d);
     let xd = own_data(d);
     // First, as everything below matches by handle: written records get the file's handles back.
-    let reactors = give_back_handles(tags, d, f, &renames, &unknown, reactors);
+    let (reactors, given_back) = give_back_handles(tags, d, f, &renames, &unknown, reactors);
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {
         return HashSet::new();
     }
@@ -2569,6 +2571,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         raw: objs.keys().cloned().collect(),
         roles,
         entities,
+        given_back,
         scales: &rec.scales,
         taken,
         seed: seed(tags).min(d.handseed).min(cadcraft_doc::HANDLE_LIMIT),
@@ -2650,7 +2653,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
 }
 
 /// The written records in `tags`, and `reactors` with them, get the file's handles back
-/// ([`restore_handles`]), but none that an unmodelled entity (`unknown`) has.
+/// ([`restore_handles`]), but none that an unmodelled entity (`unknown`) has. Returns the reactors
+/// and the handles given back.
 fn give_back_handles<'a>(
     tags: &mut [Tag],
     d: &Drawing,
@@ -2658,10 +2662,10 @@ fn give_back_handles<'a>(
     renames: &BlockRenames<'_>,
     unknown: &HashSet<String>,
     reactors: &'a HashMap<Handle, Vec<String>>,
-) -> Cow<'a, HashMap<Handle, Vec<String>>> {
+) -> (Cow<'a, HashMap<Handle, Vec<String>>>, HashSet<Handle>) {
     let mut reactors = Cow::Borrowed(reactors);
     if !f.keep_handles {
-        return reactors;
+        return (reactors, HashSet::new());
     }
     // The entities of unmodelled types are placed later with the handles they have.
     let taken: HashSet<u64> = unknown.iter().filter_map(|h| Handle::parse_hex(h)).map(|h| h.0).collect();
@@ -2673,7 +2677,7 @@ fn give_back_handles<'a>(
             }
         }
     }
-    reactors
+    (reactors, map.into_values().map(Handle).collect())
 }
 
 /// Add the APPID records, and give those the file's handles back too, with the extension
