@@ -8,7 +8,7 @@
 use cadcraft_geom::{Bounds2, Vec2};
 
 use super::{
-    Atom, Fmt, MAX_ATOMS, MTextLayout, MTextParams, MTextPiece, Seg, break_wide, decodes_empty, num, parse, run_width, seg_plain, seg_shape,
+    Atom, Fmt, MAX_ATOMS, MTextLayout, MTextParams, MTextPiece, Seg, break_wide, decodes_empty, num, parse, push_seg_plain, run_width, seg_shape,
     seg_trail, seg_width, space_width_in, split_thai,
 };
 
@@ -510,6 +510,8 @@ struct LineBuilder<'a> {
     line: PLine,
     paragraph: usize,
     pending_space: Option<usize>,
+    /// The spaces typed since the last word, for the line's text (as in `plain_lines`).
+    spaces: usize,
     last_format: usize,
     /// [`MTextParams::break_long_words`], with the extra pieces it may still make ([`break_wide`]).
     break_long: bool,
@@ -529,6 +531,7 @@ impl<'a> LineBuilder<'a> {
             line: PLine { width: (first.left + first.first).max(0.0), ..Default::default() },
             paragraph: 0,
             pending_space: None,
+            spaces: 0,
             last_format: 0,
             break_long,
             splits: MAX_ATOMS,
@@ -553,10 +556,12 @@ impl<'a> LineBuilder<'a> {
                 if !self.line.items.is_empty() || self.pending_space.is_some() {
                     self.pending_space = Some(*format);
                 }
+                self.spaces += 1;
                 self.last_format = *format;
             }
             Atom::Para(format) => {
                 self.pending_space = None;
+                self.spaces = 0;
                 let next_start = self.first_start(self.paragraph + 1);
                 self.last_format = *format;
                 self.finish(true, next_start);
@@ -593,6 +598,7 @@ impl<'a> LineBuilder<'a> {
 
     fn push_tab(&mut self, parts: &[Part], index: usize) {
         self.pending_space = None;
+        let spaces = std::mem::take(&mut self.spaces);
         let (available, left) = {
             let props = self.paragraphs.props(self.paragraph);
             (self.available_width(props), props.left.max(0.0))
@@ -614,7 +620,10 @@ impl<'a> LineBuilder<'a> {
         } else {
             self.line.width = x;
             self.line.trail = 0.0;
-            self.line.text.push(' ');
+            // A tab before the first word is where the line starts, not a part of its text.
+            if !self.line.items.is_empty() {
+                self.line.text.extend(std::iter::repeat_n(' ', spaces + 1));
+            }
         }
     }
 
@@ -651,6 +660,7 @@ impl<'a> LineBuilder<'a> {
                 // the line it would start (see `break_wide`).
                 if cuts.binary_search(&k).is_ok() && (k == 0 || !self.line.items.is_empty()) {
                     self.finish(false, left);
+                    self.spaces = 0;
                 }
                 self.place(if k == 0 { index } else { index.max(1) }, piece);
             }
@@ -683,14 +693,15 @@ impl<'a> LineBuilder<'a> {
         };
         if self.width > 0.0 && !self.line.items.is_empty() && self.line.width + self.line.trail + space_width + word_width > available + 1e-9 {
             self.finish(false, left);
+            self.spaces = 0;
         } else if index == 0 && (!self.line.items.is_empty() || self.pending_space.is_some()) {
             self.settle();
             self.line.width += space_width;
             if self.pending_space.is_some() {
-                self.line.text.push(' ');
                 self.line.gaps += 1;
             }
         }
+        self.line.text.extend(std::iter::repeat_n(' ', std::mem::take(&mut self.spaces)));
         self.pending_space = None;
         for (segment, format) in segments {
             // A segment that draws nothing leaves the tracking before it pending.
@@ -703,7 +714,7 @@ impl<'a> LineBuilder<'a> {
                 self.line.trail = seg_trail(segment, self.format(*format));
             }
             self.line.max_h = self.line.max_h.max(self.format(*format).height);
-            self.line.text.push_str(&seg_plain(segment));
+            push_seg_plain(&mut self.line.text, segment);
             self.line.items.push(Item { seg: segment.clone(), fmt: *format, x: self.line.width, gap: self.line.gaps });
             self.line.width += segment_width;
             self.last_format = *format;
@@ -741,7 +752,7 @@ fn next_tab(x: f64, pp: &ParaProps, h: f64) -> (f64, TabKind) {
     clippy::cast_precision_loss,
     reason = "Column indices are at most MAX_COLUMNS and gap counts at most MAX_ATOMS, so every usize converted here is exact in f64."
 )]
-pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextLayout {
+pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bool) -> MTextLayout {
     let height = base.height;
     let width = if params.width.is_finite() && params.width > 0.0 { params.width } else { 0.0 };
     let rotation = if params.rotation.is_finite() { params.rotation } else { 0.0 };
@@ -827,7 +838,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let reversed = cols.is_some_and(|spec| spec.reversed);
     let insert = params.insert;
     let xf = |point: Vec2| insert + point.rotate(rotation);
-    let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), ..Default::default() };
+    let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), cut_off: atoms.len() > MAX_ATOMS, ..Default::default() };
     let mut allowance = super::Allowance::new();
     for (line, (column, base_y)) in lines.iter().zip(placed) {
         let pp = paragraphs.props(line.para);
@@ -847,7 +858,10 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
             _ if spread => (0.0, free / line.gaps as f64),
             _ => (0.0, 0.0),
         };
-        for item in &line.items {
+        let first_x = line.items.first().map_or(0.0, |item| item.x);
+        out.line_starts.push(xf(Vec2::new(col_x + shift + first_x, top + base_y)));
+        // Nothing is shaped for a layout of rows only.
+        for item in line.items.iter().filter(|_| shape) {
             let fm = fmt(item.fmt);
             if !allowance.left() {
                 out.truncated = true;

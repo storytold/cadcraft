@@ -215,10 +215,54 @@ fn layers_of_the_xref_that_become_one_are_compared_with_each_other() {
         let r = s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": true })).unwrap();
         let named = r["notes"].as_array().is_some_and(|n| n.iter().any(|m| m.as_str().is_some_and(|m| m.contains("\"deep$0$Deep\""))));
         assert_eq!(named, differ, "{freeze:?}: {r}");
-        // The first of the two in the layer list, `deep$0$Deep`, is the one whose setting stays.
+        // The drawing had no such layer before.
+        assert!(!r["notes"].to_string().contains(NOTE), "{freeze:?}: {r}");
+        if differ {
+            assert!(r["notes"][0].as_str().is_some_and(|m| m.contains(both[0])), "{freeze:?}: {r}");
+        }
+        // The first of the two in storage keeps its setting.
         let kept = if freeze.contains(&both[0]) { upper(&["deep$0$Deep"]) } else { Vec::new() };
         assert_eq!(settings(s.doc().unwrap())[0].0, kept, "{freeze:?}");
     }
+}
+
+#[test]
+fn each_merged_target_names_the_layer_whose_viewport_settings_stay() {
+    let dir = TempDir::new("bind-viewport-targets");
+    let (mut s, views) = host(&dir, &[], &[]);
+    // The XBIND copies follow the nested layers in storage, but sort before them by name.
+    let d = s.doc_mut().unwrap();
+    d.ensure_layer("site|deep|Other");
+    d.ensure_layer("site|deep$0$DEEP");
+    d.ensure_layer("site|deep$0$Other");
+    vplayer(&mut s, &views[0], json!({ "freeze": ["site|deep|Deep", "site|deep$0$Other"] }));
+    let r = s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": true })).unwrap();
+    let notes = r["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 2, "{r}");
+    for name in ["Deep", "Other"] {
+        let target = format!("\"deep$0${name}\"");
+        let source = format!("\"site|deep|{name}\"");
+        assert!(notes.iter().any(|m| m.as_str().is_some_and(|m| m.contains(&target) && m.contains(&source))), "{r}");
+    }
+    assert_eq!(settings(s.doc().unwrap())[0].0, upper(&["deep$0$Deep"]));
+}
+
+#[test]
+fn a_layer_from_an_earlier_xref_in_the_same_bind_is_named_once() {
+    let dir = TempDir::new("bind-viewport-several");
+    let (mut s, views) = host(&dir, &[], &[]);
+    for file in ["second.dxf", "third.dxf"] {
+        let mut other = Drawing::new_metric();
+        layer_with_line(&mut other, "HIDDEN", 1.0);
+        save(&other, &dir.join(file));
+        s.execute("xattach", &json!({ "path": file })).unwrap();
+    }
+    vplayer(&mut s, &views[0], json!({ "freeze": ["site|Hidden"] }));
+    let r = s.execute("-xref", &json!({ "option": "bind", "names": ["site", "second", "third"], "exact": true, "insert": true })).unwrap();
+    let notes = r["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{r}");
+    assert!(notes[0].as_str().is_some_and(|m| m.contains("\"Hidden\"") && m.contains("\"site|Hidden\"")), "{r}");
+    assert_eq!(settings(s.doc().unwrap())[0].0, upper(&["Hidden"]));
 }
 
 #[test]
