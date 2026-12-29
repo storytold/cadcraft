@@ -119,6 +119,19 @@ pub(crate) fn spline_fit_spacing() -> Vec<Case> {
     cases
 }
 
+/// Open fit-point splines with square-root and uniform knot spacing and both end tangents set.
+pub(crate) fn spline_fit_spacing_tangents() -> Vec<Case> {
+    let pts = [Vec2::ZERO, Vec2::new(2.0, 3.0), Vec2::new(5.0, -1.0), Vec2::new(8.0, 2.0)];
+    let (start_tangent, end_tangent) = (Some(Vec2::new(0.0, 1.0)), Some(Vec2::new(1.0, 0.0)));
+    [KnotParam::SqrtChord, KnotParam::Uniform]
+        .into_iter()
+        .map(|knots| {
+            let s = Spline::fit_with(&pts, false, FitOptions { knots, start_tangent, end_tangent, ..FitOptions::default() });
+            case(&format!("spline/fit/{knots:?}/tangents"), EntityKind::Spline(s))
+        })
+        .collect()
+}
+
 pub(crate) fn points_and_rays() -> Vec<Case> {
     let base = Vec3::new(1.25, -2.5, 3.75);
     vec![
