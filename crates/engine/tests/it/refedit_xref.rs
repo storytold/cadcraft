@@ -1294,6 +1294,70 @@ fn symbols_of_an_attached_xref_are_not_renamed() {
     s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" })).unwrap();
 }
 
+/// Renaming an xref renames its symbols with it, so they stay its own: what names them follows,
+/// they are still not renamed, the file keeps its names, and Detach takes them.
+#[test]
+fn renaming_an_xref_renames_its_symbols() {
+    let (mut s, dir, _, insert) = attached("rename-xref-symbols");
+    s.execute("layer.set", &json!({ "name": "site|Walls", "color": 1 })).unwrap();
+    s.execute("layer.current", &json!({ "name": "site|Walls" })).unwrap();
+    let drawn = hx(s.execute("line", &json!({ "points": [[0, 0], [10, 10]] })).unwrap());
+    s.execute("layerstate.save", &json!({ "name": "Plan" })).unwrap();
+    s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" })).unwrap();
+
+    let named_alike = |d: &Drawing, prefix: &str| {
+        let layers = d.layers.iter().chain(d.layer_states.iter().flat_map(|st| st.layers.iter())).map(|l| &l.name);
+        layers.chain(d.blocks.keys()).filter(|n| n.starts_with(prefix)).count()
+    };
+    let d = s.doc().unwrap();
+    assert_eq!(named_alike(d, "site|"), 0);
+    assert!(d.block("Plot|Tree").is_some());
+    assert_eq!(d.entity(Handle::parse_hex(&drawn).unwrap()).unwrap().common.layer, "Plot|Walls");
+    assert_eq!(d.header.str("CLAYER", "0"), "Plot|Walls");
+    let err = s.execute("rename", &json!({ "table": "layer", "from": "Plot|Walls", "to": "New" })).unwrap_err().to_string();
+    assert!(err.contains("belongs to xref \"Plot\""), "{err}");
+
+    // A save of the file after an edit writes its own names, before and after a reload.
+    for reload in [false, true] {
+        if reload {
+            s.execute("-xref", &json!({ "option": "reload", "names": "Plot" })).unwrap();
+        }
+        s.execute("refedit", &json!({ "handle": insert })).unwrap();
+        s.execute("refclose", &json!({ "option": "save" })).unwrap();
+        let saved = read(&dir.join("site.dxf"));
+        assert!(saved.layer("Walls").is_some() && saved.block("Tree").is_some(), "{reload}");
+        assert!(saved.layers.iter().all(|l| !l.name.contains('|')), "{reload}");
+    }
+    let d = s.doc().unwrap();
+    assert_eq!((named_alike(d, "site|"), d.layer("Plot|Walls").unwrap().color), (0, cadcraft_color::Color::Index(1)));
+
+    s.execute("-xref", &json!({ "option": "detach", "names": "Plot" })).unwrap();
+    assert!(s.doc().unwrap().layers.iter().all(|l| !l.name.contains('|')));
+}
+
+/// An xref is not renamed during any REFEDIT, which keeps objects under the old names, nor when one
+/// of its symbols' new names is taken. A refused rename changes nothing.
+#[test]
+fn an_xref_rename_that_cannot_move_its_symbols_is_refused() {
+    let (mut s, dir, _, _) = attached("rename-xref-refused");
+    let mut other = Drawing::new_metric();
+    line(&mut other, "0", (1.0, 1.0), (2.0, 2.0));
+    save(&other, &dir.join("other.dxf"));
+    let second = hx(s.execute("xattach", &json!({ "path": "other.dxf", "at": [0, 100] })).unwrap());
+    let rename = |s: &mut Session| s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" }));
+
+    s.execute("refedit", &json!({ "handle": second })).unwrap();
+    let err = rename(&mut s).unwrap_err().to_string();
+    assert!(err.contains("REFCLOSE"), "{err}");
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+
+    s.doc_mut().unwrap().layers.push(Layer { name: "Plot|Walls".into(), ..Layer::default() });
+    let err = rename(&mut s).unwrap_err().to_string();
+    assert!(err.contains("Plot|Walls") && err.contains("already exists"), "{err}");
+    let d = s.doc().unwrap();
+    assert!(d.block("site").is_some() && d.layer("site|Walls").is_some() && d.block("site|Tree").is_some());
+}
+
 /// While a block of an xref is edited in place, the xref itself is not redefined as a block of the
 /// drawing, by BLOCK, by INSERT of a file or by LISP.
 #[test]

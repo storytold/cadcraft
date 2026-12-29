@@ -7,8 +7,8 @@ use cadcraft_doc::{ArrayParams, Drawing, Entity, EntityKind, EntityStore, Handle
 use serde_json::json;
 
 use super::super::bad;
-use crate::cmd::blocks::block_entry;
 use crate::cmd::blocks::purge::{DIM_LINETYPE_VARS, is_linetype_override, override_name};
+use crate::cmd::blocks::{block_entry, xref};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn valid_name(n: &str) -> bool {
@@ -122,7 +122,8 @@ pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()>
 }
 
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes
-/// included), associative arrays, INSNAME and dimension-style arrowheads follow.
+/// included), associative arrays, INSNAME and dimension-style arrowheads follow. An xref's
+/// dependent symbols take the new name too ([`xref::rename`]).
 pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let to = to.trim().to_string();
     if !valid_name(&to) {
@@ -142,7 +143,13 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if before.refedit.as_ref().is_some_and(|r| r.xref.as_ref().is_some_and(|x| x.xref.eq_ignore_ascii_case(key) || r.block == *key)) {
         return Err(bad("rename", format!("xref block `{key}` is being edited in place; finish with REFCLOSE first")));
     }
+    let is_xref = block.xref_path.is_some();
+    if is_xref && let Some(why) = xref::rename::refusal(&before, key, &to) {
+        return Err(bad("rename", why));
+    }
     let d = s.doc_mut()?;
+    // While the xref still goes by its old name.
+    let notes = if is_xref { xref::rename::symbols(d, key, &to) } else { Vec::new() };
     let mut b = d.blocks.remove(key).ok_or_else(|| bad("rename", "no such block"))?;
     // Foreign records share a case-insensitive key. Keep it if a definition still uses it.
     if d.block(key).is_none() {
@@ -194,6 +201,7 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
             }
         }
     }
+    notes.into_iter().for_each(|n| s.echo(n));
     Ok(())
 }
 
@@ -665,6 +673,14 @@ impl Interactive for RenameM {
                 // name helps, so the command ends here rather than ask for one.
                 if *table == "material" && !s.doc()?.foreign.can_rename_material(&name) {
                     s.echo(material_unrenamable(&name));
+                    return Ok(Step::Done);
+                }
+                // Nor does one help an xref while REFEDIT is open.
+                if *table == "block"
+                    && s.doc()?.block(&name).is_some_and(|b| b.xref_path.is_some())
+                    && let Some(why) = xref::rename::edit_refusal(s.doc()?, &name)
+                {
+                    s.echo(why);
                     return Ok(Step::Done);
                 }
                 self.stage = Stage::New(t, name);

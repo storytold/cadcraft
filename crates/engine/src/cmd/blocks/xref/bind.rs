@@ -89,7 +89,7 @@ fn free_unnamed(name: &str, prefix: &str, blocks: &HashSet<String>, next: &mut H
 }
 
 /// Every table's symbol names, for one table at a time.
-fn names(d: &Drawing, sym: Sym) -> Vec<String> {
+pub(super) fn names(d: &Drawing, sym: Sym) -> Vec<String> {
     match sym {
         Sym::Layer => d.layers.iter().map(|t| t.name.clone()).collect(),
         Sym::Linetype => d.linetypes.iter().map(|t| t.name.clone()).collect(),
@@ -159,7 +159,7 @@ fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
     }
 }
 
-const TABLES: [Sym; 7] = [Sym::Linetype, Sym::Style, Sym::Layer, Sym::DimStyle, Sym::MLeaderStyle, Sym::TableStyle, Sym::Block];
+pub(super) const TABLES: [Sym; 7] = [Sym::Linetype, Sym::Style, Sym::Layer, Sym::DimStyle, Sym::MLeaderStyle, Sym::TableStyle, Sym::Block];
 
 /// A later xref can merge into a layer created by an earlier one in the same command.
 #[derive(Default)]
