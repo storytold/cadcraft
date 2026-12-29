@@ -125,6 +125,9 @@ pub(super) struct CenterM {
 }
 
 impl Interactive for CenterM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some()
+    }
     fn name(&self) -> &'static str {
         if self.mark { "CENTERMARK" } else { "CENTERLINE" }
     }

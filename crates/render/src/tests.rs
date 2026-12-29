@@ -1407,6 +1407,7 @@ fn insert_built_within(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &std::sync::atomic::AtomicUsize::new(0),
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims,
@@ -1846,6 +1847,64 @@ fn small_filled_text_on_screen_is_simplified_but_plots_keep_full_detail() {
         tiny.bounds,
         plot.bounds
     );
+}
+
+/// A plot draws small stroke-font text with fewer points, within its chord tolerance of the whole
+/// strokes, and is fitted to the same extents, turned with the view or not: small text has no use
+/// for the points the font's round letters have, and enough of it spent the point budget, so the
+/// rest was left out. Wide slanted text brings the ends of an open stroke within the tolerance.
+#[test]
+fn small_stroke_text_plots_with_the_points_its_tolerance_needs() {
+    let mut slanted = text_doc("CADCraft Stroke", "S");
+    let h = slanted.model.iter().next().unwrap().handle;
+    slanted.model.modify(h, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            (t.width_factor, t.oblique) = (2.0, -std::f64::consts::FRAC_PI_4);
+        }
+    });
+    let strokes = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).to_vec()).collect::<Vec<_>>();
+    let points = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).len()).sum::<usize>();
+    for (d, view_twist) in [(text_doc("CADCraft Stroke", "BOa8."), 0.0), (text_doc("CADCraft Stroke", "O"), 0.8), (slanted, 0.0)] {
+        let plot = |thin_text| build_plot(&d, &Space::Model, &Options { thin_text, view_twist, ..Options::default() });
+        let whole = plot(None);
+        // The text is one unit high.
+        for tolerance in [1.0e-6, 0.02, 0.1, 0.9, 10.0] {
+            let plot = plot(Some(tolerance));
+            assert_eq!((plot.bounds.min, plot.bounds.max), (whole.bounds.min, whole.bounds.max), "at {tolerance}");
+            assert_eq!(plot.prims.len(), whole.prims.len(), "at {tolerance}: every stroke is drawn");
+            for (kept, stroke) in strokes(&plot).iter().zip(strokes(&whole)) {
+                let off = |q: Vec2| kept.windows(2).map(|w| cadcraft_geom::Line::new(w[0], w[1]).dist(q)).fold(f64::INFINITY, f64::min);
+                assert!(stroke.iter().all(|q| off(*q) <= tolerance * (1.0 + 1e-9)), "at {tolerance}: {stroke:?} drawn as {kept:?}");
+                let size = |v: &[Vec2]| v.iter().map(|q| q.dist(v[0])).fold(0.0, f64::max);
+                assert!(size(kept) > 0.0 || size(&stroke) == 0.0, "at {tolerance}: a stroke became a dot");
+            }
+            if tolerance >= 0.02 {
+                assert!(points(&plot) < points(&whole), "at {tolerance}: {} points of {}", points(&plot), points(&whole));
+            }
+        }
+    }
+}
+
+/// The points a plot reads to thin its text have a limit too: text that keeps few of its points
+/// would otherwise be worked through long after the point budget meant the build to end. Past it
+/// the build stops and says so; up to it all the text is drawn.
+#[test]
+fn text_read_for_a_plot_stops_at_a_limit_of_its_own_and_says_so() {
+    // The stroke of the font with the most points for the two it keeps.
+    let d = text_doc("CADCraft Stroke", &"&".repeat(200));
+    let plot = |max_points, thin_text| {
+        let opts = Options { thin_text, ..Options::default() };
+        crate::pipeline::build_space_within(&d, &Space::Model, &opts, true, max_points, crate::MAX_DISPLAY_PRIMS, crate::MAX_DASH_ELEMENTS)
+    };
+    let whole = plot(crate::MAX_DISPLAY_POINTS, Some(10.0));
+    let read = points(&plot(crate::MAX_DISPLAY_POINTS, None));
+    let enough = read.div_ceil(crate::THINNED_PER_POINT);
+    let few = points(&whole) + 1;
+    assert!(few < enough, "{few} points hold the thinned text, {enough} allow reading it");
+    let fits = plot(enough, Some(10.0));
+    assert!(!fits.truncated && fits.prims.len() == whole.prims.len());
+    let cut = plot(few, Some(10.0));
+    assert!(cut.truncated && !cut.prims.is_empty() && cut.prims.len() < whole.prims.len(), "{} strokes", cut.prims.len());
 }
 
 #[test]
@@ -2363,6 +2422,23 @@ fn big_hatch_seen_through_a_wide_view_is_drawn() {
 }
 
 #[test]
+fn a_plot_view_keeps_the_whole_hatch_line_quota() {
+    // A window plot limits hatch generation to the window, but keeps the whole-hatch family
+    // bound: past it the family is left out as on a full plot rather than spending the list on
+    // up to 100,000 on-screen lines and dropping entities after it (#4293).
+    let mut d = drawing_with(pattern_hatch("ANSI31", 1.0, (-1e5, -1e5, 1e5, 1e5)));
+    d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(-10.0, -10.0, 0.0), b: Vec3::new(10.0, 10.0, 0.0) }))
+        .unwrap();
+    let view = Some(Bounds2::new(Vec2::new(-1500.0, -1500.0), Vec2::new(1500.0, 1500.0)));
+    let plot = build_plot(&d, &Space::Model, &Options { view, ..Default::default() });
+    assert_eq!(plot.prims.len(), 1, "the dense hatch family is left out, the line after it stays: {}", plot.prims.len());
+    assert!(!plot.truncated, "leaving the family out is not a truncation");
+    // On screen the same view still draws the family with the higher view bound.
+    let screen = build(&d, &Space::Model, &Options { view, on_screen: true, ..Default::default() });
+    assert!(screen.prims.len() > 20_000, "{}", screen.prims.len());
+}
+
+#[test]
 fn hatch_in_a_squashed_block_keeps_lines_that_show() {
     // A block hatch inserted 100x wider than tall: along x its lines are spread far apart on
     // screen, so it is drawn with lines, not merged into a fill.
@@ -2812,8 +2888,8 @@ fn cancelled_build_stops_early() {
     let h = pattern_hatch("ANSI31", 1.0, (0.0, 0.0, 6.0, 4.0));
     let loops = loops_of(&h);
     let drawing = cadcraft_doc::Drawing::new_imperial();
-    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, None).runs.is_empty());
-    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, set.as_deref()).runs.is_empty());
+    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, true, None).runs.is_empty());
+    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, true, set.as_deref()).runs.is_empty());
 }
 
 // ---------- locked-layer fade ----------
@@ -2882,20 +2958,10 @@ fn refedit_fades_objects_built_on_all_cores() {
     let paper = Space::Paper("Layout1".into());
     d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 100.0, 100.0, Vec2::new(5.0, 30.0), 100.0, 2))).unwrap();
     let working = working.unwrap();
-    d.refedit = Some(cadcraft_doc::RefEdit {
-        instance: 1,
-        block: "B".into(),
-        insert: cadcraft_doc::Handle(0xFFFF),
-        insert_was_visible: true,
-        space: Space::Model,
-        to_world: cadcraft_geom::Mat3::IDENTITY,
-        items: vec![cadcraft_doc::WorkItem { copy: working, source: None, imported: true, attached: false }],
-        ghosts: Vec::new(),
-        released: Vec::new(),
-        unlocked_images: Vec::new(),
-        path: Vec::new(),
-        xref: None,
-    });
+    let mut edit = cadcraft_doc::RefEdit::begin(&d, 1, "B".into(), cadcraft_doc::Handle(0xFFFF), Space::Model, cadcraft_geom::Mat3::IDENTITY);
+    edit.insert_was_visible = true;
+    edit.items = vec![cadcraft_doc::WorkItem { copy: working, source: None, imported: true, attached: false }];
+    d.refedit = Some(edit);
     let model = build(&d, &Space::Model, &on_screen(Options::default()));
     assert_eq!(model.prims.len(), 600);
     for (p, want) in model.prims.iter().zip((0..600).map(|k| if k == 300 { 0 } else { 50 })) {
@@ -4859,6 +4925,61 @@ fn mtext_background_mask_takes_the_text_transparency() {
     assert_eq!(mask(&Options::default()), 0);
 }
 
+#[test]
+fn an_array_draws_its_attributes_at_every_copy() {
+    // #4393: a 2 × 3 array of a turned block draws the visible attribute six times, each cut by its
+    // own copy's clip, and the invisible one nowhere.
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("XCLIPFRAME", 0);
+    d.blocks.insert("K".into(), std::sync::Arc::new(cadcraft_doc::Block::new("K")));
+    let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
+    (ins.insert, ins.rotation) = (Vec3::new(100.0, 120.0, 0.0), 0.5);
+    (ins.col_spacing, ins.row_spacing) = (20.0, 15.0);
+    let mut a = attrib("V");
+    a.text.insert = ins.insert;
+    ins.attribs = vec![a.clone()];
+    let hidden = cadcraft_doc::Attrib { invisible: true, ..a };
+    let half = cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-50.0, -50.0), Vec2::new(0.8, 50.0)]);
+    let mut widths = Vec::new();
+    for clip in [None, Some(half)] {
+        let points = |rows, cols| {
+            let mut d = d.clone();
+            let mut ins = cadcraft_doc::Insert { rows, cols, clip: clip.clone(), ..ins.clone() };
+            if rows > 1 {
+                ins.attribs.push(hidden.clone());
+            }
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+            let l = build(&d, &Space::Model, &Options::default());
+            l.prims.iter().flat_map(|p| l.points(p).iter().copied()).collect::<Vec<Vec2>>()
+        };
+        let (one, all) = (points(1, 1), points(2, 3));
+        assert!(!one.is_empty());
+        widths.push(cadcraft_geom::Bounds2::from_points(one.iter().map(|p| p.rotate(-ins.rotation))).width());
+        assert_eq!(all.len(), 6 * one.len());
+        for (i, copy) in all.chunks(one.len()).enumerate() {
+            let off = ins.copy_offset(i as u32 / 3, i as u32 % 3);
+            assert!(copy.iter().zip(&one).all(|(p, q)| p.near(*q + off, 1e-6)), "copy {i}");
+        }
+    }
+    assert!(widths[1] < widths[0], "the clip cuts the attribute: {widths:?}");
+}
+
+/// A build without text (a fence that asks for straight edges) spends nothing on the attributes of
+/// an array, so what comes after it in a block is still reached.
+#[test]
+fn an_arrays_attributes_cost_nothing_without_text() {
+    let expanded = |attribs: usize, text: bool| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("K".into(), std::sync::Arc::new(cadcraft_doc::Block::new("K")));
+        let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
+        (ins.rows, ins.cols, ins.attribs) = (4, 5, vec![attrib("V"); attribs]);
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        build(&d, &Space::Model, &Options { text, ..Options::default() }).expanded
+    };
+    assert_eq!(expanded(3, false), expanded(0, false));
+    assert!(expanded(3, true) > expanded(0, true));
+}
+
 /// A block of `objects` placed by a reference at the origin, and that reference.
 fn block_drawing(objects: Vec<EntityKind>) -> (Drawing, Entity) {
     let mut d = Drawing::new_metric();
@@ -5049,6 +5170,94 @@ fn a_build_near_a_point_visits_only_the_objects_there() {
     for list in [first, next] {
         assert_eq!(drawn_points(&list), [Vec2::new(3_210.0, 50.0), Vec2::new(3_210.0, 51.0)]);
     }
+}
+
+/// Near a point only the copies of an array whose attribute reaches it draw it: drawing it on each
+/// of 30,000 copies made every move of the cursor over the array ten times slower.
+#[test]
+fn a_build_near_a_point_draws_the_attributes_of_the_copies_there() {
+    let (d, mut e) = block_drawing(Vec::new());
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    ins.attribs.push(attrib("TAG"));
+    let mut kept = BlockBoxes::default();
+    let everywhere = Bounds2::new(Vec2::ZERO, Vec2::ZERO).expand(1e6);
+    let one = drawn_points(&near(&d, &e, everywhere, &mut kept));
+    assert!(!one.is_empty(), "the attribute is drawn");
+    let at = Bounds2::from_points(one.iter().copied());
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    (ins.rows, ins.cols, ins.row_spacing, ins.col_spacing) = (20, 30, 1_000.0, 1_000.0);
+    ins.rotation = 0.5;
+    let ins = ins.clone();
+    for (row, col) in [(0, 0), (0, 1), (7, 11), (19, 29)] {
+        let off = ins.copy_offset(row, col);
+        let win = Bounds2::new(at.min + off, at.max + off);
+        let there = drawn_points(&near(&d, &e, win, &mut kept));
+        assert_eq!(there.iter().filter(|p| win.contains(**p)).count(), one.len(), "copy {row}, {col} is drawn whole");
+        assert_eq!(there.len(), one.len(), "and no other ({row}, {col})");
+    }
+}
+
+/// A drawing with a 20 by 30 array of a block with one attribute in a filled font, and the box
+/// its first copy's label fills.
+fn filled_label_array() -> (Drawing, Entity, Bounds2) {
+    let (mut d, mut e) = block_drawing(Vec::new());
+    d.text_styles.iter_mut().for_each(|s| s.font = fixture_font().into());
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    let mut label = attrib("TAG");
+    label.text.value = "OO".into();
+    ins.attribs.push(label);
+    let one = build_entities(&d, std::iter::once(&e), &Options::default());
+    let at = Bounds2::from_points(drawn_points(&one));
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    (ins.rows, ins.cols, ins.row_spacing, ins.col_spacing) = (20, 30, 1_000.0, 1_000.0);
+    d.model.replace(e.clone());
+    (d, e, at)
+}
+
+/// Filled glyphs outside the area being looked at are left out, so what the first copy of an
+/// array draws says nothing about where the labels of the others are, nor does a part of it: the
+/// labels of a copy in that area are drawn, near a point and through a layout viewport.
+#[test]
+fn a_filled_label_of_a_further_copy_is_drawn_where_the_first_is_out_of_view() {
+    let (d, e, at) = filled_label_array();
+    let EntityKind::Insert(ins) = &e.kind else { panic!("a reference") };
+    let ins = ins.clone();
+    let inside = |list: &DisplayList, win: &Bounds2| drawn_points(list).into_iter().filter(|p| win.contains(*p)).count();
+    for (row, col) in [(0, 0), (0, 1), (7, 11), (19, 29)] {
+        let off = ins.copy_offset(row, col);
+        let win = Bounds2::new(at.min + off, at.max + off).expand(0.01);
+        let opts = Options { linetypes: false, view: Some(win), ..Default::default() };
+        let there = build_entities_near(&d, std::iter::once(&e), &opts, &[], win, &mut BlockBoxes::default());
+        let drawn = inside(&there, &win);
+        assert!(drawn > 0, "copy {row}, {col} is drawn near it");
+        assert_eq!(drawn, drawn_points(&there).len(), "and no other ({row}, {col})");
+
+        // The same copy in the middle of a viewport at 1:1, the area looked at just round it.
+        let mut d = d.clone();
+        let paper = Space::Paper("Layout1".into());
+        let middle = (win.min + win.max) * 0.5;
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::ZERO, 40.0, 40.0, middle, 40.0, 2))).unwrap();
+        let sheet = Bounds2::new(win.min - middle, win.max - middle);
+        let shown = build(&d, &paper, &Options { view: Some(sheet), ..Default::default() });
+        assert_eq!(inside(&shown, &sheet), drawn, "copy {row}, {col} is drawn through the viewport");
+    }
+}
+
+/// The area looked at can reach the end of the first copy's label only: the others are still
+/// known by the whole label.
+#[test]
+fn a_filled_label_is_drawn_whole_where_only_a_part_of_the_first_is_in_view() {
+    let (d, mut e, at) = filled_label_array();
+    let EntityKind::Insert(ins) = &mut e.kind else { panic!("a reference") };
+    // The second copy starts where the first ends, so the start of its label is what the area
+    // reaches, together with the end of the first.
+    (ins.rows, ins.cols, ins.col_spacing) = (1, 2, at.width());
+    let seam = Vec2::new(at.max.x, (at.min.y + at.max.y) * 0.5);
+    let win = Bounds2::new(seam, seam).expand(at.width() * 0.1);
+    let opts = Options { linetypes: false, view: Some(win), ..Default::default() };
+    let there = drawn_points(&build_entities_near(&d, std::iter::once(&e), &opts, &[], win, &mut BlockBoxes::default()));
+    assert!(there.iter().any(|p| p.x < seam.x - at.width() * 0.05), "the end of the first is drawn");
+    assert!(there.iter().any(|p| p.x > seam.x + at.width() * 0.05), "and the start of the second");
 }
 
 /// `count` blocks of a thousand lines each, named by their number, with a reference to each.

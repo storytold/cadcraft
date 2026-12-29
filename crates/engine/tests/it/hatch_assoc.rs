@@ -655,6 +655,32 @@ fn a_hatch_on_a_copied_layout_follows_the_boundary_there() {
     assert_eq!(on_copy.loops.len(), 2, "the island is still there");
 }
 
+/// A hatch read from a file can have an MTEXT as an island. Filled again, it goes around the box of
+/// the text in the drawing, not around the tighter outline a click picks the text by.
+#[test]
+fn a_hatch_around_an_mtext_keeps_to_the_box_of_the_text() {
+    let mut s = Session::new();
+    let r = handle(&s.execute("rectang", &json!({ "p1": [-10, -10], "p2": [30, 10] })).unwrap());
+    s.execute("mtext", &json!({ "at": [0, 0], "text": "SECTION A-A", "height": 1, "width": 10 })).unwrap();
+    let text = s.doc().unwrap().model.last().unwrap().handle;
+    let h = handle(&s.execute("hatch", &json!({ "handles": [r] })).unwrap());
+    let island = [[-1.0, -3.0], [11.0, -3.0], [11.0, 1.0], [-1.0, 1.0]].map(|[x, y]| PolyVertex::new(Vec2::new(x, y)));
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(Handle::parse_hex(&h).unwrap(), |e| {
+            let EntityKind::Hatch(x) = &mut e.kind else { panic!() };
+            x.loops.push(HatchLoop { vertices: island.to_vec(), outer: false, boundary_flags: None, sources: vec![text] });
+        })
+        .unwrap();
+    s.execute("move", &json!({ "handles": [text.hex()], "delta": [3, 0] })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative && hh.loops.len() == 2, "{hh:?}");
+    let around = Bounds2::from_points(outline(&hh.loops[1]));
+    let d = s.doc().unwrap();
+    let text_box = cadcraft_engine::doc::entity_bounds(d, d.entity(text).unwrap(), 0);
+    assert!(around.min.dist(text_box.min) < 1e-6 && around.max.dist(text_box.max) < 1e-6, "{around:?}, the text {text_box:?}");
+}
+
 /// A hatch lies at the height of its boundary, picked or selected, associative or not; between
 /// objects at different heights it lies on the ground.
 #[test]

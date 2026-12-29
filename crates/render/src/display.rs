@@ -189,6 +189,8 @@ pub struct DisplayList {
     /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
     /// 50,000 periods) are not counted.
     pub undashed: usize,
+    /// Plots: the list has stroke-font text drawn with the points [`crate::Options::thin_text`] needs.
+    pub thinned: bool,
     /// Dash pattern elements a build for the screen of model space visited, of
     /// [`crate::MAX_DASH_ELEMENTS`]; 0 for other lists.
     pub dash_elements: usize,

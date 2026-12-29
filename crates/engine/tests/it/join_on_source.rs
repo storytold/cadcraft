@@ -604,6 +604,38 @@ fn join_asks_about_a_circle_only_when_it_would_make_one() {
     assert!(s.log.iter().any(|l| l == "An object is on a locked layer."), "{:?}", s.log);
 }
 
+/// A selection set can include a line on another sheet. Even across a gap, JOIN would
+/// extend the sloped source and erase that line when an unrelated arc was picked too.
+#[test]
+fn join_leaves_lines_in_different_spaces_alone() {
+    let mut s = Session::new();
+    let a = line3(&mut s, [0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+    let extra = arc(&mut s, [50.0, 100.0], 5.0, 0.0, 90.0);
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let b = line3(&mut s, [12.0, 0.0, 16.0], [9.0, 0.0, 12.0]);
+    let before = s.doc().unwrap().clone();
+    for picks in [[a, extra, b], [b, a, extra]] {
+        let result = s.execute("join", &json!({"handles": picks.map(|h| h.hex())}));
+        for h in picks {
+            assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+        }
+        assert!(result.is_err());
+    }
+}
+
+#[test]
+fn join_does_not_offer_a_circle_across_layouts() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+    let b = arc(&mut s, [0.0, 0.0], 5.0, 180.0, 0.0);
+    s.set_selection(vec![a, b]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().entity(a).is_some() && s.doc().unwrap().entity(b).is_some());
+}
+
 #[test]
 fn what_join_makes_stays_in_the_source_space() {
     // Arcs and lines in a layout joined while model space is current: the circle and the new
