@@ -108,7 +108,7 @@ impl Session {
     /// plotted or exported file comes back as base64 `data`, which a person can't use: the
     /// history leaves it out and says how to get a download instead (#134).
     fn echo_result(&mut self, id: &str, mut r: Value) {
-        let file = self.no_file_system && matches!(id, "plot" | "-plot" | "exportpdf" | "publish" | "pdfbook" | "export");
+        let file = self.no_file_system && matches!(id, "plot" | "-plot" | "exportpdf" | "publish" | "pdfbook" | "export" | "dxfout");
         let hidden = file && leave_out_data(&mut r);
         self.echo(r.to_string());
         if hidden {

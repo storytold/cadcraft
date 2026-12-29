@@ -53,7 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{path | data: base64, name?} (DXF or DWG), at?: [x,y] (default 0,0), scale?: (default 1) → as IMPORT; typed: the file name")
             .interactive(|_| Ok(Box::new(DxfFileM { out: false }))),
         CommandSpec::new("dxfout", "DXF Out", run_dxfout)
-            .params("{path? (else returns base64 `data`; `.dxf` is added when it ends otherwise)} → {format: \"dxf\", bytes, path? | data}; always DXF; typed: the file name (default: the drawing's, as .dxf)")
+            .params("{path? (else returns base64 `data`; `.dxf` is added when it ends otherwise), version?: 2000|2004|2007|2010|2013|2018 (default: the drawing's own), binary?: false} → {format: \"dxf\", bytes, version?, path? | data}; always DXF; typed: the file name (default: the drawing's, as .dxf)")
             .noundo()
             .interactive(|_| Ok(Box::new(DxfFileM { out: true }))),
         CommandSpec::new("preview", "Plot Preview", run_preview)
@@ -218,10 +218,15 @@ fn run_dxfout(s: &mut Session, p: &Value) -> Result<Value> {
     run_export(s, &Value::Object(params))
 }
 
-/// DXFIN: a DXF's (or DWG's) objects into the current drawing, as IMPORT.
+/// DXFIN: a DXF's (or DWG's) objects into the current drawing, as IMPORT. A PDF or an SVG, which
+/// IMPORT reads too, is refused: the command is for a DXF.
 fn run_dxfin(s: &mut Session, p: &Value) -> Result<Value> {
-    path_param("dxfin", p)?;
-    run_import(s, p)
+    let (at, scale) = placement("dxfin", p)?;
+    let (bytes, name) = source_file("dxfin", p, "import.dxf")?;
+    if is_pdf(&bytes) || matches!(extension(&name).as_str(), "svg" | "svgz") {
+        return Err(bad("dxfin", "this is a PDF or an SVG, not a DXF; use IMPORT for it"));
+    }
+    import_bytes(s, &bytes, &name, at, scale)
 }
 
 /// DXFOUT's default file: the drawing's, with a .dxf extension.
@@ -340,10 +345,15 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
     if is_pdf(&bytes) {
         return import_pdf(s, "import", p, &bytes, &name, at, scale);
     }
+    import_bytes(s, &bytes, &name, at, scale)
+}
+
+/// The part of IMPORT that reads a drawing file (DXF or DWG), which DXFIN shares.
+fn import_bytes(s: &mut Session, bytes: &[u8], name: &str, at: Vec2, scale: f64) -> Result<Value> {
     let hooks = io().ok_or_else(|| bad("import", "file formats are not available in this build"))?;
-    let mut src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
+    let mut src = (hooks.read)(bytes, name).map_err(|e| bad("import", e))?;
     let notes = super::blocks::roomtag::receive(&mut src).notes();
-    let imported = import_drawing(s, &src, at, scale, &source_name(&name))?;
+    let imported = import_drawing(s, &src, at, scale, &source_name(name))?;
     notes.into_iter().for_each(|n| s.echo(n));
     Ok(imported)
 }

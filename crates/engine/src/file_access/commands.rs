@@ -27,6 +27,8 @@ pub const FILES: &[&str] = &[
     "dataextraction",
     "datalink",
     "datalinkupdate",
+    "dxfin",
+    "dxfout",
     "eattext",
     "export",
     "exportpdf",

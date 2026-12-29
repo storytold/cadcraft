@@ -132,6 +132,8 @@ fn dxfout_by_default_writes_next_to_the_drawing() {
     install_io();
     let dir = folder("default");
     let mut s = drawing();
+    // The drawing is saved as DWG first, by this test's own process.
+    cadcraft_io::dwg_worker::allow_in_process();
     let dwg = dir.join("bracket.dwg");
     s.execute("saveas", &json!({"path": dwg.to_string_lossy()})).unwrap();
     s.cmdline("DXFOUT").unwrap();
@@ -141,4 +143,112 @@ fn dxfout_by_default_writes_next_to_the_drawing() {
     assert!(is_dxf(&std::fs::read(&expected).unwrap()));
     assert!(Path::new(&dwg).exists(), "the drawing's own file is untouched");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A drawing with a block `K` of one line, placed twice (BLOCK leaves one, INSERT adds one).
+fn with_block() -> (Session, serde_json::Value) {
+    let mut s = drawing();
+    let line = s.execute("line", &json!({"points": [[0, 5], [3, 5]]})).unwrap();
+    s.execute("block", &json!({"name": "K", "base": [0, 0], "handles": line["handles"]})).unwrap();
+    let insert = s.execute("insert", &json!({"name": "K", "at": [20, 0]})).unwrap();
+    (s, insert["handle"].clone())
+}
+
+/// What a command answers, without the message and the file's bytes, and the drawing in the bytes.
+fn written(s: &mut Session, cmd: &str) -> (String, Vec<String>) {
+    match s.execute(cmd, &json!({"format": "dxf"})) {
+        Ok(r) => {
+            let data = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
+            let d = cadcraft_io::read(&data, "out.dxf").unwrap();
+            let mut kinds: Vec<String> = d.model.iter().map(|e| format!("{:?}", e.kind)).collect();
+            kinds.extend(d.blocks.keys().cloned());
+            (String::new(), kinds)
+        }
+        Err(e) => (e.to_string().replace(cmd, "?"), Vec::new()),
+    }
+}
+
+/// DXFOUT is EXPORT with the format fixed: in the Block Editor and with a block open in place,
+/// both write the same drawing.
+#[test]
+fn dxfout_writes_what_export_writes_in_the_block_editor_and_under_refedit() {
+    install_io();
+    let (mut s, _) = with_block();
+    s.execute("bedit", &json!({"name": "K"})).unwrap();
+    s.execute("circle", &json!({"center": [1, 1], "radius": 1})).unwrap();
+    let export = written(&mut s, "export");
+    assert!(!export.1.is_empty(), "EXPORT writes there: {export:?}");
+    assert_eq!(written(&mut s, "dxfout"), export, "Block Editor");
+
+    let (mut s, insert) = with_block();
+    s.execute("refedit", &json!({"handle": insert})).unwrap();
+    let export = written(&mut s, "export");
+    assert_eq!(written(&mut s, "dxfout"), export, "REFEDIT");
+}
+
+/// What happens to a read-only target is the same for both commands.
+#[test]
+fn dxfout_treats_a_read_only_target_as_export_does() {
+    install_io();
+    let dir = folder("locked");
+    let mut s = drawing();
+    let target = dir.join("locked.dxf");
+    let mut outcome = Vec::new();
+    for cmd in ["export", "dxfout"] {
+        std::fs::write(&target, "keep").unwrap();
+        let mut perms = std::fs::metadata(&target).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&target, perms.clone()).unwrap();
+        let r = s.execute(cmd, &json!({"path": target.to_string_lossy()}));
+        outcome.push((r.is_ok(), std::fs::read_to_string(&target).unwrap() == "keep"));
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&target, perms).unwrap();
+    }
+    assert_eq!(outcome[0], outcome[1], "(succeeded, kept the file)");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// DXFOUT takes EXPORT's `version` and `binary`, and refuses what applies to SVG only.
+#[test]
+fn dxfout_takes_version_and_binary() {
+    install_io();
+    cadcraft_engine::cmd::file::set_write_as(|d, name, o| {
+        let opts = cadcraft_io::SaveOptions { version: o.version, binary: o.binary };
+        cadcraft_io::write_with(d, name, &opts).map_err(|e| e.to_string())
+    });
+    let mut s = drawing();
+    let r = s.execute("dxfout", &json!({"version": 2000})).unwrap();
+    assert_eq!((r["format"].as_str(), r["version"].as_str()), (Some("dxf"), Some("2000")));
+    let data = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
+    assert!(String::from_utf8_lossy(&data).contains("AC1015"));
+    let r = s.execute("dxfout", &json!({"binary": true})).unwrap();
+    let data = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
+    assert!(data.starts_with(b"AutoCAD Binary DXF"));
+    assert!(s.execute("dxfout", &json!({"background": "transparent"})).is_err(), "SVG only");
+}
+
+/// IMPORT reads a PDF page and an SVG; DXFIN is for a DXF and says so.
+#[test]
+fn dxfin_refuses_a_pdf_and_an_svg() {
+    install_io();
+    let mut s = drawing();
+    let pdf = cadcraft_engine::cmd::file::base64_encode(b"%PDF-1.7\n");
+    let e = s.execute("dxfin", &json!({"data": pdf, "name": "plan.pdf"})).unwrap_err().to_string();
+    assert!(e.contains("not a DXF"), "{e}");
+    let svg = cadcraft_engine::cmd::file::base64_encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    let e = s.execute("dxfin", &json!({"data": svg, "name": "plan.svg"})).unwrap_err().to_string();
+    assert!(e.contains("not a DXF"), "{e}");
+    assert_eq!(count(&s), 2);
+}
+
+/// With no file system (the web), a typed `dxfout {}` keeps the file's bytes out of the history.
+#[test]
+fn a_typed_dxfout_keeps_the_file_out_of_the_history_where_there_is_no_file_system() {
+    install_io();
+    let mut s = drawing();
+    s.no_file_system = true;
+    s.cmdline("dxfout {}").unwrap();
+    let history = s.log.join("\n");
+    assert!(history.contains("The file is not shown here") && !history.contains("\"data\""), "{history}");
 }
