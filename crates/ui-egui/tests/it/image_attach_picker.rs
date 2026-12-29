@@ -326,15 +326,18 @@ fn a_dropped_image_waits_for_the_text_editor_and_for_the_updater() {
 }
 
 #[test]
-fn an_image_drop_does_not_answer_a_lisp_prompt() {
-    let mut h = drop_harness(app(None).0);
-    h.run_steps(3);
-    h.state_mut().session.cmdline(r#"(setq answer (getstring T "Name: "))"#).unwrap();
-    let before = h.state().session.prompt_text();
-    assert!(before.contains("Name"), "{before}");
-    drop_files(&mut h, &["plan.dxf", "site.png"].map(std::path::Path::new));
-    assert_eq!(h.state().session.prompt_text(), before);
-    assert!(h.state().status.as_ref().is_some_and(|(msg, _)| msg.contains("other files")));
+fn an_image_drop_leaves_a_waiting_lisp_routine_alone() {
+    for (routine, prompt) in [(r#"(setq answer (getstring T "Name: "))"#, "Name"), (r#"(command "LINE" "0,0" pause)"#, "next point")] {
+        let mut h = drop_harness(app(None).0);
+        h.run_steps(3);
+        h.state_mut().session.cmdline(routine).unwrap();
+        let before = h.state().session.prompt_text();
+        assert!(before.contains(prompt), "{before}");
+        drop_files(&mut h, &["plan.dxf", "site.png"].map(std::path::Path::new));
+        assert_eq!(h.state().session.prompt_text(), before);
+        assert!(h.state().session.lisp_running(), "{routine}");
+        assert!(h.state().status.as_ref().is_some_and(|(msg, _)| msg.contains("other files")));
+    }
 }
 
 #[test]
@@ -354,7 +357,11 @@ fn an_image_drop_on_start_stays_an_open_after_selecting_a_drawing() {
     app.ui.start_tab = true;
     let mut h = drop_harness(app);
     h.run_steps(3);
-    drop_files(&mut h, &[&path, std::path::Path::new("site.png")]);
-    assert!(!h.state().ui.start_tab);
-    assert!(h.state().session.running.is_none());
+    drop_files(&mut h, &[&path, std::path::Path::new("missing-site.png")]);
+    let app = h.state_mut();
+    assert!(!app.ui.start_tab);
+    assert!(app.session.running.is_none());
+    super::typed_open::settle(app);
+    let error = app.take_open_error();
+    assert!(error.as_ref().is_some_and(|e| e.contains("missing-site.png")), "the second file is opened too: {error:?}");
 }

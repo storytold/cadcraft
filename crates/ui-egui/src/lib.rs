@@ -1182,8 +1182,9 @@ impl CadApp {
         if image && (busy || self.framework_dialogs.shows_modal() || mtext_editor::editing(self).is_some() || line_editor::editing(self).is_some()) {
             return self.set_status(refused(tf!("{name} was not attached: close the open window or text editor first.", name = name)));
         }
-        // A suspended LISP routine would take the file name as its answer.
-        if image && self.session.running.is_none() && self.session.prompting() {
+        // A waiting LISP routine would take the file name as its answer, or end with the command it
+        // started.
+        if image && self.session.lisp_running() {
             return self.set_status(refused(tf!("{name} was not attached: finish the current prompt first.", name = name)));
         }
         if busy {
