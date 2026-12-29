@@ -58,6 +58,11 @@ fn tilted_ordinate_projects_the_ocs_direction_before_saving() {
         );
         cadcraft_io::read(text.as_bytes(), "a.dxf").unwrap()
     };
+    let reflected = edge(-6.123233995736766e-17);
+    // The projected X direction is along negative world X. The unsigned reading
+    // is zero either way, so check the direction that will be saved as well.
+    let written = group_51(&reflected).expect("group 51 for the reflected X direction");
+    assert!((written.abs() - 180.0).abs() < 1e-9, "reflected group 51: {written}");
     let world_x = measured(&file(""));
     let world_y = measured(&file("51\n-90\n"));
     let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
@@ -70,6 +75,7 @@ fn tilted_ordinate_projects_the_ocs_direction_before_saving() {
         (file(""), world_x),
         (edge(0.0), 0.0),
         (edge(6.123233995736766e-17), 0.0),
+        (reflected, 0.0),
         (cadcraft_io::read(oblique, "a.dxf").unwrap(), 5f64.sqrt()),
     ] {
         assert!((measured(&d) - want).abs() < 1e-9, "in plan: {} instead of {want}", measured(&d));

@@ -31,16 +31,13 @@ impl DimKind {
     pub fn transform_ordinate_axis(&mut self, m: &Mat3) {
         let Self::Ordinate { x_type, rotation } = self else { return };
         let x = Vec2::from_angle(*rotation);
-        let mut transformed_x = if *x_type {
-            m.apply_vec(x)
-        } else {
-            let y = m.apply_vec(x.perp());
-            if m.is_mirroring() { y.perp() } else { -y.perp() }
-        };
+        let from_x = m.apply_vec(x);
+        let y_perp = m.apply_vec(x.perp()).perp();
+        let from_y = if m.is_mirroring() { y_perp } else { -y_perp };
+        let (mut transformed_x, fallback) = if *x_type { (from_x, from_y) } else { (from_y, from_x) };
         // A nested zero scale or edge-on projection can leave roundoff in both
         // the measured axis and the determinant. Recover the turn from the other
         // axis well below SCALE XY's minimum ratio (1e-6 / 1e6).
-        let fallback = if *x_type { -m.apply_vec(x.perp()).perp() } else { m.apply_vec(x) };
         if transformed_x.len() <= 1e-14 * fallback.len() {
             transformed_x = fallback;
         }
