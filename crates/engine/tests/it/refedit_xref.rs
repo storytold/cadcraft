@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cadcraft_engine::cmd::file::{IoHooks, Version, set_io, set_write_as};
+use cadcraft_engine::cmd::file::{IoHooks, Version, set_dwg_notes, set_io, set_write_as};
 use cadcraft_engine::doc::geom::{Vec2, Vec3};
 use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, XrefStatus};
 use cadcraft_engine::{Input, Session};
@@ -35,6 +35,7 @@ pub(crate) fn hooks() {
     set_write_as(|d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
     });
+    set_dwg_notes(cadcraft_io::dwg_notes);
 }
 
 /// A fresh folder for one test, removed when the test ends however it ends (a skip, a failed
@@ -569,6 +570,41 @@ EOF
     let warning = s.log.iter().find(|m| m.contains("Not saved in the DXF file")).expect("a warning on the command line");
     assert!(warning.contains("1 3DSOLID") && warning.contains("solid.dxf.bak"), "{warning}");
     assert!(std::fs::read_to_string(dir.join("solid.dxf.bak")).unwrap().contains("3DSOLID"), "the backup still has it");
+}
+
+/// SAVE says what a DWG keeps only in part; the write-back of a DWG xref didn't. A linetype of this
+/// drawing with more dashes than a DWG counts comes along cut, and REFCLOSE says so. A DXF xref
+/// keeps all of it, and a DWG that keeps the edit whole gets no note.
+#[test]
+fn what_a_dwg_xref_keeps_in_part_is_reported() {
+    use cadcraft_engine::doc::Linetype;
+    // The file is our own: DWG is read and written in this process.
+    cadcraft_io::dwg_worker::allow_in_process();
+    hooks();
+    let dir = folder("dwg-notes");
+    let (d, _) = site();
+    for (file, dashes, cut) in [("long.dwg", 256, true), ("short.dwg", 4, false), ("long.dxf", 256, false)] {
+        save(&d, &dir.join(file));
+        let (mut s, insert) = host_with(&dir, file, "plan");
+        let pattern: Vec<f64> = (0..dashes).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        s.doc_mut().unwrap().linetypes.push(Linetype::simple("Dashes", "", &pattern));
+        s.execute("refedit", &json!({ "handle": insert })).unwrap();
+        let l = Handle::parse_hex(&hx(s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap())).unwrap();
+        s.doc_mut().unwrap().modify_entity(l, |e| e.common.linetype = "Dashes".into()).unwrap();
+        let out = s.execute("refclose", &json!({ "option": "save" })).unwrap();
+        let kept = read(&dir.join(file)).linetype("Dashes").map(|l| l.pattern.len());
+        let said = s.log.iter().filter(|m| m.contains(file) && m.contains("1 linetype has more than")).count();
+        if cut {
+            assert_eq!(kept, Some(255), "{file}");
+            assert_eq!(said, 1, "{file}: {:?}", s.log);
+            let warnings = out["warnings"].as_array().expect("the note in the result");
+            assert!(matches!(warnings.as_slice(), [w] if w.as_str().is_some_and(|w| w.contains(file) && w.contains("1 linetype"))), "{out}");
+        } else {
+            assert_eq!(kept, Some(dashes), "{file}");
+            assert_eq!(said, 0, "{file}: {:?}", s.log);
+            assert!(out.get("warnings").is_none(), "{out}");
+        }
+    }
 }
 
 /// Review of #2355: a reference nested with different X and Y scales was offered as a level, and
