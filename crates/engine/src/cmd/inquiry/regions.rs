@@ -54,6 +54,16 @@ fn regions(s: &Session, hs: &[Handle]) -> Result<Vec<(Handle, Region)>> {
         .collect())
 }
 
+/// The regions among `hs`, to be combined. One on a locked layer refuses them all: leaving it out
+/// would give another result than the one asked for.
+fn regions_to_combine(s: &Session, hs: &[Handle]) -> Result<Vec<(Handle, Region)>> {
+    let rs = regions(s, hs)?;
+    if rs.iter().any(|(h, _)| super::super::curves::on_locked_layer(s, *h)) {
+        return Err(other("A region is on a locked layer."));
+    }
+    Ok(rs)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Union,
@@ -102,7 +112,7 @@ fn apply(s: &mut Session, keep: Handle, r: Region, erase: &[Handle]) -> Result<(
 }
 
 fn fold(s: &mut Session, hs: &[Handle], op: Op) -> Result<Value> {
-    let rs = regions(s, hs)?;
+    let rs = regions_to_combine(s, hs)?;
     let Some(((h0, first), rest)) = rs.split_first() else { return Err(other("Select at least one region.")) };
     let mut acc = first.clone();
     for (_, r) in rest {
@@ -135,7 +145,7 @@ fn handles(p: &Value, key: &str) -> Result<Vec<Handle>> {
 }
 
 fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value> {
-    let (a, b) = (regions(s, from)?, regions(s, remove)?);
+    let (a, b) = (regions_to_combine(s, from)?, regions_to_combine(s, remove)?);
     let Some(((h0, first), rest)) = a.split_first() else { return Err(other("Select regions to subtract from.")) };
     let mut acc = first.clone();
     for (_, r) in rest {
@@ -184,8 +194,10 @@ impl Interactive for SubtractM {
         match self.sel.feed(s, &i)? {
             SelOutcome::More => Ok(Step::Continue),
             SelOutcome::Empty => Ok(Step::Done),
-            SelOutcome::Done(hs) => match self.from.take() {
+            // Refused regions leave the selection as it is, to take the locked ones out of it.
+            SelOutcome::Done(hs) => match self.from.clone() {
                 None => {
+                    regions_to_combine(s, &hs)?;
                     self.from = Some(hs);
                     self.sel = SelectPhase::default();
                     s.set_selection(Vec::new());
