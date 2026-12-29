@@ -23,6 +23,7 @@ const MAX_LINES: usize = 200_000;
 /// A contour shorter than this many times its label is left without one, so that labels don't pile
 /// up where the surface has many small loops.
 const LABEL_ROOM: f64 = 3.0;
+const NOT_A_SURFACE: &str = "select polyface meshes or 3D faces";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -64,14 +65,20 @@ impl Surface {
     }
 }
 
-/// `level` with the decimals the interval has.
+/// `level` with the decimals the interval has, or for one like 1/3 the first few that tell levels
+/// apart.
 fn elevation_text(level: f64, interval: f64) -> String {
-    let whole = |n: &i32| {
-        let scaled = interval * 10f64.powi(*n);
-        (scaled - scaled.round()).abs() < 1e-6 * scaled
-    };
-    let decimals = (0..8).find(whole).unwrap_or(8);
-    format!("{level:.*}", usize::try_from(decimals).unwrap_or(0))
+    let shown = interval.to_string();
+    let decimals = shown.split_once('.').map_or("", |(_, d)| d);
+    let zeros = if interval < 1.0 { decimals.len() - decimals.trim_start_matches('0').len() } else { 0 };
+    format!("{level:.*}", decimals.len().min(zeros + 6))
+}
+
+/// Adds `kind` on `layer` in that layer's colour, whatever the current colour is.
+fn add_by_layer(s: &mut Session, kind: EntityKind, layer: &str) -> Result<()> {
+    let h = s.add_entity_on(kind, Some(layer))?;
+    s.doc_mut()?.modify_entity(h, |e| e.common.color = Color::ByLayer)?;
+    Ok(())
 }
 
 /// The elevation of a major contour, along the middle of its line and never upside down. `None`
@@ -79,7 +86,7 @@ fn elevation_text(level: f64, interval: f64) -> String {
 fn label(s: &Session, c: &Contour, height: f64, interval: f64) -> Option<EntityKind> {
     let i = (c.points.len() / 2).checked_sub(1)?;
     let (a, b) = (*c.points.get(i)?, *c.points.get(i + 1)?);
-    let (a, b) = if b.x < a.x { (b, a) } else { (a, b) };
+    let (a, b) = if (b.x, b.y) < (a.x, a.y) { (b, a) } else { (a, b) };
     let style = s.try_doc()?.header.str("TEXTSTYLE", "Standard");
     let text = elevation_text(c.level, interval);
     let made = make_text(s, &style, a.lerp(b, 0.5), &text, height, a.angle_to(b), (HAlign::Center, VAlign::Middle));
@@ -88,6 +95,10 @@ fn label(s: &Session, c: &Contour, height: f64, interval: f64) -> Option<EntityK
     let closing = c.points.first().zip(c.points.last()).filter(|_| c.closed).map_or(0.0, |(a, b)| a.dist(*b));
     let length = closing + c.points.iter().zip(c.points.iter().skip(1)).map(|(a, b)| a.dist(*b)).sum::<f64>();
     (length >= LABEL_ROOM * width).then(|| super::helpers::raised(made, c.level))
+}
+
+fn is_surface(kind: &EntityKind) -> bool {
+    matches!(kind, EntityKind::Face3d(_) | EntityKind::PolyfaceMesh(_))
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
@@ -109,7 +120,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     if surface.triangles.is_empty() {
-        return Err(bad(ID, "select polyface meshes or 3D faces"));
+        return Err(bad(ID, NOT_A_SURFACE));
     }
     let lines = contours(&surface.vertices, &surface.triangles, interval).map_err(|e| bad(ID, e))?;
     if lines.len() > MAX_LINES {
@@ -131,7 +142,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             elevation: c.level,
             plinegen: false,
         });
-        s.add_entity_on(line, Some(layer))?;
+        add_by_layer(s, line, layer)?;
         if made && let Some(l) = s.doc_mut()?.layers.iter_mut().find(|l| l.name == layer) {
             l.color = color;
         }
@@ -139,7 +150,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             && let Some(height) = label_height
             && let Some(text) = label(s, c, height, interval)
         {
-            s.add_entity_on(text, Some(layer))?;
+            add_by_layer(s, text, layer)?;
             labels += 1;
         }
     }
@@ -155,13 +166,36 @@ struct ContoursM {
     major_every: Option<u64>,
 }
 
+impl ContoursM {
+    /// Goes on to the interval with the selection, or asks for another when it has no surface in it.
+    fn take(&mut self, s: &mut Session, hs: Vec<Handle>) -> Result<()> {
+        let d = s.doc()?;
+        if hs.iter().any(|h| d.entity(*h).is_some_and(|e| is_surface(&e.kind))) {
+            self.picked = Some(hs);
+            return Ok(());
+        }
+        self.sel = SelectPhase::default();
+        s.set_selection(Vec::new());
+        Err(bad(ID, NOT_A_SURFACE))
+    }
+}
+
 impl Interactive for ContoursM {
     fn name(&self) -> &'static str {
         "SURFACECONTOURS"
     }
+    fn holds_object(&self) -> bool {
+        // While selecting too: the Enter that ends the selection does not count as giving objects.
+        self.picked.is_some() || !self.sel.picked.is_empty()
+    }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.sel = SelectPhase::begin(s);
-        self.picked = self.sel.done.then(|| self.sel.picked.clone());
+        if self.sel.done {
+            let hs = self.sel.picked.clone();
+            if let Err(e) = self.take(s, hs) {
+                s.echo(e.to_string());
+            }
+        }
         Ok(Step::Continue)
     }
     fn prompt(&self, _s: &Session) -> Prompt {
@@ -180,7 +214,7 @@ impl Interactive for ContoursM {
             match self.sel.feed(s, &i)? {
                 SelOutcome::More => {}
                 SelOutcome::Empty => return Ok(Step::Done),
-                SelOutcome::Done(hs) => self.picked = Some(hs),
+                SelOutcome::Done(hs) => self.take(s, hs)?,
             }
             return Ok(Step::Continue);
         };
@@ -207,9 +241,14 @@ impl Interactive for ContoursM {
             return Err(bad(ID, "Requires 0 or a positive number."));
         }
         let handles: Vec<String> = hs.iter().map(|h| h.hex()).collect();
-        let r =
-            run(s, &json!({ "handles": handles, "interval": interval, "majorEvery": major_every, "labelHeight": (height > 0.0).then_some(height) }))?;
-        s.echo(format!("{} contours at {} levels, {} labels.", r["contours"], r["levels"], r["labels"]));
+        let p = json!({ "handles": handles, "interval": interval, "majorEvery": major_every, "labelHeight": (height > 0.0).then_some(height) });
+        // What can still be wrong is an interval too small for the surface: ask for it again.
+        let r = run(s, &p).inspect_err(|_| (self.interval, self.major_every) = (None, None))?;
+        let left_out = match r["ignored"].as_u64() {
+            None | Some(0) => String::new(),
+            Some(n) => format!(" {n} selected {} left out: not a polyface mesh or 3D face.", if n == 1 { "object" } else { "objects" }),
+        };
+        s.echo(format!("{} contours at {} levels, {} labels.{left_out}", r["contours"], r["levels"], r["labels"]));
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }

@@ -1,8 +1,8 @@
 //! Contour lines of a triangulated surface, cut at every multiple of an interval.
 //!
 //! Each triangle is a plane, so a level crosses it along one straight segment. A corner at the level
-//! itself counts as above it, so every crossed triangle has exactly two crossed edges and the
-//! segments join end to end through the edges the triangles share.
+//! itself counts as above it, so every crossed triangle has exactly two crossed edges. The segments
+//! join end to end where they cross the same edge, or meet at a corner that is at the level.
 
 use std::collections::HashMap;
 
@@ -14,8 +14,8 @@ pub const MAX_CONTOUR_LEVELS: usize = 5_000;
 pub const MAX_CONTOUR_SEGMENTS: usize = 5_000_000;
 /// Coordinates past this are not a drawing's, and their differences could overflow.
 const MAX_COORD: f64 = 1e100;
-/// Whole numbers past this are not exact in an `f64`, so neighbouring levels could not be told apart.
-const MAX_STEP: f64 = 9.0e15;
+/// Past this many intervals from zero, rounding would blur neighbouring levels.
+const MAX_STEP: f64 = 1e12;
 
 /// One contour line, seen from above.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,11 +29,35 @@ pub struct Contour {
     pub closed: bool,
 }
 
-/// A triangle edge, its lower vertex index first, so both its triangles name it alike.
-type Edge = (u32, u32);
+/// Where a contour crosses a triangle's edge: the edge's two vertices, lower index first, so that
+/// both its triangles name it alike, or one vertex twice when the contour passes through it.
+type Node = (u32, u32);
 
-fn edge(a: u32, b: u32) -> Edge {
-    (a.min(b), a.max(b))
+/// One contour level.
+struct Level {
+    height: f64,
+    /// How far from `height` still counts as at it: `3.0 * 0.1` is not quite `0.3`.
+    slack: f64,
+}
+
+impl Level {
+    fn new(step: i64, interval: f64) -> Level {
+        let height = step as f64 * interval;
+        Level { height, slack: (interval * 1e-9).max(height.abs() * 4.0 * f64::EPSILON) }
+    }
+    /// Whether a height is at this level or above it.
+    fn is_above(&self, z: f64) -> bool {
+        z >= self.height - self.slack
+    }
+    /// Where the level crosses the edge between two vertices, given with their heights.
+    fn node(&self, (a, za): (u32, f64), (b, zb): (u32, f64)) -> Option<Node> {
+        let (top, z) = match (self.is_above(za), self.is_above(zb)) {
+            (true, false) => (a, za),
+            (false, true) => (b, zb),
+            _ => return None,
+        };
+        Some(if z <= self.height + self.slack { (top, top) } else { (a.min(b), a.max(b)) })
+    }
 }
 
 /// The contours of the surface `triangles` make over `vertices`, at every multiple of `interval`,
@@ -70,36 +94,40 @@ pub fn contours(vertices: &[Vec3], triangles: &[[u32; 3]], interval: f64) -> Res
     faces.sort_unstable_by_key(|f| f.0);
     faces.dedup_by_key(|f| f.0);
 
-    let mut crossings: Vec<(i64, Edge, Edge)> = Vec::new();
+    let mut crossings: Vec<(i64, Node, Node)> = Vec::new();
     for ([a, b, c], lo, hi) in faces {
         for step in (lo / interval).floor() as i64..=(hi / interval).ceil() as i64 {
-            let level = step as f64 * interval;
-            if !(lo < level && level <= hi) {
+            let level = Level::new(step, interval);
+            if level.is_above(lo) || !level.is_above(hi) {
                 continue;
             }
-            let above = |i: u32| vertex(i).is_some_and(|v| v.z >= level);
-            let mut cut = [(a, b), (b, c), (a, c)].into_iter().filter(|&(i, j)| above(i) != above(j)).map(|(i, j)| edge(i, j));
-            if let (Some(from), Some(to)) = (cut.next(), cut.next()) {
-                if crossings.len() >= MAX_CONTOUR_SEGMENTS {
-                    return Err("too many contour segments; use a larger interval");
-                }
-                crossings.push((step, from, to));
+            let height = |i: u32| vertex(i).map_or(f64::NAN, |v| v.z);
+            let mut cut = [(a, b), (b, c), (a, c)].into_iter().filter_map(|(i, j)| level.node((i, height(i)), (j, height(j))));
+            let (Some(p), Some(q)) = (cut.next(), cut.next()) else { continue };
+            // A triangle that only touches the level at a corner adds nothing to its line.
+            if p == q {
+                continue;
             }
+            if crossings.len() >= MAX_CONTOUR_SEGMENTS {
+                return Err("too many contour segments; use a larger interval");
+            }
+            crossings.push((step, p.min(q), p.max(q)));
         }
     }
-    crossings.sort_by_key(|c| c.0);
-    let point = |(a, b): Edge, level: f64| {
+    // Both triangles of a ridge at the level give the same segment along it.
+    crossings.sort_unstable();
+    crossings.dedup();
+    let point = |(a, b): Node, level: f64| {
         let (a, b) = (vertex(a)?, vertex(b)?);
-        Some(a.xy().lerp(b.xy(), (level - a.z) / (b.z - a.z)))
+        Some(if a.z == b.z { a.xy() } else { a.xy().lerp(b.xy(), ((level - a.z) / (b.z - a.z)).clamp(0.0, 1.0)) })
     };
     let mut out = Vec::new();
     for at_level in crossings.chunk_by(|a, b| a.0 == b.0) {
         let Some(&(step, ..)) = at_level.first() else { continue };
-        let level = step as f64 * interval;
-        for (edges, closed) in chains(at_level) {
-            // Lines through a vertex cross several of its edges at that one point.
-            let mut points: Vec<Vec2> = Vec::with_capacity(edges.len());
-            for p in edges.into_iter().filter_map(|e| point(e, level)) {
+        let level = Level::new(step, interval).height;
+        for (nodes, closed) in chains(at_level) {
+            let mut points: Vec<Vec2> = Vec::with_capacity(nodes.len());
+            for p in nodes.into_iter().filter_map(|n| point(n, level)) {
                 if points.last().is_none_or(|q| !q.near(p, EPS)) {
                     points.push(p);
                 }
@@ -115,34 +143,37 @@ pub fn contours(vertices: &[Vec3], triangles: &[[u32; 3]], interval: f64) -> Res
     Ok(out)
 }
 
-/// The crossings of one level joined into runs of edges, each with whether it closes on itself.
-fn chains(crossings: &[(i64, Edge, Edge)]) -> Vec<(Vec<Edge>, bool)> {
-    let mut at: HashMap<Edge, Vec<usize>> = HashMap::with_capacity(crossings.len());
+/// The crossings of one level joined into runs of nodes, each with whether it closes on itself.
+fn chains(crossings: &[(i64, Node, Node)]) -> Vec<(Vec<Node>, bool)> {
+    let mut at: HashMap<Node, Vec<usize>> = HashMap::with_capacity(crossings.len());
     for (i, (_, a, b)) in crossings.iter().enumerate() {
         at.entry(*a).or_default().push(i);
         at.entry(*b).or_default().push(i);
     }
-    let is_end = |e: &Edge| at.get(e).is_some_and(|c| c.len() == 1);
     let mut used = vec![false; crossings.len()];
     let mut out = Vec::new();
-    // Lines that end at the surface's border are followed from an end; what is left are loops.
-    let from_ends = crossings.iter().enumerate().filter(|(_, (_, a, b))| is_end(a) || is_end(b));
-    for (i, &(_, a, b)) in from_ends.chain(crossings.iter().enumerate()) {
-        if used.get(i).copied().unwrap_or(true) {
+    for (i, &(_, start, end)) in crossings.iter().enumerate() {
+        if used.get(i) != Some(&false) {
             continue;
         }
-        let (start, mut tail) = if is_end(&b) && !is_end(&a) { (b, a) } else { (a, b) };
-        let mut run = vec![start, tail];
-        let mut next = Some(i);
-        while let Some(slot) = next.and_then(|n| used.get_mut(n)) {
-            *slot = true;
-            next = at.get(&tail).and_then(|c| c.iter().copied().find(|&j| used.get(j) == Some(&false)));
-            if let Some(&(_, p, q)) = next.and_then(|j| crossings.get(j)) {
-                tail = if p == tail { q } else { p };
-                run.push(tail);
-            }
+        let mut run = vec![start, end];
+        if let Some(u) = used.get_mut(i) {
+            *u = true;
         }
-        let closed = run.len() > 3 && start == tail;
+        // On from its end, then back from its start.
+        for _ in 0..2 {
+            while let Some(&tail) = run.last() {
+                // Each crossing is taken off a node's list once, however many triangles meet there.
+                let Some(next) = at.get_mut(&tail).and_then(Vec::pop) else { break };
+                let Some(u) = used.get_mut(next).filter(|u| !**u) else { continue };
+                *u = true;
+                if let Some(&(_, p, q)) = crossings.get(next) {
+                    run.push(if p == tail { q } else { p });
+                }
+            }
+            run.reverse();
+        }
+        let closed = run.len() > 3 && run.first() == run.last();
         out.push((run, closed));
     }
     out
@@ -191,6 +222,33 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].closed);
         assert!((crate::shoelace(&lines[0].points).abs() - 16.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_ridge_at_a_level_is_drawn_once() {
+        let v = [(0.0, 0.0, 1.0), (10.0, 0.0, 1.0), (0.0, -10.0, 0.0), (0.0, 10.0, 0.0)].map(|(x, y, z)| Vec3::new(x, y, z));
+        let lines = contours(&v, &[[0, 1, 2], [0, 1, 3]], 1.0).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].closed && lines[0].points.len() == 2);
+    }
+
+    #[test]
+    fn a_vertex_at_a_level_but_for_rounding_is_at_it() {
+        // 3.0 * 0.1 is a little more than 0.3.
+        let v = [(0.0, 0.0, 0.3), (10.0, 0.0, 0.3), (0.0, 10.0, 0.0)].map(|(x, y, z)| Vec3::new(x, y, z));
+        let lines = contours(&v, &[[0, 1, 2]], 0.1).unwrap();
+        assert!(lines.last().unwrap().points.iter().all(|p| p.y == 0.0), "the top edge");
+    }
+
+    #[test]
+    fn many_triangles_on_one_edge_are_joined_without_rescanning() {
+        // Fins around one shared edge, all crossed there.
+        let n = 200_000u32;
+        let mut v = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 3.0)];
+        v.extend((0..n).map(|i| Vec3::new(1.0 + f64::from(i), 1.0, 0.0)));
+        let t: Vec<[u32; 3]> = (0..n).map(|i| [0, 1, i + 2]).collect();
+        let lines = contours(&v, &t, 2.0).unwrap();
+        assert_eq!(lines.iter().map(|c| c.points.len() - 1 + usize::from(c.closed)).sum::<usize>(), n as usize, "every crossing once");
     }
 
     #[test]
