@@ -153,6 +153,52 @@ fn laydel_deletes_the_attributes_on_the_layer() {
     }
 }
 
+/// REFEDIT open on a reference to "Assy", in which "Part" is nested; with `released`, REFSET has
+/// taken the nested reference out of the edit again. No other reference holds an attribute: a command
+/// that changes an object outside the working set is refused.
+fn assy_edited_in_place(released: bool) -> Session {
+    let mut s = drawing(true);
+    for layout in ["Layout1", "Model"] {
+        s.execute("layout.set", &json!({ "name": layout })).unwrap();
+        s.execute("selectall", &json!({})).unwrap();
+        s.execute("erase", &json!({})).unwrap();
+    }
+    assert_eq!(layers_of(s.doc().unwrap(), "OWN").len(), 1, "only the one in Assy");
+    let assy = handle(&s.execute("insert", &json!({ "name": "Assy", "at": [60, 0] })).unwrap());
+    let r = s.execute("refedit", &json!({ "handle": assy.hex() })).unwrap();
+    assert_eq!(r["working"].as_array().unwrap().len(), 1, "{r}");
+    if released {
+        s.execute("refset", &json!({ "remove": r["working"] })).unwrap();
+        assert_eq!(s.doc().unwrap().refedit.as_ref().unwrap().released.len(), 1);
+    }
+    s
+}
+
+#[test]
+fn laydel_in_refedit_deletes_a_nested_references_attributes_and_counts_them_once() {
+    for (released, save) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut s = assy_edited_in_place(released);
+        let r = s.execute("laydel", &json!({ "names": ["TAGS"] })).unwrap();
+        s.execute("refclose", &json!({ "save": save })).unwrap();
+        let d = s.doc().unwrap();
+        let case = format!("released: {released}, save: {save}");
+        assert_eq!(layers_of(d, "STAY"), vec![Some("KEEP".to_string())], "{case}");
+        assert!(layers_of(d, "OWN").is_empty() && layers_of(d, "FOLLOW").is_empty(), "{case}: {:?}", attribs(d));
+        assert_eq!(r["erasedAttributes"].as_u64(), Some(2), "{case}: OWN and FOLLOW, once, {r}");
+    }
+}
+
+#[test]
+fn renaming_a_layer_in_refedit_moves_a_nested_references_attributes() {
+    for (released, save) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut s = assy_edited_in_place(released);
+        s.execute("layer.set", &json!({ "name": "TAGS", "newName": "LABELS" })).unwrap();
+        s.execute("refclose", &json!({ "save": save })).unwrap();
+        let own = layers_of(s.doc().unwrap(), "OWN");
+        assert_eq!(own, vec![Some("LABELS".to_string())], "released: {released}, save: {save}");
+    }
+}
+
 #[test]
 fn laydel_counts_a_reference_on_the_layer_once() {
     let mut s = drawing(false);

@@ -142,38 +142,59 @@ fn attrib_on(e: &Entity, a: &Attrib, set: &HashSet<String>, defined: &TagsByBloc
     }
 }
 
+/// Delete the attributes of `e` on one of the `set` layers and return how many.
+fn erase_from(e: &mut Entity, set: &HashSet<String>, defined: &TagsByBlock) -> usize {
+    let keep: Vec<bool> = object_attribs(e).iter().map(|a| !attrib_on(e, a, set, defined)).collect();
+    let Some(attribs) = object_attribs_mut(e) else { return 0 };
+    let before = attribs.len();
+    let mut keep = keep.into_iter();
+    attribs.retain(|_| keep.next().unwrap_or(true));
+    before - attribs.len()
+}
+
 /// Delete the attributes on the `set` layers from the references that stay, wherever
 /// [`for_each_store`] looks for objects, and return how many. With the Block Editor open on the
 /// block `edited`, its objects are in model space, so what is erased from its entry in the block
-/// table, another copy of them, isn't counted.
+/// table, another copy of them, isn't counted. Nor is what an object of a block definition loses
+/// that its copy in an open REFEDIT lost too. The objects REFSET took out of that edit go back into
+/// the block as they are kept there, so they lose theirs as well, uncounted: each has a copy.
 fn erase_attribs(d: &mut Drawing, set: &HashSet<String>, defined: &TagsByBlock, edited: Option<&str>) -> usize {
     let holds = |e: &Entity| object_attribs(e).iter().any(|a| attrib_on(e, a, set, defined));
-    let erase = |store: &mut EntityStore| {
+    // Each object changed, with how many attributes it lost.
+    let erase = |store: &mut EntityStore| -> Vec<(Handle, usize)> {
         let hs: Vec<Handle> = store.iter().filter(|e| holds(e)).map(|e| e.handle).collect();
-        let mut n = 0;
-        for h in hs {
-            store.modify(h, |e| {
-                let keep: Vec<bool> = object_attribs(e).iter().map(|a| !attrib_on(e, a, set, defined)).collect();
-                if let Some(attribs) = object_attribs_mut(e) {
-                    let before = attribs.len();
-                    let mut keep = keep.into_iter();
-                    attribs.retain(|_| keep.next().unwrap_or(true));
-                    n += before - attribs.len();
-                }
-            });
-        }
-        n
+        hs.into_iter()
+            .map(|h| {
+                let mut n = 0;
+                store.modify(h, |e| n = erase_from(e, set, defined));
+                (h, n)
+            })
+            .collect()
     };
-    let mut n = erase(&mut d.model);
-    for layout in &mut d.layouts {
-        n += erase(&mut layout.entities);
+    // The block object each copy of an open REFEDIT stands for, and what the copies lost.
+    let mut copies: HashMap<Handle, Handle> = HashMap::new();
+    if let Some(r) = &mut d.refedit {
+        copies.extend(r.items.iter().filter_map(|i| Some((i.copy, i.source?))).chain(r.ghosts.iter().copied()));
+        for e in &mut r.released {
+            erase_from(e, set, defined);
+        }
+    }
+    let mut lost: HashMap<Handle, usize> = HashMap::new();
+    let mut n = 0;
+    for store in std::iter::once(&mut d.model).chain(d.layouts.iter_mut().map(|l| &mut l.entities)) {
+        for (h, erased) in erase(store) {
+            n += erased;
+            if let Some(source) = copies.get(&h) {
+                lost.insert(*source, erased);
+            }
+        }
     }
     for (key, block) in d.blocks.iter_mut() {
         // Copy-on-write: only definitions that hold such an attribute are touched.
         if block.xref_path.is_none() && block.entities.iter().any(|e| holds(e)) {
             let erased = erase(&mut std::sync::Arc::make_mut(block).entities);
             if edited != Some(key.as_str()) {
-                n += erased;
+                n += erased.into_iter().map(|(h, erased)| erased.saturating_sub(lost.get(&h).copied().unwrap_or(0))).sum::<usize>();
             }
         }
     }

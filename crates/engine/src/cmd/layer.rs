@@ -325,6 +325,10 @@ pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> 
                 repoint(&mut std::sync::Arc::make_mut(block).entities, &old, &nn);
             }
         }
+        // The objects REFSET took out of an open REFEDIT go back into the block as they are kept there.
+        if let Some(r) = &mut d.refedit {
+            r.released.iter_mut().filter(|e| on_layer(e, &old)).for_each(|e| repoint_one(e, &old, &nn));
+        }
         merge::rename_in_viewports(d, &old, &nn);
         let renames = std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]);
         rename_in_states(d, &renames);
@@ -352,10 +356,13 @@ fn on_layer(e: &cadcraft_doc::Entity, name: &str) -> bool {
 fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
     let hs: Vec<_> = store.iter().filter(|e| on_layer(e, old)).map(|e| e.handle).collect();
     for h in hs {
-        store.modify(h, |e| {
-            rename_refs(e, &|sym, n| (sym == Sym::Layer && n.eq_ignore_ascii_case(old)).then(|| new.to_string()));
-        });
+        store.modify(h, |e| repoint_one(e, old, new));
     }
+}
+
+/// [`repoint`] for one object.
+fn repoint_one(e: &mut cadcraft_doc::Entity, old: &str, new: &str) {
+    rename_refs(e, &|sym, n| (sym == Sym::Layer && n.eq_ignore_ascii_case(old)).then(|| new.to_string()));
 }
 
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
