@@ -68,7 +68,7 @@ impl CadApp {
     /// can't be read to tell), and ask. Returns whether it was held.
     pub fn hold_changed_save(&mut self, path: &str, save: Save) -> bool {
         // A file still being written here is not another program's change.
-        self.session.finish_save();
+        self.wait_for_save();
         let Ok(uid) = self.session.state().map(|st| st.uid) else { return false };
         let unchecked = match on_disk(&self.session, path) {
             OnDisk::Same => return false,
