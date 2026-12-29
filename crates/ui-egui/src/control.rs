@@ -359,6 +359,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             crate::menus::activate(app, id);
+            // A restore the item ran applies now, so a prompt still pending (MENUBAR's default) reads the bars as they are.
+            app.sync_bars();
             ok(cmdline_state(app))
         }
         "cmdline.input" => {
