@@ -2,7 +2,7 @@
 //! opened only once the user has seen the whole address and agreed; what the address may be is up
 //! to [`cadcraft_engine::cmd::link_target_of`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cadcraft_engine::cmd::{LinkTarget, go_to_place, link_target_of};
 use craft_ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
@@ -31,7 +31,12 @@ pub(crate) fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result
     if id != ID || !params.is_null() {
         return None;
     }
-    Some(start(app).map(|()| Value::Null))
+    let r = start(app);
+    if let Err(why) = &r {
+        // A menu or a typed name has no other way to say it.
+        app.session.echo(why.clone());
+    }
+    Some(r.map(|()| Value::Null))
 }
 
 fn start(app: &mut CadApp) -> Result<(), String> {
@@ -97,7 +102,9 @@ pub(crate) fn show(app: &mut CadApp, ctx: &egui::Context) {
             app.link.place = (!place.is_empty()).then(|| (path.clone(), place));
             app.open_path(&path);
             // It may have been open already.
-            arrived(app);
+            if !app.opening.paths().iter().any(|p| crate::opening::same_path(p, &path)) {
+                finished(app, &path);
+            }
         }
         (PromptChoice::Alternate, LinkTarget::Page(address) | LinkTarget::Other(address, _)) => ctx.copy_text(address),
         (PromptChoice::Alternate, LinkTarget::Drawing(path, _)) => ctx.copy_text(path.to_string_lossy().into_owned()),
@@ -105,19 +112,20 @@ pub(crate) fn show(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
-/// Shows the place a link asked for, once its drawing is the one on screen.
-pub(crate) fn arrived(app: &mut CadApp) {
-    let Some((path, place)) = &app.link.place else { return };
-    let here = app.session.state().ok().and_then(|s| s.path.as_deref()).is_some_and(|p| crate::opening::same_path(std::path::Path::new(p), path));
-    if here {
-        let place = place.clone();
-        app.link.place = None;
-        if let Err(e) = go_to_place(&mut app.session, &place) {
-            app.session.echo(e.to_string());
-        }
-    } else if !app.opening.busy() {
-        // It didn't open.
-        app.link.place = None;
+/// The read of the drawing at `path` is over. When a link asked for a place in it and it is the
+/// drawing on screen now, the place is shown; when it didn't open, the place is forgotten.
+pub(crate) fn finished(app: &mut CadApp, path: &Path) {
+    let Some((_, place)) = app.link.place.take_if(|(asked, _)| crate::opening::same_path(asked, path)) else { return };
+    let here = app.session.state().ok().and_then(|s| s.path.as_deref()).is_some_and(|p| crate::opening::same_path(Path::new(p), path));
+    if here && let Err(e) = go_to_place(&mut app.session, &place) {
+        app.session.echo(e.to_string());
+    }
+}
+
+impl State {
+    /// The drawings being opened were given up, and a place in one with them.
+    pub(crate) fn cancelled(&mut self) {
+        self.place = None;
     }
 }
 

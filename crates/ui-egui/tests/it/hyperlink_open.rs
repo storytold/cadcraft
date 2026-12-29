@@ -84,6 +84,18 @@ fn a_place_in_the_drawing_is_shown_without_a_question() {
     assert_eq!(h.state().session.space().layout(), Some("Layout1"));
 }
 
+/// What can't be shown is said, from the menu and typed.
+#[test]
+fn a_missing_place_is_reported() {
+    let mut h = window("#Sheet 7");
+    let said = |app: &CadApp| app.session.log.iter().filter(|l| l.contains("Sheet 7")).count();
+    let before = said(h.state());
+    menus::activate(h.state_mut(), "hyperlink.open");
+    assert_eq!(said(h.state()), before + 1);
+    h.state_mut().cmdline("HYPERLINK.OPEN");
+    assert_eq!(said(h.state()), before + 2);
+}
+
 #[test]
 fn the_right_click_menu_offers_it_for_a_link() {
     let h = window("https://example.com");

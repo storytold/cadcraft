@@ -60,9 +60,9 @@ pub fn link_target(link: &Hyperlink, document: Option<&Path>, base: &str) -> Lin
         return page;
     }
     // A relative link starts at the base; the base is the drawing's own word, and no more trusted.
-    let base = base.trim().trim_end_matches(['/', '\\']);
+    let base = base.trim();
     let relative = !url.contains(':') && !url.starts_with(['/', '\\']);
-    let stored = if relative && !base.is_empty() { format!("{base}/{url}") } else { url.to_string() };
+    let stored = if relative && !base.is_empty() { format!("{}/{url}", base.trim_end_matches(['/', '\\'])) } else { url.to_string() };
     if let Some(page) = page(&stored) {
         return page;
     }

@@ -1350,6 +1350,7 @@ impl CadApp {
                 if let Some(uid) = spare {
                     self.close_stand_in(uid);
                 }
+                link_open::finished(self, &path);
                 continue;
             }
             // A recent file that is gone can never be opened again: drop it from the list. A path
@@ -1371,8 +1372,8 @@ impl CadApp {
             if let Some(uid) = spare.filter(|_| read) {
                 self.close_stand_in(uid);
             }
+            link_open::finished(self, &path);
         }
-        link_open::arrived(self);
         self.opening.unattended = false;
         self.forget_stand_in_once_read();
         self.load_pending_lisp();
@@ -1384,6 +1385,7 @@ impl CadApp {
     pub fn cancel_opening(&mut self) -> bool {
         let cancelled = self.opening.cancel_all();
         let Some(first) = cancelled.first() else { return false };
+        self.link.cancelled();
         self.forget_stand_in_once_read();
         let name = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().to_string();
         for p in &cancelled {

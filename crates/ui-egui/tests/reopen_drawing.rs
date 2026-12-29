@@ -170,13 +170,17 @@ fn a_link_to_a_drawing_shows_its_place_there() {
         .with_context_setup(cadcraft_ui_egui::framework::install_headless)
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app: &mut CadApp| app.ui(ui), app);
-    let follow = |w: &mut egui_kittest::Harness<'_, CadApp>| {
+    // Agrees to open the link; the drawing is being read then.
+    let agree = |w: &mut egui_kittest::Harness<'_, CadApp>| {
         w.state_mut().session.active = 0;
         w.state_mut().run("select", json!({ "handles": [h] })).unwrap();
         cadcraft_ui_egui::menus::activate(w.state_mut(), "hyperlink.open");
         w.run_steps(3);
         w.get_by_label("Open").click();
         w.run_steps(3);
+    };
+    let follow = |w: &mut egui_kittest::Harness<'_, CadApp>| {
+        agree(w);
         settle(w.state_mut());
     };
     let site = files.0.join("site.dxf");
@@ -195,4 +199,23 @@ fn a_link_to_a_drawing_shows_its_place_there() {
     assert_eq!((w.state().session.docs.len(), w.state().session.space().layout()), (2, Some("Layout1")));
     w.state_mut().session.active = 0;
     assert_eq!(w.state().session.space().layout(), None, "the drawing the link is in stays as it was");
+
+    // Given up, the link asks for nothing later on.
+    let plain =
+        |w: &egui_kittest::Harness<'_, CadApp>| w.state().session.docs.iter().map(|d| d.space.layout().map(str::to_string)).collect::<Vec<_>>();
+    w.state_mut().session.active = 1;
+    w.state_mut().run("close", json!({})).unwrap();
+    agree(&mut w);
+    assert!(w.state_mut().cancel_opening());
+    open(w.state_mut(), &site);
+    settle(w.state_mut());
+    assert_eq!(plain(&w), [None, None]);
+    // Another drawing read at the same time, and on screen in the end, takes nothing from it.
+    w.state_mut().run("close", json!({})).unwrap();
+    let other = files.drawing("other.dxf");
+    agree(&mut w);
+    open(w.state_mut(), &other);
+    std::thread::sleep(Duration::from_millis(200));
+    settle(w.state_mut());
+    assert_eq!(plain(&w), [None, Some("Layout1".to_string()), None]);
 }
