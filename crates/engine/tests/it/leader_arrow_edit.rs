@@ -120,3 +120,34 @@ fn dimstyle_update_gives_a_leader_the_current_style() {
     assert_eq!(r["updated"], 1, "{r}");
     assert_eq!(size(&s, &h), styled * 4.0);
 }
+
+/// Of two spellings of one variable the last is the one taken: when it is refused, the other,
+/// which was not checked, isn't stored in its place.
+#[test]
+fn dimoverride_with_a_refused_spelling_keeps_a_leaders_override() {
+    let (mut s, h) = with_leader();
+    let kept = size(&s, &h) * 2.0;
+    s.execute("dimoverride", &json!({ "handles": [h], "DIMASZ": kept })).unwrap();
+    let before = leader(&s, &h);
+
+    let r = s.execute("dimoverride", &json!({ "handles": [h], "DIMASZ": -1, "arrowsize": -2 }));
+    assert_eq!(leader(&s, &h), before, "{r:?}");
+    assert!(r.is_err(), "nothing usable was given: {r:?}");
+    // Next to a usable variable, both spellings are reported as not taken.
+    let r = s.execute("dimoverride", &json!({ "handles": [h], "DIMASZ": -1, "arrowsize": -2, "DIMGAP": 1 })).unwrap();
+    assert_eq!(r["ignored"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(size(&s, &h), kept);
+}
+
+/// The same through Properties.
+#[test]
+fn properties_with_a_refused_spelling_keep_a_leaders_override() {
+    let (mut s, h) = with_leader();
+    let kept = size(&s, &h) * 2.0;
+    s.execute("properties.set", &json!({ "handles": [h], "arrowSize": kept })).unwrap();
+    let before = leader(&s, &h);
+
+    let r = s.execute("properties.set", &json!({ "handles": [h], "DIMASZ": -1, "arrowsize": -2 })).unwrap();
+    assert_eq!(leader(&s, &h), before, "{r}");
+    assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["DIMASZ", "arrowsize"])), "{r}");
+}
