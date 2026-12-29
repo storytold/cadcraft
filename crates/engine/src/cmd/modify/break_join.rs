@@ -686,10 +686,15 @@ pub(super) fn retain_current_space(s: &Session, hs: &mut Vec<Handle>) -> Result<
 
 pub(super) fn run_join(s: &mut Session, p: &Value) -> Result<Value> {
     let mut hs = targets(s, p)?;
-    if p.get("handles").is_none_or(Value::is_null) && p.get("handle").is_none_or(Value::is_null) {
-        retain_current_space(s, &mut hs)?;
+    let close = p.get("close").and_then(Value::as_bool) == Some(true);
+    let from_selection = p.get("handles").is_none_or(Value::is_null) && p.get("handle").is_none_or(Value::is_null);
+    if from_selection && retain_current_space(s, &mut hs)? {
+        s.set_selection(hs.clone());
+        if !close && hs.len() < 2 {
+            return Err(EngineError::Other("Select at least two objects to join.".into()));
+        }
     }
-    if p.get("close").and_then(Value::as_bool) == Some(true) {
+    if close {
         let h = crate::cmd::modify2::join_close(s, &hs)?;
         return Ok(json!({ "handle": h.hex() }));
     }
