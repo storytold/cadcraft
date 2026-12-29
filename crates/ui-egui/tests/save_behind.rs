@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{BEHIND_FROM, IoHooks, set_io};
+use cadcraft_engine::cmd::file::{BEHIND_FROM, IoHooks, set_io, set_write_as};
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, Point, Space};
 use cadcraft_engine::geom::Vec3;
 use serde_json::{Value, json};
 
 use cadcraft_ui_egui::closing::Choice;
-use cadcraft_ui_egui::{CadApp, Services, menus};
+use cadcraft_ui_egui::{CadApp, Services, control, menus};
 
 const ORIGINAL: &[u8] = b"original";
 
@@ -38,6 +38,7 @@ impl Case {
     /// what to do.
     fn new(tag: &str, n: usize, layers: &[&str]) -> Self {
         set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write, plot: None });
+        set_write_as(|d, path, _| write(d, path));
         let dir = std::env::temp_dir().join(format!("cadcraft-behind-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -260,4 +261,164 @@ fn a_command_running_meanwhile_goes_on() {
     assert_eq!(c.app.session.docs[0].doc.model.len(), LARGE + 2);
     assert!(c.dirty());
     assert_eq!(c.app.run("qsave", Value::Null), Ok(json!({ "path": c.path.to_string_lossy(), "saving": true })));
+}
+
+/// Save As to `name` beside the drawing's file, as the dialog starts it.
+fn save_as(c: &mut Case, name: &str) -> PathBuf {
+    let to = c.path.with_file_name(name);
+    let path = to.to_string_lossy().into_owned();
+    c.app.services.pick_save = Some(Box::new(move |_| Some(path.clone())));
+    c.app.run("ui.saveas.pick", Value::Null).unwrap();
+    to
+}
+
+#[test]
+fn a_save_as_that_fails_leaves_the_original_alone_also_when_save_was_pressed_meanwhile() {
+    let mut c = Case::new("as-fails", LARGE, &["HOLD", "FAIL"]);
+    let copy = save_as(&mut c, "Copy.dxf");
+    assert!(c.app.session.saving().is_some_and(|(_, p)| p.ends_with("Copy.dxf")));
+    c.draw();
+    c.save();
+    // Now the drawing itself could be written.
+    c.app.session.doc_mut().unwrap().layers.retain(|l| l.name != "FAIL" && l.name != "HOLD");
+    std::fs::write(format!("{}.go", copy.display()), "").unwrap();
+    c.until("over", |a| a.session.saving().is_none());
+    for _ in 0..5 {
+        c.frame();
+    }
+    assert_eq!(c.on_disk().as_bytes(), ORIGINAL, "Plan.dxf keeps what it had");
+    assert!(c.app.session.saving().is_none() && c.dirty() && !copy.exists());
+    assert!(c.status().contains("the disk is full"), "{}", c.status());
+    // Pressed again, it is meant for Plan.dxf.
+    c.save();
+    c.until("saved", |a| !a.session.docs[0].is_dirty());
+    assert_eq!(c.on_disk(), format!("objects {}", LARGE + 1));
+}
+
+#[test]
+fn a_save_as_sees_the_file_another_save_is_about_to_write() {
+    let mut c = Case::new("as-exists", LARGE, &["HOLD"]);
+    let target = save_as(&mut c, "New.dxf");
+    // Another drawing, whose name is typed without the extension, so the file dialog did not ask.
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Point(Point { p: Vec3::ZERO, angle: 0.0 })).unwrap();
+    c.app.session.open_drawing(d, "Other", None);
+    c.app.ui.save_format = cadcraft_ui_egui::SaveFormat::Dxf;
+    let typed = target.with_extension("").to_string_lossy().into_owned();
+    c.app.services.pick_save = Some(Box::new(move |_| Some(typed.clone())));
+    let go = format!("{}.go", target.display());
+    let later = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        std::fs::write(go, "").unwrap();
+    });
+    assert!(!target.exists());
+    let r = c.app.run("ui.saveas.pick", Value::Null);
+    later.join().unwrap();
+    assert!(r.as_ref().is_err_and(|e| e.contains("already exists")), "{r:?}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), format!("objects {LARGE}"));
+}
+
+#[test]
+fn a_typed_save_over_the_control_channel_returns_when_the_file_is_there_or_why_it_is_not() {
+    let call = |c: &mut Case, text: &str| {
+        let (req, _reply) = control::ControlRequest::new("cmdline.input", json!({ "text": text }));
+        match control::handle(&mut c.app, &egui::Context::default(), &req) {
+            control::Outcome::Done(v) => v["result"].clone(),
+            control::Outcome::Screenshot { .. } => Value::Null,
+        }
+    };
+    let mut c = Case::new("typed", LARGE, &[]);
+    let r = call(&mut c, "qsave");
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(c.on_disk(), format!("objects {LARGE}"));
+    assert!(!c.dirty());
+    // With a user's save under way: also what was changed since.
+    c.app.session.execute("layer.new", &json!({ "name": "HOLD" })).unwrap();
+    c.save();
+    c.draw();
+    c.go();
+    call(&mut c, "qsave");
+    assert!(!c.dirty());
+    assert_eq!(c.on_disk(), format!("objects {}", LARGE + 1));
+    // Any other line does not wait.
+    std::fs::remove_file(format!("{}.go", c.path.display())).unwrap();
+    c.draw();
+    c.save();
+    call(&mut c, "point 1,1");
+    assert!(c.app.session.saving().is_some());
+    for (tag, n) in [("typed-fails", LARGE), ("typed-fails-small", 10)] {
+        let mut c = Case::new(tag, n, &["FAIL"]);
+        let r = call(&mut c, "qsave");
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("the disk is full")), "{r}");
+        assert!(c.dirty());
+    }
+}
+
+#[test]
+fn each_drawing_saved_meanwhile_is_saved_when_it_is_the_active_one_again() {
+    let mut c = Case::new("several", LARGE, &["HOLD"]);
+    let other = c.path.with_file_name("Other.dxf");
+    std::fs::write(&other, ORIGINAL).unwrap();
+    c.app.session.open_drawing(Drawing::new_metric(), "Other.dxf", Some(other.to_string_lossy().into_owned()));
+    c.app.session.active = 0;
+    c.save();
+    c.draw();
+    c.save();
+    c.app.session.active = 1;
+    c.draw();
+    c.save();
+    c.go();
+    c.until("the active one saved", |a| !a.session.docs[1].is_dirty());
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "objects 1");
+    assert!(c.dirty());
+    assert!(c.app.session.log.iter().any(|l| l.contains("Plan.dxf has changes made after it was saved")), "{:?}", c.app.session.log);
+    c.app.session.active = 0;
+    c.until("the first one saved", |a| !a.session.docs[0].is_dirty());
+    assert_eq!(c.on_disk(), format!("objects {}", LARGE + 1));
+}
+
+#[test]
+fn closing_one_and_then_all_meanwhile_closes_all() {
+    let mut c = Case::new("close-all", LARGE, &["HOLD"]);
+    c.app.session.open_drawing(Drawing::new_metric(), "Other", None);
+    c.app.session.active = 0;
+    c.save();
+    c.app.request_close(None);
+    c.app.request_close_all();
+    c.go();
+    c.until("closed", |a| a.session.docs.is_empty());
+}
+
+#[test]
+fn a_users_save_is_in_the_history_and_enter_repeats_it() {
+    let mut c = Case::new("history", 10, &[]);
+    c.save();
+    assert!(c.app.session.log.iter().any(|l| l == "Command: QSAVE"));
+    c.draw();
+    assert_eq!(c.app.session.repeat_command(), Some("qsave"));
+    c.app.cmdline("");
+    c.until("saved", |a| !a.session.docs[0].is_dirty());
+}
+
+#[test]
+fn only_a_command_that_reads_a_file_waits_for_the_one_being_written() {
+    let mut c = Case::new("reads", LARGE, &["HOLD"]);
+    let h = c.app.session.doc().unwrap().model.iter().next().unwrap().handle;
+    c.app.session.execute("block", &json!({ "name": "Part", "handles": [h.hex()], "keep": "retain" })).unwrap();
+    c.save();
+    c.app.session.execute("insert", &json!({ "name": "Part", "at": [0, 0] })).unwrap();
+    assert!(c.app.session.saving().is_some(), "the drawing has this block");
+    c.go();
+    let file = c.path.to_string_lossy().into_owned();
+    // There is no reader here, so they fail, but only once the file is the new one.
+    c.app.session.execute("insert", &json!({ "file": file, "name": "Plan", "at": [0, 0] })).unwrap_err();
+    assert!(c.app.session.saving().is_none());
+    assert_ne!(c.on_disk().as_bytes(), ORIGINAL);
+    for (id, p) in [("import", json!({ "path": file })), ("layout.template", json!({ "path": file, "layouts": "*" }))] {
+        c.draw();
+        c.save();
+        assert!(c.app.session.saving().is_some());
+        c.app.session.execute(id, &p).unwrap_err();
+        assert!(c.app.session.saving().is_none(), "{id}");
+    }
 }
