@@ -417,6 +417,7 @@ fn copy_layout(d: &mut Drawing, src: &Drawing, l: &Layout, name: &str, renames: 
     d.layouts.push(Layout {
         name: name.to_string(),
         tab_order,
+        tab_identity: Default::default(),
         page,
         entities,
         view: l.view,

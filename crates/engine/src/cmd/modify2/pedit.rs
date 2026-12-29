@@ -9,6 +9,7 @@ use super::{
     other, pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
 use crate::cmd::modify::Erased;
+use crate::cmd::own_undo::{REFUSED, Watch};
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
 /// following the tangent directions given per vertex (Edit vertex Tangent).
@@ -877,6 +878,12 @@ pub(super) struct PeditM {
     /// The straight polyline a single spline was turned into, so Undo does not write the spline
     /// back over a later edit of that polyline.
     converted: Option<LwPolyline>,
+    /// The polyline as the last input left it: a different one now was edited outside the command.
+    left: Option<std::sync::Arc<Entity>>,
+    /// Steps were given up because of an outside edit.
+    outdated: bool,
+    /// The vertices Decurve would have put back were given up because of an outside edit.
+    lost_original: bool,
     /// Multiple: the polylines being edited, their selection, and the drawing before each option
     /// (with those polylines and their Decurve record) for Undo.
     pub(super) multi: Vec<Handle>,
@@ -889,6 +896,8 @@ pub(super) struct PeditM {
     pub(super) join_type: JoinType,
     /// Multiple: each polyline's vertices before its first Fit or Spline, which Decurve restores.
     pub(super) morig: HashMap<Handle, Vec<PolyVertex>>,
+    /// Multiple: keeps `mundo` from taking back an edit made outside the command.
+    pub(super) mwatch: Watch,
 }
 
 /// A Yes/No answer: Enter is Yes, anything but Y/Yes/N/No is refused so the question is asked again.
@@ -931,6 +940,36 @@ impl PeditM {
         match &e.kind {
             EntityKind::LwPolyline(p) => Some(p.clone()),
             _ => None,
+        }
+    }
+    /// Keep what this input leaves. A polyline that is gone keeps its last state: brought back as
+    /// it was, its steps still fit.
+    fn leave(&mut self, s: &Session) {
+        if let Some(e) = self.h.and_then(|h| s.try_doc()?.entity(h)) {
+            self.left = Some(e.clone());
+        }
+    }
+    /// After an edit of the polyline from outside, the steps and the vertices saved before it no
+    /// longer fit: Undo and Decurve would write them over that edit.
+    fn drop_outdated(&mut self, s: &Session) {
+        let (Some(left), Some(now)) = (&self.left, self.h.and_then(|h| s.try_doc()?.entity(h))) else { return };
+        if left.handle != now.handle || left.kind == now.kind {
+            return;
+        }
+        self.outdated |= !self.history.is_empty();
+        // Undo compares the polyline itself before it puts back a converted spline.
+        self.history.retain(|(k, _)| matches!(k, EntityKind::Spline(_)));
+        self.split_off.clear();
+        self.joined.clear();
+        let vertices = |k: &EntityKind| match k {
+            EntityKind::LwPolyline(p) => Some(p.vertices.clone()),
+            _ => None,
+        };
+        let (was, is) = (vertices(&left.kind), vertices(&now.kind));
+        // Decurve puts back only vertices: after an edit of those it goes back to what that edit left.
+        if was != is {
+            self.lost_original |= self.original.is_some() && self.original != was;
+            self.original = is;
         }
     }
     pub(super) fn snapshot(&mut self, s: &Session) {
@@ -992,6 +1031,7 @@ impl Interactive for PeditM {
                 }
                 _ => {}
             }
+            self.leave(s);
         }
         Ok(Step::Continue)
     }
@@ -1033,6 +1073,23 @@ impl Interactive for PeditM {
             PPhase::VMark => Prompt::new("Enter an option", curves::KW).kw(&["Next", "Previous", "Go", "eXit"]).default("N"),
             PPhase::VTangent => Prompt::new("Specify direction of vertex tangent", Accept::POINT_OR_NUMBER)
                 .base_opt(self.poly(s).and_then(|p| p.vertices.get(self.vertex).map(|v| v.p))),
+        }
+    }
+    fn before_input(&mut self, s: &Session) {
+        self.drop_outdated(s);
+        // Decurve must not write old vertices over a polyline that was edited outside.
+        if let (Some(left), Ok(st)) = (self.mwatch.left(), s.state()) {
+            self.morig.retain(|h, _| left.entity(*h).map(|e| &e.kind) == st.doc.entity(*h).map(|e| &e.kind));
+        }
+        if self.mwatch.enter(s, !self.mundo.is_empty()) {
+            self.mundo.clear();
+        }
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.leave(s);
+        // Holding the drawing makes the next edit copy it: only when there is something to guard.
+        if !self.mundo.is_empty() || !self.morig.is_empty() {
+            self.mwatch.leave(s);
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -1143,6 +1200,9 @@ impl Interactive for PeditM {
                             (Some(mut pl), Some(orig)) => {
                                 pl.vertices = orig.into_iter().map(|v| PolyVertex { bulge: 0.0, ..v }).collect();
                                 set_kind(s, h, EntityKind::LwPolyline(pl))?;
+                                if std::mem::take(&mut self.lost_original) {
+                                    s.echo("The vertices from before this command's edits are not put back: the polyline was changed outside this command.");
+                                }
                             }
                             _ => {
                                 self.history.truncate(before);
@@ -1169,6 +1229,13 @@ impl Interactive for PeditM {
                         {
                             return Err(other("An object that was joined cannot come back, so the Join is kept."));
                         }
+                        // Every step was given up because of an outside edit. A refused input
+                        // changes nothing: the command stays open, the caller is told, and a LISP
+                        // routine asks again instead of going on as if Undo had happened. Constraints
+                        // that wait for an Undo are not tried either.
+                        if at == 0 && self.outdated {
+                            return Err(other(REFUSED));
+                        }
                         self.undo_split(s)?;
                         if let (Some(h), Some((k, links))) = (self.h, self.history.pop()) {
                             let spline = matches!(k, EntityKind::Spline(_));
@@ -1176,6 +1243,8 @@ impl Interactive for PeditM {
                             {
                                 self.history.push((k, links));
                                 s.echo("Nothing to undo.");
+                                // Nothing was undone: the drawing stays as it is, constraints that wait for an Undo too.
+                                return Ok(Step::Continue);
                             } else {
                                 set_kind(s, h, k)?;
                                 crate::assoc::restore_links(s.doc_mut()?, links);
