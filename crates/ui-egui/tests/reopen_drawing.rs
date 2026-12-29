@@ -1,4 +1,5 @@
-//! Reopening a path selects the existing drawing, preserving edits, even across Finder events.
+//! Reopening a path selects the existing drawing, preserving edits, even across Finder events. A
+//! hyperlink to another drawing opens it the same way.
 #![cfg(not(target_arch = "wasm32"))]
 
 use cadcraft_engine::Session;
@@ -150,4 +151,48 @@ fn a_read_finishing_after_the_path_is_opened_keeps_existing_edits() {
     assert_eq!(app.session.state().unwrap().uid, uid);
     assert!(app.session.state().unwrap().is_dirty());
     assert_eq!(app.session.doc().unwrap().entity_count(), 1);
+}
+
+/// The place a link names is shown in the drawing it leads to, once that is read: not in the one
+/// the link is in, and not later on when the file was not there.
+#[test]
+fn a_link_to_a_drawing_shows_its_place_there() {
+    use egui_kittest::kittest::Queryable;
+    let files = Files::new();
+    let plan = files.drawing("plan.dxf");
+    let mut app = app();
+    open(&mut app, &plan);
+    settle(&mut app);
+    app.ui.start_tab = false;
+    let h = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    app.run("hyperlink", json!({ "handles": [h], "url": "site.dxf", "location": "Layout1" })).unwrap();
+    let mut w = egui_kittest::Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(|ui, app: &mut CadApp| app.ui(ui), app);
+    let mut follow = |w: &mut egui_kittest::Harness<'_, CadApp>| {
+        w.state_mut().session.active = 0;
+        w.state_mut().run("select", json!({ "handles": [h] })).unwrap();
+        cadcraft_ui_egui::menus::activate(w.state_mut(), "hyperlink.open");
+        w.run_steps(3);
+        w.get_by_label("Open").click();
+        w.run_steps(3);
+        settle(w.state_mut());
+    };
+    let site = files.0.join("site.dxf");
+    follow(&mut w);
+    assert_eq!(w.state().session.docs.len(), 1, "there is no such file yet");
+    files.drawing("site.dxf");
+    open(w.state_mut(), &site);
+    settle(w.state_mut());
+    assert_eq!((w.state().session.docs.len(), w.state().session.space().layout()), (2, None));
+    // Open already: shown as it is, and its place.
+    follow(&mut w);
+    assert_eq!((w.state().session.docs.len(), w.state().session.space().layout()), (2, Some("Layout1")));
+    w.state_mut().run("close", json!({})).unwrap();
+    assert_eq!(w.state().session.docs.len(), 1);
+    follow(&mut w);
+    assert_eq!((w.state().session.docs.len(), w.state().session.space().layout()), (2, Some("Layout1")));
+    w.state_mut().session.active = 0;
+    assert_eq!(w.state().session.space().layout(), None, "the drawing the link is in stays as it was");
 }

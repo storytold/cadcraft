@@ -73,6 +73,7 @@ pub mod layers;
 pub mod layout_mode;
 pub mod layout_template;
 pub mod laywalkdlg;
+mod link_open;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -389,6 +390,7 @@ pub struct CadApp {
     pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
     launch_lisp: LaunchLisp,
+    link: link_open::State,
     /// The blank drawing standing in for files being read at launch ([`Self::mark_stand_in`]).
     stand_in: Option<stand_in::StandIn>,
     pub integrated_titlebar: bool,
@@ -580,6 +582,7 @@ impl CadApp {
             opening: opening::Opening::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
+            link: link_open::State::default(),
             stand_in: None,
             integrated_titlebar: false,
             title_bar: None,
@@ -1369,6 +1372,7 @@ impl CadApp {
                 self.close_stand_in(uid);
             }
         }
+        link_open::arrived(self);
         self.opening.unattended = false;
         self.forget_stand_in_once_read();
         self.load_pending_lisp();
@@ -1813,6 +1817,7 @@ impl CadApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, ui.ctx());
+        link_open::show(self, ui.ctx());
         dialogs::show(self, ui.ctx());
         palettes::patterns::prompt_picker(self, ui.ctx());
         closing::prompt(self, ui.ctx());
