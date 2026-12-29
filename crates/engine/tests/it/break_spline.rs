@@ -627,3 +627,22 @@ fn a_two_point_piece_of_a_square_root_or_uniform_spline_gives_its_curve_after_a_
         }
     }
 }
+
+#[test]
+fn fit_points_kept_on_a_piece_give_it_to_a_billionth_of_the_spline_at_its_ends_too() {
+    // A straight spline one unit long whose first control point was moved a little off its fit
+    // point: the fit points no longer give the curve by that much, most of it at the start.
+    for off in [0.3e-9, 0.9e-9, 1.2e-9, 1.5e-9, 3.0e-9, 1.0e-8] {
+        let mut sp = Spline::from_fit_points(&[Vec2::ZERO, Vec2::X]);
+        sp.control[0].y = off;
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        let (lo, hi) = sp.domain();
+        let (_, pieces) = split_at(&mut s, h, sp.eval(0.5 * (lo + hi)));
+        for piece in pieces.iter().filter(|p| !p.fit.is_empty()) {
+            let rebuilt = piece.refit(&piece.fit, false);
+            let moved = samples(piece).into_iter().zip(samples(&rebuilt)).map(|(p, q)| p.dist(q)).fold(0.0, f64::max);
+            assert!(moved <= 1e-9, "moved off by {off}: rebuilding from the kept fit points moves the piece by {moved}");
+        }
+    }
+}

@@ -163,12 +163,12 @@ impl Spline {
             return None;
         }
         let ((lo, hi), (from, to)) = (self.domain(), piece.domain());
-        // "The same" on the drawing: by the size of this spline, with room for the rounding of
-        // coordinates far from the origin.
+        // "The same" on the drawing: to a billionth of this spline's size. Far from the origin the
+        // rounding of the coordinates can be more than that, and is then what is asked.
         let frame = Bounds2::from_points(self.control.iter().copied());
         let reach = frame.corners().iter().fold(0.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
-        let tol = 1e-9 * frame.width().max(frame.height()) + 64.0 * f64::EPSILON * reach;
-        if !self.refit(&self.fit, false).follows(self, tol) {
+        let (tol, noise) = (1e-9 * frame.width().max(frame.height()), 64.0 * f64::EPSILON * reach);
+        if !self.refit(&self.fit, false).follows(self, tol, noise) {
             return None;
         }
         // A fit point this near a cut (in parameter) is the cut itself.
@@ -189,14 +189,16 @@ impl Spline {
             ..self.fit_opts
         };
         let piece = Spline { fit, fit_opts: fit_opts.sanitized_keeping_length(), ..piece.clone() };
-        piece.refit(&piece.fit, false).follows(&piece, tol).then_some(piece)
+        piece.refit(&piece.fit, false).follows(&piece, tol, noise).then_some(piece)
     }
 
     /// Whether this non-rational spline and `other` are the same curve run through the same way
-    /// (their domains scaled to each other), to `tol`. On each stretch between knots of either both
-    /// are polynomials, which agree when they do at one more point than their degree.
+    /// (their domains scaled to each other): nowhere further apart than `tol`, or than what `noise`
+    /// at a sample (the rounding of an evaluation) allows where that is more. On each stretch
+    /// between knots of either both are polynomials, which agree when they do at one more point
+    /// than their degree.
     #[expect(clippy::cast_precision_loss, reason = "The sample count is at most MAX_DEGREE + 1, so it is exact as f64.")]
-    fn follows(&self, other: &Spline, tol: f64) -> bool {
+    fn follows(&self, other: &Spline, tol: f64, noise: f64) -> bool {
         let ((a0, a1), (b0, b1)) = (self.domain(), other.domain());
         if !(self.is_valid() && other.is_valid() && a1 > a0 && b1 > b0) {
             return false;
@@ -205,12 +207,17 @@ impl Spline {
         let mut breaks = shares(self, a0, a1);
         breaks.extend(shares(other, b0, b1));
         breaks.sort_by(f64::total_cmp);
-        let n = self.degree.max(other.degree) + 1;
+        // Sampled at both ends of a stretch and evenly between, one point more than the degree `n`.
+        // Their difference, of degree `n` too, is nowhere on the stretch more than 2^n times its
+        // largest there (each Lagrange weight of evenly spaced points is at most a binomial
+        // coefficient), so the samples are held to that share of `tol`.
+        let n = self.degree.max(other.degree);
+        let each = (tol / 2.0_f64.powi(i32::try_from(n).unwrap_or(i32::MAX))).max(noise);
         breaks.windows(2).filter_map(|w| Some((*w.first()?, *w.get(1)?))).filter(|(u, v)| v > u).all(|(u, v)| {
-            (0..n).all(|i| {
-                let at = u + (v - u) * (i as f64 + 0.5) / n as f64;
+            (0..=n).all(|i| {
+                let at = u + (v - u) * i as f64 / n as f64;
                 // Both are valid (above), so no sample walks the knots again to find that out.
-                self.eval_valid(a0 + (a1 - a0) * at, a0, a1).dist(other.eval_valid(b0 + (b1 - b0) * at, b0, b1)) <= tol
+                self.eval_valid(a0 + (a1 - a0) * at, a0, a1).dist(other.eval_valid(b0 + (b1 - b0) * at, b0, b1)) <= each
             })
         })
     }
