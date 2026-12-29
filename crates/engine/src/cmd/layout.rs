@@ -31,6 +31,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("layout.delete", "Delete Layout", run_delete).params("{name}"),
         CommandSpec::new("layout.rename", "Rename Layout", run_rename).params("{from?: current layout, to}"),
         CommandSpec::new("layout.copy", "Copy Layout", run_copy).params("{from, to?}"),
+        CommandSpec::new("layout.copyto", "Copy Layout to Drawing", run_copyto).params(
+            "{name?: layout (default: the current one), to: index of another open drawing (document.list), as?: its name there (default: the same, or `Name (2)` when taken)} → {name, drawing}",
+        ),
         CommandSpec::new("layout.move", "Move Layout", run_move).params("{name, before?: layout name (none: to the end)}"),
         CommandSpec::new("layout.list", "List Layouts", run_list).params("→ [{name, tabOrder, page, viewports}]").noundo(),
         CommandSpec::new("layout.saveas", "Save Layout as Template", saveas::run_saveas)
@@ -352,6 +355,59 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         limits: src.limits,
     });
     Ok(json!({ "name": to }))
+}
+
+/// LAYOUT copied into another open drawing, with the layers, styles and blocks its objects use
+/// that the drawing doesn't have (a name it has keeps its own definition). The active drawing
+/// doesn't change; the other one gets an undo step of its own.
+fn run_copyto(s: &mut Session, p: &Value) -> Result<Value> {
+    let src = s.doc()?.clone();
+    let from = match str_param(p, "name") {
+        Some(n) => layout_name("layout.copyto", &src, n)?,
+        None => match s.layout_space() {
+            Space::Paper(n) => n,
+            Space::Model => return Err(bad("layout.copyto", "`name` is required on the Model tab")),
+        },
+    };
+    let Some(layout) = src.layouts.iter().find(|l| l.name == from) else { return Err(bad("layout.copyto", format!("no layout `{from}`"))) };
+    let to = p
+        .get("to")
+        .and_then(Value::as_u64)
+        .and_then(|i| usize::try_from(i).ok())
+        .ok_or_else(|| bad("layout.copyto", "`to` (a drawing index) is required"))?;
+    if to == s.active {
+        return Err(bad("layout.copyto", "`to` is the active drawing: use layout.copy"));
+    }
+    let Some(target) = s.docs.get_mut(to) else { return Err(bad("layout.copyto", format!("no open drawing {to}"))) };
+    let name = match str_param(p, "as") {
+        Some(n) => check_name("layout.copyto", &target.doc, n, None)?,
+        None if target.doc.layout(&from).is_none() => from.clone(),
+        None => (2..=10_000)
+            .map(|i| format!("{from} ({i})"))
+            .find(|n| target.doc.layout(n).is_none())
+            .ok_or_else(|| bad("layout.copyto", "no free name"))?,
+    };
+    let ents: Vec<Entity> = layout.entities.iter().map(|e| Entity::clone(e)).collect();
+    target.push_undo(crate::Snapshot { label: "Copy Layout".into(), doc: target.doc.clone(), selection: target.selection.clone() });
+    let title = target.title.clone();
+    let d = std::sync::Arc::make_mut(&mut target.doc);
+    let mut store = EntityStore::new();
+    for e in super::clipboard::adopt_from(&src, &ents, d) {
+        store.push(e);
+    }
+    let order = d.layouts.iter().map(|l| l.tab_order).max().unwrap_or(0).saturating_add(1);
+    d.layouts.push(Layout {
+        name: name.clone(),
+        tab_order: order,
+        page: layout.page.clone(),
+        entities: store,
+        view: layout.view,
+        ucs: layout.ucs.clone(),
+        ucs_previous: Vec::new(),
+        limits: layout.limits,
+    });
+    target.revision = target.revision.wrapping_add(1);
+    Ok(json!({ "name": name, "drawing": title, "message": format!("Layout {from} copied to {title} as {name}.") }))
 }
 
 fn run_list(s: &mut Session, _p: &Value) -> Result<Value> {

@@ -493,3 +493,50 @@ fn plot_path_extension_picks_the_format_like_export() {
     assert!(!dir.join("w.png").exists(), "nothing written when `output` and the path disagree");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A layout copied into another open drawing takes the layers and blocks its objects use along;
+/// the drawing it came from stays as it was, and an undo in the other drawing takes the copy back.
+#[test]
+fn a_layout_is_copied_into_another_open_drawing() {
+    let mut s = Session::new();
+    s.execute("layout.new", &json!({"name": "Sheet"})).unwrap();
+    s.execute("layout.set", &json!({"name": "Sheet"})).unwrap();
+    assert_eq!(s.space(), Space::Paper("Sheet".into()));
+    s.execute("line", &json!({"points": [[0, 0], [100, 0]]})).unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let h = d.layout("Sheet").unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle;
+        d.ensure_layer("Frame");
+        d.modify_entity(h, |e| e.common.layer = "Frame".into()).unwrap();
+    }
+    let line_layer = |s: &Session, layout: &str| {
+        s.doc().unwrap().layout(layout).unwrap().entities.iter().find_map(|e| match &e.kind {
+            EntityKind::Line(_) => Some(e.common.layer.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(line_layer(&s, "Sheet").as_deref(), Some("Frame"));
+    let source = s.active;
+    let target = s.new_drawing(true);
+    s.active = source;
+    let before = s.doc().unwrap().clone();
+    let r = s.execute("layout.copyto", &json!({"name": "Sheet", "to": target})).unwrap();
+    assert_eq!(r["name"], "Sheet");
+    assert_eq!(*s.doc().unwrap(), before, "the drawing it came from is unchanged");
+    let t = &s.docs[target].doc;
+    assert_eq!(
+        t.layout("Sheet").and_then(|l| l.entities.iter().find(|e| matches!(e.kind, EntityKind::Line(_)))).map(|e| e.common.layer.clone()).as_deref(),
+        Some("Frame")
+    );
+    assert!(t.layer("Frame").is_some(), "the layer comes along");
+    assert!(s.docs[target].is_dirty());
+    // Again: the name is taken there, so the copy gets another one.
+    let r = s.execute("layout.copyto", &json!({"name": "Sheet", "to": target})).unwrap();
+    assert_eq!(r["name"], "Sheet (2)");
+    assert!(s.execute("layout.copyto", &json!({"name": "Sheet", "to": source})).is_err(), "not into itself");
+    assert!(s.execute("layout.copyto", &json!({"name": "Sheet", "to": 9})).is_err());
+    s.active = target;
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().layout("Sheet (2)").is_none(), "undone in the drawing it went to");
+    assert!(s.doc().unwrap().layout("Sheet").is_some());
+}
