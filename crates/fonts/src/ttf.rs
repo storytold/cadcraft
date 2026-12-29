@@ -1129,6 +1129,31 @@ pub fn set_font_alt(name: &str) {
     changed();
 }
 
+/// The TrueType font FONTALT's font `name` means. It may be the full path of a font file: its file
+/// name is looked up among the fonts CADCraft found, as SHX fonts are, and nothing is read from
+/// the path itself, which a script or an AutoLISP routine can set to any folder.
+pub(crate) fn find_alt(name: &str) -> Option<Face> {
+    let native = std::path::Path::new(name).file_name().and_then(|n| n.to_str());
+    find(name)
+        .or_else(|| native.filter(|&file| file != name).and_then(find))
+        .or_else(|| file_name(name).filter(|&file| Some(file) != native).and_then(find))
+}
+
+/// The file name of `name` when it is a path, of any system.
+fn file_name(name: &str) -> Option<&str> {
+    name.rsplit_once(['/', '\\']).map(|(_, file)| file)
+}
+
+/// The fonts FONTALT names that CADCraft doesn't find, so they replace nothing. Its second name,
+/// after a comma, replaces big fonts, which only an SHX font does.
+pub fn missing_font_alt() -> Vec<String> {
+    let alt = font_alt();
+    let (main, big) = alt.split_once(',').map_or((alt.as_str(), ""), |(main, big)| (main.trim(), big.trim()));
+    let main_found = available(main) || find_alt(main).is_some();
+    let big_found = big.is_empty() || crate::shx::find(big).is_some();
+    [(main, main_found), (big, big_found)].into_iter().filter(|(_, found)| !found).map(|(name, _)| name.to_string()).collect()
+}
+
 /// FONTFALLBACK: fonts tried first for characters a text's font lacks, comma-separated.
 pub fn fallback_fonts() -> String {
     prefs().fallback.join(", ")
@@ -1172,10 +1197,8 @@ fn fallback_shared(c: char) -> Option<Face> {
         let p = prefs();
         (p.fallback.clone(), p.alt.clone())
     };
-    for n in list.iter().chain(std::iter::once(&alt)) {
-        if let Some(f) = find(n).filter(|f| f.has_glyph(c)) {
-            return Some(f);
-        }
+    if let Some(f) = list.iter().filter_map(|n| find(n)).chain(std::iter::once_with(|| find_alt(&alt)).flatten()).find(|f| f.has_glyph(c)) {
+        return Some(f);
     }
     let mut g = lock();
     let i = g.search_fallback(c)?;
