@@ -4,8 +4,9 @@
 //! A dependent symbol `xref|name` becomes `xref$0$name` (the first free number; XBIND uses an
 //! equal definition it meets before that) when bound, or plain `name` with XREF Bind's Insert type
 //! (a host symbol of that name is then used instead). Unnamed blocks such as `*U1` and blocks
-//! named like an xref being bound get free names on collision. Names of nested xrefs
-//! (`xref|nested|name`) bind with every `|` written `$0$`.
+//! named like an xref being bound get free names on collision. Unnamed block numbering skips names
+//! reserved by the same Insert bind. Names of nested xrefs (`xref|nested|name`) bind with every `|`
+//! written `$0$`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -69,16 +70,19 @@ fn unnamed(name: &str) -> bool {
     name.contains('*') || name.contains("$TD_AUDIT_GENERATED_(")
 }
 
-/// A free name like `name` (`*U1`) with another number: neither in `blocks` (the upper-cased names
-/// of the drawing's blocks) nor what another block of the xref named with `prefix` is to be called.
+/// A free name like `name` (`*U1`) with another number. Both the local and xref-prefixed names
+/// must be free of existing blocks and planned destinations, compared with ASCII case folding.
 /// `next` keeps the next number to try for each kind of name.
-fn free_unnamed(name: &str, prefix: &str, blocks: &HashSet<String>, next: &mut HashMap<String, usize>) -> String {
+fn free_unnamed(name: &str, prefix: &str, blocks: &HashSet<String>, planned: &HashSet<String>, next: &mut HashMap<String, usize>) -> String {
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
     let number = next.entry(stem.to_ascii_uppercase()).or_insert(0);
     loop {
         *number += 1;
         let free = format!("{stem}{number}");
-        if [free.clone(), format!("{prefix}{free}")].iter().all(|n| !blocks.contains(&n.to_ascii_uppercase())) {
+        if [free.clone(), format!("{prefix}{free}")].iter().all(|n| {
+            let upper = n.to_ascii_uppercase();
+            !blocks.contains(&upper) && !planned.contains(&upper)
+        }) {
             return free;
         }
     }
@@ -200,10 +204,11 @@ struct ViewportNotes {
 
 pub(super) fn bind(d: &mut Drawing, keys: &[String], insert: bool) -> crate::Result<Vec<String>> {
     let renames = insert.then(|| insert_renames(d, keys)).transpose()?;
+    let planned = renames.iter().flat_map(HashMap::values).map(|name| name.to_ascii_uppercase()).collect();
     let mut notes = Vec::new();
     let mut viewports = ViewportNotes::default();
     for key in keys {
-        notes.extend(bind_one(d, key, renames.as_ref(), &mut viewports)?);
+        notes.extend(bind_one(d, key, renames.as_ref(), &planned, &mut viewports)?);
     }
     let mut own = Vec::new();
     for target in viewports.differed {
@@ -220,7 +225,13 @@ pub(super) fn bind(d: &mut Drawing, keys: &[String], insert: bool) -> crate::Res
 }
 
 /// XREF Bind: xref `key` (loaded) becomes a normal block, its dependent symbols the host's.
-fn bind_one(d: &mut Drawing, key: &str, insert: Option<&HashMap<String, String>>, viewports: &mut ViewportNotes) -> crate::Result<Vec<String>> {
+fn bind_one(
+    d: &mut Drawing,
+    key: &str,
+    insert: Option<&HashMap<String, String>>,
+    planned: &HashSet<String>,
+    viewports: &mut ViewportNotes,
+) -> crate::Result<Vec<String>> {
     let b = d.block(key).ok_or_else(|| bad("-xref", format!("no xref \"{key}\"")))?;
     if b.xref_path.is_none() {
         return Err(bad("-xref", format!("\"{key}\" is not an xref")));
@@ -268,7 +279,7 @@ fn bind_one(d: &mut Drawing, key: &str, insert: Option<&HashMap<String, String>>
             if let Some(set) = blocks.as_ref().filter(|set| set.contains(&new.to_ascii_uppercase()))
                 && unnamed(rest)
             {
-                new = free_unnamed(&new, &prefix, set, &mut next_unnamed);
+                new = free_unnamed(&new, &prefix, set, planned, &mut next_unnamed);
             }
             // Insert type: a host symbol of the bound name is used instead of the xref's.
             let merged = taken_with(d, sym, &new, blocks.as_ref());

@@ -208,3 +208,28 @@ fn insert_keeps_blocks_named_like_any_xref_being_bound() {
     }
     assert_eq!(shown(&reopened), before);
 }
+
+#[test]
+fn insert_keeps_planned_names_free_during_unnamed_block_numbering() {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("xref-insert-planned-names");
+    let path = dir.join("host.dxf");
+    let root = "z$TD_AUDIT_GENERATED_(x)";
+    let unnamed = format!("{root}$0$Part0");
+    std::fs::write(&path, blocks_dxf(&[(&unnamed, 7)])).unwrap();
+    std::fs::write(dir.join("a.dxf"), blocks_dxf(&[(&unnamed, 99)])).unwrap();
+    std::fs::write(dir.join("z.dxf"), blocks_dxf(&[("Part1", 3), ("part1", 4)])).unwrap();
+    let mut s = Session::new();
+    run(&mut s, "open", json!({ "path": path.to_string_lossy() }));
+    run(&mut s, "xattach", json!({ "path": "a.dxf" }));
+    run(&mut s, "xattach", json!({ "name": root, "path": "z.dxf" }));
+    let before = shown(&s);
+    assert_eq!(before, [vec![7.0], vec![99.0], vec![3.0, 4.0]]);
+    run(&mut s, "-xref", json!({ "option": "bind", "names": ["a", root], "exact": true, "insert": true }));
+    assert_eq!(shown(&s), before);
+
+    run(&mut s, "qsave", json!({}));
+    let mut reopened = Session::new();
+    run(&mut reopened, "open", json!({ "path": path }));
+    assert_eq!(shown(&reopened), before);
+}
