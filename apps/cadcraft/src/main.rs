@@ -809,8 +809,8 @@ fn main() -> eframe::Result {
             if vars.disable_updates == Switch::On {
                 app.disable_updates();
             }
-            // Native Wayland answers a clipboard request asynchronously; every other backend in the
-            // next frame (egui-winit).
+            // Native Wayland answers a clipboard request asynchronously; every other backend within
+            // two frames (egui-winit).
             #[cfg(all(unix, not(target_os = "macos")))]
             {
                 use eframe::egui_wgpu::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
