@@ -26,12 +26,18 @@ fn drawn() -> Drawn {
 }
 
 fn draw_part(with_spare: bool) -> Drawn {
+    draw_squares(with_spare, false)
+}
+
+fn draw_squares(with_spare: bool, surrounding: bool) -> Drawn {
     let mut s = Session::new();
     let mut square = |a: f64, b: f64| s.execute("rectang", &json!({ "p1": [a, a], "p2": [b, b] })).unwrap()["handle"].clone();
     let (outer, inner) = (square(0.0, 20.0), square(5.0, 15.0));
+    let surround = surrounding.then(|| square(-10.0, 30.0));
     s.execute("layer.new", &json!({ "name": "Hidden" })).unwrap();
     s.execute("properties.set", &json!({ "handles": [inner], "layer": "Hidden" })).unwrap();
     let mut parts = vec![outer, inner];
+    parts.extend(surround);
     let mut frozen = vec!["Hidden"];
     if with_spare {
         for name in ["Walls", "Spare"] {
@@ -208,6 +214,45 @@ fn merging_the_frozen_layer_with_one_the_hatch_uses_unlinks_it_as_it_is() {
 fn merging_spare_into_walls_keeps_the_outer_fill_linked() {
     let mut d = draw_part(true);
     d.run("laymrg", json!({ "from": "Spare", "to": "Walls" }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0));
+}
+
+fn merge_in_block_editor(surrounding: bool) {
+    let mut d = draw_squares(true, surrounding);
+    d.run("layout.set", json!({ "name": "Model" }));
+    d.run("bedit", json!({ "name": "PART" }));
+    d.run("laymrg", json!({ "from": "Spare", "to": "Walls" }));
+    d.run("bclose", json!({ "save": true }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0));
+    d.run("undo", json!({}));
+    assert_eq!(d.fill(), (0.0, 20.0));
+    d.run("undo", json!({}));
+    assert!(d.s.doc().unwrap().layer("Spare").is_some());
+    d.move_block(50.0);
+    assert_eq!(d.fill(), (50.0, 20.0));
+}
+
+#[test]
+fn merge_in_block_editor_keeps_the_model_hatch_linked() {
+    merge_in_block_editor(false);
+}
+
+#[test]
+fn merge_in_block_editor_does_not_expand_the_fill_to_a_surrounding_square() {
+    merge_in_block_editor(true);
+}
+
+#[test]
+fn merge_rechecks_a_hatch_of_a_nested_reference_in_a_definition() {
+    let mut d = draw_part(true);
+    d.run("layout.set", json!({ "name": "Model" }));
+    d.run("block", json!({ "name": "PAIR", "base": [0, 0], "handles": [d.block.hex(), d.hatch.hex()] }));
+    d.run("laymrg", json!({ "from": "Spare", "to": "Walls" }));
+    d.run("bedit", json!({ "name": "PAIR" }));
+    d.hatch = d.hatches()[0].0;
+    d.block = d.s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle;
     d.move_block(100.0);
     assert_eq!(d.fill(), (100.0, 20.0));
 }

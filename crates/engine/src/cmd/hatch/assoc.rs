@@ -155,14 +155,51 @@ pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, St
 /// out as it is with every layer on and thawed stays too: a layer hidden just now is not the merge's
 /// doing. Returns the messages to show.
 pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut shown: Option<Drawing> = None;
-    for e in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).flat_map(|s| s.iter()) {
-        let EntityKind::Hatch(h) = &e.kind else { continue };
-        let mut kept = traced_without(e);
-        if !h.associative || !kept.iter().any(|l| merged.contains(&l.to_ascii_lowercase())) {
-            continue;
+    let mut notes = Vec::new();
+    if merged.is_empty() {
+        return notes;
+    }
+    let mut shown = None;
+    recheck_spaces(d, merged, &mut shown, &mut notes);
+
+    // A definition's hatches find their sources in that definition. This includes the drawing
+    // waiting in the Block Editor. Reuse the two drawing views across affected definitions.
+    let blocks: Vec<_> = d
+        .blocks
+        .iter()
+        .filter(|(_, b)| b.xref_path.is_none() && !b.name.contains('|') && b.entities.iter().any(|e| merged_hatch(e, merged).is_some()))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if blocks.is_empty() {
+        return notes;
+    }
+    let mut view = d.clone();
+    view.layouts.clear();
+    for name in blocks {
+        let Some(block) = d.blocks.get_mut(&name) else { continue };
+        view.model = block.entities.clone();
+        if let Some(all) = &mut shown {
+            all.layouts.clear();
+            all.model = view.model.clone();
         }
+        if recheck_spaces(&mut view, merged, &mut shown, &mut notes) {
+            Arc::make_mut(block).entities = std::mem::take(&mut view.model);
+        }
+    }
+    notes
+}
+
+fn merged_hatch<'a>(e: &'a Entity, merged: &HashSet<String>) -> Option<(&'a Hatch, Vec<String>)> {
+    let EntityKind::Hatch(h) = &e.kind else { return None };
+    let kept = traced_without(e);
+    (h.associative && kept.iter().any(|l| merged.contains(&l.to_ascii_lowercase()))).then_some((h, kept))
+}
+
+/// Check model space and the layouts. Returns whether any record or link changed.
+fn recheck_spaces(d: &mut Drawing, merged: &HashSet<String>, shown: &mut Option<Drawing>, notes: &mut Vec<String>) -> bool {
+    let mut found = Vec::new();
+    for e in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).flat_map(|s| s.iter()) {
+        let Some((h, mut kept)) = merged_hatch(e, merged) else { continue };
         let loops = sourced(h);
         if traced_layers(d, &loops, &[&kept]).is_some() {
             continue;
@@ -176,7 +213,7 @@ pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<S
         let way = if !kept.is_empty() && fits(&kept) { Some(kept) } else { fits(&[]).then(Vec::new) };
         found.push((e.handle, way));
     }
-    let mut notes = Vec::new();
+    let changed = !found.is_empty();
     for (handle, way) in found {
         if way.is_none() {
             notes.push(unlinked(handle, "is on a layer it was traced without"));
@@ -187,7 +224,7 @@ pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<S
             _ => {}
         });
     }
-    notes
+    changed
 }
 
 /// `d` with every layer on and thawed.
