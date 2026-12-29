@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
-use cadcraft_engine::doc::{Block, Drawing, RawTag, XrefStatus};
+use cadcraft_engine::doc::{Block, Drawing, EntityKind, Handle, RawTag, XrefStatus};
 use serde_json::{Value, json};
 
 /// What `entmake` and `entmod` need, installed by the app: a test can't count on another one.
@@ -849,4 +849,97 @@ fn an_empty_cancelled_or_refused_route_changes_no_value_and_no_undo() {
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(state(&s), before);
     assert_eq!(std::fs::read(&site).unwrap(), file);
+}
+
+/// The drawing has layer `Étage`, and a line whose XDATA spells it `étage`, as a file can hold it.
+fn holds_another_spelling(s: &mut Session) -> Handle {
+    s.doc_mut().unwrap().ensure_layer("Étage");
+    line(s);
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "étage")]).unwrap();
+    h
+}
+
+fn spelled(s: &Session, h: Handle) -> String {
+    s.doc().unwrap().entity(h).unwrap().common.xdata[1].value.clone()
+}
+
+/// Define block `name` of one line, naming `layer` in its XDATA unless `layer` is empty.
+fn put_block(s: &mut Session, name: &str, layer: &str) {
+    line(s);
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    if !layer.is_empty() {
+        s.doc_mut().unwrap().ensure_layer(layer);
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, layer)]).unwrap();
+    }
+    s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": [h.hex()] })).unwrap();
+}
+
+/// Add dimension style `S`, its arrowheads drawn with block `arrow`.
+fn put_dim_style(s: &mut Session, arrow: &str) {
+    let d = s.doc_mut().unwrap();
+    let mut style = d.dim_styles.iter().next().unwrap().clone();
+    style.name = "S".into();
+    style.arrow_block = arrow.into();
+    d.dim_styles.push(style);
+}
+
+#[test]
+fn a_paste_reads_no_names_from_a_block_the_drawing_has() {
+    let mut s = Session::new();
+    put_block(&mut s, "B", "étage");
+    s.execute("insert", &json!({ "name": "B", "at": [0, 0] })).unwrap();
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.execute("copyclip", &json!({ "handles": [h.hex()] })).unwrap();
+    s.execute("new", &json!({})).unwrap();
+    put_block(&mut s, "B", "");
+    let kept = holds_another_spelling(&mut s);
+    s.execute("pasteclip", &json!({})).unwrap();
+    assert_eq!(spelled(&s, kept), "étage");
+}
+
+#[test]
+fn a_paste_reads_no_names_from_the_arrowheads_of_a_dimension_style_the_drawing_has() {
+    let mut s = Session::new();
+    put_block(&mut s, "Tip", "étage");
+    put_dim_style(&mut s, "Tip");
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Dimension(dm) = &mut e.kind {
+                dm.style = "S".into();
+            }
+        })
+        .unwrap();
+    s.execute("copyclip", &json!({ "handles": [h.hex()] })).unwrap();
+    s.execute("new", &json!({})).unwrap();
+    put_dim_style(&mut s, "");
+    let kept = holds_another_spelling(&mut s);
+    s.execute("pasteclip", &json!({})).unwrap();
+    assert!(s.doc().unwrap().block("Tip").is_none(), "the drawing's own style needs no `Tip`");
+    assert_eq!(spelled(&s, kept), "étage");
+}
+
+#[test]
+fn saving_an_edited_xref_leaves_the_spellings_the_file_had() {
+    crate::refedit_xref::hooks();
+    let dir = folder("respell-kept");
+    let mut source = Session::new();
+    holds_another_spelling(&mut source);
+    let site = dir.0.join("site.dxf");
+    std::fs::write(&site, cadcraft_io::write(source.doc().unwrap(), &site).unwrap()).unwrap();
+    let host = dir.0.join("host.dxf");
+    std::fs::write(&host, cadcraft_io::write(&Drawing::new_metric(), &host).unwrap()).unwrap();
+
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    let xref = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": xref })).unwrap();
+    line(&mut s);
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+
+    let back = cadcraft_io::read(&std::fs::read(&site).unwrap(), &site).unwrap();
+    assert_eq!(values(&back, 1003), ["étage"]);
 }

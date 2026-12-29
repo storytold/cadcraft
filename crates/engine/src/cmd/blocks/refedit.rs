@@ -1131,9 +1131,18 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
     let associative: HashSet<Handle> = replaced
         .map(|st| st.iter().filter(|e| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).map(|e| e.handle).collect())
         .unwrap_or_default();
+    // The XDATA layer names each object of the file had: one that stays is not brought in.
+    let had: HashMap<Handle, Vec<String>> = replaced
+        .map(|st| {
+            st.iter()
+                .map(|e| (e.handle, cadcraft_doc::xdata_layer_names(&e.common.xdata).map(str::to_string).collect::<Vec<_>>()))
+                .filter(|(_, names)| !names.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let mut dropped = 0usize;
     let mut added = Vec::new();
-    // The XDATA layer names the edit writes.
+    // The XDATA layer names the edit brings into the file.
     let mut written = Vec::new();
     for e in blk.entities.iter() {
         let mut e = (**e).clone();
@@ -1147,7 +1156,9 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
             super::roomtag::cut(&mut e);
         }
         rename_into_source(&mut e, &prefix, &mut wanted);
-        written.extend(cadcraft_doc::xdata_layer_names(&e.common.xdata).map(str::to_string));
+        let was = had.get(&e.handle);
+        let new = cadcraft_doc::xdata_layer_names(&e.common.xdata).filter(|n| !was.is_some_and(|w| w.iter().any(|x| x == n)));
+        written.extend(new.map(str::to_string));
         if let EntityKind::Dimension(dm) = &mut e.kind {
             dm.assoc.clear();
         }
@@ -1163,7 +1174,10 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
         store.push(e);
     }
     let own_layers = src.layers.len();
+    let own_blocks: HashSet<String> = src.blocks.keys().cloned().collect();
     bring_symbols(nd, src, &prefix, wanted, MAX_SYMBOLS)?;
+    let brought = src.blocks.iter().filter(|(n, _)| !own_blocks.contains(*n)).flat_map(|(_, b)| b.entities.iter());
+    written.extend(brought.flat_map(|e| cadcraft_doc::xdata_layer_names(&e.common.xdata)).map(str::to_string));
     match &x.block {
         None => src.model = store,
         Some(name) => {
@@ -1176,7 +1190,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
         }
     }
     // What XDATA alone names doesn't go beside a layer of the file spelled otherwise.
-    written.extend(crate::cmd::drop_xdata_respellings(src, own_layers, &[]));
+    crate::cmd::drop_xdata_respellings(src, own_layers, &[]);
     crate::cmd::respell_xdata_layers(src, written.iter().map(String::as_str));
     Ok((dropped, added))
 }

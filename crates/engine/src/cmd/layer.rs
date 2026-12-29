@@ -164,14 +164,15 @@ fn note_layers(e: &cadcraft_doc::Entity, set: &mut std::collections::HashSet<Str
 
 /// Of the layers a copy added after the first `before`, take out each one that only XDATA names
 /// and that spells an earlier layer with letters of another case. `coming` are the objects about
-/// to be added. Returns their names, for [`respell_xdata_layers`] once the objects are in.
-pub(crate) fn drop_xdata_respellings(d: &mut cadcraft_doc::Drawing, before: usize, coming: &[cadcraft_doc::Entity]) -> Vec<String> {
+/// to be added. [`respell_xdata_layers`] gives their references the earlier name once the objects
+/// are in.
+pub(crate) fn drop_xdata_respellings(d: &mut cadcraft_doc::Drawing, before: usize, coming: &[cadcraft_doc::Entity]) {
     // Nothing is scanned unless a name is spelled twice. Past the scan's limit a layer that
     // objects are on could look unused, so all stay.
     let mut seen = std::collections::HashSet::new();
     let twice = d.layers.iter().enumerate().any(|(i, l)| !seen.insert(cadcraft_doc::name_key(&l.name)) && i >= before);
     if !twice || !super::blocks::purge::scan_reads_everything(d) {
-        return Vec::new();
+        return;
     }
     let mut on = object_layers(d);
     for e in coming {
@@ -179,16 +180,10 @@ pub(crate) fn drop_xdata_respellings(d: &mut cadcraft_doc::Drawing, before: usiz
     }
     let mut keys: std::collections::HashSet<String> = d.layers.iter().take(before).map(|l| cadcraft_doc::name_key(&l.name)).collect();
     let mut at = 0;
-    let mut dropped = Vec::new();
     d.layers.retain(|l| {
         at += 1;
-        let keep = at <= before || keys.insert(cadcraft_doc::name_key(&l.name)) || on.contains(&l.name.to_ascii_lowercase());
-        if !keep {
-            dropped.push(l.name.clone());
-        }
-        keep
+        at <= before || keys.insert(cadcraft_doc::name_key(&l.name)) || on.contains(&l.name.to_ascii_lowercase())
     });
-    dropped
 }
 
 /// Where no layer is spelled like one of the XDATA layer names `names` (ASCII case aside) but one

@@ -177,6 +177,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
     let own_layers = d.layers.len();
+    let own_objects: HashSet<Handle> = d.foreign.objects.iter().map(|o| o.handle).collect();
     merge_tables(&mut d, src);
     // With `only_needed` the other blocks of the file are not copied at all.
     // A picked associative array keeps its source and replacement blocks: no object names them.
@@ -242,8 +243,9 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &others);
     if only_needed {
-        restore_xdata_layers(&mut d, src);
-        crate::cmd::respell_xdata_layers(&mut d, src.xdata_layers().iter().map(String::as_str));
+        let brought = brought_xdata_layers(&d, &name, &copied, &own_objects);
+        restore_xdata_layers(&mut d, src, &brought);
+        crate::cmd::respell_xdata_layers(&mut d, brought.iter().map(String::as_str));
     }
     *s.doc_mut()? = d;
     if cleared > 0 {
@@ -253,10 +255,20 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     Ok((name, cleared))
 }
 
-/// Put back the source layers XDATA names: the dictionaries copied after the unused layers were
+/// The layer names XDATA brings with the block `name` just defined: on its objects, on those of the
+/// `copied` blocks, and in the kept objects copied along (those not among `own`, which `d` had).
+/// What the file holds besides, or `d` held already, is not brought.
+fn brought_xdata_layers(d: &Drawing, name: &str, copied: &[crate::cmd::merge::CopiedBlock], own: &HashSet<Handle>) -> BTreeSet<String> {
+    let blocks = std::iter::once(name).chain(copied.iter().map(|b| b.to.as_str())).filter_map(|n| d.block(n));
+    let drawn = blocks.flat_map(|b| b.entities.iter()).map(|e| e.common.xdata.as_slice());
+    let kept = d.foreign.objects.iter().filter(|o| !own.contains(&o.handle)).map(|o| o.tags.as_slice());
+    drawn.chain(kept).flat_map(cadcraft_doc::xdata_layer_names).map(str::to_string).collect()
+}
+
+/// Put back the source layers `brought` names: the dictionaries copied after the unused layers were
 /// dropped can name one.
-fn restore_xdata_layers(d: &mut Drawing, src: &Drawing) {
-    let named = d.xdata_layers();
+fn restore_xdata_layers(d: &mut Drawing, src: &Drawing, brought: &BTreeSet<String>) {
+    let named: HashSet<String> = brought.iter().map(|n| n.to_ascii_lowercase()).collect();
     // Each name once, without a scan of a table for each; a layer's whatever the case of its letters.
     let mut have: HashSet<String> = d.layers.iter().map(|l| name_key(&l.name)).collect();
     let mut types: HashSet<String> = d.linetypes.iter().map(|t| t.name.to_ascii_lowercase()).collect();
@@ -930,6 +942,35 @@ mod tests {
             let named: Vec<&str> = kept.chain(drawn.map(|t| t.value.as_str())).collect();
             assert!(!named.is_empty() && named.iter().all(|n| *n == "Étage"), "{named:?}");
         }
+    }
+
+    /// A block the drawing already has is not brought: what the file's definition of it names
+    /// renames nothing here.
+    #[test]
+    fn the_block_library_reads_no_names_from_a_block_the_drawing_has() {
+        let named = |value: &str| {
+            let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+            vec![tag(1001, "DEMOAPP"), tag(1003, value)]
+        };
+        let line = |handle: u64| {
+            let mut e = Entity::new(Handle(handle), reference(0, "Nothing").kind);
+            e.common.xdata = named("étage");
+            e
+        };
+        let mut src = Drawing::new_metric();
+        src.layers.push(cadcraft_doc::Layer { name: "étage".into(), ..Default::default() });
+        let mut kept = Block::new("Kept");
+        kept.entities.push(line(0x70));
+        src.blocks.insert("Kept".into(), Arc::new(kept));
+        src.model.push(reference(0x50, "Kept"));
+        let mut s = Session::new();
+        let d = s.doc_mut().unwrap();
+        d.ensure_layer("Étage");
+        d.blocks.insert("Kept".into(), Arc::new(Block::new("Kept")));
+        let own = d.new_handle();
+        d.model.push(line(own.0));
+        define_from(&mut s, &src, "Part", true, None).unwrap();
+        assert_eq!(s.doc().unwrap().entity(own).unwrap().common.xdata, named("étage"));
     }
 
     /// Block names are case-insensitive, so `*u1` is the file's `*U1` and takes its new name.
