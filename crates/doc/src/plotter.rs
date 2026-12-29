@@ -1,7 +1,7 @@
 //! Plotter configurations: output devices with their paper sizes and printable areas.
 //!
 //! A configuration is a file in our own format (`*.plotter.json`, UTF-8 JSON with a format
-//! marker, see `docs/plotters.md`). It names the output (PDF, PNG or SVG), the paper sizes the
+//! marker, see `docs/plotters.md`). It names the output (PDF, PNG, JPEG or SVG), the paper sizes the
 //! device offers (each with the margins that bound its printable area), the raster resolution
 //! and the default orientation. Binary `.pc3` files are not read.
 
@@ -28,6 +28,8 @@ pub enum PlotOutput {
     #[default]
     Pdf,
     Png,
+    #[serde(alias = "jpeg")]
+    Jpg,
     Svg,
 }
 
@@ -36,14 +38,20 @@ impl PlotOutput {
         match self {
             PlotOutput::Pdf => "pdf",
             PlotOutput::Png => "png",
+            PlotOutput::Jpg => "jpg",
             PlotOutput::Svg => "svg",
         }
     }
-    /// Parse `pdf`, `png` or `svg` (any case).
+    /// Whether the device writes one image of one sheet, not PDF pages.
+    pub fn is_image(self) -> bool {
+        self != PlotOutput::Pdf
+    }
+    /// Parse `pdf`, `png`, `jpg` (or `jpeg`) or `svg` (any case).
     pub fn parse(s: &str) -> Option<PlotOutput> {
         match s.trim().to_ascii_lowercase().as_str() {
             "pdf" => Some(PlotOutput::Pdf),
             "png" => Some(PlotOutput::Png),
+            "jpg" | "jpeg" => Some(PlotOutput::Jpg),
             "svg" => Some(PlotOutput::Svg),
             _ => None,
         }
@@ -113,7 +121,7 @@ pub struct PlotterConfig {
     pub name: String,
     pub description: String,
     pub output: PlotOutput,
-    /// Raster resolution (dots per inch) for PNG output.
+    /// Raster resolution (dots per inch) for PNG and JPEG output.
     pub resolution: u32,
     pub orientation: Orientation,
     /// Name of the paper chosen when a page setup switches to this device.

@@ -1,6 +1,6 @@
 # UI parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-16 · **Change:** minor (plain-text clipboard paste reaches the command line; previously: WIPEOUT closure-aware grips; previously: re-audit of the evidence text against main 41d9b5e95: point entry, tracking, Dynamic Input, grips, scripts, views; percentages not re-measured; previously: distinct polyline midpoint grips) · **Target:** Autodesk AutoCAD 2027 for Mac (26.0)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-24 · **Change:** minor (Adjust Image window for IMAGEADJUST (#3364); previously: plain-text clipboard paste reaches the command line; previously: WIPEOUT closure-aware grips; previously: re-audit of the evidence text against main 41d9b5e95: point entry, tracking, Dynamic Input, grips, scripts, views; percentages not re-measured; previously: distinct polyline midpoint grips) · **Target:** Autodesk AutoCAD 2027 for Mac (26.0)
 
 How CADCraft's interaction compares with AutoCAD's: point entry, object snaps, tracking, dynamic
 input, grips, selection, the command line, chrome and navigation. A drafter's speed in AutoCAD
@@ -95,6 +95,7 @@ percentages below are from 2026-10-11 and were not re-measured. Remaining: **≈
 | Isometric drafting (ISODRAFT, isoplanes F5) | yes | yes (#556): ISODRAFT and the status-bar toggle set SNAPSTYL and the plane; ISOPLANE / F5 / Ctrl+E cycle Left, Top, Right (SNAPISOPAIR); ortho, direct distance entry and the crosshair follow the plane's axes; ELLIPSE Isocircle (radius or Diameter, also for elliptical arcs); Drafting Settings snap style radio. Engine: `snap/iso.rs`, `cmd/settings/iso.rs` |
 | Drafting Settings dialog | yes | yes (`dialogs.rs:36-80`) |
 | Hatch and Gradient / Hatch Edit dialogs | yes | yes (`hatchdlg.rs`): pattern swatches, gradient colours and shapes, origin, pick points or objects, associative, separate, island detection; Hatch Edit adds boundaries from points or closed objects and removes selected loops; opened by HATCH, GRADIENT (HPDLGMODE), HATCHEDIT, right-click or double-clicking a hatch; no Preview or Inherit Properties |
+| Image Adjust dialog | yes | yes (`imagedlg.rs`): the Adjust Image window over the running IMAGEADJUST; sliders and number boxes for brightness, contrast and fade, several images at once (*VARIES*), Reset, the drawing itself as the live preview; opened by IMAGEADJUST, Modify > Object > Image > Adjust, right-click or double-click an image; one undo step |
 
 ## Dynamic input (≈ 45%)
 
@@ -155,7 +156,7 @@ dimensions are edited).
 | UNDO with Mark, Back, BEgin, End, Auto, Control | yes | count only, whole-document snapshots capped at 2,000 (`lib.rs:477`, `edit.rs:56`) |
 | SETVAR for every system variable | ~1,000 sysvars | about 60 session/header variables by name (`sysvars.rs`, counted 2026-10-10); [gaps.md](gaps.md) U10 counts about 150 with the dimension variables; not recounted |
 | Scripts (SCRIPT, `.scr`) | yes | the SCRIPT command runs a `.scr` file (#693); script text via CLI/MCP/control too |
-| Floating/docked command window, transparency, lines of history | yes | floating overlay, or a strip of its own below the drawing (`dockCommandLine`, Options ▸ Display); history lines setting |
+| Floating/docked command window, transparency, lines of history | yes | floating overlay, or a strip of its own below the drawing (`dockCommandLine`, Options ▸ Display); history lines and floating width settings (drag its edges, or `commandLineWidth`) |
 
 ## Chrome and palettes (≈ 45%)
 
@@ -182,8 +183,9 @@ dimensions are edited).
 | Feature | AutoCAD | CADCraft |
 |---|---|---|
 | ZOOM Extents, All, Window, Previous, In/Out, Center, Scale, Object | yes | yes, 50-entry history (`cmd/view.rs:107-149`) |
+| Fit model extents on open | — | Options › Open and Save › Zoom to model extents on open (`ZOOMONOPEN`, #4026). Off by default to keep saved views. Sheet views are preserved. |
 | ZOOM Realtime (drag), Dynamic | yes | yes (`zoom.realtime`, `zoom.dynamic`, `cmd/view.rs`) |
-| Wheel zoom about cursor, ZOOMFACTOR, ZOOMWHEEL | yes | ZOOMFACTOR (3–100, default 60) is the percentage one wheel notch zooms by; ZOOMWHEEL 1 reverses the wheel (#3959) |
+| Wheel zoom about cursor, ZOOMFACTOR, ZOOMWHEEL | yes | ZOOMFACTOR (3–100, default 60) is the percentage one wheel notch zooms by; ZOOMWHEEL 1 reverses the wheel (#3959). Both are profile settings, also set in Options ▸ User Preferences (#4220) |
 | Crosshair size (CURSORSIZE 1–100, Options) | yes; 100 spans the whole drawing area | yes (#951): a share of the drawing area's height; at 100 the arms run out to every edge wherever the cursor is |
 | Middle-drag pan, double-middle-click extents | yes | yes (`canvas.rs:538-583`) |
 | Trackpad two-finger pan, pinch zoom (macOS) | yes | yes (#58) |
@@ -211,6 +213,7 @@ dimensions are edited).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-24 | minor | Adjust Image window over the running IMAGEADJUST, with a live preview in the drawing (#3364) |
 | 2026-12-16 | minor | Plain-text paste is routed to the command line rather than stale copied objects; native macOS paste accelerators are left to winit's clipboard events (explicit drawing menu actions stay unchanged, but those native items no longer display key equivalents); copying objects that cannot be saved as DXF (over 50,000 objects, or a failed DXF write) now puts a local-copy marker on the system clipboard instead of leaving the earlier text there, and another CADCraft window refuses to paste that marker; Unicode, whitespace, hidden overlay, focused fields, oversized payloads and DXF drawing paste covered by regression tests |
 | 2026-10-27 | minor | WIPEOUT grips treat implicit and explicit closure alike; moving the first vertex carries the closing marker, and moving endpoints together keeps both corners editable. Open/closed polyline flags and coincident polyline vertices remain independent (#2256) |
 | 2026-10-26 | minor | Browser host stores bounded, validated panel layout separately from drawing state; malformed or unsupported records retain defaults. Native workspace storage is unchanged. |

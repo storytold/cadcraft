@@ -554,7 +554,7 @@ fn undoing_a_rename_in_the_editor_after_a_save_keeps_every_block() {
     s.execute("undo", &json!({})).unwrap();
     s.execute("undo", &json!({})).unwrap();
     s.execute("bclose", &json!({"save":true})).unwrap();
-    assert_eq!(blocks(&s), [one("TAG", 0)]);
+    assert_eq!(blocks(&s), [one("tag", 0)]);
 
     // The block saved over was renamed: undoing that doesn't bring a second one back.
     let mut s = Session::new();

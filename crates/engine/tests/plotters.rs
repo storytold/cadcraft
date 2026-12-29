@@ -43,7 +43,7 @@ fn plotted(r: Value) -> Value {
 fn manage_devices() {
     let mut s = session();
     let n = names(&mut s);
-    assert_eq!(n[..3], ["CADCraft PDF", "CADCraft PNG", "CADCraft SVG"], "built-in devices first");
+    assert_eq!(n[..4], ["CADCraft PDF", "CADCraft PNG", "CADCraft JPEG", "CADCraft SVG"], "built-in devices first");
     let pdf = s.execute("plottermanager", &json!({"action": "get", "name": "cadcraft pdf"})).unwrap();
     assert!(pdf["builtin"].as_bool().unwrap());
     let papers = pdf["papers"].as_array().unwrap();
@@ -238,6 +238,11 @@ fn plot_uses_the_device() {
     // EXPORTPDF always writes PDF.
     let o = plotted(s.execute("exportpdf", &json!({"layout": "Model", "device": "Sketch PNG"})).unwrap());
     assert_eq!(o["output"], "pdf");
+    // ... also without a device, whatever `output` the call carries.
+    for asked in ["jpg", "png", "svg"] {
+        let o = plotted(s.execute("exportpdf", &json!({"layout": "Model", "output": asked})).unwrap());
+        assert_eq!(o["output"], "pdf", "output {asked}");
+    }
     // A layout plots with its page setup's device and paper.
     s.execute("pagesetup", &json!({"layout": "Layout1", "device": "Sketch PNG", "paper": "A4"})).unwrap();
     let o = plotted(s.execute("plot", &json!({"layout": "Layout1"})).unwrap());

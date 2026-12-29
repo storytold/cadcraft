@@ -27,7 +27,7 @@ use crate::linetype::Layout;
 
 /// Upper bound on the texts and shapes drawn along one run (hostile scales; `apply` caps the
 /// dashes).
-const MAX_TEXTS: usize = 10_000;
+pub(crate) const MAX_TEXTS: usize = 10_000;
 /// Most points all the placed texts and shapes of one polyline hold together (a large shape
 /// repeated many times).
 const MAX_POINTS: usize = 2_000_000;
@@ -46,6 +46,8 @@ struct Element {
     rotation: f64,
     absolute: bool,
     offset: Vec2,
+    /// A native insulation shape fills a complete carrier gap; no partial cells at open ends.
+    gap: Option<f64>,
 }
 
 /// The texts and shapes of `lt` along the polyline `pts`, in the coordinates of `pts`. Empty
@@ -59,9 +61,9 @@ pub fn texts(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: 
 /// distances along it in order.
 pub fn texts_within(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: f64, how: Layout, within: &[(f64, f64)]) -> Vec<Shaped> {
     // Whether distance `s` lies in one of the stretches.
-    let wanted = |s: f64| {
-        let after = within.partition_point(|r| r.0 <= s + 1e-9);
-        after.checked_sub(1).and_then(|i| within.get(i)).is_some_and(|r| s <= r.1 + 1e-9)
+    let wanted = |start: f64, end: f64| {
+        let after = within.partition_point(|r| r.0 <= end + 1e-9);
+        after.checked_sub(1).and_then(|i| within.get(i)).is_some_and(|r| start >= r.0 - 1e-9 && end <= r.1 + 1e-9)
     };
     let mut out = Vec::new();
     if pts.len() < 2 || !lt.pattern.iter().any(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) || e.shape.is_some()) {
@@ -79,6 +81,9 @@ pub fn texts_within(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pa
         return out;
     }
     let mut walk = Walk { pts, i: 0, start: 0.0 };
+    // A second forward walk finds the beginnings of insulation cells. Ordinary complex
+    // linetypes use only their anchor at the end of the element.
+    let mut cell_starts = Walk { pts, i: 0, start: 0.0 };
     let mut points_left = MAX_TEXT_POINTS;
     // From the period before the run's start (a centred or anchored pattern starts before it).
     let mut base = start - total * stretch;
@@ -86,20 +91,75 @@ pub fn texts_within(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pa
     'repeats: while base <= len {
         for el in &elements {
             let s = base + el.at * stretch;
-            if s < 0.0 || !wanted(s) {
+            if s < 0.0 {
                 continue;
             }
-            points = points.saturating_add(point_count(&el.local));
+            let gap = el.gap.map(|g| g * stretch);
+            if let Some(gap) = gap {
+                let start = s - gap;
+                if how == Layout::Open {
+                    // The phase of an open run may put an anchor from the preceding period
+                    // inside the first dash. Its shape would start outside the entity.
+                    let pad = gap * cadcraft_doc::library::SOFT_INSULATION_END_PAD_RATIO;
+                    let eps = (gap * 1e-9).max(1e-9);
+                    if start - pad < -eps || s + pad > len + eps || !wanted(start - pad, s + pad) {
+                        continue;
+                    }
+                } else {
+                    // On a closed run a whole gap may cross the seam. Do not place a second
+                    // shape at the duplicate endpoint, or cross a thick section of a polyline.
+                    // A gap ending at the seam uses the last segment's tangent, not
+                    // the first segment's tangent at the duplicate anchor at zero.
+                    if s <= 1e-9 || s > len + 1e-9 {
+                        continue;
+                    }
+                    let crosses_seam = start < 0.0;
+                    if crosses_seam {
+                        if within.len() != 1 || !within.first().is_some_and(|r| r.0 <= 0.0 && r.1 >= len) {
+                            continue;
+                        }
+                    } else if !wanted(start, s) {
+                        continue;
+                    }
+                }
+            } else if !wanted(s, s) {
+                continue;
+            }
+            // One extra point can connect a rigid insulation cell on a bent run.
+            let extra = usize::from(gap.is_some());
+            points = points.saturating_add(point_count(&el.local)).saturating_add(extra);
             if s > len + 1e-9 || out.len() >= MAX_TEXTS || points > MAX_POINTS {
                 break 'repeats;
             }
-            let Some(left) = points_left.checked_sub(el.points) else { break 'repeats };
+            let Some(left) = points_left.checked_sub(el.points.saturating_add(extra)) else { break 'repeats };
             points_left = left;
             let Some((p, dir)) = walk.at(s) else { break 'repeats };
-            let origin = p + dir * el.offset.x + dir.perp() * el.offset.y;
+            let origin = p + dir * gap.map_or(el.offset.x, |g| -g) + dir.perp() * el.offset.y;
             let rot = if el.absolute { el.rotation } else { dir.angle() + el.rotation };
             let mut sh = el.local.clone();
-            sh.map(|q| origin + q.rotate(rot));
+            // Closed runs stretch their dash pattern to an integral period count. Match the
+            // filled gap horizontally, without changing the insulation's specified height.
+            let x_scale = if gap.is_some() { stretch } else { 1.0 };
+            sh.map(|q| origin + Vec2::new(q.x * x_scale, q.y).rotate(rot));
+            // A rigid SHX cell ends on the run at s, but on a curve its beginning (one
+            // tangent-vector gap back) need not be on the run. Connect it to the actual
+            // beginning of the carrier gap, without distorting the rounded shape. The
+            // preceding cell (or open end tail) ends at that same point. The one gap across
+            // a closed seam has its own walk, so the ordinary walk remains increasing.
+            if let Some(gap) = gap {
+                let at = s - gap;
+                let join = if at < 0.0 && matches!(how, Layout::Closed { .. }) {
+                    Walk { pts, i: 0, start: 0.0 }.at((at + len).clamp(0.0, len))
+                } else {
+                    cell_starts.at(at.clamp(0.0, len))
+                };
+                if let Some((join, _)) = join
+                    && let Some(stroke) = sh.strokes.first_mut()
+                    && stroke.first().is_some_and(|p| p.dist(join) > (gap * 1e-9).max(1e-9))
+                {
+                    stroke.insert(0, join);
+                }
+            }
             out.push(sh);
         }
         base += total * stretch;
@@ -116,7 +176,11 @@ fn point_count(s: &Shaped) -> usize {
 fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, scale: f64) -> Option<Shaped> {
     let number = el.shape.filter(|n| *n != 0)?;
     let style = el.style.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    let file = d.text_style(style).map_or_else(|| style.to_string(), |ts| ts.font.clone());
+    let file = if cadcraft_doc::library::is_soft_insulation_gap(el) {
+        style.to_string()
+    } else {
+        d.text_style(style).map_or_else(|| style.to_string(), |ts| ts.font.clone())
+    };
     let font = cadcraft_fonts::shx::find(&file)?;
     let glyph = font.glyph(number, false)?;
     let k = if el.scale.is_finite() && el.scale > 0.0 { el.scale } else { 1.0 } * scale / font.units_per_height();
@@ -137,6 +201,11 @@ fn elements(d: &Drawing, lt: &Linetype, scale: f64) -> Vec<Element> {
         if el.text.is_none()
             && let Some(local) = shape(d, el, scale)
         {
+            let gap = -el.length * scale;
+            let gap = (cadcraft_doc::library::is_soft_insulation(lt)
+                && cadcraft_doc::library::is_soft_insulation_gap(el)
+                && (local.width - gap).abs() <= gap * 1e-9)
+                .then_some(gap);
             out.push(Element {
                 at,
                 points: point_count(&local),
@@ -144,6 +213,7 @@ fn elements(d: &Drawing, lt: &Linetype, scale: f64) -> Vec<Element> {
                 rotation: finite(el.rotation),
                 absolute: el.absolute,
                 offset: Vec2::new(finite(el.offset.x), finite(el.offset.y)) * scale,
+                gap,
             });
             continue;
         }
@@ -178,6 +248,7 @@ fn elements(d: &Drawing, lt: &Linetype, scale: f64) -> Vec<Element> {
             rotation: finite(el.rotation),
             absolute: el.absolute,
             offset: Vec2::new(finite(el.offset.x), finite(el.offset.y)) * scale,
+            gap: None,
         });
     }
     out
@@ -268,6 +339,45 @@ mod tests {
         assert!(points <= MAX_TEXT_POINTS, "{points}");
     }
 
+    #[test]
+    fn soft_insulation_cells_join_on_open_and_closed_curves() {
+        let d = Drawing::new_metric();
+        let lt = cadcraft_doc::library::standard_linetypes_for(&d).into_iter().find(cadcraft_doc::library::is_soft_insulation).unwrap();
+        for (sweep, how) in [(std::f64::consts::FRAC_PI_2, Layout::Open), (std::f64::consts::TAU, Layout::Closed { anchor: 10.0 })] {
+            let mut pts: Vec<_> = (0..=128)
+                .map(|i| {
+                    let angle = sweep * f64::from(i) / 128.0;
+                    Vec2::new(angle.cos(), angle.sin()) * 100.0
+                })
+                .collect();
+            if matches!(how, Layout::Closed { .. }) {
+                pts[128] = pts[0];
+            }
+            let cells = texts(&d, &pts, &lt, 1.0, 0.0, how);
+            assert!(cells.len() > 1);
+            let ends: Vec<_> = cells
+                .iter()
+                .map(|cell| {
+                    assert_eq!(cell.strokes.len(), 1);
+                    let stroke = &cell.strokes[0];
+                    (stroke[0], *stroke.last().unwrap())
+                })
+                .collect();
+            for pair in ends.windows(2) {
+                assert!(pair[0].1.dist(pair[1].0) < 1e-6, "{pair:?}");
+            }
+            if matches!(how, Layout::Closed { .. }) {
+                assert!(ends.last().unwrap().1.dist(ends[0].0) < 1e-6);
+            } else {
+                let len = pts.windows(2).map(|w| w[0].dist(w[1])).sum();
+                let (margin, _) = crate::linetype::phase(len, &lt, 1.0, 0.0, how).unwrap();
+                let mut walk = Walk { pts: &pts, i: 0, start: 0.0 };
+                assert!(walk.at(margin).unwrap().0.dist(ends[0].0) < 1e-6);
+                assert!(walk.at(len - margin).unwrap().0.dist(ends.last().unwrap().1) < 1e-6);
+            }
+        }
+    }
+
     /// A shape file written for this test: shape 130 a 2 x 2 box with its pen ending at x = 2.
     fn register_shapes() {
         let src = "*130,7,BOX\n1,020,024,028,02C,2,020,0\n";
@@ -283,6 +393,44 @@ mod tests {
                 DashElement { shape: Some(130), style: Some(style.into()), scale: 0.1, ..DashElement::dash(-0.2) },
                 DashElement::dash(-0.25),
             ],
+        }
+    }
+
+    #[test]
+    fn soft_insulation_fills_only_complete_gaps_at_every_scale() {
+        let d = Drawing::new_metric();
+        let lt = cadcraft_doc::library::standard_linetypes_for(&d).into_iter().find(|l| l.name == "SOFT_INSULATION_100").unwrap();
+        for scale in [0.5, 1.0, 1.4, 2.0] {
+            let period = lt.pattern_length() * scale;
+            for repeats in [1.0, 1.25, 1.9, 2.0, 20.7, 100.4] {
+                let len = period * repeats;
+                let end = Vec2::new(len, 0.0);
+                let shapes = texts(&d, &[Vec2::ZERO, end], &lt, scale, 0.0, Layout::Open);
+                let expected = (repeats - 2.0 * cadcraft_doc::library::SOFT_INSULATION_END_PAD_RATIO + 1e-9).floor().max(0.0) as usize;
+                assert_eq!(shapes.len(), expected, "scale {scale}, repeats {repeats}");
+                for pair in shapes.windows(2) {
+                    let end = pair[0].strokes[0].last().unwrap();
+                    let start = pair[1].strokes[0][0];
+                    assert!((*end - start).len() < 1e-7, "a seam between cells");
+                }
+                for sh in &shapes {
+                    let b = cadcraft_geom::Bounds2::from_points(sh.strokes.iter().flatten().copied());
+                    assert!(b.min.x >= -1e-7 && b.max.x <= len + 1e-7, "{b:?}");
+                    assert!((b.height() - 100.0 * scale).abs() < 1e-7, "{b:?}");
+                    let expected_width = -lt.pattern[1].length * scale * (1.0 + 2.0 * cadcraft_doc::library::SOFT_INSULATION_END_PAD_RATIO);
+                    assert!((b.width() - expected_width).abs() < 1e-7, "{b:?}");
+                }
+            }
+        }
+        let period = lt.pattern_length();
+        let end = Vec2::new(0.0, 7.8 * period);
+        let start = Vec2::ZERO;
+        let shapes = texts(&d, &[end, start], &lt, 1.0, 0.0, Layout::Open);
+        assert_eq!(shapes.len(), 7);
+        for sh in &shapes {
+            let b = cadcraft_geom::Bounds2::from_points(sh.strokes.iter().flatten().copied());
+            assert!(b.min.y >= -1e-7 && b.max.y <= end.y + 1e-7);
+            assert!((b.width() - 100.0).abs() < 1e-7);
         }
     }
 
