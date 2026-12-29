@@ -1121,6 +1121,49 @@ fn a_chain_with_slightly_turning_joins_has_an_offset() {
     assert!(chain(0.3).offset(1.0, 1e-2).is_none());
 }
 
+/// A closed chain of four cubics round a circle of radius 10, a chain's triple knots at the joins
+/// (and where it starts), the curves at each join differing in direction by `turn`.
+fn closed_chain(turn: f64) -> Spline {
+    let kappa = 0.552_284_749_8 * 10.0;
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let at = |j: u32| Vec2::from_angle(f64::from(j) * quarter) * 10.0;
+    // The direction of travel at join `j`, turned by `by`.
+    let turned = |j: u32, by: f64| Vec2::from_angle(f64::from(j) * quarter + quarter + by);
+    let mut control = vec![at(0)];
+    for j in 0..4 {
+        control.push(at(j) + turned(j, turn / 2.0) * kappa);
+        control.push(at(j + 1) - turned(j + 1, -turn / 2.0) * kappa);
+        control.push(at(j + 1));
+    }
+    let mut s = Spline::from_control(control, 3);
+    s.knots = std::iter::once(0).chain((0..=4).flat_map(|k| [k; 3])).chain(std::iter::once(4)).map(f64::from).collect();
+    s.closed = true;
+    s
+}
+
+/// A closed chain whose joins, and start, turn a little has a closed offset that follows the
+/// exact parallel curve, while one with a corner has none.
+#[test]
+fn a_closed_chain_with_slightly_turning_joins_has_a_closed_offset() {
+    let s = closed_chain(0.002);
+    assert!(s.is_valid());
+    for (d, r) in [(1.0, 9.0), (-1.0, 11.0)] {
+        let copy = s.offset(d, 1e-2).unwrap_or_else(|| panic!("no offset by {d}"));
+        assert!(copy.closed && copy.is_valid());
+        let (lo, hi) = copy.domain();
+        assert!(copy.eval(lo).near(copy.eval(hi), 1e-9));
+        let drawn = copy.tessellate(1e-6);
+        let worst = (0..400)
+            .map(|i| {
+                let p = Vec2::from_angle((f64::from(i) + 0.5) * crate::TAU / 400.0) * r;
+                drawn.windows(2).map(|w| crate::Line::new(w[0], w[1]).dist(p)).fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 3e-2, "{worst} off, {d} from the chain");
+    }
+    assert!(closed_chain(0.3).offset(1.0, 1e-2).is_none());
+}
+
 #[test]
 fn a_spline_with_no_smooth_offset_has_none() {
     let v = Vec2::new;

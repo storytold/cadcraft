@@ -1,6 +1,6 @@
 //! A spline that is a chain of Béziers (an imported SVG path: every join a knot three times over)
 //! keeps its curves under OFFSET, even where its joins turn a little because the file's numbers
-//! are rounded, and under SPLINEDIT Close.
+//! are rounded, and under SPLINEDIT Close and Open.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
@@ -41,6 +41,16 @@ fn distance_to(drawn: &[Vec2], p: Vec2) -> f64 {
     drawn.windows(2).map(|w| Line::new(w[0], w[1]).dist(p)).fold(f64::INFINITY, f64::min)
 }
 
+/// Whether `copy` still passes along all of `source` over `source`'s own range.
+fn follows(copy: &Spline, source: &Spline) {
+    let drawn = drawn(copy);
+    let (lo, hi) = source.domain();
+    for i in 0..=90 {
+        let p = source.eval(lo + (hi - lo) * f64::from(i) / 90.0);
+        assert!(distance_to(&drawn, p) < 1e-4, "the curves moved near {p:?}");
+    }
+}
+
 #[test]
 fn offset_of_a_long_chain_with_slightly_turning_joins_follows_the_exact_curve() {
     let source = chain(100, 0.002);
@@ -61,6 +71,35 @@ fn offset_of_a_long_chain_with_slightly_turning_joins_follows_the_exact_curve() 
 }
 
 #[test]
+fn offset_of_a_closed_chain_with_slightly_turning_joins_follows_the_exact_curve() {
+    // Eight cubics round a circle of radius 10, joins turning 0.002, the start as well.
+    let step = std::f64::consts::FRAC_PI_4;
+    // The handle length for an eighth of a turn: 4/3·tan(θ/4)·r.
+    let handle = 4.0 / 3.0 * (step / 4.0).tan() * 10.0;
+    let at = |j: u32| Vec2::from_angle(f64::from(j) * step) * 10.0;
+    let turned = |j: u32, by: f64| Vec2::from_angle(f64::from(j) * step + std::f64::consts::FRAC_PI_2 + by);
+    let mut control = vec![at(0)];
+    for j in 0..8 {
+        control.push(at(j) + turned(j, 0.001) * handle);
+        control.push(at(j + 1) - turned(j + 1, -0.001) * handle);
+        control.push(at(j + 1));
+    }
+    let mut source = Spline::from_control(control, 3);
+    source.knots = std::iter::once(0).chain((0..=8).flat_map(|k| [k; 3])).chain(std::iter::once(8)).map(f64::from).collect();
+    source.closed = true;
+    assert!(source.is_valid());
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(source)).unwrap();
+    s.execute("offset", &json!({ "handle": h.hex(), "distance": 1.0, "side": [0.0, 0.0] })).unwrap();
+    let copy = last_spline(&s);
+    assert!(copy.closed);
+    let copy = drawn(&copy);
+    let worst =
+        (0..400).map(|i| distance_to(&copy, Vec2::from_angle((f64::from(i) + 0.5) * std::f64::consts::TAU / 400.0) * 9.0)).fold(0.0, f64::max);
+    assert!(worst < 0.05, "{worst} off the exact parallel curve");
+}
+
+#[test]
 fn close_keeps_the_curves_of_a_chain_and_adds_a_line_back() {
     let source = chain(3, 0.0);
     let mut s = Session::new();
@@ -68,14 +107,9 @@ fn close_keeps_the_curves_of_a_chain_and_adds_a_line_back() {
     s.execute("splinedit", &json!({ "handle": h.hex(), "option": "close" })).unwrap();
     let closed = last_spline(&s);
     assert!(closed.closed && closed.is_valid());
-    let drawn = drawn(&closed);
-    let (lo, hi) = source.domain();
-    for i in 0..=90 {
-        let p = source.eval(lo + (hi - lo) * f64::from(i) / 90.0);
-        assert!(distance_to(&drawn, p) < 1e-4, "the curves moved near {p:?}");
-    }
+    follows(&closed, &source);
     // The line back runs from the end of the chain to its start.
-    assert!(distance_to(&drawn, Vec2::new(45.0, 0.0)) < 1e-4);
+    assert!(distance_to(&drawn(&closed), Vec2::new(45.0, 0.0)) < 1e-4);
     let (clo, chi) = closed.domain();
     assert!(closed.eval(clo).near(closed.eval(chi), 1e-9));
 }
@@ -91,4 +125,38 @@ fn close_of_a_chain_whose_ends_meet_only_closes_it() {
     let closed = last_spline(&s);
     assert!(closed.closed);
     assert_eq!((closed.knots, closed.control), (source.knots, source.control));
+}
+
+#[test]
+fn open_keeps_the_curves_of_a_closed_chain() {
+    let source = chain(3, 0.0);
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(source.clone())).unwrap();
+    s.execute("splinedit", &json!({ "handle": h.hex(), "option": "close" })).unwrap();
+    s.execute("splinedit", &json!({ "handle": h.hex(), "option": "open" })).unwrap();
+    let open = last_spline(&s);
+    assert!(!open.closed && open.is_valid());
+    follows(&open, &source);
+}
+
+/// Without clamped knots the first and last control points are not on the curve: Close joins
+/// the curve's own ends, as it does for any other spline.
+#[test]
+fn close_of_a_spline_with_unclamped_knots_joins_the_ends_of_the_curve() {
+    let v = Vec2::new;
+    let source = Spline {
+        degree: 2,
+        knots: (0..7).map(f64::from).collect(),
+        control: vec![v(0.0, 0.0), v(2.0, 4.0), v(6.0, 2.0), v(8.0, 0.0)],
+        ..Spline::default()
+    };
+    assert!(source.is_valid());
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(source.clone())).unwrap();
+    s.execute("splinedit", &json!({ "handle": h.hex(), "option": "close" })).unwrap();
+    let closed = last_spline(&s);
+    assert!(closed.closed && closed.is_valid());
+    let (lo, hi) = closed.domain();
+    assert!(closed.eval(lo).near(closed.eval(hi), 1e-9), "{:?} and {:?}", closed.eval(lo), closed.eval(hi));
+    follows(&closed, &source);
 }

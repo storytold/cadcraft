@@ -35,7 +35,8 @@ impl Spline {
     /// as at the joins of a chain of Béziers) it is cut there, each smooth piece is offset to
     /// within half of `tol`, and the copies are joined where their ends are no more than `tol`
     /// apart: the copy then follows the parallel curve within `tol` all along. A turn that leaves
-    /// a wider gap is a corner.
+    /// a wider gap is a corner. A closed spline that turns at a knot or where it starts is cut the
+    /// same way, and its copy closes where its ends meet.
     ///
     /// `None` where no smooth spline follows the parallel curve: this one has a corner or stops,
     /// or bends more sharply than `d` on that side, so that the parallel curve turns back. Also with more knots than a fit takes points.
@@ -47,7 +48,8 @@ impl Spline {
         let ts = self.span_knots(lo, hi)?;
         let inner = ts.get(1..ts.len() - 1).unwrap_or(&[]);
         let cuts: Vec<f64> = inner.iter().copied().filter(|t| self.turns(t - EPS * (hi - lo), *t)).collect();
-        if cuts.is_empty() || self.closed {
+        // A closed spline may also turn where it starts.
+        if cuts.is_empty() && !(self.closed && self.turns(hi, lo)) {
             return self.offset_smooth(d, tol);
         }
         let bounds: Vec<f64> = std::iter::once(lo).chain(cuts).chain(std::iter::once(hi)).collect();
@@ -64,7 +66,19 @@ impl Spline {
                 }
             });
         }
-        copy
+        let mut copy = copy?;
+        if self.closed {
+            // The ends of the copy meet at the midpoint between them, as at any other join.
+            let (first, last) = (*copy.control.first()?, *copy.control.last()?);
+            if first.dist(last) > tol {
+                return None;
+            }
+            let mid = first.mid(last);
+            *copy.control.first_mut()? = mid;
+            *copy.control.last_mut()? = mid;
+            copy.closed = true;
+        }
+        copy.is_valid().then_some(copy)
     }
 
     /// The knots inside the domain, without near repeats, ending with `hi`; `None` when there are
@@ -83,7 +97,8 @@ impl Spline {
         a.dot(b) < 0.0 || a.cross(b).abs() > CORNER
     }
 
-    /// [`Spline::offset`] of a spline that does not turn at any of its knots.
+    /// [`Spline::offset`] of a spline that does not turn at any of its knots (nor, when closed,
+    /// where it starts).
     fn offset_smooth(&self, d: f64, tol: f64) -> Option<Spline> {
         let (lo, hi) = self.domain();
         if !(self.is_valid() && hi > lo && (hi - lo).is_finite() && d.is_finite() && tol > 0.0 && tol.is_finite()) {
