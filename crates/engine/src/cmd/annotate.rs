@@ -24,11 +24,15 @@ mod radial;
 
 use angular::{AngularM, ArcLenM, run_angular, run_arclen};
 pub(super) use common::segment_at;
-use common::{DimText, add_dim, assoc_enabled, circle_at, dim, radial_of};
-use edit::{DimSpaceM, OverrideM, dims_of, run_dimspace, run_dimtedit, run_disassociate, run_override, run_reassociate, run_tedit, run_update};
+use common::{DimText, assoc_enabled, circle_at, dim, radial_of};
+pub(super) use edit::forget_text_inside;
+use edit::{
+    DimSpaceM, OverrideM, dims_of, home_text_inside, run_dimspace, run_dimtedit, run_disassociate, run_override, run_reassociate, run_tedit,
+    run_update,
+};
 use linear::{ChainM, LinearM, MAX_CHAIN, OrdinateM, run_aligned, run_baseline, run_continue, run_linear, run_ordinate};
 use mleader::{MLeaderM, run_leader, run_mleader};
-use qleader::{QLeaderM, run_qleader};
+use qleader::{QLeaderM, run_qleader, run_qleader_settings};
 use radial::{RadialM, run_diameter, run_radius};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -97,11 +101,14 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(leader::LeaderM::default()))),
         CommandSpec::new("qleader", "Quick Leader", run_qleader)
             .alias(&["le"])
-            .params("{points: [[x,y], [x,y], [x,y]?] (2 or 3), width?: text width (default 0), text?: lines split at \\n}")
-            .interactive(|_| Ok(Box::new(QLeaderM::default()))),
+            .params("{points: [[x,y]...] (2 up to Number of Points in qleader.settings, 3 by default), width?: text width (default 0), text?: lines split at \\n} (multiline text or none, whatever the annotation type and reuse settings)")
+            .interactive(|s| Ok(Box::new(QLeaderM::new(s)))),
+        CommandSpec::new("qleader.settings", "Leader Settings", run_qleader_settings).params(
+            "{annotation?: mtext|copy|tolerance|block|none, promptWidth?, leftJustify?, reuse?: none|next|current, leader?: straight|spline, arrowhead?: name|null, maxPoints?: 2..64|noLimit, firstAngle?, secondAngle?: degrees (0 = any), attachLeft?, attachRight?: topOfTopLine|middleOfTopLine|middleOfText|middleOfBottomLine|bottomOfBottomLine, underline?, reused?: false forgets the annotation kept for reuse}",
+        ),
         CommandSpec::new("dimstyle.update", "Update", run_update)
             .menu(&["Dimension", "Update"])
-            .params("{handles?}")
+            .params("{handles?} → {updated, locked: dimensions left as they are (on a locked layer, or outside the working set of a reference edited in place), message?}")
             .interactive(|_| Ok(Box::new(SelectRun::new("dimstyle.update", "DIMSTYLE")))),
         CommandSpec::new("dimoverride", "Override", run_override)
             .menu(&["Dimension", "Override"])
@@ -115,11 +122,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimreassociate", "Reassociate Dimensions", run_reassociate)
             .menu(&["Dimension", "Reassociate Dimensions"])
             .alias(&["dre"])
-            .params("{handles?} (dimensions; attaches their definition points to the objects under them)")
+            .params("{handles?} (dimensions; attaches their definition points to the objects under them) → {dimensions, associated, points, locked: dimensions left as they are, message}")
             .interactive(|_| Ok(Box::new(SelectRun::new("dimreassociate", "DIMREASSOCIATE")))),
         CommandSpec::new("dimdisassociate", "Disassociate Dimensions", run_disassociate)
             .alias(&["dda"])
-            .params("{handles?}")
+            .params("{handles?} → {disassociated, locked: dimensions left as they are, message}")
             .interactive(|_| Ok(Box::new(SelectRun::new("dimdisassociate", "DIMDISASSOCIATE")))),
         CommandSpec::new("dimtedit.home", "Home", |s, p| run_tedit(s, p, "home")).menu(&["Dimension", "Align Text", "Home"]).params("{handles?}"),
         CommandSpec::new("dimtedit.angle", "Angle", |s, p| run_tedit(s, p, "angle"))
@@ -133,11 +140,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimtedit.right", "Right", |s, p| run_tedit(s, p, "right")).menu(&["Dimension", "Align Text", "Right"]).params("{handles?}"),
         CommandSpec::new("dimtedit", "Dimension Text Edit", run_dimtedit)
             .alias(&["dimted"])
-            .params("{handles?, at?: [x,y], mode?: home|angle|left|center|right, angle?}")
+            .params("{handles?, at?: [x,y], mode?: home|angle|left|center|right, angle?} → {changed, locked: dimensions left as they are (on a locked layer, or outside the working set of a reference edited in place), message?}")
             .interactive(|_| Ok(Box::new(tedit::TEditM::default()))),
         CommandSpec::new("dimspace", "Dimension Space", run_dimspace)
             .menu(&["Dimension", "Dimension Space"])
-            .params("{base: hex, handles: [hex], spacing?: number (default DIMDLI)}")
+            .params("{base: hex, handles: [hex], spacing?: number (default DIMDLI)} → {spaced, locked: dimensions left where they are (on a locked layer, or outside the working set of a reference edited in place), message?}")
             .interactive(|_| Ok(Box::new(DimSpaceM::default()))),
     ]
     .into_iter()

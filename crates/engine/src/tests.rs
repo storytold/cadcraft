@@ -310,6 +310,240 @@ fn move_with_pickfirst_and_window_selection() {
     assert!(g[1].near(Vec2::new(5.0, 5.0), 1e-9));
 }
 
+/// #832: a crossing window drawn with no command running, then STRETCH, stretches like
+/// STRETCH's own crossing window: only the vertices inside move. An object then added by a
+/// pick moves whole, and a selection made by picks alone moves whole.
+#[test]
+fn stretch_uses_a_pickfirst_crossing_window() {
+    let rect = |s: &mut Session| {
+        s.cmdline("PLINE 0,0 10,0 10,5 0,5 C").unwrap();
+        s.doc().unwrap().model.last().unwrap().handle
+    };
+    let verts = |s: &Session, h: Handle| -> Vec<(f64, f64)> {
+        match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::LwPolyline(p) => p.vertices.iter().map(|v| (v.p.x, v.p.y)).collect(),
+            _ => panic!(),
+        }
+    };
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 1000.0);
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    let a = rect(&mut s);
+    s.execute("circle", &json!({"center": [30, 0], "radius": 1})).unwrap();
+    let c = s.doc().unwrap().model.last().unwrap().handle;
+    // Right to left over the rectangle's right side: a crossing window.
+    s.idle_click(Vec2::new(12.0, 6.0), false).unwrap();
+    s.idle_click(Vec2::new(8.0, -1.0), false).unwrap();
+    assert_eq!(s.selection(), vec![a]);
+    // The circle joins by a pick.
+    s.idle_click(Vec2::new(31.0, 0.0), false).unwrap();
+    assert_eq!(s.selection(), vec![a, c]);
+    s.cmdline("STRETCH").unwrap();
+    s.cmdline("0,0").unwrap();
+    s.cmdline("5,0").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(verts(&s, a), [(0.0, 0.0), (15.0, 0.0), (15.0, 5.0), (0.0, 5.0)]);
+    match &s.doc().unwrap().entity(c).unwrap().kind {
+        EntityKind::Circle(ci) => assert!((ci.center.x - 35.0).abs() < 1e-9, "the picked circle moves whole"),
+        _ => panic!(),
+    }
+
+    // Picked, not windowed: moves whole.
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 1000.0);
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    let b = rect(&mut s);
+    s.idle_click(Vec2::new(10.0, 2.0), false).unwrap();
+    assert_eq!(s.selection(), vec![b]);
+    s.cmdline("STRETCH").unwrap();
+    s.cmdline("0,0").unwrap();
+    s.cmdline("5,0").unwrap();
+    assert_eq!(verts(&s, b), [(5.0, 0.0), (15.0, 0.0), (15.0, 5.0), (5.0, 5.0)]);
+}
+
+/// A crossing window that brings a whole group (PICKSTYLE 1) stretches only what it hit: the
+/// group's other members move whole.
+#[test]
+fn stretch_moves_a_windowed_groups_other_members_whole() {
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 1000.0);
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    s.cmdline("PLINE 0,0 10,0 10,5 0,5 C").unwrap();
+    let a = s.doc().unwrap().model.last().unwrap().handle;
+    s.execute("circle", &json!({"center": [30, 0], "radius": 1})).unwrap();
+    let c = s.doc().unwrap().model.last().unwrap().handle;
+    s.execute("group", &json!({ "name": "G", "handles": [a.hex(), c.hex()] })).unwrap();
+    s.idle_click(Vec2::new(12.0, 6.0), false).unwrap();
+    s.idle_click(Vec2::new(8.0, -1.0), false).unwrap();
+    assert_eq!(s.selection().len(), 2, "the window brings the whole group");
+    s.cmdline("STRETCH").unwrap();
+    s.cmdline("0,0").unwrap();
+    s.cmdline("5,0").unwrap();
+    match &s.doc().unwrap().entity(a).unwrap().kind {
+        EntityKind::LwPolyline(p) => {
+            let xs: Vec<f64> = p.vertices.iter().map(|v| v.p.x).collect();
+            assert_eq!(xs, [0.0, 15.0, 15.0, 0.0], "the windowed side stretches");
+        }
+        _ => panic!(),
+    }
+    match &s.doc().unwrap().entity(c).unwrap().kind {
+        EntityKind::Circle(ci) => assert!((ci.center.x - 35.0).abs() < 1e-9, "the group's other member moves whole"),
+        _ => panic!(),
+    }
+}
+
+/// #832: with a pickfirst selection made by several windows, each object stretches only by the
+/// windows that selected it: a window over part of an object it did not select leaves that
+/// object's vertices alone.
+#[test]
+fn stretch_moves_an_objects_vertices_only_by_its_own_windows() {
+    let verts = |s: &Session, h: Handle| -> Vec<(f64, f64)> {
+        match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::LwPolyline(p) => p.vertices.iter().map(|v| (v.p.x, v.p.y)).collect(),
+            _ => panic!(),
+        }
+    };
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 1000.0);
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(15.0, 2.5), height: 40.0, twist: 0.0 });
+    s.cmdline("PLINE 0,0 10,0 10,5 0,5 C").unwrap();
+    let a = s.doc().unwrap().model.last().unwrap().handle;
+    s.cmdline("PLINE 20,0 30,0 30,5 20,5 C").unwrap();
+    let b = s.doc().unwrap().model.last().unwrap().handle;
+    // Right to left over the first rectangle's left side: a crossing window selects it.
+    s.idle_click(Vec2::new(2.0, 6.0), false).unwrap();
+    s.idle_click(Vec2::new(-2.0, -1.0), false).unwrap();
+    assert_eq!(s.selection(), vec![a]);
+    // Left to right around the second rectangle and the first one's right side: a window
+    // selects only what it encloses (the second rectangle).
+    s.idle_click(Vec2::new(5.0, -1.0), false).unwrap();
+    s.idle_click(Vec2::new(31.0, 6.0), false).unwrap();
+    assert_eq!(s.selection(), vec![a, b]);
+    s.cmdline("STRETCH").unwrap();
+    s.cmdline("0,0").unwrap();
+    s.cmdline("5,0").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(verts(&s, a), [(5.0, 0.0), (10.0, 0.0), (10.0, 5.0), (5.0, 5.0)], "only its own window's vertices");
+    assert_eq!(verts(&s, b), [(25.0, 0.0), (35.0, 0.0), (35.0, 5.0), (25.0, 5.0)]);
+}
+
+/// An object picked first keeps moving whole when a later crossing window also takes it in,
+/// as in STRETCH's own selection; after a grip edit the windows no longer apply and STRETCH asks
+/// for objects again.
+#[test]
+fn a_pick_beats_a_later_window_and_an_edit_drops_the_windows() {
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 1000.0);
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    s.cmdline("LINE 0,0 10,0").unwrap();
+    s.cmdline("").unwrap();
+    let l = s.doc().unwrap().model.last().unwrap().handle;
+    s.idle_click(Vec2::new(5.0, 0.0), false).unwrap();
+    assert_eq!(s.selection(), vec![l]);
+    // A crossing window over the line's right end.
+    s.idle_click(Vec2::new(12.0, 1.0), false).unwrap();
+    s.idle_click(Vec2::new(8.0, -1.0), false).unwrap();
+    s.cmdline("STRETCH").unwrap();
+    s.cmdline("0,0").unwrap();
+    s.cmdline("0,3").unwrap();
+    match &s.doc().unwrap().entity(l).unwrap().kind {
+        EntityKind::Line(ln) => assert!(ln.a.y == 3.0 && ln.b.y == 3.0, "the picked line moves whole: {ln:?}"),
+        _ => panic!(),
+    }
+
+    s.set_selection(Vec::new());
+    s.idle_click(Vec2::new(12.0, 4.0), false).unwrap();
+    s.idle_click(Vec2::new(8.0, 2.0), false).unwrap();
+    assert_eq!(s.selection(), vec![l]);
+    assert!(s.selection_windows().is_some_and(|w| w.len() == 1));
+    s.grip_edit(l, 1, Vec2::new(20.0, 3.0), crate::grips::GripMode::Stretch).unwrap();
+    assert_eq!(s.selection_windows(), None, "the drawing changed after the window");
+    s.cmdline("STRETCH").unwrap();
+    assert!(s.prompt_text().contains("Select objects"), "{}", s.prompt_text());
+}
+
+/// An object a window selected still takes a new window after a grip edit left the old ones
+/// behind: STRETCH stretches it by the new window instead of moving it whole.
+#[test]
+fn a_new_window_stretches_a_window_selected_object_after_a_grip_edit() {
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 1000.0);
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    s.cmdline("LINE 0,0 10,0").unwrap();
+    s.cmdline("").unwrap();
+    let l = s.doc().unwrap().model.last().unwrap().handle;
+    // A crossing window over the line's right end, then that end moved by its grip.
+    s.idle_click(Vec2::new(12.0, 1.0), false).unwrap();
+    s.idle_click(Vec2::new(8.0, -1.0), false).unwrap();
+    let end = s.grips_of(l).unwrap().iter().position(|g| *g == Vec2::new(10.0, 0.0)).unwrap();
+    s.grip_edit(l, end, Vec2::new(10.0, 1.0), crate::grips::GripMode::Stretch).unwrap();
+    assert_eq!(s.selection_windows(), None);
+    assert_eq!(s.selection(), vec![l]);
+    // A new crossing window over its left end.
+    s.idle_click(Vec2::new(1.0, 2.0), false).unwrap();
+    s.idle_click(Vec2::new(-1.0, -1.0), false).unwrap();
+    assert_eq!(s.selection_windows().map(|w| w.len()), Some(1));
+    s.cmdline("STRETCH").unwrap();
+    s.cmdline("0,0").unwrap();
+    s.cmdline("0,3").unwrap();
+    match &s.doc().unwrap().entity(l).unwrap().kind {
+        EntityKind::Line(ln) => assert!(ln.a.xy() == Vec2::new(0.0, 3.0) && ln.b.xy() == Vec2::new(10.0, 1.0), "only the left end stretches: {ln:?}"),
+        _ => panic!(),
+    }
+}
+
+/// The Block Editor starts and ends with nothing selected, and with no selection windows left
+/// over to stretch by.
+#[test]
+fn the_block_editor_forgets_the_selection_windows() {
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 1000.0);
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    let l = s.execute("line", &json!({ "points": [[20, 0], [22, 0]] })).unwrap()["handles"][0].clone();
+    s.execute("block", &json!({ "name": "B", "base": [20, 0], "handles": [l] })).unwrap();
+    s.cmdline("PLINE 0,0 10,0 10,5 0,5 C").unwrap();
+    s.idle_click(Vec2::new(12.0, 6.0), false).unwrap();
+    s.idle_click(Vec2::new(8.0, -1.0), false).unwrap();
+    assert!(s.selection_windows().is_some_and(|w| w.len() == 1));
+    s.execute("bedit", &json!({ "name": "B" })).unwrap();
+    assert_eq!(s.selection_windows(), Some(Vec::new()), "entering the Block Editor");
+    s.state_mut()
+        .unwrap()
+        .selection_windows
+        .push((crate::select::SelectArea::Box(cadcraft_geom::Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0))), Vec::new()));
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_eq!(s.selection_windows(), Some(Vec::new()), "leaving it");
+}
+
+/// UNDO forgets the windows of the selection it drops: an object picked afterwards stretches
+/// whole, not by a window from before the UNDO.
+#[test]
+fn undo_forgets_the_selection_windows() {
+    let mut s = Session::new();
+    s.viewport_px = (1000.0, 1000.0);
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    s.cmdline("PLINE 0,0 10,0 10,5 0,5 C").unwrap();
+    let a = s.doc().unwrap().model.last().unwrap().handle;
+    s.execute("circle", &json!({"center": [30, 0], "radius": 1})).unwrap();
+    s.idle_click(Vec2::new(12.0, 6.0), false).unwrap();
+    s.idle_click(Vec2::new(8.0, -1.0), false).unwrap();
+    assert_eq!(s.selection(), vec![a]);
+    s.undo().unwrap();
+    assert_eq!(s.selection_windows(), Some(Vec::new()));
+    s.idle_click(Vec2::new(10.0, 2.0), false).unwrap();
+    assert_eq!(s.selection(), vec![a]);
+    s.cmdline("STRETCH").unwrap();
+    s.cmdline("0,0").unwrap();
+    s.cmdline("5,0").unwrap();
+    match &s.doc().unwrap().entity(a).unwrap().kind {
+        EntityKind::LwPolyline(p) => {
+            let v: Vec<(f64, f64)> = p.vertices.iter().map(|v| (v.p.x, v.p.y)).collect();
+            assert_eq!(v, [(5.0, 0.0), (15.0, 0.0), (15.0, 5.0), (5.0, 5.0)], "a picked object moves whole");
+        }
+        _ => panic!(),
+    }
+}
+
 #[test]
 fn erase_all_and_selection_keywords() {
     let mut s = Session::new();
@@ -1133,6 +1367,26 @@ fn cancel_keeps_partial_line_as_one_undo() {
 }
 
 #[test]
+fn an_edit_in_another_drawing_does_not_take_the_running_command() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap();
+    s.cmdline("line 0,0 10,0").unwrap();
+    assert!(s.running.is_some());
+    s.docs.push(DocState::new(cadcraft_doc::Drawing::new_metric(), "other", None));
+    s.active = 1;
+    s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    assert_eq!(s.docs[1].undo.len(), 1, "only the line drawn in this drawing");
+    assert!(s.docs[1].undo[0].doc.model.is_empty(), "not the first drawing's circle");
+    assert!(s.running.as_ref().unwrap().before.model.iter().any(|e| e.kind.type_name() == "Circle"));
+    s.cancel();
+    assert!(s.running.is_none());
+    assert!(s.docs[1].undo.iter().all(|snap| snap.doc.model.iter().all(|e| e.kind.type_name() != "Circle")));
+    s.active = 0;
+    assert_eq!(s.undo().unwrap().as_deref(), Some("Line"));
+    assert_eq!(kinds(&s), vec!["Circle"]);
+}
+
+#[test]
 fn every_interactive_command_starts_and_cancels() {
     for c in command_specs().iter().filter(|c| c.interactive.is_some()) {
         let mut s = Session::new();
@@ -1237,6 +1491,35 @@ fn area_of_hatch_excludes_island() {
     let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(_) = &e.kind { Some(e.handle) } else { None }).unwrap();
     let r = s.execute("area", &json!({"handle": h.hex()})).unwrap();
     assert!((r["area"].as_f64().unwrap() - 68.0).abs() < 1e-6);
+}
+
+/// #4350: loops that share an edge, or part of one, are added or subtracted by what they enclose.
+#[test]
+fn area_of_hatch_whose_loops_share_an_edge() {
+    let square = [[0, 0], [10, 0], [10, 10], [0, 10]];
+    let cases = [
+        ("island on the top edge", square, [[2, 10], [8, 10], [8, 8], [2, 8]], 88.0),
+        ("the outer loop starts on the shared edge", [[10, 10], [0, 10], [0, 0], [10, 0]], [[2, 10], [8, 10], [8, 8], [2, 8]], 88.0),
+        ("a rectangle beside the bottom edge", square, [[2, 0], [8, 0], [8, -3], [2, -3]], 118.0),
+        ("two parallelograms side by side", [[0, 0], [10, 1], [10, 11], [0, 10]], [[0, 0], [10, 1], [10, -2], [0, -3]], 130.0),
+    ];
+    for (name, a, b, want) in cases {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({"p1": [0, 0], "p2": [1, 1]})).unwrap();
+        s.execute("hatch", &json!({"points": [[0.5, 0.5]], "pattern": "SOLID"})).unwrap();
+        let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(_) = &e.kind { Some(e.handle) } else { None }).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::Hatch(hatch) = &mut e.kind else { panic!("not a hatch") };
+                let drawn = hatch.loops[0].clone();
+                let vertices = |l: [[i32; 2]; 4]| l.map(|[x, y]| cadcraft_geom::PolyVertex::new(Vec2::new(f64::from(x), f64::from(y)))).to_vec();
+                hatch.loops = [a, b].map(|l| cadcraft_doc::HatchLoop { vertices: vertices(l), ..drawn.clone() }).to_vec();
+            })
+            .unwrap();
+        let r = s.execute("area", &json!({"handle": h.hex()})).unwrap();
+        assert!((r["area"].as_f64().unwrap() - want).abs() < 1e-9, "{name}: {}", r["area"]);
+    }
 }
 
 #[test]
@@ -1804,6 +2087,212 @@ fn typed_ltscale_asks_for_the_scale() {
 }
 
 #[test]
+fn typed_limits_asks_for_the_corners() {
+    // Issue #3181: typing LIMITS failed with "'min' ([x, y]) is required" instead of asking.
+    let mut s = Session::new();
+    s.cmdline("limits").unwrap();
+    assert!(s.prompt_text().contains("Specify lower left corner or [ON/OFF] <0.0000,0.0000>"), "{}", s.prompt_text());
+    // Text that is not a point is refused and asked again.
+    s.cmdline("abc").unwrap();
+    assert!(s.prompt_text().contains("Specify lower left corner"), "{}", s.prompt_text());
+    s.cmdline("-10,-5").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner <12.0000,9.0000>"), "{}", s.prompt_text());
+    s.cmdline("100,50").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((-10.0, -5.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((100.0, 50.0)));
+    // Enter keeps each corner; the defaults show the current limits.
+    s.cmdline("limits").unwrap();
+    assert!(s.prompt_text().contains("<-10.0000,-5.0000>"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("<100.0000,50.0000>"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((-10.0, -5.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((100.0, 50.0)));
+    // Both corners on one line, as in a script.
+    s.cmdline("limits 0,0 420,297").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+}
+
+#[test]
+fn typed_limits_enter_sets_the_last_point_and_ortho_does_not_flatten_the_corner() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    // Enter accepts the lower left corner, and it becomes the last point, so a relative upper
+    // corner resolves from it rather than from whatever was last picked.
+    s.last_point = Vec2::new(200.0, 200.0);
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner"), "{}", s.prompt_text());
+    assert_eq!(s.last_point, Vec2::new(0.0, 0.0));
+    s.cmdline("@10,10").unwrap();
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((10.0, 10.0)));
+    // ORTHOMODE does not bend a distance typed at the opposite corner onto an axis: the upper
+    // corner stays off the lower corner's horizontal and vertical.
+    s.settings.orthomode = true;
+    s.cursor = Vec2::new(10.0, 10.0);
+    s.cmdline("limits 0,0").unwrap();
+    s.cmdline("10").unwrap();
+    assert!(s.current_prompt().is_none());
+    let max = s.doc().unwrap().header.point("LIMMAX").unwrap();
+    assert!(max.x > 1e-6 && max.y > 1e-6, "the corner was flattened: {max:?}");
+}
+
+#[test]
+fn typed_limits_default_is_shown_in_the_ucs_and_enter_resets_the_last_z() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    // A typed Z on an earlier point is not carried onto a corner Enter accepts.
+    s.cmdline("limits").unwrap();
+    s.cmdline("0,0,7").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(s.last_point3().z, 0.0, "Enter kept the Z of an earlier typed point");
+    // The rubber band runs from the lower left corner to the cursor.
+    let band = s.preview(Vec2::new(30.0, 40.0));
+    assert!(!band.is_empty(), "no rubber band from the lower left corner");
+    s.cmdline("").unwrap();
+    assert!(s.preview(Vec2::new(30.0, 40.0)).is_empty());
+    // In a moved UCS, typing the shown default gives the stored corner back.
+    s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+    s.cmdline("limits").unwrap();
+    let text = s.prompt_text();
+    let shown = text.split('<').nth(1).and_then(|t| t.split('>').next()).unwrap().to_string();
+    s.cmdline(&shown).unwrap();
+    s.cmdline("").unwrap();
+    let min = s.doc().unwrap().header.point("LIMMIN").unwrap();
+    assert!(min.x.abs() < 1e-9 && min.y.abs() < 1e-9, "retyping the default {shown} moved the corner to {min:?}");
+}
+
+#[test]
+fn typed_limits_keeping_both_corners_keeps_a_pending_redo() {
+    // A missing or non-finite stored corner is still written when Enter keeps it.
+    let mut s = Session::new();
+    s.doc_mut().unwrap().header.set("LIMMAX", cadcraft_doc::HVal::Point(cadcraft_geom::Vec3::new(f64::NAN, 9.0, 0.0)));
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    let max = s.doc().unwrap().header.point("LIMMAX").unwrap();
+    assert!(max.x.is_finite() && max.y.is_finite(), "the invalid corner was not repaired: {max:?}");
+    // Keeping both valid corners changes nothing, so it does not clear the Redo of an undone line.
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    assert!(kinds(&s).is_empty());
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(kinds(&s), vec!["Line"], "LIMITS with both corners kept cleared the pending Redo");
+    // A stored corner with a non-zero Z still keeps the pending Redo when Enter keeps both corners.
+    s.execute("undo", &json!({})).unwrap();
+    s.doc_mut().unwrap().header.set("LIMMIN", cadcraft_doc::HVal::Point(cadcraft_geom::Vec3::new(0.0, 0.0, 5.0)));
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(kinds(&s), vec!["Line"], "LIMITS with a stored non-zero Z cleared the pending Redo");
+}
+
+#[test]
+fn a_non_finite_point_never_becomes_the_last_point() {
+    // Every point used to be stored as the last point before the running command judged it, so a
+    // non-finite point still answered a later `@` with itself, for the rest of the session.
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    s.last_point = Vec2::new(1.0, 2.0);
+    s.cmdline("limits").unwrap();
+    s.input(Input::Point(Vec2::new(f64::INFINITY, 0.0))).unwrap();
+    assert!(s.prompt_text().contains("Specify lower left corner"), "the point was refused: {}", s.prompt_text());
+    assert_eq!(s.last_point, Vec2::new(1.0, 2.0), "a refused point must not become the last point");
+    // `@` alone answers with the last point the command took, which is still a point.
+    s.cmdline("@").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner"), "{}", s.prompt_text());
+}
+
+#[test]
+fn a_limits_corner_stored_as_non_finite_reads_as_the_default() {
+    // A file may store $LIMMIN as a non-finite number: Enter must not keep it as the last point.
+    let mut s = Session::new();
+    s.doc_mut().unwrap().header.set("LIMMIN", cadcraft_doc::HVal::Point(cadcraft_geom::Vec3::new(f64::INFINITY, 0.0, 0.0)));
+    s.cmdline("limits").unwrap();
+    assert!(s.prompt_text().contains("Specify lower left corner or [ON/OFF] <0.0000,0.0000>"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert_eq!(s.last_point, Vec2::ZERO);
+    assert!(s.prompt_text().contains("Specify upper right corner <12.0000,9.0000>"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((12.0, 9.0)));
+}
+
+#[test]
+fn typed_limits_in_paper_space_leaves_model_limits_alone() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    assert!(s.space().is_paper());
+    let err = s.cmdline("limits 1,1 2,2").unwrap_err().to_string();
+    assert!(err.contains("sheet") && err.contains("Model space"), "{err}");
+    assert!(s.current_prompt().is_none());
+    let err = s.cmdline("limits").unwrap_err().to_string();
+    assert!(err.contains("sheet") && err.contains("Model space"), "{err}");
+    assert!(s.current_prompt().is_none());
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+}
+
+#[test]
+fn limits_on_off_in_a_script_leaves_limits_alone_and_runs_the_rest() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    s.script("LIMITS OFF\nLINE 0,0 5,5\n\n").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+    assert_eq!(kinds(&s), vec!["Line"]);
+    assert!(s.log.iter().any(|l| l.contains("not supported")), "{:?}", s.log);
+    s.script("LIMITS ON\n").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+}
+
+#[test]
+fn typed_limits_refuses_an_upper_right_corner_not_above_and_right() {
+    let mut s = Session::new();
+    s.cmdline("limits 100,100").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner <12.0000,9.0000>"), "{}", s.prompt_text());
+    // The default (12, 9) is below and left of (100, 100): refused without overwriting LASTPOINT.
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner"), "{}", s.prompt_text());
+    assert_eq!(s.last_point, Vec2::new(100.0, 100.0));
+    for bad in ["100,100", "100,200", "200,100"] {
+        s.cmdline(bad).unwrap();
+        assert!(s.prompt_text().contains("Specify upper right corner"), "{bad}: {}", s.prompt_text());
+    }
+    s.cmdline("200,150").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((100.0, 100.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((200.0, 150.0)));
+}
+
+#[test]
 fn format_thickness_asks_for_the_thickness() {
     let mut s = Session::new();
     s.start("thickness").unwrap();
@@ -2097,7 +2586,7 @@ fn explode_has_xp_and_xplode_aliases() {
 #[test]
 fn additional_tools_keeps_compatible_command_ids() {
     assert_eq!(crate::cmd::resolve_alias("-blockreplace"), "blockreplace");
-    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext"] {
+    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext", "tcase", "tcount", "torient", "textfit"] {
         let command = crate::cmd::find_command(id).expect("existing command id");
         assert!(command.menu.contains(&"Additional Tools"), "{id}: {:?}", command.menu);
         assert!(!command.menu.contains(&"Express Tools"));

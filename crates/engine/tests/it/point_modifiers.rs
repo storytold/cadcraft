@@ -48,6 +48,21 @@ fn m2p_and_mtp_give_the_midpoint_between_two_points() {
 }
 
 #[test]
+fn a_relative_point_is_level_with_the_first_point_of_a_modifier() {
+    let mut wrong = Vec::new();
+    // TK is ended with Enter.
+    for (typed, x) in [("m2p 0,0,10 @2,0", 1.0), ("from 0,0,10 @2,0", 2.0), ("tt 0,0,10 @2,0", 2.0), ("tk 0,0,10 @2,0 ", 2.0)] {
+        let mut s = Session::new();
+        s.script(&format!("POINT {typed}\n")).unwrap();
+        let at: Vec<_> = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Point(p) = &e.kind { Some(p.p) } else { None }).collect();
+        if !(at.len() == 1 && at[0].xy().near(Vec2::new(x, 0.0), 1e-9) && (at[0].z - 10.0).abs() < 1e-9) {
+            wrong.push((typed, at));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
 fn point_filters_take_coordinates_from_two_points() {
     let mut s = Session::new();
     s.cmdline("line 0,0 .x").unwrap();

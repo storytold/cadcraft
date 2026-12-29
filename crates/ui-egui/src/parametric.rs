@@ -611,7 +611,7 @@ fn p_line(p: &egui::Painter, a: Pos2, b: Pos2, s: Stroke) {
     p.line_segment([a, b], s);
 }
 
-fn trim_num(v: f64, prec: usize) -> String {
+pub(crate) fn trim_num(v: f64, prec: usize) -> String {
     let s = format!("{v:.prec$}");
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
 }
@@ -640,6 +640,17 @@ struct Row {
     error: Option<String>,
     kind: String,
     description: String,
+    /// A dimensional row's constraint.
+    constraint: Option<u32>,
+}
+
+/// Why the Parameters Manager's last command was refused: said of the drawing as it then was
+/// (`state_seen`: its uid and revision), and last shown in the egui pass `pass`.
+#[derive(Clone)]
+struct Refusal {
+    state_seen: Option<(u64, u64)>,
+    pass: u64,
+    why: String,
 }
 
 /// The Parameters Manager (PARAMETERS): name / expression / value; edit, add, delete.
@@ -654,7 +665,24 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
         .unwrap_or_default();
     let filter_id = egui::Id::unique("par_filter");
     let mut filter = ctx.data_mut(|d| d.get_temp::<String>(filter_id)).unwrap_or_default();
-    let mut action: Option<Value> = None;
+    // The command an edit or a button asks for, with its parameters. A click on Delete also ends
+    // the edit that had the keyboard, so the two are kept apart and both run.
+    let mut action: Option<(&str, Value)> = None;
+    let mut delete: Option<(&str, Value)> = None;
+    // A refusal is shown until the next command, until the drawing changes, or until a pass goes
+    // by without this window, however it was closed.
+    let refusal_id = egui::Id::unique("par_refusal");
+    let state_seen = app.session.state().map(|st| (st.uid, st.revision)).ok();
+    let pass = ctx.cumulative_pass_nr();
+    let refusal = ctx.data_mut(|d| d.get_temp::<Refusal>(refusal_id)).filter(|r| r.state_seen == state_seen && r.pass + 1 >= pass);
+    ctx.data_mut(|d| match &refusal {
+        Some(r) => {
+            d.insert_temp(refusal_id, Refusal { pass, ..r.clone() });
+        }
+        None => {
+            d.remove::<Refusal>(refusal_id);
+        }
+    });
     // The name being renamed in place: (old name, text typed so far).
     let rename_id = egui::Id::unique("par_rename");
     let mut renaming = ctx.data_mut(|d| d.get_temp::<(String, String)>(rename_id));
@@ -670,12 +698,23 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                     while rows.iter().any(|r| r.name == format!("user{n}")) {
                         n += 1;
                     }
-                    action = Some(json!({ "name": format!("user{n}"), "expr": "1" }));
+                    action = Some(("parameters", json!({ "name": format!("user{n}"), "expr": "1" })));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(egui::TextEdit::singleline(&mut filter).hint_text(crate::tl!("Search for parameter")).desired_width(170.0))
                         .accessible_name(crate::tl!("Search for parameter"));
                 });
+            });
+            // The line is there even with nothing to say: the table does not move under the
+            // pointer, and the ids of its rows, and so the keyboard focus, stay.
+            ui.scope(|ui| {
+                ui.set_min_height(ui.text_style_height(&egui::TextStyle::Body));
+                if let Some(r) = &refusal {
+                    // Long names are cut off, not wrapped; hovering and a screen reader get it all.
+                    let shown = ui.add(egui::Label::new(egui::RichText::new(&r.why).color(t.warn)).truncate());
+                    // Focus stays where it was, so the refusal is announced.
+                    ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                }
             });
             ui.separator();
             let f = filter.to_ascii_lowercase();
@@ -695,7 +734,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                             if let Some((old, buf)) = renaming.as_mut().filter(|(old, _)| *old == r.name) {
                                 if let Some(name) = rename_field(ui, rename_id.with("te"), old, buf) {
                                     if !name.is_empty() && name != *old {
-                                        action = Some(json!({ "name": old.clone(), "rename": name }));
+                                        action = Some(("parameters", json!({ "name": old.clone(), "rename": name })));
                                     }
                                     renaming = None;
                                 }
@@ -708,7 +747,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                             }
                             let id = egui::Id::unique(("par_expr", &r.name));
                             if let Some(v) = expr_field(ui, id, &r.expr, name_label) {
-                                action = Some(json!({ "name": r.name, "expr": v }));
+                                action = Some(("parameters", json!({ "name": r.name, "expr": v })));
                             }
                             match (&r.value, &r.error) {
                                 (Some(v), _) => ui.label(trim_num(*v, 4)),
@@ -720,12 +759,14 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                             ui.label(
                                 egui::RichText::new(crate::i18n::t(if kind == "user" { "User" } else { r.description.as_str() })).color(t.text_dim),
                             );
-                            if kind == "user" {
-                                if ui.small_button(crate::tl!("Delete")).clicked() {
-                                    action = Some(json!({ "delete": r.name }));
-                                }
-                            } else {
-                                ui.label("");
+                            // A dimensional row deletes its constraint (#2579).
+                            // Its accessible name says which row's it is.
+                            let button = ui.small_button(crate::tl!("Delete")).accessible_name(format!("{} {}", crate::tl!("Delete"), r.name));
+                            if button.clicked() {
+                                delete = Some(match r.constraint {
+                                    Some(id) => ("delconstraint", json!({ "ids": [id] })),
+                                    None => ("parameters", json!({ "delete": r.name })),
+                                });
                             }
                             ui.end_row();
                         }
@@ -741,8 +782,34 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
             d.remove_temp::<(String, String)>(rename_id);
         }
     });
-    if let Some(p) = action {
-        let _ = app.run("parameters", p);
+    let commands = [action, delete];
+    if commands.iter().any(Option::is_some) {
+        // Every refusal of this pass: an edit's is not lost to that of the Delete after it.
+        let mut why = Vec::new();
+        // The old and new name of a row renamed just now: a Delete clicked on it follows.
+        let mut renamed: Option<(Value, Value)> = None;
+        for (command, mut p) in commands.into_iter().flatten() {
+            if let Some((old, new)) = &renamed
+                && p.get("delete") == Some(old)
+            {
+                p = json!({ "delete": new });
+            }
+            let names = p.get("name").cloned().zip(p.get("rename").cloned());
+            match app.run(command, p) {
+                Ok(_) => renamed = names,
+                Err(e) => why.push(e),
+            }
+        }
+        let state_seen = app.session.state().map(|st| (st.uid, st.revision)).ok();
+        ctx.data_mut(|d| {
+            if why.is_empty() {
+                d.remove::<Refusal>(refusal_id);
+            } else {
+                d.insert_temp(refusal_id, Refusal { state_seen, pass, why: why.join("; ") });
+            }
+        });
+        // The refusal is drawn on the next frame, which nothing else may ask for.
+        ctx.request_repaint();
     }
 }
 
@@ -777,23 +844,71 @@ pub fn expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<eg
     expr_commit(ui, id, value, label).filter(|t| !t.is_empty())
 }
 
+/// [`expr_field`] in a line of several, `width` points wide at most, where no label of its own
+/// stands before it: `name` is what a screen reader calls it.
+pub(crate) fn named_expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, width: f32) -> Option<String> {
+    named_expr_commit(ui, id, value, name, width).filter(|t| !t.is_empty())
+}
+
+/// [`named_expr_field`] that also commits an emptied field, as [`expr_commit`] does.
+pub(crate) fn named_expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, width: f32) -> Option<String> {
+    let typed = ui
+        .scope(|ui| {
+            ui.set_max_width(width);
+            expr_commit(ui, id, value, None)
+        })
+        .inner;
+    ui.ctx().accesskit_node_builder(id.with("te"), |node| node.set_label(name));
+    typed
+}
+
 /// [`expr_field`], also committing a field the user emptied (as `""`), for a caller that refuses
 /// that entry and says why rather than quietly putting the value back.
 pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.to_string());
-    let resp = ui.add(egui::TextEdit::singleline(&mut buf).id(id.with("te")).desired_width(150.0));
-    let resp = match label {
-        Some(label) => resp.labelled_by(label),
-        None => resp.accessible_name(crate::tl!("Value")),
-    };
+    let typed = ui.data(|d| d.get_temp::<String>(id));
+    let was_typed = typed.is_some();
+    let mut buf = typed.unwrap_or_else(|| value.to_string());
+    let resp = expr_editor(ui, id, &mut buf, label);
     // Focus from memory: `Response::has_focus` is false while the OS window is unfocused,
     // which dropped the pending edit (matches `palettes::edit_field`).
     if ui.memory(|m| m.has_focus(id.with("te"))) {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        // Until something is typed the field follows `value`, or leaving it would write back what an
+        // undo had changed.
+        if was_typed || resp.changed() {
+            ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        }
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
     (resp.lost_focus() && buf.trim() != value).then(|| buf.trim().to_string())
+}
+
+/// The same editor, with its buffer owned by a longer-lived draft rather than the widget.
+pub(crate) fn retained_expr_commit(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &str,
+    label: Option<egui::Id>,
+    buffer: &mut Option<String>,
+) -> Option<String> {
+    let pending = buffer.is_some();
+    let mut buf = buffer.take().unwrap_or_else(|| value.to_string());
+    let resp = expr_editor(ui, id, &mut buf, label);
+    if ui.memory(|m| m.has_focus(id.with("te"))) {
+        *buffer = (buf != value).then_some(buf);
+        None
+    } else {
+        // A field may have lost its focus during passes in which its panel was hidden.
+        ((pending || resp.lost_focus()) && buf.trim() != value).then(|| buf.trim().to_string())
+    }
+}
+
+fn expr_editor(ui: &mut egui::Ui, id: egui::Id, buf: &mut String, label: Option<egui::Id>) -> egui::Response {
+    let resp = ui.add(egui::TextEdit::singleline(buf).id(id.with("te")).desired_width(150.0));
+    match label {
+        Some(label) => resp.labelled_by(label),
+        None => resp.accessible_name(crate::tl!("Value")),
+    }
 }
 
 #[cfg(test)]

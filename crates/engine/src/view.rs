@@ -105,12 +105,21 @@ pub(crate) fn open_fit(ext: Bounds2, twist: f64, px: (f64, f64)) -> Option<View>
     usable_view(&v).then_some(v)
 }
 
+/// The view a new drawing starts with: an A3 sheet for a metric one.
+pub(crate) fn start_view(metric: bool) -> View {
+    if metric { View { center: Vec2::new(210.0, 148.5), height: 297.0, twist: 0.0 } } else { View::default() }
+}
+
+/// Whether `v` is a [`start_view`], which shows nothing anyone chose to look at.
+pub(crate) fn is_start_view(v: &View) -> bool {
+    [true, false].map(start_view).iter().any(|s| s.center == v.center && s.height == v.height)
+}
+
 pub(crate) fn usable_view(v: &View) -> bool {
     v.center.is_finite() && v.height.is_finite() && v.height > 1e-12 && v.twist.is_finite()
 }
 
-/// The view drawing `d` was saved at, when it records a usable one: OPEN opens on it, and nothing
-/// after the open (resolving xrefs, the UI's first frame) fits the extents over it.
+/// The usable view stored in the drawing. OPEN keeps it by default unless ZOOMONOPEN is set.
 pub(crate) fn saved_view(d: &cadcraft_doc::Drawing) -> Option<View> {
     d.header.saved_view().map(|(center, height)| View { center, height, twist: 0.0 }).filter(usable_view)
 }

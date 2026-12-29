@@ -346,3 +346,49 @@ fn a_gap_bridge_chain_from_outside_the_search_window_does_not_close_the_boundary
     let h = handle(&s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap());
     assert_eq!(hatch(&s, &h).loops[0].sources.len(), 5, "the square's five lines, bridged");
 }
+
+/// A hatch in the current space without its outline.
+fn lone_hatch(s: &mut Session) -> String {
+    let r = rect(s, [0.0, 0.0], [4.0, 2.0]);
+    let h = handle(&s.execute("hatch", &json!({ "handles": [r.clone()], "associative": false })).unwrap());
+    s.execute("erase", &json!({ "handles": [r] })).unwrap();
+    h
+}
+
+#[test]
+fn recreating_a_boundary_refuses_a_hatch_of_another_space_before_any_change() {
+    let mut s = Session::new();
+    let in_model = lone_hatch(&mut s);
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let in_layout = lone_hatch(&mut s);
+    let state = |s: &Session| (s.doc().unwrap().entity_count(), hatch(s, &in_model), hatch(s, &in_layout));
+    let before = state(&s);
+    // The hatch of the current space first: it must not be changed before the other is refused.
+    for hs in [vec![&in_model], vec![&in_layout, &in_model]] {
+        for associate in [false, true] {
+            let e = s.execute("hatchedit", &json!({ "handles": hs, "recreate": "polyline", "associate": associate, "scale": 2 })).unwrap_err();
+            assert!(e.to_string().contains("not in the current space"), "{e}");
+            assert_eq!(state(&s), before, "{hs:?}, associate {associate}");
+        }
+    }
+    // -HATCHEDIT with that hatch selected ends with the same message.
+    for answer in ["No", "Yes"] {
+        let logged = s.log.len();
+        s.set_selection(vec![Handle::parse_hex(&in_model).unwrap()]);
+        s.start("hatchedit").unwrap();
+        for k in ["recreate Boundary", "Polyline", answer] {
+            s.input(Input::Keyword(k.into())).unwrap();
+        }
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert!(s.log[logged..].iter().any(|m| m.contains("not in the current space")), "{:?}", &s.log[logged..]);
+        assert_eq!(state(&s), before, "-HATCHEDIT, link {answer}");
+    }
+    // Edits that add no boundary still reach a hatch of another space.
+    s.execute("hatchedit", &json!({ "handles": [in_model], "scale": 2 })).unwrap();
+    assert_ne!(hatch(&s, &in_model).scale, hatch(&s, &in_layout).scale);
+    // In its own space, here a layout, the boundary is made there and linked.
+    let v = s.execute("hatchedit", &json!({ "handles": [in_layout], "recreate": "polyline", "associate": true })).unwrap();
+    let made = Handle::parse_hex(v["handles"][0].as_str().unwrap()).unwrap();
+    assert_eq!(s.doc().unwrap().space_of(made), Some(s.space()));
+    assert_eq!(hatch(&s, &in_layout).loops[0].sources, [made]);
+}

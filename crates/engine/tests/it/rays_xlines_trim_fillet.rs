@@ -2,7 +2,9 @@
 //! is a line, what is left of an xline is a ray, as in AutoCAD. EXTEND moves a ray's base (#1236).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::EntityKind;
+use cadcraft_engine::doc::{Common, EntityKind, Handle, RayLine, Space};
+use cadcraft_engine::geom::{Vec2, Vec3};
+use cadcraft_engine::grips::GripMode;
 
 fn r(v: f64) -> f64 {
     (v * 1e6).round() / 1e6 + 0.0
@@ -50,6 +52,55 @@ fn run(cmd: &str, then: &str) -> Vec<String> {
 }
 
 const EDGE: &str = "LINE (10.0, -2.0) (10.0, 12.0)";
+
+// A direction read from a drawing can have a Z. This one drops four units for every three in X.
+fn sloped(kind: fn(RayLine) -> EntityKind, x: f64) -> (Session, Handle) {
+    let mut s = Session::new();
+    s.script("LINE 10,-2 10,12\n\n").unwrap();
+    let k = kind(RayLine { base: Vec3::new(x, 0.0, 3.0), dir: Vec3::new(0.6, 0.0, -0.8) });
+    let h = s.doc_mut().unwrap().add(&Space::Model, Common::default(), k).unwrap();
+    (s, h)
+}
+
+#[test]
+fn a_direction_grip_turns_a_sloped_ray_or_xline_in_plan() {
+    for kind in [EntityKind::Ray, EntityKind::XLine] {
+        let (mut s, h) = sloped(kind, 1.0);
+        s.grip_edit(h, 1, Vec2::new(1.0, 5.0), GripMode::Stretch).unwrap();
+        let (EntityKind::Ray(r) | EntityKind::XLine(r)) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
+        assert!((r.dir - Vec3::new(0.0, 0.6, -0.8)).len() < 1e-9, "{r:?}");
+    }
+}
+
+#[test]
+fn a_line_cut_from_a_sloped_ray_keeps_both_heights() {
+    for edit in ["TRIM 15,0\n\n", "FILLET R 0 5,0 10,5\n"] {
+        let (mut s, h) = sloped(EntityKind::Ray, 1.0);
+        s.script(edit).unwrap();
+        let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("{edit}") };
+        for p in [l.a, l.b] {
+            assert!((p.z - (3.0 - (p.x - 1.0) * 4.0 / 3.0)).abs() < 1e-9, "{edit}: {l:?}");
+        }
+    }
+}
+
+#[test]
+fn a_ray_runs_on_the_original_slope_on_either_side_of_a_cut() {
+    for (kind, x, edit, sign) in [
+        (EntityKind::Ray as fn(RayLine) -> EntityKind, 1.0, "TRIM 5,0\n\n", 1.0),
+        (EntityKind::Ray, 19.0, "EXTEND 20,0\n\n", 1.0),
+        (EntityKind::XLine, 1.0, "TRIM 15,0\n\n", -1.0),
+        (EntityKind::XLine, 1.0, "FILLET R 1 5,0 10,5\n", -1.0),
+        (EntityKind::XLine, 1.0, "CHAMFER D 2 2 15,0 10,5\n", 1.0),
+    ] {
+        let (mut s, h) = sloped(kind, x);
+        s.script(edit).unwrap();
+        let EntityKind::Ray(r) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("{edit}") };
+        assert!((r.base.x - x).abs() > 1e-9, "{edit}: {r:?}");
+        assert!((r.base.z - (3.0 - (r.base.x - x) * 4.0 / 3.0)).abs() < 1e-9, "{edit}: {r:?}");
+        assert!((r.dir - Vec3::new(0.6, 0.0, -0.8) * sign).len() < 1e-9, "{edit}: {r:?}");
+    }
+}
 
 /// The expected objects, sorted as `objects` sorts them.
 fn want(v: &[&str]) -> Vec<String> {

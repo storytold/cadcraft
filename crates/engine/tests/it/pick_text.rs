@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle, Space};
-use cadcraft_engine::geom::{Bounds2, Vec2};
+use cadcraft_engine::geom::{Bounds2, PolyVertex, Vec2};
 use cadcraft_engine::render;
 use cadcraft_engine::select::pick;
 use serde_json::json;
@@ -265,6 +265,37 @@ fn block_fills_are_hit_on_their_closed_outline() {
     assert!(crossing(144.0, 99.0, 146.0, 101.0).is_empty(), "between the fills");
 }
 
+/// However many triangles a block's solid hatch is drawn with, the reference is hit on the hatch's
+/// boundary, not on its bounding box, and a fence inside the fill crosses nothing (#3910).
+#[test]
+fn a_very_large_block_fill_is_not_hit_on_its_bounding_box() {
+    use cadcraft_engine::select::{select_fence, select_window};
+    let mut s = Session::new();
+    let r = s.execute("rectang", &json!({"p1": [500, 0], "p2": [510, 10]})).unwrap()["handle"].clone();
+    let made = s.execute("hatch", &json!({"handles": [r], "pattern": "SOLID"})).unwrap()["handle"].clone();
+    let made = Handle::parse_hex(made.as_str().unwrap()).unwrap();
+    let EntityKind::Hatch(mut hatch) = s.doc().unwrap().entity(made).unwrap().kind.clone() else { unreachable!() };
+    // An L, empty at the top right, with a finely toothed left side: two triangles for each tooth.
+    let teeth = 120_000;
+    let corners = [(0.0, 0.0), (400.0, 0.0), (400.0, 200.0), (200.0, 200.0), (200.0, 400.0)];
+    let left = (0..teeth).map(|i| (0.0005 * f64::from(i % 2), 400.0 - 400.0 * f64::from(i) / f64::from(teeth)));
+    hatch.loops[0].vertices = corners.into_iter().chain(left).map(|(x, y)| PolyVertex { p: Vec2::new(x, y), ..Default::default() }).collect();
+    hatch.loops[0].sources.clear();
+    hatch.associative = false;
+    let big = s.add_entity(EntityKind::Hatch(hatch)).unwrap();
+    s.execute("block", &json!({"name": "Big", "base": [0, 0], "handles": [big.hex()]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Big", "at": [1000, 0]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let crossing = |x: f64, y: f64| select_window(d, &Space::Model, Bounds2::new(Vec2::new(x, y), Vec2::new(x, y)).expand(0.5), true);
+    assert_eq!(crossing(1400.0, 100.0), [h], "over the right edge");
+    assert!(crossing(1400.0, 300.0).is_empty(), "in the empty corner, over the right side of the bounding box");
+    let inside = [Vec2::new(1050.0, 20.0), Vec2::new(1150.0, 380.0)];
+    assert!(select_fence(d, &Space::Model, &inside).is_empty(), "inside the fill");
+    // The fence kept the reference's lines alone, at the tolerance this window has too.
+    assert_eq!(select_window(d, &Space::Model, Bounds2::from_points(inside), true), [h], "a window inside the fill");
+}
+
 /// A block reference is picked on its attributes only where ATTDISP shows them, as they are drawn:
 /// Normal shows the visible attribute, ON also the invisible one, OFF neither.
 #[test]
@@ -321,6 +352,24 @@ fn every_copy_of_a_block_array_is_picked_inside_its_text() {
         assert_eq!(pick(d, &Space::Model, p, 0.01), Some(h), "copy in column {col}, row {row}");
     }
     assert_eq!(pick(d, &Space::Model, gap + Vec2::new(25.0, 10.0), 0.01), None, "between the copies");
+}
+
+/// So is the last copy of an array with more than 100,000 texts in it, also where the copies of
+/// each row lie on top of each other.
+#[test]
+fn the_last_copy_of_a_very_large_block_array_is_picked_inside_its_text() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Word", "base": [0, 0], "handles": [t]})).unwrap();
+    for (y, spacing) in [(100.0, 50.0), (-10_000.0, 0.0)] {
+        let r = s
+            .execute("minsert", &json!({"name": "Word", "at": [100, y], "rows": 400, "columns": 300, "rowSpacing": 20, "columnSpacing": spacing}))
+            .unwrap();
+        let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+        let d = s.doc().unwrap();
+        let gap = turned_box(d, &text_def(d, "Word")).0 + Vec2::new(100.0 + spacing * 299.0, y + 20.0 * 399.0);
+        assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "columns {spacing} apart");
+    }
 }
 
 /// A constant attribute definition's value, which the block draws with its geometry, picks the
@@ -667,4 +716,113 @@ fn paper_space_dimension_text_is_picked_on_its_scaled_number() {
     // Inside the drawn number, beyond the unscaled number's box.
     let p = at(c, half, angle, (1.0 + unscaled.x / half.x) / 2.0, 0.0);
     assert_eq!(pick(d, &Space::Paper("Layout1".into()), p, half.y * 0.01), Some(h));
+}
+
+/// Every copy of a block array shows the attributes, so each is picked anywhere on its words (#4393).
+#[test]
+fn attributes_are_picked_at_every_copy_of_an_array() {
+    let mut s = Session::new();
+    let l = s.execute("line", &json!({"points": [[0, 0], [0, -10]]})).unwrap()["handles"][0].clone();
+    let a = s.execute("attdef", &json!({"tag": "ID", "default": "IIIIIIIIIIII", "at": [-30, 0], "height": 2})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Tagged", "base": [0, 0], "handles": [l, a]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Tagged", "at": [100, 100], "rotation": 30})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { unreachable!() };
+            (i.rows, i.cols, i.row_spacing, i.col_spacing) = (2, 2, 50.0, 80.0);
+        })
+        .unwrap();
+    // The attributes are drawn also when the block is missing.
+    for block in ["Tagged", "Gone"] {
+        let named = |e: &mut cadcraft_doc::Entity| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.block = block.into()
+            }
+        };
+        s.doc_mut().unwrap().modify_entity(h, named).unwrap();
+        let d = s.doc().unwrap();
+        let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+        let (inside, _) = turned_box(d, &ins.attribs[0].text);
+        for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            assert_eq!(pick(d, &Space::Model, inside + ins.copy_offset(row, col), 0.01), Some(h), "{block}: copy {row}, {col}");
+        }
+    }
+    // With the layer of the reference off, attributes on a layer that is on are still drawn.
+    s.execute("layer.new", &json!({"name": "Hidden"})).unwrap();
+    let hide = |e: &mut cadcraft_doc::Entity| {
+        e.common.layer = "Hidden".into();
+        let EntityKind::Insert(i) = &mut e.kind else { unreachable!() };
+        i.block = "Tagged".into();
+        i.attribs[0].props.layer = Some("0".into());
+    };
+    s.doc_mut().unwrap().modify_entity(h, hide).unwrap();
+    s.execute("layer.set", &json!({"name": "Hidden", "on": false})).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Insert(ins) = &d.entity(h).unwrap().kind else { unreachable!() };
+    let (inside, _) = turned_box(d, &ins.attribs[0].text);
+    assert_eq!(pick(d, &Space::Model, inside + ins.copy_offset(1, 1), 0.01), Some(h), "the layer of the reference is off");
+}
+
+/// The box of a wrapped MTEXT can count a line that is not drawn: a click, a crossing window or a
+/// fence in that empty space takes the line drawn there, and one on the words takes the text.
+#[test]
+fn the_empty_space_below_a_wrapped_mtext_selects_nothing_of_it() {
+    use cadcraft_engine::select::{select_fence, select_polygon, select_window};
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, -2.5], [10, -2.5]]})).unwrap();
+    let line = s.doc().unwrap().model.last().unwrap().handle;
+    s.execute("mtext", &json!({"at": [0, 0], "text": "SECTION A-A", "height": 1, "width": 10})).unwrap();
+    let e = s.doc().unwrap().model.last().unwrap().clone();
+    let (d, m, note) = (s.doc().unwrap(), &Space::Model, e.handle);
+    assert!(cadcraft_engine::doc::entity_bounds(d, &e, 0).min.y < -2.6, "the box counts a second line");
+
+    let window = |lo: f64, hi: f64| Bounds2::new(Vec2::new(4.0, lo), Vec2::new(5.0, hi));
+    let v = Vec2::new;
+    assert_eq!(pick(d, m, v(5.0, -2.5), 0.1), Some(line));
+    assert_eq!(select_window(d, m, window(-2.6, -2.2), true), [line]);
+    assert_eq!(select_fence(d, m, &[v(5.0, -2.8), v(5.0, -2.2)]), [line]);
+    assert_eq!(select_polygon(d, m, &[v(4.0, -2.6), v(5.0, -2.6), v(4.5, -2.2)], true), [line]);
+
+    assert_eq!(pick(d, m, v(4.9, -0.5), 0.01), Some(note), "between the words");
+    assert_eq!(select_window(d, m, window(-0.6, -0.4), true), [note], "inside the words");
+    assert_eq!(select_fence(d, m, &[v(5.0, -1.8), v(5.0, 1.0)]), [note], "across the words");
+}
+
+/// The background of an MTEXT hides what is behind it, so below the letters it selects the note,
+/// not the hidden line, whichever way the note is turned. One that is off hides nothing. A window
+/// that must hold the note has to hold its letters only.
+#[test]
+fn the_background_of_an_mtext_selects_it_below_the_letters() {
+    use cadcraft_engine::doc::MTextBackground;
+    use cadcraft_engine::select::{select_polygon, select_window};
+    for (mask, turn) in [(0, 0.0), (1, 0.0), (2, 0.0), (2, 0.5)] {
+        let at = |x: f64, y: f64| Vec2::new(x, y).rotate(turn);
+        let mut s = Session::new();
+        let (a, b) = (at(0.0, -1.3), at(10.0, -1.3));
+        s.execute("line", &json!({"points": [[a.x, a.y], [b.x, b.y]]})).unwrap();
+        let line = s.doc().unwrap().model.last().unwrap().handle;
+        s.execute("mtext", &json!({"at": [0, 0], "text": "SECTION A-A", "height": 1, "width": 10})).unwrap();
+        let note = s.doc().unwrap().model.last().unwrap().handle;
+        let background = Some(MTextBackground { mask, color: None, scale: 1.5 });
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(note, |e| {
+                let EntityKind::MText(t) = &mut e.kind else { panic!() };
+                (t.background, t.rotation) = (background, turn);
+            })
+            .unwrap();
+        let (d, m, what) = (s.doc().unwrap(), &Space::Model, format!("mask {mask}, turned {turn}"));
+
+        assert_eq!(pick(d, m, at(5.0, -1.3), 0.1), Some(if mask == 0 { line } else { note }), "{what}");
+        let edge = [at(4.0, -1.7), at(5.0, -1.7), at(4.5, -1.2)];
+        assert_eq!(select_polygon(d, m, &edge, true).contains(&note), mask != 0, "{what}");
+        if turn == 0.0 {
+            let below = Bounds2::new(Vec2::new(4.0, -1.4), Vec2::new(5.0, -1.2));
+            assert_eq!(select_window(d, m, below, true).contains(&note), mask != 0, "{what}");
+            let letters = Bounds2::new(Vec2::new(-0.2, -1.2), Vec2::new(10.2, 0.2));
+            assert_eq!(select_window(d, m, letters, false), [note], "{what}: the letters are enough");
+        }
+    }
 }

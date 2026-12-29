@@ -10,14 +10,18 @@
 //! loaded further up (a circular reference) is not loaded again. Every failure leaves the xref's
 //! block empty with a status saying why; nothing here stops the host drawing from opening.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, MAX_BLOCK_DEPTH, XrefStatus};
+use cadcraft_doc::foreign::Foreign;
+use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, XrefStatus};
 
+use crate::cmd::blocks::purge::{is_linetype_override, override_name};
 use crate::doc_path::{self, Refused};
 
+/// Why a file already being loaded further up is not loaded again.
+const CIRCULAR: &str = "circular reference";
 /// Most objects the xrefs of one drawing load in one go (nested xrefs included).
 pub(crate) const MAX_XREF_OBJECTS: usize = 4_000_000;
 /// Most referenced files read in one go (nested xrefs included).
@@ -74,6 +78,13 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             fix(Sym::Linetype, l);
         }
     };
+    let overrides = |o: &mut serde_json::Map<String, serde_json::Value>| {
+        for (_, v) in o.iter_mut().filter(|(k, _)| is_linetype_override(k)) {
+            if let Some(to) = override_name(v).and_then(|n| f(Sym::Linetype, &n)) {
+                *v = to.into();
+            }
+        }
+    };
     match &mut e.kind {
         EntityKind::Text(t) => fix(Sym::Style, &mut t.style),
         EntityKind::MText(m) => fix(Sym::Style, &mut m.style),
@@ -87,8 +98,13 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             if let Some(b) = &mut dm.block {
                 fix(Sym::Block, b);
             }
+            overrides(&mut dm.overrides);
         }
-        EntityKind::Leader(l) => fix(Sym::DimStyle, &mut l.style),
+        EntityKind::Leader(l) => {
+            fix(Sym::DimStyle, &mut l.style);
+            overrides(&mut l.overrides);
+        }
+        EntityKind::MLine(m) => m.def.elements.iter_mut().for_each(|e| fix(Sym::Linetype, &mut e.linetype)),
         EntityKind::MLeader(m) => {
             fix(Sym::MLeaderStyle, &mut m.style);
             if let Some(t) = &mut m.text {
@@ -96,11 +112,17 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             }
             if let Some(b) = &mut m.block {
                 fix(Sym::Block, &mut b.block);
+                b.attribs.iter_mut().for_each(attrib);
             }
         }
         EntityKind::Table(t) => fix(Sym::TableStyle, &mut t.style),
         _ => {}
     }
+}
+
+/// The linetypes a dimension style names.
+pub(crate) fn dim_style_linetypes(t: &mut cadcraft_doc::DimStyle) -> [&mut String; 3] {
+    [&mut t.dim_linetype, &mut t.ext_linetype1, &mut t.ext_linetype2]
 }
 
 /// The outcome of loading one xref, for the command line.
@@ -115,9 +137,15 @@ pub(crate) struct Outcome {
 impl Outcome {
     pub fn message(&self) -> String {
         match self.status {
+            XrefStatus::Loaded if self.name.is_empty() => self.detail.clone(),
             XrefStatus::Loaded => format!("\"{}\" loaded from {}.", self.name, self.detail),
             _ => format!("Xref \"{}\" not loaded: {}.", self.name, self.detail),
         }
+    }
+
+    /// A message about an image of the xrefs.
+    fn image(note: String) -> Self {
+        Self { name: String::new(), status: XrefStatus::Loaded, detail: note }
     }
 }
 
@@ -134,6 +162,8 @@ struct Ctx {
     bytes: u64,
     /// Messages about nested xrefs.
     notes: Vec<String>,
+    /// The image files the referenced drawings name.
+    images: crate::cmd::image::XrefImages,
 }
 
 /// Decoded sources for one traversal. Only keep the drawing *before* loading children:
@@ -227,17 +257,12 @@ fn canonical(p: &Path) -> PathBuf {
 /// relative one against the host's folder), then its file name in the host's folder. Both
 /// separators work everywhere. A path stored in a drawing goes through [`doc_path::resolve`]
 /// (the refusal is returned); a path the user just `chosen` is used as given.
-fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, Option<Refused>) {
+pub(super) fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, Option<Refused>) {
     let path = path.trim();
     let mut out = Vec::new();
     let mut refused = None;
     if chosen {
-        let norm = if cfg!(windows) { path.to_string() } else { path.replace('\\', "/") };
-        let p = PathBuf::from(norm);
-        match folder(host) {
-            Some(d) if !p.is_absolute() => out.push(d.join(&p)),
-            _ => out.push(p),
-        }
+        out.push(chosen_path(path, host));
     } else {
         match doc_path::resolve(path, host) {
             Ok(p) => out.push(p),
@@ -254,6 +279,20 @@ fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<PathBuf>, O
         out.push(p);
     }
     (out, refused)
+}
+
+/// The file a path the user just chose names: as given, a relative one against the folder of
+/// the drawing at `host`. Backslashes are separators everywhere, as they are when the drawing
+/// opens again ([`doc_path::resolve`]): the file chosen is the file the saved path reloads. (A
+/// file whose name holds a backslash, possible outside Windows, can't be kept by such a path.)
+pub(crate) fn chosen_path(path: &str, host: Option<&Path>) -> PathBuf {
+    let path = path.trim();
+    let norm = if cfg!(windows) { path.to_string() } else { path.replace('\\', "/") };
+    let p = PathBuf::from(norm);
+    match folder(host) {
+        Some(d) if !p.is_absolute() => d.join(&p),
+        _ => p,
+    }
 }
 
 /// The file a referenced drawing at `path` (saved in the drawing at `host`, or just `chosen` by
@@ -436,7 +475,8 @@ pub(crate) fn load_all(d: &mut Drawing, host: Option<&str>) -> Vec<Outcome> {
         .filter(|b| b.xref_path.is_some() && b.xref_status != XrefStatus::Unloaded && !b.name.contains('|'))
         .map(|b| b.name.clone())
         .collect();
-    load_each(d, &names, host, false)
+    // Opening goes on to load the images of the whole drawing.
+    import_each(d, &names, host, false, &mut Ctx::new(host))
 }
 
 /// Load (or reload) xref `name` of `d` from its file; `host` is the drawing's own path, and
@@ -446,26 +486,42 @@ pub(crate) fn load(d: &mut Drawing, name: &str, host: Option<&str>, chosen: bool
     load_each(d, std::slice::from_ref(&name.to_string()), host, chosen)
 }
 
-/// [`load`] the xrefs `names` within one set of limits.
+/// [`load`] the xrefs `names`, with their pictures, within one set of limits.
 pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool) -> Vec<Outcome> {
     let mut cx = Ctx::new(host);
+    let mut out = import_each(d, names, host, chosen, &mut cx);
+    let notes = crate::cmd::image::load_xref_pictures(d, &out, host, cx.images);
+    out.extend(notes.into_iter().map(Outcome::image));
+    out
+}
+
+/// Another xref whose name differs from `key` only by case and that shows its objects: the blocks
+/// under the name they share are the ones it brought.
+fn shown_alike(d: &Drawing, key: &str) -> Option<String> {
+    let key = d.block(key).map_or(key, |b| b.name.as_str());
+    let mut alike = d.blocks.values().filter(|b| b.xref_path.is_some() && b.name != key && b.name.eq_ignore_ascii_case(key));
+    alike.find(|b| !b.entities.is_empty()).map(|b| b.name.clone())
+}
+
+fn import_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bool, cx: &mut Ctx) -> Vec<Outcome> {
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.
     let mut seen = std::collections::HashMap::new();
-    names
+    let pictures = crate::cmd::image::loaded_in(d, names);
+    let out = names
         .iter()
-        .flat_map(|n| match seen.entry(n.to_ascii_lowercase()) {
-            std::collections::hash_map::Entry::Vacant(v) => {
-                v.insert(n.as_str());
-                load_with(d, n, host, chosen, &mut cx)
+        .flat_map(|n| {
+            let earlier = seen.get(&n.to_ascii_lowercase()).cloned().or_else(|| shown_alike(d, n));
+            if let Some(o) = earlier {
+                // Reported, not silent: the skipped xref keeps its status and is not loaded here.
+                let detail = format!("xref \"{n}\" not loaded: it differs only by case from \"{o}\"");
+                return vec![Outcome { name: String::new(), status: XrefStatus::Unresolved, detail }];
             }
-            // Reported, not silent: the skipped xref keeps its status and is not loaded here.
-            std::collections::hash_map::Entry::Occupied(o) => vec![Outcome {
-                name: String::new(),
-                status: XrefStatus::Unresolved,
-                detail: format!("xref \"{n}\" not loaded: it differs only by case from \"{}\"", o.get()),
-            }],
+            seen.insert(n.to_ascii_lowercase(), n.clone());
+            load_with(d, n, host, chosen, cx)
         })
-        .collect()
+        .collect();
+    crate::cmd::image::let_go(d, pictures);
+    out
 }
 
 impl Ctx {
@@ -526,7 +582,7 @@ fn fetch(
     let file = find(path, host, chosen).map_err(|m| m.outcome(path))?;
     let canon = canonical(&file);
     if cx.chain.contains(&canon) {
-        return Err(unresolved("circular reference"));
+        return Err(unresolved(CIRCULAR));
     }
     if cx.files >= MAX_XREF_FILES {
         return Err(unresolved("too many referenced files"));
@@ -534,13 +590,31 @@ fn fetch(
     cx.files += 1;
     let (mut x, read_as, _) =
         read(&file, Some((&canon, depth)), cx).map_err(|e| (XrefStatus::Unresolved, format!("{}: {e}", file.to_string_lossy())))?;
+    // Its labels keep what they show here, written back by REFEDIT and once bound.
+    crate::cmd::blocks::roomtag::receive(&mut x);
     cx.chain.push(canon);
+    // Before the nested xrefs come in: theirs are named from their own folders.
+    if let Some(file) = file.to_str() {
+        crate::cmd::image::name_in_full(&mut x, file, &mut cx.images);
+    }
     let nested: Vec<String> =
         x.blocks.values().filter(|b| b.xref_path.is_some() && !b.xref_overlay && !b.name.contains('|')).map(|b| b.name.clone()).collect();
+    // As in the host ([`import_each`]): the second of two such names would clear what the first brought.
+    let mut seen = std::collections::HashMap::new();
     for n in nested {
+        if let Some(first) = seen.get(&n.to_ascii_lowercase()) {
+            cx.notes.push(format!("nested xref \"{n}\" not loaded: it differs only by case from \"{first}\""));
+            set_status(&mut x, &n, XrefStatus::Unresolved);
+            continue;
+        }
+        seen.insert(n.to_ascii_lowercase(), n.clone());
         let (status, detail) = load_in(&mut x, &n, Some(&file), false, cx, depth + 1);
         if status != XrefStatus::Loaded {
             cx.notes.push(format!("nested xref \"{n}\" not loaded: {detail}"));
+        }
+        // A cycle stops here by design: no file is missing, so PUBLISH must not report one.
+        if detail == CIRCULAR {
+            set_status(&mut x, &n, XrefStatus::NotLoaded);
         }
     }
     cx.chain.pop();
@@ -600,7 +674,11 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             && have.insert(n.to_ascii_uppercase())
         {
             let text_style = dep(Sym::Style, &t.text_style).unwrap_or_else(|| t.text_style.clone());
-            d.dim_styles.push(cadcraft_doc::DimStyle { name: n, text_style, ..t.clone() });
+            let mut t = cadcraft_doc::DimStyle { name: n, text_style, ..t.clone() };
+            for l in dim_style_linetypes(&mut t) {
+                *l = dep(Sym::Linetype, l).unwrap_or_else(|| l.clone());
+            }
+            d.dim_styles.push(t);
         }
     }
     let mut have = names(&d.mleader_styles, |t| &t.name);
@@ -629,6 +707,22 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         }
         e
     };
+    // The objects of one space or block, their hatches tied to the boundary objects' handles here.
+    // A boundary object the file doesn't have there is left out, as it is when the file is written.
+    let adopt_all = |d: &mut Drawing, from: &EntityStore| {
+        let ents: Vec<Entity> = from.iter().map(|e| adopt(d, e)).collect();
+        let now: HashMap<Handle, Handle> = from.iter().zip(&ents).map(|(was, e)| (was.handle, e.handle)).collect();
+        let mut store = EntityStore::new();
+        for mut e in ents {
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                for l in &mut h.loops {
+                    l.sources = l.sources.iter().filter_map(|s| now.get(s).copied()).collect();
+                }
+            }
+            store.push(e);
+        }
+        store
+    };
     for (name, b) in &x.blocks {
         let up = name.to_ascii_uppercase();
         if up.starts_with("*MODEL_SPACE") || up.starts_with("*PAPER_SPACE") {
@@ -640,6 +734,8 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         nb.anonymous = b.anonymous;
         nb.explodable = b.explodable;
         nb.units = b.units;
+        // A nested xref keeps why it has no objects, so PUBLISH can report it.
+        nb.xref_status = b.xref_status;
         // Array parameters keep their kind and spacing; block names follow the block renaming, and
         // a source edit in progress in the referenced file is not carried over.
         nb.array = b.array.as_ref().map(|a| {
@@ -651,17 +747,10 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             a.editing = None;
             a
         });
-        for e in b.entities.iter() {
-            let e = adopt(d, e);
-            nb.entities.push(e);
-        }
+        nb.entities = adopt_all(d, &b.entities);
         d.blocks.insert(nb.name.clone(), Arc::new(nb));
     }
-    let mut store = EntityStore::new();
-    for e in x.model.iter() {
-        let e = adopt(d, e);
-        store.push(e);
-    }
+    let store = adopt_all(d, &x.model);
     let base = x.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let units = u8::try_from(x.header.i64("INSUNITS", 0)).unwrap_or(0);
     if let Some(b) = d.blocks.get_mut(key) {
@@ -680,10 +769,12 @@ fn set_status(d: &mut Drawing, key: &str, status: XrefStatus) {
 }
 
 /// Empty xref `key`: its objects and the blocks it brought go (its other symbols stay, with any
-/// changes made to them, until it is detached).
+/// changes made to them, until it is detached). Blocks that an xref named alike shows stay.
 pub(crate) fn clear(d: &mut Drawing, key: &str) {
-    let prefix = format!("{key}|");
-    d.blocks.retain(|n, _| !has_prefix(n, &prefix));
+    if shown_alike(d, key).is_none() {
+        let prefix = format!("{key}|");
+        d.blocks.retain(|n, _| !has_prefix(n, &prefix));
+    }
     if let Some(b) = d.blocks.get_mut(key)
         && !b.entities.is_empty()
     {
@@ -693,40 +784,48 @@ pub(crate) fn clear(d: &mut Drawing, key: &str) {
 
 /// Unload xref `key`: it stays attached but shows nothing until it is reloaded.
 pub(crate) fn unload(d: &mut Drawing, key: &str) {
+    let pictures = crate::cmd::image::loaded_in(d, std::slice::from_ref(&key.to_string()));
     clear(d, key);
     set_status(d, key, XrefStatus::Unloaded);
+    crate::cmd::image::let_go(d, pictures);
 }
 
-/// Detach xref `key`: its definition, every reference to it and every symbol it brought go.
+/// Detach xref `key`: its definition, every reference to it and every symbol it brought go, with
+/// what the host's file keeps for those symbols: a file attached later under this name must not get it.
 /// Returns how many references were erased.
 pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
+    let pictures = crate::cmd::image::loaded_in(d, std::slice::from_ref(&key.to_string()));
     clear(d, key);
+    // Found while the definition is there: a block of its name in another case has its own references.
+    let refs = |st: &EntityStore| -> Vec<cadcraft_doc::Handle> {
+        st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if super::refers_to(d, &i.block, key))).map(|e| e.handle).collect()
+    };
+    let mut hs = refs(&d.model);
+    hs.extend(d.layouts.iter().flat_map(|l| refs(&l.entities)));
+    let nested: Vec<(String, Vec<cadcraft_doc::Handle>)> =
+        d.blocks.iter().map(|(name, b)| (name.clone(), refs(&b.entities))).filter(|(name, hs)| name != key && !hs.is_empty()).collect();
     d.blocks.remove(key);
+    crate::cmd::image::let_go(d, pictures);
     let prefix = format!("{key}|");
     let mine = |n: &str| has_prefix(n, &prefix);
     d.layers.retain(|t| !mine(&t.name));
+    crate::cmd::layer::forget_in_copies(d, mine);
     d.linetypes.retain(|t| !mine(&t.name));
     d.text_styles.retain(|t| !mine(&t.name));
     d.dim_styles.retain(|t| !mine(&t.name));
     d.mleader_styles.retain(|t| !mine(&t.name));
     d.table_styles.retain(|t| !mine(&t.name));
-    let refs = |st: &EntityStore| -> Vec<cadcraft_doc::Handle> {
-        st.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(key))).map(|e| e.handle).collect()
-    };
-    let mut hs = refs(&d.model);
-    hs.extend(d.layouts.iter().flat_map(|l| refs(&l.entities)));
+    Foreign::forget_shared(&mut d.foreign, &["LAYER", "LTYPE", "STYLE", "DIMSTYLE"], mine);
     let mut n = hs.len();
     for h in hs {
         d.remove_entity(h);
     }
-    for b in d.blocks.values_mut() {
-        let hs = refs(&b.entities);
-        if !hs.is_empty() {
-            n += hs.len();
-            let b = Arc::make_mut(b);
-            for h in hs {
-                b.entities.remove(h);
-            }
+    for (name, hs) in nested {
+        let Some(b) = d.blocks.get_mut(&name) else { continue };
+        n += hs.len();
+        let b = Arc::make_mut(b);
+        for h in hs {
+            b.entities.remove(h);
         }
     }
     n
@@ -865,5 +964,22 @@ mod tests {
         assert!(got.editing.is_none());
         let ArrayKind::Rect(r) = got.kind else { panic!("not a rectangular array") };
         assert_eq!((r.cols, r.rows), (3, 2));
+    }
+
+    /// A name found as it is spelled costs no search of its folder, and one that is not there costs one while any are left.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_folder_is_searched_only_while_searches_last() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-find-within-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Seal.png"), "").unwrap();
+        let host = dir.join("job.dxf").to_string_lossy().into_owned();
+        let mut searches = 1;
+        let mut found = |name: &str| (super::super::find_file_within(name, Some(&host), &mut searches).is_some(), searches);
+        assert_eq!(found("Seal.png"), (true, 1));
+        assert_eq!(found("gone.png"), (false, 0));
+        assert_eq!(found("gone.png"), (false, 0));
+        assert_eq!(found("Seal.png"), (true, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
