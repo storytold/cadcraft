@@ -453,14 +453,18 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             let (lo_d, hi_d) = sp.domain();
             let (mut ts, along) = spline_hits(sp, &curve, cut);
             let inside = |t: f64| t > lo_d + 1e-9 * (hi_d - lo_d) && t < hi_d - 1e-9 * (hi_d - lo_d);
+            // Close in parameter isn't enough to be one place: a short knot span can be a long piece.
+            let start = curve.eval(lo_d);
+            let tol = 1e-7 * sp.control.iter().fold(0.0_f64, |m, p| m.max(p.dist(start)));
+            let same = |a: f64, b: f64| curve.eval(a).dist(curve.eval(b)) <= tol;
             if sp.closed {
                 // Both ends of the domain are the one place where the spline closes.
-                ts.iter_mut().filter(|t| !inside(**t)).for_each(|t| *t = lo_d);
+                ts.iter_mut().filter(|t| !inside(**t) && same(**t, lo_d)).for_each(|t| *t = lo_d);
             } else {
                 ts.retain(|t| inside(*t));
             }
             ts.sort_by(f64::total_cmp);
-            ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+            ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9 && same(*a, *b));
             // Not "does not intersect" here either: the spline meets the edge all along.
             if along && ts.is_empty() {
                 return Err(other("The object lies along a cutting edge: nothing to trim."));

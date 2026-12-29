@@ -664,6 +664,21 @@ fn trim_cuts_a_closed_spline_that_starts_at_the_end_of_an_edge() {
     }
 }
 
+/// A cut right after the start of a closed spline in parameter, but not in distance, is not moved
+/// to where it closes.
+#[test]
+fn trim_cuts_a_closed_spline_on_a_very_short_knot_span_next_to_where_it_closes() {
+    let square = closed_polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], 0.0);
+    let curve = Spline { knots: vec![0.0, 0.0, 5e-10, 0.4, 0.7, 1.0, 1.0], ..square };
+    let across = edge(&[(3.0, -5.0), (7.0, 15.0)], 0.0);
+    let trim = |edges: &[EntityKind], pick: (f64, f64)| trim_along(&curve, edges, Vec2::new(pick.0, pick.1), 0.0, false);
+    assert_ends(&trim(std::slice::from_ref(&across), (8.0, 0.0)), &[(4.0, 0.0), (6.0, 10.0)]);
+    assert_ends(&trim(std::slice::from_ref(&across), (0.0, 5.0)), &[(4.0, 0.0), (6.0, 10.0)]);
+    // With an edge through the place where it closes too.
+    let corner = edge(&[(-5.0, 5.0), (5.0, -5.0)], 0.0);
+    assert_ends(&trim(&[across, corner], (8.0, 0.0)), &[(4.0, 0.0), (6.0, 10.0)]);
+}
+
 /// A straight spline in line with an edge, up to its end, does not lie along it.
 #[test]
 fn trim_finds_no_cut_where_a_straight_spline_meets_the_end_of_an_edge_in_line() {
