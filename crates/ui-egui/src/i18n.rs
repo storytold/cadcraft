@@ -187,7 +187,15 @@ impl Preference {
             Self::Russian => "Русский",
             Self::French => "Français",
             Self::Chinese => "简体中文",
-            Self::TraditionalChinese => "繁體中文",
+            // Without a Han-capable font the label would render as boxes (as Korean and
+            // Georgian do); the registry keeps 繁體中文 for sorting (`native_name`).
+            Self::TraditionalChinese => {
+                if crate::theme::can_show("zh-TW") {
+                    "繁體中文"
+                } else {
+                    "Traditional Chinese"
+                }
+            }
             Self::Italian => "Italiano",
             Self::Korean => {
                 if crate::theme::shows_hangul(CURRENT.with(Cell::get)) {
@@ -337,10 +345,11 @@ pub static LANGUAGES: [Language; 29] = [
     // French integer plurals (CLDR `fr`): one (0, 1), other, the Portuguese rule.
     Language { code: "fr", name: "Français", source: include_str!("i18n/fr.tsv"), plural: plural_pt, plural_forms: 2, catalog: OnceLock::new() },
     // Chinese has no grammatical plural: both `@plural` forms read the same. Its glyphs come from
-    // an installed CJK font (`theme::cjk_font`); without one the interface stays English.
+    // an installed CJK font (`theme::cjk_face_for`); without one the interface stays English.
     Language { code: "zh", name: "简体中文", source: include_str!("i18n/zh.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // Traditional Chinese has no grammatical plural: both `@plural` forms read the same. Its
-    // glyphs come from an installed CJK font (`theme::cjk_font`); without one the interface stays English.
+    // glyphs come from an installed CJK font (`theme::cjk_face_for`, which prefers the
+    // Traditional faces); without one the interface stays English.
     Language {
         code: "zh-TW",
         name: "繁體中文",
