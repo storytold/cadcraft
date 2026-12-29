@@ -14,6 +14,16 @@ pub struct Snapshot {
 /// one handle for every 47 and for every 18 objects.
 const LOOKUP_COST: usize = 32;
 
+/// The Model view during OPEN. Both Saved and Fallback show the file's view, but a
+/// reference that loads later can turn a Fallback into a fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenModelView {
+    Saved,
+    Fallback,
+    Fit,
+    Refused,
+}
+
 /// One open drawing.
 #[derive(Clone, Debug)]
 pub struct DocState {
@@ -23,6 +33,18 @@ pub struct DocState {
     /// UNDO marks, BEgin/End group and Control (see [`undoctl`]).
     pub undo_ctl: undoctl::UndoCtl,
     pub selection: Vec<Handle>,
+    /// The selection windows that picked objects of [`DocState::selection`] with no command
+    /// running, with the selected objects each picked: STRETCH with this selection moves the
+    /// vertices inside them, as when its own crossing window picks the objects.
+    pub selection_windows: Vec<(crate::select::SelectArea, Vec<Handle>)>,
+    /// The drawing the selection windows were drawn over: once it changes (a grip edit moves a
+    /// vertex out of a window) the windows no longer say what to stretch.
+    pub selection_windows_doc: std::sync::Weak<Drawing>,
+    /// The objects of [`DocState::selection`] that a selection window picked, kept when an edit
+    /// leaves the windows behind: a later window over one of them stretches it, where an object
+    /// selected by a pick keeps moving whole. Forgotten with the windows when something else
+    /// replaces the selection (a command, UNDO, REDO).
+    pub selection_windowed: std::collections::HashSet<Handle>,
     pub previous_selection: Vec<Handle>,
     pub path: Option<String>,
     pub title: String,
@@ -42,6 +64,9 @@ pub struct DocState {
     /// How many times the Block Editor was opened or closed: each puts another drawing on show in
     /// this document, so a point given before it was given in another drawing.
     pub(crate) editor_epoch: u64,
+    /// Which drawing this document shows: 0 for its own, another number for each opening of the
+    /// Block Editor. BCLOSE brings back the number with the drawing.
+    pub(crate) shown_drawing_id: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -70,9 +95,13 @@ pub struct DocState {
     /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
-    /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
-    /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
-    pub(crate) open_fit_refused: bool,
+    pub(crate) open_model_view: OpenModelView,
+    /// Captured before cancelling a routine in the previous drawing. Its error
+    /// handler may change the profile while OPEN is still in progress.
+    pub(crate) zoom_on_open: bool,
+    /// Spaces still using the provisional canvas size. A change of file tab must
+    /// neither consume this drawing's fit nor apply it to a different drawing.
+    pub(crate) first_frame_fits: Vec<Space>,
     /// The name of the saved layer state last restored in this drawing (`layerstate.restore`, by
     /// any route), followed through a rename and dropped with a delete. When several saved states
     /// match the layers, the Layers palette names this one. Kept with the open drawing only, never
@@ -121,6 +150,9 @@ impl DocState {
             redo: Vec::new(),
             undo_ctl: undoctl::UndoCtl::default(),
             selection: Vec::new(),
+            selection_windows: Vec::new(),
+            selection_windows_doc: std::sync::Weak::new(),
+            selection_windowed: std::collections::HashSet::new(),
             previous_selection: Vec::new(),
             path,
             title: title.into(),
@@ -128,6 +160,7 @@ impl DocState {
             regens: 0,
             names_epoch: 0,
             editor_epoch: 0,
+            shown_drawing_id: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -141,7 +174,9 @@ impl DocState {
             erased: Default::default(),
             fonts_noted: String::new(),
             chosen_links: Default::default(),
-            open_fit_refused: false,
+            open_model_view: OpenModelView::Fit,
+            zoom_on_open: false,
+            first_frame_fits: Vec::new(),
             restored_layer_state: None,
             viewport_doc: ViewportDoc::default(),
         }
@@ -155,12 +190,56 @@ impl DocState {
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
+        self.forget_windows();
         self.follow_block_copies();
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
         self.expire_names();
         cur
+    }
+    /// Forget the windows that picked the selection: STRETCH then moves its objects whole.
+    pub(crate) fn forget_windows(&mut self) {
+        self.selection_windows.clear();
+        self.selection_windowed.clear();
+    }
+    /// Forget what the windows say of objects that are not selected.
+    pub(crate) fn prune_windows(&mut self) {
+        if self.selection_windows.is_empty() && self.selection_windowed.is_empty() {
+            return;
+        }
+        let kept: std::collections::HashSet<Handle> = self.selection.iter().copied().collect();
+        self.selection_windows.retain_mut(|(_, hs)| {
+            hs.retain(|h| kept.contains(h));
+            !hs.is_empty()
+        });
+        self.selection_windowed.retain(|h| kept.contains(h));
+    }
+    /// Whether the drawing is still the one the selection windows were drawn over.
+    pub(crate) fn windows_apply(&self) -> bool {
+        std::sync::Weak::ptr_eq(&self.selection_windows_doc, &Arc::downgrade(&self.doc))
+    }
+    /// Record the window `area` that picked `hits`, over a selection that was `before`. An object
+    /// already selected by a pick keeps moving whole, as in STRETCH's own selection; one selected
+    /// by a window takes this window too, also after an edit left its earlier windows behind.
+    pub(crate) fn add_window(&mut self, area: crate::select::SelectArea, mut hits: Vec<Handle>, before: &[Handle]) {
+        let before: std::collections::HashSet<Handle> = before.iter().copied().collect();
+        hits.retain(|h| !before.contains(h) || self.selection_windowed.contains(h));
+        if hits.is_empty() {
+            return;
+        }
+        if !self.windows_apply() {
+            self.selection_windows.clear();
+            self.selection_windows_doc = Arc::downgrade(&self.doc);
+        }
+        self.selection_windowed.extend(hits.iter().copied());
+        // The same window drawn again adds no entry.
+        if let Some((_, hs)) = self.selection_windows.iter_mut().find(|(a, _)| *a == area) {
+            let known: std::collections::HashSet<Handle> = hs.iter().copied().collect();
+            hs.extend(hits.into_iter().filter(|h| !known.contains(h)));
+        } else {
+            self.selection_windows.push((area, hits));
+        }
     }
     /// Names given to records without handles (an INSERT's ATTRIBs and SEQEND) stop holding: the
     /// records of the drawing they were given for may be gone or replaced. They are never given
@@ -182,33 +261,39 @@ impl DocState {
         self.follow_block_copies();
         self.expire_names();
     }
-    /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
-    /// layout no longer exists, follow it to its other name when it was renamed (same tab order,
-    /// a name `before` did not have), else go to the Model tab.
-    pub(crate) fn follow_layout(&mut self, before: &Drawing) {
-        let Space::Paper(name) = &self.space else { return };
-        if self.doc.layouts.iter().any(|l| l.name == *name) {
+    /// A first-frame fit belongs to the same tab as the view it will replace.
+    pub(crate) fn rename_layout_view(&mut self, from: &Space, to: Space) {
+        let cached = self.views.iter_mut().map(|(sp, _)| sp);
+        for space in std::iter::once(&mut self.space).chain(&mut self.first_frame_fits).chain(cached) {
+            if *space == *from {
+                space.clone_from(&to);
+            }
+        }
+    }
+
+    /// Keep a view with its sheet through Undo and Redo. A single group can
+    /// swap names, edit entities and replace a tab in the very same position.
+    fn follow_layout(&mut self, before: &Drawing) {
+        let same = before.layouts.iter().zip(self.doc.layouts.iter()).all(|(a, b)| a.name == b.name && Arc::ptr_eq(&a.tab_identity, &b.tab_identity));
+        if same && before.layouts.len() == self.doc.layouts.len() {
             return;
         }
-        let renamed = before
-            .layouts
-            .iter()
-            .find(|l| l.name == *name)
-            .and_then(|old| self.doc.layouts.iter().find(|l| l.tab_order == old.tab_order && !before.layouts.iter().any(|b| b.name == l.name)));
-        match renamed.map(|l| Space::Paper(l.name.clone())) {
-            Some(to) => {
-                let from = self.space.clone();
-                for (sp, _) in self.views.iter_mut() {
-                    if *sp == from {
-                        *sp = to.clone();
-                    }
-                }
-                self.space = to;
+
+        let names: std::collections::HashMap<_, _> = self.doc.layouts.iter().map(|l| (Arc::as_ptr(&l.tab_identity), &l.name)).collect();
+        let follow = |space: &mut Space| {
+            let Space::Paper(name) = space else { return true };
+            let Some(sheet) = before.layout(name) else { return false };
+            let Some(&now) = names.get(&Arc::as_ptr(&sheet.tab_identity)) else { return false };
+            if name != now {
+                name.clone_from(now);
             }
-            None => {
-                self.space = Space::Model;
-                self.mspace = None;
-            }
+            true
+        };
+        self.views.retain_mut(|(space, _)| follow(space));
+        self.first_frame_fits.retain_mut(follow);
+        if !follow(&mut self.space) {
+            self.space = Space::Model;
+            self.mspace = None;
         }
     }
     /// The space edits, picks and snaps act on: model space inside an active viewport.
@@ -370,6 +455,12 @@ impl DocState {
                 if let Some(r) = Refused::of(&View { center, height, twist }) {
                     return Err(r);
                 }
+                // A view change moves no objects. Release the matching weak reference while writing
+                // so Arc::make_mut doesn't move the drawing and invalidate canvas caches on every step.
+                let windows_apply = self.windows_apply();
+                if windows_apply {
+                    self.selection_windows_doc = std::sync::Weak::new();
+                }
                 let doc = Arc::make_mut(&mut self.doc);
                 if let Some(store) = doc.space_mut(&self.space.clone()) {
                     store.modify(h, |e| {
@@ -380,6 +471,12 @@ impl DocState {
                         }
                     });
                 }
+                if windows_apply {
+                    self.selection_windows_doc = Arc::downgrade(&self.doc);
+                }
+                // An explicit view set before the first paint supersedes the provisional fit here too,
+                // or the fit would move the sheet under the view just set.
+                self.first_frame_fits.retain(|space| *space != self.space);
             }
             return Ok(());
         }
@@ -387,6 +484,8 @@ impl DocState {
         Ok(())
     }
     fn put_paper_view(&mut self, v: View) {
+        // A pan or zoom before the first paint supersedes the provisional fit.
+        self.first_frame_fits.retain(|space| *space != self.space);
         match self.views.iter_mut().find(|(s, _)| *s == self.space) {
             Some((_, slot)) => *slot = v,
             None => self.views.push((self.space.clone(), v)),
@@ -484,12 +583,23 @@ impl DocState {
         };
         self.try_set_view(v)
     }
-    /// Whether OPEN and RECOVER say the drawing is too large for a view, and their replies report
-    /// it: `open_fit_refused`, except on a layout with no sheet view of its own, which shows a fit
-    /// of its own (its first frame makes it at the canvas's size) and is not refused.
+    /// Does this drawing's current tab need its fit at the actual canvas size?
+    pub fn first_frame_fit_pending(&self) -> bool {
+        self.first_frame_fits.contains(&self.space)
+    }
+
+    /// Ask for one fit of this tab at the real canvas size.
+    pub fn request_first_frame_fit(&mut self) {
+        if !self.first_frame_fit_pending() {
+            self.first_frame_fits.push(self.space.clone());
+        }
+    }
+
+    /// Whether OPEN and RECOVER report a refused Model fit. A layout with no sheet
+    /// view has a fit of its own at the canvas's size and is not refused.
     pub(crate) fn view_refused(&self) -> bool {
         let sheetless = matches!(&self.space, Space::Paper(n) if self.doc.layout(n).is_some_and(|l| crate::view::sheet_view(l).is_none()));
-        self.open_fit_refused && !sheetless
+        self.open_model_view == OpenModelView::Refused && !sheetless
     }
     /// The Model tab's own view, whichever tab is shown (the default view before one is set).
     pub(crate) fn model_view(&self) -> View {

@@ -77,6 +77,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
     let styler = style_table(d, space, opts, false).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -90,6 +91,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims: MAX_DISPLAY_PRIMS,
@@ -134,6 +136,8 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
     // the window mapped back then misses what the clip would keep. A window that does not cover
     // the area when mapped back culls nothing.
     let cull_win = if Bounds2::from_points(win.corners().map(|c| xf.apply(c))).contains_box(&area) { win } else { Bounds2::EMPTY };
+    // The annotation scale model space is drawn at here, as `draw` takes it from the transform.
+    let view = 1.0 / xf.scale_factor().max(1e-12);
     // Whether any linetype of the drawing is decorated: the same for every chunk of the build.
     let decorated = d.linetypes.iter().any(crate::decorated);
     // PSLTSCALE on: model-space dashes are scaled so they measure the same on paper as in
@@ -158,6 +162,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
         transparency: 0,
         own_transparency: 0,
         points: b.points,
+        thinned: b.thinned,
         max_points: b.max_points,
         prims: b.prims,
         max_prims: b.max_prims,
@@ -177,8 +182,8 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
             // As `build_parallel`: chunks built side by side, joined in drawing order.
             use rayon::prelude::*;
             let ents: Vec<&std::sync::Arc<Entity>> = d.model.iter().collect();
-            let (opts, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-                (b.opts, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+            let (opts, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+                (b.opts, b.straight, b.points, b.thinned, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
             let parts: Vec<DisplayList> = ents
                 .par_chunks(PARALLEL_CHUNK)
                 .map(|chunk| {
@@ -193,6 +198,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
                         transparency: 0,
                         own_transparency: 0,
                         points,
+                        thinned,
                         max_points,
                         prims,
                         max_prims,
@@ -205,7 +211,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);
                     let c = content_ctx(d, vp, xf, lt_factor, &cull);
-                    for me in chunk.iter().filter(|me| seen(&cull, me, &win)) {
+                    for me in chunk.iter().filter(|me| seen(&cull, me, &win, view)) {
                         entity(&mut part, &c, me);
                     }
                     part.list
@@ -216,7 +222,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
     } else {
         let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = content_ctx(d, vp, xf, lt_factor, &cull);
-        for me in d.model.iter().filter(|me| seen(&cull, me, &win)) {
+        for me in d.model.iter().filter(|me| seen(&cull, me, &win, view)) {
             entity(&mut sub, &c, me);
         }
     }
@@ -249,18 +255,47 @@ fn content_ctx<'a>(d: &'a Drawing, vp: &'a cadcraft_doc::Viewport, xf: Mat3, lt_
     Ctx { lt_factor, cull: Some(cull), ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) }
 }
 
-/// Whether model-space object `me` may show in model window `win` (`cull` measures it): never
-/// a viewport, always a ray or construction line, otherwise when its box reaches the window or
-/// isn't known.
-fn seen(cull: &Cull, me: &Entity, win: &Bounds2) -> bool {
+/// Whether model-space object `me` may show in model window `win` (`cull` measures it), drawn at
+/// annotation scale `view`: never a viewport, always a ray or construction line and a dimension
+/// drawn from its definition whose text can stand past its box
+/// ([`crate::dimension_past_its_box`], as selection measures), otherwise when its box reaches the
+/// window or isn't known, or for a block reference when what such dimensions in its blocks draw
+/// past that box reaches it ([`crate::dimension_room`]).
+fn seen(cull: &Cull, me: &Entity, win: &Bounds2, view: f64) -> bool {
     if matches!(me.kind, EntityKind::Viewport(_)) {
         return false;
     }
     if matches!(me.kind, EntityKind::Ray(_) | EntityKind::XLine(_)) {
         return true;
     }
+    if matches!(me.kind, EntityKind::Dimension(_)) && crate::dimension_past_its_box(cull.d, me, || shown_at(cull.d, me, view)).is_some() {
+        return true;
+    }
     let eb = cull.bounds(me, 0);
-    eb.is_empty() || eb.intersects(win)
+    eb.is_empty() || eb.intersects(win) || reference_room(cull, me, view).intersects(win)
+}
+
+/// What the dimensions in the blocks of top-level block reference `me` draw past its box
+/// ([`crate::dimension_room`]), with the reference as it draws at annotation scale `view`; empty
+/// for any other object.
+fn reference_room(cull: &Cull, me: &Entity, view: f64) -> Bounds2 {
+    let EntityKind::Insert(stored) = &me.kind else { return Bounds2::EMPTY };
+    let shown = cadcraft_doc::is_annotative(me).then(|| shown_at(cull.d, me, view));
+    let ins = match &shown {
+        Some(EntityKind::Insert(scaled)) => scaled,
+        Some(_) => return Bounds2::EMPTY,
+        None => stored,
+    };
+    crate::dimension_room(cull.d, ins, false, &mut cull.room.borrow_mut())
+}
+
+/// Top-level object `e` of `d` as it draws at annotation scale `view` (as `draw` scales it in a
+/// viewport).
+fn shown_at(d: &Drawing, e: &Entity, view: f64) -> EntityKind {
+    match cadcraft_doc::anno_draw(e, view, d.anno_all_visible()) {
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => d.anno_placed(e, factor, by).kind,
+        _ => e.kind.clone(),
+    }
 }
 
 /// Append viewport contents `src` (in paper units, with their plot style pens) to `dst`, clipped

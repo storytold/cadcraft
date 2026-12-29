@@ -16,7 +16,7 @@ use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_
 use serde::Serialize;
 use serde_json::Value;
 
-use super::load::{Sym, has_prefix, rename_refs};
+use super::load::{Sym, dim_style_linetypes, has_prefix, rename_refs};
 use crate::cmd::{bad, blocks::roomtag};
 
 /// The xref a dependent name belongs to and the rest of the name (`xref|rest`).
@@ -157,9 +157,35 @@ fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
 
 const TABLES: [Sym; 7] = [Sym::Linetype, Sym::Style, Sym::Layer, Sym::DimStyle, Sym::MLeaderStyle, Sym::TableStyle, Sym::Block];
 
+/// A later xref can merge into a layer created by an earlier one in the same command.
+#[derive(Default)]
+struct ViewportNotes {
+    source_by_target: HashMap<String, String>,
+    differed: BTreeSet<String>,
+}
+
+pub(super) fn bind(d: &mut Drawing, keys: &[String], insert: bool) -> crate::Result<Vec<String>> {
+    let mut notes = Vec::new();
+    let mut viewports = ViewportNotes::default();
+    for key in keys {
+        notes.extend(bind_one(d, key, insert, &mut viewports)?);
+    }
+    let mut own = Vec::new();
+    for target in viewports.differed {
+        if let Some(source) = viewports.source_by_target.get(&target.to_ascii_lowercase()) {
+            notes.push(format!("Layers bound into \"{target}\". Viewports keep the freeze and color of \"{source}\"."));
+        } else {
+            own.push(format!("\"{target}\""));
+        }
+    }
+    if !own.is_empty() {
+        notes.push(format!("Layers bound into an existing layer: {}. Viewports keep the freeze and color each such layer had, not those of the xref layer bound into it.", own.join(", ")));
+    }
+    Ok(notes)
+}
+
 /// XREF Bind: xref `key` (loaded) becomes a normal block, its dependent symbols the host's.
-/// Returns the messages to show.
-pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Vec<String>> {
+fn bind_one(d: &mut Drawing, key: &str, insert: bool, viewports: &mut ViewportNotes) -> crate::Result<Vec<String>> {
     let b = d.block(key).ok_or_else(|| bad("-xref", format!("no xref \"{key}\"")))?;
     if b.xref_path.is_none() {
         return Err(bad("-xref", format!("\"{key}\" is not an xref")));
@@ -220,6 +246,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
                 if merged {
                     merged_layers.insert(new.to_ascii_lowercase());
                 } else {
+                    viewports.source_by_target.insert(new.to_ascii_lowercase(), old.clone());
                     renamed_layers.insert(old.to_ascii_lowercase(), new.clone());
                 }
             }
@@ -232,10 +259,7 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     // The xref's layers that went into a layer the drawing already had, or into another of its own.
     let merged: HashMap<String, String> =
         bound_layers.iter().filter(|(old, _)| !renamed_layers.contains_key(*old)).map(|(old, new)| (old.clone(), new.clone())).collect();
-    let own: Vec<String> = crate::cmd::layer::bind_in_viewports(d, &renamed_layers, &merged).into_iter().map(|l| format!("\"{l}\"")).collect();
-    let kept_own = (!own.is_empty()).then(|| {
-        format!("Layers bound into an existing layer: {}. Viewports keep the freeze and color each such layer had, not those of the xref layer bound into it.", own.join(", "))
-    });
+    viewports.differed.extend(crate::cmd::layer::bind_in_viewports(d, &renamed_layers, &merged));
     crate::cmd::layer::rename_in_states(d, &renamed_layers);
     // An xref's layer merged into the host's is gone.
     crate::cmd::layer::forget_in_copies(d, |l| {
@@ -253,6 +277,11 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     for t in &mut d.dim_styles {
         if let Some(n) = get(Sym::Style, &t.text_style) {
             t.text_style = n;
+        }
+        for l in dim_style_linetypes(t) {
+            if let Some(n) = get(Sym::Linetype, l) {
+                *l = n;
+            }
         }
     }
     for t in &mut d.mleader_styles {
@@ -291,7 +320,6 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     }
     roomtag::check_transferred_blocks(d, "-xref", &bound_blocks)?;
     notes.extend(crate::cmd::hatch::recheck_traced(d, &merged_layers));
-    notes.extend(kept_own);
     Ok(notes)
 }
 
@@ -466,6 +494,11 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             if dep(&t.text_style) {
                 t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
             }
+            for l in dim_style_linetypes(&mut t) {
+                if dep(l) && taken(d, Sym::Linetype, l) {
+                    *l = xbind_in(d, Sym::Linetype, l, depth + 1, copied)?;
+                }
+            }
             xbind_record(&mut d.dim_styles, key, &rest, t, |t, new| t.name = new, same_record)
         }
         Sym::Block => {
@@ -483,9 +516,9 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
-                // A file can lack the style its tables or multileaders name: they keep the name, as
-                // with XREF Bind.
-                if matches!(s, Sym::MLeaderStyle | Sym::TableStyle) && !taken(d, s, &n) {
+                // A file can lack the style its tables or multileaders name, or a linetype its objects
+                // name: they keep the name, as with XREF Bind.
+                if matches!(s, Sym::Linetype | Sym::MLeaderStyle | Sym::TableStyle) && !taken(d, s, &n) {
                     continue;
                 }
                 let to = xbind_in(d, s, &n, depth + 1, copied)?;
