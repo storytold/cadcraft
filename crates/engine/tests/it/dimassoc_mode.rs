@@ -720,6 +720,47 @@ fn pedit_join_undo_keeps_a_later_change_to_an_object_it_did_not_take() {
     assert!(dimension(&s, d).assoc.is_empty(), "{:?}", dimension(&s, d).assoc);
 }
 
+/// Nor does Undo take back a later change to a dimension that the undone step did change: of an
+/// arc that went into the polyline, or of one of the polyline's own.
+#[test]
+fn pedit_undo_keeps_a_later_change_to_a_dimension_the_step_changed() {
+    for join in [true, false] {
+        let mut s = Session::new();
+        let (pl, d) = half_circle(&mut s);
+        let line = handle(&s.execute("pline", &json!({"points": [[-10, 0], [0, 0]]})).unwrap());
+        s.start("pedit").unwrap();
+        let steps = if join {
+            vec![Input::Point(Vec2::new(-5.0, 0.0)), Input::Keyword("Join".into()), Input::Point(Vec2::new(1.4644661, -3.5355339)), Input::Enter]
+        } else {
+            // The line goes in front of the arc, so the join gives the arc another number.
+            vec![Input::Point(Vec2::new(1.4644661, -3.5355339)), Input::Keyword("Join".into()), Input::Point(Vec2::new(-5.0, 0.0)), Input::Enter]
+        };
+        for i in steps {
+            s.input(i).unwrap();
+        }
+        assert!(s.doc().unwrap().entity(if join { pl } else { line }).is_none(), "joined: {join}");
+        s.execute("dimdisassociate", &json!({"handles": [d.hex()]})).unwrap();
+        s.input(Input::Keyword("Undo".into())).unwrap();
+        assert!(s.doc().unwrap().entity(pl).is_some() && s.doc().unwrap().entity(line).is_some(), "the join is undone: {join}");
+        assert!(dimension(&s, d).assoc.is_empty(), "joined on: {join}: {:?}", dimension(&s, d).assoc);
+    }
+}
+
+/// Of two arcs lying on each other, the dimension of the one joined on can't tell which is its own,
+/// so it is released; the dimension of the polyline that stays keeps its arc.
+#[test]
+fn a_radius_dimension_is_released_when_its_joined_arc_lies_on_another() {
+    let mut s = Session::new();
+    let (pl, own) = half_circle(&mut s);
+    let back = handle(&s.execute("pline", &json!({"vertices": [[10, 0], {"p": [0, 0], "bulge": 1}, [10, 0]]})).unwrap());
+    let (theirs, _) = radius_at(&mut s, back, [5.0, -5.0]);
+    let before = dimension(&s, own).assoc;
+    s.execute("pedit", &json!({"handle": pl.hex(), "option": "join", "join": [back.hex()]})).unwrap();
+    assert!(s.doc().unwrap().entity(back).is_none(), "joined");
+    assert_eq!(dimension(&s, own).assoc, before);
+    assert!(dimension(&s, theirs).assoc.is_empty(), "{:?}", dimension(&s, theirs).assoc);
+}
+
 /// Edit a block in place with `add` in the working set.
 fn edit_in_place(s: &mut Session, add: &[Handle]) {
     let c = handle(&s.execute("circle", &json!({"center": [100, 0], "radius": 1})).unwrap());
@@ -799,8 +840,15 @@ fn undo_of_a_pedit_join_in_place_keeps_the_links_outside_the_working_set() {
     let (theirs, _) = radius_at(&mut s, end, [30.0, -10.0]);
     let before = [own, theirs].map(|d| dimension(&s, d).assoc);
     edit_in_place(&mut s, &[pl, end]);
+    s.start("pedit").unwrap();
+    for i in [Input::Point(Vec2::new(1.4644661, -3.5355339)), Input::Keyword("Join".into()), Input::Point(Vec2::new(15.0, 0.0)), Input::Enter] {
+        s.input(i).unwrap();
+    }
+    assert!(s.doc().unwrap().entity(end).is_none(), "joined");
     // The width shows that the command itself was not refused.
-    s.script("PEDIT 1.4644661,-3.5355339 J 15,0  U W 1 \n").unwrap();
+    for i in [Input::Keyword("Undo".into()), Input::Keyword("Width".into()), Input::Text("1".into()), Input::Enter] {
+        s.input(i).unwrap();
+    }
     let EntityKind::LwPolyline(p) = s.doc().unwrap().entity(pl).unwrap().kind.clone() else { panic!() };
     assert_eq!((p.vertices.len(), p.const_width), (2, 1.0), "{p:?}");
     assert!(s.doc().unwrap().entity(end).is_some(), "the join is undone");

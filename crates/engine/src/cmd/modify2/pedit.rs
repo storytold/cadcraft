@@ -863,8 +863,9 @@ impl Pending {
 pub(super) struct PeditM {
     pub(super) phase: PPhase,
     pub(super) h: Option<Handle>,
-    /// What Undo puts back: the object before each option, and the links of the dimensions on its arcs.
-    pub(super) history: Vec<(EntityKind, crate::assoc::Links)>,
+    /// What Undo puts back: the object before each option, and what the option did to the links of
+    /// the dimensions on its arcs (for Join, on those of the objects picked too).
+    pub(super) history: Vec<(EntityKind, Vec<crate::assoc::LinkChange>)>,
     original: Option<Vec<PolyVertex>>,
     join: SelectPhase,
     pub(super) vertex: usize,
@@ -978,11 +979,24 @@ impl PeditM {
         }
     }
     pub(super) fn snapshot(&mut self, s: &Session) {
+        self.snapshot_joining(s, &[]);
+    }
+    /// [`PeditM::snapshot`] before a Join of `others`, whose dimensions the step may change too.
+    fn snapshot_joining(&mut self, s: &Session, others: &[Handle]) {
         if let Some(h) = self.h
             && let Some(d) = s.try_doc()
             && let Some(e) = d.entity(h)
         {
-            self.history.push((e.kind.clone(), crate::assoc::arc_links(d, h)));
+            let on: HashSet<Handle> = others.iter().copied().chain([h]).collect();
+            self.history.push((e.kind.clone(), crate::assoc::arc_links(d, &on)));
+        }
+    }
+    /// The step of the last [`PeditM::snapshot`] is made: keep what it left the dimensions with.
+    pub(super) fn step_made(&mut self, s: &Session) {
+        if let Some((_, links)) = self.history.last_mut()
+            && let Some(d) = s.try_doc()
+        {
+            crate::assoc::links_left(d, links);
         }
     }
     pub(super) fn apply(&mut self, s: &mut Session, opt: &str, p: Value) -> Result<()> {
@@ -994,6 +1008,7 @@ impl PeditM {
             self.history.truncate(before);
             return Err(e);
         }
+        self.step_made(s);
         Ok(())
     }
 }
@@ -1252,7 +1267,7 @@ impl Interactive for PeditM {
                                 return Ok(Step::Continue);
                             } else {
                                 set_kind(s, h, k)?;
-                                crate::assoc::restore_links(s.doc_mut()?, links);
+                                crate::assoc::undo_links(s.doc_mut()?, links);
                                 if let Some((_, joined, ties)) = self.joined.pop_if(|j| j.0 == at) {
                                     let d = s.doc_mut()?;
                                     joined.bring_back(d);
@@ -1295,9 +1310,7 @@ impl Interactive for PeditM {
                 SelOutcome::Done(hs) => {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
                     let before = self.history.len();
-                    self.snapshot(s);
-                    let d = s.doc()?;
-                    let links: Vec<_> = hs.iter().filter(|o| **o != h).map(|o| (*o, crate::assoc::arc_links(d, *o))).collect();
+                    self.snapshot_joining(s, &hs);
                     let joined = match pedit_join(s, h, &hs, 0.0, JoinType::default(), true) {
                         Ok(joined) => joined,
                         Err(e) => {
@@ -1308,9 +1321,7 @@ impl Interactive for PeditM {
                     let n = joined.len();
                     if n > 0 {
                         // The dimensions of the objects that went into it come back with them.
-                        if let Some((_, back)) = self.history.last_mut() {
-                            back.extend(links.into_iter().filter(|(o, _)| joined.has(*o)).flat_map(|(_, l)| l));
-                        }
+                        self.step_made(s);
                         let d = s.doc()?;
                         let ties = Ties::of(d, &joined);
                         self.pending.take(d, &joined);

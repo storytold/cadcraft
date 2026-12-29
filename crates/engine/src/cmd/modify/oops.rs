@@ -52,10 +52,6 @@ impl Erased {
         self.0.len()
     }
 
-    pub(crate) fn has(&self, h: Handle) -> bool {
-        self.0.iter().any(|t| t.entity.handle == h)
-    }
-
     pub(crate) fn handles(&self) -> impl Iterator<Item = Handle> + '_ {
         self.0.iter().map(|t| t.entity.handle)
     }
