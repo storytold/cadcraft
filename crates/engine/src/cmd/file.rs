@@ -1465,8 +1465,12 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let lost = host_dwg_lost(s, version);
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
-    // An edit still open is left out of it, as before; one closed in the editor waits for BSAVE.
-    if is_drawing_file(&name) && s.doc()?.refedit.is_none() {
+    // An edit still open in both copies is left out of it, as before; one closed in the editor
+    // (even if another edit started since) waits for BSAVE.
+    if is_drawing_file(&name)
+        && let Some(host) = &s.state()?.drawing().refedit
+        && s.doc()?.refedit.as_ref().is_none_or(|editor| editor.instance != host.instance)
+    {
         check_save_refedit(s.state()?, true).map_err(|why| bad("document.bytes", why))?;
     }
     refresh_output(s, &name)?;
