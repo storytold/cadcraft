@@ -194,10 +194,12 @@ impl Interactive for SubtractM {
         match self.sel.feed(s, &i)? {
             SelOutcome::More => Ok(Step::Continue),
             SelOutcome::Empty => Ok(Step::Done),
-            // Refused regions leave the selection as it is, to take the locked ones out of it.
+            // A refused selection stays as it is, to take the locked regions out of it or to add one.
             SelOutcome::Done(hs) => match self.from.clone() {
                 None => {
-                    regions_to_combine(s, &hs)?;
+                    if regions_to_combine(s, &hs)?.is_empty() {
+                        return Err(other("Select regions to subtract from."));
+                    }
                     self.from = Some(hs);
                     self.sel = SelectPhase::default();
                     s.set_selection(Vec::new());
@@ -205,6 +207,15 @@ impl Interactive for SubtractM {
                     Ok(Step::Continue)
                 }
                 Some(from) => {
+                    // All of the first regions can be erased while the second ones are picked: no
+                    // second selection would do then, so ask for the first one again.
+                    if regions(s, &from)?.is_empty() {
+                        self.from = None;
+                        self.sel = SelectPhase::default();
+                        s.set_selection(Vec::new());
+                        s.echo("Select regions to subtract from ..");
+                        return Ok(Step::Continue);
+                    }
                     let r = subtract(s, &from, &hs)?;
                     if let Some(m) = r.get("message").and_then(Value::as_str).filter(|m| !m.is_empty()) {
                         s.echo(m.to_string());

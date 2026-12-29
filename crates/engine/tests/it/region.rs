@@ -364,3 +364,34 @@ fn subtract_asks_again_after_a_locked_region() {
     assert_eq!(region(&s, a).loops.len(), 2);
     assert!(s.doc().unwrap().entity(c).is_none() && s.doc().unwrap().entity(locked).is_some());
 }
+
+/// SUBTRACT does not go on to the second selection without a region to subtract from: not with a
+/// first selection that holds none, and not once the regions of the first one are erased.
+#[test]
+fn subtract_needs_a_region_to_subtract_from() {
+    let mut s = Session::new();
+    let line = Handle::parse_hex(s.execute("line", &json!({"points": [[30, 0], [31, 0]]})).unwrap()["handles"][0].as_str().unwrap()).unwrap();
+    let gone = rect_region(&mut s, [20.0, 0.0], [22.0, 2.0]);
+    let a = rect_region(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let c = circle_region(&mut s, [5.0, 5.0], 2.0);
+    s.set_selection(Vec::new());
+    s.cmdline("subtract").unwrap();
+    s.input(Input::Pick(vec![line])).unwrap();
+    s.input(Input::Enter).unwrap();
+    // The whole line: the message the command begins with starts the same way.
+    assert!(s.log.iter().any(|l| l == "Select regions to subtract from."), "{:?}", s.log);
+    // The selection is still the first one: a region added to it goes on.
+    s.input(Input::Pick(vec![gone])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.execute("erase", &json!({"handles": [gone.hex()]})).unwrap();
+    s.input(Input::Pick(vec![c])).unwrap();
+    s.input(Input::Enter).unwrap();
+    // Both selections are asked for again.
+    for hd in [a, c] {
+        s.input(Input::Pick(vec![hd])).unwrap();
+        s.input(Input::Enter).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(region(&s, a).loops.len(), 2);
+    assert!(s.doc().unwrap().entity(c).is_none());
+}
