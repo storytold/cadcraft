@@ -247,3 +247,203 @@ fn pedit_multiple_decurve_still_restores_after_an_edit_elsewhere() {
     s.cmdline("D").unwrap();
     assert!(vertices(&s, h).len() < fitted, "the vertices Fit added are gone");
 }
+
+/// One polyline in PEDIT, after a step.
+fn one_polyline(s: &mut Session, step: &str) -> Handle {
+    typed(s, &["PLINE 0,0 10,0 10,10 20,10", "", "PEDIT 5,0", step]);
+    s.doc().unwrap().model.iter().next().unwrap().handle
+}
+
+fn move_up(s: &mut Session, h: Handle) {
+    s.execute("move", &json!({ "handles": [h.hex()], "delta": [0, 100] })).unwrap();
+}
+
+#[test]
+fn pedit_undo_does_not_take_back_an_outside_edit_of_the_polyline() {
+    for step in ["F", "S", "C"] {
+        let mut s = session(&[]);
+        let h = one_polyline(&mut s, step);
+        move_up(&mut s, h);
+        assert_refused(&mut s, h);
+        undoes_a_later_step(&mut s, &["R"]);
+        assert_refused(&mut s, h);
+    }
+}
+
+/// An expression typed at PEDIT's prompt runs before its value answers the prompt.
+#[test]
+fn pedit_undo_does_not_take_back_an_edit_by_an_expression_at_its_prompt() {
+    cadcraft_engine::cmd::file::set_entity_codec(cadcraft_engine::cmd::file::EntityCodec {
+        groups: cadcraft_io::entity_groups,
+        entity: cadcraft_io::entity_from_groups,
+    });
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "F");
+    let edit = format!(r#"(progn (setq d (entget (handent "{}"))) (entmod (subst '(10 -7.0 3.0) (assoc 10 d) d)) "U")"#, h.hex());
+    s.cmdline(&edit).unwrap();
+    let v = vertices(&s, h);
+    assert_eq!((v[0].p.x, v[0].p.y), (-7.0, 3.0), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.starts_with("Cannot undo")), "{:?}", s.log);
+}
+
+/// The refused Undo is reported as a refused input, which automation and LISP routines see.
+#[test]
+fn pedit_undo_after_an_outside_edit_is_a_refused_input() {
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "F");
+    move_up(&mut s, h);
+    let _ = s.take_refusal();
+    s.cmdline("U").unwrap();
+    let said = s.take_refusal();
+    assert!(said.is_some_and(|m| m.starts_with("Cannot undo")), "{:?}", s.log);
+    assert!(s.running.is_some(), "the command keeps running");
+    // Asking again at the same boundary is refused again.
+    s.cmdline("U").unwrap();
+    assert!(s.take_refusal().is_some_and(|m| m.starts_with("Cannot undo")), "{:?}", s.log);
+}
+
+/// A refused Undo changes nothing: a constraint that waits for an Undo, and fits again, is not
+/// put back by it.
+#[test]
+fn pedit_refused_undo_does_not_put_back_a_waiting_constraint() {
+    let mut s = Session::new();
+    s.script("PLINE 0,0 10,0\n\nLINE 10,0 10,5\n\nLINE 10,5 20,5\n\n").unwrap();
+    let hs: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    s.execute("gccoincident", &json!({ "h1": hs[1].hex(), "p1": "end", "h2": hs[2].hex(), "p2": "start" })).unwrap();
+    let shift = |s: &mut Session, h: Handle, by: f64| s.execute("move", &json!({ "handles": [h.hex()], "from": [0, 0], "to": [0, by] })).unwrap();
+    s.set_selection(vec![hs[0]]);
+    typed(&mut s, &["PEDIT", "J"]);
+    s.input(cadcraft_engine::Input::Pick(vec![hs[1]])).unwrap();
+    typed(&mut s, &[""]);
+    // The Join is undone, but the constraint does not fit while the line is away.
+    shift(&mut s, hs[2], 100.0);
+    typed(&mut s, &["U"]);
+    assert!(s.doc().unwrap().constraints.is_empty());
+    // A step, then an edit of the polyline outside: the step is given up.
+    typed(&mut s, &["R"]);
+    shift(&mut s, hs[0], 100.0);
+    shift(&mut s, hs[2], -100.0);
+    let before = drawing(&s);
+    let _ = s.take_refusal();
+    typed(&mut s, &["U"]);
+    assert!(s.take_refusal().is_some_and(|m| m.starts_with("Cannot undo")), "{:?}", s.log);
+    assert!(drawing(&s) == before, "a refused Undo changes nothing: {:?}", s.log);
+}
+
+/// The same for a polyline PEDIT made from a spline: its own check keeps the conversion step, and
+/// an Undo that undoes nothing leaves the drawing as it is.
+#[test]
+fn pedit_undo_that_undoes_nothing_does_not_put_back_a_waiting_constraint_after_a_spline() {
+    let mut s = Session::new();
+    s.script("LINE 10,0 10,5\n\nLINE 10,5 20,5\n\n").unwrap();
+    let lines: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    let r = s.execute("spline", &json!({ "fit": [[0, 0], [5, 3], [10, 0]] })).unwrap();
+    let spline = Handle::parse_hex(r.get("handle").unwrap_or(&r["handles"][0]).as_str().unwrap()).unwrap();
+    s.execute("gccoincident", &json!({ "h1": lines[0].hex(), "p1": "end", "h2": lines[1].hex(), "p2": "start" })).unwrap();
+    let shift = |s: &mut Session, h: Handle, by: f64| s.execute("move", &json!({ "handles": [h.hex()], "from": [0, 0], "to": [0, by] })).unwrap();
+    s.set_selection(vec![spline]);
+    typed(&mut s, &["PEDIT", "Y", ""]);
+    typed(&mut s, &["J"]);
+    s.input(cadcraft_engine::Input::Pick(vec![lines[0]])).unwrap();
+    typed(&mut s, &[""]);
+    // The Join is undone, but the constraint does not fit while the other line is away.
+    shift(&mut s, lines[1], 100.0);
+    assert!(s.doc().unwrap().constraints.is_empty(), "the Join took the constraint with its line: {:?}", s.log);
+    typed(&mut s, &["U"]);
+    assert!(s.doc().unwrap().constraints.is_empty());
+    // A step, then an edit of the polyline from outside: the step is given up, the conversion stays.
+    typed(&mut s, &["R"]);
+    shift(&mut s, spline, 100.0);
+    shift(&mut s, lines[1], -100.0);
+    let before = drawing(&s);
+    typed(&mut s, &["U"]);
+    assert!(s.log.iter().any(|l| l == "Nothing to undo."), "{:?}", s.log);
+    assert!(drawing(&s) == before, "an Undo that undoes nothing changes nothing: {:?}", s.log);
+}
+
+#[test]
+fn pedit_undo_goes_on_after_a_transparent_command() {
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "S");
+    s.cmdline("'SETVAR LTSCALE 2").unwrap();
+    s.cmdline("U").unwrap();
+    assert_eq!(vertices(&s, h).len(), 4, "{:?}", s.log);
+    assert_eq!(s.doc().unwrap().header.f64("LTSCALE", 0.0), 2.0, "the setting stays");
+}
+
+#[test]
+fn pedit_undo_and_decurve_still_work_after_an_edit_elsewhere() {
+    for back in ["U", "D"] {
+        let mut s = session(&[]);
+        let h = one_polyline(&mut s, "S");
+        let line = outside(&mut s);
+        s.cmdline(back).unwrap();
+        assert_eq!(vertices(&s, h).len(), 4, "{back} gives back the vertices");
+        assert!(s.doc().unwrap().entity(line).is_some(), "the outside edit stays");
+    }
+}
+
+#[test]
+fn pedit_decurve_keeps_an_outside_move() {
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "F");
+    move_up(&mut s, h);
+    s.cmdline("D").unwrap();
+    let moved = vertices(&s, h);
+    assert!(moved.iter().all(|v| v.p.y > 50.0 && v.bulge == 0.0), "straight, where it was moved: {moved:?}");
+    assert!(s.log.iter().any(|l| l.contains("not put back")), "the command line says why: {:?}", s.log);
+    // From here on Decurve goes back to the polyline as it was moved.
+    typed(&mut s, &["S", "D"]);
+    assert_eq!(vertices(&s, h), moved);
+}
+
+/// Decurve puts back only vertices, so an outside edit of anything else is no reason to lose them.
+#[test]
+fn pedit_decurve_restores_the_vertices_after_an_outside_edit_that_leaves_them() {
+    for step in ["F", "S"] {
+        for edit in [json!({ "width": 2 }), json!({ "closed": true })] {
+            let mut s = session(&[]);
+            let h = one_polyline(&mut s, step);
+            let mut p = edit;
+            p["handles"] = json!([h.hex()]);
+            s.execute("properties.set", &p).unwrap();
+            let EntityKind::LwPolyline(set) = s.doc().unwrap().entity(h).unwrap().kind.clone() else { panic!() };
+            s.cmdline("D").unwrap();
+            let EntityKind::LwPolyline(now) = s.doc().unwrap().entity(h).unwrap().kind.clone() else { panic!() };
+            assert_eq!(now.vertices.len(), 4, "{step} {p}: the vertices drawn");
+            assert!((now.const_width, now.closed) == (set.const_width, set.closed), "{step} {p}: the outside edit stays");
+            assert!(set.const_width == 2.0 || set.closed, "{step} {p}: the edit is made");
+            assert!(!s.log.iter().any(|l| l.contains("not put back")), "{:?}", s.log);
+        }
+    }
+}
+
+#[test]
+fn pedit_decurve_keeps_a_move_made_before_the_first_option() {
+    let mut s = session(&[]);
+    typed(&mut s, &["PLINE 0,0 10,0 10,10 20,10", ""]);
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.set_selection(vec![h]);
+    s.cmdline("PEDIT").unwrap();
+    move_up(&mut s, h);
+    s.cmdline("D").unwrap();
+    assert!(vertices(&s, h).iter().all(|v| v.p.y > 50.0), "{:?}", vertices(&s, h));
+    assert!(!s.log.iter().any(|l| l.contains("not put back")), "nothing was lost: {:?}", s.log);
+}
+
+#[test]
+fn pedit_undo_does_not_bring_back_a_polyline_erased_from_outside() {
+    let mut s = session(&[]);
+    let h = one_polyline(&mut s, "S");
+    let splined = (**s.doc().unwrap().entity(h).unwrap()).clone();
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    for option in ["U", "D"] {
+        let _ = s.cmdline(option);
+        assert!(s.doc().unwrap().entity(h).is_none(), "{option} leaves it erased");
+        assert!(s.running.is_some(), "the command keeps running");
+    }
+    // Brought back as it was, its steps still fit.
+    s.doc_mut().unwrap().model.push(splined);
+    s.cmdline("U").unwrap();
+    assert_eq!(vertices(&s, h).len(), 4);
+}

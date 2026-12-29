@@ -273,8 +273,12 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
         if depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
             return false;
         }
-        for a in &ins.attribs {
-            *left = left.saturating_sub(30 * a.text.value.len().max(1));
+        let copies = (ins.rows.max(1) as usize).saturating_mul(ins.cols.max(1) as usize);
+        // Every copy of an array draws the attributes, also one of a missing or an empty block;
+        // one that ATTMODE or a visibility state hides is drawn at none.
+        let attmode = d.header.i64("ATTMODE", 1);
+        for a in ins.attribs.iter().filter(|a| cadcraft_render::attribute_shown(a.invisible, attmode) && !a.modes.hidden) {
+            *left = left.saturating_sub((30 * a.text.value.len().max(1)).saturating_mul(copies));
             if *left == 0 {
                 return true;
             }
@@ -283,7 +287,6 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
         if blk.entities.is_empty() {
             return false;
         }
-        let copies = (ins.rows.max(1) as usize).saturating_mul(ins.cols.max(1) as usize);
         for _ in 0..copies {
             for be in blk.entities.iter() {
                 // At least 1 each, so an array of empty objects ends the count too.
@@ -504,7 +507,8 @@ fn insert_polylines_near(list: &cadcraft_render::DisplayList, near: Option<Bound
     out
 }
 
-/// Hit geometry of the objects that are slow to draw (block references, dimensions, multileaders):
+/// Hit geometry of the objects that are slow to draw (block references, dimensions, multileaders,
+/// the box around a multiline text):
 /// kept between calls, because the rollover highlight measures every candidate under the cursor on
 /// every cursor move, and a structural plan has a thousand running dimensions whose boxes cover
 /// most of it.
@@ -552,6 +556,13 @@ mod hit_geom_cache {
         pub text: super::TextBoxes,
         /// What of all this is here: the rest is empty.
         pub part: Part,
+    }
+
+    impl Hit {
+        /// The hit geometry of an object that is hit by its text boxes alone.
+        pub fn text_only(text: super::TextBoxes) -> Hit {
+            Hit { list: DisplayList::default(), image_tris: Vec::new(), polys: Polylines::default(), bounds: Bounds2::EMPTY, text, part: Part::Whole }
+        }
     }
 
     /// How much of an object's geometry a [`Hit`] has, or a caller needs: the more, the greater.
@@ -1062,7 +1073,7 @@ fn insert_fill_hits_polygon(list: &hit_geom_cache::Hit, poly: &[Vec2]) -> bool {
 /// Whether a turned crossing window (`poly`, its box `pb`) lies inside what `e` fills without
 /// touching its outline: plain text, a blank MTEXT's frame, a SOLID or a TRACE, as the box of
 /// [`in_window_in`] does.
-fn turned_window_inside(d: &Drawing, e: &Entity, eb: &Bounds2, pb: &Bounds2, poly: &[Vec2]) -> bool {
+fn turned_window_inside(d: &Drawing, e: &Entity, frozen: &[String], eb: &Bounds2, pb: &Bounds2, poly: &[Vec2]) -> bool {
     if blank_mtext_box(d, e).is_some_and(|frame| frame.contains_box(pb)) {
         return true;
     }
@@ -1070,7 +1081,7 @@ fn turned_window_inside(d: &Drawing, e: &Entity, eb: &Bounds2, pb: &Bounds2, pol
         return false;
     }
     match e.kind {
-        EntityKind::Text(_) | EntityKind::MText(_) => true,
+        EntityKind::Text(_) | EntityKind::MText(_) => in_plain_text(d, e, frozen, poly),
         EntityKind::Solid(_) | EntityKind::Trace(_) => e.kind.prims().iter().any(|prim| match prim {
             Prim::Fill(fill) => poly.iter().all(|p| point_in_polygon(fill, *p)),
             _ => false,
@@ -1109,9 +1120,9 @@ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<
         }
         return frame_lines(g).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
     }
-    // A single-line text is hit on and inside the box around what it draws ([`drawn_text_box`]),
-    // not the document's box, which reaches past the letters.
-    let drawn = drawn_text_box(d, e);
+    // A text is hit on and inside the box around what it draws ([`drawn_text_box`]), not the
+    // document's box, which reaches past the letters and can count lines that are not drawn.
+    let drawn = drawn_text_box(d, e, view.frozen());
     let mut best = if let Some(outline) = &drawn {
         dist_to_polyline(outline, p)
     } else if matches!(e.kind, EntityKind::Insert(_)) {
@@ -1207,6 +1218,26 @@ impl TextBoxes {
             .flat_map(|(a, off)| a.boxes.iter().map(move |o| o.iter().map(|q| *q + off).collect()))
             .take(MAX_BLOCK_TEXT_WORK);
         single.chain(arrays)
+    }
+
+    /// Add `placed`, the boxes of the first copy of the block reference `ins` in drawing
+    /// coordinates, for each of its copies. `to` places the reference in the drawing.
+    fn add_copies(&mut self, ins: &cadcraft_doc::Insert, to: cadcraft_geom::Mat3, mut placed: Vec<Vec<Vec2>>) {
+        let (rows, cols) = ins.array_size();
+        if (rows, cols) == (1, 1) {
+            self.single.append(&mut placed);
+        } else if !placed.is_empty() {
+            // (With no box placed there is none to repeat, only copies to go through.)
+            let step = (to.apply_vec(ins.copy_offset(0, 1)), to.apply_vec(ins.copy_offset(1, 0)));
+            // Copies on top of each other are one.
+            let count = |step: Vec2, n: u32| if step == Vec2::ZERO { 1 } else { n };
+            self.arrays.push(TextArray {
+                bounds: Bounds2::from_points(placed.iter().flatten().copied()),
+                boxes: placed,
+                step,
+                size: (count(step.0, cols), count(step.1, rows)),
+            });
+        }
     }
 
     fn bytes(&self) -> usize {
@@ -1389,15 +1420,18 @@ fn reference_text_outlines<'a>(
     let attmode = d.header.i64("ATTMODE", 1);
     let block = d.block(&ins.block);
     let definitions = attribute_definitions(block);
+    let mut attributes: Vec<Vec<Vec2>> = Vec::new();
     for a in &ins.attribs {
         if !work.take() {
-            return;
+            break;
         }
         let shown = attribute_drawn(d, a, &definitions, (layer, outer), attmode, view.frozen());
         if let Some(o) = shown.then(|| attribute_box(d, a)).flatten() {
-            work.out.single.push(o.into_iter().map(|q| to.apply(q)).collect());
+            attributes.push(o.into_iter().map(|q| to.apply(q)).collect());
         }
     }
+    // Every copy of an array shows them, also when the block is missing.
+    work.out.add_copies(ins, to, attributes);
     let Some(blk) = block else { return };
     // The shown text of the block, in block coordinates: its own TEXT and MTEXT, a constant
     // attribute definition's value unless the reference carries an attribute of that tag (then
@@ -1457,21 +1491,7 @@ fn reference_text_outlines<'a>(
             }
             placed.push(o.iter().map(|q| m.apply(*q)).collect::<Vec<Vec2>>());
         }
-        let (rows, cols) = ins.array_size();
-        if (rows, cols) == (1, 1) {
-            work.out.single.append(&mut placed);
-        } else if !placed.is_empty() {
-            // (With no work left there is no box to repeat, only copies to go through.)
-            let step = (to.apply_vec(ins.copy_offset(0, 1)), to.apply_vec(ins.copy_offset(1, 0)));
-            // Copies on top of each other are one.
-            let count = |step: Vec2, n: u32| if step == Vec2::ZERO { 1 } else { n };
-            work.out.arrays.push(TextArray {
-                bounds: Bounds2::from_points(placed.iter().flatten().copied()),
-                boxes: placed,
-                step,
-                size: (count(step.0, cols), count(step.1, rows)),
-            });
-        }
+        work.out.add_copies(ins, to, placed);
     }
     // Every nested reference entered takes one unit of work, so a huge array costs no more than
     // the work left.
@@ -1535,6 +1555,11 @@ fn selection_polylines_of<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBou
         // Including the boundary of an XCLIP whose frame is hidden: it selects the reference.
         let hit = insert_lines(d, e, tol, view.frozen());
         if finite { hit.polys.finite_vecs() } else { hit.polys.to_vecs() }
+    } else if matches!(e.kind, EntityKind::MText(_))
+        && let Some(outline) = drawn_text_box(d, e, view.frozen())
+    {
+        // Only a selection: a hatch filled again around an MTEXT traces its document box.
+        vec![outline]
     } else {
         hit_polylines_in(d, e, view, tol)
     };
@@ -1542,6 +1567,17 @@ fn selection_polylines_of<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBou
         polys.extend(hit.text.near(None));
     }
     polys
+}
+
+/// Whether the crossing window with corners `pts`, inside the box of the TEXT or MTEXT `e`, selects
+/// it: for an MTEXT the window has to lie inside what is drawn ([`drawn_text_box`]), as its box can
+/// count lines that are not.
+fn in_plain_text(d: &Drawing, e: &Entity, frozen: &[String], pts: &[Vec2]) -> bool {
+    match e.kind {
+        EntityKind::Text(_) => true,
+        EntityKind::MText(_) => drawn_text_box(d, e, frozen).is_none_or(|o| pts.iter().all(|p| point_in_polygon(&o, *p))),
+        _ => false,
+    }
 }
 
 /// Whether the points `pts` (a crossing box's corners or a crossing polygon) lie wholly inside
@@ -1800,21 +1836,15 @@ fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
     q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1
 }
 
-/// The box of a linear or aligned dimension that may move its text off the dimension line
-/// (DIMTMOVE 1 and 2, #2513), drawn from its definition: the document's box ([`entity_bounds`])
-/// has room only beside the definition points, and the moved text can stand past it. The text's
-/// part is its turned box, which a pick tests. `None` for any other object; a dimension drawn from
-/// its block is measured by the block.
+/// The box of a dimension drawn from its definition whose text can stand past the document's box
+/// ([`entity_bounds`]), which has room only beside the definition points
+/// ([`cadcraft_render::dimension_past_its_box`] says which: a linear or aligned one that may move
+/// its text off the dimension line, and any whose text style fixes the height of its text). The
+/// text's part is its turned box, which a pick tests. `None` for any other object; a dimension
+/// drawn from its block is measured by the block.
 fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
-    let EntityKind::Dimension(dm) = &e.kind else { return None };
-    let from_block = || dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
-    let moves = || d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides).text_move != 0;
-    if !matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned) || dm.user_text_pos || from_block() || !moves() {
-        return None;
-    }
-    let shown = d.anno_shown(e);
-    let EntityKind::Dimension(dm) = &shown else { return None };
-    let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
+    let dm = cadcraft_render::dimension_past_its_box(d, e, || d.anno_shown(e))?;
+    let g = cadcraft_render::dimension_in_space(d, &dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
     let text = text_box(g.text.iter().chain(g.text_glyphs.iter().flatten()).flatten().copied(), g.text_angle);
     Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
 }
@@ -1828,19 +1858,107 @@ fn frame_lines(g: cadcraft_doc::GdtLayout) -> Vec<Vec<Vec2>> {
     g.frame.into_iter().filter_map(|p| if let cadcraft_doc::GdtPrim::Line(l) = p { Some(l) } else { None }).collect()
 }
 
-/// Drawn bounds extended by the text a dimension moves off its line and by a blank MTEXT frame,
-/// including a multileader's text content. A tolerance frame's are measured with its font: the
-/// document's box ([`entity_bounds`]) only estimates the width of its text. Use the same bounds for
-/// a scan and for the spatial index.
+/// Drawn bounds extended by the text a dimension moves off its line, by what the dimensions in a
+/// block reference's blocks draw past its box ([`cadcraft_render::dimension_room`]) and by a blank
+/// MTEXT frame, including a multileader's text content. A tolerance frame's are measured with its
+/// font: the document's box ([`entity_bounds`]) only estimates the width of its text. Use the same
+/// bounds for a scan and for the spatial index.
 pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
+    pick_bounds_with(d, e, drawn, |ins, paper| room_cache::dimension_room(d, ins, paper))
+}
+
+/// [`pick_bounds`] with `room` giving what the dimensions in the blocks of a block reference draw
+/// past its box, of the reference as it draws and whether it is in paper space.
+pub(crate) fn pick_bounds_with(d: &Drawing, e: &Entity, drawn: Bounds2, room: impl FnOnce(&cadcraft_doc::Insert, bool) -> Bounds2) -> Bounds2 {
     if let EntityKind::Tolerance(t) = &e.kind {
         let frame = cadcraft_render::tolerance_in(d, t).bounds;
         return if frame.min.is_finite() && frame.max.is_finite() { frame } else { drawn };
     }
     let drawn = moved_dimension_box(d, e).map_or(drawn, |b| drawn.union(&b));
+    let drawn = drawn.union(&reference_room(d, e, room));
     match blank_mtext_box(d, e) {
         Some(frame) => drawn.union(&frame),
         None => drawn,
+    }
+}
+
+/// What the dimensions in the blocks of top-level block reference `e` draw past its box, from
+/// `room` ([`pick_bounds_with`]) with the reference as it draws at the current annotation scale;
+/// empty for any other object and for a reference that scale hides.
+fn reference_room(d: &Drawing, e: &Entity, room: impl FnOnce(&cadcraft_doc::Insert, bool) -> Bounds2) -> Bounds2 {
+    let EntityKind::Insert(stored) = &e.kind else { return Bounds2::EMPTY };
+    let paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
+    match d.anno_draw(e) {
+        cadcraft_doc::AnnoDraw::Plain => room(stored, paper),
+        cadcraft_doc::AnnoDraw::Hidden => Bounds2::EMPTY,
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => match &d.anno_placed(e, factor, by).kind {
+            EntityKind::Insert(scaled) => room(scaled, paper),
+            _ => Bounds2::EMPTY,
+        },
+    }
+}
+
+/// The room the dimensions of block definitions take past the boxes the document gives them
+/// ([`cadcraft_render::DimensionRoom`]), kept between calls: measuring it lays out the text of
+/// each such dimension, and a pick in a space too small to index ([`spatial::MIN_INDEXED`])
+/// measures each block reference again. Reused only while what it was measured from is the
+/// same: every block definition (by identity, as [`hit_geom_cache`] keys its entries), the
+/// header, the layers, the text and dimension styles and the fonts.
+mod room_cache {
+    use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+    use cadcraft_doc::{Block, DimStyle, Drawing, Header, Insert, Layer, NamedList, TextStyle};
+    use cadcraft_geom::Bounds2;
+    use cadcraft_render::DimensionRoom;
+
+    /// What the room depends on besides the block references.
+    struct Context {
+        /// Every block definition by name and identity: an allocation outlives its block while a
+        /// `Weak` to it lives, so no other block can take its address.
+        blocks: Vec<(String, Weak<Block>)>,
+        header: Header,
+        layers: NamedList<Layer>,
+        text_styles: NamedList<TextStyle>,
+        dim_styles: NamedList<DimStyle>,
+        fonts: [u64; 3],
+    }
+
+    impl Context {
+        fn new(d: &Drawing) -> Context {
+            Context {
+                blocks: d.blocks.iter().map(|(name, b)| (name.clone(), Arc::downgrade(b))).collect(),
+                header: d.header.clone(),
+                layers: d.layers.clone(),
+                text_styles: d.text_styles.clone(),
+                dim_styles: d.dim_styles.clone(),
+                fonts: cadcraft_fonts::ttf::revision(),
+            }
+        }
+
+        fn matches(&self, d: &Drawing) -> bool {
+            self.blocks.len() == d.blocks.len()
+                && self.blocks.iter().zip(d.blocks.iter()).all(|((ka, a), (kb, b))| ka == kb && Weak::as_ptr(a) == Arc::as_ptr(b))
+                && self.header == d.header
+                && self.layers == d.layers
+                && self.text_styles == d.text_styles
+                && self.dim_styles == d.dim_styles
+                && self.fonts == cadcraft_fonts::ttf::revision()
+        }
+    }
+
+    static CACHE: Mutex<Option<(Context, DimensionRoom)>> = Mutex::new(None);
+
+    /// [`cadcraft_render::dimension_room`] of `ins` in `d`, from what earlier calls measured of
+    /// the same blocks.
+    pub(super) fn dimension_room(d: &Drawing, ins: &Insert, paper: bool) -> Bounds2 {
+        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        if !cache.as_ref().is_some_and(|(context, _)| context.matches(d)) {
+            *cache = Some((Context::new(d), DimensionRoom::default()));
+        }
+        match cache.as_mut() {
+            Some((_, room)) => cadcraft_render::dimension_room(d, ins, paper, room),
+            None => Bounds2::EMPTY,
+        }
     }
 }
 
@@ -1900,9 +2018,10 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// attachment point leaves open it reaches past the text, so a window that held all of a text,
 /// turned or not, missed it when it tested only that box (#3731). A selection that must hold the
 /// text (a window, a window polygon) takes it when it holds the box, as before, or else when it
-/// holds these. A selection that only has to touch the text tests the box alone.
+/// holds these. A selection that only has to touch an MTEXT tests the box around these
+/// ([`drawn_text_box`]).
 fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
-    drawn_text_placed(d, e).map(|(strokes, _, _)| strokes)
+    drawn_text_placed(d, e, false).map(|(strokes, _, _)| strokes)
 }
 
 /// Whether the block reference `ins` carries attributes or draws text or a tolerance frame
@@ -1953,24 +2072,38 @@ fn window_drawn_polylines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, to
     (!polys.is_empty() && polys.iter().any(|pl| !pl.is_empty()) && polys.iter().flatten().all(|p| p.is_finite())).then_some(polys)
 }
 
-/// The box a click picks a top-level TEXT or ATTDEF in: around what it draws ([`drawn_text`]) and
-/// the point it is placed from (its insertion point, or its alignment point when justified), turned
-/// with the line as it is drawn. The document's box ([`entity_bounds`]) reaches well past the
-/// letters, since it allows every character the widest glyph's room, so a click in the empty space
-/// beside a text took the text over a line drawn there. `None` for any other entity and for text
-/// that draws nothing.
-fn drawn_text_box(d: &Drawing, e: &Entity) -> Option<Vec<Vec2>> {
-    if !matches!(e.kind, EntityKind::Text(_) | EntityKind::AttDef(_)) {
-        return None;
+/// The box a click picks a top-level TEXT, ATTDEF or MTEXT in, turned with the line as it is
+/// drawn: around what it draws ([`drawn_text`]) and the point a single line is placed from (its
+/// insertion point, or its alignment point when justified) or the background of an MTEXT, which
+/// hides what is behind it. The document's box ([`entity_bounds`]) reaches well past the letters,
+/// since it allows every character the widest glyph's room, so a click in the empty space beside a
+/// text, or below the last line of an MTEXT, took the text over a line drawn there. `None` for any
+/// other entity and for text that draws nothing or, for an MTEXT, is blank.
+///
+/// An MTEXT's is kept (`hit_geom_cache`, for the layers in `frozen`): laying out a long note takes
+/// milliseconds, and the rollover highlight asks on every cursor move over it.
+fn drawn_text_box(d: &Drawing, e: &Entity, frozen: &[String]) -> Option<Vec<Vec2>> {
+    let outline = || {
+        let (strokes, angle, more) = drawn_text_placed(d, e, true)?;
+        text_box(strokes.into_iter().flatten().chain(more), angle)
+    };
+    match e.kind {
+        EntityKind::Text(_) | EntityKind::AttDef(_) => outline(),
+        // The box is the same at every tolerance.
+        EntityKind::MText(_) => {
+            let boxes = || TextBoxes { single: outline().into_iter().collect(), arrays: Vec::new() };
+            let hit = hit_geom_cache::get_with(d, e, 0.0, frozen, Part::Text, || hit_geom_cache::Hit::text_only(boxes()));
+            hit.text.near(None).next()
+        }
+        _ => None,
     }
-    let (strokes, angle, origin) = drawn_text_placed(d, e)?;
-    text_box(strokes.into_iter().flatten().chain(origin), angle)
 }
 
 /// [`drawn_text`], the angle its line is drawn at (for Aligned and Fit text, the direction from
-/// its first point to its second, whatever rotation is stored, as the fonts place it) and, for a
-/// single-line text, the point it is placed from.
-fn drawn_text_placed(d: &Drawing, e: &Entity) -> Option<(Vec<Vec<Vec2>>, f64, Option<Vec2>)> {
+/// its first point to its second, whatever rotation is stored, as the fonts place it) and what
+/// else its pick box holds: the point a single-line text is placed from and, if `background` asks
+/// for it, the corners of the background of an MTEXT.
+fn drawn_text_placed(d: &Drawing, e: &Entity, background: bool) -> Option<(Vec<Vec<Vec2>>, f64, Vec<Vec2>)> {
     match &e.kind {
         EntityKind::Text(_) | EntityKind::AttDef(_) => {}
         EntityKind::MText(t) if !is_blank_mtext(t) => {}
@@ -1994,9 +2127,9 @@ fn drawn_text_placed(d: &Drawing, e: &Entity) -> Option<(Vec<Vec<Vec2>>, f64, Op
             t.rotation
         };
         let strokes = sh.strokes.into_iter().chain(sh.glyphs.into_iter().flatten()).collect::<Vec<_>>();
-        (strokes, if angle.is_finite() { angle } else { 0.0 }, Some(t.justify_point()).filter(|p| p.is_finite()))
+        (strokes, if angle.is_finite() { angle } else { 0.0 }, vec![t.justify_point()])
     };
-    let (strokes, angle, origin) = match &e.kind {
+    let (strokes, angle, more) = match &e.kind {
         EntityKind::Text(t) if e.common.matches_layout_orientation() => line(&cadcraft_doc::Text { rotation: 0.0, ..t.clone() }, &t.value),
         EntityKind::Text(t) => line(t, &t.value),
         EntityKind::AttDef(a) => line(&a.text, &a.tag),
@@ -2008,14 +2141,16 @@ fn drawn_text_placed(d: &Drawing, e: &Entity) -> Option<(Vec<Vec<Vec2>>, f64, Op
             } else {
                 t
             };
-            (cadcraft_render::layout_mtext_entity(d, t).strokes, if t.rotation.is_finite() { t.rotation } else { 0.0 }, None)
+            let l = cadcraft_render::layout_mtext_entity(d, t);
+            let corners = if background { cadcraft_render::mtext_background(d, t, &l) } else { Vec::new() };
+            (l.strokes, if t.rotation.is_finite() { t.rotation } else { 0.0 }, corners)
         }
         _ => return None,
     };
     // Points that aren't finite are left out; a text left with none draws nothing to hold.
     let strokes: Vec<Vec<Vec2>> =
         strokes.into_iter().map(|s| s.into_iter().filter(|p| p.is_finite()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect();
-    (!strokes.is_empty()).then_some((strokes, angle, origin))
+    (!strokes.is_empty()).then_some((strokes, angle, more))
 }
 
 pub(crate) fn is_infinite(e: &Entity) -> bool {
@@ -2276,7 +2411,7 @@ fn in_window_in<'a>(
     // or block reference, selects it; so does one over what a block reference fills.
     if hit
         || (eb.contains_box(bx)
-            && (matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || wholly_inside(d, e, view, tol, &bx.corners(), near.as_ref())))
+            && (in_plain_text(d, e, view.frozen(), &bx.corners()) || wholly_inside(d, e, view, tol, &bx.corners(), near.as_ref())))
         || near.as_ref().is_some_and(|near| insert_fill_hits_box(near.with(Part::Whole), bx))
     {
         return true;
@@ -2576,7 +2711,7 @@ fn polygon_hits(d: &Drawing, space: &Space, frozen: &[String], poly: &[Vec2], cr
             hit = window_drawn_polylines(d, e, &view, tol).is_some_and(|polys| test(&polys));
         }
         if !hit && turned_window && crossing {
-            hit = turned_window_inside(d, e, &eb, &pb, poly)
+            hit = turned_window_inside(d, e, view.frozen(), &eb, &pb, poly)
                 || near.as_ref().is_some_and(|near| insert_fill_hits_polygon(near.with(Part::Whole), poly));
         }
         if hit {
@@ -2599,6 +2734,23 @@ pub fn select_group_in(d: &Drawing, space: &Space, frozen: &[String], name: &str
     let store = d.space(space)?;
     let shown = Shown::new(d, frozen);
     Some(g.members.iter().copied().filter(|h| store.get(*h).is_some_and(|e| shown.selectable(space, e))).collect())
+}
+
+/// The area a selection was made with: a window's box, or a polygon closed back to its first
+/// point. STRETCH moves the vertices inside it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SelectArea {
+    Box(Bounds2),
+    Polygon(Vec<Vec2>),
+}
+
+impl SelectArea {
+    pub fn contains(&self, p: Vec2) -> bool {
+        match self {
+            SelectArea::Box(bx) => bx.contains(p),
+            SelectArea::Polygon(poly) => point_in_polygon(poly, p),
+        }
+    }
 }
 
 /// A selection mode typed at "Select objects", collecting its points before it selects.
@@ -2852,6 +3004,147 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A short dimension as Revit exports have it, its text style fixing the height and DIMSCALE
+    /// 304.8, is picked along the text drawn beside it, and its box ends near it: with the height
+    /// scaled too, the box was 195 m wide and every pick in a plan tested every dimension.
+    #[test]
+    fn a_dimension_with_a_fixed_text_height_is_picked_on_its_text_and_boxed_near_it() {
+        let mut d = Drawing::new_metric();
+        d.text_styles[0].height = 125.0;
+        let text_style = d.text_styles[0].name.clone();
+        let style =
+            cadcraft_doc::DimStyle { name: "Revit".into(), text_style, scale: 304.8, text_height: 127.9, arrow_size: 0.52, ..Default::default() };
+        d.dim_styles.push(style);
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(400.0, 700.0, 0.0),
+            text_mid: Vec3::ZERO,
+            p13: Vec3::ZERO,
+            p14: Vec3::new(400.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: "400 AS SHOWN ON PLAN".into(),
+            style: "Revit".into(),
+            measurement: 400.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: None,
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        let geom = cadcraft_render::dimension_in(&d, &dim);
+        let text = Bounds2::from_points(geom.text.iter().chain(geom.text_glyphs.iter().flatten()).flatten().copied());
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+        for part in [0.1, 0.5, 0.9] {
+            let p = text.min + Vec2::new(text.width() * part, text.height() / 2.0);
+            assert_eq!(pick(&d, &Space::Model, p, 1.0), Some(h), "{part} along the text");
+        }
+        let e = d.model.iter().next().unwrap();
+        let kept = bounds_of(&d, e, None);
+        assert!(kept.contains_box(&text), "{kept:?} holds {text:?}");
+        assert!(kept.width() < 10_000.0 && kept.height() < 10_000.0, "{kept:?}");
+    }
+
+    /// A block reference holding, a block further down, a short dimension drawn from its
+    /// definition whose long text has the height its text style fixes is picked and crossed on
+    /// the end of that text, which stands past the box the document gives the reference, whether
+    /// the space is scanned or indexed.
+    #[test]
+    fn a_reference_is_picked_on_the_fixed_height_text_of_a_dimension_nested_in_it() {
+        let mut d = Drawing::new_metric();
+        d.text_styles[0].height = 125.0;
+        let text_style = d.text_styles[0].name.clone();
+        let style =
+            cadcraft_doc::DimStyle { name: "Revit".into(), text_style, scale: 304.8, text_height: 127.9, arrow_size: 0.52, ..Default::default() };
+        d.dim_styles.push(style);
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(400.0, 700.0, 0.0),
+            text_mid: Vec3::ZERO,
+            p13: Vec3::ZERO,
+            p14: Vec3::new(400.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: "400 AS SHOWN ON PLAN".into(),
+            style: "Revit".into(),
+            measurement: 400.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: None,
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        let geom = cadcraft_render::dimension_in(&d, &dim);
+        d.blocks.insert("DIM".into(), std::sync::Arc::new(block_of("DIM", vec![EntityKind::Dimension(dim)])));
+        let inner = insert_of("DIM", (1000.0, 0.0), 1.0, 0.0);
+        let outer = insert_of("PLAN", (5000.0, 2000.0), 2.0, 0.0);
+        let to_world = outer.transform(Vec2::ZERO).then_before(inner.transform(Vec2::ZERO));
+        d.blocks.insert("PLAN".into(), std::sync::Arc::new(block_of("PLAN", vec![EntityKind::Insert(inner)])));
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(outer)).unwrap();
+        // The far end of the text, a point of a letter drawn there.
+        let far = geom.text.iter().chain(geom.text_glyphs.iter().flatten()).flatten().copied().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        let p = to_world.apply(far);
+        let e = d.model.iter().next().unwrap().clone();
+        assert!(!entity_bounds(&d, &e, 0).expand(10.0).contains(p), "{p:?} is past the box of the reference");
+        let crossing = Bounds2::new(p - Vec2::new(1.0, 1.0), p + Vec2::new(1.0, 1.0));
+        assert_eq!(pick(&d, &Space::Model, p, 1.0), Some(h), "scanned");
+        assert_eq!(select_window(&d, &Space::Model, crossing, true), vec![h], "scanned");
+        for i in 0..spatial::MIN_INDEXED {
+            let x = 100.0 * i as f64;
+            d.add(&Space::Model, Common::default(), line((x, -1e5), (x + 50.0, -1e5))).unwrap();
+        }
+        assert!(spatial::index(&d, &Space::Model).is_some());
+        assert_eq!(pick(&d, &Space::Model, p, 1.0), Some(h), "indexed");
+        assert_eq!(select_window(&d, &Space::Model, crossing, true), vec![h], "indexed");
+    }
+
+    /// An annotative dimension keeps its block and draws from its definition at the annotation
+    /// scale: it is picked along what it draws, here extension lines that reach far past the
+    /// dimension line, not in the box of the block.
+    #[test]
+    fn an_annotative_dimension_that_keeps_its_block_is_picked_where_it_draws() {
+        let mut d = Drawing::new_metric();
+        d.text_styles[0].height = 1.0;
+        let text_style = d.text_styles[0].name.clone();
+        let style = cadcraft_doc::DimStyle { name: "Far".into(), text_style, scale: 1.0, arrow_size: 0.18, ext_extend: 20.0, ..Default::default() };
+        d.dim_styles.push(style);
+        d.blocks.insert("*D1".into(), std::sync::Arc::new(cadcraft_doc::Block::new("*D1")));
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(10.0, 1.0, 0.0),
+            text_mid: Vec3::ZERO,
+            p13: Vec3::ZERO,
+            p14: Vec3::new(10.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "Far".into(),
+            measurement: 10.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: Some("*D1".into()),
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+        let scale = d.current_anno_scale();
+        assert!(d.model.modify(h, |e| cadcraft_doc::set_annotative(e, true, &scale)));
+        let e = d.model.iter().next().unwrap().clone();
+        let EntityKind::Dimension(shown) = d.anno_shown(&e) else { panic!("a dimension") };
+        assert!(shown.block.is_none(), "drawn from its definition");
+        let geom = cadcraft_render::dimension_in(&d, &shown);
+        let drawn = Bounds2::from_points(geom.lines.iter().flatten().copied());
+        assert!(drawn.max.y > 20.0, "{drawn:?}");
+        assert!(bounds_of(&d, &e, None).contains_box(&drawn));
+        assert_eq!(pick(&d, &Space::Model, Vec2::new(0.0, 15.0), 0.01), Some(h));
     }
 
     /// A block's closed polyline draws its sides straight: a fence along one runs along it,
@@ -4706,6 +4999,34 @@ mod hit_geom_cache_tests {
         empty.entities.push(Entity::new(Handle(3), polyline(Vec::new())));
         d.blocks.insert("EMPTY".into(), Arc::new(empty));
         assert!(heavy(&d, &placed("EMPTY", 60_000, 60_000)));
+        // Every copy of an array draws the attributes: the reference's label counts in each, also
+        // where the block is light, empty or missing.
+        d.blocks.insert("NONE".into(), Arc::new(Block::new("NONE")));
+        let text = serde_json::json!({"insert": Vec3::ZERO, "height": 1.0, "value": "0123456789"});
+        let attrib: cadcraft_doc::Attrib = serde_json::from_value(serde_json::json!({"tag": "T", "text": text})).unwrap();
+        let labelled = |name: &str, rows: u32, cols: u32| Insert { attribs: vec![attrib.clone()], ..placed(name, rows, cols) };
+        assert!(!heavy(&d, &placed("ORDINARY", 100, 300)), "30,000 copies of a light block weigh 120,000");
+        assert!(!heavy(&d, &labelled("ORDINARY", 1, 1)), "one label");
+        assert!(!heavy(&d, &labelled("ORDINARY", 10, 10)), "a small array of labels");
+        assert!(heavy(&d, &labelled("ORDINARY", 100, 300)), "a label at each of 30,000 copies");
+        assert!(heavy(&d, &labelled("NONE", 100, 300)), "an empty block");
+        assert!(heavy(&d, &labelled("MISSING", 100, 300)), "a missing block");
+        assert!(!heavy(&d, &labelled("MISSING", 1, 1)), "one label of a missing block");
+        // A label that ATTMODE or a visibility state hides is drawn at no copy, so it weighs nothing.
+        let hidden = |name: &str, rows: u32, cols: u32, invisible: bool, modes_hidden: bool| {
+            let mut a = attrib.clone();
+            a.invisible = invisible;
+            a.modes.hidden = modes_hidden;
+            Insert { attribs: vec![a], ..placed(name, rows, cols) }
+        };
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, true, false)), "an invisible label");
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, true)), "a label a visibility state hides");
+        assert!(heavy(&d, &hidden("ORDINARY", 100, 300, false, false)), "a visible label");
+        d.header.set_i64("ATTMODE", 2);
+        assert!(heavy(&d, &hidden("ORDINARY", 100, 300, true, false)), "an invisible label at ATTMODE 2");
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, true)), "hidden whatever ATTMODE says");
+        d.header.set_i64("ATTMODE", 0);
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, false)), "ATTMODE 0 shows no label");
     }
 
     /// A reference to a block too large to keep whole (2,500 rings of 300 points, a wide

@@ -53,10 +53,12 @@ pub const PROFILE_VARS: &[&str] = &[
     "PICKADD",
     "COPYMODE",
     "PICKDRAG",
+    "MBUTTONPAN",
     "PICKDESELECT",
     "MAXARRAY",
     "ZOOMFACTOR",
     "ZOOMWHEEL",
+    "ZOOMONOPEN",
     "MEASUREINIT",
     "PROXYOBJECTSIMPORT",
     "QNEWTEMPLATE",
@@ -184,10 +186,12 @@ pub fn reset(s: &mut Session) {
     st.pickadd = d.pickadd;
     st.copymode = d.copymode;
     st.pickdrag = d.pickdrag;
+    st.mbuttonpan = d.mbuttonpan;
     st.pickdeselect = d.pickdeselect;
     st.maxarray = d.maxarray;
     st.zoomfactor = d.zoomfactor;
     st.zoomwheel = d.zoomwheel;
+    st.zoom_on_open = d.zoom_on_open;
     st.dynprompt = d.dynprompt;
     st.dyndigrip = d.dyndigrip;
     st.dyndivis = d.dyndivis;

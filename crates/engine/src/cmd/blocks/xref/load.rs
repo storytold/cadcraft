@@ -17,6 +17,7 @@ use std::sync::Arc;
 use cadcraft_doc::foreign::Foreign;
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, XrefStatus};
 
+use crate::cmd::blocks::purge::{is_linetype_override, override_name};
 use crate::doc_path::{self, Refused};
 
 /// Why a file already being loaded further up is not loaded again.
@@ -77,6 +78,13 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             fix(Sym::Linetype, l);
         }
     };
+    let overrides = |o: &mut serde_json::Map<String, serde_json::Value>| {
+        for (_, v) in o.iter_mut().filter(|(k, _)| is_linetype_override(k)) {
+            if let Some(to) = override_name(v).and_then(|n| f(Sym::Linetype, &n)) {
+                *v = to.into();
+            }
+        }
+    };
     match &mut e.kind {
         EntityKind::Text(t) => fix(Sym::Style, &mut t.style),
         EntityKind::MText(m) => fix(Sym::Style, &mut m.style),
@@ -90,8 +98,13 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             if let Some(b) = &mut dm.block {
                 fix(Sym::Block, b);
             }
+            overrides(&mut dm.overrides);
         }
-        EntityKind::Leader(l) => fix(Sym::DimStyle, &mut l.style),
+        EntityKind::Leader(l) => {
+            fix(Sym::DimStyle, &mut l.style);
+            overrides(&mut l.overrides);
+        }
+        EntityKind::MLine(m) => m.def.elements.iter_mut().for_each(|e| fix(Sym::Linetype, &mut e.linetype)),
         EntityKind::MLeader(m) => {
             fix(Sym::MLeaderStyle, &mut m.style);
             if let Some(t) = &mut m.text {
@@ -99,11 +112,17 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             }
             if let Some(b) = &mut m.block {
                 fix(Sym::Block, &mut b.block);
+                b.attribs.iter_mut().for_each(attrib);
             }
         }
         EntityKind::Table(t) => fix(Sym::TableStyle, &mut t.style),
         _ => {}
     }
+}
+
+/// The linetypes a dimension style names.
+pub(crate) fn dim_style_linetypes(t: &mut cadcraft_doc::DimStyle) -> [&mut String; 3] {
+    [&mut t.dim_linetype, &mut t.ext_linetype1, &mut t.ext_linetype2]
 }
 
 /// The outcome of loading one xref, for the command line.
@@ -243,12 +262,7 @@ pub(super) fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<
     let mut out = Vec::new();
     let mut refused = None;
     if chosen {
-        let norm = if cfg!(windows) { path.to_string() } else { path.replace('\\', "/") };
-        let p = PathBuf::from(norm);
-        match folder(host) {
-            Some(d) if !p.is_absolute() => out.push(d.join(&p)),
-            _ => out.push(p),
-        }
+        out.push(chosen_path(path, host));
     } else {
         match doc_path::resolve(path, host) {
             Ok(p) => out.push(p),
@@ -265,6 +279,20 @@ pub(super) fn candidates(path: &str, host: Option<&Path>, chosen: bool) -> (Vec<
         out.push(p);
     }
     (out, refused)
+}
+
+/// The file a path the user just chose names: as given, a relative one against the folder of
+/// the drawing at `host`. Backslashes are separators everywhere, as they are when the drawing
+/// opens again ([`doc_path::resolve`]): the file chosen is the file the saved path reloads. (A
+/// file whose name holds a backslash, possible outside Windows, can't be kept by such a path.)
+pub(crate) fn chosen_path(path: &str, host: Option<&Path>) -> PathBuf {
+    let path = path.trim();
+    let norm = if cfg!(windows) { path.to_string() } else { path.replace('\\', "/") };
+    let p = PathBuf::from(norm);
+    match folder(host) {
+        Some(d) if !p.is_absolute() => d.join(&p),
+        _ => p,
+    }
 }
 
 /// The file a referenced drawing at `path` (saved in the drawing at `host`, or just `chosen` by
@@ -646,7 +674,11 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             && have.insert(n.to_ascii_uppercase())
         {
             let text_style = dep(Sym::Style, &t.text_style).unwrap_or_else(|| t.text_style.clone());
-            d.dim_styles.push(cadcraft_doc::DimStyle { name: n, text_style, ..t.clone() });
+            let mut t = cadcraft_doc::DimStyle { name: n, text_style, ..t.clone() };
+            for l in dim_style_linetypes(&mut t) {
+                *l = dep(Sym::Linetype, l).unwrap_or_else(|| l.clone());
+            }
+            d.dim_styles.push(t);
         }
     }
     let mut have = names(&d.mleader_styles, |t| &t.name);
