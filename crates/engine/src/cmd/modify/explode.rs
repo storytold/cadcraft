@@ -357,15 +357,22 @@ fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText)
 const MAX_ARC_LETTERS: usize = 10_000;
 
 /// The letters of a text along an arc, each where it stands: a TEXT, or an MTEXT when the letters
-/// have a font of their own, which a TEXT can only take from its style. `None` when it draws
-/// nothing or has too many letters.
+/// have a font of their own, which a TEXT can only take from its style, or the style sets a TEXT
+/// downwards. `None` when it draws nothing, has too many letters, or is of a size or width those
+/// objects are not drawn at.
 fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::ArcText) -> Option<Vec<Entity>> {
     let letters = cadcraft_fonts::letters(&t.value);
-    if letters.len() > MAX_ARC_LETTERS {
+    // A height up to 1e-9 stands for none in a text, which is then drawn at its style's.
+    if letters.len() > MAX_ARC_LETTERS || t.height <= 1e-9 {
         return None;
     }
     let laid = cadcraft_render::arc_text_in(d, t);
-    let switch = cadcraft_render::arc_text_own_font(d, t).then(|| font_code(&cadcraft_render::arc_text_fonts(d, t), t));
+    let down = d.text_style(&t.style).is_some_and(|s| s.vertical);
+    let switch = (down || cadcraft_render::arc_text_own_font(d, t)).then(|| font_code(&cadcraft_render::arc_text_fonts(d, t), t));
+    // The width codes an MTEXT follows.
+    if switch.is_some() && !(t.width_factor > 0.01 && t.width_factor < 100.0) {
+        return None;
+    }
     let oblique = d.text_style(&t.style).map_or(0.0, |s| s.oblique);
     let mut common = e.common.clone();
     common.xdata.clear();

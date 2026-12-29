@@ -5,10 +5,11 @@
 
 use crate::dxf_read::mtext_dxf::{decode_line, encode_line};
 use cadcraft_color::Color;
-use cadcraft_doc::{ArcText, ArcTextAlign, ArcTextKept, Common, Drawing, EntityKind, EntityStore, Handle};
+use cadcraft_doc::{ArcText, ArcTextAlign, ArcTextKept, Common, Drawing, Entity, EntityKind, EntityStore, Handle};
 use cadcraft_geom::{Mat3, Vec3};
 use craft_dxf::Tag;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub(crate) const KIND: &str = "ARCALIGNEDTEXT";
 pub(crate) const SUBCLASS: &str = "AcDbArcAlignedText";
@@ -104,11 +105,39 @@ pub(crate) fn linked(d: &Drawing) -> HashSet<Handle> {
 }
 
 fn follows(st: &EntityStore, t: &ArcText, arc: Handle) -> bool {
-    let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * t.radius.max(1.0);
     let Some(EntityKind::Arc(a)) = st.get(arc).map(|e| &e.kind) else { return false };
+    let near = |gap: f64| gap.abs() <= 1e-9 * t.radius.max(1.0);
     let end = |angle: f64| cadcraft_geom::Vec2::polar(a.center.xy(), a.radius, angle);
     let own = |angle: f64| cadcraft_geom::Vec2::polar(t.center.xy(), t.radius, angle);
-    near(a.radius, t.radius) && near(end(a.start).dist(own(t.start)), 0.0) && near(end(a.end).dist(own(t.end)), 0.0)
+    near(a.radius - t.radius) && near((a.center - t.center).len()) && near(end(a.start).dist(own(t.start))) && near(end(a.end).dist(own(t.end)))
+}
+
+/// A text whose fonts are those of its style is one that follows the style: a file always names
+/// both, so the two are told apart by that.
+pub(crate) fn follow_styles(d: &mut Drawing) {
+    let styles: HashMap<String, (String, String)> =
+        d.text_styles.iter().rev().map(|s| (s.name.to_lowercase(), (s.font.trim().to_lowercase(), s.big_font.trim().to_lowercase()))).collect();
+    let own = |t: &ArcText| (t.font.trim().to_lowercase(), t.big_font.trim().to_lowercase());
+    let of_style = |e: &Entity| match &e.kind {
+        EntityKind::ArcText(t) => styles.get(&t.style.to_lowercase()).filter(|fonts| **fonts == own(t)).map(|_| ()),
+        _ => None,
+    };
+    let follow = |e: &mut Entity, (): ()| {
+        if let EntityKind::ArcText(t) = &mut e.kind {
+            t.font.clear();
+            t.big_font.clear();
+        }
+    };
+    d.model.modify_each(of_style, follow);
+    for l in &mut d.layouts {
+        l.entities.modify_each(of_style, follow);
+    }
+    for b in d.blocks.values_mut() {
+        // A block without any stays the one it is.
+        if b.entities.iter().any(|e| of_style(e).is_some()) {
+            Arc::make_mut(b).entities.modify_each(of_style, follow);
+        }
+    }
 }
 
 /// The groups after the subclass marker, for a text with these common properties. `linked`: it names

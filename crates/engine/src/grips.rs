@@ -126,6 +126,17 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             if index > 2 {
                 return Some(translated(kind, delta));
             }
+            // Three points of a full turn, two of them the same, make no arc: it is resized about its
+            // centre, with the dragged end or middle where the pointer is.
+            if t.sweep() >= cadcraft_geom::TAU - 1e-12 {
+                let (c, r) = (t.center.xy(), t.center.xy().dist(to));
+                if !(r > EPS && r.is_finite()) {
+                    return None;
+                }
+                let end = c.angle_to(to) + if index == 1 { std::f64::consts::PI } else { 0.0 };
+                (t.radius, t.start, t.end) = (r, end, end);
+                return Some(k);
+            }
             let arc = cadcraft_doc::Arc { center: t.center, radius: t.radius, start: t.start, end: t.end };
             let Some(EntityKind::Arc(a)) = stretch_arc(kind, &arc, index, to, delta) else { return None };
             set_xy(&mut t.center, a.center.xy());

@@ -85,7 +85,9 @@ pub struct ArcTextKept {
     /// Groups 77 and 78: the font's character set, pitch and family.
     pub charset: i64,
     pub pitch: i64,
-    /// Group 90, its own colour number. The object's colour (group 62) is what is drawn.
+    /// Group 90, its own colour number, when it is not that of the object's colour (group 62), which
+    /// is what is drawn. `None`: the two agree, and the file goes on giving both the same colour
+    /// after the object's is changed.
     pub color: Option<i64>,
     /// Group 280, whether an arc edit goes through the wizard that made it.
     pub wizard: bool,
@@ -111,8 +113,11 @@ impl ArcText {
     }
 
     /// Draw it with the font `font`, its style's when that is empty. What was kept of the old
-    /// font does not fit the new one.
+    /// font does not fit the new one; the same font again keeps it.
     pub fn set_font(&mut self, font: &str) {
+        if font.trim().eq_ignore_ascii_case(self.font.trim()) {
+            return;
+        }
         self.font = font.trim().to_string();
         self.big_font.clear();
         (self.kept.charset, self.kept.pitch) = (0, 0);
@@ -141,18 +146,18 @@ impl ArcText {
 
     /// How far along the baseline the first letter starts and the space after each one, for
     /// letters of these widths in the order they are read.
-    fn run(&self, base: f64, widths: impl ExactSizeIterator<Item = f64>) -> (f64, f64) {
+    fn run(&self, base: f64, widths: impl ExactSizeIterator<Item = f64>, spacing: f64) -> (f64, f64) {
         let gaps = widths.len().saturating_sub(1) as f64;
         let letters: f64 = widths.sum();
         let along = |d: f64| d / self.radius * base;
         let (from, to) = (along(self.left_offset), self.sweep() * base - along(self.right_offset));
-        let total = letters + gaps * self.spacing;
+        let total = letters + gaps * spacing;
         match self.align {
             ArcTextAlign::Fit if gaps > 0.0 => (from, (to - from - letters) / gaps),
             ArcTextAlign::Fit => ((from + to - letters) / 2.0, 0.0),
-            ArcTextAlign::Left => (from, self.spacing),
-            ArcTextAlign::Right => (to - total, self.spacing),
-            ArcTextAlign::Center => ((self.sweep() * base - total) / 2.0, self.spacing),
+            ArcTextAlign::Left => (from, spacing),
+            ArcTextAlign::Right => (to - total, spacing),
+            ArcTextAlign::Center => ((self.sweep() * base - total) / 2.0, spacing),
         }
     }
 
@@ -173,7 +178,7 @@ impl ArcText {
         let count = widths.len();
         let nth = |i: usize| if self.reversed { count - 1 - i } else { i };
         let width = |i: usize| widths.get(nth(i)).copied().unwrap_or(0.0);
-        let (mut at, gap) = self.run(base, (0..count).map(width));
+        let (mut at, gap) = self.run(base, (0..count).map(width), self.spacing);
         let mut out = vec![(Vec2::ZERO, 0.0); count];
         for i in 0..count {
             let w = width(i);
@@ -191,27 +196,37 @@ impl ArcText {
     /// The angles the letters take up (counter-clockwise, at most a full turn), for their widths
     /// in the order they are read. `None` when there is nothing to show.
     pub fn span(&self, widths: &[f64]) -> Option<(f64, f64)> {
+        self.span_at(widths, self.spacing)
+    }
+
+    /// [`Self::span`] with this space between the letters.
+    fn span_at(&self, widths: &[f64], spacing: f64) -> Option<(f64, f64)> {
         let base = self.baseline();
         if widths.is_empty() || !self.is_valid() || !(base.is_finite() && base > self.height * 1e-6) {
             return None;
         }
-        let (from, gap) = self.run(base, widths.iter().copied());
-        let to = from + widths.iter().sum::<f64>() + gap * (widths.len() - 1) as f64;
-        // Letters pushed over each other by a fit too short for them still reach half a letter
-        // past either end.
-        let edge = |w: Option<&f64>| w.copied().unwrap_or(0.0) / 2.0;
-        let half = edge(widths.first()).max(edge(widths.last()));
-        let (from, to) = if to < from + 2.0 * half { ((from + to) / 2.0 - half, (from + to) / 2.0 + half) } else { (from, to) };
+        let (mut at, gap) = self.run(base, widths.iter().copied(), spacing);
+        // Letters pushed over each other, by a fit too short for them or a negative spacing, need
+        // not end with the last one.
+        let (mut from, mut to) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut stand = |w: f64| {
+            (from, to) = (from.min(at), to.max(at + w));
+            at += w + gap;
+        };
+        if self.reversed {
+            widths.iter().rev().for_each(|w| stand(*w))
+        } else {
+            widths.iter().for_each(|w| stand(*w))
+        }
         let (a, b) = (self.angle(base, from), self.angle(base, to));
         let (a, b) = (a.min(b), a.max(b));
         (a.is_finite() && b.is_finite()).then(|| (a, a + (b - a).min(TAU)))
     }
 
-    /// The outline of the band between the letters' feet and tops over `span`, closed. `room`
-    /// widens it to hold descenders and accents.
-    pub fn band(&self, span: (f64, f64), room: bool) -> Vec<Vec2> {
+    /// The outline of the band over `span` between `below` the letters' feet and `above` them, in
+    /// heights, closed.
+    pub fn band(&self, span: (f64, f64), below: f64, above: f64) -> Vec<Vec2> {
         let base = self.baseline();
-        let (below, above) = if room { (BELOW, ABOVE) } else { (0.0, 1.0) };
         let up = if self.inward { -self.height } else { self.height };
         let (feet, tops) = ((base - up * below).max(0.0), (base + up * above).max(0.0));
         // A turn in 96 steps: the outer edge is pushed out by what the chords cut off.
@@ -225,14 +240,26 @@ impl ArcText {
         out
     }
 
-    /// A box that holds the text whatever font it is drawn with, each letter `widest` heights wide.
-    pub fn room(&self, letters: usize, widest: f64) -> Bounds2 {
+    /// A box that holds the text whatever font it is drawn with, each letter up to `widest` heights
+    /// wide and leaning by `oblique` (radians).
+    pub fn room(&self, letters: usize, widest: f64, oblique: f64) -> Bounds2 {
         let w = self.height * self.width_factor * widest;
         // The widest letters could sit anywhere along the arc, so the band runs over all of it.
-        let Some((a, b)) = self.span(&vec![w; letters.min(MAX_ROOM_LETTERS)]) else { return Bounds2::EMPTY };
-        let (from, to) = (a.min(self.start), b.max(self.start + self.sweep()));
+        let Some((a, b)) = self.span_at(&vec![w; letters.min(MAX_ROOM_LETTERS)], self.spacing.max(0.0)) else { return Bounds2::EMPTY };
+        // Pushed over each other, narrow letters go further than wide ones: back by the spacing at
+        // each, or, in a fit too short for them, by what wide ones before them take from its gaps.
+        let base = self.baseline();
+        let n = letters as f64;
+        let back = match self.align {
+            ArcTextAlign::Fit if n * w > self.sweep() * base - (self.left_offset + self.right_offset) / self.radius * base => n * w / 4.0 + w,
+            ArcTextAlign::Fit => 0.0,
+            _ => n * (-self.spacing).max(0.0),
+        } / base;
+        let (from, to) = ((a - back).min(self.start), (b + back).max(self.start + self.sweep()));
         let (from, to) = if letters > MAX_ROOM_LETTERS || to - from > TAU { (0.0, TAU) } else { (from, to) };
-        Bounds2::from_points(self.band((from, to), true)).expand(w / 2.0)
+        // The limit the fonts lean letters by.
+        let lean = oblique.tan().clamp(-10.0, 10.0).abs() * ABOVE * self.height;
+        Bounds2::from_points(self.band((from, to), BELOW, ABOVE)).expand(w / 2.0 + if lean.is_finite() { lean } else { 0.0 })
     }
 
     pub(super) fn transform(&mut self, m: &Mat3) {
@@ -364,12 +391,41 @@ mod tests {
         for align in [ArcTextAlign::Fit, ArcTextAlign::Left, ArcTextAlign::Right, ArcTextAlign::Center] {
             for (concave, inward, end) in [(false, false, 0.3), (true, true, 3.0), (true, false, 6.0), (false, true, 1.0)] {
                 let t = ArcText { align, concave, inward, end, spacing: 0.2, ..text() };
-                let room = t.room(9, 1.0);
+                let room = t.room(9, 1.0, 0.0);
                 for b in boxes(&t, &[0.9, 0.2, 1.0, 1.0, 0.1, 0.5, 1.0, 0.9, 0.9]) {
                     assert!(b.iter().all(|p| room.contains(*p)), "{align:?} {concave} {inward} {end}: {b:?} outside {room:?}");
                 }
             }
         }
+    }
+
+    /// Letters pushed over each other run backwards: the span and the room hold them all the same.
+    #[test]
+    fn letters_over_each_other_are_within_the_span_and_the_room() {
+        let short = ArcText { radius: 100.0, end: 0.05, offset: 0.0, ..text() };
+        for t in [
+            ArcText { align: ArcTextAlign::Left, spacing: -10.0, ..short.clone() },
+            ArcText { align: ArcTextAlign::Right, spacing: -10.0, inward: true, ..short.clone() },
+            ArcText { align: ArcTextAlign::Center, spacing: -3.0, ..short.clone() },
+            ArcText { align: ArcTextAlign::Fit, ..short.clone() },
+            ArcText { align: ArcTextAlign::Fit, reversed: true, ..short },
+        ] {
+            for widths in [&[0.1; 9][..], &[1.0; 9], &[1.0, 1.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1], &[0.1, 5.0, 0.1]] {
+                let (a, b) = t.span(widths).unwrap();
+                let room = t.room(widths.len(), 5.0, 0.0);
+                for corner in boxes(&t, widths).iter().flatten() {
+                    assert!(room.contains(*corner), "{:?} {widths:?}: {corner:?} outside {room:?}", t.align);
+                    let angle = (a + b) / 2.0 + cadcraft_geom::norm_angle(corner.angle() - (a + b) / 2.0 + TAU / 2.0) - TAU / 2.0;
+                    assert!(angle > a - 1e-3 && angle < b + 1e-3, "{:?} {widths:?}: {angle} outside {a}..{b}", t.align);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn leaning_letters_need_more_room() {
+        let (up, leaning) = (text().room(3, 1.0, 0.0), text().room(3, 1.0, 1.4));
+        assert!(leaning.contains(up.min) && leaning.contains(up.max) && leaning.width() > up.width() + 2.0 * 1.4f64.tan());
     }
 
     #[test]
@@ -381,7 +437,7 @@ mod tests {
             ArcText { offset: f64::INFINITY, ..text() },
         ] {
             assert_eq!(t.place(&[1.0]), None);
-            assert!(t.room(1, 1.0).is_empty());
+            assert!(t.room(1, 1.0, 0.0).is_empty());
         }
     }
 }

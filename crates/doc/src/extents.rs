@@ -1217,7 +1217,10 @@ fn bounds_in<'a>(
         EntityKind::Tolerance(t) => tolerance_box(d, t),
         EntityKind::ArcText(t) if blank(&t.value) => Bounds2::EMPTY,
         // An East Asian wide character takes at least 1.6 heights, as in an MTEXT.
-        EntityKind::ArcText(t) => t.room(t.value.chars().count(), ((STROKE_ADV_MAX + 1.6) / 6.0).max(1.6)),
+        EntityKind::ArcText(t) => {
+            let oblique = d.text_style(&t.style).map_or(0.0, |s| s.oblique);
+            t.room(t.value.chars().count(), ((STROKE_ADV_MAX + 1.6) / 6.0).max(1.6), oblique)
+        }
         EntityKind::Image(i) => {
             let o = i.insert.xy();
             let u = i.u.xy() * i.size.x;

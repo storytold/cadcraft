@@ -58,9 +58,9 @@ fn what_cannot_be_drawn_is_kept_as_it_was() {
         let d = read(&record(groups));
         assert!(text(&d).is_none(), "{groups}");
         let out = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
-        let plain = |s: &str| s.lines().map(|l| l.trim()).collect::<Vec<_>>().join("|");
-        let kept = groups.split("\n10\n").next().unwrap_or_default();
-        assert!(plain(&out).contains(&plain(kept)), "{groups}");
+        // A number may gain its decimal point.
+        let plain = |s: &str| s.lines().map(|l| l.trim().trim_end_matches(".0")).collect::<Vec<_>>().join("|");
+        assert!(plain(&out).contains(&plain(groups)), "{groups} in {out}");
     }
 }
 
@@ -83,13 +83,45 @@ fn the_link_is_written_while_the_text_is_on_its_arc() {
     let again = |d: &Drawing| text(&cadcraft_io::read(&cadcraft_io::write(d, "t.dxf").unwrap(), "t.dxf").unwrap()).unwrap().arc;
     assert_eq!(text(&d).unwrap().arc, Some(Handle(0x2B)));
     assert_eq!(again(&d), Some(Handle(0x2B)));
-    d.modify_entity(Handle(0x2B), |e| {
-        if let EntityKind::Arc(a) = &mut e.kind {
-            a.radius = 40.0;
-        }
-    })
-    .unwrap();
-    assert_eq!(again(&d), None);
+    // Another size, another height, and another circle through the same two ends.
+    let changes: [fn(&mut cadcraft_doc::Arc); 3] = [
+        |a| a.radius = 40.0,
+        |a| a.center.z = 9.0,
+        |a| {
+            a.center.y += 25.0;
+            (a.start, a.end) = (210f64.to_radians(), 330f64.to_radians());
+            std::mem::swap(&mut a.start, &mut a.end);
+        },
+    ];
+    let was = d.entity(Handle(0x2B)).unwrap().kind.clone();
+    for change in changes {
+        d.modify_entity(Handle(0x2B), |e| {
+            e.kind = was.clone();
+            if let EntityKind::Arc(a) = &mut e.kind {
+                change(a);
+            }
+        })
+        .unwrap();
+        assert_eq!(again(&d), None, "{:?}", d.entity(Handle(0x2B)).unwrap().kind);
+    }
+}
+
+/// A text without a font of its own goes on following its style after a save.
+#[test]
+fn a_text_follows_its_style_after_a_save() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let t = ArcText { font: String::new(), big_font: String::new(), ..text(&read(&record(FULL))).unwrap() };
+    let own = ArcText { font: "arial.ttf".into(), ..t.clone() };
+    for t in [t, own] {
+        d.add(&Space::Model, Common::default(), EntityKind::ArcText(t)).unwrap();
+    }
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
+        let fonts: Vec<String> =
+            back.model.iter().filter_map(|e| if let EntityKind::ArcText(t) = &e.kind { Some(t.font.clone()) } else { None }).collect();
+        assert_eq!(fonts, ["", "arial.ttf"], "{name}");
+    }
 }
 
 /// A drawing that had none gets the class the object needs, once.
