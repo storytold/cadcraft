@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::spline::{basis, find_span, solve};
-use crate::{Mat3, Spline, Vec2};
+use crate::{Bounds2, Mat3, Spline, Vec2};
 
 /// How fit points are spaced in parameter space (the SPLINE `Knots` option).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +142,76 @@ impl Spline {
     /// SPLINEDIT Fit data Move.
     pub fn refit(&self, fit: &[Vec2], closed: bool) -> Spline {
         Spline::fit_with_end_derivatives(fit, closed, self.fit_opts)
+    }
+
+    /// `piece`, an open piece cut from this open spline with its knots kept (so its domain is a
+    /// stretch of this one's), with fit data of its own; `None` when it can have none.
+    ///
+    /// The fit data is this spline's fit points on the piece between the piece's two ends, spaced
+    /// the same way. A cut end gets the curve's derivative there as its tangent; an end that was
+    /// this spline's keeps a tangent if it has one. Every edit of a fit point rebuilds the curve
+    /// ([`Spline::refit`]), so the data is given only if rebuilding from it gives the piece itself;
+    /// the piece's control points and knots stay as they are either way. With chord-length knots
+    /// that holds for a cut at a fit point. For a cut between two, the parameters up to the cut
+    /// aren't the chord lengths the rebuild takes, which shows unless the piece is a single span.
+    ///
+    /// None for a spline whose fit data doesn't give its own curve (its control points were
+    /// edited), nor for a rational one.
+    pub fn piece_with_fit(&self, piece: &Spline) -> Option<Spline> {
+        let (first, last) = (*self.fit.first()?, *self.fit.last()?);
+        if self.closed || self.is_rational() || !self.is_valid() || !piece.is_valid() {
+            return None;
+        }
+        let ((lo, hi), (from, to)) = (self.domain(), piece.domain());
+        // "The same" on the drawing: by the size of this spline, with room for the rounding of
+        // coordinates far from the origin.
+        let frame = Bounds2::from_points(self.control.iter().copied());
+        let reach = frame.corners().iter().fold(0.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
+        let tol = 1e-9 * frame.width().max(frame.height()) + 64.0 * f64::EPSILON * reach;
+        if !self.refit(&self.fit, false).follows(self, tol) {
+            return None;
+        }
+        // A fit point this near a cut (in parameter) is the cut itself.
+        let near = 1e-9 * (hi - lo);
+        let mut fit = vec![if from <= lo { first } else { piece.eval(from) }];
+        for (u, q) in params(&self.fit, self.fit_opts.knots, false).iter().zip(&self.fit) {
+            let t = lo + (hi - lo) * u;
+            if t > from + near && t < to - near {
+                fit.push(*q);
+            }
+        }
+        fit.push(if to >= hi { last } else { piece.eval(to) });
+        // A tangent is the derivative per unit of chord.
+        let per_chord = (to - from) / chord_length(&fit).max(1e-300);
+        let fit_opts = FitOptions {
+            start_tangent: (from > lo || self.fit_opts.start_tangent.is_some()).then(|| piece.derivative(from) * per_chord),
+            end_tangent: (to < hi || self.fit_opts.end_tangent.is_some()).then(|| piece.derivative(to) * per_chord),
+            ..self.fit_opts
+        };
+        let piece = Spline { fit, fit_opts: fit_opts.sanitized_keeping_length(), ..piece.clone() };
+        piece.refit(&piece.fit, false).follows(&piece, tol).then_some(piece)
+    }
+
+    /// Whether this non-rational spline and `other` are the same curve run through the same way
+    /// (their domains scaled to each other), to `tol`. On each stretch between knots of either both
+    /// are polynomials, which agree when they do at one more point than their degree.
+    #[expect(clippy::cast_precision_loss, reason = "The sample count is at most MAX_DEGREE + 1, so it is exact as f64.")]
+    fn follows(&self, other: &Spline, tol: f64) -> bool {
+        let ((a0, a1), (b0, b1)) = (self.domain(), other.domain());
+        if !(self.is_valid() && other.is_valid() && a1 > a0 && b1 > b0) {
+            return false;
+        }
+        let shares = |s: &Spline, lo: f64, hi: f64| s.knots.iter().map(|k| ((k - lo) / (hi - lo)).clamp(0.0, 1.0)).collect::<Vec<_>>();
+        let mut breaks = shares(self, a0, a1);
+        breaks.extend(shares(other, b0, b1));
+        breaks.sort_by(f64::total_cmp);
+        let n = self.degree.max(other.degree) + 1;
+        breaks.windows(2).filter_map(|w| Some((*w.first()?, *w.get(1)?))).filter(|(u, v)| v > u).all(|(u, v)| {
+            (0..n).all(|i| {
+                let at = u + (v - u) * (i as f64 + 0.5) / n as f64;
+                self.eval(a0 + (a1 - a0) * at).dist(other.eval(b0 + (b1 - b0) * at)) <= tol
+            })
+        })
     }
 
     /// Which knot parametrisation produced this spline's knots from its fit points (DXF files
