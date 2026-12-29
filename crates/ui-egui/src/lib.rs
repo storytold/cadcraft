@@ -840,7 +840,8 @@ impl CadApp {
 
     /// Change interface state fields by name (`ui.set` and the Options dialog's All settings tab):
     /// `patch` is merged into [`UiState`]'s JSON and the result must still be a valid state, or
-    /// nothing changes.
+    /// nothing changes. Shortcuts reserved for Restore Interface are dropped and reported in the
+    /// command history, as when loading preferences.
     pub fn set_ui_state(&mut self, patch: &serde_json::Map<String, Value>) -> Result<(), String> {
         let mut cur = serde_json::to_value(&self.ui).map_err(|e| e.to_string())?;
         if let Some(o) = cur.as_object_mut() {
@@ -849,9 +850,8 @@ impl CadApp {
             }
         }
         let mut u: UiState = serde_json::from_value(cur).map_err(|e| e.to_string())?;
-        // Shortcuts are checked as the preferences check them.
-        u.shortcuts = keys::from_prefs(&serde_json::json!(u.shortcuts));
         docking::validate(&u.docking).map_err(|e| e.to_string())?;
+        u.shortcuts = keys::load(self, &serde_json::json!(u.shortcuts));
         self.ui = u;
         Ok(())
     }
@@ -1072,7 +1072,8 @@ impl CadApp {
         prefs.to_string()
     }
 
-    /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
+    /// Restore preferences saved by [`Self::prefs_json`]. Unknown or malformed values are ignored.
+    /// A shortcut removed for Restore Interface is reported in the command history.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
         if let Some(patterns) = v["hatchPatterns"].as_object() {
@@ -1119,7 +1120,7 @@ impl CadApp {
             self.ui.last_pgp_dir = Some(dir.to_string());
         }
         if let Some(keys) = v.get("shortcuts").filter(|k| k.is_object()) {
-            self.ui.shortcuts = keys::from_prefs(keys);
+            self.ui.shortcuts = keys::load(self, keys);
         }
     }
 

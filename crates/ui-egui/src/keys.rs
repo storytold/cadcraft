@@ -114,11 +114,15 @@ fn allowed_on(s: &KeyboardShortcut, mac: bool) -> bool {
     let command = m.command || m.ctrl || m.mac_cmd;
     // Cmd+C, X and V arrive as clipboard events whatever else is held (Shift+Cmd+C is Copy with
     // Base Point, Shift+Cmd+V Paste as Block).
-    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt)
-        // The restore chord needs the command modifier, which on macOS is Cmd and not Control.
-        || k == Key::F12 && m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl && !mac);
+    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt) || reserved_for_restore(s, mac);
     let alone_ok = matches!(k, Key::PageUp | Key::PageDown | Key::Home | Key::End) || k.name().starts_with('F') && k.name().len() > 1;
     !reserved && (command || m.alt || alone_ok)
+}
+
+fn reserved_for_restore(s: &KeyboardShortcut, mac: bool) -> bool {
+    // The restore chord needs the command modifier, which on macOS is Cmd and not Control.
+    let m = s.modifiers;
+    s.logical_key == crate::menus::restore_shortcut().logical_key && m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl && !mac)
 }
 
 /// Shortcuts are tried most specific first (egui lets a shortcut match with Shift or Alt held on
@@ -256,11 +260,35 @@ pub fn assign(user: &mut UserKeys, id: &str, key: &str) -> Result<Vec<String>, S
     Ok(replaced)
 }
 
-/// The user's shortcuts from saved preferences: unknown commands, bad strings, a shortcut an
-/// earlier command already has (it would show on both, run one) and anything past [`MAX_KEYS`]
-/// are dropped.
+/// The user's shortcuts from saved preferences: unknown commands, bad or reserved shortcuts,
+/// a shortcut an earlier command already has, and anything past [`MAX_KEYS`] are dropped.
 pub fn from_prefs(v: &Value) -> UserKeys {
+    from_prefs_reporting(v, |_, _| {})
+}
+
+/// Check shortcuts from preferences or a UI state patch and report bindings lost to Restore Interface.
+pub(crate) fn load(app: &mut CadApp, v: &Value) -> UserKeys {
+    from_prefs_reporting(v, |id, s| {
+        // Keep the stored modifiers on the web, where the compile target cannot tell us the host OS.
+        let modifiers = if cfg!(any(target_os = "macos", target_arch = "wasm32")) { s.modifiers } else { Modifiers::CTRL | Modifiers::SHIFT };
+        let shortcut = format(modifiers, s.logical_key);
+        let message = crate::i18n::with_language(app.language(), || {
+            crate::tf!(
+                "{shortcut} is reserved for Restore Interface. Your shortcut for {command} was removed.",
+                shortcut = shortcut,
+                command = id.to_ascii_uppercase()
+            )
+        });
+        // A retry can supply the old preferences again before the host saves the cleaned shortcuts.
+        if !app.session.log.contains(&message) {
+            app.session.echo(message);
+        }
+    })
+}
+
+fn from_prefs_reporting(v: &Value, mut removed: impl FnMut(&str, KeyboardShortcut)) -> UserKeys {
     let Some(m) = v.as_object() else { return UserKeys::new() };
+    let mac = cfg!(target_os = "macos");
     let mut out = UserKeys::new();
     let mut taken: Vec<KeyboardShortcut> = Vec::new();
     for (id, k) in m.iter().filter_map(|(id, k)| Some((id, k.as_str()?))) {
@@ -275,7 +303,13 @@ pub fn from_prefs(v: &Value) -> UserKeys {
                 continue;
             }
         } else {
-            let Some(s) = parse(k).filter(allowed) else { continue };
+            let Some(s) = parse(k) else { continue };
+            if !allowed_on(&s, mac) {
+                if reserved_for_restore(&s, mac) {
+                    removed(id, s);
+                }
+                continue;
+            }
             if taken.iter().any(|o| same(o, &s)) {
                 continue;
             }
