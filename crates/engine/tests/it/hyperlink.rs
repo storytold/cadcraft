@@ -329,7 +329,7 @@ fn where_a_link_leads() {
     assert_eq!(top.0, "drawing");
     assert_eq!(top, opened(&doc, "", "/door.dxf", ""));
     let file = std::path::Path::new(&top.1);
-    assert!(file.ends_with("door.dxf") && file.parent().is_some_and(|p| p.parent().is_none()), "{file:?}");
+    assert!(file.has_root() && file.ends_with("door.dxf") && file.parent().is_some_and(|p| p.parent().is_none()), "{file:?}");
     assert_eq!(opened(&doc, "https://example.com/set/", "door.html", ""), kind("page", "https://example.com/set/door.html", ""));
     // The base is for relative links only.
     assert_eq!(opened(&doc, "https://example.com", &at("site.dwg"), "").0, "drawing");
