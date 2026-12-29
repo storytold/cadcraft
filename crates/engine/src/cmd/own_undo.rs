@@ -38,9 +38,14 @@ impl Watch {
         self.left.as_ref()
     }
 
+    /// Why an empty history cannot go back past an outside edit.
+    pub(crate) fn refusal(&self) -> Option<&'static str> {
+        self.outdated.then_some(REFUSED)
+    }
+
     /// What Undo says when the command holds no step.
     pub(crate) fn nothing(&self) -> &'static str {
-        if self.outdated { REFUSED } else { "Nothing to undo." }
+        self.refusal().unwrap_or("Nothing to undo.")
     }
 }
 

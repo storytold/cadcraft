@@ -187,6 +187,7 @@ pub(super) struct LengthenM {
     mode: Option<LenMode>,
     dynamic: bool,
     history: Vec<(Handle, EntityKind)>,
+    watch: crate::cmd::own_undo::Watch,
 }
 
 impl Interactive for LengthenM {
@@ -212,6 +213,16 @@ impl Interactive for LengthenM {
             LPhase::TotalAngle => Prompt::new("Specify total angle", Accept::NUMBER).default("57"),
             LPhase::Change => Prompt::new("Select an object to change", Accept::POINT).kw(&["Undo"]),
             LPhase::DynEnd(..) => Prompt::new("Specify new end point", Accept::POINT),
+        }
+    }
+    fn before_input(&mut self, s: &Session) {
+        if self.watch.enter(s, !self.history.is_empty()) {
+            self.history.clear();
+        }
+    }
+    fn after_input(&mut self, s: &Session) {
+        if !self.history.is_empty() {
+            self.watch.leave(s);
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -300,6 +311,8 @@ impl Interactive for LengthenM {
             (LPhase::Change, Input::Keyword(_)) => {
                 if let Some((h, k)) = self.history.pop() {
                     set_kind(s, h, k)?;
+                } else if let Some(reason) = self.watch.refusal() {
+                    s.echo(reason);
                 }
                 Ok(Step::Continue)
             }
