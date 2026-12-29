@@ -27,8 +27,11 @@ pub mod windows;
 
 use cadcraft_geom::{Bounds2, Vec2};
 
-pub use mtext::para::{DEFAULT_TAB, ListStyle, MTextColumnSpec, ParaAlign, ParaLineSpacing, ParaProps, Paragraphs, TabKind, list_contents};
-pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_with, plain_mtext, swap_red_blue};
+pub use mtext::para::{
+    DEFAULT_TAB, ListStyle, MTextColumnSpec, ParaAlign, ParaLineSpacing, ParaProps, Paragraphs, TabKind, list_contents, swap_paragraph_sides,
+    unjustified,
+};
+pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_rows, layout_mtext_with, plain_mtext, swap_red_blue};
 
 mod craft_fonts;
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};
@@ -419,7 +422,7 @@ impl TextFont {
         if builtin {
             return TextFont::Stroke;
         }
-        ttf::find(alt_main).map_or(TextFont::Stroke, TextFont::Outline)
+        ttf::find_alt(alt_main).map_or(TextFont::Stroke, TextFont::Outline)
     }
     pub fn is_outline(&self) -> bool {
         matches!(self, TextFont::Outline(_))

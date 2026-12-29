@@ -125,3 +125,38 @@ fn a_saved_cloud_reads_back_as_a_cloud() {
     let cloud = read.model.iter().find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).map(|e| e.handle).unwrap();
     assert_cloud(&read, cloud, 15.0);
 }
+
+#[test]
+fn a_cloud_skips_a_source_it_cannot_erase() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name": "DELOBJ", "value": 1})).unwrap();
+    let line = s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap()["handles"][0].as_str().and_then(Handle::parse_hex).unwrap();
+    let locked = h(&s.execute("circle", &json!({"center": [20, 0], "radius": 5})).unwrap());
+    let free = h(&s.execute("circle", &json!({"center": [40, 0], "radius": 5})).unwrap());
+    s.execute("layer.new", &json!({"name": "KEEP"})).unwrap();
+    s.execute("properties.set", &json!({"handles": [locked.hex()], "layer": "KEEP"})).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": true})).unwrap();
+
+    s.cmdline("revcloud a 2 2 o").unwrap();
+    s.input(Input::Pick(vec![line, locked, free])).unwrap();
+    s.input(Input::Keyword("No".into())).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(locked).is_some());
+    assert!(d.entity(free).is_none());
+    assert_cloud(d, last(&s), 2.0);
+
+    // Recheck at the last question, when the layer may have been locked since the pick.
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": false})).unwrap();
+    s.cmdline("revcloud o").unwrap();
+    s.input(Input::Pick(vec![locked])).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": true})).unwrap();
+    let before = s.doc().unwrap().entity_count();
+    let _ = s.input(Input::Keyword("No".into()));
+    assert!(s.prompt_text().contains("Select object"));
+    s.cancel();
+    assert!(s.execute("revcloud", &json!({"handle": locked.hex()})).is_err());
+    assert_eq!(s.doc().unwrap().entity_count(), before);
+    s.execute("setvar", &json!({"name": "DELOBJ", "value": 0})).unwrap();
+    s.execute("revcloud", &json!({"handle": locked.hex()})).unwrap();
+    assert!(s.doc().unwrap().entity(locked).is_some());
+}

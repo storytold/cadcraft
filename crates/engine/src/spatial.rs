@@ -17,7 +17,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, TextStyle, entity_bounds_cached};
 use cadcraft_geom::Bounds2;
-use cadcraft_render::Relayered;
+use cadcraft_render::{DimensionRoom, Relayered};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
 
@@ -60,8 +60,16 @@ fn touches(b: &Bounds2, env: &AABB<[f64; 2]>) -> bool {
     !b.is_empty() && b.min.x <= hi[0] && b.max.x >= lo[0] && b.min.y <= hi[1] && b.max.y >= lo[1]
 }
 
+/// The box a pick finds `e` by.
+fn measured<'a>(d: &'a Drawing, e: &Entity, cache: &mut BlockBoundsCache<'a>, room: &mut DimensionRoom) -> Bounds2 {
+    let b = entity_bounds_cached(d, e, 0, cache);
+    crate::select::pick_bounds_with(d, e, b, |ins, paper| cadcraft_render::dimension_room(d, ins, paper, room))
+}
+
 impl ChunkIx {
-    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>]) -> ChunkIx {
+    /// The chunk `key` of `items`; `room` keeps what the dimensions in blocks take past their
+    /// boxes, measured for the chunks built before it from the same drawing.
+    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>], room: &mut DimensionRoom) -> ChunkIx {
         let mut infinite = Vec::new();
         // One block-bounds cache for the chunk: references to the same block measure it once.
         let mut cache = BlockBoundsCache::default();
@@ -72,8 +80,7 @@ impl ChunkIx {
                 if matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)) {
                     infinite.push(u32::try_from(i).unwrap_or(u32::MAX));
                 }
-                let b = entity_bounds_cached(d, e, 0, &mut cache);
-                crate::select::pick_bounds(d, e, b)
+                measured(d, e, &mut cache, room)
             })
             .collect::<Vec<_>>();
         let envelope = bounds.iter().filter_map(rect).reduce(|a, b| a.merged(&b));
@@ -83,11 +90,18 @@ impl ChunkIx {
     /// This chunk in `d`, which differs from the drawing it was measured in only by the layers of
     /// `relayered`: only the objects these may resize are measured again. The tree items of those
     /// that took another box go to `removed`, and those they have now to `inserted`.
-    fn remeasured(self: &Arc<Self>, d: &Drawing, relayered: &Relayered<'_>, removed: &mut Vec<Item>, inserted: &mut Vec<Item>) -> Arc<ChunkIx> {
+    fn remeasured(
+        self: &Arc<Self>,
+        d: &Drawing,
+        relayered: &Relayered<'_>,
+        room: &mut DimensionRoom,
+        removed: &mut Vec<Item>,
+        inserted: &mut Vec<Item>,
+    ) -> Arc<ChunkIx> {
         let mut cache = BlockBoundsCache::default();
         let mut bounds: Option<Vec<Bounds2>> = None;
         for (i, e) in self.ents.iter().enumerate().filter(|(_, e)| relayered.resizes(e)) {
-            let b = crate::select::pick_bounds(d, e, entity_bounds_cached(d, e, 0, &mut cache));
+            let b = measured(d, e, &mut cache, room);
             let Some(was) = self.bounds.get(i).filter(|was| **was != b) else { continue };
             removed.extend(self.item(i, was));
             inserted.extend(self.item(i, &b));
@@ -111,6 +125,9 @@ impl ChunkIx {
     }
 }
 
+/// How a layer is hidden: whether it is on, and whether it is frozen.
+type Hidden = (bool, bool);
+
 /// What objects' bounds depend on besides the objects themselves: an index is used only for a
 /// drawing where all of it is the same.
 #[derive(Clone)]
@@ -122,15 +139,17 @@ struct Context {
     attmode: i64,
     /// Annotation scale factor and ANNOALLVISIBLE: annotative objects measure at that scale.
     anno: (u64, bool),
-    /// Layers turned off or frozen, and whether each is on: block contents on them take no room in
-    /// their inserts, nor what is on layer 0 in an insert on one that is off.
-    hidden_layers: Vec<(String, bool)>,
+    /// Layers turned off or frozen, and which of the two: block contents on them take no room in
+    /// their inserts, nor what is on layer 0 in an insert on one that is off, and an insert in a
+    /// block on one that is frozen hides all of its contents.
+    hidden_layers: Vec<(String, Hidden)>,
     /// TEXTSIZE: with the text styles' fixed heights, what a text stored without a height measures
     /// at ([`Drawing::text_height`]).
     textsize: u64,
     text_styles: Vec<TextStyle>,
-    /// The fonts found ([`cadcraft_fonts::ttf::revision`]): a dimension that moves its text off the
-    /// line, and a tolerance frame, measure as drawn ([`crate::select::pick_bounds`]).
+    /// The fonts found ([`cadcraft_fonts::ttf::revision`]): a dimension drawn from its definition
+    /// whose text can stand past its box (also inside a block reference), and a tolerance frame,
+    /// measure as drawn ([`crate::select::pick_bounds`]).
     fonts: [u64; 3],
     /// The OLE objects whose pictures were loaded ([`cadcraft_doc::Rasters::ole_keys`]): an OLE
     /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.
@@ -146,7 +165,7 @@ impl Context {
             dimscale: d.header.f64("DIMSCALE", 1.0),
             attmode: d.header.i64("ATTMODE", 1),
             anno: anno_key(d),
-            hidden_layers: hidden_layers(d).map(|(name, on)| (name.to_owned(), on)).collect(),
+            hidden_layers: hidden_layers(d).map(|(name, how)| (name.to_owned(), how)).collect(),
             textsize: textsize(d),
             text_styles: d.text_styles.to_vec(),
             fonts: cadcraft_fonts::ttf::revision(),
@@ -156,13 +175,13 @@ impl Context {
 
     /// Whether `d` has this context.
     fn is_of(&self, d: &Drawing) -> bool {
-        self.hidden_layers.iter().map(|(name, on)| (name.as_str(), *on)).eq(hidden_layers(d)) && self.is_of_but_layers(d)
+        self.hidden_layers.iter().map(|(name, how)| (name.as_str(), *how)).eq(hidden_layers(d)) && self.is_of_but_layers(d)
     }
 
     /// The layers hidden in only one of this context and `d`, or otherwise in each.
     fn relayered<'d>(&self, d: &'d Drawing) -> Relayered<'d> {
-        let was: std::collections::BTreeSet<(&str, bool)> = self.hidden_layers.iter().map(|(name, on)| (name.as_str(), *on)).collect();
-        let is: std::collections::BTreeSet<(&str, bool)> = hidden_layers(d).collect();
+        let was: std::collections::BTreeSet<(&str, Hidden)> = self.hidden_layers.iter().map(|(name, how)| (name.as_str(), *how)).collect();
+        let is: std::collections::BTreeSet<(&str, Hidden)> = hidden_layers(d).collect();
         Relayered::of(d, was.symmetric_difference(&is).map(|(name, _)| (*name).to_owned()))
     }
 
@@ -205,8 +224,8 @@ fn anno_key(d: &Drawing) -> (u64, bool) {
     (d.current_anno_scale().factor().to_bits(), d.anno_all_visible())
 }
 
-fn hidden_layers(d: &Drawing) -> impl Iterator<Item = (&str, bool)> {
-    d.layers.iter().filter(|l| !l.visible()).map(|l| (l.name.as_str(), l.on))
+fn hidden_layers(d: &Drawing) -> impl Iterator<Item = (&str, Hidden)> {
+    d.layers.iter().filter(|l| !l.visible()).map(|l| (l.name.as_str(), (l.on, l.frozen)))
 }
 
 /// A copy of `tree` with `removed` taken out and `inserted` added, or `None` when the caller must
@@ -251,14 +270,15 @@ impl SpatialIndex {
         let (mut removed, mut inserted) = (Vec::new(), Vec::new());
         let mut kept = std::collections::HashSet::new();
         let mut offset = 0u32;
+        let mut room = DimensionRoom::default();
         for (key, items) in store.chunk_slices() {
             let c = match old.get(&key) {
                 Some(c) if c.ents.len() == items.len() => {
                     kept.insert(c.serial);
-                    relayered.as_ref().map_or_else(|| c.clone(), |r| c.remeasured(d, r, &mut removed, &mut inserted))
+                    relayered.as_ref().map_or_else(|| c.clone(), |r| c.remeasured(d, r, &mut room, &mut removed, &mut inserted))
                 }
                 _ => {
-                    let c = Arc::new(ChunkIx::build(d, key, items));
+                    let c = Arc::new(ChunkIx::build(d, key, items, &mut room));
                     inserted.extend(c.items());
                     c
                 }
@@ -1010,7 +1030,7 @@ mod tests {
         let layers = ["0", "in", "mid", "tag", "ref", "dim", "plain"];
         layers.iter().for_each(|l| _ = d.ensure_layer(l));
         let circle = |x: f64, radius: f64| EntityKind::Circle(cadcraft_doc::Circle { center: v3(x, 0.0), radius });
-        let insert = |block: &str, x: f64, tag: Option<&str>| {
+        let reference = |block: &str, x: f64, tag: Option<&str>| {
             let mut i = Insert { block: block.into(), insert: v3(x, x * 0.3), ..Insert::default() };
             i.attribs.extend(tag.map(|layer| cadcraft_doc::Attrib {
                 tag: "T".into(),
@@ -1035,10 +1055,20 @@ mod tests {
                 multiline: None,
                 modes: Default::default(),
             }));
-            EntityKind::Insert(i)
+            i
+        };
+        let insert = |block: &str, x: f64, tag: Option<&str>| EntityKind::Insert(reference(block, x, tag));
+        let clipped = |name: &str, x: f64, inverted: bool| {
+            let mut i = reference(name, x, None);
+            let corners = vec![Vec2::new(-20.0, -3.0), Vec2::new(4.0, 15.0)];
+            i.clip = Some(cadcraft_doc::ClipBoundary { inverted, ..cadcraft_doc::ClipBoundary::new(corners) });
+            i
         };
         let mut handle = 5_000_000;
+        // TAGGED and SHOWN have nothing on layer 0 themselves; TAGGED has an attribute on it.
         let blocks = [
+            ("SHOWN", vec![("plain", circle(0.0, 1.5))]),
+            ("TAGGED", vec![("mid", insert("SHOWN", 2.0, Some("0"))), ("plain", circle(1.0, 1.0))]),
             ("IN", vec![("in", circle(1.0, 6.0)), ("0", circle(-2.0, 4.0)), ("plain", circle(0.0, 1.0))]),
             ("MID", vec![("mid", insert("IN", 3.0, None)), ("0", insert("IN", -9.0, None)), ("plain", circle(0.0, 2.0))]),
         ];
@@ -1052,7 +1082,7 @@ mod tests {
         }
         for i in 0..200 {
             let x = f64::from(i) * 0.7;
-            let (layer, kind) = match i % 5 {
+            let (layer, kind) = match i % 9 {
                 0 => ("0", insert("IN", x, None)),
                 1 => ("ref", insert("MID", x, None)),
                 2 => ("plain", insert("B", x, Some("tag"))),
@@ -1078,6 +1108,23 @@ mod tests {
                     };
                     ("dim", EntityKind::Dimension(dim))
                 }
+                4 => ("ref", insert("TAGGED", x, None)),
+                5 => ("ref", EntityKind::Insert(clipped("SHOWN", x, i % 2 == 0))),
+                6 => ("ref", EntityKind::Insert(clipped("MID", x, i % 2 == 0))),
+                7 => {
+                    let block = Some(clipped("SHOWN", x, i % 2 == 0));
+                    let leader = cadcraft_doc::MLeader {
+                        leaders: vec![vec![v3(x, -1.0), v3(x, 0.0)]],
+                        landing: v3(x, 0.0),
+                        dogleg: 1.0,
+                        text: None,
+                        style: "Standard".into(),
+                        arrow_size: 1.0,
+                        spline: false,
+                        block,
+                    };
+                    ("ref", EntityKind::MLeader(leader))
+                }
                 _ => ("in", circle(x, 1.0)),
             };
             d.add(&Space::Model, on(layer), kind).unwrap();
@@ -1085,7 +1132,7 @@ mod tests {
         let mut r = Rng(17);
         let mut prev = SpatialIndex::build(&d, &d.model);
         let mut resized = 0;
-        for step in 0..80 {
+        for step in 0..200 {
             for _ in 0..=step % 3 {
                 let l = d.layer_mut(layers[(r.f() * layers.len() as f64) as usize % layers.len()]).unwrap();
                 if r.f() < 0.7 { l.on = !l.on } else { l.frozen = !l.frozen }
@@ -1116,6 +1163,8 @@ mod tests {
         assert!(!was.matches(&d, &d.model));
         let is = SpatialIndex::build_from(&d, &d.model, Some(&was));
         assert!(is.matches(&d, &d.model));
+        let relayered = was.context.relayered(&d);
+        assert!(!relayered.is_empty() && !d.model.iter().any(|e| relayered.resizes(e)), "none is measured again");
         assert!(was.chunks.iter().zip(&is.chunks).all(|((_, a), (_, b))| Arc::ptr_eq(a, b)));
     }
 
