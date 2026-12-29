@@ -170,7 +170,7 @@ fn a_link_to_a_drawing_shows_its_place_there() {
         .with_context_setup(cadcraft_ui_egui::framework::install_headless)
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app: &mut CadApp| app.ui(ui), app);
-    let mut follow = |w: &mut egui_kittest::Harness<'_, CadApp>| {
+    let follow = |w: &mut egui_kittest::Harness<'_, CadApp>| {
         w.state_mut().session.active = 0;
         w.state_mut().run("select", json!({ "handles": [h] })).unwrap();
         cadcraft_ui_egui::menus::activate(w.state_mut(), "hyperlink.open");

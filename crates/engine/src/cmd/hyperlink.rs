@@ -17,22 +17,22 @@ const NAME: &str = "hyperlink";
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
-            CommandSpec::new(NAME, "Hyperlink", run)
-                .menu(&["Insert", "Hyperlink"])
-                .alias(&["-hyperlink"])
-                .key("Cmd+K")
-                .params(
-                    "{handles? (default the selection), url?: the address of a page or a file, or \"#\" and a place in this drawing (a layout or a named view), \
-                     location?: the place in the target, description?: the text shown for the link, remove?: true} → {changed, ignored, locked, message?}: \
-                     what is not given stays as it is, null or \"\" clears it, and an object without a link takes only a call that gives an address or a place \
-                     (`ignored` counts the objects that stay as they are). \
-                     With none of these, → {count, links: [{handle, url, description, location}]}: the links of the objects, or, with nothing selected, \
-                     of every object in the current space",
-                )
-                .interactive(|_| Ok(Box::<LinkM>::default()))
+        CommandSpec::new(NAME, "Hyperlink", run)
+            .menu(&["Insert", "Hyperlink"])
+            .alias(&["-hyperlink"])
+            .key("Cmd+K")
+            .params(
+                "{handles? (default the selection), url?: the address of a page or a file, or \"#\" and a place in this drawing (a layout or a named view), \
+                 location?: the place in the target, description?: the text shown for the link, remove?: true} → {changed, ignored, locked, message?}: \
+                 what is not given stays as it is, null or \"\" clears it, and an object without a link takes only a call that gives an address or a place \
+                 (`ignored` counts the objects that stay as they are). \
+                 With none of these, → {count, links: [{handle, url, description, location}]}: the links of the objects, or, with nothing selected, \
+                 of every object in the current space",
+            )
+            .interactive(|_| Ok(Box::<LinkM>::default()))
             .report_only_if(only_lists),
         open::spec(),
-        ]
+    ]
 }
 
 /// Whether the call `p` changes no link: it lists those there are.
