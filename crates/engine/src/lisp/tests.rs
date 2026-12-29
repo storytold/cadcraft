@@ -1069,6 +1069,23 @@ fn entmod_keeps_mtext_column_width_separate_from_appended_scale() {
     assert!(!e.common.visible);
 }
 
+/// A column type repeated in the list does not move the column width into the linetype scale,
+/// nor hide an appended scale.
+#[test]
+fn entmod_keeps_mtext_column_width_with_a_repeated_column_type() {
+    let mut s = session();
+    ok(
+        &mut s,
+        r#"(entmake '((0 . "MTEXT") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbMText") (10 0.0 0.0) (40 . 1.0)
+                            (41 . 24.0) (1 . "Note") (75 . 1) (76 . 2) (75 . 0) (48 . 12.0)))"#,
+    );
+    ok(&mut s, "(entmod (append (entget (entlast)) '((75 . 2) (48 . 2.5))))");
+    let e = s.doc().unwrap().model.iter().last().unwrap();
+    let cadcraft_doc::EntityKind::MText(t) = &e.kind else { panic!("expected MTEXT") };
+    assert_eq!(t.width, 12.0);
+    assert_eq!(e.common.ltscale, 2.5);
+}
+
 /// entmake and entmod refuse a linetype that has no LTYPE record (#4540).
 #[test]
 fn entmake_and_entmod_refuse_a_linetype_without_a_record() {

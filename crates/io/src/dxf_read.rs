@@ -619,44 +619,56 @@ fn place_list_common_groups(kind: &str, tags: &mut Vec<Tag>) {
         return;
     }
     let Some((subclass, _)) = groups.find(|(_, t)| t.code == 100 && t.str_ref() != Some("AcDbEntity")) else { return };
-    let mut late = Vec::new();
-    let mut column_width = false;
-    for (i, t) in groups {
-        match t.code {
-            // The first 48 after an MTEXT column type is the column width. A further
-            // 48 appended to that list is the entity's linetype scale.
-            75 if kind.eq_ignore_ascii_case("MTEXT") => column_width = matches!(t.i64(), 1 | 2),
-            48 if column_width => column_width = false,
-            6 | 8 | 48 | 60 | 62 | 370 | 420 | 440 => late.push(i),
-            _ => {}
-        }
-    }
+    // The 48 the MTEXT reader takes as the column width, found as the reader finds it: it stays
+    // where it is, whatever else stands in the list after it.
+    let column_width = if kind.eq_ignore_ascii_case("MTEXT") { mtext_dxf::column_width_index(tags) } else { None };
+    let late: Vec<usize> =
+        groups.filter(|(i, t)| matches!(t.code, 6 | 8 | 48 | 60 | 62 | 370 | 420 | 440) && Some(*i) != column_width).map(|(i, _)| i).collect();
     if late.is_empty() {
         return;
     }
-    let late_codes: Vec<i32> = late.iter().map(|&i| tags[i].code).collect();
-    // Colour has an indexed (62) and a true (420) form; either replaces the other.
-    let replaces = |old: i32, new: i32| old == new || (matches!(old, 62 | 420) && matches!(new, 62 | 420));
-    let replaced: Vec<usize> =
-        common::outside_app(tags).filter(|(i, t)| *i < subclass && late_codes.iter().any(|&new| replaces(t.code, new))).map(|(i, _)| i).collect();
-    let mut late = late.into_iter().peekable();
-    let mut index = subclass;
-    let mut common: Vec<_> = tags
-        .extract_if(subclass.., |_| {
-            let take = late.next_if_eq(&index).is_some();
-            index += 1;
-            take
-        })
-        .collect();
-    // The reader takes the first of a code.
+    // The reader takes the first of a code: of a code given more than once, only the last stays.
     let mut seen = std::collections::HashSet::new();
-    common.reverse();
-    common.retain(|t| seen.insert(t.code));
-    common.reverse();
-    tags.splice(subclass..subclass, common);
-    for i in replaced.into_iter().rev() {
-        tags.remove(i);
+    let mut keep = vec![false; tags.len()];
+    for &i in late.iter().rev() {
+        keep[i] = seen.insert(tags[i].code);
     }
+    let mut is_late = vec![false; tags.len()];
+    for &i in &late {
+        is_late[i] = true;
+    }
+    // Colour has an indexed (62) and a true (420) form; either replaces the other.
+    if seen.contains(&62) || seen.contains(&420) {
+        seen.extend([62, 420]);
+    }
+    // The earlier values the late ones replace.
+    let replaced: Vec<bool> = {
+        let mut r = vec![false; tags.len()];
+        for (i, t) in common::outside_app(tags) {
+            r[i] = i < subclass && Some(i) != column_width && seen.contains(&t.code);
+        }
+        r
+    };
+    let mut head = Vec::with_capacity(subclass);
+    let mut moved = Vec::with_capacity(seen.len());
+    let mut rest = Vec::with_capacity(tags.len() - subclass);
+    for (i, t) in std::mem::take(tags).into_iter().enumerate() {
+        if replaced[i] {
+            continue;
+        }
+        if is_late[i] {
+            if keep[i] {
+                moved.push(t);
+            }
+        } else if i < subclass {
+            head.push(t);
+        } else {
+            rest.push(t);
+        }
+    }
+    *tags = head;
+    tags.extend(moved);
+    tags.extend(rest);
 }
 
 #[cfg(test)]
