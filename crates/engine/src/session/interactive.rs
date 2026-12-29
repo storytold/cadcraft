@@ -466,7 +466,7 @@ impl Session {
 
     /// The Z an object snap gives a point: the Z of the object it snapped to at that point (of
     /// the object found there, [`cmd::inquiry::z_at`], when the snap doesn't say), or ELEVATION
-    /// with OSNAPZ on.
+    /// above [`Self::plane_z`] with OSNAPZ on.
     pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> f64 {
         let elevation = self.doc().map(|d| d.header.f64("ELEVATION", 0.0)).unwrap_or(0.0);
         let on_source = || {
@@ -482,7 +482,7 @@ impl Session {
             };
             z.filter(|z| z.is_finite())
         };
-        let z = if self.settings.osnapz { elevation } else { on_source().unwrap_or_else(|| cmd::inquiry::z_at(self, hit.point)) };
+        let z = if self.settings.osnapz { self.plane_z() + elevation } else { on_source().unwrap_or_else(|| cmd::inquiry::z_at(self, hit.point)) };
         if z.is_finite() { z } else { 0.0 }
     }
 
@@ -502,11 +502,16 @@ impl Session {
     /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
-    /// While a LISP routine runs, and then until the command it left running ends, a point given
-    /// without a Z is on the current UCS's XY plane, as the routine's point lists are, so that the
-    /// points of one command agree.
+    /// A point given without a Z is at [`Self::plane_z`].
     pub fn point_z(&self) -> f64 {
-        self.point_z.unwrap_or_else(|| if self.lisp_groups_undo() || self.lisp_command { self.input_ucs().origin.z } else { 0.0 })
+        self.point_z.unwrap_or_else(|| self.plane_z())
+    }
+
+    /// The Z of a point given without one: 0. While a LISP routine runs, and then until the
+    /// command it left running ends, it is that of the current UCS's XY plane, where the routine's
+    /// point lists are, so that the points of one command agree.
+    pub(crate) fn plane_z(&self) -> f64 {
+        if self.lisp_groups_undo() || self.lisp_command { self.input_ucs().origin.z } else { 0.0 }
     }
 
     /// The Z of the point being given as LISP sees it, measured from the current UCS's XY plane:

@@ -392,6 +392,61 @@ fn a_deferred_tangent_start_keeps_the_next_points_z() {
     assert_eq!(ls[1], (Vec3::new(10.0, 10.0, 5.0), Vec3::new(20.0, 10.0, 1.0)), "{ls:?}");
 }
 
+/// A session with the UCS origin at `0,0,5` that ran `code`.
+fn raised_routine(code: &str) -> Session {
+    let mut s = Session::new();
+    s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+    s.cmdline(code).unwrap();
+    assert!(s.running.is_none(), "{code}: {}", s.prompt_text());
+    s
+}
+
+/// A LINE a routine starts with a tangent snap starts at the Z of the circle, so it touches it:
+/// also with a tangent at both ends, and with a typed distance and angle. LASTPOINT is its end.
+#[test]
+fn a_tangent_start_lies_at_the_circles_z() {
+    let drawn: Vec<_> = [
+        r#"(progn (command "_.CIRCLE" '(0 0) 2) (command "_.LINE" "_tan" '(0 2) '(9 0) ""))"#,
+        r#"(progn (command "_.CIRCLE" '(0 0) 2) (command "_.CIRCLE" '(10 0) 2) (command "_.LINE" "_tan" '(0 2) "_tan" '(10 2) "@5,0" ""))"#,
+        r#"(progn (command "_.CIRCLE" '(0 0) 2) (command "_.LINE" "_tan" '(0 2) "@5<0" "@5,0" ""))"#,
+    ]
+    .iter()
+    .map(|code| lines(&raised_routine(code)).iter().map(|l| (l.0.z, l.1.z)).collect::<Vec<_>>())
+    .collect();
+    assert_eq!(drawn, [vec![(5.0, 5.0)], vec![(5.0, 5.0); 2], vec![(5.0, 5.0); 2]]);
+
+    // By hand too, the start is at the Z of what it snapped to.
+    let mut s = Session::new();
+    type_all(&mut s, &["circle", "0,0,3", "2", "line", "tan", "0,2", "10,2,4", ""]);
+    assert_eq!(lines(&s).iter().map(|l| (l.0.z, l.1.z)).collect::<Vec<_>>(), [(3.0, 4.0)]);
+}
+
+/// With OSNAPZ on, a routine's snapped point is at ELEVATION above the UCS plane its other points
+/// are on, so the line is flat at ELEVATION 0.
+#[test]
+fn osnapz_counts_from_the_ucs_plane_in_a_routine() {
+    for (elevation, z) in [(0, 5.0), (2, 7.0)] {
+        let s = raised_routine(&format!(
+            r#"(progn (command "_.LINE" '(0 0) '(4 0) "") (setvar "OSNAPZ" 1) (setvar "ELEVATION" {elevation}) (command "_.LINE" '(9 9) "_end" '(4 0) ""))"#
+        ));
+        assert_eq!(lines(&s).last(), Some(&(Vec3::new(9.0, 9.0, 5.0), Vec3::new(4.0, 0.0, z))), "ELEVATION {elevation}");
+    }
+}
+
+/// A PLINE or RECTANG a routine starts without a Z is at the elevation set for it, above the UCS
+/// plane. A Z in the list goes before it, also when that is world Z 0.
+#[test]
+fn a_routines_pline_uses_elevation_above_the_ucs_plane() {
+    let pline = |at: &str| level(&raised_routine(&format!(r#"(progn (setvar "ELEVATION" 2) (command "_.PLINE" '{at} '(4 0) ""))"#)));
+    assert_eq!([pline("(0 0)"), pline("(0 0 1)"), pline("(0 0 -5)")], [Some(7.0), Some(6.0), Some(0.0)]);
+}
+
+#[test]
+fn a_routines_rectang_uses_its_elevation_above_the_ucs_plane() {
+    let rectang = |at: &str| level(&raised_routine(&format!(r#"(command "_.RECTANG" "_E" 2 '{at} '(4 4))"#)));
+    assert_eq!([rectang("(0 0)"), rectang("(0 0 1)"), rectang("(0 0 -5)")], [Some(7.0), Some(6.0), Some(0.0)]);
+}
+
 fn points(s: &Session) -> Vec<Vec3> {
     s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Point(p) = &e.kind { Some(p.p) } else { None }).collect()
 }
