@@ -5,6 +5,37 @@ fn line(a: (f64, f64), b: (f64, f64)) -> EntityKind {
     EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) })
 }
 
+/// A ray or construction line that climbs keeps its slope through every plan edit, and a move
+/// keeps the direction as it was read (#4965).
+#[test]
+fn a_transform_keeps_the_slope_of_a_ray_and_a_construction_line() {
+    let about = Vec2::new(3.0, 4.0);
+    let edits = [
+        ("move", Mat3::translate(Vec2::new(10.0, 0.0))),
+        ("rotate", Mat3::rotate_about(about, 0.7)),
+        ("scale", Mat3::scale_about(about, 2.5)),
+        ("mirror", Mat3::mirror(about, Vec2::new(5.0, 9.0))),
+    ];
+    let slope = |d: Vec3| d.z.atan2(d.xy().len());
+    for (edit, m) in edits {
+        for dir in [Vec3::new(0.6, 0.0, 0.8), Vec3::new(3.0, 4.0, -5.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)] {
+            let line = RayLine { base: Vec3::new(1.0, 2.0, 3.0), dir };
+            for mut k in [EntityKind::Ray(line.clone()), EntityKind::XLine(line)] {
+                k.transform(&m);
+                let (EntityKind::Ray(r) | EntityKind::XLine(r)) = &k else { panic!("{k:?}") };
+                let case = format!("{edit}, {dir:?}: {:?}", r.dir);
+                assert!((slope(r.dir) - slope(dir)).abs() < 1e-9 && r.dir.len() > 0.5, "{case}");
+                // In plan it turns as the edit turns it.
+                let plan = m.apply_vec(dir.xy()).normalized();
+                assert!(r.dir.xy().normalized().near(plan, 1e-9), "{case}");
+                if edit == "move" {
+                    assert_eq!(r.dir, dir, "{case}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn new_drawing_has_standard_tables() {
     let d = Drawing::new_imperial();
@@ -964,13 +995,13 @@ fn mirroring_a_file_defined_hatch_pattern_reflects_its_line_families() {
         gradient: None,
         origin: Vec2::new(2.0, 3.0),
         background: None,
-        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] }],
+        pattern_lines: vec![crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![], file: None }],
         pixel_size: None,
     };
 
     // Across any mirror line, through any point: the family drawn after the mirror is the mirror
     // image of the family drawn before it, so its lines fall on the reflected boundary.
-    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![] };
+    let family = || crate::library::PatternLine { angle: 45.0, origin: (1.0, 2.0), delta: (3.0, 4.0), dashes: vec![], file: None };
     let (b, d, o) = drawn(&hatch(), &family());
     for m in [
         Mat3::mirror(Vec2::ZERO, Vec2::X),

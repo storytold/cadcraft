@@ -1,23 +1,98 @@
 use super::{
-    Accept, Chain, EntityKind, Handle, Input, Interactive, MAX_GEN, Point, Prompt, Result, Session, Step, Value, Vec2, bad, bool_or, curves, f64_req,
-    json, number, other, point_param, str_param, targets, v3,
+    Accept, Chain, EntityKind, Handle, Input, Interactive, Line, MAX_GEN, Point, Prompt, Result, Session, Step, Value, Vec2, Vec3, bad, bool_or,
+    curves, f64_req, json, number, other, point_param, str_param, targets,
 };
+use cadcraft_doc::Entity;
+use cadcraft_geom::Segment;
 
 // =====================================================================================
 // DIVIDE / MEASURE
 // =====================================================================================
 
-fn chain_of(s: &Session, h: Handle) -> Result<Chain> {
-    let e = curves::entity(s, h)?;
-    Chain::of(&e.kind).ok_or_else(|| other("Cannot divide/measure that object."))
+/// A curve to put markers along: its segments as seen from above, and the heights each one starts
+/// and ends at. Lengths along it are the curve's own, not those seen from above.
+struct Course {
+    plan: Chain,
+    heights: Vec<(f64, f64)>,
 }
 
-fn place_markers(s: &mut Session, at: &[(Vec2, Vec2)], block: Option<&str>, align: bool) -> Result<Vec<String>> {
+impl Course {
+    fn of(e: &Entity) -> Option<Course> {
+        let spans: Vec<(Vec3, Vec3)> = match &e.kind {
+            EntityKind::Line(l) => vec![(l.a, l.b)],
+            EntityKind::Polyline3d(p) => {
+                let closing = p.points.last().copied().zip(p.points.first().copied()).filter(|_| p.closed);
+                p.points.windows(2).filter_map(|w| Some((*w.first()?, *w.get(1)?))).chain(closing).filter(|(a, b)| (*a - *b).len() > 1e-15).collect()
+            }
+            // The others lie flat.
+            kind => {
+                let plan = Chain::of(kind)?;
+                let z = match kind {
+                    EntityKind::Circle(c) => c.center.z,
+                    EntityKind::Ellipse(e) => e.center.z,
+                    _ => curves::end_heights(e).0,
+                };
+                return Some(Course { heights: vec![(z, z); plan.segs.len()], plan });
+            }
+        };
+        let segs = spans.iter().map(|(a, b)| Segment::Line(Line::new(a.xy(), b.xy()))).collect();
+        let closed = matches!(&e.kind, EntityKind::Polyline3d(p) if p.closed);
+        (!spans.is_empty()).then(|| Course { plan: Chain { segs, closed }, heights: spans.iter().map(|(a, b)| (a.z, b.z)).collect() })
+    }
+
+    /// The length along the curve to the end of each segment.
+    fn end_lengths(&self) -> Vec<f64> {
+        self.plan
+            .segs
+            .iter()
+            .zip(&self.heights)
+            .scan(0.0, |acc, (s, (z0, z1))| {
+                *acc += s.len().hypot(z1 - z0);
+                Some(*acc)
+            })
+            .collect()
+    }
+
+    /// The point at length `d` along the curve, and its direction seen from above. `ends` is
+    /// [`Self::end_lengths`].
+    fn at(&self, ends: &[f64], d: f64) -> Option<Marker> {
+        let (i, start) = curves::span_at(ends, d);
+        let (i, t) = match ends.get(i) {
+            Some(end) => (i, ((d - start) / (end - start)).clamp(0.0, 1.0)),
+            None => (ends.len().checked_sub(1)?, 1.0),
+        };
+        let (s, (z0, z1)) = (self.plan.segs.get(i)?, self.heights.get(i)?);
+        Some((s.at(t).to3(z0 + (z1 - z0) * t), s.tangent(t)))
+    }
+
+    fn reversed(&self) -> Course {
+        Course { plan: self.plan.reversed(), heights: self.heights.iter().rev().map(|&(z0, z1)| (z1, z0)).collect() }
+    }
+}
+
+/// Where a marker goes, and the direction of the curve there, seen from above.
+type Marker = (Vec3, Vec2);
+
+fn course_of(s: &Session, h: Handle) -> Result<Course> {
+    Course::of(&curves::entity(s, h)?).ok_or_else(|| other("Cannot divide/measure that object."))
+}
+
+fn place_markers(s: &mut Session, at: &[Marker], block: Option<&str>, align: bool) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for (p, t) in at {
         let h = match block {
-            Some(b) => crate::cmd::blocks::insert(s, b, *p, 1.0, if align { t.angle() } else { 0.0 }, &serde_json::Map::new())?,
-            None => s.add_entity(EntityKind::Point(Point { p: v3(*p), angle: 0.0 }))?,
+            Some(b) => {
+                let h = crate::cmd::blocks::insert(s, b, p.xy(), 1.0, if align { t.angle() } else { 0.0 }, &serde_json::Map::new())?;
+                // As in AutoCAD, a marker leaves out the block's variable attributes.
+                s.doc_mut()?.modify_entity(h, |e| {
+                    if let EntityKind::Insert(i) = &mut e.kind {
+                        i.attribs.clear();
+                        i.insert.z = p.z;
+                    }
+                })?;
+                h
+            }
+            None => s.add_entity(EntityKind::Point(Point { p: *p, angle: 0.0 }))?,
         };
         out.push(h.hex());
     }
@@ -33,21 +108,21 @@ fn check_block(s: &Session, b: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn divide_points(c: &Chain, n: usize) -> Vec<(Vec2, Vec2)> {
-    let l = c.len();
-    let range = if c.closed { 0..n } else { 1..n };
+fn divide_points(c: &Course, n: usize) -> Vec<Marker> {
     let ends = c.end_lengths();
-    range.filter_map(|i| c.at_length_in(&ends, l * i as f64 / n as f64)).collect()
+    let l = ends.last().copied().unwrap_or(0.0);
+    let range = if c.plan.closed { 0..n } else { 1..n };
+    range.filter_map(|i| c.at(&ends, l * i as f64 / n as f64)).collect()
 }
 
-pub(crate) fn measure_points(c: &Chain, step: f64) -> Vec<(Vec2, Vec2)> {
-    let l = c.len();
+fn measure_points(c: &Course, step: f64) -> Vec<Marker> {
     let ends = c.end_lengths();
+    let l = ends.last().copied().unwrap_or(0.0);
     let mut out = Vec::new();
     let mut k = 1usize;
     while (k as f64) * step < l - 1e-9 && out.len() < MAX_GEN {
         let d = k as f64 * step;
-        out.extend(c.at_length_in(&ends, d));
+        out.extend(c.at(&ends, d));
         k += 1;
     }
     out
@@ -61,7 +136,7 @@ pub(super) fn run_divide(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let block = str_param(p, "block").map(str::to_string);
     check_block(s, block.as_deref())?;
-    let c = chain_of(s, h)?;
+    let c = course_of(s, h)?;
     let pts = divide_points(&c, n as usize);
     let hs = place_markers(s, &pts, block.as_deref(), bool_or(p, "align", true))?;
     Ok(json!({ "handles": hs }))
@@ -70,8 +145,8 @@ pub(super) fn run_divide(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn run_measure(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("measure", "`handle` is required"))?;
     let step = f64_req("measure", p, "length")?;
-    let mut c = chain_of(s, h)?;
-    if step.is_nan() || step <= 0.0 || c.len() / step > MAX_GEN as f64 {
+    let mut c = course_of(s, h)?;
+    if step.is_nan() || step <= 0.0 || c.end_lengths().last().copied().unwrap_or(0.0) / step > MAX_GEN as f64 {
         return Err(bad("measure", "length must be positive (and not tiny)"));
     }
     let block = str_param(p, "block").map(str::to_string);
@@ -108,7 +183,7 @@ pub(super) fn run_measure(s: &mut Session, p: &Value) -> Result<Value> {
                     .collect();
                 curves::vertex_param_of(&spans, from) >= spans.len() as f64 / 2.0
             }
-            _ => c.param_of(from) >= c.segs.len() as f64 / 2.0,
+            _ => c.plan.param_of(from) >= c.plan.segs.len() as f64 / 2.0,
         };
         if past_half {
             c = c.reversed();
@@ -171,7 +246,7 @@ impl Interactive for DivideM {
         match (self.phase, i) {
             (DivPhase::Object, Input::Point(p)) => {
                 let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
-                chain_of(s, h)?;
+                course_of(s, h)?;
                 self.obj = Some((h, p));
                 self.phase = DivPhase::Value;
                 Ok(Step::Continue)

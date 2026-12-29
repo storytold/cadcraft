@@ -286,7 +286,20 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                         fields.insert(field.to_string(), v);
                     }
                 }
-                fields.extend(crate::dxf_ext::read_newer_dimvars(tg, &rx.styles, &rx.brs, &rx.ltypes));
+                // The xdata overrides the group: the DWG bridge supplies a zero group for what a
+                // DWG has no field for (DIMFXL before 2007), and our xdata has the value. Not the
+                // jog angle, which our files can carry in both (for older CADCraft versions):
+                // another editor may have changed the group but left the xdata as it was, so there
+                // the xdata only stands in for a missing or unusable group.
+                for (field, v) in crate::dxf_ext::read_newer_dimvars(tg, &rx.styles, &rx.brs, &rx.ltypes) {
+                    if field == "jogAngle" {
+                        fields.entry(field).or_insert(v);
+                    } else {
+                        fields.insert(field, v);
+                    }
+                }
+                crate::dxf_ext::restore_true_colors(tg, &mut fields);
+                rx.set_dim_colors.insert(name.to_ascii_uppercase(), crate::dxf_ext::read_set_dim_colors(tg));
                 let mut st = DimStyle { name: name.clone(), annotative: annotative(tg), ..DimStyle::default() };
                 st.apply_fields(&fields);
                 dim_style_names.put(&mut d.dim_styles, &name, st);
@@ -322,6 +335,7 @@ fn view3d(t: &T) -> Option<View3d> {
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
     // Per-handle counters for generated blank-record names (see below).
     let mut generated_seq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut array_handles: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     for (kind, tags) in recs {
         let table = T(tags);
         // Proxy graphics count every LAYER and LTYPE record, so one without a handle or a name
@@ -368,8 +382,9 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                     name
                 };
                 rx.block_props.insert(name.to_ascii_uppercase(), props);
-                if let Some(array) = crate::dxf_ext::read_array(tags) {
+                if let Some((array, handles)) = crate::dxf_ext::read_array(tags) {
                     rx.block_arrays.insert(name.to_ascii_uppercase(), array);
+                    array_handles.insert(name.to_ascii_uppercase(), handles);
                 }
                 rx.brs.insert(handle.trim().to_ascii_uppercase(), name);
             }
@@ -388,6 +403,12 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                 rx.ucss.insert(handle.trim().to_ascii_uppercase(), name);
             }
             _ => {}
+        }
+    }
+    // Once every block record is known.
+    for (block, handles) in array_handles {
+        if let Some(array) = rx.block_arrays.get_mut(&block) {
+            crate::dxf_ext::follow_array_blocks(array, &handles, |h| rx.brs.get(h));
         }
     }
 }
