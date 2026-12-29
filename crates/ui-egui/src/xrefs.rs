@@ -41,13 +41,13 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             if app.services.no_file_system {
                 // Short lines: the command history shows each on one row, however narrow.
                 for line in [
-                    "IMAGEATTACH: no file system here to read an image from.",
-                    "Attach the image in the desktop app,",
-                    "or with IMAGEATTACH's JSON form and the file's `data`.",
+                    crate::tl!("IMAGEATTACH: no file system here to read an image from."),
+                    crate::tl!("Attach the image in the desktop app,"),
+                    crate::tl!("or with IMAGEATTACH's JSON form and the file's `data`."),
                 ] {
                     app.session.echo(line.to_string());
                 }
-                app.set_status("IMAGEATTACH: no file system here; see the command history");
+                app.set_status(crate::tl!("IMAGEATTACH: no file system here; see the command history"));
                 return Some(Ok(Value::Null));
             }
             // As XATTACH: the picker may answer in a later frame (a macOS sheet), and then starts
@@ -96,8 +96,9 @@ fn relative_to_host(app: &CadApp, picked: &str) -> String {
 fn kept_by_a_prompt(path: &str) -> Result<(), String> {
     let ends = |c: char| c.is_whitespace() || c == '"';
     if path.starts_with(ends) || path.ends_with(ends) || (!cfg!(windows) && path.contains('\\')) {
-        return Err(format!(
-            "{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first."
+        return Err(crate::tf!(
+            "{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first.",
+            path = path
         ));
     }
     Ok(())

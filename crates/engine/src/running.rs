@@ -13,7 +13,20 @@ pub struct Running {
     pub selection_before: Vec<Handle>,
     /// The drawing this command started in. An edit in another drawing is not this command's step.
     pub doc_uid: u64,
+    /// The drawing that document showed then ([`crate::DocState::shown_drawing_id`]): its own or the
+    /// Block Editor's.
+    pub(crate) drawing: u64,
+    /// Where the points given to this command lie, once it has one. They mean nothing in another
+    /// space, so the command ends at its next input there (#5072).
+    pub points_in: Option<PointsIn>,
+    /// Where the points kept by point modifiers (`M2P`, `TT`) lie. It counts only while one of them
+    /// waits: dropped, it leaves the command as it was.
+    pub mods_in: Option<PointsIn>,
 }
+
+/// The coordinates a point is in: the document, the drawing the Block Editor shows in it, and the
+/// space edited. Model space is the same on the Model tab and in a viewport.
+pub type PointsIn = (u64, u64, cadcraft_doc::Space);
 
 /// A pending window/crossing selection started by a click on empty space.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

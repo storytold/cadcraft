@@ -15,7 +15,7 @@ fn saveas_to_an_image_keeps_the_drawing_unsaved_under_its_name() {
     s.cmdline("circle 0,0 5").unwrap();
     let title = s.state().unwrap().title.clone();
 
-    for ext in ["png", "svg", "pdf"] {
+    for ext in ["png", "jpg", "svg", "pdf"] {
         let out = dir.join(format!("plate.{ext}"));
         s.execute("saveas", &json!({ "path": out.to_string_lossy() })).unwrap();
         assert!(out.exists(), "{ext}: the export is written");

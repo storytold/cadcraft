@@ -273,8 +273,12 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
         if depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
             return false;
         }
-        for a in &ins.attribs {
-            *left = left.saturating_sub(30 * a.text.value.len().max(1));
+        let copies = (ins.rows.max(1) as usize).saturating_mul(ins.cols.max(1) as usize);
+        // Every copy of an array draws the attributes, also one of a missing or an empty block;
+        // one that ATTMODE or a visibility state hides is drawn at none.
+        let attmode = d.header.i64("ATTMODE", 1);
+        for a in ins.attribs.iter().filter(|a| cadcraft_render::attribute_shown(a.invisible, attmode) && !a.modes.hidden) {
+            *left = left.saturating_sub((30 * a.text.value.len().max(1)).saturating_mul(copies));
             if *left == 0 {
                 return true;
             }
@@ -283,7 +287,6 @@ fn heavy(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool {
         if blk.entities.is_empty() {
             return false;
         }
-        let copies = (ins.rows.max(1) as usize).saturating_mul(ins.cols.max(1) as usize);
         for _ in 0..copies {
             for be in blk.entities.iter() {
                 // At least 1 each, so an array of empty objects ends the count too.
@@ -1217,6 +1220,26 @@ impl TextBoxes {
         single.chain(arrays)
     }
 
+    /// Add `placed`, the boxes of the first copy of the block reference `ins` in drawing
+    /// coordinates, for each of its copies. `to` places the reference in the drawing.
+    fn add_copies(&mut self, ins: &cadcraft_doc::Insert, to: cadcraft_geom::Mat3, mut placed: Vec<Vec<Vec2>>) {
+        let (rows, cols) = ins.array_size();
+        if (rows, cols) == (1, 1) {
+            self.single.append(&mut placed);
+        } else if !placed.is_empty() {
+            // (With no box placed there is none to repeat, only copies to go through.)
+            let step = (to.apply_vec(ins.copy_offset(0, 1)), to.apply_vec(ins.copy_offset(1, 0)));
+            // Copies on top of each other are one.
+            let count = |step: Vec2, n: u32| if step == Vec2::ZERO { 1 } else { n };
+            self.arrays.push(TextArray {
+                bounds: Bounds2::from_points(placed.iter().flatten().copied()),
+                boxes: placed,
+                step,
+                size: (count(step.0, cols), count(step.1, rows)),
+            });
+        }
+    }
+
     fn bytes(&self) -> usize {
         let boxes = |b: &[Vec<Vec2>]| b.iter().map(|o| size_of::<Vec<Vec2>>() + size_of_val(&**o)).sum::<usize>();
         boxes(&self.single) + self.arrays.iter().map(|a| size_of::<TextArray>() + boxes(&a.boxes)).sum::<usize>()
@@ -1397,15 +1420,18 @@ fn reference_text_outlines<'a>(
     let attmode = d.header.i64("ATTMODE", 1);
     let block = d.block(&ins.block);
     let definitions = attribute_definitions(block);
+    let mut attributes: Vec<Vec<Vec2>> = Vec::new();
     for a in &ins.attribs {
         if !work.take() {
-            return;
+            break;
         }
         let shown = attribute_drawn(d, a, &definitions, (layer, outer), attmode, view.frozen());
         if let Some(o) = shown.then(|| attribute_box(d, a)).flatten() {
-            work.out.single.push(o.into_iter().map(|q| to.apply(q)).collect());
+            attributes.push(o.into_iter().map(|q| to.apply(q)).collect());
         }
     }
+    // Every copy of an array shows them, also when the block is missing.
+    work.out.add_copies(ins, to, attributes);
     let Some(blk) = block else { return };
     // The shown text of the block, in block coordinates: its own TEXT and MTEXT, a constant
     // attribute definition's value unless the reference carries an attribute of that tag (then
@@ -1465,21 +1491,7 @@ fn reference_text_outlines<'a>(
             }
             placed.push(o.iter().map(|q| m.apply(*q)).collect::<Vec<Vec2>>());
         }
-        let (rows, cols) = ins.array_size();
-        if (rows, cols) == (1, 1) {
-            work.out.single.append(&mut placed);
-        } else if !placed.is_empty() {
-            // (With no work left there is no box to repeat, only copies to go through.)
-            let step = (to.apply_vec(ins.copy_offset(0, 1)), to.apply_vec(ins.copy_offset(1, 0)));
-            // Copies on top of each other are one.
-            let count = |step: Vec2, n: u32| if step == Vec2::ZERO { 1 } else { n };
-            work.out.arrays.push(TextArray {
-                bounds: Bounds2::from_points(placed.iter().flatten().copied()),
-                boxes: placed,
-                step,
-                size: (count(step.0, cols), count(step.1, rows)),
-            });
-        }
+        work.out.add_copies(ins, to, placed);
     }
     // Every nested reference entered takes one unit of work, so a huge array costs no more than
     // the work left.
@@ -1824,21 +1836,15 @@ fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
     q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1
 }
 
-/// The box of a linear or aligned dimension that may move its text off the dimension line
-/// (DIMTMOVE 1 and 2, #2513), drawn from its definition: the document's box ([`entity_bounds`])
-/// has room only beside the definition points, and the moved text can stand past it. The text's
-/// part is its turned box, which a pick tests. `None` for any other object; a dimension drawn from
-/// its block is measured by the block.
+/// The box of a dimension drawn from its definition whose text can stand past the document's box
+/// ([`entity_bounds`]), which has room only beside the definition points
+/// ([`cadcraft_render::dimension_past_its_box`] says which: a linear or aligned one that may move
+/// its text off the dimension line, and any whose text style fixes the height of its text). The
+/// text's part is its turned box, which a pick tests. `None` for any other object; a dimension
+/// drawn from its block is measured by the block.
 fn moved_dimension_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
-    let EntityKind::Dimension(dm) = &e.kind else { return None };
-    let from_block = || dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
-    let moves = || d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides).text_move != 0;
-    if !matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned) || dm.user_text_pos || from_block() || !moves() {
-        return None;
-    }
-    let shown = d.anno_shown(e);
-    let EntityKind::Dimension(dm) = &shown else { return None };
-    let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
+    let dm = cadcraft_render::dimension_past_its_box(d, e, || d.anno_shown(e))?;
+    let g = cadcraft_render::dimension_in_space(d, &dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
     let text = text_box(g.text.iter().chain(g.text_glyphs.iter().flatten()).flatten().copied(), g.text_angle);
     Some(Bounds2::from_points(g.lines.iter().chain(&text).flatten().copied().filter(|p| p.is_finite())))
 }
@@ -1852,19 +1858,107 @@ fn frame_lines(g: cadcraft_doc::GdtLayout) -> Vec<Vec<Vec2>> {
     g.frame.into_iter().filter_map(|p| if let cadcraft_doc::GdtPrim::Line(l) = p { Some(l) } else { None }).collect()
 }
 
-/// Drawn bounds extended by the text a dimension moves off its line and by a blank MTEXT frame,
-/// including a multileader's text content. A tolerance frame's are measured with its font: the
-/// document's box ([`entity_bounds`]) only estimates the width of its text. Use the same bounds for
-/// a scan and for the spatial index.
+/// Drawn bounds extended by the text a dimension moves off its line, by what the dimensions in a
+/// block reference's blocks draw past its box ([`cadcraft_render::dimension_room`]) and by a blank
+/// MTEXT frame, including a multileader's text content. A tolerance frame's are measured with its
+/// font: the document's box ([`entity_bounds`]) only estimates the width of its text. Use the same
+/// bounds for a scan and for the spatial index.
 pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
+    pick_bounds_with(d, e, drawn, |ins, paper| room_cache::dimension_room(d, ins, paper))
+}
+
+/// [`pick_bounds`] with `room` giving what the dimensions in the blocks of a block reference draw
+/// past its box, of the reference as it draws and whether it is in paper space.
+pub(crate) fn pick_bounds_with(d: &Drawing, e: &Entity, drawn: Bounds2, room: impl FnOnce(&cadcraft_doc::Insert, bool) -> Bounds2) -> Bounds2 {
     if let EntityKind::Tolerance(t) = &e.kind {
         let frame = cadcraft_render::tolerance_in(d, t).bounds;
         return if frame.min.is_finite() && frame.max.is_finite() { frame } else { drawn };
     }
     let drawn = moved_dimension_box(d, e).map_or(drawn, |b| drawn.union(&b));
+    let drawn = drawn.union(&reference_room(d, e, room));
     match blank_mtext_box(d, e) {
         Some(frame) => drawn.union(&frame),
         None => drawn,
+    }
+}
+
+/// What the dimensions in the blocks of top-level block reference `e` draw past its box, from
+/// `room` ([`pick_bounds_with`]) with the reference as it draws at the current annotation scale;
+/// empty for any other object and for a reference that scale hides.
+fn reference_room(d: &Drawing, e: &Entity, room: impl FnOnce(&cadcraft_doc::Insert, bool) -> Bounds2) -> Bounds2 {
+    let EntityKind::Insert(stored) = &e.kind else { return Bounds2::EMPTY };
+    let paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
+    match d.anno_draw(e) {
+        cadcraft_doc::AnnoDraw::Plain => room(stored, paper),
+        cadcraft_doc::AnnoDraw::Hidden => Bounds2::EMPTY,
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => match &d.anno_placed(e, factor, by).kind {
+            EntityKind::Insert(scaled) => room(scaled, paper),
+            _ => Bounds2::EMPTY,
+        },
+    }
+}
+
+/// The room the dimensions of block definitions take past the boxes the document gives them
+/// ([`cadcraft_render::DimensionRoom`]), kept between calls: measuring it lays out the text of
+/// each such dimension, and a pick in a space too small to index ([`spatial::MIN_INDEXED`])
+/// measures each block reference again. Reused only while what it was measured from is the
+/// same: every block definition (by identity, as [`hit_geom_cache`] keys its entries), the
+/// header, the layers, the text and dimension styles and the fonts.
+mod room_cache {
+    use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+    use cadcraft_doc::{Block, DimStyle, Drawing, Header, Insert, Layer, NamedList, TextStyle};
+    use cadcraft_geom::Bounds2;
+    use cadcraft_render::DimensionRoom;
+
+    /// What the room depends on besides the block references.
+    struct Context {
+        /// Every block definition by name and identity: an allocation outlives its block while a
+        /// `Weak` to it lives, so no other block can take its address.
+        blocks: Vec<(String, Weak<Block>)>,
+        header: Header,
+        layers: NamedList<Layer>,
+        text_styles: NamedList<TextStyle>,
+        dim_styles: NamedList<DimStyle>,
+        fonts: [u64; 3],
+    }
+
+    impl Context {
+        fn new(d: &Drawing) -> Context {
+            Context {
+                blocks: d.blocks.iter().map(|(name, b)| (name.clone(), Arc::downgrade(b))).collect(),
+                header: d.header.clone(),
+                layers: d.layers.clone(),
+                text_styles: d.text_styles.clone(),
+                dim_styles: d.dim_styles.clone(),
+                fonts: cadcraft_fonts::ttf::revision(),
+            }
+        }
+
+        fn matches(&self, d: &Drawing) -> bool {
+            self.blocks.len() == d.blocks.len()
+                && self.blocks.iter().zip(d.blocks.iter()).all(|((ka, a), (kb, b))| ka == kb && Weak::as_ptr(a) == Arc::as_ptr(b))
+                && self.header == d.header
+                && self.layers == d.layers
+                && self.text_styles == d.text_styles
+                && self.dim_styles == d.dim_styles
+                && self.fonts == cadcraft_fonts::ttf::revision()
+        }
+    }
+
+    static CACHE: Mutex<Option<(Context, DimensionRoom)>> = Mutex::new(None);
+
+    /// [`cadcraft_render::dimension_room`] of `ins` in `d`, from what earlier calls measured of
+    /// the same blocks.
+    pub(super) fn dimension_room(d: &Drawing, ins: &Insert, paper: bool) -> Bounds2 {
+        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        if !cache.as_ref().is_some_and(|(context, _)| context.matches(d)) {
+            *cache = Some((Context::new(d), DimensionRoom::default()));
+        }
+        match cache.as_mut() {
+            Some((_, room)) => cadcraft_render::dimension_room(d, ins, paper, room),
+            None => Bounds2::EMPTY,
+        }
     }
 }
 
@@ -2910,6 +3004,147 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A short dimension as Revit exports have it, its text style fixing the height and DIMSCALE
+    /// 304.8, is picked along the text drawn beside it, and its box ends near it: with the height
+    /// scaled too, the box was 195 m wide and every pick in a plan tested every dimension.
+    #[test]
+    fn a_dimension_with_a_fixed_text_height_is_picked_on_its_text_and_boxed_near_it() {
+        let mut d = Drawing::new_metric();
+        d.text_styles[0].height = 125.0;
+        let text_style = d.text_styles[0].name.clone();
+        let style =
+            cadcraft_doc::DimStyle { name: "Revit".into(), text_style, scale: 304.8, text_height: 127.9, arrow_size: 0.52, ..Default::default() };
+        d.dim_styles.push(style);
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(400.0, 700.0, 0.0),
+            text_mid: Vec3::ZERO,
+            p13: Vec3::ZERO,
+            p14: Vec3::new(400.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: "400 AS SHOWN ON PLAN".into(),
+            style: "Revit".into(),
+            measurement: 400.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: None,
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        let geom = cadcraft_render::dimension_in(&d, &dim);
+        let text = Bounds2::from_points(geom.text.iter().chain(geom.text_glyphs.iter().flatten()).flatten().copied());
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+        for part in [0.1, 0.5, 0.9] {
+            let p = text.min + Vec2::new(text.width() * part, text.height() / 2.0);
+            assert_eq!(pick(&d, &Space::Model, p, 1.0), Some(h), "{part} along the text");
+        }
+        let e = d.model.iter().next().unwrap();
+        let kept = bounds_of(&d, e, None);
+        assert!(kept.contains_box(&text), "{kept:?} holds {text:?}");
+        assert!(kept.width() < 10_000.0 && kept.height() < 10_000.0, "{kept:?}");
+    }
+
+    /// A block reference holding, a block further down, a short dimension drawn from its
+    /// definition whose long text has the height its text style fixes is picked and crossed on
+    /// the end of that text, which stands past the box the document gives the reference, whether
+    /// the space is scanned or indexed.
+    #[test]
+    fn a_reference_is_picked_on_the_fixed_height_text_of_a_dimension_nested_in_it() {
+        let mut d = Drawing::new_metric();
+        d.text_styles[0].height = 125.0;
+        let text_style = d.text_styles[0].name.clone();
+        let style =
+            cadcraft_doc::DimStyle { name: "Revit".into(), text_style, scale: 304.8, text_height: 127.9, arrow_size: 0.52, ..Default::default() };
+        d.dim_styles.push(style);
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(400.0, 700.0, 0.0),
+            text_mid: Vec3::ZERO,
+            p13: Vec3::ZERO,
+            p14: Vec3::new(400.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: "400 AS SHOWN ON PLAN".into(),
+            style: "Revit".into(),
+            measurement: 400.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: None,
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        let geom = cadcraft_render::dimension_in(&d, &dim);
+        d.blocks.insert("DIM".into(), std::sync::Arc::new(block_of("DIM", vec![EntityKind::Dimension(dim)])));
+        let inner = insert_of("DIM", (1000.0, 0.0), 1.0, 0.0);
+        let outer = insert_of("PLAN", (5000.0, 2000.0), 2.0, 0.0);
+        let to_world = outer.transform(Vec2::ZERO).then_before(inner.transform(Vec2::ZERO));
+        d.blocks.insert("PLAN".into(), std::sync::Arc::new(block_of("PLAN", vec![EntityKind::Insert(inner)])));
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(outer)).unwrap();
+        // The far end of the text, a point of a letter drawn there.
+        let far = geom.text.iter().chain(geom.text_glyphs.iter().flatten()).flatten().copied().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+        let p = to_world.apply(far);
+        let e = d.model.iter().next().unwrap().clone();
+        assert!(!entity_bounds(&d, &e, 0).expand(10.0).contains(p), "{p:?} is past the box of the reference");
+        let crossing = Bounds2::new(p - Vec2::new(1.0, 1.0), p + Vec2::new(1.0, 1.0));
+        assert_eq!(pick(&d, &Space::Model, p, 1.0), Some(h), "scanned");
+        assert_eq!(select_window(&d, &Space::Model, crossing, true), vec![h], "scanned");
+        for i in 0..spatial::MIN_INDEXED {
+            let x = 100.0 * i as f64;
+            d.add(&Space::Model, Common::default(), line((x, -1e5), (x + 50.0, -1e5))).unwrap();
+        }
+        assert!(spatial::index(&d, &Space::Model).is_some());
+        assert_eq!(pick(&d, &Space::Model, p, 1.0), Some(h), "indexed");
+        assert_eq!(select_window(&d, &Space::Model, crossing, true), vec![h], "indexed");
+    }
+
+    /// An annotative dimension keeps its block and draws from its definition at the annotation
+    /// scale: it is picked along what it draws, here extension lines that reach far past the
+    /// dimension line, not in the box of the block.
+    #[test]
+    fn an_annotative_dimension_that_keeps_its_block_is_picked_where_it_draws() {
+        let mut d = Drawing::new_metric();
+        d.text_styles[0].height = 1.0;
+        let text_style = d.text_styles[0].name.clone();
+        let style = cadcraft_doc::DimStyle { name: "Far".into(), text_style, scale: 1.0, arrow_size: 0.18, ext_extend: 20.0, ..Default::default() };
+        d.dim_styles.push(style);
+        d.blocks.insert("*D1".into(), std::sync::Arc::new(cadcraft_doc::Block::new("*D1")));
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(10.0, 1.0, 0.0),
+            text_mid: Vec3::ZERO,
+            p13: Vec3::ZERO,
+            p14: Vec3::new(10.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "Far".into(),
+            measurement: 10.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: Some("*D1".into()),
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+        let scale = d.current_anno_scale();
+        assert!(d.model.modify(h, |e| cadcraft_doc::set_annotative(e, true, &scale)));
+        let e = d.model.iter().next().unwrap().clone();
+        let EntityKind::Dimension(shown) = d.anno_shown(&e) else { panic!("a dimension") };
+        assert!(shown.block.is_none(), "drawn from its definition");
+        let geom = cadcraft_render::dimension_in(&d, &shown);
+        let drawn = Bounds2::from_points(geom.lines.iter().flatten().copied());
+        assert!(drawn.max.y > 20.0, "{drawn:?}");
+        assert!(bounds_of(&d, &e, None).contains_box(&drawn));
+        assert_eq!(pick(&d, &Space::Model, Vec2::new(0.0, 15.0), 0.01), Some(h));
     }
 
     /// A block's closed polyline draws its sides straight: a fence along one runs along it,
@@ -4764,6 +4999,34 @@ mod hit_geom_cache_tests {
         empty.entities.push(Entity::new(Handle(3), polyline(Vec::new())));
         d.blocks.insert("EMPTY".into(), Arc::new(empty));
         assert!(heavy(&d, &placed("EMPTY", 60_000, 60_000)));
+        // Every copy of an array draws the attributes: the reference's label counts in each, also
+        // where the block is light, empty or missing.
+        d.blocks.insert("NONE".into(), Arc::new(Block::new("NONE")));
+        let text = serde_json::json!({"insert": Vec3::ZERO, "height": 1.0, "value": "0123456789"});
+        let attrib: cadcraft_doc::Attrib = serde_json::from_value(serde_json::json!({"tag": "T", "text": text})).unwrap();
+        let labelled = |name: &str, rows: u32, cols: u32| Insert { attribs: vec![attrib.clone()], ..placed(name, rows, cols) };
+        assert!(!heavy(&d, &placed("ORDINARY", 100, 300)), "30,000 copies of a light block weigh 120,000");
+        assert!(!heavy(&d, &labelled("ORDINARY", 1, 1)), "one label");
+        assert!(!heavy(&d, &labelled("ORDINARY", 10, 10)), "a small array of labels");
+        assert!(heavy(&d, &labelled("ORDINARY", 100, 300)), "a label at each of 30,000 copies");
+        assert!(heavy(&d, &labelled("NONE", 100, 300)), "an empty block");
+        assert!(heavy(&d, &labelled("MISSING", 100, 300)), "a missing block");
+        assert!(!heavy(&d, &labelled("MISSING", 1, 1)), "one label of a missing block");
+        // A label that ATTMODE or a visibility state hides is drawn at no copy, so it weighs nothing.
+        let hidden = |name: &str, rows: u32, cols: u32, invisible: bool, modes_hidden: bool| {
+            let mut a = attrib.clone();
+            a.invisible = invisible;
+            a.modes.hidden = modes_hidden;
+            Insert { attribs: vec![a], ..placed(name, rows, cols) }
+        };
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, true, false)), "an invisible label");
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, true)), "a label a visibility state hides");
+        assert!(heavy(&d, &hidden("ORDINARY", 100, 300, false, false)), "a visible label");
+        d.header.set_i64("ATTMODE", 2);
+        assert!(heavy(&d, &hidden("ORDINARY", 100, 300, true, false)), "an invisible label at ATTMODE 2");
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, true)), "hidden whatever ATTMODE says");
+        d.header.set_i64("ATTMODE", 0);
+        assert!(!heavy(&d, &hidden("ORDINARY", 100, 300, false, false)), "ATTMODE 0 shows no label");
     }
 
     /// A reference to a block too large to keep whole (2,500 rings of 300 points, a wide
