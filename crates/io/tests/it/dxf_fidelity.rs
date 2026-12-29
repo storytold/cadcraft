@@ -962,6 +962,8 @@ fn a_part_of_the_handles_saves_correctly() {
     assert_numbered(&out);
 }
 
+// DWG is written through the native bridge, which these targets lack.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn a_dwg_save_keeps_the_handles() {
     cadcraft_io::dwg_worker::allow_in_process();

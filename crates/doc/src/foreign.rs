@@ -177,6 +177,12 @@ fn record_roles(d: &crate::Drawing) -> HashSet<ForeignKey> {
         if !ins.attribs.is_empty() {
             put("SEQEND", &e.handle.hex());
         }
+        // The filter dictionary and the filter go with the clip; a changed boundary keeps them.
+        if ins.clip.is_some() {
+            let owner = e.handle.hex();
+            put(XDICT_ROLE, &format!("{owner}/ACAD_FILTER"));
+            put(XDICT_ROLE, &format!("{owner}/ACAD_FILTER/SPATIAL"));
+        }
     }
     out.extend(images.into_iter().map(|(name, path)| (IMAGE_FILE.to_string(), format!("{name}\0{path}"))));
     out

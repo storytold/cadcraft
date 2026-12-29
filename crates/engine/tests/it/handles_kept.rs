@@ -374,6 +374,27 @@ fn a_dictionary_keeps_its_handle_when_its_owner_takes_a_removed_name() {
     assert_numbered(&out);
 }
 
+/// XCLIP Delete gives the filter's handles up, so a boundary made later gets new ones.
+#[test]
+fn a_new_clip_takes_no_deleted_clips_handles() {
+    let dir = TempDir::new("handles-unclip");
+    let mut s = session();
+    let xclip = |s: &mut Session, option: &str, size: i32| {
+        s.execute("xclip", &json!({ "handles": ["30D"], "option": option, "rectangle": [[0, 0], [size, size]] })).unwrap();
+    };
+    xclip(&mut s, "new", 10);
+    let file = reopened(&mut s, &dir, "a.dxf");
+    let filters = |text: &str| -> Vec<String> { records(text).into_iter().filter(|r| r.0 == "SPATIAL_FILTER").map(|r| r.2).collect() };
+    let old = filters(&file);
+    assert_eq!(old.len(), 1);
+    xclip(&mut s, "delete", 10);
+    xclip(&mut s, "new", 5);
+    let out = saved(&s);
+    let new = filters(&out);
+    assert!(new.len() == 1 && new != old, "{old:?} {new:?}");
+    assert_numbered(&out);
+}
+
 #[test]
 fn a_clipped_reference_keeps_its_dictionaries() {
     let dir = TempDir::new("handles-clip");

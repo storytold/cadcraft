@@ -667,7 +667,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
     });
     let mut seen = HashSet::new();
     f.handles = numbered
-        .chain(other_records(&tables, &blocks, &entities, &objects, &ids))
+        .chain(other_records(&tables, &blocks, &entities, &objects, &ids, MAX_PATH_BYTES))
         .filter_map(|(h, k)| Some((handle(&h)?, k)))
         .filter(|(h, _)| !ents.contains_key(h) && seen.insert(*h))
         .take(MAX_OBJECTS)
@@ -2704,8 +2704,16 @@ fn number_kept(live: &[&&ForeignObject], keep: bool, file: impl Iterator<Item = 
 /// The records a file numbers that [`identities`] gives no role: sequence ends by their entity,
 /// vertices by their polyline, its number of vertices and their place, shape-file text styles (they have no name) by their file, image reactors by their image, and
 /// extension dictionaries with what they list by their owner and key path (`ids`: the roles of
-/// the owners).
-fn other_records(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs, ids: &HashMap<String, ForeignKey>) -> Vec<(String, ForeignKey)> {
+/// the owners). The key paths, the owners' names that start them included, take `path_bytes` at
+/// most.
+fn other_records(
+    tables: &Recs,
+    blocks: &Recs,
+    entities: &Recs,
+    objects: &Recs,
+    ids: &HashMap<String, ForeignKey>,
+    path_bytes: usize,
+) -> Vec<(String, ForeignKey)> {
     let mut out = Vec::new();
     for (kind, _, t) in blocks.iter().chain(entities).filter(|(k, _, _)| *k == "SEQEND") {
         let hd = head(t);
@@ -2744,16 +2752,21 @@ fn other_records(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs, 
     }
     let by_handle: HashMap<String, (&str, &[Tag])> = objects.iter().filter_map(|(k, _, t)| Some((head(t).handle?, (*k, *t)))).rev().collect();
     let mut walk: Vec<(String, String, usize)> = Vec::new();
+    let mut budget = path_bytes;
     for (_, _, t) in tables.iter().chain(blocks).chain(entities).filter(|(k, _, t)| *k != "ENDBLK" && has_groups(t)) {
         let hd = head(t);
         if let (Some(h), Some(dictionary)) = (hd.handle, hd.xdict) {
-            let owner = ids.get(&h).map_or(h, |(kind, name)| format!("{kind}:{name}"));
+            // Counted before the name is copied: any number of records can share a long one.
+            let role = ids.get(&h);
+            let length = role.map_or(h.len(), |(kind, name)| kind.len() + name.len() + 1);
+            let Some(left) = budget.checked_sub(length) else { break };
+            budget = left;
+            let owner = role.map_or(h, |(kind, name)| format!("{kind}:{name}"));
             walk.push((dictionary, owner, 0));
         }
     }
-    // Each object once, and the key paths within a budget, whatever a hostile file lists.
+    // Each object once, whatever a hostile file lists.
     let mut seen = HashSet::new();
-    let mut budget = MAX_PATH_BYTES;
     while let Some((h, path, depth)) = walk.pop() {
         if !seen.insert(h.clone()) {
             continue;
@@ -2810,7 +2823,7 @@ fn restore_handles(
     };
     let (tables, blocks, entities, objects) = (by_sec("TABLES"), by_sec("BLOCKS"), by_sec("ENTITIES"), by_sec("OBJECTS"));
     let ids = identities(&tables, &blocks, &entities, &objects);
-    let others: HashMap<String, ForeignKey> = other_records(&tables, &blocks, &entities, &objects, &ids).into_iter().collect();
+    let others: HashMap<String, ForeignKey> = other_records(&tables, &blocks, &entities, &objects, &ids, MAX_PATH_BYTES).into_iter().collect();
     let source_of: HashMap<String, String> = d
         .blocks
         .values()
@@ -3466,6 +3479,22 @@ pub(crate) fn outside_groups(tags: &[Tag]) -> impl Iterator<Item = &Tag> {
 #[cfg(test)]
 mod record_handle_tests {
     use super::*;
+
+    /// The names that start the key paths count against their budget too: many records under one
+    /// long name get only as many paths as fit.
+    #[test]
+    fn extension_dictionary_paths_keep_to_their_budget() {
+        let name = "N".repeat(100);
+        let dictionaries: Vec<[Tag; 4]> =
+            (0..50).map(|n| [Tag::s(5, "A0"), Tag::s(102, "{ACAD_XDICTIONARY"), Tag::s(360, format!("{:X}", 0x100 + n)), Tag::s(102, "}")]).collect();
+        let entities: Recs = dictionaries.iter().map(|t| ("LINE", 0, t.as_slice())).collect();
+        let ids = HashMap::from([("A0".to_string(), ("LAYER".to_string(), name.clone()))]);
+        let roles = |limit| other_records(&Vec::new(), &Vec::new(), &entities, &Vec::new(), &ids, limit);
+        assert_eq!(roles(usize::MAX).len(), dictionaries.len());
+        let limit = 3 * name.len() + 50;
+        let kept = roles(limit);
+        assert!(!kept.is_empty() && kept.iter().map(|(_, (_, path))| path.len()).sum::<usize>() <= limit, "{}", kept.len());
+    }
 
     #[test]
     fn max_handle_leaves_out_group_payload() {
