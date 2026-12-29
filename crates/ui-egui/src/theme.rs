@@ -1852,8 +1852,7 @@ mod tests {
         }
     }
 
-
-  #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn hebrew_font_rejects_invalid_or_glyphless_files_and_keeps_usable_face() {
         let latin_only = egui::FontDefinitions::default().font_data["Hack"].font.as_ref().as_ref().to_vec();
