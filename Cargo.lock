@@ -995,6 +995,7 @@ dependencies = [
  "serde_json",
  "toml",
  "web-time",
+ "winresource",
 ]
 
 [[package]]

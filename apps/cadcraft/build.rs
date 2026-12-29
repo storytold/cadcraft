@@ -7,9 +7,15 @@
 #[path = "src/build_channel.rs"]
 mod build_channel;
 
+/// Asks Windows for version 6 of its common controls. The `.exe` of a GNU-toolchain build imports the
+/// task dialog functions `winsafe` declares, and only version 6 has those: without this the app ends
+/// before `main` with 0xC0000139 (entry point not found).
+const COMMON_CONTROLS_6: &str = include_str!("../../packaging/windows/common-controls.manifest");
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/build_channel.rs");
+    println!("cargo:rerun-if-changed=../../packaging/windows/common-controls.manifest");
     println!("cargo:rerun-if-changed=../../assets/app-icon/cadcraft.ico");
     println!("cargo:rerun-if-changed=../../assets/app-icon/cadcraft-nightly.ico");
     println!("cargo:rerun-if-env-changed=CADCRAFT_REQUIRE_WINRES");
@@ -59,6 +65,9 @@ fn main() {
     if nightly {
         // The Launcher verifies the PE ProductVersion against the exact feed identity, not FileVersion.
         res.set("ProductVersion", &built_version);
+    }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        res.set_manifest(COMMON_CONTROLS_6);
     }
     if let Err(e) = res.compile() {
         if std::env::var_os("CADCRAFT_REQUIRE_WINRES").is_some() {
