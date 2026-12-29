@@ -228,6 +228,20 @@ impl Used {
     }
 }
 
+/// Copies of `ents` from `src` for `target`, which gets the layers, linetypes, styles and blocks
+/// they need that it doesn't have (as pasting adds them): copying a layout to another drawing.
+pub(crate) fn adopt_from(src: &Drawing, ents: &[Entity], target: &mut Drawing) -> Vec<Entity> {
+    let defs = defs_for(src, ents);
+    let renames = merge(target, &defs);
+    ents.iter()
+        .map(|e| {
+            let e = adopt(target, e, &renames);
+            target.ensure_layer(&e.common.layer);
+            e
+        })
+        .collect()
+}
+
 /// The definitions `ents` need from `src`: the layers, linetypes, styles and blocks they (and the
 /// blocks they reference, nested ones too) use, and `src`'s header.
 fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {

@@ -96,7 +96,8 @@ impl CadApp {
             (Choice::SaveAnyway, Some(i)) => {
                 self.activate_doc(i);
                 self.save_loss_accepted = Some(loss);
-                let _ = self.run("qsave", json!({}));
+                // The file is written away from the window, under the progress window ([`crate::busy`]).
+                crate::busy::run(self, "qsave", json!({}), |_, _| {});
             }
         }
     }
