@@ -239,7 +239,8 @@ impl Background {
   It works in any parameter, at any depth (e.g. "handles":["{last}"]); every other string is
   passed unchanged. With no earlier returned handle the run fails and says so.
   Commands that only report on objects (audit, compare, constraints.dof, constraints.inspect,
-  drawing.inspect, loops, massprop, properties, shapes, and xclip when it queries) leave "{last}"
+  drawing.inspect, loops, massprop, properties, shapes, and xclip when it queries or is given
+  clipdepth) leave "{last}"
   as it was.
 
 --commands templates:
