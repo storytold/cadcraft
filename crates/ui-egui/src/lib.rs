@@ -857,6 +857,8 @@ impl CadApp {
         u.shortcuts = keys::from_prefs(&serde_json::json!(u.shortcuts));
         docking::validate(&u.docking).map_err(|e| e.to_string())?;
         self.ui = u;
+        // A patch can close the manager, or close and reopen it before a frame is drawn.
+        layers::clear_inactive_delete_alert(self);
         Ok(())
     }
 

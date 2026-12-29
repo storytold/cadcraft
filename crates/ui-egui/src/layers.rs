@@ -433,7 +433,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if *open
         && delete_alert_open(app)
         && let Some((_, text)) = &app.layer_delete_refusal
-        && not_deleted_alert(ctx, text, app.shows_modal())
+        && not_deleted_alert(ctx, text, app.shows_modal() || app.framework_dialogs.shows_modal())
     {
         app.layer_delete_refusal = None;
         ctx.request_repaint();
@@ -463,7 +463,8 @@ fn run_actions(app: &mut CadApp, actions: Vec<(&str, Value)>) -> Option<String> 
 }
 
 /// Show the refusal and return whether the user dismissed it. `covered` accounts for a prompt
-/// drawn later in this pass, before egui knows it is the top modal.
+/// (the app's own or a framework dialog) drawn later in this pass, before egui knows it is the
+/// top modal.
 fn not_deleted_alert(ctx: &egui::Context, text: &str, covered: bool) -> bool {
     let mut close = false;
     let modal = crate::modal::instant(ctx, egui::Id::unique("lpm_not_deleted")).show(ctx, |ui| {
@@ -991,5 +992,16 @@ mod tests {
         h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
         h.run_steps(3);
         assert!(h.query_by_label(alert).is_none(), "switching away and back between frames clears the alert");
+        // `ui.set` closing and reopening the manager before a frame is drawn.
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        for dialog in [json!(null), json!("layers")] {
+            let patch = json!({ "dialog": dialog });
+            h.state_mut().set_ui_state(patch.as_object().unwrap()).unwrap();
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("layers"));
+        assert!(h.query_by_label(alert).is_none(), "ui.set close and reopen clears the alert");
     }
 }
