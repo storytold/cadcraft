@@ -19,11 +19,12 @@ pub enum FileType {
     Dwt,
     Svg,
     Png,
+    Jpeg,
     Pdf,
 }
 
 impl FileType {
-    pub const ALL: [FileType; 6] = [FileType::Dxf, FileType::Dwg, FileType::Dwt, FileType::Svg, FileType::Png, FileType::Pdf];
+    pub const ALL: [FileType; 7] = [FileType::Dxf, FileType::Dwg, FileType::Dwt, FileType::Svg, FileType::Png, FileType::Jpeg, FileType::Pdf];
 
     /// The file extension, without the dot.
     pub fn ext(self) -> &'static str {
@@ -33,6 +34,7 @@ impl FileType {
             FileType::Dwt => "dwt",
             FileType::Svg => "svg",
             FileType::Png => "png",
+            FileType::Jpeg => "jpg",
             FileType::Pdf => "pdf",
         }
     }
@@ -45,14 +47,15 @@ impl FileType {
             FileType::Dwt => crate::tl!("Drawing Template (DWT)"),
             FileType::Svg => "SVG",
             FileType::Png => "PNG",
+            FileType::Jpeg => "JPEG",
             FileType::Pdf => "PDF",
         }
     }
 
-    /// The type of an extension.
+    /// The type of an extension (`jpeg` is JPEG too).
     pub fn from_ext(ext: &str) -> Option<FileType> {
         let ext = ext.trim().trim_start_matches('.');
-        FileType::ALL.into_iter().find(|t| t.ext().eq_ignore_ascii_case(ext))
+        FileType::ALL.into_iter().find(|t| t.ext().eq_ignore_ascii_case(ext) || (*t == FileType::Jpeg && ext.eq_ignore_ascii_case("jpeg")))
     }
 
     /// A drawing file whose version the dialog asks for (DXF, DWG).
@@ -126,8 +129,11 @@ pub fn open(app: &mut CadApp) {
 
 /// `path` with the chosen type's extension: kept when the picker gave it (any case), added
 /// otherwise (`plan.dwg` saved as DXF is `plan.dwg.dxf`), so the type chosen is the type written.
+/// `.jpeg` is kept for `jpg`: both write JPEG.
 pub(crate) fn with_extension(path: &str, ext: &str) -> String {
-    let has = std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let has = std::path::Path::new(path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext) || (ext.eq_ignore_ascii_case("jpg") && e.eq_ignore_ascii_case("jpeg")));
     if has { path.to_string() } else { format!("{path}.{ext}") }
 }
 

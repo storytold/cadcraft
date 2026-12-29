@@ -245,6 +245,11 @@ fn tally(d: &Drawing, scope: &Scope, nested: bool, want: Option<&str>) -> Tally 
 /// The self-check for a COUNT-style result: what was scanned, counted and skipped, and the caps
 /// that stopped it.
 fn self_check(t: &Tally) -> Value {
+    check_of(t).to_json()
+}
+
+/// [`self_check`], still open for the caps of what is done with the tally.
+fn check_of(t: &Tally) -> SelfCheck {
     let mut check = SelfCheck::new();
     check.found(t.found);
     check.analyzed(t.analyzed);
@@ -260,7 +265,7 @@ fn self_check(t: &Tally) -> Value {
     if t.depth_capped {
         check.cap("blockDepth", u64::try_from(MAX_BLOCK_DEPTH).unwrap_or(u64::MAX));
     }
-    check.to_json()
+    check
 }
 
 /// A translation-free signature of an object's geometry: objects with equal keys are copies of
@@ -465,13 +470,28 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Last: a row grows for the width its text has now, and never shrinks.
     fit_all_rows(s.doc()?, &mut table);
+    // A table holds only so many rows: report what is in it, and how many names are not.
+    let rows = table.cells.len().saturating_sub(usize::from(table.title) + usize::from(table.header));
+    let left_out = cells.len().saturating_sub(rows);
     let h = s.add_entity(EntityKind::Table(table))?;
-    Ok(json!({
+    let mut check = check_of(&t);
+    let mut message = format!("Table of {rows} block(s) inserted.");
+    if left_out > 0 {
+        check.cap("tableRows", u64::try_from(rows).unwrap_or(u64::MAX));
+        message.push_str(&format!("\n  (table row limit: {left_out} block(s) left out)"));
+    }
+    let mut r = json!({
         "handle": h.hex(),
-        "rows": cells.len(),
-        "selfCheck": self_check(&t),
-        "message": format!("Table of {} block(s) inserted.", cells.len()),
-    }))
+        "rows": rows,
+        "selfCheck": check.to_json(),
+        "message": message,
+    });
+    if left_out > 0
+        && let Some(o) = r.as_object_mut()
+    {
+        o.insert("leftOut".into(), json!(left_out));
+    }
+    Ok(r)
 }
 
 /// Echo a result's `message` at the command line, one line at a time.

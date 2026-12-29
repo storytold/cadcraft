@@ -142,8 +142,8 @@ pub(super) fn text_drawn(d: &Drawing, t: &Text) -> (Vec2, f64, f64) {
 
 /// The first baseline starts inside the frame for a short centred or right-aligned line.
 pub(super) fn mtext_start(d: &Drawing, m: &MText) -> (Vec2, f64) {
-    let laid = cadcraft_render::layout_mtext_entity(d, m);
-    (laid.first_line_start, laid.first_line_height)
+    let laid = cadcraft_render::layout_mtext_rows_entity(d, m);
+    (laid.line_starts.first().copied().unwrap_or(m.insert.xy()), laid.first_line_height)
 }
 
 /// Where the text would be placed by justification `to` (not aligned or fit) for it to draw

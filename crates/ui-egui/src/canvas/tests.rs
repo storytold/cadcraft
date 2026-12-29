@@ -240,22 +240,22 @@ fn viewport_highlight_is_tessellated_once_per_selection_and_zoom_band() {
     let st = cadcraft_engine::DocState::new(d, "highlight", None);
     let points = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).len()).sum::<usize>();
     let (mut sel, mut hover) = (VpHighlight::default(), VpHighlight::default());
-    sel.update(&st, &[a], 10.0);
+    sel.update(&st, &st.doc, &[a], 10.0);
     let (first, segments) = (sel.list_gen, points(&sel.list));
     assert!(!sel.list.prims.is_empty());
     // Every frame of a pan, zooming within the 2x band, and the hover moving: the same list.
-    sel.update(&st, &[a], 10.0);
-    sel.update(&st, &[a], 12.0);
-    hover.update(&st, &[b], 12.0);
-    hover.update(&st, &[a], 12.0);
+    sel.update(&st, &st.doc, &[a], 10.0);
+    sel.update(&st, &st.doc, &[a], 12.0);
+    hover.update(&st, &st.doc, &[b], 12.0);
+    hover.update(&st, &st.doc, &[a], 12.0);
     assert_eq!(sel.list_gen, first);
     // Zooming in past the band tessellates finer.
-    sel.update(&st, &[a], 40.0);
+    sel.update(&st, &st.doc, &[a], 40.0);
     assert_ne!(sel.list_gen, first);
     assert!(points(&sel.list) > segments);
     // A different selection is rebuilt.
     let zoomed = sel.list_gen;
-    sel.update(&st, &[a, b], 40.0);
+    sel.update(&st, &st.doc, &[a, b], 40.0);
     assert_ne!(sel.list_gen, zoomed);
     assert_eq!(sel.list.prims.iter().map(|p| p.handle).collect::<std::collections::BTreeSet<_>>().len(), 2);
 }
@@ -433,6 +433,13 @@ fn painted_text_with(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modif
             _ => {}
         }
     }
+    let out = painted_frame(app, ctx, pointer, modifiers);
+    let mut text = String::new();
+    out.shapes.iter().for_each(|s| collect(&s.shape, &mut text));
+    text
+}
+
+fn painted_frame(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modifiers: egui::Modifiers) -> egui::FullOutput {
     let raw = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
         events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(pointer)],
@@ -443,9 +450,7 @@ fn painted_text_with(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modif
         app.ui(ui);
     });
     out.textures_delta.clear();
-    let mut text = String::new();
-    out.shapes.iter().for_each(|s| collect(&s.shape, &mut text));
-    text
+    out
 }
 
 /// The Dynamic Input distance box shows the cursor's live distance in the drawing's length
@@ -650,7 +655,7 @@ fn the_viewport_highlight_leaves_out_objects_the_viewport_does_not_draw() {
     let (mut app, shown, hidden, a, b) = lines_in_two_viewports();
     /// The objects `highlight` outlines for the selection of both lines.
     fn outlined(app: &CadApp, highlight: &mut VpHighlight, both: [Handle; 2]) -> Vec<Handle> {
-        highlight.update(app.session.state().unwrap(), &both, 10.0);
+        highlight.update(app.session.state().unwrap(), &app.session.shown_doc().unwrap(), &both, 10.0);
         highlight.list.prims.iter().map(|p| p.handle).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
     }
     let both = [shown, hidden];
@@ -667,6 +672,12 @@ fn the_viewport_highlight_leaves_out_objects_the_viewport_does_not_draw() {
     app.session.execute("vplayer", &serde_json::json!({ "handles": [b], "freeze": ["Hidden"] })).unwrap();
     assert_eq!(outlined(&app, &mut highlight, both), [shown]);
     app.session.execute("vplayer", &serde_json::json!({ "handles": [b], "thaw": ["Hidden"] })).unwrap();
+    assert_eq!(outlined(&app, &mut highlight, both), both);
+    // LAYWALK shows only some layers in the drawing area: nothing else is outlined meanwhile.
+    app.session.cmdline("-LAYWALK").unwrap();
+    app.session.cmdline("Hidden").unwrap();
+    assert_eq!(outlined(&app, &mut highlight, both), [hidden]);
+    app.session.cancel();
     assert_eq!(outlined(&app, &mut highlight, both), both);
 }
 
@@ -689,7 +700,7 @@ fn the_viewport_highlight_of_a_reference_leaves_out_the_parts_the_viewport_does_
     assert_eq!(app.session.doc().unwrap().model.handles(), [reference], "the reference must be the one object in model space");
     /// The heights at which `highlight` draws something for the reference.
     fn heights(app: &CadApp, highlight: &mut VpHighlight, reference: Handle) -> Vec<f64> {
-        highlight.update(app.session.state().unwrap(), &[reference], 10.0);
+        highlight.update(app.session.state().unwrap(), &app.session.shown_doc().unwrap(), &[reference], 10.0);
         let mut ys: Vec<f64> = highlight.list.prims.iter().map(|p| highlight.list.points(p)[0].y).collect();
         ys.sort_by(f64::total_cmp);
         ys
@@ -829,6 +840,48 @@ fn trim_shift_flips_the_cached_crossing_highlight_with_a_steady_prompt() {
     let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
     assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
 }
+
+/// #4211: with just the stem of a T picked, moving across the bar draws the
+/// corner on the hovered side. Look at the geometry the canvas actually paints.
+#[test]
+fn corner_preview_changes_sides_on_the_canvas_before_the_second_click() {
+    fn connects(s: &Shape, a: Pos2, b: Pos2, arc: bool) -> bool {
+        let points: &[Pos2] = match s {
+            Shape::Vec(items) => return items.iter().any(|s| connects(s, a, b, arc)),
+            Shape::LineSegment { points, .. } if !arc => points,
+            Shape::Path(p) if arc && p.points.len() > 2 => &p.points,
+            _ => return false,
+        };
+        let (Some(x), Some(y)) = (points.first(), points.last()) else { return false };
+        (x.distance(a) < 0.5 && y.distance(b) < 0.5) || (x.distance(b) < 0.5 && y.distance(a) < 0.5)
+    }
+
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for points in [[[0, 0], [0, 10]], [[-10, 0], [10, 0]]] {
+        app.run("line", serde_json::json!({ "points": points })).unwrap();
+    }
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    app.session.zoom_extents().unwrap();
+    for (command, arc) in [("FILLET R 2 0,5", true), ("CHAMFER D 2 2 0,5", false)] {
+        app.session.script(&format!("{command}\n")).unwrap();
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        for side in [-1.0, 1.0] {
+            let xf = app.canvas.xf.unwrap();
+            let pointer = xf.to_screen(Vec2::new(5.0 * side, 0.0));
+            let out = painted_frame(&mut app, &ctx, pointer, egui::Modifiers::NONE);
+            let corner = |x| {
+                let a = xf.to_screen(Vec2::new(0.0, 2.0));
+                let b = xf.to_screen(Vec2::new(x, 0.0));
+                out.shapes.iter().any(|s| connects(&s.shape, a, b, arc))
+            };
+            assert!(corner(2.0 * side) && !corner(-2.0 * side), "{command}, side {side}");
+        }
+        app.session.cancel();
+    }
+}
+
 /// #1118: pressing and releasing Shift through the UI (an `egui::Event::ModifiersChanged`
 /// in the frame's events) flips the TRIM rollover preview to the opposite edit and back, at a resting
 /// cursor: `canvas.rs` reads `p.mods.shift` into `session.shift_down`.
