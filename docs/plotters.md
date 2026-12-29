@@ -206,15 +206,15 @@ above with the answers and add no plot behaviour of their own.
   5. the orientation, `Portrait` or `Landscape`;
   6. whether to plot upside down;
   7. the plot area: `Display`, `Extents`, `Limits`, `View` or `Window` on the Model tab (`Window`
-     then asks two corners, `View` a model space view's name); on a layout, what a plot of it
-     covers: `Layout`, its sheet, or `Window` or `Extents` when its page setup stores a plot window
-     or the extents (`Layout` is then refused: change the stored area with `-PAGESETUP`, or give
-     the scripted `plot` command `fit: false` without a `scale` for the plain sheet). An SVG device
-     plots the whole sheet for saved extents, so it offers `Layout` there;
+     then asks two corners, `View` a model space view's name); on a layout, `Layout`
+     (its sheet), `Extents` or `Window`, with what its page setup stores as the default. `Window`
+     asks two corners in the sheet's coordinates, also while another tab is shown, with the stored
+     window's as the defaults; Enter at the plot area question keeps the stored window without
+     asking them. An SVG device plots the whole sheet for the extents, so it refuses `Extents`;
   8. the scale, as `plotted units=drawing units` (`1=50`), or `Fit`;
   9. the offset in the chosen paper units. For the Layout area, PDF, PNG and JPEG show the stored
      offset. Press Enter or type the displayed pair to confirm it. A fitted sheet or an SVG
-     sheet shows only `0,0`. Model and stored windows or extents take `x,y` or `Center`, with
+     sheet shows only `0,0`. Model and a layout's window or extents take `x,y` or `Center`, with
      the stored placement as the default for windows and extents. Model SVG takes only `Center`;
   10. whether to plot with plot styles, then the plot style table (`.` for none);
   11. whether to plot with lineweights;
@@ -231,7 +231,7 @@ answered Yes: the command tells why and ends, and the page setup stays as it was
 
 `-PAGESETUP` asks the layout and then questions 2 to 12 as on a layout, and stores the answers.
 Its plot area question shows the area the page setup stores, which a drawing file may have set to
-another one than the sheet; Enter keeps it and `Layout` sets it back to the sheet.
+another one than the sheet; Enter keeps it, and `Layout`, `Extents` or `Window` replaces it.
 When you choose or keep `Layout`, the offset question shows the saved pair. Enter keeps it.
 Typing a pair stores it, including `0,0` to clear a previous offset.
 
@@ -241,7 +241,7 @@ Typing a pair stores it, including `0,0` to clear a previous offset.
   script line, so names may hold spaces; the other answers of a line are separated by spaces.
 - A wrong answer is told and the question is asked again. So is an answer that is not available
   yet, which is never accepted without effect: a named page setup, plotting upside down, a
-  hidden, shaded or rendered plot, a plot area other than the one a plot of the layout covers
+  hidden, shaded or rendered plot, `Display` or `View` as the plot area of a layout,
   or a different offset from the one shown for a whole sheet in `-PLOT`, an offset for an SVG plot of model space, drawing
   limits without an area, a twisted view, a file name whose type is not the one the device
   writes, scaling lineweights, plotting paper space first, hiding paper space objects, and
