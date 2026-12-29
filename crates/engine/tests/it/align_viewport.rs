@@ -98,6 +98,38 @@ fn points_far_from_the_origin_still_meet() {
     assert_eq!(v.twist, 0.0, "both run the same way, so the view isn't turned");
 }
 
+/// The scale the viewport had says nothing about the one it gets, however small or large it was.
+#[test]
+fn points_meet_from_any_scale() {
+    for was in [6e18, 6e-9] {
+        let (mut s, [h, _]) = session();
+        change(&mut s, h, |v| v.view_height = was);
+        s.execute("alignspace", &json!({ "handle": h.hex(), "model": [[0, 0], [1000, 0]], "paper": [[25, 50], [65, 50]] })).unwrap();
+        let v = viewport(&s, h);
+        assert!(
+            v.model_to_paper(p(0.0, 0.0)).near(p(25.0, 50.0), 1e-9) && v.model_to_paper(p(1000.0, 0.0)).near(p(65.0, 50.0), 1e-9),
+            "{was}: {v:?}"
+        );
+    }
+}
+
+/// Locked from elsewhere while the command asks: it says so where it is, and Esc goes back.
+#[test]
+fn a_viewport_locked_meanwhile_is_not_left() {
+    let (mut s, [left, right]) = session();
+    s.execute("mspace", &json!({ "handle": left.hex() })).unwrap();
+    starts(&mut s);
+    s.input(Input::Keyword("Viewport".into())).unwrap();
+    point(&mut s, 150.0, 50.0);
+    point(&mut s, 1200.0, 180.0);
+    s.execute("viewport.set", &json!({ "handle": right.hex(), "locked": true })).unwrap();
+    let _ = s.input(Input::Enter);
+    let inside = |s: &Session| s.state().unwrap().active_viewport().map(|(h, _)| h);
+    assert_eq!(inside(&s), Some(right));
+    s.cancel();
+    assert_eq!(inside(&s), Some(left), "where the command started");
+}
+
 #[test]
 fn the_prompts_ask_in_the_viewport_and_then_on_the_sheet() {
     let (mut s, [left, right]) = session();

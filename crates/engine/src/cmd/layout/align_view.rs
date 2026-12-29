@@ -41,10 +41,12 @@ fn aligned(v: &Viewport, model: &[Vec2], paper: &[Vec2]) -> Result<Viewport> {
             if !apart(*p, *p2) {
                 return Err(other("The two points on the sheet are the same."));
             }
-            // Seen from the first point, not from a view centre that may be far from both.
+            // Seen at full size from the first point, with that at the origin: a view centre may be
+            // far from both, and at the scale there was the points may be next to one.
             v.view_center = *m;
-            let (now, want) = (v.model_to_paper(*m2) - v.center.xy(), *p2 - *p);
-            v.view_height *= now.len() / want.len();
+            let full = Viewport { center: Default::default(), view_height: v.height, ..v.clone() };
+            let (now, want) = (full.model_to_paper(*m2), *p2 - *p);
+            v.view_height = v.height * (now.len() / want.len());
             let turn = v.view_twist() + want.angle() - now.angle();
             let turn = turn.sin().atan2(turn.cos());
             v.twist = if turn.abs() < 1e-12 { 0.0 } else { turn };
@@ -150,12 +152,16 @@ impl AlignSpaceM {
 
     /// Goes to the sheet, for the places of the points or for another viewport.
     fn leave(&mut self, s: &mut Session, next: Stage) -> Result<()> {
+        // `@` starts from where the first point is seen now, not from its place in the model. Asked
+        // for before anything is left: the viewport may have been locked meanwhile.
+        let at = match next {
+            Stage::Paper(h, m, _) => Some(unlocked(s, h)?.model_to_paper(m)),
+            _ => None,
+        };
         if s.state()?.mspace.is_some() {
             run_pspace(s, &Value::Null)?;
         }
-        // `@` starts from where the first point is seen now, not from its place in the model.
-        if let Stage::Paper(h, m, _) = next {
-            let at = unlocked(s, h)?.model_to_paper(m);
+        if let Some(at) = at {
             s.set_last_point(at);
         }
         self.stage = next;
