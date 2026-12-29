@@ -98,6 +98,51 @@ fn page_setup_picks_a_scale_or_takes_paper_and_drawing_units() {
     assert_eq!((saved_scale(&h), value(&h, "Scale: drawing units").as_str()), (0.02, "50"));
 }
 
+/// Plot opened in a second app leaves this app's Plot dialog, and what was typed in it, alone.
+/// Plot opened again in this app starts afresh.
+#[test]
+fn plot_opened_in_another_app_keeps_this_apps_plot_dialog() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.start("plot");
+    let mut h = harness(app);
+    h.get_by_label("Fit to paper").click();
+    h.run_steps(5);
+    type_in(&mut h, "Scale: in on paper", "0.25");
+    type_in(&mut h, "Scale: drawing units", "12");
+    assert_eq!(listed(&h), "1/4\" = 1'-0\"");
+    let mut other = CadApp::new(Session::new(), Services::default());
+    other.start("plot");
+    h.run_steps(5);
+    assert_eq!(listed(&h), "1/4\" = 1'-0\"");
+    h.state_mut().start("plot");
+    h.run_steps(5);
+    assert_ne!(listed(&h), "1/4\" = 1'-0\"");
+}
+
+/// PREVIEW in a second app leaves the preview this app's Plot dialog opened alone: it still goes
+/// back to the dialog. PREVIEW started in this app makes it a preview of its own.
+#[test]
+fn preview_opened_in_another_app_keeps_this_apps_way_back_to_plot() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.start("plot");
+    let mut h = harness(app);
+    h.get_by_label("Preview").click();
+    h.run_steps(5);
+    let mut other = CadApp::new(Session::new(), Services::default());
+    other.start("preview");
+    h.run_steps(5);
+    h.get_by_label("Close").click();
+    h.run_steps(5);
+    assert!(h.query_by_label("Fit to paper").is_some(), "back in the Plot dialog");
+    h.get_by_label("Preview").click();
+    h.run_steps(5);
+    h.state_mut().start("preview");
+    h.run_steps(5);
+    h.get_by_label("Close").click();
+    h.run_steps(5);
+    assert!(h.query_by_label("Fit to paper").is_none(), "PREVIEW's own window does not open Plot");
+}
+
 /// Model has no page setup: its paper says that the scale is in inches.
 #[test]
 fn a_model_plot_on_an_inch_sheet_takes_its_scale_in_inches() {

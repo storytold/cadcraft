@@ -56,6 +56,33 @@ fn the_view_on_screen_is_where_the_drawing_opens_again() {
     }
 }
 
+/// Both file readers supply a saved VPORT. Opening through the command must still
+/// honour the profile, including the window's later fit at the actual canvas size.
+#[test]
+fn zoom_on_open_reframes_saved_dxf_and_dwg_views() {
+    hooks();
+    let dir = TempDir::new("fit-saved-view");
+    for name in ["plan.dxf", "plan.dwg"] {
+        let path = dir.path_str(name);
+        let mut writer = plan();
+        assert!(writer.state_mut().unwrap().set_view(ZOOMED));
+        writer.execute("saveas", &json!({"path": path})).unwrap();
+        let mut reader = Session::new();
+        reader.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let opened = reader.execute("open", &json!({"path": path})).unwrap();
+        assert_eq!(opened["saved_view"], false, "{name}");
+        let fitted = reader.state().unwrap().view();
+        assert!(fitted.center.x > 1000.0 && fitted.height > 5000.0, "{name}: {fitted:?}");
+        reader.viewport_px = (600.0, 900.0);
+        reader.fit_on_first_frame().unwrap();
+        let first = reader.state().unwrap().view();
+        reader.execute("zoom.extents", &json!({})).unwrap();
+        assert!(same(first, reader.state().unwrap().view()), "{name}: {first:?}");
+        assert!(!reader.state().unwrap().is_dirty(), "{name}");
+        assert!(same(opened_at(&path), ZOOMED), "{name}: the saved view is unchanged");
+    }
+}
+
 /// A drawing without unsaved changes, zoomed and saved again, stays without them: the view isn't
 /// an edit, and the next save writes the newer view.
 #[test]
