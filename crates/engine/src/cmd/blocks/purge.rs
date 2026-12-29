@@ -239,7 +239,8 @@ pub(in crate::cmd) fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> 
     match &e.kind {
         EntityKind::Dimension(dm) => out.extend(in_overrides(&dm.overrides)),
         EntityKind::Leader(l) => out.extend(in_overrides(&l.overrides)),
-        EntityKind::MLine(m) => out.extend(m.def.elements.iter().map(|e| e.linetype.clone())),
+        // The multiline renderer trims these names before looking them up.
+        EntityKind::MLine(m) => out.extend(m.def.elements.iter().map(|e| e.linetype.trim().to_string())),
         _ => {}
     }
     out
@@ -258,7 +259,7 @@ fn linetypes_in_use(d: &Drawing) -> impl Iterator<Item = String> + '_ {
     let layers = d.layers.iter().map(|l| l.linetype.clone());
     // The dimension renderer trims these names before looking them up.
     let dims = d.dim_styles.iter().flat_map(|t| [&t.dim_linetype, &t.ext_linetype1, &t.ext_linetype2].map(|name| name.trim().to_string()));
-    let mlines = d.mline_styles.iter().flat_map(|t| t.elements.iter().map(|e| e.linetype.clone()));
+    let mlines = d.mline_styles.iter().flat_map(|t| t.elements.iter().map(|e| e.linetype.trim().to_string()));
     // Orphaned snapshots do not protect a linetype: PURGE All can free a layer and then
     // its linetype. Removing the definition retires those saved references too.
     let saved_layers = d.layer_states.iter().flat_map(|s| s.layers.iter()).filter(|l| d.layer(&l.name).is_some()).map(|l| l.linetype.clone());

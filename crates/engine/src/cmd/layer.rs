@@ -811,11 +811,13 @@ pub(crate) fn rename_linetypes_in_copies(d: &mut cadcraft_doc::Drawing, renamed:
     }
 }
 
-/// Linetypes kept in the copies from which LAYERP and LAYUNISO restore layers.
+/// Linetypes kept in the copy from which LAYERP restores layers, for the layers the drawing still
+/// has. LAYISO's copy does not count: LAYUNISO only turns its layers back on and gives them no
+/// linetype, so that copy cannot bring one back.
 pub(crate) fn linetypes_in_copies(d: &cadcraft_doc::Drawing) -> impl Iterator<Item = String> + '_ {
-    [LAYERP, LAYISO]
+    serde_json::from_str::<Vec<Layer>>(&d.header.str(LAYERP, ""))
+        .ok()
         .into_iter()
-        .filter_map(move |key| serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")).ok())
         .flatten()
         .filter(move |layer| d.layer(&layer.name).is_some())
         .map(|layer| layer.linetype)

@@ -368,6 +368,9 @@ fn define_linetype(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .transpose()?;
     let replace = bool_or(p, "replace", false);
+    // A replacement names an existing record, so its stored name wins over the trimmed one: a file can
+    // define both `Gap` and ` Gap `, and the one asked for is the one to change.
+    let name = str_param(p, "name").filter(|raw| replace && *raw != name && s.doc().is_ok_and(|d| d.linetype(raw).is_some())).unwrap_or(name);
     // Validate and construct the entire replacement before taking a mutable drawing.
     // Even an unsuccessful doc_mut() would make a new undo snapshot and discard redo.
     let previous = s.doc()?.linetype(name);
@@ -1415,6 +1418,38 @@ mod tests {
     }
 
     #[test]
+    fn linetype_replace_changes_the_record_it_names_when_a_padded_twin_exists() {
+        let mut s = Session::new();
+        let d = s.doc_mut().unwrap();
+        d.linetypes.push(cadcraft_doc::Linetype::simple("Gap", "plain", &[2.0, -1.0]));
+        d.linetypes.push(cadcraft_doc::Linetype::simple(" Gap ", "padded", &[2.0, -1.0]));
+        let plain = s.doc().unwrap().linetypes.iter().find(|t| t.name == "Gap").unwrap().clone();
+        s.execute("linetype", &json!({"define":{"name":" Gap ","replace":true,"description":"changed"}})).unwrap();
+        let d = s.doc().unwrap();
+        assert_eq!(d.linetypes.iter().find(|t| t.name == " Gap ").unwrap().description, "changed");
+        assert_eq!(d.linetypes.iter().find(|t| t.name == "Gap").unwrap(), &plain);
+    }
+
+    #[test]
+    fn linetype_manager_ignores_the_layiso_copy_as_a_use() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+        s.execute("layer.new", &json!({"name":"GUIDE","linetype":"DASHED"})).unwrap();
+        s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap();
+        let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("layiso", &json!({"handles":[h]})).unwrap();
+        s.execute("layuniso", &json!({})).unwrap();
+        s.execute("layer.set", &json!({"name":"GUIDE","linetype":"Continuous"})).unwrap();
+        // Still named by the copy LAYERP restores from.
+        assert!(s.execute("linetype", &json!({"delete":"DASHED"})).is_err());
+        s.execute("layer.set", &json!({"name":"GUIDE","description":"later"})).unwrap();
+        // The LAYISO copy still names it, but LAYUNISO gives no layer a linetype back.
+        assert!(s.doc().unwrap().header.str("CADCRAFT_LAYISO", "").contains("DASHED"));
+        s.execute("linetype", &json!({"delete":"DASHED"})).unwrap();
+        assert!(s.doc().unwrap().linetype("DASHED").is_none());
+    }
+
+    #[test]
     fn linetype_manager_removes_purged_references_from_all_saved_layers() {
         for mode in ["manager", "purge", "wblock"] {
             let mut s = Session::new();
@@ -1440,6 +1475,9 @@ mod tests {
             }
             assert!(s.doc().unwrap().layer("GUIDE").is_none(), "{mode}");
             assert!(s.doc().unwrap().linetype("DASHED").is_none(), "{mode}");
+            for copy in ["CADCRAFT_LAYERP", "CADCRAFT_LAYISO"] {
+                assert!(!s.doc().unwrap().header.str(copy, "").contains("DASHED"), "{mode}: {copy}");
+            }
             s.execute("layer.new", &json!({"name":"guide"})).unwrap();
             for restore in ["layerp", "layerstate.restore", "layuniso"] {
                 s.execute(restore, &json!({"name":"S"})).unwrap();
@@ -1464,14 +1502,21 @@ mod tests {
         d.dim_styles[0].ext_linetype1 = " CUSTOM_EXT1 ".into();
         d.dim_styles[0].ext_linetype2 = " CUSTOM_EXT2 ".into();
         d.header.set_str("DIMLTYPE", " CUSTOM_VAR ");
-        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR"] {
+        s.execute("linetype", &json!({"define":{"name":"CUSTOM_ML","pattern":[2,-1]}})).unwrap();
+        let d = s.doc_mut().unwrap();
+        d.mline_styles.push(cadcraft_doc::MLineStyle {
+            name: "PADDED".into(),
+            elements: vec![cadcraft_doc::MLineElement { linetype: " CUSTOM_ML ".into(), ..Default::default() }],
+            ..Default::default()
+        });
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR", "CUSTOM_ML"] {
             let before = s.doc().unwrap().clone();
             assert!(s.execute("linetype", &json!({"delete":name})).is_err(), "{name}");
             assert!(s.execute("linetype", &json!({"rename":{"from":name,"to":"FREE"}})).is_err(), "{name}");
             assert_eq!(s.doc().unwrap(), &before);
         }
         s.execute("purge", &json!({"type":"linetypes"})).unwrap();
-        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR"] {
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR", "CUSTOM_ML"] {
             assert!(s.doc().unwrap().linetype(name).is_some(), "{name}");
         }
     }
