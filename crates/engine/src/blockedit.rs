@@ -502,6 +502,7 @@ impl DocState {
         self.mspace = None;
         self.tiles = Default::default();
         self.views.clear();
+        self.first_frame_fits.clear();
         self.view_history.clear();
         self.block_edit = Some(be);
         self.editor_epoch = self.editor_epoch.wrapping_add(1);
@@ -633,6 +634,7 @@ impl DocState {
         self.mspace = host.mspace;
         self.tiles = host.tiles;
         self.views = host.views;
+        self.first_frame_fits = host.first_frame_fits;
         self.view_history = host.view_history;
         self.editor_epoch = self.editor_epoch.wrapping_add(1);
         self.shown_drawing_id = host.shown_drawing_id;

@@ -206,7 +206,8 @@ pub struct CanvasState {
     /// This pass's Esc closed the selection cycling list or a list grip's choices. Both close
     /// before the command line reads the key, so it can't see them open (#3830).
     pub(crate) esc_used: bool,
-    /// Zoom to extents once the canvas size is known (after opening a drawing).
+    /// Explicit zoom on the next canvas paint. File opens keep their own fits
+    /// on the drawing so another tab can't consume them.
     pub zoom_pending: bool,
     pub build_ms: f64,
     pub draw_ms: f64,
@@ -1376,7 +1377,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
     app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
-    if app.canvas.zoom_pending {
+    if app.canvas.zoom_pending || app.session.state().is_ok_and(|st| st.first_frame_fit_pending()) {
         app.canvas.zoom_pending = false;
         let _ = app.session.fit_on_first_frame();
     }
