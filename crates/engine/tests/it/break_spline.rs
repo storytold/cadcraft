@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle};
-use cadcraft_engine::geom::{Line, Spline, Vec2};
+use cadcraft_engine::geom::{FitOptions, KnotParam, Line, Spline, Vec2};
 use serde_json::{Value, json};
 
 fn handle(v: &Value) -> Handle {
@@ -506,6 +506,23 @@ fn split_at(s: &mut Session, h: Handle, at: Vec2) -> (Value, Vec<Spline>) {
     (r, splines(s))
 }
 
+/// The drawing's splines after a save and reopen, as DXF and (where the DWG bridge is built) DWG.
+fn reopened(s: &Session) -> Vec<(&'static str, Vec<Spline>)> {
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    cadcraft_io::dwg_worker::allow_in_process();
+    let files: &[&str] =
+        if cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))) { &["b.dxf"] } else { &["b.dxf", "b.dwg"] };
+    let back = |name: &&'static str| {
+        let read = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
+        let splines = read.model.iter().filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp.clone()),
+            _ => None,
+        });
+        (*name, splines.collect())
+    };
+    files.iter().map(back).collect()
+}
+
 const FIT: [[i32; 2]; 5] = [[10, 45], [30, 60], [50, 65], [70, 60], [90, 45]];
 
 #[test]
@@ -521,18 +538,7 @@ fn both_pieces_of_a_spline_split_at_a_fit_point_keep_fit_points_that_give_their_
             assert!(!s.log.iter().any(|l| l.contains("without fit points")), "{:?}", s.log);
             // As drawn, and saved and read back: a file keeps a piece's fit points and its curve.
             let mut cases = vec![("as drawn", splines(&s))];
-            #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
-            cadcraft_io::dwg_worker::allow_in_process();
-            let files: &[&str] =
-                if cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))) { &["b.dxf"] } else { &["b.dxf", "b.dwg"] };
-            for name in files {
-                let read = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
-                let back = read.model.iter().filter_map(|e| match &e.kind {
-                    EntityKind::Spline(sp) => Some(sp.clone()),
-                    _ => None,
-                });
-                cases.push((name, back.collect()));
-            }
+            cases.extend(reopened(&s));
             for (how, pieces) in cases {
                 assert_split_keeps_the_curve(&orig, &pieces, at);
                 pieces.iter().for_each(assert_fit_gives_the_piece);
@@ -575,4 +581,49 @@ fn a_spline_edited_away_from_its_fit_points_hands_none_to_its_pieces() {
     assert_split_keeps_the_curve(&sp, &pieces, at);
     assert!(pieces.iter().all(|p| p.fit.is_empty()), "{pieces:?}");
     assert_eq!(r["withoutFitPoints"], r["handles"], "{r}");
+}
+
+#[test]
+fn a_corner_goes_to_the_pieces_of_a_split_once_whatever_the_spacing() {
+    // A fit point given twice is a corner of the curve.
+    let fit = [(0.0, 0.0), (10.0, 10.0), (50.0, 0.0), (50.0, 0.0), (60.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
+    let same = |a: &[Vec2], b: &[Vec2]| a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.near(*q, 1e-9));
+    for knots in [KnotParam::Chord, KnotParam::SqrtChord, KnotParam::Uniform] {
+        let sp = Spline::fit_with(&fit, false, FitOptions { knots, ..FitOptions::default() });
+        // Split at the corner: each piece ends on it, with no repeat of it.
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        let (_, pieces) = split_at(&mut s, h, fit[2]);
+        assert_split_keeps_the_curve(&sp, &pieces, fit[2]);
+        pieces.iter().for_each(assert_fit_gives_the_piece);
+        assert!(same(&pieces[0].fit, &fit[..3]) && same(&pieces[1].fit, &fit[3..]), "{knots:?}: {pieces:?}");
+    }
+    // Split elsewhere: the piece that holds the corner keeps it a corner.
+    let sp = Spline::fit_with(&fit, false, FitOptions::default());
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    let (_, pieces) = split_at(&mut s, h, fit[1]);
+    assert_split_keeps_the_curve(&sp, &pieces, fit[1]);
+    pieces.iter().for_each(assert_fit_gives_the_piece);
+    assert!(same(&pieces[0].fit, &fit[..2]) && same(&pieces[1].fit, &fit[1..]), "{pieces:?}");
+}
+
+#[test]
+fn a_two_point_piece_of_a_square_root_or_uniform_spline_gives_its_curve_after_a_save() {
+    // Two fit points say nothing of their spacing, so a reader takes it for chord length. With a
+    // tangent at both ends that is the same curve.
+    let fit = FIT.map(|[x, y]| Vec2::new(f64::from(x), f64::from(y)));
+    for knots in [KnotParam::SqrtChord, KnotParam::Uniform] {
+        let sp = Spline::fit_with(&fit, false, FitOptions { knots, start_tangent: Some(Vec2::new(1.0, 3.0)), ..FitOptions::default() });
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        let at = sp.eval(0.5 * (sp.knots[3] + sp.knots[4]));
+        let (_, pieces) = split_at(&mut s, h, at);
+        assert_eq!(pieces[0].fit.len(), 2, "{knots:?}: {pieces:?}");
+        for (how, back) in reopened(&s) {
+            assert_split_keeps_the_curve(&sp, &back, at);
+            assert_eq!(back[0].fit.len(), 2, "{knots:?} {how}: {back:?}");
+            assert_fit_gives_the_piece(&back[0]);
+        }
+    }
 }

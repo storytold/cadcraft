@@ -174,7 +174,7 @@ impl Spline {
         // A fit point this near a cut (in parameter) is the cut itself.
         let near = 1e-9 * (hi - lo);
         let mut fit = vec![if from <= lo { first } else { piece.eval(from) }];
-        for (u, q) in params(&self.fit, self.fit_opts.knots, false).iter().zip(&self.fit) {
+        for (u, q) in fit_shares(&self.fit, self.fit_opts.knots).iter().zip(&self.fit) {
             let t = lo + (hi - lo) * u;
             if t > from + near && t < to - near {
                 fit.push(*q);
@@ -209,7 +209,8 @@ impl Spline {
         breaks.windows(2).filter_map(|w| Some((*w.first()?, *w.get(1)?))).filter(|(u, v)| v > u).all(|(u, v)| {
             (0..n).all(|i| {
                 let at = u + (v - u) * (i as f64 + 0.5) / n as f64;
-                self.eval(a0 + (a1 - a0) * at).dist(other.eval(b0 + (b1 - b0) * at)) <= tol
+                // Both are valid (above), so no sample walks the knots again to find that out.
+                self.eval_valid(a0 + (a1 - a0) * at, a0, a1).dist(other.eval_valid(b0 + (b1 - b0) * at, b0, b1)) <= tol
             })
         })
     }
@@ -316,6 +317,39 @@ pub(crate) fn params(pts: &[Vec2], kind: KnotParam, closed: bool) -> Vec<f64> {
         *x /= total.max(1e-300);
     }
     u
+}
+
+/// Where each stored fit point of an open fitted spline lies on it, as a share of its domain,
+/// the way [`fit_sanitized`] lays the curve out: a repeated point is one place, and repeats inside
+/// are corners, between which each run has the share of its chord length and is spaced on its own.
+fn fit_shares(fit: &[Vec2], kind: KnotParam) -> Vec<f64> {
+    let (pts, kink) = kinks(fit, false);
+    let n = pts.len();
+    let corner = |i: usize| i > 0 && i + 1 < n && kink.get(i).copied().unwrap_or(false);
+    let mut at = params(&pts, kind, false);
+    if fit.len() <= MAX_KINK_POINTS && (0..n).any(corner) {
+        let ends: Vec<usize> = (1..n).filter(|i| *i + 1 == n || corner(*i)).collect();
+        let run = |start: usize, end: usize| pts.get(start..=end).unwrap_or_default();
+        let total: f64 = std::iter::once(0).chain(ends.iter().copied()).zip(&ends).map(|(a, b)| chord_length(run(a, *b)).max(1e-12)).sum();
+        let (mut start, mut from) = (0, 0.0);
+        for end in ends {
+            let share = chord_length(run(start, end)).max(1e-12) / total.max(1e-300);
+            for (x, u) in at.iter_mut().skip(start).zip(params(run(start, end), kind, false)) {
+                *x = from + share * u;
+            }
+            (start, from) = (end, from + share);
+        }
+    }
+    // Each stored point takes the place of the distinct point it is a repeat of.
+    let mut shares = Vec::with_capacity(fit.len());
+    let (mut last, mut seen) = (None::<Vec2>, 0_usize);
+    for q in fit {
+        if !last.is_some_and(|l| l.near(*q, 1e-12)) {
+            (last, seen) = (Some(*q), seen + 1);
+        }
+        shares.push(at.get(seen.saturating_sub(1)).copied().unwrap_or(0.0));
+    }
+    shares
 }
 
 fn chord_length(pts: &[Vec2]) -> f64 {
