@@ -955,10 +955,60 @@ fn check_saved_set((cmd, draw, params, y): (&str, &str, Value, i32)) {
 }
 
 #[test]
+fn join_options_splinedit_uses_a_mixed_set() {
+    check_mixed_set(join_sources()[0].clone());
+}
+
+#[test]
+fn join_options_pedit_uses_a_mixed_set() {
+    check_mixed_set(join_sources()[1].clone());
+}
+
+fn check_mixed_set((cmd, draw, params, y): (&str, &str, Value, i32)) {
+    let mut s = Session::new();
+    let source = Handle::parse_hex(&h(&s.execute(draw, &params).unwrap())).unwrap();
+    let partner = Handle::parse_hex(&h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap())).unwrap();
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let other = Handle::parse_hex(&h(&s.execute("line", &json!({"points":[[8,0],[12,0]]})).unwrap())).unwrap();
+    s.execute("layout.set", &json!({"name":"Model"})).unwrap();
+    let before = s.doc().unwrap().clone();
+    s.cmdline(&format!(r#"(command "{cmd}" (list 2 {y}) "J" (ssget "_X") "")"#)).unwrap();
+    assert!(s.doc().unwrap().entity(partner).is_none(), "{cmd}: {:?}", s.log);
+    assert_ne!(s.doc().unwrap().entity(source), before.entity(source));
+    assert_eq!(s.doc().unwrap().entity(other), before.entity(other));
+    s.cmdline(r#"(command "U" "")"#).unwrap();
+    for handle in [source, partner, other] {
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+}
+
+#[test]
 fn join_options_check_all_of_pedit_multiple() {
     let mut s = Session::new();
     let mut picks = Vec::new();
     for (tab, x) in [("Layout1", 0), ("Layout1", 4), ("Layout2", 8)] {
+        s.execute("layout.set", &json!({"name":tab})).unwrap();
+        let poly = h(&s.execute("pline", &json!({"vertices":[[x,0],[x+4,0]]})).unwrap());
+        picks.push(Handle::parse_hex(&poly).unwrap());
+    }
+    let before = s.doc().unwrap().clone();
+    s.cmdline(r#"(command "PEDIT" "M" (ssget "_X") "" "J" "")"#).unwrap();
+    assert_eq!(s.selection(), [picks[0], picks[2]], "{:?}", s.log);
+    assert_ne!(s.doc().unwrap().entity(picks[0]), before.entity(picks[0]));
+    assert!(s.doc().unwrap().entity(picks[1]).is_none());
+    assert_eq!(s.doc().unwrap().entity(picks[2]), before.entity(picks[2]));
+    s.cmdline("U").unwrap();
+    assert_eq!(s.selection(), picks);
+    for handle in picks {
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+}
+
+#[test]
+fn join_options_refuse_isolated_polylines_in_pedit_multiple() {
+    let mut s = Session::new();
+    let mut picks = Vec::new();
+    for (tab, x) in [("Layout1", 0), ("Layout2", 4)] {
         s.execute("layout.set", &json!({"name":tab})).unwrap();
         let poly = h(&s.execute("pline", &json!({"vertices":[[x,0],[x+4,0]]})).unwrap());
         picks.push(Handle::parse_hex(&poly).unwrap());

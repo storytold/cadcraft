@@ -287,7 +287,12 @@ impl PeditM {
     /// Join the polylines being edited with each other, ends within `fuzz`: each one still open
     /// takes the others that meet it, and those go into it.
     fn join_all(&mut self, s: &mut Session, fuzz: f64) -> Result<()> {
-        crate::cmd::modify::check_join_space(s.doc()?, &self.multi)?;
+        // Refuse a set split across spaces with no possible pair before recording Undo.
+        let d = s.doc()?;
+        let mut spaces = std::collections::HashSet::new();
+        if self.multi.iter().filter_map(|h| d.space_of(*h)).all(|space| spaces.insert(space)) {
+            crate::cmd::modify::check_join_space(d, &self.multi)?;
+        }
         self.remember(s)?;
         let mut rest: Vec<Handle> = self.multi.iter().copied().filter(|h| s.doc().is_ok_and(|d| d.entity(*h).is_some())).collect();
         let before = rest.len();
@@ -297,8 +302,9 @@ impl PeditM {
             let h = rest.remove(0);
             let open = matches!(curves::entity(s, h)?.kind, EntityKind::LwPolyline(p) if !p.closed);
             if open {
+                let partners = super::pedit::join_partners(s.doc()?, h, &rest);
                 // A polyline that took on segments no longer goes back past the Join on Decurve.
-                if pedit_join(s, h, &rest, fuzz, self.join_type, false)?.len() > 0 {
+                if pedit_join(s, h, &partners, fuzz, self.join_type, false)?.len() > 0 {
                     self.morig.remove(&h);
                 }
                 rest.retain(|o| s.doc().is_ok_and(|d| d.entity(*o).is_some()));

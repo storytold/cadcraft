@@ -8,7 +8,7 @@ use super::{
     SelectPhase, Session, Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, line_line_infinite, number,
     other, pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
-use crate::cmd::modify::{Erased, check_join_space};
+use crate::cmd::modify::Erased;
 use crate::cmd::own_undo::Watch;
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
@@ -141,6 +141,21 @@ fn taper_spline_widths(vertices: &mut [PolyVertex], start: f64, end: f64) {
         vertices[i].end_width = next;
         width = next;
     }
+}
+
+/// Only another object in the edited curve's space can be a Join partner.
+pub(super) fn join_partners(d: &Drawing, h: Handle, picked: &[Handle]) -> Vec<Handle> {
+    let store = d.space_of(h).and_then(|space| d.space(&space));
+    picked.iter().copied().filter(|o| *o != h && store.is_some_and(|s| s.contains(*o))).collect()
+}
+
+/// A saved set from another tab alone still gets the space error at the Join prompt.
+pub(super) fn join_selection(d: &Drawing, h: Handle, picked: &[Handle]) -> Result<Vec<Handle>> {
+    let partners = join_partners(d, h, picked);
+    if partners.is_empty() {
+        crate::cmd::modify::check_join_space(d, std::iter::once(&h).chain(picked))?;
+    }
+    Ok(partners)
 }
 
 /// Join connected lines/arcs/open polylines onto the ends of polyline `h` (kept in place).
@@ -563,7 +578,7 @@ pub(super) fn pedit_each(s: &mut Session, hs: &[Handle], opt: &str, p: &Value) -
             .and_then(Value::as_array)
             .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
             .unwrap_or_default();
-        check_join_space(s.doc()?, hs.iter().chain(&others))?;
+        crate::cmd::modify::check_join_space(s.doc()?, hs.iter().chain(&others))?;
         others
     } else {
         Vec::new()
@@ -1245,12 +1260,15 @@ impl Interactive for PeditM {
                 }
                 SelOutcome::Done(hs) => {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
-                    if let Err(err) = check_join_space(s.doc()?, std::iter::once(&h).chain(&hs)) {
-                        self.join = SelectPhase::default();
-                        self.phase = PPhase::Main;
-                        s.set_selection(vec![h]);
-                        return Err(err);
-                    }
+                    let hs = match join_selection(s.doc()?, h, &hs) {
+                        Ok(hs) => hs,
+                        Err(err) => {
+                            self.join = SelectPhase::default();
+                            self.phase = PPhase::Main;
+                            s.set_selection(vec![h]);
+                            return Err(err);
+                        }
+                    };
                     let before = self.history.len();
                     self.snapshot(s);
                     let was = polylines(s, &[h]);

@@ -577,7 +577,7 @@ impl SplineditM {
             SelOutcome::Done(handles) => {
                 self.sub = Sub::Main;
                 let before = curves::entity(s, h)?.kind;
-                let result = join(s, h, sp, &handles);
+                let result = super::pedit::join_selection(s.doc()?, h, &handles).and_then(|partners| join(s, h, sp, &partners));
                 s.set_selection(vec![h]);
                 let removed = result?;
                 self.history.push(before);
