@@ -519,22 +519,26 @@ fn both_pieces_of_a_spline_split_at_a_fit_point_keep_fit_points_that_give_their_
             let orig = splines(&s).remove(0);
             s.script(script).unwrap();
             assert!(!s.log.iter().any(|l| l.contains("without fit points")), "{:?}", s.log);
-            // As drawn, and saved and read back.
-            let read = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
-            let back: Vec<Spline> = read
-                .model
-                .iter()
-                .filter_map(|e| match &e.kind {
+            // As drawn, and saved and read back: a file keeps a piece's fit points and its curve.
+            let mut cases = vec![("as drawn", splines(&s))];
+            #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+            cadcraft_io::dwg_worker::allow_in_process();
+            let files: &[&str] =
+                if cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))) { &["b.dxf"] } else { &["b.dxf", "b.dwg"] };
+            for name in files {
+                let read = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
+                let back = read.model.iter().filter_map(|e| match &e.kind {
                     EntityKind::Spline(sp) => Some(sp.clone()),
                     _ => None,
-                })
-                .collect();
-            for pieces in [splines(&s), back] {
+                });
+                cases.push((name, back.collect()));
+            }
+            for (how, pieces) in cases {
                 assert_split_keeps_the_curve(&orig, &pieces, at);
                 pieces.iter().for_each(assert_fit_gives_the_piece);
-                assert!(pieces[0].fit.last().zip(pieces[1].fit.first()).is_some_and(|(a, b)| a.near(*b, 1e-9)), "{pieces:?}");
+                assert!(pieces[0].fit.last().zip(pieces[1].fit.first()).is_some_and(|(a, b)| a.near(*b, 1e-9)), "{how}: {pieces:?}");
                 // The drawn fit points are all there, the shared one on both pieces.
-                assert_eq!(pieces[0].fit.len() + pieces[1].fit.len(), orig.fit.len() + 1);
+                assert_eq!(pieces[0].fit.len() + pieces[1].fit.len(), orig.fit.len() + 1, "{how}");
             }
         }
     }
