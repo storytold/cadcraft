@@ -438,3 +438,31 @@ fn last_on_a_reopened_layout_does_not_take_the_sheet_viewport() {
         }
     }
 }
+
+/// `BEDIT <Current Drawing>` edits the drawing itself and keeps its layouts. An export from there,
+/// entered from a layout, is of the drawing's own objects and opens on Model, and leaves the open
+/// drawing as it was.
+#[test]
+fn an_export_from_the_editor_of_the_current_drawing_opens_on_model() {
+    let mut d = drawing();
+    let line = Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(4.0, 2.0, 0.0) };
+    d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "t.dxf", None);
+    s.execute("layout.set", &json!({ "name": "B" })).unwrap();
+    s.execute("bedit", &json!({ "name": "<Current Drawing>" })).unwrap();
+    let edited = s.state().unwrap().shown_drawing();
+    let outside = s.state().unwrap().drawing().clone();
+    let dir = folder("export-current");
+    let path = dir.0.join("e.dxf");
+    s.execute("export", &json!({ "path": path.to_string_lossy() })).unwrap();
+    let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(back.header.i64("TILEMODE", 1), 1);
+    let kinds = |d: &Drawing| d.model.iter().map(|e| (e.handle, e.kind.clone())).collect::<Vec<_>>();
+    assert_eq!(kinds(&back), kinds(&edited));
+    assert_eq!(kinds(&edited).len(), 1);
+    assert!(sheet(&back, "B").is_some(), "the layout's viewport is exported too");
+    let st = s.state().unwrap();
+    assert_eq!(*st.shown_drawing(), *edited);
+    assert_eq!(**st.drawing(), *outside);
+}
