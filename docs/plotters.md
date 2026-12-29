@@ -172,6 +172,12 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     that view, where it must have a width and a height, and the plot is turned with it alone,
     whatever view is current. Without `twist` the corners are taken as given and turned with the
     current view. A `window` sent with its `twist` needs no `plotArea`.
+  - A layout plots the area its page setup stores: its sheet, its extents or a window. `plotArea` with
+    `"layout"`, `"extents"` or `"window"` plots another one, placed as if the page setup stored it, and
+    changes nothing in the drawing. `window` is then in the layout's paper units, and holds as many
+    viewports as lie in it, each at its own scale. With `fit: false` and no `scale`, a window or the
+    extents plot at the page setup's scale. It is for one layout at a time. `pagesetup` takes the same
+    `plotArea` and `window` and stores them; the Plot dialog's **Apply to Layout** does so.
   - `exportpdf` takes the same options and always writes PDF. Typed, or chosen from the **File** menu,
     it opens the Plot dialog without a printer; its OK asks for the PDF file.
 - `plotwindow {p1, p2}` takes two corners (drawing coordinates) picked in the current view and

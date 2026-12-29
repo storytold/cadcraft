@@ -717,6 +717,15 @@ pub(crate) fn has_area(w: &Bounds2, twist: f64) -> bool {
     w.min.is_finite() && w.max.is_finite() && w.width() > tol && w.height() > tol && w.width().is_finite() && w.height().is_finite()
 }
 
+/// The rectangle of a layout's sheet around a window picked in a view turned by `twist` (radians).
+/// A sheet plots unturned, so all that the picked window holds is inside.
+pub fn sheet_window(a: Vec2, b: Vec2, twist: f64) -> Bounds2 {
+    if twist == 0.0 {
+        return Bounds2::new(a, b);
+    }
+    Bounds2::from_points(Bounds2::new(a.rotate(twist), b.rotate(twist)).corners().map(|p| p.rotate(-twist)))
+}
+
 fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
     // The window as the view shows it; kept as its lower-left and upper-right corners.
     let t = screen_twist(s);
