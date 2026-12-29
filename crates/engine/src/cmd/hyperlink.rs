@@ -93,8 +93,9 @@ impl LinkEdit {
         };
         let stored = |key: &str| text(key)?.map(|t| checked(&t)).transpose();
         let address = text("url")?.map(|t| Address::parse(&t)).transpose()?;
-        let edit = LinkEdit { address, location: stored("location")?, description: stored("description")?, location_away: false };
-        if matches!(edit.address, Some(Address::Here(_))) && edit.location.as_ref().is_some_and(|l| !l.is_empty()) {
+        let mut edit = LinkEdit { address, location: stored("location")?, description: stored("description")?, location_away: false };
+        // The address is the place: an empty `location` beside it doesn't take it away again.
+        if matches!(edit.address, Some(Address::Here(_))) && edit.location.take().is_some_and(|l| !l.is_empty()) {
             return Err("give a place in this drawing once: after the # of `url`, or as `location`".into());
         }
         Ok(edit)
