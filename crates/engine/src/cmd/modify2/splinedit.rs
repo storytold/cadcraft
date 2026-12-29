@@ -139,13 +139,23 @@ fn spline_open(sp: &Spline) -> Spline {
     if !sp.closed {
         return sp.clone();
     }
-    // A closed spline with knots of its own, without fit points: the curve is kept as it is.
+    // Remove the last span of a closed chain, leaving the curve before it as it was.
     if sp.fit.len() < 2
         && !sp.wraps()
         && has_own_knots(sp)
-        && let Some(open) = sp.clamped()
+        && let Some(clamped) = sp.clamped()
     {
-        return Spline { closed: false, ..open };
+        let (lo, hi) = clamped.domain();
+        let start = clamped.eval(lo);
+        if !start.near(clamped.eval(hi), 1e-9) {
+            return Spline { closed: false, ..clamped };
+        }
+        if let Some(last_inner) = clamped.knots.iter().rev().copied().find(|&k| lo < k && k < hi)
+            && let Some((open, _)) = clamped.split_at(last_inner)
+            && !start.near(open.eval(last_inner), 1e-9)
+        {
+            return open;
+        }
     }
     let trim = |v: &[Vec2]| -> Vec<Vec2> {
         let mut v = v.to_vec();

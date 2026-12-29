@@ -1,6 +1,6 @@
 //! A spline that is a chain of Béziers (an imported SVG path: every join a knot three times over)
 //! keeps its curves under OFFSET, even where its joins turn a little because the file's numbers
-//! are rounded, and under SPLINEDIT Close and Open.
+//! are rounded. SPLINEDIT Close keeps the original curves, and Open removes the closing span.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
@@ -136,7 +136,37 @@ fn open_keeps_the_curves_of_a_closed_chain() {
     s.execute("splinedit", &json!({ "handle": h.hex(), "option": "open" })).unwrap();
     let open = last_spline(&s);
     assert!(!open.closed && open.is_valid());
+    let (lo, hi) = open.domain();
+    assert!(open.eval(lo).near(source.eval(source.domain().0), 1e-9));
+    assert!(open.eval(hi).near(source.eval(source.domain().1), 1e-9));
+    assert!(!open.eval(lo).near(open.eval(hi), 1e-9));
     follows(&open, &source);
+}
+
+#[test]
+fn open_removes_the_last_span_of_an_already_closed_spline_with_nonuniform_knots() {
+    let v = Vec2::new;
+    let source = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0],
+        control: vec![v(0.0, 0.0), v(3.0, 5.0), v(6.0, 1.0), v(0.0, 0.0)],
+        closed: true,
+        ..Spline::default()
+    };
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(source.clone())).unwrap();
+    s.execute("splinedit", &json!({ "handle": h.hex(), "option": "open" })).unwrap();
+    let open = last_spline(&s);
+    assert!(!open.closed && open.is_valid());
+    let (lo, hi) = open.domain();
+    assert!(hi < source.domain().1);
+    assert!(!open.eval(lo).near(open.eval(hi), 1e-9));
+    for i in 0..=10 {
+        let t = lo + (hi - lo) * f64::from(i) / 10.0;
+        assert!(open.eval(t).near(source.eval(t), 1e-9));
+    }
+    s.execute("splinedit", &json!({ "handle": h.hex(), "option": "open" })).unwrap();
+    assert_eq!(last_spline(&s), open);
 }
 
 /// Without clamped knots the first and last control points are not on the curve: Close joins

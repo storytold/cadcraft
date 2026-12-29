@@ -1165,6 +1165,28 @@ fn a_closed_chain_with_slightly_turning_joins_has_a_closed_offset() {
 }
 
 #[test]
+fn an_offset_with_a_turn_only_at_the_seam_keeps_editable_closed_fit_data() {
+    let mut source = closed_chain(0.0);
+    // Change the outgoing tangent at the seam without changing the other joins.
+    source.control[1].x += 0.02;
+    let (lo, hi) = source.domain();
+    let parallel = |t| source.eval(t) + source.derivative(t).normalized().perp();
+    let (first, last) = (parallel(lo), parallel(hi));
+    let gap = first.dist(last);
+    assert!(source.offset(1.0, gap / 2.0).is_none());
+    let copy = source.offset(1.0, gap).unwrap();
+    assert!(copy.closed && copy.is_valid());
+    let (lo, hi) = copy.domain();
+    assert!(copy.eval(lo).near(copy.eval(hi), 1e-9));
+    assert!(copy.fit.first().is_some_and(|p| p.near(first.mid(last), 1e-9)));
+    assert!(copy.fit.last().is_some_and(|p| !p.near(first.mid(last), 1e-9)));
+    let refit = copy.refit(&copy.fit, copy.closed);
+    assert_eq!(copy, refit, "refitting with the stored tolerance changed the copy");
+    let error = offset_error(&source, 1.0, &copy);
+    assert!(error < 1.5 * gap, "{error} off the exact parallel curve with tolerance {gap}");
+}
+
+#[test]
 fn a_spline_with_no_smooth_offset_has_none() {
     let v = Vec2::new;
     // The bend at the top is sharper than the distance on its inside.
