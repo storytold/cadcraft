@@ -2208,9 +2208,14 @@ impl Map<'_> {
         Tag::s(r.code, mapped)
     }
 
-    /// A `102 {NAME` group of the handles that still exist (nothing if none does).
-    fn handle_group(&self, out: &mut Vec<Tag>, name: &str, code: i32, handles: &[String]) {
-        let live: Vec<String> = handles.iter().filter_map(|h| self.get(h)).filter(|h| h != "0").collect();
+    /// A `102 {NAME` group of the handles that still exist (nothing if none does). `adopted`: the
+    /// file's handle of a former owner, and the written one of the record that owns the object now.
+    fn handle_group(&self, out: &mut Vec<Tag>, name: &str, code: i32, handles: &[String], adopted: Option<(&str, &str)>) {
+        let written = |h: &String| match adopted {
+            Some((former, owner)) if norm(h) == norm(former) => Some(owner.to_string()),
+            _ => self.get(h),
+        };
+        let live: Vec<String> = handles.iter().filter_map(written).filter(|h| h != "0").collect();
         if live.is_empty() {
             return;
         }
@@ -2258,7 +2263,9 @@ impl Map<'_> {
                     hs.push(n.value.clone());
                     i += 1;
                 }
-                self.handle_group(out, &name, code, &hs);
+                // The owner a dictionary is given to reacts to it; another program's group keeps the block it named.
+                let reactors = adopter.filter(|_| name == "ACAD_REACTORS");
+                self.handle_group(out, &name, code, &hs, reactors.map(|(at, owner)| (o.tags[at].value.as_str(), owner.as_str())));
                 continue;
             }
             if dict && r.code == 3 && o.tags.get(i).is_some_and(|n| matches!(n.code, 350 | 360)) {
@@ -3106,7 +3113,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
             && h.xdict.is_none()
             && let Some(xd) = x.xdict
         {
-            map.handle_group(out, "ACAD_XDICTIONARY", 360, &[xd.hex()]);
+            map.handle_group(out, "ACAD_XDICTIONARY", 360, &[xd.hex()], None);
         }
     }
     if join_at == Some(b.len()) {

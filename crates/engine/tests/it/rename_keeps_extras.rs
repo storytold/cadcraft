@@ -298,6 +298,12 @@ fn saved_blocks(s: &Session) -> Vec<String> {
 
 /// The names of the block records the saved note's two references name.
 fn referenced(s: &Session) -> Vec<String> {
+    named_blocks(s, ("1", "W-01 note"), "340")
+}
+
+/// The names of the block records that the groups `code` of the first saved record with the group
+/// `with` name.
+fn named_blocks(s: &Session, with: (&str, &str), code: &str) -> Vec<String> {
     let text = cadcraft_io::write_dxf(s.doc().unwrap());
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let mut records: Vec<Vec<(&str, &str)>> = Vec::new();
@@ -312,8 +318,8 @@ fn referenced(s: &Session) -> Vec<String> {
     let value = |r: &[(&str, &str)], code: &str| r.iter().find(|g| g.0 == code).map(|g| g.1.to_string());
     let block_records = records.iter().filter(|r| r.first() == Some(&("0", "BLOCK_RECORD")));
     let names: std::collections::HashMap<String, String> = block_records.filter_map(|r| Some((value(r, "5")?, value(r, "2")?))).collect();
-    let note = records.iter().find(|r| r.contains(&("1", "W-01 note"))).unwrap();
-    note.iter().filter(|g| g.0 == "340").map(|g| names.get(g.1).cloned().unwrap_or_default()).collect()
+    let record = records.iter().find(|r| r.contains(&with)).unwrap();
+    record.iter().filter(|g| g.0 == code).map(|g| names.get(g.1).cloned().unwrap_or_default()).collect()
 }
 
 /// The note in the extension dictionary kept for the block named `name` (any case), and the
@@ -428,6 +434,28 @@ fn a_kept_reference_to_either_block_stays_on_it() {
 }
 
 #[test]
+fn a_link_to_either_block_stays_on_it_through_wblock() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("wblock-spellings");
+    let mut s = two_spellings("", "");
+    let line = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    let link = |code: i32, value: &str| RawTag { code, value: value.into() };
+    let handle = Handle::parse_hex(line.as_str().unwrap()).unwrap();
+    s.doc_mut().unwrap().modify_entity(handle, |e| e.common.xdata = vec![link(1001, "ACME_TAGS"), link(1005, "A0"), link(1005, "B0")]).unwrap();
+    let mut objects = vec![line];
+    for name in ["TAG", "Tag"] {
+        objects.push(s.execute("insert", &json!({ "name": name, "at": [0, 0] })).unwrap()["handle"].clone());
+    }
+    let path = dir.path_str("part.dxf");
+    s.execute("wblock", &json!({ "path": path, "handles": objects })).unwrap();
+    let part = cadcraft_io::read_dxf(&std::fs::read(path).unwrap()).unwrap();
+    let xdata = part.model.iter().flat_map(|e| &e.common.xdata);
+    let linked: Vec<&str> =
+        xdata.filter(|t| t.code == 1005).map(|t| part.foreign.target_spellings[&Handle::parse_hex(&t.value).unwrap()].as_str()).collect();
+    assert_eq!(linked, ["TAG", "Tag"]);
+}
+
+#[test]
 fn a_dictionary_stays_when_the_block_it_was_read_with_is_renamed() {
     // `TAG`'s record has a dictionary of its own: both spellings came with one.
     let src = two_spellings_dxf("", "").replacen("5 A0\n330 1\n", "5 A0\n102 {ACAD_XDICTIONARY\n360 E0\n102 }\n330 1\n", 1).replacen(
@@ -439,7 +467,18 @@ fn a_dictionary_stays_when_the_block_it_was_read_with_is_renamed() {
     // Another program's group may name a block ahead of the dictionary's owner.
     let grouped = src.replacen("5 E0\n330 A0\n", "5 E0\n102 {ACME\n330 A0\n2 marker\n102 }\n330 A0\n", 1);
     assert_ne!(src, grouped);
+    // As in a file AutoCAD wrote, the owner is also in the dictionary's reactors.
+    let with_reactors = src.replacen("5 E0\n330 A0\n", "5 E0\n102 {ACAD_REACTORS\n330 A0\n102 }\n330 A0\n", 1);
+    assert_ne!(src, with_reactors);
     let note = |s: &Session| note_and_xdata(&saved_and_read(s), "Tag").0;
+    // The dictionary's reactor and its owner.
+    let around = |s: &Session| named_blocks(s, ("3", "ACME_NOTE"), "330");
+    let mut s = open_two_spellings(&with_reactors);
+    for (from, to) in [("TAG", "Plain"), ("Plain", "Other")] {
+        s.execute("rename", &json!({ "table": "block", "from": from, "to": to })).unwrap();
+        assert_eq!(around(&s), ["Tag", "Tag"], "after the rename to {to}");
+        assert_eq!(note(&s).as_deref(), Some("T-02 note"));
+    }
     for src in [src, grouped] {
         let mut s = open_two_spellings(&src);
         assert_eq!(note(&s).as_deref(), Some("T-02 note"));
