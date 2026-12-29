@@ -124,7 +124,7 @@ pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()>
 
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes
 /// included), associative arrays, INSNAME and the arrowheads of dimension styles, dimensions,
-/// leaders and the dimension variables follow.
+/// leaders and the dimension variables (not while an xref's style is current) follow.
 pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let to = to.trim().to_string();
     if !valid_name(&to) {
@@ -216,8 +216,12 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if belongs(&d.header.str("INSNAME", "")) {
         d.header.set_str("INSNAME", &to);
     }
+    // With an xref's style current, the variables are that style's arrowheads (an xref's own
+    // blocks, left as they are below): changing them would turn the style's arrowheads into
+    // overrides of new dimensions.
+    let xref_style = cadcraft_doc::foreign::xref_dependent(&d.header.str("DIMSTYLE", ""));
     for var in ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
-        if d.header.get(var).and_then(|v| override_name(&json!(v))).is_some_and(|n| arrow(&n)) {
+        if !xref_style && d.header.get(var).and_then(|v| override_name(&json!(v))).is_some_and(|n| arrow(&n)) {
             d.header.set_str(var, &to);
         }
     }

@@ -124,6 +124,21 @@ fn dependent_style_keeps_its_own_arrow() {
     assert_eq!(s.doc().unwrap().dim_style("Site|Pinned").unwrap().leader_arrow_block, "PIN");
 }
 
+/// With an xref's style current, the variables hold that style's arrowheads: they stay with it,
+/// or new dimensions would take on an override.
+#[test]
+fn arrow_variables_of_a_current_xref_style_keep_their_name() {
+    let mut s = pinned();
+    let d = s.doc_mut().unwrap();
+    d.dim_styles.push(DimStyle { name: "Site|Pinned".into(), leader_arrow_block: "PIN".into(), ..Default::default() });
+    d.header.set_str("DIMSTYLE", "Site|Pinned");
+    d.header.set_str("DIMLDRBLK", "PIN");
+    run(&mut s, "rename", json!({"table":"block","from":"PIN","to":"MARK"}));
+    let d = s.doc().unwrap();
+    assert_eq!(d.header.str("DIMLDRBLK", ""), "PIN");
+    assert_eq!(d.dim_overrides().get("leaderArrowBlock"), None);
+}
+
 #[test]
 fn numeric_arrow_header_follows_rename() {
     let mut s = pinned();
