@@ -1,5 +1,5 @@
-//! A leader's arrowhead is edited as a dimension's is: on or off and its size in Properties, the size
-//! kept as an override of the leader's dimension style.
+//! A leader's arrowhead is edited as a dimension's is: on or off and its size in Properties, and
+//! any dimension variable with DIMOVERRIDE, kept as overrides of the leader's dimension style.
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle, Leader};
 use serde_json::{Value, json};
@@ -61,4 +61,51 @@ fn properties_show_and_set_a_leaders_arrow() {
     // A size that can't be drawn is refused and changes nothing.
     assert!(s.execute("properties.set", &json!({ "handles": [h], "arrowSize": -1 })).is_err());
     assert_eq!(size(&s, &h), styled);
+}
+
+/// An override read under its variable's name is replaced, not left beside the new one.
+#[test]
+fn dimoverride_replaces_and_clears_a_leaders_override() {
+    let (mut s, h) = with_leader();
+    let styled = size(&s, &h);
+    let id = Handle::parse_hex(&h).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(id, |e| {
+            if let EntityKind::Leader(l) = &mut e.kind {
+                l.overrides.insert("DIMASZ".into(), json!(styled * 5.0));
+            }
+        })
+        .unwrap();
+    let r = s.execute("dimoverride", &json!({ "handles": [h], "DIMASZ": styled * 2.0 })).unwrap();
+    assert_eq!(r["changed"], 1, "{r}");
+    assert_eq!(size(&s, &h), styled * 2.0);
+    assert_eq!(leader(&s, &h).overrides.len(), 1, "{:?}", leader(&s, &h).overrides);
+
+    s.execute("dimoverride", &json!({ "handles": [h], "clear": true })).unwrap();
+    assert_eq!(size(&s, &h), styled);
+}
+
+/// `text` is for dimensions only; the variables given next to it still reach a leader, and are counted.
+#[test]
+fn dimoverride_text_leaves_a_leader_and_a_locked_one_is_counted() {
+    let (mut s, h) = with_leader();
+    let styled = size(&s, &h);
+    let plain = leader(&s, &h);
+    let r = s.execute("dimoverride", &json!({ "handles": [h], "text": "A" })).unwrap();
+    assert_eq!(r["changed"], 0, "{r}");
+    assert_eq!(leader(&s, &h), plain);
+    let r = s.execute("dimoverride", &json!({ "handles": [h], "text": "A", "DIMASZ": styled * 2.0 })).unwrap();
+    assert_eq!(r["changed"], 1, "{r}");
+    assert_eq!(size(&s, &h), styled * 2.0);
+
+    s.execute("properties.set", &json!({ "handles": [h], "layer": "HELD" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "HELD", "locked": true })).unwrap();
+    for p in [json!({ "DIMASZ": styled }), json!({ "text": "A", "DIMASZ": styled })] {
+        let mut p = p;
+        p["handles"] = json!([h]);
+        let r = s.execute("dimoverride", &p).unwrap();
+        assert_eq!((&r["changed"], &r["locked"]), (&json!(0), &json!(1)), "{r}");
+        assert_eq!(size(&s, &h), styled * 2.0);
+    }
 }

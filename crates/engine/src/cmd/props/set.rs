@@ -266,8 +266,8 @@ impl Call<'_> {
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
 /// layers and, while a reference is edited in place, those outside the working set. LAYMCH, LAYCUR
-/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions
-/// ([`LeftOut::split_dimensions`]).
+/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions and leaders
+/// ([`LeftOut::split_dimensions_and_leaders`]).
 #[derive(Default)]
 pub(in crate::cmd) struct LeftOut {
     locked: usize,
@@ -297,11 +297,17 @@ impl LeftOut {
         Ok((free, out))
     }
 
-    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): the dimensions
+    /// [`LeftOut::split`] for a command that changes dimensions only (DIMTEDIT): the dimensions
     /// of `hs` that can be edited, and how many could not. Whatever else `hs` names is passed over
     /// and not counted, so an empty answer means the command has nothing to change.
     pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         Self::split_kind(s, hs, |k| matches!(k, EntityKind::Dimension(_)))
+    }
+
+    /// [`LeftOut::split_dimensions`] for a command that changes leaders too: they have a dimension
+    /// style and overrides of their own, as dimensions do.
+    pub(in crate::cmd) fn split_dimensions_and_leaders(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        Self::split_kind(s, hs, |k| matches!(k, EntityKind::Dimension(_) | EntityKind::Leader(_)))
     }
 
     /// [`LeftOut::split_dimensions`] for a command that changes images only (IMAGEADJUST).

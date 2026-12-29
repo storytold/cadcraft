@@ -27,14 +27,15 @@ pub(super) fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// DIMOVERRIDE: per-dimension style overrides (`clear` removes them); `text` sets the text.
+/// DIMOVERRIDE: style overrides of dimensions and leaders (`clear` removes them); `text` sets the
+/// text of the dimensions.
 pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("text").is_none() {
         return crate::cmd::props::dim_override(s, p);
     }
     // The dimensions it may not change are left out here, for the text and the variables alike.
     let all = targets(s, p)?;
-    let (hs, left_out) = LeftOut::split_dimensions(s, all.clone())?;
+    let (hs, mut left_out) = LeftOut::split_dimensions(s, all.clone())?;
     let t = str_param(p, "text").unwrap_or("").to_string();
     // Dimension variables given next to `text` are applied first, so an unknown name still errors before anything changes.
     let vars: serde_json::Map<String, Value> = p
@@ -42,12 +43,17 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "text" | "handles" | "handle")).map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
     let mut ignored = Value::Null;
+    // How many objects took the variables: the dimensions the text goes to, and the leaders.
+    let mut overridden = 0;
     if !vars.is_empty() {
         let mut rest = vars;
-        // Every target goes to the variables, which leave the same dimensions out and refuse a
-        // handle that names no object, as they did.
+        // Every target goes to the variables, which leave the same dimensions out, take leaders
+        // too, and refuse a handle that names no object, as they did.
+        left_out = LeftOut::split_dimensions_and_leaders(s, all.clone())?.1;
         rest.insert("handles".into(), json!(all.iter().map(|h| h.hex()).collect::<Vec<_>>()));
-        ignored = crate::cmd::props::dim_override(s, &Value::Object(rest))?.get("ignored").cloned().unwrap_or(Value::Null);
+        let r = crate::cmd::props::dim_override(s, &Value::Object(rest))?;
+        overridden = r["changed"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        ignored = r.get("ignored").cloned().unwrap_or(Value::Null);
     }
     // The dimensions that took the text: an object among the targets that is no dimension is
     // left as it is and not counted, as for the variables (`dim_override`). With none to change
@@ -65,6 +71,7 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
     }
+    let changed = overridden.max(changed);
     let mut r = match ignored {
         Value::Null => json!({ "changed": changed }),
         ig => json!({ "changed": changed, "ignored": ig }),
@@ -539,7 +546,7 @@ impl OverrideM {
             p.insert("clear".into(), json!(true));
         }
         let r = crate::cmd::props::dim_override(s, &Value::Object(p))?;
-        s.echo(format!("{} dimension(s) changed.", r.get("changed").and_then(Value::as_u64).unwrap_or(0)));
+        s.echo(format!("{} object(s) changed.", r.get("changed").and_then(Value::as_u64).unwrap_or(0)));
         if let Some(m) = r.get("message").and_then(Value::as_str) {
             s.echo(m.to_string());
         }

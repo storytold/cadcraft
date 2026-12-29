@@ -997,18 +997,18 @@ fn dim_overrides(p: &Value) -> Result<serde_json::Map<String, Value>> {
     Ok(o)
 }
 
-/// Per-dimension style overrides (DIMOVERRIDE): merge fields, or `clear` them. A dimension on a
+/// Per-dimension and per-leader style overrides (DIMOVERRIDE): merge fields, or `clear` them. One on a
 /// locked layer, or outside the working set of a reference edited in place, is left as it is and
 /// counted in `locked`.
 pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
     let all = targets(s, p)?;
     // A handle that names no object is an error here, as it was when every target was written to
-    // (`split_dimensions` passes over what is no dimension, and would pass over this too).
+    // (`split_dimensions_and_leaders` passes over what is neither, and would pass over this too).
     let d = s.doc()?;
     if let Some(h) = all.iter().copied().find(|h| d.entity(*h).is_none()) {
         return Err(cadcraft_doc::DocError::NoEntity(h).into());
     }
-    let (hs, left_out) = LeftOut::split_dimensions(s, all)?;
+    let (hs, left_out) = LeftOut::split_dimensions_and_leaders(s, all)?;
     let clear = bool_or(p, "clear", false);
     let fields: serde_json::Map<String, Value> = p
         .as_object()
@@ -1026,13 +1026,13 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("dimoverride", format!("no valid dimension variables given (ignored: {})", rejected.join(", "))));
     }
     let mut n = 0;
-    // With no dimension to change the drawing is not touched: taking it for writing alone makes
+    // With nothing to change the drawing is not touched: taking it for writing alone makes
     // an undo step, and that drops what could be redone.
     if !hs.is_empty() {
         let d = s.doc_mut()?;
         for h in &hs {
-            d.modify_entity(*h, |e| {
-                if let EntityKind::Dimension(dm) = &mut e.kind {
+            d.modify_entity(*h, |e| match &mut e.kind {
+                EntityKind::Dimension(dm) => {
                     if clear {
                         dm.overrides.clear();
                     }
@@ -1045,6 +1045,16 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
                     dm.block = None;
                     n += 1;
                 }
+                EntityKind::Leader(l) => {
+                    if clear {
+                        l.overrides.clear();
+                    }
+                    for (k, v) in &good {
+                        set::replace_override(&mut l.overrides, k, v.clone());
+                    }
+                    n += 1;
+                }
+                _ => {}
             })?;
         }
     }
