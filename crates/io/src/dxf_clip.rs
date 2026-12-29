@@ -49,7 +49,8 @@ impl Free {
         let kept = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0));
         // So do the numbers kept references name that no object holds: a new object with one would
         // take such a reference over, where saving it otherwise writes it as null or as read.
-        let used = kept.chain(crate::dxf_write::entity_handles(d)).chain(named_handles(d, f)).collect();
+        let held = kept.chain(crate::dxf_write::entity_handles(d)).chain(named_handles(d, f));
+        let used = held.chain(crate::dxf_write::file_handles(d)).collect();
         Self { next, used }
     }
     pub(crate) fn take(&mut self) -> Handle {

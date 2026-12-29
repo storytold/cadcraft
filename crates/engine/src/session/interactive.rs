@@ -997,7 +997,7 @@ impl Session {
         if let Some(m) = cmd::blocks::refedit::after_command(self, &run.started, &run.id) {
             self.echo(m);
         }
-        self.after_command(Some(&run.started), None, true);
+        self.after_command(Some(&run.started), Some(run.doc_uid), true);
         // The passes above can leave what the command did not: a dimension's cached measurement
         // with DIMLFAC applied can overflow. As in `execute`, the check runs on the drawing the
         // command leaves behind (a no-op when the first check already put the drawing back). Both
@@ -1057,6 +1057,8 @@ impl Session {
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
         cmd::blocks::roomtag::after_command(self, before, uid);
+        // Last, so that what the passes above removed counts too.
+        cmd::blocks::purge::after_command(self, before, uid);
     }
 
     fn resume_suspended(&mut self) {

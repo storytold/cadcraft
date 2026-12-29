@@ -7,9 +7,10 @@
 
 use std::collections::HashMap;
 
-use cadcraft_doc::Drawing;
-use cadcraft_dxf::{Tag, records, sections};
+use cadcraft_doc::{Common, DashElement, Drawing, EntityKind, Image, LayerState, Layout, Line, Linetype, Space};
+use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_io::read_dxf;
+use craft_dxf::{Tag, records, sections};
 
 /// DXF text from lines of `code value` (the value may be empty).
 fn dxf(src: &str) -> String {
@@ -716,7 +717,7 @@ fn save(d: &Drawing) -> String {
 
 /// Every record of a DXF text with its section: (section, type, groups).
 fn recs(text: &str) -> Vec<(String, String, Vec<Tag>)> {
-    let tags = cadcraft_dxf::parse(text.as_bytes()).expect("parse");
+    let tags = craft_dxf::parse(text.as_bytes()).expect("parse");
     sections(&tags).into_iter().flat_map(|s| records(&s.tags).into_iter().map(move |(k, t)| (s.name.clone(), k, t))).collect()
 }
 
@@ -839,6 +840,9 @@ fn hostile_handles_never_panic() {
         saved += 1;
         let out = save(&d);
         assert!(read_dxf(out.as_bytes()).is_ok(), "variant {i}");
+        let mut seen = std::collections::HashSet::new();
+        let twice: Vec<_> = handle_counts(&out).into_iter().filter(|(h, n)| *n > 1 && seen.insert(h.clone())).collect();
+        assert!(twice.is_empty(), "variant {i}: {twice:?}");
     }
     assert!(saved > 0, "no hostile variant reached save");
 }
@@ -878,4 +882,143 @@ fn a_new_handle_for_a_kept_object_is_not_a_later_ones() {
     assert!(dup.is_empty(), "duplicate handles {dup:?}");
     assert_eq!(xrecord(&out, "acme-second").as_ref(), Some(given), "the second keeps its handle");
     assert!(xrecord(&out, "acme-data").is_some_and(|h| h != own && h != *given));
+}
+
+/// Every record with a handle: (section, type, handle).
+fn numbered(text: &str) -> Vec<(String, String, String)> {
+    let mut out: Vec<_> = recs(text).into_iter().filter(|(s, _, _)| s != "HEADER").filter_map(|(s, k, t)| Some((s, k, handle_of(&t)?))).collect();
+    out.sort();
+    out
+}
+
+/// No handle twice, and the header's next free handle above all of them.
+fn assert_numbered(text: &str) {
+    let dup: Vec<_> = handle_counts(text).into_iter().filter(|(_, n)| *n > 1).collect();
+    assert!(dup.is_empty(), "duplicate handles {dup:?}");
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let at = lines.iter().position(|l| *l == "$HANDSEED").expect("$HANDSEED");
+    let seed = u64::from_str_radix(lines[at + 2], 16).expect("seed");
+    let above: Vec<_> = handle_counts(text).into_keys().filter(|h| u64::from_str_radix(h, 16).is_ok_and(|h| h >= seed)).collect();
+    assert!(above.is_empty(), "handles {above:?} at or above $HANDSEED {seed:X}");
+}
+
+/// Saving CADCraft's own file again renumbers nothing: also the records its model makes under
+/// extension dictionaries, shape-file styles and an image's reactor.
+#[test]
+fn saving_again_renumbers_nothing() {
+    let mut d = read_dxf(fixture().as_bytes()).expect("read");
+    let state = LayerState::new("Plan", d.layers.clone(), "0");
+    d.layer_states.push(state);
+    d.linetypes.push(Linetype {
+        name: "BATTING".into(),
+        description: String::new(),
+        pattern: vec![
+            DashElement::dash(0.0001),
+            DashElement { shape: Some(132), style: Some("ltypeshp.shx".into()), scale: 0.2, ..DashElement::dash(-0.3) },
+        ],
+    });
+    let image = Image {
+        u: Vec3::new(1.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 1.0, 0.0),
+        size: Vec2::new(4.0, 3.0),
+        path: "map.png".into(),
+        name: "map".into(),
+        ..Image::default()
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(image)).expect("image");
+    let first = save(&d);
+    for kind in ["IMAGEDEF_REACTOR", "XRECORD"] {
+        assert!(recs(&first).iter().any(|r| r.1 == kind), "{kind}");
+    }
+    let second = save(&read_dxf(first.as_bytes()).expect("reopen"));
+    assert_eq!(numbered(&second), numbered(&first));
+    assert_numbered(&second);
+    // Nor after objects are added, whatever that does to the next free handle.
+    let mut d = read_dxf(first.as_bytes()).expect("reopen");
+    for y in 0..40 {
+        let line = Line { a: Vec3::new(0.0, f64::from(y), 0.0), b: Vec3::new(1.0, f64::from(y), 0.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Line(line)).expect("line");
+    }
+    let third = save(&d);
+    let now = numbered(&third);
+    let changed: Vec<_> = numbered(&first).into_iter().filter(|r| !now.contains(r)).collect();
+    assert!(changed.is_empty(), "renumbered {changed:?}");
+    assert_numbered(&third);
+}
+
+/// The list of the file's handles stops at a limit: what it doesn't hold gets new handles, and
+/// none twice.
+#[test]
+fn a_part_of_the_handles_saves_correctly() {
+    // As over the reader's limit: the file has more records than the drawing keeps handles for.
+    let mut d = read_dxf(fixture().as_bytes()).expect("read");
+    let mut kept = 0;
+    std::sync::Arc::make_mut(&mut d.foreign).handles.retain(|_, role| {
+        kept += 1;
+        role.0 == "LAYER" || kept % 2 == 0
+    });
+    let out = save(&d);
+    assert_eq!(find(&out, "LAYER", 2, "WALLS").as_deref(), Some("1A0"));
+    assert_numbered(&out);
+}
+
+#[test]
+fn a_dwg_save_keeps_the_handles() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let d = read_dxf(fixture().as_bytes()).expect("read");
+    let dwg = cadcraft_io::write(&d, "x.dwg").expect("dwg");
+    let out = save(&cadcraft_io::read(&dwg, "x.dwg").expect("reopen"));
+    for (kind, name, h) in [("LAYER", "WALLS", "1A0"), ("BLOCK_RECORD", "DOOR", "1A3"), ("BLOCK", "DOOR", "1A5"), ("ATTRIB", "TAG1", "308")] {
+        assert_eq!(find(&out, kind, 2, name).as_deref(), Some(h), "{kind} {name}");
+    }
+    assert_numbered(&out);
+}
+
+/// A paper space's block record follows its layout, however the other program numbered the
+/// `*Paper_Space` blocks.
+#[test]
+fn layouts_keep_their_block_records_whatever_their_numbering() {
+    let mut d = Drawing::new_imperial();
+    while d.layouts.len() < 2 {
+        let n = u32::try_from(d.layouts.len()).expect("few layouts");
+        d.layouts.push(Layout::new(&format!("Sheet{n}"), n + 1));
+    }
+    // As another program might number them: the first layout has `*Paper_Space0`.
+    let swap = |line: &str| match line {
+        "*Paper_Space" => "*Paper_Space0".to_string(),
+        "*Paper_Space0" => "*Paper_Space".to_string(),
+        other => other.to_string(),
+    };
+    let src: String = save(&d).lines().map(|l| swap(l) + "\n").collect();
+    let block_of = |text: &str| -> Vec<(String, String)> {
+        let mut out: Vec<_> = recs(text)
+            .into_iter()
+            .filter(|r| r.1 == "LAYOUT")
+            .filter_map(|(_, _, t)| {
+                let name = t.iter().rfind(|g| g.code == 1)?.str();
+                Some((name, t.iter().rfind(|g| g.code == 330)?.str().trim().to_string()))
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let out = save(&read_dxf(src.as_bytes()).expect("read"));
+    assert_eq!(block_of(&out), block_of(&src));
+    assert_numbered(&out);
+}
+
+/// Extension dictionaries are listed by their key path; a file whose paths would take far more
+/// room than the file itself keeps only part of them.
+#[test]
+fn long_dictionary_paths_stay_within_bounds() {
+    let (long, count) = ("K".repeat(100_000), 1_500);
+    let listed: String = (0..count).map(|n| format!("3\nk{n}\n360\n{:X}\n", 0x10_0000 + n)).collect();
+    let src = format!(
+        "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n0\nLAYER\n5\n10\n102\n{{ACAD_XDICTIONARY\n360\n20\n102\n}}\n2\nWALLS\n70\n0\n0\nENDTAB\n0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n20\n330\n10\n3\n{long}\n360\n30\n0\nDICTIONARY\n5\n30\n330\n20\n{listed}0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let names: usize = d.foreign.handles.values().map(|(_, name)| name.len()).sum();
+    assert!(names > long.len(), "the walk reached the second dictionary");
+    assert!(names < long.len() * count / 2, "{names} bytes of names");
 }

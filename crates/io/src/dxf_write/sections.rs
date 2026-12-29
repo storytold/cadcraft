@@ -1204,8 +1204,9 @@ pub(crate) fn page_setups_foreign(d: &Drawing) -> Option<Foreign> {
     }
     let mut out = f.clone();
     // Handles for new objects: free ones, above every handle the drawing and its kept data hold
-    // where there is room (the kept objects get new handles on save anyway).
-    let used: HashSet<u64> = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0)).chain(super::entity_handles(d)).collect();
+    // where there is room.
+    let held = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0)).chain(super::entity_handles(d));
+    let used: HashSet<u64> = held.chain(super::file_handles(d)).collect();
     let mut next = used.iter().max().copied().unwrap_or(0);
     let mut fresh = || loop {
         next = next.wrapping_add(1);
@@ -1828,11 +1829,11 @@ pub(super) fn tags_kept_for(
     // XCLIP boundaries go into the foreign data the raw writer places on the references.
     let clipped = crate::dxf_clip::prepare(d);
     let d: &Drawing = clipped.as_ref().unwrap_or(d);
-    // Structural handles start above every entity handle.
+    // Structural handles start above every entity handle, and skip what the file read has.
     let mut w = W {
         t: Vec::new(),
         next: structural_start(d),
-        used: entity_handles(d).collect(),
+        used: entity_handles(d).chain(super::file_handles(d)).collect(),
         pstyles: HashMap::new(),
         layers: HashMap::new(),
         ucss: HashMap::new(),
@@ -1867,6 +1868,10 @@ pub(super) fn tags_kept_for(
             let (written_up, source_up) = (written.to_ascii_uppercase(), source.to_ascii_uppercase());
             (written_up != source_up && source_up != "*MODEL_SPACE" && !layout_names.contains(&source_up)).then_some((written_up, source_up))
         })
+        .collect();
+    let paper_sources: HashMap<String, Option<String>> = ps_brs
+        .iter()
+        .map(|(written, _, l)| (written.to_ascii_uppercase(), l.block_name.as_deref().filter(|s| !s.is_empty()).map(str::to_ascii_uppercase)))
         .collect();
     let dim_plan = dim_block_plan(d);
     let block_renames = renamed_user_blocks(d, &layout_names, &dim_plan);
@@ -2225,7 +2230,12 @@ pub(super) fn tags_kept_for(
             old_visual_styles,
             bridge,
             columns_from_xdata: bridge && target >= Version::R2018,
-            renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
+            renames: crate::dxf_raw::BlockRenames {
+                user: &cx.block_renames,
+                dim: &cx.dim_block_renames,
+                layout: &layout_sources,
+                paper: &paper_sources,
+            },
         },
     );
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The
