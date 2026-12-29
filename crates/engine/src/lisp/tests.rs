@@ -969,6 +969,48 @@ fn entlast_follows_edits_within_one_routine() {
     }
 }
 
+/// The groups of an application-defined group (`102 "{..."` to `102 "}"`) in a list are the
+/// application's: they are not the entity's visibility or colour, whether they stand before or
+/// after the entity's own marker. A group 60 outside one still hides the entity.
+#[test]
+fn application_groups_in_an_entity_list_are_not_common_groups() {
+    let mut s = session();
+    let line = |app: &str| {
+        format!("(entmake '((0 . \"LINE\") (100 . \"AcDbEntity\") (8 . \"0\") {app} (100 . \"AcDbLine\") (10 0.0 0.0 0.0) (11 5.0 0.0 0.0)))")
+    };
+    let made = |s: &mut Session| s.doc().unwrap().model.iter().last().unwrap().handle;
+    let inside = "(102 . \"{APP\") (60 . 1) (62 . 3) (102 . \"}\")";
+    // After the entity's own marker.
+    ok(
+        &mut s,
+        "(entmake '((0 . \"LINE\") (100 . \"AcDbEntity\") (8 . \"0\") (100 . \"AcDbLine\") (102 . \"{APP\") (60 . 1) (62 . 3) (102 . \"}\") (10 0.0 0.0 0.0) (11 5.0 0.0 0.0)))",
+    );
+    let h = made(&mut s);
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(c.visible, "a 60 inside an application group does not hide the entity");
+    assert_eq!(c.color, cadcraft_color::Color::ByLayer, "nor does its 62 colour it");
+    // Before it, inside AcDbEntity.
+    ok(&mut s, &line(inside));
+    let h = made(&mut s);
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(c.visible);
+    assert_eq!(c.color, cadcraft_color::Color::ByLayer);
+    // Outside an application group the late 60 is read.
+    ok(
+        &mut s,
+        "(entmake '((0 . \"LINE\") (100 . \"AcDbEntity\") (8 . \"0\") (100 . \"AcDbLine\") (102 . \"{APP\") (62 . 3) (102 . \"}\") (60 . 1) (10 0.0 0.0 0.0) (11 5.0 0.0 0.0)))",
+    );
+    let h = made(&mut s);
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(!c.visible, "a 60 after the group still counts");
+    assert_eq!(c.color, cadcraft_color::Color::ByLayer);
+    // entmod takes the same list the same way.
+    ok(&mut s, "(setq d (entget (entlast)))");
+    ok(&mut s, "(entmod (append (subst (cons 60 0) (assoc 60 d) d) '((100 . \"AcDbLine\") (102 . \"{APP\") (60 . 1) (102 . \"}\"))))");
+    let c = s.doc().unwrap().entity(h).unwrap().common.clone();
+    assert!(c.visible, "an entmod's 60 inside an application group does not hide the entity");
+}
+
 /// entmake and entmod refuse a linetype that has no LTYPE record (#4540).
 #[test]
 fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
@@ -993,6 +1035,61 @@ fn entmake_and_entmod_refuse_a_linetype_without_a_record() {
     ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"MOVED\") (assoc 8 d) d))");
     let e = s.doc().unwrap().entity(h).unwrap().clone();
     assert_eq!((e.common.layer.as_str(), e.common.linetype.as_str()), ("MOVED", "GONE"));
+}
+
+/// `entget` does not list a named plot style: an `entmod` for something else keeps it (#5268).
+#[test]
+fn entmod_keeps_the_plot_style_unless_the_list_gives_one() {
+    let mut s = session();
+    ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0)))"#);
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    let style = |s: &Session| s.doc().unwrap().entity(h).unwrap().common.plot_style.clone();
+    for (was, end) in [("Screened", 9.0), ("ByBlock", 12.0)] {
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.plot_style = was.into()).unwrap();
+        assert_ne!(ok(&mut s, "(entmod (subst '(8 . \"Walls\") (assoc 8 (setq d (entget (entlast)))) d))"), "nil");
+        assert_eq!(s.doc().unwrap().entity(h).unwrap().common.layer, "Walls");
+        assert_eq!(style(&s), was);
+        // A list without the property leaves it too.
+        let edit = format!("(entmod (list (assoc -1 d) '(0 . \"LINE\") '(10 0.0 0.0) '(11 {end} 0.0)))");
+        assert_ne!(ok(&mut s, &edit), "nil");
+        let cadcraft_doc::EntityKind::Line(line) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("expected a line") };
+        assert_eq!(line.b, cadcraft_geom::Vec3::new(end, 0.0, 0.0));
+        assert_eq!(style(&s), was);
+    }
+    ok(&mut s, "(entmod (append (entget (entlast)) '((380 . 0))))");
+    assert_eq!(style(&s), "ByLayer");
+    ok(&mut s, "(entmod (append (entget (entlast)) '((380 . 1))))");
+    assert_eq!(style(&s), "ByBlock");
+    assert_ne!(ok(&mut s, "(entmod (cons '(380 . 0) (entget (entlast))))"), "nil");
+    assert_eq!(style(&s), "ByLayer");
+    // A value other than 0 or 1, a fraction included, is ignored: the style stays.
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.plot_style = "ByBlock".into()).unwrap();
+    for value in ["1.5", "0.5", "-0.5", "2", "\"0\""] {
+        assert_ne!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '((380 . {value}))))")), "nil", "{value}");
+        assert_eq!(style(&s), "ByBlock", "{value}");
+    }
+}
+
+/// `entmake` of an entity's own list makes a copy with its ByBlock plot style (#5269).
+#[test]
+fn entmake_gives_the_byblock_plot_style_its_list_has() {
+    let mut s = session();
+    ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0)))"#);
+    let h = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.plot_style = "ByBlock".into()).unwrap();
+    ok(&mut s, "(entmake (entget (entlast)))");
+    let copy = s.doc().unwrap().model.iter().last().unwrap();
+    assert_ne!(copy.handle, h);
+    assert_eq!(copy.common.plot_style, "ByBlock");
+    // A fraction or a text is neither 0 nor 1: the entity is made ByLayer, not cut to an integer
+    // or read from the text.
+    for value in ["1.5", "0.5", "-0.5", "\"1\""] {
+        let before = s.doc().unwrap().model.iter().last().unwrap().handle;
+        assert_ne!(ok(&mut s, &format!(r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0) (380 . {value})))"#)), "nil", "{value}");
+        let made = s.doc().unwrap().model.iter().last().unwrap();
+        assert_ne!(made.handle, before, "{value}");
+        assert_eq!(made.common.plot_style, "ByLayer", "{value}");
+    }
 }
 
 /// entmod of a block reference keeps its attributes and their values: they aren't in its list

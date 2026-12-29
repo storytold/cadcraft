@@ -1,7 +1,7 @@
-use super::common::{T, common, ocs, off_axis, plan_frame, plan_of_tilted, run_points, tilted};
+use super::common::{T, common, entity_groups, first_outside_app, ocs, off_axis, outside_app, plan_frame, plan_of_tilted, run_points, tilted};
 use super::hatch::{CurvePoints, hatch};
 use super::mtext_dxf;
-use super::text::{attdef, attrib_modes, attrib_props, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
+use super::text::{attdef, attrib_modes, attrib_props, attrib_text_groups, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
 use super::{
     Arc, Attrib, AttribModes, Circle, Common, DimKind, Dimension, Ellipse, EntityKind, Face3d, Handle, HashMap, Helix, HelixConstrain, Insert,
     Leader, Line, LwPolyline, MAX_FRAME_CHARS, Point, PolyVertex, Polyline3d, RawTag, RayLine, Rx, Solid, Spline, Table, TableCell, Tag, Tolerance,
@@ -543,7 +543,7 @@ pub(super) fn entity_with_table_budget(
             // A rectangular boundary (type 1) is stored as two opposite corners: the rectangle
             // between them, in pixel space, so that it turns with the image's vectors.
             // The boundary type outside application groups, whose codes are the application's.
-            let kind = super::common::outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
+            let kind = outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
             if kind == Some(1)
                 && let [a, c] = clip[..]
             {
@@ -728,7 +728,7 @@ pub(super) fn plot_style_names(secs: &[craft_dxf::SectionRef<'_>]) -> HashMap<St
 pub(super) fn entity_plot_style(tags: &[Tag], rx: &Rx) -> Option<String> {
     let mut in_entity = false;
     let mut by_block = false;
-    for t in tags {
+    for (_, t) in outside_app(&entity_groups(tags)) {
         if t.code == 100 {
             if in_entity {
                 break;
@@ -792,7 +792,7 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {
                 let style = t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default();
-                rx.table_style_fix.push((h, style, crate::dxf_table::rows_off(tags)));
+                rx.table_style_fix.push((h, style, crate::dxf_table::rows_off(tags), crate::dxf_table::own_row_text_heights(tags)));
                 if let (Some(b), Some(groups)) = (t.s(2), keepable_table_groups(tags)) {
                     let b = b.to_ascii_uppercase();
                     *rx.table_keep_blocks.entry(b.clone()).or_default() += 1;
@@ -812,6 +812,12 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         }
         ("MULTILEADER" | "MLEADER", EntityKind::MLeader(m)) => {
             let pending = crate::dxf_mleader::resolve(tags, m, &rx.styles, &rx.brs);
+            // Groups the model lacks are not kept beside it: the entity is written from the model.
+            if pending.cut
+                && let Some(records) = rx.records_of.as_mut()
+            {
+                records.remove(&h);
+            }
             if let Some(b) = &m.block {
                 rx.inserted.insert(b.block.to_ascii_uppercase());
             }
@@ -969,8 +975,9 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
             // A multiline attribute has its text as embedded MTEXT after its own groups.
             let (own, embedded) = split_embedded(t2);
             let multiline = multiline_attrib(embedded, &common(&tt));
+            let text_groups = attrib_text_groups(own, multiline.is_some());
             let own = T(own);
-            let mut text = text_from(&own, true);
+            let mut text = text_from(&T(&text_groups), true);
             // An ATTRIB keeps no plane of its own: one in a tilted plane is drawn as seen from above,
             // unless its reference is left in its own tilted plane.
             if !left_tilted {
@@ -988,7 +995,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
                 props: attrib_props(&tt),
                 multiline,
                 // Hidden (group 60) with its definition by a visibility state.
-                modes: AttribModes { hidden: own.i(60).unwrap_or(0) & 1 != 0, ..attrib_modes(own.0) },
+                modes: AttribModes { hidden: first_outside_app(own.0, 60).map_or(0, Tag::i64) & 1 != 0, ..attrib_modes(own.0) },
             });
             *i += 1;
         } else {

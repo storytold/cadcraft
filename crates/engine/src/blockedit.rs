@@ -201,6 +201,11 @@ pub fn refusal(d: &Drawing, name: &str) -> Option<String> {
     if b.anonymous || b.name.starts_with('*') {
         return Some(format!("\"{}\" is an anonymous block made by another object; it can't be edited in the Block Editor.", b.name));
     }
+    // Its save would put objects in the xref's block that REFCLOSE Save can't tell from another file's.
+    // Block names are case-insensitive, but the file can hold `TAG` and `tag` as two blocks: compare table keys.
+    if d.refedit.as_ref().is_some_and(|r| r.xref.is_some() && crate::cmd::blocks::block_entry(d, name).is_some_and(|(key, _)| *key == r.block)) {
+        return Some(format!("Block \"{}\" is being edited in place; finish with REFCLOSE first.", b.name));
+    }
     None
 }
 
@@ -491,14 +496,17 @@ impl DocState {
         self.undo_ctl = Default::default();
         self.erased = Default::default();
         self.selection.clear();
+        self.forget_windows();
         self.previous_selection.clear();
         self.space = cadcraft_doc::Space::Model;
         self.mspace = None;
         self.tiles = Default::default();
         self.views.clear();
+        self.first_frame_fits.clear();
         self.view_history.clear();
         self.block_edit = Some(be);
         self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        self.shown_drawing_id = self.editor_epoch;
         self.revision += 1;
         // The editor's drawing is another drawing with the host's handles: a name given in the
         // host must not resolve in it (BCLOSE ends the editor's names the same way, #1660).
@@ -592,6 +600,17 @@ impl DocState {
         }
     }
 
+    /// A command that began in the drawing `drawing`, behind the Block Editor now, ended in the
+    /// editor: record what it did there as that drawing's undo step.
+    pub(crate) fn push_host_undo(&mut self, drawing: u64, snap: Snapshot) {
+        if let Some(be) = &mut self.block_edit
+            && be.host.shown_drawing_id == drawing
+            && !Arc::ptr_eq(&be.host.doc, &snap.doc)
+        {
+            be.host.push_undo(snap);
+        }
+    }
+
     /// Close the Block Editor (BCLOSE), saving its changes into the block first when `save`.
     pub fn close_block_editor(&mut self, save: bool) -> Result<()> {
         if self.block_edit.is_none() {
@@ -609,13 +628,16 @@ impl DocState {
         self.erased = host.erased;
         // The drawing comes back with nothing selected; Previous is what was selected before.
         self.selection.clear();
+        self.forget_windows();
         self.previous_selection = if host.selection.is_empty() { host.previous_selection } else { host.selection };
         self.space = host.space;
         self.mspace = host.mspace;
         self.tiles = host.tiles;
         self.views = host.views;
+        self.first_frame_fits = host.first_frame_fits;
         self.view_history = host.view_history;
         self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        self.shown_drawing_id = host.shown_drawing_id;
         self.revision += 1;
         // The editor's drawing shares the host's handles: a name given in it must never resolve
         // to a host record (or the other way round) after the drawing comes back.

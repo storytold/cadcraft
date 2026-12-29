@@ -578,15 +578,8 @@ impl Chain {
     /// [`Self::at_length`] with the segment end lengths computed once (`ends` from
     /// [`Self::end_lengths`]), so many samples along one chain each cost a binary search.
     pub fn at_length_in(&self, ends: &[f64], d: f64) -> Option<(Vec2, Vec2)> {
-        let first = ends.partition_point(|e| d > e + 1e-12);
-        // A segment of no length can't hold the point; the next one that has length does.
-        // `ends` never decreases, so the first segment past `first` with length is found by search
-        // (a run of zero-length segments can be long) instead of a scan.
-        let base = first.checked_sub(1).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
-        let i = first + ends.get(first..).unwrap_or_default().partition_point(|e| *e <= base);
-        let i = (i < self.segs.len()).then_some(i);
-        if let Some(s) = i.and_then(|i| self.segs.get(i)) {
-            let start = i.and_then(|i| i.checked_sub(1)).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+        let (i, start) = span_at(ends, d);
+        if let Some(s) = self.segs.get(i) {
             let t = ((d - start) / s.len()).clamp(0.0, 1.0);
             return Some((s.at(t), s.tangent(t)));
         }
@@ -646,6 +639,18 @@ impl Chain {
     }
 }
 
+/// The segment that holds length `d` along a chain whose segments end at the lengths `ends`, and
+/// the length it starts at. Past the last segment when `d` is beyond the end.
+pub(crate) fn span_at(ends: &[f64], d: f64) -> (usize, f64) {
+    let first = ends.partition_point(|e| d > e + 1e-12);
+    // A segment of no length can't hold the point; the next one that has length does.
+    // `ends` never decreases, so the first segment past `first` with length is found by search
+    // (a run of zero-length segments can be long) instead of a scan. It starts where the ones
+    // skipped do.
+    let start = first.checked_sub(1).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+    (first + ends.get(first..).unwrap_or_default().partition_point(|e| *e <= start), start)
+}
+
 /// The polyline parameter of the point nearest `p` on spans `(start, end, bulge)` taken from the
 /// source vertices: the span's index plus the fraction along it. Unlike [`Chain::param_of`] it
 /// counts zero-length spans, which a polyline's parameter range includes (one per vertex) but its
@@ -701,10 +706,7 @@ pub fn prim_distance(pr: &Prim, p: Vec2) -> f64 {
         Prim::Seg(s) => s.closest(p).dist(p),
         Prim::Circle(c) => c.closest(p).dist(p),
         Prim::Ellipse(e) => e.closest(p).dist(p),
-        Prim::Spline(sp) => {
-            let pts = sp.tessellate(1e-3);
-            pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
-        }
+        Prim::Spline(sp) => sp.closest(p).map_or(f64::INFINITY, |q| q.dist(p)),
         Prim::Point(q) => q.dist(p),
         Prim::Infinite { base, dir, .. } => Line::new(*base, *base + *dir).project(p).dist(p),
         Prim::Fill(f) => {
@@ -726,10 +728,10 @@ pub fn sub_spline(sp: &Spline, a: f64, b: f64) -> Option<Spline> {
     sp.sub_between(a, b)
 }
 
-/// Parameter of the point on the spline nearest `p` ([`Spline::nearest_param`]: every knot span
+/// Parameter of the point on the spline nearest `p` ([`Spline::closest_param`]: every knot span
 /// is looked at, however short it is in parameter).
 pub fn spline_param_of(sp: &Spline, p: Vec2) -> f64 {
-    sp.nearest_param(p)
+    sp.closest_param(p).map(|(t, _)| t).unwrap_or_else(|| sp.domain().0)
 }
 
 /// Reverse a spline's direction (control, weights, fit points and knots).
