@@ -482,7 +482,7 @@ fn vertex_ids(tags: &[Tag]) -> Vec<VertexId> {
 }
 
 /// Every entity of the drawing (model space, layouts, blocks).
-fn all_entities(d: &Drawing) -> impl Iterator<Item = &Entity> {
+pub(crate) fn all_entities(d: &Drawing) -> impl Iterator<Item = &Entity> {
     std::iter::once(&d.model)
         .chain(d.layouts.iter().map(|l| &l.entities))
         .chain(d.blocks.values().map(|b| &b.entities))
@@ -508,7 +508,7 @@ fn put_xdata(d: &mut Drawing, mut xdata: HashMap<Handle, Vec<RawTag>>) {
 }
 
 /// Keep what `secs` holds that the reader did not model in `d.foreign`.
-pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
+pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMap<Handle, usize>) {
     let get = |name: &str| secs.iter().find(|s| s.name == name).map(|s| split(s.tags)).unwrap_or_default();
     let (classes, tables, blocks, entities, objects) = (get("CLASSES"), get("TABLES"), get("BLOCKS"), get("ENTITIES"), get("OBJECTS"));
     // The drawing's entities by handle: whether each is of a type CADCraft doesn't model.
@@ -579,6 +579,9 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     }
     keep_placements(&mut f, d);
+    // Every ENTITIES and BLOCKS section, as the entity reader takes them.
+    let sections: Vec<Recs> = secs.iter().filter(|s| matches!(s.name, "ENTITIES" | "BLOCKS")).map(|s| split(s.tags)).collect();
+    keep_groups(&mut f, d, records_of, sections.iter().flatten(), secs);
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
     types.extend(all_entities(d).filter_map(|e| match &e.kind {
@@ -631,6 +634,12 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             note(&u.tags);
         }
     }
+    // A multileader's kept groups name the style, text style, linetype and block it used.
+    for k in f.kept.values() {
+        for (_, tags) in &k.parts {
+            note(tags);
+        }
+    }
     for r in &refs {
         if let (Some(h), Some(k), false) = (handle(r), ids.get(r), kept.contains(r)) {
             f.targets.insert(h, k.clone());
@@ -655,7 +664,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         .map(|(h, k)| (h, k.clone()))
         .take(MAX_OBJECTS)
         .collect();
-    if !f.is_empty() || !f.handles.is_empty() {
+    if !f.is_empty() || !f.handles.is_empty() || !f.kept.is_empty() {
         d.foreign = Arc::new(f);
     }
 }
@@ -705,6 +714,44 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
         if xdict.is_some() || !xdata.is_empty() {
             f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict, xdata, ..ForeignExtra::default() });
         }
+    }
+}
+
+/// Keep the groups the model does not hold of each HATCH, MTEXT and MULTILEADER, from the record
+/// the reader made the entity from (`records_of`, see the reader's `Rx`). An entity the reader
+/// noted no record for keeps none.
+fn keep_groups<'a>(
+    f: &mut Foreign,
+    d: &Drawing,
+    records_of: &HashMap<Handle, usize>,
+    records: impl Iterator<Item = &'a ReadRec<'a>>,
+    secs: &[SectionRef<'_>],
+) {
+    let at: HashMap<usize, (&str, &[Tag])> = records
+        .filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH" | "MULTILEADER"))
+        .map(|(kind, _, t)| (t.as_ptr().addr(), (*kind, *t)))
+        .collect();
+    let mut versioned = false;
+    for e in all_entities(d) {
+        let Some((kind, tags)) = records_of.get(&e.handle).and_then(|record| at.get(record)) else { continue };
+        // The model holds an annotative object at paper size, the record at a scale's size: the
+        // written values stand.
+        if cadcraft_doc::is_annotative(e) && matches!(e.kind, EntityKind::MText(_) | EntityKind::MLeader(_)) {
+            continue;
+        }
+        let kept = match (&e.kind, *kind) {
+            (EntityKind::MText(t), "MTEXT") => crate::dxf_kept::mtext_groups(tags, t, d.text_styles.by_name(&t.style)),
+            (EntityKind::Hatch(h), "HATCH") => crate::dxf_kept::hatch_groups(tags, h),
+            (EntityKind::MLeader(m), "MULTILEADER") => crate::dxf_kept::mleader_groups(tags, d, m),
+            _ => None,
+        };
+        if let Some(k) = kept {
+            versioned = true;
+            f.kept.entry(e.handle).or_insert(k);
+        }
+    }
+    if versioned {
+        f.kept_version = file_version(secs);
     }
 }
 
@@ -1525,15 +1572,29 @@ fn reconcile(
 /// names the scale the contexts are written at ([`Drawing::current_anno_scale`]), 1:1 when the
 /// drawing's names none of its scales. `None` when the file had none.
 fn current_scale(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
+    drawing_variable(f, "CANNOSCALE", d.current_anno_scale().name, false)
+}
+
+/// The current table style, kept beside `CANNOSCALE`, brought up to date the same way: a DWG has
+/// it nowhere else. A record that another variable of the dictionary names too is left as it is,
+/// so the style never takes the value of another setting.
+fn current_table_style(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
+    drawing_variable(f, "CTABLESTYLE", d.header.str("CTABLESTYLE", "Standard"), true)
+}
+
+/// The variable `name` of the kept variable dictionary with the value `to`, by its handle; with
+/// `alone`, only when no other entry of the dictionary names the same record.
+fn drawing_variable(f: &Foreign, name: &str, to: String, alone: bool) -> Option<(String, ForeignObject)> {
     let vars = f.dictionary.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("AcDbVariableDictionary"))?.1;
     let object = |h: &str| f.objects.iter().find(|o| o.handle.hex() == norm(h));
     let dict = object(&vars.hex())?;
-    let at = dict.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case("CANNOSCALE"))?;
+    let at = dict.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(name))?;
     let var = dict.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360))?;
+    if alone && dict.tags.iter().filter(|t| matches!(t.code, 350 | 360) && norm(&t.value) == norm(&var.value)).count() > 1 {
+        return None;
+    }
     let mut o = object(&var.value)?.clone();
-    let name = d.current_anno_scale().name;
-    let value = o.tags.iter_mut().find(|t| t.code == 1)?;
-    value.value = name;
+    o.tags.iter_mut().find(|t| t.code == 1)?.value = to;
     Some((o.handle.hex(), o))
 }
 
@@ -1706,6 +1767,8 @@ fn refreshed_contexts(
     let mut contexts = block_contexts(f, d, owners);
     let attribute = attribute_contexts(f, d, owners, &contexts);
     contexts.extend(attribute);
+    contexts.extend(current_table_style(f, d));
+    // Last: in a file that has one record for both, the scale is the one kept up to date before.
     contexts.extend(current_scale(f, d));
     let rec = reconcile(f, d, owners, roles, &mut contexts, seed(tags).max(max_handle(tags)));
     for o in &rec.added {
@@ -1718,7 +1781,8 @@ fn refreshed_contexts(
 
 /// The kept annotation scale contexts as [`finish`] writes them: brought up to date
 /// ([`refreshed_contexts`]), or for the DWG bridge, which doesn't carry them into a DWG yet
-/// (storytold/craft-libs#2005), all of them dropped, as before they were kept.
+/// (storytold/craft-libs#2005), all of them dropped, as before they were kept. The current table
+/// style comes along either way.
 fn contexts_for(
     f: &Foreign,
     d: &Drawing,
@@ -1728,7 +1792,7 @@ fn contexts_for(
     bridge: bool,
 ) -> (HashMap<String, ForeignObject>, Reconciled) {
     if bridge {
-        return (HashMap::new(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() });
+        return (current_table_style(f, d).into_iter().collect(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() });
     }
     refreshed_contexts(f, d, owners, roles, tags)
 }
@@ -2007,8 +2071,10 @@ impl Map<'_> {
 
     /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
     /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
-    /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
-    /// below the seed, where a new object could take it, now or once the file is reopened.
+    /// unless it was a kept object's (renumbered here) or a table record's or block's that is not
+    /// written (a purged layer's; an attribute, an annotation scale or a dictionary entry that is gone
+    /// stays as read), a written record holds it now, or it is not below the seed, where a new object
+    /// could take it, now or once the file is reopened.
     ///
     /// An arbitrary handle (320–329) is one the DXF reference says is taken as is, so one to no object
     /// of the file stays as read, even above the seed, unless it named a kept object or a record that
@@ -2024,7 +2090,13 @@ impl Map<'_> {
             if matches!(r.code, 320..=329) && !named && !self.taken.contains(&v) {
                 return r.value.clone();
             }
-            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
+            // Only a table record or a block can be dropped by PURGE or WBLOCK. An attribute, an
+            // annotation scale or an entry of the named object dictionary is an object: a link to one
+            // that is gone stays as read.
+            let gone_record = handle(&v)
+                .and_then(|h| self.f.targets.get(&h))
+                .is_some_and(|k| !matches!(k.0.as_str(), "ATTRIB" | "SCALE") && !k.0.starts_with("NOD"));
+            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !gone_record && !self.taken.contains(&v);
             if r.code == 1005 && free { v } else { "0".into() }
         });
         Tag::s(r.code, mapped)

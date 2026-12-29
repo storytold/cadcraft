@@ -223,7 +223,8 @@ impl Source {
         notes.extend(xref::load::load_each(&mut d, &xrefs, host.as_deref(), false).iter().map(xref::load::Outcome::message));
         notes.extend(image::load_added(&mut d, &images, host.as_deref()));
         let layouts: Vec<Value> = added.iter().map(|(from, to)| json!({ "name": to, "from": from.name })).collect();
-        *s.doc_mut()? = d;
+        let had = std::mem::replace(s.doc_mut()?, d).groups.len();
+        groups::tell_added(s, had);
         Ok(json!({ "file": self.name, "layouts": layouts, "clearedReferences": cleared, "notes": notes }))
     }
 
@@ -416,6 +417,7 @@ fn copy_layout(d: &mut Drawing, src: &Drawing, l: &Layout, name: &str, renames: 
     d.layouts.push(Layout {
         name: name.to_string(),
         tab_order,
+        tab_identity: Default::default(),
         page,
         entities,
         view: l.view,

@@ -39,6 +39,19 @@ fn drafting_settings_menu_opens_the_dialog() {
     assert_eq!(app.session.settings.gridmajor, 10);
 }
 
+/// PARAMETERS opens the Parameters Manager and PARAMETERSCLOSE closes it, and no other dialog.
+#[test]
+fn parameters_commands_open_and_close_the_dialog() {
+    let (mut app, _) = app();
+    app.cmdline("PAR");
+    assert_eq!(app.ui.dialog.as_deref(), Some("parameters"));
+    app.cmdline("PARAMETERSCLOSE");
+    assert!(app.ui.dialog.is_none());
+    app.ui.dialog = Some("units".into());
+    app.cmdline("PARAMETERSCLOSE");
+    assert_eq!(app.ui.dialog.as_deref(), Some("units"));
+}
+
 /// The Properties menu item shows the Properties palette.
 #[test]
 fn properties_menu_shows_the_palette() {

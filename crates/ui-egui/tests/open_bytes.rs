@@ -2,8 +2,10 @@
 //! and files dropped on the page, #55).
 
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::exchange::set_pdf_import;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
-use cadcraft_engine::doc::Drawing;
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Space};
+use cadcraft_engine::geom::Vec3;
 use cadcraft_ui_egui::{CadApp, Services};
 
 #[test]
@@ -20,7 +22,7 @@ fn open_bytes_opens_the_named_drawing_and_reports_failures() {
     app.open_bytes("Bracket.dwg", b"0\nSECTION\n2\nHEADER\n");
     assert_eq!(app.session.docs.len(), 1);
     assert_eq!(app.session.state().map(|s| s.title.clone()).ok().as_deref(), Some("Bracket.dwg"));
-    assert!(!app.ui.start_tab && app.canvas.zoom_pending, "shown and zoomed like a drawing opened from a path");
+    assert!(!app.ui.start_tab && app.session.state().unwrap().first_frame_fit_pending(), "shown and zoomed like a drawing opened from a path");
 
     // A file the reader rejects: nothing opens; the error reaches the command line and status bar.
     app.open_bytes("junk.dxf", b"junk");
@@ -112,4 +114,49 @@ fn a_background_open_that_fails_is_recorded_once() {
     assert!(app.session.docs.is_empty());
     assert!(app.take_open_error().is_some(), "the failed read is recorded");
     assert_eq!(app.take_open_error(), None, "and read once");
+}
+
+/// A drawing the page embedding the app sent has a file there: Save writes it again, without the
+/// file dialog a drawing with no file gets (#2292).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn save_writes_a_host_drawing_under_the_name_it_came_with() {
+    set_io(IoHooks {
+        read: |b, _| if b.starts_with(b"0\nSECTION\n") { Ok(Drawing::new_imperial()) } else { Err("not a drawing".into()) },
+        write: |_, _| Ok(Vec::new()),
+        plot: None,
+    });
+    let dir = std::env::temp_dir().join(format!("cadcraft-host-save-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Plan.dxf");
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    let pick = move |_: &str| {
+        count.set(count.get() + 1);
+        None
+    };
+    let mut app = CadApp::new(Session::empty(), Services { pick_save: Some(Box::new(pick)), ..Services::default() });
+
+    app.open_host_bytes(&file.to_string_lossy(), b"0\nSECTION\n2\nHEADER\n");
+    app.run("qsave", serde_json::Value::Null).unwrap();
+    let written = file.exists();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(written, "saved under the name it came with");
+    assert_eq!(asked.get(), 0);
+
+    // A PDF is imported, whatever its name: Save must not write a drawing over it.
+    set_pdf_import(|_, _| {
+        let mut d = Drawing::new_metric();
+        let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) });
+        d.add(&Space::Model, Common::default(), line).map_err(|e| e.to_string())?;
+        Ok((d, 1))
+    });
+    app.open_host_bytes("sheet.dxf", b"%PDF-1.7\n");
+    assert_eq!(app.session.docs.len(), 2);
+    assert_eq!(app.session.state().unwrap().path, None);
+
+    // One picked or dropped in the app has no file there: Save asks for a name.
+    app.open_bytes("Picked.dxf", b"0\nSECTION\n2\nHEADER\n");
+    app.run("qsave", serde_json::Value::Null).unwrap();
+    assert_eq!(asked.get(), 1);
 }
