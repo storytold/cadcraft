@@ -1718,8 +1718,10 @@ fn place(s: &mut Session, p: &Value, draft: Option<&Block>, interactive: bool) -
     let look = Look::of_block(d, block, defs);
     let field = area_field(&look, block, defs, str_param(p, "areaTag")).map_err(|e| refuse(&e))?;
     let at = at.or_else(|| room.centroid()).unwrap_or(Vec2::ZERO);
+    // The block's units to this drawing's, as INSERT and the preview convert them.
+    let sized = scale * super::insert_file::units_factor(block, d);
     let mut ins =
-        new_reference(block, at, scale, f64_or(p, "rotation", 0.0).to_radians(), None, &|_, ad| attedit::value_for(&values, &ad.tag), Grid::ONE);
+        new_reference(block, at, sized, f64_or(p, "rotation", 0.0).to_radians(), None, &|_, ad| attedit::value_for(&values, &ad.tag), Grid::ONE);
     ins.block.clone_from(&name);
     // The values of its other attributes can name the unit.
     let read = match reading(d, &look, &ins, &field, asked, room.area().abs(), None) {
