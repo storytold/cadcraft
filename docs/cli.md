@@ -9,6 +9,10 @@ reference for every subcommand, flag and value; this page doesn't repeat them. E
 [README](../README.md#drive-it-from-agents-mcp-and-the-cli), MCP setup in [mcp.md](mcp.md),
 scripts and the JSON command forms in [customization.md](customization.md).
 
+Use `cadcraft-cli run plan.dxf --cmd 'dimaudit {"tolerance":1}'` to
+[check dimension text](control-protocol.md#check-dimension-text) before issuing a drawing.
+The JSON report separates numeric differences from notes and other text to review.
+
 ## Conventions
 
 | | |

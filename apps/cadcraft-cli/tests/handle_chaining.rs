@@ -420,6 +420,12 @@ fn audit_keeps_last() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn dimaudit_keeps_last() {
+    let setup = [r#"dimlinear {"p1":[0,0],"p2":[10,0],"at":[0,5],"text":"11"}"#];
+    assert_report_keeps_last(&setup, |_| "dimaudit {}".to_string());
+}
+
 /// `drawing.inspect` lists the selection, and the drawing's first objects on request (#5062).
 #[test]
 fn drawing_inspect_keeps_last() {

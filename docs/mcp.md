@@ -149,6 +149,7 @@ sandbox as well if other programs can change these folders.
 |---|---|
 | `command_line {text}` | Type at the command line exactly like a person: `line 0,0 @10,0 @0,5 c`, `circle 5,2 1`, `offset 0.5`, `zoom e`. Spaces act as Enter; empty text is Enter. Returns the new prompt, keywords and output. |
 | `script {text}` | A multi-line script (like `.scr` files). |
+| `audit_dimensions {tolerance?, angleTolerance?, layers?, layout?, checkAssociativity?, checkChains?, limit?, offset?}` | [Check dimension text](control-protocol.md#check-dimension-text) against geometry. Returns differences and notes separately, with layout, layer and handle for each finding. The optional checks list unattached dimensions and inconsistent chain totals. |
 | `execute {command, params}` | Any command with JSON parameters, never a dialog. `list_commands` shows ids and parameter docs. |
 | `list_commands {filter?}` | The command catalog; `filter` matches part of a command's id, label or an alias. |
 | `inspect_drawing {entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}` | The default summary includes counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo labels, `skipped` and `readNotes`. `entities: true` adds up to `limit` entities (default 200) with handles and geometry. `layers: true`, `blocks: true`, … each add that full list. In a connected session both the CLI and the window must support the requested inspection flags. |

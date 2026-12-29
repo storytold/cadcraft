@@ -34,7 +34,7 @@ use pen::Pen;
 
 pub use dim::{
     ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, TextColorRun, arrow, arrowhead, dimension_geometry, dimension_geometry_in,
-    dimension_geometry_with, format_linear_value,
+    dimension_geometry_with, format_linear_value, linear_dimension_label,
 };
 pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
 pub use hatch::{

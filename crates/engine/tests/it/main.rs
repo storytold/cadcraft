@@ -65,6 +65,7 @@ mod dash_block;
 mod dash_units;
 mod data_extraction;
 mod defpoints_never_plots;
+mod dim_audit;
 mod dim_baseline_spacing;
 mod dim_block_text_below;
 mod dim_block_text_layer_pick;

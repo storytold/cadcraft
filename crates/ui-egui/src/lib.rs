@@ -36,6 +36,7 @@ pub mod context_menu;
 pub mod control;
 pub mod credits;
 pub mod dialogs;
+mod dim_audit;
 pub mod docking;
 mod drawing_fonts;
 pub mod fault;
@@ -492,6 +493,7 @@ pub struct CadApp {
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
     rename_dlg: Option<renamedlg::State>,
+    dim_audit: Option<dim_audit::State>,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
     /// The Adjust Image window was asked for and its command still runs ([`imagedlg`]).
@@ -631,6 +633,7 @@ impl CadApp {
             alias_dlg: None,
             hatch_dlg: None,
             rename_dlg: None,
+            dim_audit: None,
             array_dlg: None,
             image_dlg: false,
             image_dlg_started: None,

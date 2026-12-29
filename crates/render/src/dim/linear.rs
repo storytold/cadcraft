@@ -1,5 +1,5 @@
 use super::text::linear_text;
-use super::{DimConfig, DimGeometry, DimKind, LineRole, Vec2, ext_line, readable, split_below};
+use super::{DimConfig, DimGeometry, DimKind, Dimension, LineRole, Vec2, ext_line, readable, split_below};
 use cadcraft_geom::{Line, line_line};
 
 struct LinearDimState {
@@ -153,24 +153,31 @@ pub(super) fn clear_placed_text(
     }
 }
 
+/// The projected length between the extension origins, before any oblique
+/// extension lines move their feet or the style scales the number.
+pub(super) fn measurement(d: &Dimension) -> (Vec2, f64) {
+    let span = d.p14.xy() - d.p13.xy();
+    let direction = match d.kind {
+        DimKind::Linear { rotation } => Vec2::from_angle(rotation),
+        _ => span.normalized(),
+    };
+    let direction = if direction == Vec2::ZERO || !direction.is_finite() { Vec2::X } else { direction };
+    (direction, span.dot(direction).abs())
+}
+
 fn prepare_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_mid: Vec2) -> LinearDimState {
     let d = config.dimension;
     let st = config.style;
     let p1 = d.p13.xy();
     let p2 = d.p14.xy();
     let on = d.defpt.xy();
-    let direction = match d.kind {
-        DimKind::Linear { rotation } => Vec2::from_angle(rotation),
-        _ => (p2 - p1).normalized(),
-    };
-    let direction = if direction == Vec2::ZERO || !direction.is_finite() { Vec2::X } else { direction };
+    let (direction, raw_measurement) = measurement(d);
     let oblique = d.marks.oblique.map(Vec2::from_angle).filter(|axis| axis.is_finite() && axis.cross(direction).abs() > 1e-6);
     let foot = |point: Vec2| match oblique {
         Some(axis) => point + axis * ((on - point).cross(direction) / axis.cross(direction)),
         None => on + direction * (point - on).dot(direction),
     };
     let (f1, f2) = (foot(p1), foot(p2));
-    let raw_measurement = (p2 - p1).dot(direction).abs();
     g.mtext = linear_text(raw_measurement, d, st, "");
     g.measurement = raw_measurement;
     let measurement = f1.dist(f2);
