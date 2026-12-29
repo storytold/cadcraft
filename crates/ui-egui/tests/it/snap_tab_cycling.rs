@@ -52,6 +52,134 @@ fn tab_cycles_through_every_endpoint_under_the_aperture() {
     }
 }
 
+/// LINE from 0,0 with a TK run at 10,0, over a drawing with the line `a` to `b`, and `typed` after it.
+fn at_tk(a: [f64; 2], b: [f64; 2], osmode: u32, typed: &str) -> Harness<'static, CadApp> {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [a, b] })).unwrap();
+    s.execute("setvar", &json!({ "name": "OSMODE", "value": osmode })).unwrap();
+    s.execute("view.set", &json!({ "center": [15, 2], "height": 20 })).unwrap();
+    let mut app = CadApp::new(s, Services::default());
+    app.canvas.zoom_pending = false;
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.state_mut().session.cmdline(format!("line *0,0 tk *10,0 {typed}").trim_end()).unwrap();
+    h.run_steps(2);
+    h
+}
+
+fn click(h: &mut Harness<'_, CadApp>, pos: Pos2) {
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+}
+
+/// `END` typed at TK's "Next point": the marker is on the endpoint, and the cursor where the click
+/// carries the run, on the axis through its last point.
+#[test]
+fn a_typed_snap_at_tk_keeps_the_cursor_on_the_run() {
+    let mut h = at_tk([20.0, 5.0], [30.0, 9.0], 0, "end");
+    hover(&mut h, Vec2::new(20.02, 5.02));
+    let canvas = &h.state().canvas;
+    assert!(canvas.snap.is_some_and(|s| s.point.near(Vec2::new(20.0, 5.0), 1e-9)), "{:?}", canvas.snap);
+    assert!(canvas.cursor.is_some_and(|c| c.near(Vec2::new(20.0, 0.0), 1e-9)), "{:?}", canvas.cursor);
+}
+
+/// A click with nothing to snap to asks again, though the run passes an endpoint beside it; so it
+/// does where a running snap (Nearest) finds something else there.
+#[test]
+fn a_typed_snap_that_misses_at_tk_takes_no_other_point() {
+    for (top, osmode) in [(0.0, 0), (0.0, mode::NEA), (9.0, mode::NEA)] {
+        // The second line runs through the click, so Nearest finds it and Endpoint doesn't.
+        let mut h = at_tk([17.0, 0.0], [17.0, -5.0], osmode, "");
+        if top > 0.0 {
+            h.state_mut().session.cancel();
+            h.state_mut().session.execute("line", &json!({ "points": [[14, 5], [20, 5]] })).unwrap();
+            h.state_mut().session.cmdline("line *0,0 tk *10,0").unwrap();
+        }
+        h.state_mut().session.cmdline("end").unwrap();
+        let pos = hover(&mut h, Vec2::new(17.0, 5.0));
+        assert!(h.state().canvas.snap.is_none());
+        click(&mut h, pos);
+        let s = &h.state().session;
+        assert!(s.last_point.near(Vec2::new(10.0, 0.0), 1e-9), "took {:?} (top {top}, OSMODE {osmode})", s.last_point);
+        assert!(s.current_prompt().is_some_and(|p| p.message.starts_with("Next point")), "TK asks again: {:?}", s.current_prompt());
+    }
+}
+
+/// A distance and an angle locked in Dynamic Input point off the run; the cursor shows where the
+/// click carries it.
+#[test]
+fn a_locked_value_at_tk_shows_the_cursor_where_the_click_goes() {
+    let mut h = at_tk([-20.0, -20.0], [-30.0, -20.0], 0, "");
+    h.state_mut().session.settings.dynmode = true;
+    let pos = hover(&mut h, Vec2::new(15.0, 3.0));
+    h.event(Event::Text("9<30".into()));
+    h.run_steps(2);
+    tab(&mut h);
+    assert!(h.state().cmd.second_locked());
+    let shown = h.state().canvas.cursor.unwrap();
+    click(&mut h, pos);
+    let got = h.state().session.last_point;
+    assert!(!got.near(Vec2::new(10.0, 0.0), 1e-3), "the click went in");
+    assert!(shown.near(got, 1e-9), "shown {shown:?}, clicked {got:?}");
+}
+
+/// With one value locked in Dynamic Input (a distance, an angle, an X), the other follows the
+/// pointer, and Enter ends where the cursor shows.
+#[test]
+fn enter_at_tk_with_one_value_locked_ends_where_the_cursor_shows() {
+    // `9<30`, Tab and the 9 erased leaves the angle locked alone.
+    for (typed, erase_distance) in [("9<", false), ("9<30", true), ("0,", false)] {
+        let mut h = at_tk([-20.0, -20.0], [-30.0, -20.0], 0, "");
+        h.state_mut().session.settings.dynmode = true;
+        hover(&mut h, Vec2::new(15.0, 3.0));
+        h.event(Event::Text(typed.into()));
+        h.run_steps(2);
+        if erase_distance {
+            tab(&mut h);
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(3);
+            assert_eq!(h.state().cmd.buffer, "<30");
+        }
+        let shown = h.state().canvas.cursor.unwrap();
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let got = h.state().session.last_point;
+        assert!(!got.near(Vec2::new(10.0, 0.0), 1e-3), "{typed}: the point went in");
+        assert!(shown.near(got, 1e-9), "{typed}: shown {shown:?}, entered {got:?}");
+    }
+}
+
+/// The point the pointer was at before TK held it on its run is for that run only: once Enter has
+/// ended TK, the pointer outside the drawing leaves the next entry completed from the cursor that
+/// stayed, on the run's axis.
+#[test]
+fn a_point_saved_at_tk_is_not_used_after_the_run_ends() {
+    let mut h = at_tk([-20.0, -20.0], [-30.0, -20.0], 0, "");
+    h.state_mut().session.settings.dynmode = true;
+    hover(&mut h, Vec2::new(15.0, 3.0));
+    h.event(Event::PointerGone);
+    h.run_steps(3);
+    assert!(h.state().canvas.cursor.is_none());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().session.tracking_run(Vec2::new(15.0, 3.0)).is_none(), "TK has ended");
+    assert!(h.state().session.last_point.near(Vec2::new(10.0, 0.0), 1e-9), "{:?}", h.state().session.last_point);
+    h.event(Event::Text("0,".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let got = h.state().session.last_point;
+    assert!(got.near(Vec2::new(10.0, 0.0), 1e-9), "entered {got:?}, not on the axis of the run");
+}
+
 /// Three endpoints near 10,0: 10,0 (the nearest to the cursor), 10.03,0 and 9.95,0. Endpoint is
 /// the only running snap, so every candidate is an endpoint.
 fn three_ends() -> Harness<'static, CadApp> {

@@ -277,6 +277,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         w.i(71, 0);
         h
     };
+    let current = d.dim_style(&d.header.str("DIMSTYLE", "Standard"));
     for s in &d.dim_styles {
         record_head(w, "DIMSTYLE", &th, "AcDbDimStyleTableRecord");
         w.s(2, &s.name);
@@ -335,13 +336,20 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         if s.annotative {
             annotative_xdata(w);
         }
-        if !newer.t.is_empty() {
+        let mut colors = v.as_object().map(dxf_ext::true_colors_xdata).unwrap_or_default();
+        if current.is_some_and(|c| std::ptr::eq(c, s)) {
+            colors.extend(dxf_ext::set_dim_colors_xdata(d, s));
+        }
+        if !newer.t.is_empty() || !colors.is_empty() {
             w.s(1001, dxf_ext::APP);
+        }
+        if !newer.t.is_empty() {
             w.s(1000, dxf_ext::DIMVARS_LIST);
             w.s(1002, "{");
             w.xdata(newer.t);
             w.s(1002, "}");
         }
+        w.xdata(colors);
     }
     w.s(0, "ENDTAB");
 }
@@ -1906,6 +1914,7 @@ pub(super) fn tags_kept_for(
     let image_frame = d.header.get("IMAGEFRAME").map(|value| value.as_i64().unwrap_or(1));
     cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
+    cx.edge_fit_counts = bridge || target >= Version::R2010;
     cx.linked_texts = crate::dxf_read::mtext_dxf::linked_texts(every.iter().copied());
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
     // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
@@ -2033,6 +2042,12 @@ pub(super) fn tags_kept_for(
 
     // BLOCK_RECORD
     let th = table_head(&mut w, "BLOCK_RECORD", 1 + ps_brs.len() + user_blocks.len() + dim_defs.len() + arrow_defs.len() + table_defs.len());
+    let array_records: HashMap<String, &str> = user_blocks
+        .iter()
+        .map(|(n, h, _)| (n, h))
+        .chain(dim_defs.iter().map(|(n, h, _)| (n, h)))
+        .map(|(n, h)| (n.to_ascii_uppercase(), h.as_str()))
+        .collect();
     let br_rec = |w: &mut W, h: &str, name: &str, layout: Option<&str>, blk: Option<&Block>| {
         w.s(0, "BLOCK_RECORD");
         w.s(5, h);
@@ -2067,7 +2082,7 @@ pub(super) fn tags_kept_for(
                 for item in &mut a2.replaced {
                     item.block = remap(&item.block);
                 }
-                w.xdata(dxf_ext::array_xdata(&a2));
+                w.xdata(dxf_ext::array_xdata(&a2, |n| array_records.get(&n.to_ascii_uppercase()).map(|h| h.to_string())));
             }
         }
     };
@@ -2350,12 +2365,13 @@ fn add_class_instance_counts(tags: &mut Vec<Tag>, target: Version) {
 fn mark_xrefs(tags: &mut [Tag], d: &Drawing, block_renames: &HashMap<String, String>) {
     // Overlays add bit 8. Keys are the names blocks are written under (after
     // any layout-collision rename), so the path lands on the renamed record,
-    // not on a layout holding the original name.
+    // not on a layout holding the original name, and as spelled there, so it does
+    // not land on a block whose name differs only in case (#5134).
     let xrefs: HashMap<String, (&str, i64)> = d
         .blocks
         .values()
         .filter_map(|b| {
-            let out = block_renames.get(&b.name.to_ascii_uppercase()).map(|n| n.to_ascii_uppercase()).unwrap_or_else(|| b.name.to_ascii_uppercase());
+            let out = block_renames.get(&b.name.to_ascii_uppercase()).cloned().unwrap_or_else(|| b.name.clone());
             Some((out, (b.xref_path.as_deref()?, if b.xref_overlay { 12 } else { 4 })))
         })
         .collect();
@@ -2367,7 +2383,7 @@ fn mark_xrefs(tags: &mut [Tag], d: &Drawing, block_renames: &HashMap<String, Str
     for t in tags.iter_mut() {
         match (t.code, block) {
             (0, _) => block = (t.str() == "BLOCK").then_some(None),
-            (2, Some(None)) => block = Some(xrefs.get(&t.str().to_ascii_uppercase()).copied()),
+            (2, Some(None)) => block = Some(xrefs.get(&t.str()).copied()),
             (70, Some(Some((_, flags)))) => *t = Tag::i(70, t.i64() | flags),
             (1, Some(Some((p, _)))) => *t = Tag::s(1, p),
             _ => {}

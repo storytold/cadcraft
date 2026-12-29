@@ -1,7 +1,7 @@
 //! MTEXT paragraph formatting and columns in the layout (#532): `\p` indents, tabs, lists,
 //! alignment, column flow and column breaks, and hostile codes.
 
-use cadcraft_fonts::{MTextColumnSpec, MTextLayout, MTextParams, layout_mtext_with};
+use cadcraft_fonts::{MTextColumnSpec, MTextLayout, MTextParams, layout_mtext_rows, layout_mtext_with};
 use cadcraft_geom::Vec2;
 
 fn lay(s: &str, width: f64, columns: Option<MTextColumnSpec>) -> MTextLayout {
@@ -193,5 +193,22 @@ fn hostile_paragraph_codes_do_not_panic() {
             1.0,
             Some(MTextColumnSpec { count: 1000, gutter: f64::NAN, height: f64::INFINITY, heights: vec![f64::NAN, -1.0], ..Default::default() }),
         );
+    }
+}
+
+/// The layout without geometry gives the rows, where they start and the boxes as the full one
+/// does, and shapes nothing, in both layouts (`\p` codes take the paragraph one).
+#[test]
+fn the_rows_layout_matches_the_full_one_without_geometry() {
+    for codes in ["", "\\pxqc;"] {
+        for (text, width, attach) in [("HHH HHH HHH HHH", 20.0, 5), ("HH\\PHHHH", 0.0, 9), ("  lead\\P\\S1/2; x", 6.0, 3)] {
+            let p = MTextParams { width, attach, rotation: 0.4, ..MTextParams::new(Vec2::new(3.0, 4.0), 1.5) };
+            let text = format!("{codes}{text}");
+            let (full, rows) = (layout_mtext_with(&text, &p), layout_mtext_rows(&text, &p));
+            assert_eq!(rows.lines, full.lines, "{text}");
+            assert_eq!(rows.line_starts, full.line_starts, "{text}");
+            assert_eq!((rows.cut_off, rows.bounds, rows.column_bounds), (full.cut_off, full.bounds, full.column_bounds), "{text}");
+            assert!(!full.strokes.is_empty() && rows.strokes.is_empty() && rows.pieces.is_empty() && !rows.truncated, "{text}");
+        }
     }
 }

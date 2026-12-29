@@ -19,6 +19,7 @@ use craft_dxf::{Tag, Version};
 use crate::dxf_ext::{self, DimVal, K};
 
 mod assoc;
+mod block_names;
 mod blocks;
 mod common;
 #[cfg(test)]
@@ -299,13 +300,17 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 
 /// The R2000 DXF the DWG bridge converts to a `dwg` version DWG: its entity types are the DWG
 /// version's (MULTILEADER from 2007), and its linetypes have at most
-/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements. Before 2007 the texts of extended data fit it too.
+/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements, and no two of its blocks have names that differ only
+/// in case ([`block_names`]). Before 2007 the texts of extended data fit it too.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
+    let renamed = block_names::apart(d);
+    let d = renamed.as_ref().unwrap_or(d);
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     if dwg < Version::R2007 {
         cut_long_xdata(&mut tags, &code_page(d, Version::R2000));
     }
     bridge_markers(&mut tags);
+    crate::dxf_table::table_json_to_bridge(&mut tags, dwg);
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
@@ -316,13 +321,16 @@ const DWG_MAX_XDATA_TEXT: usize = 255;
 
 /// Cut the extended data texts of `tags` that take more than [`DWG_MAX_XDATA_TEXT`] bytes in
 /// `code_page` (seven for a character it lacks), between characters. For each, what it belongs to:
-/// the object, by its name or handle, and the application.
+/// the object, by its name or handle, and the application. The tables' JSON is left alone, as
+/// [`crate::dxf_table::table_json_to_bridge`] splits it to fit.
 fn cut_long_xdata(tags: &mut [Tag], code_page: &str) -> Vec<String> {
     let len = |text: &str| craft_dxf::write_ascii_in_page(&[Tag::s(1000, text)], code_page).len();
     let empty = len("");
     let mut cut = Vec::new();
+    let mut is_json = crate::dxf_table::is_table_json();
     let (mut kind, mut name, mut handle, mut app) = (String::new(), None, None, None);
     for tag in tags {
+        let json = is_json(tag);
         match tag.code {
             0 => (kind, name, handle, app) = (tag.str().trim().to_string(), None, None, None),
             // An XRECORD has groups from 1000 too, without an application and with a longer limit.
@@ -337,7 +345,7 @@ fn cut_long_xdata(tags: &mut [Tag], code_page: &str) -> Vec<String> {
             }
             _ => {}
         }
-        let Some(app) = app.as_deref().filter(|_| tag.code == 1000) else { continue };
+        let Some(app) = app.as_deref().filter(|_| tag.code == 1000 && !json) else { continue };
         let craft_dxf::Value::Str(text) = &mut tag.value else { continue };
         // A character takes at most two escapes of seven bytes, so most texts need no measuring.
         if text.len() * 14 <= DWG_MAX_XDATA_TEXT || len(text) - empty <= DWG_MAX_XDATA_TEXT {
@@ -422,25 +430,35 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
     fixed
 }
 
-/// What a DWG of `version` keeps of `d` only in part, as notes for the user: one counting the
-/// linetypes with more dash elements than a DWG counts, which it saves with their first
-/// [`DWG_MAX_LINETYPE_ELEMENTS`], and before 2007 one naming the extended data texts cut to what
-/// the file can hold. Empty when the DWG keeps them all whole.
+/// What a DWG of `version` keeps of `d` otherwise than `d` has it, as notes for the user: one on the
+/// blocks it saves under another name ([`block_names`]), one counting the linetypes with more dash
+/// elements than a DWG counts, which it saves with their first [`DWG_MAX_LINETYPE_ELEMENTS`],
+/// before 2007 one naming the extended data texts cut to what the file can hold, and one naming the
+/// tables whose formulas and styles it leaves out. Empty when the DWG keeps them all whole.
 pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
+    block_names::note(d).into_iter().chain(cut_data_notes(d, version)).collect()
+}
+
+/// The notes of [`dwg_notes`] on the linetypes, extended data texts and tables a DWG of `version` cuts.
+fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
     let max = DWG_MAX_LINETYPE_ELEMENTS;
     let short_texts = version < Version::R2007;
-    if !short_texts && d.linetypes.iter().all(|l| l.pattern.len() <= max) {
+    let long_linetypes = d.linetypes.iter().any(|l| l.pattern.len() > max);
+    let large_tables = crate::dxf_raw::all_entities(d).any(|e| matches!(&e.kind, EntityKind::Table(t) if crate::dxf_table::may_exceed_dwg(t)));
+    if !short_texts && !long_linetypes && !large_tables {
         return Vec::new();
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
-    // them) and what extended data, so it does the counting.
+    // them), what extended data and which tables, so it does the counting.
     let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+    // In the order of [`dwg_bridge`].
+    let texts = if short_texts { cut_long_xdata(&mut tags, &code_page(d, Version::R2000)) } else { Vec::new() };
+    crate::dxf_table::table_json_to_bridge(&mut tags, version);
     let mut notes = match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
         n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
     };
-    let texts = if short_texts { cut_long_xdata(&mut tags, &code_page(d, Version::R2000)) } else { Vec::new() };
     if !texts.is_empty() {
         // The names come from the file; a control character in one would reach the terminal.
         let named = texts.iter().take(NAMED_CUTS).map(String::as_str).collect::<Vec<_>>().join("; ").replace(char::is_control, "");
@@ -452,8 +470,23 @@ pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
             "DWG: shortened in the file, as a DWG before 2007 holds at most {DWG_MAX_XDATA_TEXT} bytes of each: {named}{more}. Save the drawing as 2007 or later to keep them whole."
         ));
     }
+    let tables = if large_tables { crate::dxf_table::tables_exceeding_dwg(&tags, version, &code_page(d, Version::R2000)) } else { Vec::new() };
+    if !tables.is_empty() {
+        let named = tables.iter().take(NAMED_TABLES).map(String::as_str).collect::<Vec<_>>().join(", ");
+        let more = match tables.len().saturating_sub(NAMED_TABLES) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        notes.push(format!(
+            "DWG: the formulas, the row and cell styles and the other CADCraft settings of these tables were not saved, as they take more than the {} bytes a DWG holds for one object (tables by handle): {named}{more}. Save the drawing as DXF to keep them.",
+            crate::dxf_table::DWG_MAX_XDATA
+        ));
+    }
     notes
 }
+
+/// Most tables a note names; the rest are counted.
+const NAMED_TABLES: usize = 5;
 
 /// Proxy type names and lookup-parameter subclass names must match the bridge reader's spelling.
 /// Ordinary DXF output retains source spellings.
@@ -499,7 +532,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
         reactors: HashMap::new(),
         xdicts: HashMap::new(),
     };
-    let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
+    let cx = Ctx { target: Version::R2018, legacy_columns: true, edge_fit_counts: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));
     entity(&mut w, d, e, "0", paper, &cx);
     let mut tags = w.t.into_iter();

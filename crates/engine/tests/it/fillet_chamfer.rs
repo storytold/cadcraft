@@ -77,6 +77,110 @@ fn remembered_lengths_are_shown_in_the_drawings_units() {
 }
 
 #[test]
+fn corner_preview_follows_the_picked_side_and_matches_the_second_click() {
+    for command in ["FILLET R 1", "CHAMFER D 2 1", "CHAMFER A 1 45"] {
+        let mut s = corner(false);
+        s.script(&format!("{command} 10,5\n")).unwrap();
+        let before = s.state().unwrap().doc.clone();
+        let selected = s.state().unwrap().selection.clone();
+        let depth = s.state().unwrap().undo.len();
+
+        // The second line crosses the first at (10, 0). Moving across that point
+        // changes which side of the horizontal line the new corner joins.
+        let left = s.preview(Vec2::new(5.0, 0.0));
+        let right = s.preview(Vec2::new(11.5, 0.0));
+        let connects = |k: &EntityKind, side: f64| match k {
+            EntityKind::Arc(a) => (a.center.x - 10.0) * side > 0.0 && a.center.y > 0.0,
+            EntityKind::Line(l) => (l.b.x - l.a.x) * side > 0.0 && l.a.y > l.b.y,
+            _ => false,
+        };
+        assert!(left.iter().any(|e| connects(&e.kind, -1.0)), "{command}");
+        assert!(right.iter().any(|e| connects(&e.kind, 1.0)), "{command}");
+        assert!(s.preview(Vec2::new(40.0, 40.0)).is_empty());
+        assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc));
+        assert_eq!(s.state().unwrap().selection, selected);
+        assert_eq!(s.state().unwrap().undo.len(), depth);
+
+        s.cmdline("11.5,0").unwrap();
+        assert!(s.running.is_none());
+        let drawn = &s.doc().unwrap().model;
+        assert_eq!(right.len(), drawn.len());
+        assert!(right.iter().all(|e| drawn.iter().any(|after| after.kind == e.kind)), "{command}");
+        assert!(s.preview(Vec2::new(5.0, 0.0)).is_empty());
+    }
+}
+
+#[test]
+fn corner_preview_respects_no_trim_and_stops_for_options_or_cancel() {
+    let mut s = corner(false);
+    let original = lines(&s);
+    let pos = Vec2::new(5.0, 0.0);
+    s.script("FILLET T N R 1\n").unwrap();
+    assert!(s.preview(pos).is_empty(), "still choosing the first object");
+    s.cmdline("10,5").unwrap();
+    let preview = s.preview(pos);
+    assert_eq!(preview.len(), 1);
+    assert!(matches!(preview[0].kind, EntityKind::Arc(_)));
+    s.cmdline("R").unwrap();
+    assert!(s.preview(pos).is_empty(), "the cursor is not a second pick at the radius prompt");
+    s.cmdline("2").unwrap();
+    let next = s.preview(pos);
+    assert!(matches!(&next[0].kind, EntityKind::Arc(a) if r(a.radius) == 2.0));
+    s.cancel();
+    assert!(s.preview(pos).is_empty());
+    assert_eq!(lines(&s), original);
+    assert_eq!(arcs(&s), 0);
+}
+
+#[test]
+fn corner_preview_clears_between_multiple_picks_and_rejects_parallel_chamfers() {
+    let mut s = corner(true);
+    s.script("CHAMFER T N D 1 1 M 5,0\n").unwrap();
+    let second = Vec2::new(10.0, 5.0);
+    assert!(s.preview(Vec2::new(5.0, 10.0)).is_empty());
+    assert!(s.preview(Vec2::new(6.0, 0.0)).is_empty());
+    let lower = s.preview(second);
+    assert!(matches!(lower.as_slice(), [e] if matches!(&e.kind, EntityKind::Line(l) if l.b.y == 1.0)));
+    s.cmdline("10,5").unwrap();
+    assert!(s.running.is_some());
+    assert!(s.preview(second).is_empty());
+    s.cmdline("5,10").unwrap();
+    let upper = s.preview(second);
+    assert!(matches!(upper.as_slice(), [e] if matches!(&e.kind, EntityKind::Line(l) if l.b.y == 9.0)));
+}
+
+#[test]
+fn corner_preview_of_parallel_paper_lines_uses_their_gap_and_ignores_model_picks() {
+    let mut s = corner(true);
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.script("LINE 0,0 10,0\n\nLINE 0,4 8,4\n\nFILLET R 1 9,0\n").unwrap();
+    assert!(s.preview(Vec2::new(10.0, 10.0)).is_empty());
+    let preview = s.preview(Vec2::new(7.0, 4.0));
+    assert!(preview.iter().any(|e| matches!(&e.kind, EntityKind::Arc(a) if r(a.radius) == 2.0)));
+    s.cmdline("7,4").unwrap();
+    let sheet = s.doc().unwrap().layout("Layout1").unwrap();
+    assert!(preview.iter().all(|e| sheet.entities.iter().any(|actual| actual.kind == e.kind)));
+    assert_eq!(arcs(&s), 0);
+}
+
+#[test]
+fn corner_preview_can_join_two_segments_of_one_polyline_but_not_on_a_locked_layer() {
+    let mut s = Session::new();
+    s.cmdline("PLINE 0,0 10,0 10,10").unwrap();
+    s.cmdline("").unwrap();
+    s.script("FILLET R 2 5,0\n").unwrap();
+    let pos = Vec2::new(10.0, 5.0);
+    let preview = s.preview(pos);
+    let [e] = preview.as_slice() else { panic!("expected a single rounded polyline") };
+    assert!(matches!(&e.kind, EntityKind::LwPolyline(pl) if pl.vertices.iter().any(|v| v.bulge != 0.0)));
+    s.doc_mut().unwrap().layer_mut("0").unwrap().locked = true;
+    assert!(s.preview(pos).is_empty());
+    s.doc_mut().unwrap().layer_mut("0").unwrap().locked = false;
+    s.cmdline("10,5").unwrap();
+    assert_eq!(e.kind, EntityKind::LwPolyline(only_polyline(&s)));
+}
+
+#[test]
 fn fillet_no_trim_keeps_the_lines() {
     let mut s = corner(false);
     s.script("FILLET T N R 1 5,0 10,5\n").unwrap();
@@ -280,6 +384,30 @@ fn fillet_polyline_keeps_an_arc_that_is_no_corner() {
             s.execute("fillet", &json!({"handle": h, "polyline": true, "radius": radius})).unwrap();
             assert_eq!(only_polyline(&s), before, "{script} radius {radius}");
         }
+    }
+}
+
+#[test]
+fn corner_preview_of_a_mirrored_polyline_keeps_its_world_elevation() {
+    for (command, trim) in [("FILLET T N R 2", false), ("CHAMFER T N D 2 2", false), ("FILLET R 2", true), ("CHAMFER D 2 2", true)] {
+        let mut s = Session::new();
+        let vertices = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 5.0, plinegen: false };
+        let h = s.add_entity(EntityKind::LwPolyline(pl)).unwrap();
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion = Vec3::new(0.0, 0.0, -1.0)).unwrap();
+        s.script(&format!("{command} 5,0\n")).unwrap();
+        let preview = s.preview(Vec2::new(10.0, 5.0));
+        let [corner] = preview.as_slice() else { panic!("expected one preview for {command}") };
+        s.cmdline("10,5").unwrap();
+        let actual = s.doc().unwrap().model.last().unwrap();
+        match (&actual.kind, trim) {
+            (EntityKind::Arc(a), false) => assert_eq!(a.center.z, -5.0),
+            (EntityKind::Line(l), false) => assert_eq!((l.a.z, l.b.z), (-5.0, -5.0)),
+            (EntityKind::LwPolyline(pl), true) => assert_eq!(pl.elevation * actual.common.extrusion.z, -5.0),
+            _ => panic!("missing corner for {command}"),
+        }
+        assert_eq!(corner.kind, actual.kind, "{command}");
+        assert_eq!(corner.common.extrusion, actual.common.extrusion, "{command}");
     }
 }
 
