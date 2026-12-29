@@ -150,6 +150,18 @@ fn text_placed_at_the_prompt_reads_along_the_current_ucs() {
 }
 
 #[test]
+fn text_placed_at_a_point_with_a_height_is_at_that_height() {
+    let mut s = Session::new();
+    for kind in [PasteAs::Text, PasteAs::MText] {
+        s.start_paste_special(kind, "a note", &[]).unwrap();
+        s.cmdline("1,2,30").unwrap();
+    }
+    let made = kinds(&s);
+    let [EntityKind::Text(line), EntityKind::MText(all)] = made.as_slice() else { panic!("{made:?}") };
+    assert_eq!((line.insert.z, all.insert.z), (30.0, 30.0));
+}
+
+#[test]
 fn a_script_chooses_by_keyword() {
     let mut s = copied();
     s.cmdline("PASTESPEC").unwrap();

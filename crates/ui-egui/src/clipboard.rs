@@ -220,10 +220,11 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     out.push(ShortcutAction::PasteImage(png));
                     continue;
                 }
-                // Paste Special offers all there is: this text, a picture beside it, and the objects this window holds.
-                if held.as_ref().is_some_and(|p| p.id == crate::paste_special::COMMAND) && !drawing_payload {
+                // Paste Special offers all there is: this text, unless it is how drawing objects travel, a picture beside
+                // it, and the objects this window holds.
+                if held.as_ref().is_some_and(|p| p.id == crate::paste_special::COMMAND) {
                     let picture = picture_beside_text(app);
-                    crate::paste_special::open(app, text, picture);
+                    crate::paste_special::open(app, if drawing_payload { String::new() } else { text }, picture);
                     continue;
                 }
                 // A paste asked for from a menu or the command line is the command that was held.

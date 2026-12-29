@@ -103,6 +103,62 @@ fn a_held_arrow_key_goes_through_every_row() {
     assert!(focused(&h, "Single Line Text"), "it stops at the last row");
 }
 
+fn press(key: Key) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+}
+
+#[test]
+fn enter_right_after_an_arrow_key_takes_the_row_the_arrow_went_to() {
+    // From the middle row, up and down.
+    for (arrow, up) in [(Key::ArrowUp, true), (Key::ArrowDown, false)] {
+        let mut h = harness();
+        open(&mut h, Event::Paste("a\tb".into()));
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        for key in [arrow, Key::Enter] {
+            h.input_mut().events.push(press(key));
+            h.step();
+        }
+        h.run_steps(2);
+        h.state_mut().session.input(Input::Point(Vec2::new(5.0, 5.0))).unwrap();
+        let ok = if up { matches!(made(&h).as_slice(), [EntityKind::Table(_)]) } else { matches!(made(&h).as_slice(), [EntityKind::Text(_)]) };
+        assert!(ok, "{arrow:?}: {:?}", made(&h));
+    }
+}
+
+/// Enter in the very frame the window opens in is the window's, not the command line's too.
+#[test]
+fn enter_as_the_window_opens_does_not_run_what_is_typed_on_the_command_line() {
+    let mut h = harness();
+    menus::activate(h.state_mut(), "pastespec");
+    h.run_steps(2);
+    h.state_mut().cmd.buffer = "CIRCLE".into();
+    h.input_mut().events.extend([Event::Paste("a note".into()), press(Key::Enter)]);
+    h.step();
+    h.run_steps(3);
+    assert_ne!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("circle"));
+    assert!(!h.state().session.log.iter().any(|l| l.contains("CIRCLE")), "{:?}", h.state().session.log);
+}
+
+/// Another window's objects can come with a picture of them.
+#[test]
+fn objects_with_a_picture_beside_them_offer_both() {
+    let mut h = harness_with(Services { clipboard_picture: Some(Box::new(|| Some(picture()))), ..Services::default() });
+    let line = h.state().session.doc().unwrap().model.handles();
+    h.state_mut().run("copyclip", json!({ "handles": [line[0].hex()] })).unwrap();
+    let mut copied = None;
+    for _ in 0..5 {
+        h.step();
+        copied = copied.or_else(|| {
+            h.output().platform_output.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None })
+        });
+    }
+    open(&mut h, Event::Paste(copied.expect("the copy is on the system clipboard as text")));
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Drawing Objects").is_some());
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Picture").is_some());
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Multiline Text").is_none(), "the text is only how the objects travel");
+}
+
 #[test]
 fn enter_takes_the_row_the_tab_key_went_to() {
     let mut h = harness();

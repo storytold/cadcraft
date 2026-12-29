@@ -187,6 +187,7 @@ fn rows(ui: &mut egui::Ui, state: &mut State, enter: bool) -> bool {
     let mut accepted = false;
     let step = ui.input(|i| i32::from(i.key_pressed(Key::ArrowDown)) - i32::from(i.key_pressed(Key::ArrowUp)));
     let mut focused = None;
+    let moving = state.focus;
     for (i, row) in state.rows.iter().enumerate() {
         let r = ui.radio(state.chosen == i, label(row.kind));
         crate::control::record_widget(ui, &r, label(row.kind), "radio", Some(state.chosen == i));
@@ -199,7 +200,8 @@ fn rows(ui: &mut egui::Ui, state: &mut State, enter: bool) -> bool {
             state.focus = false;
             r.request_focus();
         }
-        if r.clicked() || (enter && r.has_focus()) {
+        // A row an arrow key left a moment ago can still have the keyboard: the choice has moved on.
+        if r.clicked() || (enter && !moving && r.has_focus()) {
             state.chosen = i;
         }
         accepted |= r.double_clicked();

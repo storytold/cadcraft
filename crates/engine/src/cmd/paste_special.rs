@@ -70,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .key("Cmd+Alt+V")
             .params(
                 "{as: table|mtext|text|image|objects|block|original, at?: [x,y]} with, for table, mtext and text, {text, height?}, for mtext {width?: 0 = no \
-                 wrapping}, for image {data: a PNG picture as base64, width?} (objects, block and original paste what COPYCLIP copied; in text only the %% codes of \
+                 wrapping}, for image {data: a PNG picture as base64, width?} (objects, block and original paste what COPYCLIP copied; in text only the codes of \
                  TEXT mean something; `text` makes one text per line) → {as, handle | handles}; {list: true, text?, data?} → {formats: [what it can be pasted as, the usual one first]}",
             )
             .enabled(has_doc)
@@ -249,7 +249,13 @@ impl PastedText {
 
     fn place(&self, s: &mut Session, at: Vec2) -> Result<Vec<cadcraft_doc::Handle>> {
         let z = s.point_z();
-        let made: Vec<_> = self.objects(s, &self.lines, at).into_iter().map(|k| s.add_entity(raised(k, z))).collect::<Result<_>>()?;
+        let mut objects = self.objects(s, &self.lines, at);
+        for k in &mut objects {
+            if let EntityKind::MText(t) = k {
+                t.insert.z = z;
+            }
+        }
+        let made: Vec<_> = objects.into_iter().map(|k| s.add_entity(raised(k, z))).collect::<Result<_>>()?;
         s.set_selection(made.clone());
         Ok(made)
     }
