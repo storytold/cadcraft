@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use cadcraft_geom::{Ellipse as GEllipse, Mat3, TAU, norm_angle};
+use cadcraft_geom::{Ellipse as GEllipse, Mat3, TAU, ccw_sweep, norm_angle};
 
 use super::{Entity, EntityKind, Handle, PolyVertex, Polyline, Result, Segment, Session, Value, Vec2, arc_at, json, line, lwpoly, targets, v3};
 use crate::cmd::blocks::purge::{leader_override_arrows, override_arrows};
@@ -376,6 +376,8 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
     let oblique = d.text_style(&t.style).map_or(0.0, |s| s.oblique);
     let mut common = e.common.clone();
     common.xdata.clear();
+    // The lines of a text are never dashed.
+    let lines = cadcraft_doc::Common { linetype: "Continuous".into(), ..common.clone() };
     let pieces: Vec<Entity> = letters
         .iter()
         .zip(&laid.letters)
@@ -419,14 +421,18 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
             };
             Entity { handle: Handle(0), common: common.clone(), kind }
         })
-        .chain(laid.rules.iter().map(|r| {
+        .chain(laid.rules.iter().filter_map(|r| {
             let (center, radius) = (t.center, r.radius);
-            let kind = if r.turn < TAU {
-                EntityKind::Arc(cadcraft_doc::Arc { center, radius, start: norm_angle(r.from), end: norm_angle(r.from + r.turn) })
-            } else {
+            let (start, end) = (norm_angle(r.from), norm_angle(r.from + r.turn));
+            let kind = if r.turn >= TAU {
                 EntityKind::Circle(cadcraft_doc::Circle { center, radius })
+            } else if ccw_sweep(start, end) < TAU {
+                EntityKind::Arc(cadcraft_doc::Arc { center, radius, start, end })
+            } else {
+                // Too short for the numbers of an arc, which would go all the way round.
+                return None;
             };
-            Entity { handle: Handle(0), common: common.clone(), kind }
+            Some(Entity { handle: Handle(0), common: lines.clone(), kind })
         }))
         .collect();
     (!pieces.is_empty()).then_some(pieces)

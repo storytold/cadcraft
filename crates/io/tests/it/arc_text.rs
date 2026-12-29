@@ -122,6 +122,15 @@ fn the_link_is_written_while_the_text_is_on_its_arc() {
         .unwrap();
         assert_eq!(again(&d), linked, "{sweep}");
     }
+    // The text takes the ends of its arc as they are, however short that is.
+    let end = |e: &mut cadcraft_doc::Entity| match &mut e.kind {
+        EntityKind::Arc(a) => a.end = a.start + 5e-13,
+        EntityKind::ArcText(t) => t.end = t.start + 5e-13,
+        _ => {}
+    };
+    d.modify_entity(h, end).unwrap();
+    d.modify_entity(Handle(0x2B), end).unwrap();
+    assert_eq!(again(&d), Some(Handle(0x2B)));
 }
 
 /// A text without a font of its own goes on following its style after a save.

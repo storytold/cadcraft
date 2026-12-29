@@ -129,8 +129,7 @@ impl ArcText {
 
     /// The arc's sweep: a full turn when both ends are one point.
     pub fn sweep(&self) -> f64 {
-        let s = ccw_sweep(self.start, self.end);
-        if s > 1e-12 { s } else { TAU }
+        ccw_sweep(self.start, self.end)
     }
 
     pub fn geom_arc(&self) -> GArc {

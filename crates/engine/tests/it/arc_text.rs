@@ -3,7 +3,8 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{ArcText, ArcTextAlign, Common, Drawing, EntityKind, Handle, Space};
-use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
+use cadcraft_engine::geom::{Bounds2, Line, Vec2, Vec3};
+use cadcraft_engine::render::Kind;
 use cadcraft_engine::select::{pick, select_window};
 use serde_json::{Value, json};
 
@@ -55,6 +56,24 @@ fn get(s: &Session, h: Handle) -> ArcText {
 fn drawn(s: &Session) -> Vec<Vec2> {
     let list = cadcraft_engine::render::build(s.doc().unwrap(), &Space::Model, &Default::default());
     list.prims.iter().flat_map(|p| list.points(p).to_vec()).collect()
+}
+
+/// Every straight piece drawn in model space: of the strokes, and of the edges of the fills.
+fn strokes(s: &Session) -> Vec<Line> {
+    let list = cadcraft_engine::render::build(s.doc().unwrap(), &Space::Model, &Default::default());
+    let line = |a: Vec2, b: Vec2| Line { a, b };
+    list.prims
+        .iter()
+        .flat_map(|p| {
+            let points = list.points(p);
+            match p.kind {
+                Kind::Tris | Kind::Mask => {
+                    points.chunks_exact(3).flat_map(|t| [line(t[0], t[1]), line(t[1], t[2]), line(t[2], t[0])]).collect::<Vec<_>>()
+                }
+                _ => points.windows(2).map(|w| line(w[0], w[1])).collect(),
+            }
+        })
+        .collect()
 }
 
 const TOP: Vec2 = Vec2 { x: 5.0, y: 27.0 };
@@ -204,7 +223,8 @@ fn exploded_letters_stay_where_they_were() {
     }
 }
 
-/// The lines under and over the letters run on along the arc from one letter to the next.
+/// The lines under and over the letters run on along the arc from one letter to the next, and stay
+/// whole on a dashed layer.
 #[test]
 fn exploded_text_keeps_its_lines_along_the_arc() {
     let font = |t: ArcText| ArcText { font: "txt.shx".into(), ..t };
@@ -213,17 +233,29 @@ fn exploded_text_keeps_its_lines_along_the_arc() {
     let round = ArcText { underline: true, end: 0.0, align: ArcTextAlign::Left, spacing: 40.0, ..text() };
     for (t, lines) in [(one.clone(), 1), (font(one), 1), (two, 2), (round, 1)] {
         let (mut s, h) = session(t.clone());
-        let before = drawn(&s);
+        s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+        s.execute("layer.set", &json!({ "name": "0", "linetype": "DASHED" })).unwrap();
+        let before = strokes(&s);
         s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
         let model = &s.doc().unwrap().model;
         let curves = model.iter().filter(|e| matches!(&e.kind, EntityKind::Arc(a) if a.center == t.center)).count()
             + model.iter().filter(|e| matches!(&e.kind, EntityKind::Circle(c) if c.center == t.center)).count();
         assert_eq!(curves, lines, "{}", t.value);
-        let after = drawn(&s);
-        // A tenth of a letter: the points of an arc are not at the same places.
-        let near = |p: &Vec2, all: &[Vec2]| all.windows(2).any(|w| (w[0].dist(*p) + w[1].dist(*p) - w[0].dist(w[1])) < 0.02);
-        assert!(before.iter().all(|p| near(p, &after)) && after.iter().all(|p| near(p, &before)), "{}", t.value);
+        let after = strokes(&s);
+        // The points of an arc are not at the same places before and after.
+        let on = |l: &Line, all: &[Line]| [l.a, l.a.lerp(l.b, 0.5), l.b].iter().all(|p| all.iter().any(|x| x.dist(*p) < 0.02));
+        assert!(before.iter().all(|l| on(l, &after)) && after.iter().all(|l| on(l, &before)), "{}", t.value);
     }
+}
+
+/// On an enormous arc the line under a letter is too short for the angles of an arc: it is left
+/// out, not made into the whole circle.
+#[test]
+fn a_line_too_short_for_an_arc_is_no_circle() {
+    let (mut s, h) = session(ArcText { radius: 1e16, underline: true, value: "A".into(), align: ArcTextAlign::Left, ..text() });
+    s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+    let kinds: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.type_name()).collect();
+    assert_eq!(kinds, ["Text"]);
 }
 
 /// A name that would end the MTEXT code it goes in can't add codes or text of its own.
