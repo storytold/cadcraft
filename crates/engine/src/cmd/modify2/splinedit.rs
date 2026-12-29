@@ -102,6 +102,8 @@ fn spline_close(sp: &Spline) -> Spline {
         // The open ends' tangents don't carry over: the closed curve takes its own where it closes.
         let opts = cadcraft_geom::FitOptions { start_tangent: None, end_tangent: None, ..sp.fit_opts };
         Spline::fit_with_end_derivatives(&sp.fit, true, opts)
+    } else if let Some(own) = close_keeping_knots(sp) {
+        own
     } else {
         let mut c = sp.control.clone();
         c.extend(sp.control.first().copied());
@@ -109,6 +111,21 @@ fn spline_close(sp: &Spline) -> Spline {
     };
     out.closed = true;
     out
+}
+
+/// A spline without fit points and with knots of its own (not the evenly spaced ones
+/// `Spline::from_control` makes, as at the joins of a chain of Béziers), closed without moving
+/// any of its curve: when its ends meet it is the same spline, else a straight piece from its end
+/// back to its start follows it. `None` for any other spline, which is rebuilt from its control
+/// points, and where the pieces cannot be joined (weights, knots that are not clamped).
+fn close_keeping_knots(sp: &Spline) -> Option<Spline> {
+    let own = sp.is_valid() && sp.weights.is_empty() && sp.knots != Spline::from_control(sp.control.clone(), sp.degree).knots;
+    if !own {
+        return None;
+    }
+    let (start, end) = (*sp.control.first()?, *sp.control.last()?);
+    let open = without_fit(sp.clone());
+    if start.near(end, 1e-9) { Some(open) } else { open.joined(&Spline::from_line(end, start, sp.degree)) }
 }
 
 fn spline_open(sp: &Spline) -> Spline {

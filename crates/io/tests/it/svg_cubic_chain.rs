@@ -10,10 +10,14 @@ fn bezier(p: &[Vec2], t: f64) -> Vec2 {
     p[0] * (u * u * u) + p[1] * (3.0 * u * u * t) + p[2] * (3.0 * u * t * t) + p[3] * (t * t * t)
 }
 
+/// A 100 mm square drawing with one path, whose user units are millimetres.
+fn svg_of(path: &str) -> String {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path d="{path}"/></svg>"#)
+}
+
 /// The splines of a 100 mm square drawing with one path, whose user units are millimetres.
 fn splines(path: &str) -> Vec<Spline> {
-    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path d="{path}"/></svg>"#);
-    let d = read(svg.as_bytes(), "a.svg").unwrap();
+    let d = read(svg_of(path).as_bytes(), "a.svg").unwrap();
     d.model
         .iter()
         .filter_map(|e| match &e.kind {
@@ -64,9 +68,23 @@ fn smooth_and_quadratic_commands_chain_the_same_way() {
 
 #[test]
 fn a_corner_between_cubics_and_one_cubic_alone_keep_their_shape() {
-    let found = splines("M 0 50 C 10 20 20 20 30 50 C 30 80 60 80 60 50 Z");
+    let path = "M 0 50 C 10 20 20 20 30 50 C 30 80 60 80 60 50 Z";
+    let found = splines(path);
     assert_eq!(found.len(), 1);
     follows(&found[0], &[(0.0, 50.0), (10.0, 20.0), (20.0, 20.0), (30.0, 50.0), (30.0, 80.0), (60.0, 80.0), (60.0, 50.0)]);
+    // The `Z` closes the path with a line from where the curves end back to where they start.
+    let d = read(svg_of(path).as_bytes(), "a.svg").unwrap();
+    let closing: Vec<_> = d
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::LwPolyline(p) => Some(p.vertices.iter().map(|v| v.p).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closing.len(), 1, "{closing:?}");
+    assert!(closing[0].first().is_some_and(|p| p.near(Vec2::new(60.0, 50.0), 1e-9)), "{closing:?}");
+    assert!(closing[0].last().is_some_and(|p| p.near(Vec2::new(0.0, 50.0), 1e-9)), "{closing:?}");
     let found = splines("M 0 50 C 10 20 20 20 30 50");
     follows(&found[0], &[(0.0, 50.0), (10.0, 20.0), (20.0, 20.0), (30.0, 50.0)]);
 }

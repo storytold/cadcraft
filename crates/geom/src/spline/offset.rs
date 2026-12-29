@@ -31,9 +31,60 @@ impl Spline {
     /// more than `tol`. The number of points has a limit: for a `tol` that would take more, the
     /// curve is as close as those points make it.
     ///
+    /// Where an open spline turns at a knot (the direction changes by more than a rounding error,
+    /// as at the joins of a chain of Béziers) it is cut there, each smooth piece is offset to
+    /// within half of `tol`, and the copies are joined where their ends are no more than `tol`
+    /// apart: the copy then follows the parallel curve within `tol` all along. A turn that leaves
+    /// a wider gap is a corner.
+    ///
     /// `None` where no smooth spline follows the parallel curve: this one has a corner or stops,
     /// or bends more sharply than `d` on that side, so that the parallel curve turns back. Also with more knots than a fit takes points.
     pub fn offset(&self, d: f64, tol: f64) -> Option<Spline> {
+        let (lo, hi) = self.domain();
+        if !(self.is_valid() && hi > lo && (hi - lo).is_finite() && d.is_finite() && tol > 0.0 && tol.is_finite()) {
+            return None;
+        }
+        let ts = self.span_knots(lo, hi)?;
+        let inner = ts.get(1..ts.len() - 1).unwrap_or(&[]);
+        let cuts: Vec<f64> = inner.iter().copied().filter(|t| self.turns(t - EPS * (hi - lo), *t)).collect();
+        if cuts.is_empty() || self.closed {
+            return self.offset_smooth(d, tol);
+        }
+        let bounds: Vec<f64> = std::iter::once(lo).chain(cuts).chain(std::iter::once(hi)).collect();
+        let mut copy: Option<Spline> = None;
+        for w in bounds.windows(2) {
+            let piece = self.sub_between(w[0], w[1])?.offset_smooth(d, tol / 2.0)?;
+            copy = Some(match copy {
+                None => piece,
+                Some(done) => {
+                    if done.control.last()?.dist(*piece.control.first()?) > tol {
+                        return None;
+                    }
+                    done.joined(&piece)?
+                }
+            });
+        }
+        copy
+    }
+
+    /// The knots inside the domain, without near repeats, ending with `hi`; `None` when there are
+    /// fewer than two or more than a fit takes points.
+    fn span_knots(&self, lo: f64, hi: f64) -> Option<Vec<f64>> {
+        let mut ts: Vec<f64> = self.knots.iter().copied().filter(|t| (lo..=hi).contains(t)).collect();
+        ts.dedup_by(|b, a| *b - *a <= EPS * (hi - lo));
+        // The last one kept may be a near repeat of the end.
+        *ts.last_mut()? = hi;
+        (ts.len() >= 2 && ts.len() <= MAX_INTERP_POINTS).then_some(ts)
+    }
+
+    /// Whether the direction at `b` is not that at `a`: it has jumped, rather than rounding error.
+    fn turns(&self, a: f64, b: f64) -> bool {
+        let [a, b] = [a, b].map(|t| self.derivative_unchecked(t).normalized());
+        a.dot(b) < 0.0 || a.cross(b).abs() > CORNER
+    }
+
+    /// [`Spline::offset`] of a spline that does not turn at any of its knots.
+    fn offset_smooth(&self, d: f64, tol: f64) -> Option<Spline> {
         let (lo, hi) = self.domain();
         if !(self.is_valid() && hi > lo && (hi - lo).is_finite() && d.is_finite() && tol > 0.0 && tol.is_finite()) {
             return None;
@@ -44,21 +95,11 @@ impl Spline {
             let p = self.eval_valid(t, lo, hi) + v.perp() * d;
             (v != Vec2::ZERO && p.is_finite()).then_some((p, v))
         };
-        let mut ts: Vec<f64> = self.knots.iter().copied().filter(|t| (lo..=hi).contains(t)).collect();
-        ts.dedup_by(|b, a| *b - *a <= EPS * (hi - lo));
-        // The last one kept may be a near repeat of the end.
-        *ts.last_mut()? = hi;
-        if ts.len() < 2 || ts.len() > MAX_INTERP_POINTS {
-            return None;
-        }
+        let mut ts = self.span_knots(lo, hi)?;
         // At a corner the direction jumps, and the parallel curve with it: at a knot, or where a
         // closed curve starts.
-        let turns = |a: f64, b: f64| {
-            let [a, b] = [a, b].map(|t| self.derivative_unchecked(t).normalized());
-            a.dot(b) < 0.0 || a.cross(b).abs() > CORNER
-        };
         let inner = ts.get(1..ts.len() - 1).unwrap_or(&[]);
-        if inner.iter().any(|t| turns(t - EPS * (hi - lo), *t)) || (self.closed && turns(hi, lo)) {
+        if inner.iter().any(|t| self.turns(t - EPS * (hi - lo), *t)) || (self.closed && self.turns(hi, lo)) {
             return None;
         }
         // Too few points to give a shape: an open curve starts with three, a closed one with four.

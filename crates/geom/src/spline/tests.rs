@@ -1081,6 +1081,46 @@ fn an_offset_spline_keeps_the_tolerance_with_few_points() {
     assert!(error < 0.05, "{error}");
 }
 
+/// A chain of cubics whose joins turn a little (a Bézier chain's triple knots) is cut at the
+/// joins, each piece offset and the copies joined: the copy follows the exact parallel curve,
+/// while a join that turns by a corner still has none.
+#[test]
+fn a_chain_with_slightly_turning_joins_has_an_offset() {
+    let v = Vec2::new;
+    let chain = |turn: f64| {
+        let mut control = vec![v(0.0, 0.0)];
+        for j in 0..20_u32 {
+            let (a, b) = (f64::from(j) * 30.0, f64::from(j + 1) * 30.0);
+            let (up, down) = (if j.is_multiple_of(2) { 0.4 } else { -0.4 }, if j.is_multiple_of(2) { -0.4 } else { 0.4 });
+            control.push(v(a, 0.0) + Vec2::from_angle(up + turn / 2.0) * 6.0);
+            control.push(v(b, 0.0) - Vec2::from_angle(down - turn / 2.0) * 6.0);
+            control.push(v(b, 0.0));
+        }
+        let mut s = Spline::from_control(control, 3);
+        s.knots = std::iter::once(0).chain((0..=20).flat_map(|k| [k; 3])).chain(std::iter::once(20)).map(f64::from).collect();
+        s
+    };
+    let s = chain(0.002);
+    assert!(s.is_valid());
+    for d in [1.0, -1.0] {
+        let copy = s.offset(d, 1e-2).unwrap_or_else(|| panic!("no offset by {d}"));
+        assert!(!copy.closed && copy.is_valid());
+        // Not at a join, where the exact parallel curve is two points a little apart.
+        let (lo, hi) = s.domain();
+        let drawn = copy.tessellate(1e-6);
+        let worst = (0..400)
+            .map(|i| {
+                let t = lo + (hi - lo) * (f64::from(i) + 0.5) / 400.0;
+                let p = s.eval(t) + s.derivative(t).normalized().perp() * d;
+                drawn.windows(2).map(|w| crate::Line::new(w[0], w[1]).dist(p)).fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 2e-2, "{worst} off, {d} from the chain");
+    }
+    // A join that turns by 0.3 leaves a gap of 0.3 at distance 1: a corner.
+    assert!(chain(0.3).offset(1.0, 1e-2).is_none());
+}
+
 #[test]
 fn a_spline_with_no_smooth_offset_has_none() {
     let v = Vec2::new;
