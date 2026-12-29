@@ -1,0 +1,192 @@
+//! IMAGEATTACH from the Insert menu or typed (#1702): the host's image picker asks for the file,
+//! then the command line asks where to put it. Cancelling the picker attaches nothing, and JSON
+//! calls never open it.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::set_image_decoder;
+use cadcraft_engine::doc::{EntityKind, Raster};
+use cadcraft_ui_egui::{CadApp, Services, menus};
+use serde_json::json;
+
+/// The app's own image decoder: it is set once for all the tests of this program.
+fn decoder() {
+    set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+}
+
+/// A PNG file of 4 x 2 pixels.
+fn png() -> Vec<u8> {
+    cadcraft_io::raster::encode_png(&Raster::new(4, 2, vec![255; 32]).unwrap()).unwrap()
+}
+
+/// An app whose image picker counts its calls and answers `answer`.
+fn app(answer: Option<String>) -> (CadApp, Rc<Cell<u32>>) {
+    decoder();
+    let picks = Rc::new(Cell::new(0));
+    let counted = picks.clone();
+    let services = Services {
+        pick_image: Some(Box::new(move || {
+            counted.set(counted.get() + 1);
+            answer.clone()
+        })),
+        ..Services::default()
+    };
+    (CadApp::new(Session::new(), services), picks)
+}
+
+/// Where the host shows its dialogs without waiting (macOS sheets, #1527), IMAGEATTACH asks for
+/// the image picker and starts once the answer arrives, in a later frame; a cancelled sheet
+/// starts nothing.
+#[test]
+fn a_deferred_image_picker_starts_the_command_when_it_answers() {
+    type Done = Box<dyn FnOnce(Option<String>) + Send>;
+    decoder();
+    let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-sheet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("photo.png");
+    std::fs::write(&file, png()).unwrap();
+    let asked: Rc<std::cell::RefCell<Vec<cadcraft_ui_egui::Pick>>> = Rc::default();
+    let answer: Rc<std::cell::RefCell<Option<Done>>> = Rc::default();
+    let (log, slot) = (asked.clone(), answer.clone());
+    let services = Services {
+        pick_image: Some(Box::new(|| None)),
+        start_pick: Some(Box::new(move |pick, done| {
+            log.borrow_mut().push(pick);
+            *slot.borrow_mut() = Some(done);
+        })),
+        ..Services::default()
+    };
+    let mut app = CadApp::new(Session::new(), services);
+    let ctx = egui::Context::default();
+
+    menus::activate(&mut app, "imageattach");
+    assert_eq!(asked.borrow().as_slice(), [cadcraft_ui_egui::Pick::Image]);
+    assert!(app.session.running.is_none(), "nothing starts before the answer");
+    (answer.borrow_mut().take().unwrap())(None);
+    app.logic(&ctx);
+    assert!(app.session.running.is_none(), "a cancelled sheet starts nothing");
+
+    menus::activate(&mut app, "imageattach");
+    (answer.borrow_mut().take().unwrap())(Some(file.to_string_lossy().into_owned()));
+    app.logic(&ctx);
+    let prompt = app.session.prompt_text();
+    assert!(prompt.contains("Specify insertion point"), "{prompt}");
+    app.session.cancel();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn images(app: &CadApp) -> usize {
+    app.session.doc().map_or(0, |d| d.model.iter().filter(|e| matches!(e.kind, EntityKind::Image(_))).count())
+}
+
+#[test]
+fn the_menu_picks_the_file_and_the_command_line_places_it() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-picker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("photo.png");
+    std::fs::write(&file, png()).unwrap();
+    let (mut app, picks) = app(Some(file.to_string_lossy().into_owned()));
+
+    menus::activate(&mut app, "imageattach");
+    assert_eq!(picks.get(), 1);
+    let prompt = app.session.prompt_text();
+    assert!(prompt.contains("Specify insertion point"), "{prompt}");
+    app.cmdline("2,3");
+    app.cmdline("8");
+    app.cmdline("0");
+    assert!(app.session.running.is_none());
+    assert_eq!(images(&app), 1);
+    let path = app.session.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i.path.clone()) } else { None });
+    assert_eq!(path.as_deref(), Some(file.to_string_lossy().as_ref()), "an unsaved drawing keeps the full path");
+
+    // Typed, it asks too.
+    app.cmdline("IAT");
+    assert_eq!(picks.get(), 2);
+    app.session.cancel();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancelling_the_picker_attaches_nothing_and_json_never_picks() {
+    let (mut app, picks) = app(None);
+    menus::activate(&mut app, "imageattach");
+    assert_eq!(picks.get(), 1);
+    assert!(app.session.running.is_none(), "no prompt is left waiting");
+    assert_eq!(images(&app), 0);
+
+    let r = app.run("imageattach", json!({ "path": "nowhere.png" }));
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(picks.get(), 1, "a JSON call runs the command as it is");
+}
+
+/// With no file system (the web) there is no name to ask for: IMAGEATTACH says what to do instead
+/// of leaving a prompt that could never read the file.
+#[test]
+fn without_a_file_system_it_says_what_to_do() {
+    let mut app = CadApp::new(Session::new(), Services { no_file_system: true, ..Services::default() });
+    menus::activate(&mut app, "imageattach");
+    assert!(app.session.running.is_none());
+    let log = &app.session.log;
+    assert!(log.iter().any(|l| l.contains("no file system")) && log.iter().any(|l| l.contains("`data`")), "{log:?}");
+    // Each line fits a narrow command history.
+    assert!(log.iter().filter(|l| l.contains("IMAGEATTACH") || l.contains("Attach the image")).all(|l| l.chars().count() <= 60), "{log:?}");
+}
+
+#[test]
+fn without_a_picker_the_command_line_asks_for_the_file() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    menus::activate(&mut app, "imageattach");
+    let prompt = app.session.prompt_text();
+    assert!(prompt.contains("Enter image file name"), "{prompt}");
+    app.session.cancel();
+}
+
+/// A picked file whose name starts with a space, beside another without it: the picked one is
+/// attached, though its name alone would be read without the space.
+#[test]
+fn a_picked_name_that_starts_with_a_space_is_not_taken_for_another_file() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-space-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let tall = cadcraft_io::raster::encode_png(&Raster::new(2, 6, vec![255; 48]).unwrap()).unwrap();
+    std::fs::write(dir.join("photo.png"), png()).unwrap();
+    std::fs::write(dir.join(" photo.png"), tall).unwrap();
+    let (mut app, _) = app(Some(dir.join(" photo.png").to_string_lossy().into_owned()));
+    app.session.state_mut().unwrap().path = Some(dir.join("plan.dxf").to_string_lossy().into_owned());
+    menus::activate(&mut app, "imageattach");
+    for _ in 0..3 {
+        app.session.input(cadcraft_engine::Input::Enter).unwrap();
+    }
+    let sizes: Vec<_> = app
+        .session
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some((i.size.x, i.size.y)) } else { None })
+        .collect();
+    assert_eq!(sizes, [(2.0, 6.0)], "{:?}", app.session.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A picked file whose name the drawing can't keep is refused, not taken for the file whose name is
+/// left without the space or the quotation mark.
+#[cfg(unix)]
+#[test]
+fn a_picked_name_that_a_drawing_cannot_keep_is_refused() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-imageattach-odd-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    for name in ["photo.png", "photo.png ", "photo.png\"", "sub/photo.png", "sub\\photo.png"] {
+        std::fs::write(dir.join(name), png()).unwrap();
+    }
+    for name in ["photo.png ", "photo.png\"", "sub\\photo.png"] {
+        let (mut app, picks) = app(Some(dir.join(name).to_string_lossy().into_owned()));
+        app.session.state_mut().unwrap().path = Some(dir.join("plan.dxf").to_string_lossy().into_owned());
+        menus::activate(&mut app, "imageattach");
+        assert_eq!(picks.get(), 1);
+        assert!(app.status.as_ref().is_some_and(|(why, _)| why.contains("file name")), "{name:?}: {:?}", app.status);
+        assert!(app.session.running.is_none(), "{name:?}: nothing is left waiting");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
