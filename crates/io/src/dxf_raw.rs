@@ -258,6 +258,81 @@ fn modelled_key(key: &str) -> bool {
     k.starts_with("CADCRAFT") || MODELLED_KEYS.contains(&k.as_str())
 }
 
+/// The block records, BLOCKs and ENDBLKs: each one's type, its block's name as written and its handle.
+fn block_handles<'r, 'a: 'r>(tables: &'r Recs<'a>, blocks: &'r Recs<'a>) -> impl Iterator<Item = (&'a str, String, String)> + 'r {
+    let mut block = String::new();
+    tables.iter().chain(blocks).filter_map(move |&(kind, _, t)| {
+        let name = match kind {
+            "BLOCK_RECORD" => val(t, 2)?,
+            "BLOCK" => {
+                block = val(t, 2).unwrap_or_default();
+                block.clone()
+            }
+            "ENDBLK" => block.clone(),
+            _ => return None,
+        };
+        Some((kind, name, head(t).handle?))
+    })
+}
+
+/// Under a key that blocks whose names differ only in case share: the block that each file handle in
+/// [`Foreign::targets`] was a record of.
+fn target_spellings(f: &Foreign, d: &Drawing, twins: &HashSet<String>, tables: &Recs, blocks: &Recs) -> BTreeMap<Handle, String> {
+    if twins.is_empty() {
+        return BTreeMap::new();
+    }
+    block_handles(tables, blocks)
+        .filter(|(_, name, _)| twins.contains(&up(name)) && d.blocks.contains_key(name))
+        .filter_map(|(_, name, h)| Some((handle(&h).filter(|h| f.targets.contains_key(h))?, name)))
+        .collect()
+}
+
+/// The (kind, name) of the blocks that get no kept data under the key they share: it came with
+/// another of them ([`Foreign::record_spellings`]).
+fn other_spellings<'d>(f: &Foreign, d: &'d Drawing) -> HashSet<(&'static str, &'d str)> {
+    let mut others = HashSet::new();
+    if f.record_spellings.is_empty() {
+        return others;
+    }
+    for name in d.blocks.keys() {
+        for kind in ["BLOCK_RECORD", "BLOCK"] {
+            let came_with = f.record_spellings.get(&(kind.to_string(), up(name)));
+            if came_with.is_some_and(|other| other != name && d.blocks.contains_key(other)) {
+                others.insert((kind, name.as_str()));
+            }
+        }
+    }
+    others
+}
+
+/// Point what refers to a shared key at the block it named: the role at the block with the data (the
+/// dictionary's owner among them), and each file handle whose block is known. Returns the latter,
+/// by file handle.
+fn point_at_spellings(f: &Foreign, tables: &Recs, blocks: &Recs, roles: &mut HashMap<ForeignKey, String>) -> HashMap<Handle, String> {
+    let mut spelled = HashMap::new();
+    if f.record_spellings.is_empty() && f.target_spellings.is_empty() {
+        return spelled;
+    }
+    let mut named: HashMap<(&str, String), String> = HashMap::new();
+    for (kind, name, h) in block_handles(tables, blocks) {
+        named.entry((kind, name)).or_insert(h);
+    }
+    for (key, name) in &f.record_spellings {
+        if let Some(h) = named.get(&(key.0.as_str(), name.clone())) {
+            roles.insert(key.clone(), h.clone());
+        }
+    }
+    for (h, name) in &f.target_spellings {
+        if let Some((kind, upper)) = f.targets.get(h)
+            && *upper == up(name)
+            && let Some(written) = named.get(&(kind.as_str(), name.clone()))
+        {
+            spelled.insert(*h, written.clone());
+        }
+    }
+    spelled
+}
+
 /// The roles of a file's handles (see [`ForeignKey`]): table records and tables by type and
 /// name, blocks by name, the named object dictionary, its entries, and their entries.
 fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> HashMap<String, ForeignKey> {
@@ -507,6 +582,34 @@ fn put_xdata(d: &mut Drawing, mut xdata: HashMap<Handle, Vec<RawTag>>) {
     }
 }
 
+/// Keep the extras of tables, table records and blocks. Returns the names, upper-cased, that several
+/// blocks have in different cases: they share their keys.
+fn keep_record_extras(
+    f: &mut Foreign,
+    d: &Drawing,
+    (tables, blocks): (&Recs, &Recs),
+    ids: &HashMap<String, ForeignKey>,
+    kept: &HashSet<String>,
+) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    let twins: HashSet<String> = d.blocks.keys().map(|n| up(n)).filter(|n| !seen.insert(n.clone())).collect();
+    // For such a key, the block that came with data for it; `None` once a second one did.
+    let mut came_with: BTreeMap<ForeignKey, Option<String>> = BTreeMap::new();
+    for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
+        let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
+        let x = extra(kind, t, *kind == "BLOCK", false, kept);
+        if !x.is_empty() {
+            if matches!(key.0.as_str(), "BLOCK_RECORD" | "BLOCK") && twins.contains(&key.1) {
+                let name = val(t, 2).filter(|n| d.blocks.contains_key(n));
+                came_with.entry(key.clone()).and_modify(|n| *n = None).or_insert(name);
+            }
+            f.records.entry(key).or_insert(x);
+        }
+    }
+    f.record_spellings = came_with.into_iter().filter_map(|(key, name)| Some((key, name?))).collect();
+    twins
+}
+
 /// Keep what `secs` holds that the reader did not model in `d.foreign`.
 pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMap<Handle, usize>) {
     let get = |name: &str| secs.iter().find(|s| s.name == name).map(|s| split(s.tags)).unwrap_or_default();
@@ -557,7 +660,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
         kept.insert(h.hex());
         f.objects.push(ForeignObject { handle: h, kind: kind.to_string(), tags });
     }
-    // Extras of entities, tables, table records and blocks.
+    // Extras of entities, then of tables, table records and blocks.
     let mut xdata_of: HashMap<Handle, Vec<RawTag>> = HashMap::new();
     let records: Vec<&ReadRec<'_>> = blocks.iter().chain(&entities).filter(|(kind, _, _)| !matches!(*kind, "BLOCK" | "ENDBLK")).collect();
     for EntityExtra { handle: hh, xdata: xd, rest } in entity_extras(&records, &ents, &kept) {
@@ -571,13 +674,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
     }
     put_xdata(d, xdata_of);
     keep_attrib_dictionaries(&mut f, (&blocks, &entities), &kept);
-    for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
-        let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
-        let x = extra(kind, t, *kind == "BLOCK", false, &kept);
-        if !x.is_empty() {
-            f.records.entry(key).or_insert(x);
-        }
-    }
+    let twins = keep_record_extras(&mut f, d, (&tables, &blocks), &ids, &kept);
     keep_placements(&mut f, d);
     // Every ENTITIES and BLOCKS section, as the entity reader takes them.
     let sections: Vec<Recs> = secs.iter().filter(|s| matches!(s.name, "ENTITIES" | "BLOCKS")).map(|s| split(s.tags)).collect();
@@ -645,6 +742,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
             f.targets.insert(h, k.clone());
         }
     }
+    f.target_spellings = target_spellings(&f, d, &twins, &tables, &blocks);
     // The data store (ACDSDATA): the ACIS geometry of solids, regions and bodies from 2013 on.
     if let Some(ds) = secs.iter().find(|s| s.name.eq_ignore_ascii_case("ACDSDATA")) {
         f.data_store = ds.tags.iter().take(MAX_DATA_STORE_GROUPS).map(raw).collect();
@@ -2033,6 +2131,11 @@ struct Map<'a> {
     raw: HashSet<String>,
     /// Role → handle in the written file.
     roles: HashMap<ForeignKey, String>,
+    /// File handle → handle in the written file, where the role is shared by blocks whose names
+    /// differ only in case ([`Foreign::target_spellings`]).
+    spelled: HashMap<Handle, String>,
+    /// Kept dictionary → its written owner, where that is not the one it was read with ([`adopters`]).
+    adopted: HashMap<Handle, String>,
     /// Entities in the written file.
     entities: HashSet<String>,
     /// Stand-in handles of the scales new contexts name ([`Reconciled::scales`]).
@@ -2063,6 +2166,9 @@ impl Map<'_> {
             return self.roles.get(role).cloned();
         }
         let h = handle(&v)?;
+        if let Some(written) = self.spelled.get(&h) {
+            return Some(written.clone());
+        }
         if let Some(role) = self.f.targets.get(&h) {
             return self.roles.get(role).cloned();
         }
@@ -2102,9 +2208,14 @@ impl Map<'_> {
         Tag::s(r.code, mapped)
     }
 
-    /// A `102 {NAME` group of the handles that still exist (nothing if none does).
-    fn handle_group(&self, out: &mut Vec<Tag>, name: &str, code: i32, handles: &[String]) {
-        let live: Vec<String> = handles.iter().filter_map(|h| self.get(h)).filter(|h| h != "0").collect();
+    /// A `102 {NAME` group of the handles that still exist (nothing if none does). `adopted`: the
+    /// file's handle of a former owner, and the written one of the record that owns the object now.
+    fn handle_group(&self, out: &mut Vec<Tag>, name: &str, code: i32, handles: &[String], adopted: Option<(&str, &str)>) {
+        let written = |h: &String| match adopted {
+            Some((former, owner)) if norm(h) == norm(former) => Some(owner.to_string()),
+            _ => self.get(h),
+        };
+        let live: Vec<String> = handles.iter().filter_map(written).filter(|h| h != "0").collect();
         if live.is_empty() {
             return;
         }
@@ -2118,6 +2229,7 @@ impl Map<'_> {
         out.push(Tag::s(0, o.kind.clone()));
         let dict = is_dictionary(&o.kind);
         let list = assoc_action_list(&o.tags);
+        let adopter = self.adopted.get(&o.handle).and_then(|owner| Some((owner_at(&o.tags)?, owner)));
         let mut i = 0;
         while let Some(r) = o.tags.get(i) {
             i += 1;
@@ -2151,7 +2263,9 @@ impl Map<'_> {
                     hs.push(n.value.clone());
                     i += 1;
                 }
-                self.handle_group(out, &name, code, &hs);
+                // The owner a dictionary is given to reacts to it; another program's group keeps the block it named.
+                let reactors = adopter.filter(|_| name == "ACAD_REACTORS");
+                self.handle_group(out, &name, code, &hs, reactors.map(|(at, owner)| (o.tags[at].value.as_str(), owner.as_str())));
                 continue;
             }
             if dict && r.code == 3 && o.tags.get(i).is_some_and(|n| matches!(n.code, 350 | 360)) {
@@ -2177,9 +2291,40 @@ impl Map<'_> {
                 out.push(Tag::s(5, self.get(&r.value).unwrap_or_else(|| "0".into())));
                 continue;
             }
-            out.push(self.group(r));
+            out.push(match adopter {
+                Some((at, owner)) if at == i - 1 => Tag::s(330, owner.clone()),
+                _ => self.group(r),
+            });
         }
     }
+}
+
+/// Where a kept object names its owner: its first group 330 outside a `102 {NAME` group.
+fn owner_at(tags: &[RawTag]) -> Option<usize> {
+    let mut in_group = false;
+    tags.iter().position(|t| {
+        if t.code == 102 {
+            in_group = t.value.trim().starts_with('{');
+        }
+        t.code == 330 && !in_group
+    })
+}
+
+/// A kept dictionary goes on every block record of the key it is kept under, and where blocks shared
+/// that key, RENAME may have moved its owner's handle on to a block without it. As such dictionary →
+/// the first written record that carries it, which owns it then.
+fn adopters(map: &Map, own: &HashMap<String, Option<String>>, carriers: HashMap<String, Vec<String>>) -> HashMap<Handle, String> {
+    carriers
+        .into_iter()
+        .filter_map(|(dictionary, on)| {
+            let owner = own.get(&dictionary)?.as_deref()?;
+            let shared = handle(owner).is_some_and(|h| map.f.target_spellings.contains_key(&h));
+            if !shared || map.get(owner).is_some_and(|written| on.contains(&written)) {
+                return None;
+            }
+            Some((handle(&dictionary)?, on.into_iter().next()?))
+        })
+        .collect()
 }
 
 /// The extras of a written record, if the drawing keeps any for it.
@@ -2218,6 +2363,16 @@ struct RenamedSource<'a> {
     out: &'a HashMap<String, String>,
     src: &'a HashSet<String>,
     layout: &'a HashMap<String, String>,
+    /// (kind, name) of the blocks that get no kept data: it came with another spelling of the name
+    /// ([`Foreign::record_spellings`]).
+    others: &'a HashSet<(&'a str, &'a str)>,
+}
+
+impl RenamedSource<'_> {
+    /// Whether the written `kind` record with `body` is such a block's.
+    fn is_other(&self, kind: &str, body: &[Tag]) -> bool {
+        !self.others.is_empty() && val(body, 2).is_some_and(|name| self.others.contains(&(kind, name.as_str())))
+    }
 }
 
 fn extra_for<'a>(
@@ -2230,6 +2385,8 @@ fn extra_for<'a>(
     renamed: RenamedSource,
 ) -> Option<Cow<'a, ForeignExtra>> {
     match (rec.sec.as_str(), rec.kind.as_str()) {
+        ("BLOCKS", "BLOCK") if renamed.is_other("BLOCK", body) => None,
+        ("TABLES", "BLOCK_RECORD") if renamed.is_other("BLOCK_RECORD", body) => None,
         ("BLOCKS", "BLOCK") => f.records.get(&("BLOCK".to_string(), block.to_string())).map(Cow::Borrowed),
         ("BLOCKS", "ENDBLK") => None,
         // An attribute by its reference and tag (its handle is new).
@@ -2378,7 +2535,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         }
         (inv, srcs)
     };
-    let renamed = RenamedSource { out: &renamed_out, src: &renamed_src, layout: layout_src };
+    let others = other_spellings(f, d);
+    let renamed = RenamedSource { out: &renamed_out, src: &renamed_src, layout: layout_src, others: &others };
     let recs = written_records(tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
@@ -2394,6 +2552,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // original name) may also be, for another record (a layout that kept it).
     let written_roles = roles.clone();
     add_source_roles(&mut roles, d, &renames, layout_src);
+    let spelled = point_at_spellings(f, &tables, &blocks, &mut roles);
     // Group 5 of the header is `$HANDSEED`, the next free handle, not a record's.
     let mut written: HashSet<String> = recs.iter().filter(|r| r.sec != "HEADER").filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
@@ -2455,7 +2614,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
     let attribs = written_attribs(&recs, tags);
-    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed);
+    let (mut attached, merged, carriers) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed);
     for (_, t) in planned.values().flatten() {
         let x = head(t.get(1..).unwrap_or(&[])).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
         attached.extend(x.and_then(|x| x.xdict).map(Handle::hex));
@@ -2550,17 +2709,20 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     }
     let merged_into: HashMap<String, &ForeignObject> = merged.iter().filter_map(|(kept, own)| Some((own.clone(), *objs.get(kept)?))).collect();
     let taken = written.iter().chain(alive.values()).cloned().collect();
-    let map = Map {
+    let mut map = Map {
         f,
         alive,
         raw: objs.keys().cloned().collect(),
         roles,
+        spelled,
+        adopted: HashMap::new(),
         entities,
         scales: &rec.scales,
         taken,
         seed: seed(tags).min(d.handseed).min(cadcraft_doc::HANDLE_LIMIT),
         columns_from_xdata,
     };
+    map.adopted = adopters(&map, &own, carriers);
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {
@@ -2659,7 +2821,8 @@ fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, rename
 
 /// Kept extension dictionaries of written records: those that go on a record without its own,
 /// and those whose entries join the one the writer gave a table (the LAYER table's, holding the
-/// layer states) as kept dictionary → the written one.
+/// layer states) as kept dictionary → the written one; and for each that goes on block records, the
+/// written handles of those.
 fn kept_dictionaries(
     f: &Foreign,
     xd: &XdataOf,
@@ -2667,11 +2830,12 @@ fn kept_dictionaries(
     recs: &[Rec],
     tags: &[Tag],
     renamed: RenamedSource<'_>,
-) -> (HashSet<String>, HashMap<String, String>) {
+) -> (HashSet<String>, HashMap<String, String>, HashMap<String, Vec<String>>) {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let mut block = String::new();
     let mut attached: HashSet<String> = HashSet::new();
     let mut merged: HashMap<String, String> = HashMap::new();
+    let mut carriers: HashMap<String, Vec<String>> = HashMap::new();
     for r in recs {
         if r.kind == "BLOCK" {
             block = up(&val(body(r), 2).unwrap_or_default());
@@ -2682,8 +2846,12 @@ fn kept_dictionaries(
             extra_for(f, xd, attribs, r, body(r), &block, renamed)
         };
         let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
-        match head(body(r)).xdict {
+        let header = head(body(r));
+        match header.xdict {
             None => {
+                if matches!(r.kind.as_str(), "BLOCK_RECORD" | "BLOCK") {
+                    carriers.entry(kept.hex()).or_default().extend(header.handle);
+                }
                 attached.insert(kept.hex());
             }
             Some(own) if r.sec == "TABLES" => {
@@ -2692,7 +2860,7 @@ fn kept_dictionaries(
             Some(_) => {}
         }
     }
-    (attached, merged)
+    (attached, merged, carriers)
 }
 
 /// Complete source tables keep positional identities even when names repeat.
@@ -2949,7 +3117,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
             && h.xdict.is_none()
             && let Some(xd) = x.xdict
         {
-            map.handle_group(out, "ACAD_XDICTIONARY", 360, &[xd.hex()]);
+            map.handle_group(out, "ACAD_XDICTIONARY", 360, &[xd.hex()], None);
         }
     }
     if join_at == Some(b.len()) {
