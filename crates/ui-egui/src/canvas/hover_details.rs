@@ -211,7 +211,7 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
             rows.push(row(crate::tl!("Text height"), f.len(t.height)));
         }
         EntityKind::Insert(i) => {
-            rows.push(row(crate::tl!("Name"), i.block.clone()));
+            rows.push(row(crate::tl!("Name"), crate::attedit::block_name(doc, h)));
             rows.push(row(crate::tl!("Rotation"), f.dir(i.rotation)));
             let s = if i.scale.x == i.scale.y { f.num(i.scale.x) } else { format!("{} × {}", f.num(i.scale.x), f.num(i.scale.y)) };
             rows.push(row(crate::tl!("Scale"), s));
@@ -392,6 +392,23 @@ mod tests {
         assert_eq!(title, "Line");
         assert!(close(number(&rows, "Length"), 30f64.hypot(40.0)), "{rows:?}");
         assert!(rows.iter().any(|(l, v)| l == "Layer" && v == "0"), "{rows:?}");
+    }
+
+    /// A dynamic block reference with a value of its own points at an anonymous block (`*U1`): its
+    /// card names the dynamic block.
+    #[test]
+    fn a_changed_dynamic_block_reference_shows_the_blocks_name() {
+        let src = include_str!("../../../io/tests/data/dynblock_door.txt");
+        let pairs = src.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| l.split_once(' ').unwrap_or((l, "")));
+        let dxf: String = pairs.map(|(code, value)| format!("{code}\n{value}\n")).collect();
+        let mut s = Session::empty();
+        s.open_drawing(cadcraft_io::read_dxf(dxf.as_bytes()).unwrap(), "door", None);
+        let h = s.execute("insert", &json!({ "name": "Door", "at": [100, 0] })).unwrap()["handle"].clone();
+        s.execute("blocks.reference.set", &json!({ "handle": h, "name": "Visibility1", "value": "Closed" })).unwrap();
+        let stored = s.doc().unwrap().model.iter().last().map(|e| e.kind.clone());
+        assert!(matches!(stored, Some(EntityKind::Insert(i)) if i.block.starts_with("*U")), "the reference points at an anonymous block");
+        let (_, rows) = card(s, None);
+        assert!(rows.iter().any(|(l, v)| l == "Name" && v == "Door"), "{rows:?}");
     }
 
     /// A line rising out of the XY plane reports its true length, not its plan length.

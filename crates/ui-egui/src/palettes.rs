@@ -972,7 +972,7 @@ type Custom = Option<(String, Vec<cadcraft_engine::doc::dynblock::CustomProperty
 
 /// The dynamic block name and custom properties of block reference `h`, worked out once per
 /// drawing revision.
-fn custom_properties(ui: &egui::Ui, app: &CadApp, h: cadcraft_engine::doc::Handle) -> Custom {
+pub(crate) fn custom_properties(ui: &egui::Ui, app: &CadApp, h: cadcraft_engine::doc::Handle) -> Custom {
     let st = app.session.state().ok()?;
     let id = egui::Id::unique(("dynamic-block-custom", st.uid, st.revision, h));
     if let Some(c) = ui.data(|d| d.get_temp::<Custom>(id)) {
@@ -2214,6 +2214,19 @@ mod tests {
         let texts = painted_texts(&mut app, properties_section);
         assert!(texts.iter().any(|t| t == "Door"), "the dynamic block name shows; painted: {texts:?}");
         assert!(!texts.iter().any(|t| t == VARIES), "both references show the same name; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("*U")), "no anonymous block name shows; painted: {texts:?}");
+    }
+
+    /// Quick Properties shows a changed reference's dynamic block name too.
+    #[test]
+    fn quick_properties_shows_the_dynamic_block_name() {
+        let mut app = app_with_two_door_references();
+        let one = app.session.selection()[0];
+        app.session.set_selection(vec![one]);
+        app.session.settings.qpmode = true;
+        app.ui.start_tab = false;
+        let texts = painted_texts(&mut app, |app, ui| crate::quick::quick_properties(app, ui.ctx()));
+        assert!(texts.iter().any(|t| t == "Door"), "the dynamic block name shows; painted: {texts:?}");
         assert!(!texts.iter().any(|t| t.starts_with("*U")), "no anonymous block name shows; painted: {texts:?}");
     }
 
