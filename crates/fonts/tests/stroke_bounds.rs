@@ -5,6 +5,7 @@
 
 use cadcraft_doc::{STROKE_ADV_MAX, STROKE_ADV_MIN};
 use cadcraft_fonts::char_advance;
+use cadcraft_geom::wrap_advance;
 
 /// Per-cap-height advance (advance + gap, in cap heights) for a doc bound.
 fn footprint(adv: f64) -> f64 {
@@ -27,4 +28,12 @@ fn doc_stroke_bounds_are_the_table_extremes() {
     }
     assert_eq!(lo, footprint(STROKE_ADV_MIN), "the narrowest table advance moved");
     assert_eq!(hi, footprint(STROKE_ADV_MAX), "the widest table advance moved");
+}
+
+/// A wrapped MTEXT's box counts its lines by [`wrap_advance`]: a character it takes for narrower than
+/// the stroke font draws it would put the last lines outside the box.
+#[test]
+fn wrap_advances_cover_the_stroke_font() {
+    let short: String = (0x20u32..=0x2FFF).filter_map(char::from_u32).filter(|&c| wrap_advance(c).is_some_and(|a| a < char_advance(c))).collect();
+    assert!(short.is_empty(), "narrower than drawn: {short:?}");
 }

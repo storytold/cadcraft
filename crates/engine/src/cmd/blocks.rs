@@ -25,6 +25,7 @@ mod burst;
 mod description;
 mod dyngrip;
 mod extract;
+mod frame;
 pub(crate) mod refedit;
 pub(crate) mod roomtag;
 pub(in crate::cmd) mod wblock;
@@ -108,6 +109,7 @@ pub fn specs() -> Vec<CommandSpec> {
         extract::attout_spec(),
         attin::attin_spec(),
         description::description_spec(),
+        frame::frame_spec(),
     ]
     .into_iter()
     .chain(attribs::attdisp_menu_specs())
@@ -236,7 +238,7 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
     }
-    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
+    if refedit::holds_block(d, name) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     if let Some(why) = roomtag::invalid_redefinition(d, name, ents.iter()) {
