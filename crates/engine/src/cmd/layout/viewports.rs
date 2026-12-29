@@ -153,7 +153,7 @@ fn mview_object(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Viewports among `hs` in `space`; a clip boundary stands for its viewport.
-fn viewports_in(d: &Drawing, space: &Space, hs: &[Handle]) -> Vec<Handle> {
+pub(super) fn viewports_in(d: &Drawing, space: &Space, hs: &[Handle]) -> Vec<Handle> {
     let mut out = Vec::new();
     for h in hs {
         let vp = match d.space(space).and_then(|st| st.get(*h)).map(|e| &e.kind) {
@@ -355,7 +355,7 @@ pub(super) fn viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
 }
 
 /// Like [`viewport_at`], also finding viewports that are turned off (MVIEW ON picks them).
-fn any_viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
+pub(super) fn any_viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
     let d = s.try_doc()?;
     let st = d.space(&s.layout_space())?;
     st.iter().filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if v.id != 1 && contains(d, e.handle, v, at))).last().map(|e| e.handle)
