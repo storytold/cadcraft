@@ -335,6 +335,8 @@ const MAX_SHIFTS: usize = 4;
 /// False, and nothing done, when the bounds would have to be found again and an image is cut: only
 /// the build that drew it knows which part of it they take in.
 fn apply(list: &mut DisplayList, fresh: &DisplayList, splices: Vec<Splice>) -> bool {
+    // Kept curves are not moved along with the points here: the points say the shape.
+    list.curves.clear();
     let edge = Edge(list.bounds);
     let mut at_edge = false;
     let mut resized = 0;

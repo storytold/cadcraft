@@ -207,9 +207,12 @@ impl DisplayList {
     pub(crate) fn carry_curve(&mut self, src: &DisplayList, p: &DPrim, at: usize) {
         let Some(curve) = src.curve(p) else { return };
         let (run, cut) = (src.points(p), self.verts.get(at..).unwrap_or(&[]));
-        // Exactly: a clip copies the points it doesn't cut, and any tolerance wide enough for
-        // rounding far from the origin would take a trimmed end for the same one.
-        if run == cut
+        // A clip to an outline rebuilds an uncut point as `a + (b - a)`, off by a last bit of the
+        // run's largest number. Nothing wider: far from the origin it would pass a trimmed end.
+        let scale = run.iter().fold(0.0_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()));
+        let slack = 4.0 * f64::EPSILON * scale;
+        if run.len() == cut.len()
+            && run.iter().zip(cut).all(|(a, b)| (a.x - b.x).abs() <= slack && (a.y - b.y).abs() <= slack)
             && let (Ok(at), Ok(len)) = (u32::try_from(at), u32::try_from(cut.len()))
         {
             self.keep(at, len, curve.clone());
@@ -286,6 +289,7 @@ mod tests {
 
 #[cfg(test)]
 mod clipped {
+    use crate::clip::PolyClip;
     use crate::{DisplayList, Options, build, build_plot};
     use cadcraft_doc::{Circle, Common, Drawing, EntityKind, Space};
     use cadcraft_geom::{Vec2, Vec3};
@@ -299,7 +303,7 @@ mod clipped {
 
     /// A clip that moves an end by half a unit is another run, however far out it is.
     #[test]
-    fn a_curve_goes_only_with_the_very_points_it_was_kept_for() {
+    fn a_curve_goes_only_with_the_points_it_was_kept_for() {
         let src = build(&a_circle(1.0e12), &Space::Model, &Options { curves: true, ..Options::default() });
         let p = src.prims[0];
         assert!(src.curve(&p).is_some());
@@ -311,12 +315,28 @@ mod clipped {
         }
     }
 
+    /// An outline that holds the whole run takes its curve with it, though it rebuilds the points.
+    #[test]
+    fn a_run_inside_an_outline_keeps_its_curve() {
+        for center in [0.0, 1.0e6] {
+            let src = build(&a_circle(center), &Space::Model, &Options { curves: true, ..Options::default() });
+            let p = src.prims[0];
+            let outline = [(-5000.0, -5000.0), (5000.0, -4000.0), (4000.0, 5000.0), (-4000.0, 4000.0)];
+            let outline = outline.map(|(x, y)| Vec2::new(center + x, y));
+            let pieces = PolyClip::new(&outline).unwrap().clip_polyline(src.points(&p));
+            assert_eq!(pieces.len(), 1);
+            let mut dst = DisplayList { verts: pieces[0].clone(), ..DisplayList::default() };
+            dst.carry_curve(&src, &p, 0);
+            assert!(dst.curve(&p).is_some(), "at {center}");
+        }
+    }
+
     /// A view twist turns the points; the curves kept for them are dropped.
     #[test]
     fn a_twisted_list_keeps_no_curves() {
         let options = Options { curves: true, view_twist: 1.0, view_center: Vec2::ZERO, ..Options::default() };
         for list in [build(&a_circle(0.0), &Space::Model, &options), build_plot(&a_circle(0.0), &Space::Model, &options)] {
-            assert!(!list.prims.is_empty() && list.prims.iter().all(|p| list.curve(p).is_none()));
+            assert!(!list.prims.is_empty() && list.curves.is_empty());
         }
     }
 }
