@@ -376,7 +376,7 @@ pub struct CadApp {
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     /// What waits for the file being written on a worker thread ([`save_behind`]).
-    pub(crate) then: Option<save_behind::Then>,
+    pub(crate) after_save: save_behind::After,
     /// The Save As dialog's choices while it is open ([`saveas`]).
     pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
@@ -562,7 +562,7 @@ impl CadApp {
             status: None,
             open_error: None,
             opening: opening::Opening::default(),
-            then: None,
+            after_save: Default::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
             integrated_titlebar: false,
@@ -866,8 +866,11 @@ impl CadApp {
         }
         // The app's own names answer in any case here, as they do typed.
         let ui_name = if own { lower.as_str() } else { name };
-        if !lisp_wins && menus::run_ui_command(self, ui_name, &Value::Null).is_some() {
-            return None;
+        if !lisp_wins {
+            self.note_qsave(ui_name);
+            if let Some(r) = menus::run_ui_command(self, ui_name, &Value::Null) {
+                return r.err().filter(|_| save_behind::is_qsave(ui_name));
+            }
         }
         if unknown_app_name(&lower) {
             let error = cadcraft_engine::EngineError::UnknownCommand(name.to_string()).to_string();
@@ -907,12 +910,13 @@ impl CadApp {
         imagedlg::resume(self);
         // Repeating the last command (empty line + Enter, or Space, which trims to empty) opens the
         // window of a command that has one (ARRAYRECT, ARRAYPOLAR, IMAGEADJUST); every other empty submit keeps
-        // the engine's Enter repeat, so the Paste Table payload restore is untouched.
+        // the engine's Enter repeat, so the Paste Table payload restore is untouched. QSAVE is
+        // repeated as the user's save it was.
         if text.trim().is_empty()
             && !self.session.prompting()
             && self.session.repeat_routine().is_none()
             && let Some(name) = self.session.repeat_command().map(str::to_string)
-            && (arraydlg::owns_repeat(&name) || (name == "imageadjust" && imagedlg::owns_repeat(self)))
+            && (arraydlg::owns_repeat(&name) || name == "qsave" || (name == "imageadjust" && imagedlg::owns_repeat(self)))
         {
             return self.start_or_error(&name);
         }
@@ -946,7 +950,22 @@ impl CadApp {
                 name
             };
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
-            if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+            if !lisp_wins && !json_form {
+                self.note_qsave(&name);
+            }
+            let taken = if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs {
+                menus::run_ui_command(self, &name, &Value::Null)
+            } else {
+                None
+            };
+            if let Some(r) = taken {
+                // A typed save that was refused or failed says so to its caller, as when the
+                // engine runs it (it is in the history already).
+                if save_behind::is_qsave(&name)
+                    && let Err(e) = r
+                {
+                    return Some(e);
+                }
                 // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
                 // say the name was not used rather than drop it unseen. `name` is the command as it
                 // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.
@@ -1290,7 +1309,11 @@ impl CadApp {
         let unattended = self.opening.unattended_paths();
         for (path, outcome) in self.opening.poll() {
             self.opening.unattended = unattended.contains(&path);
-            // A drawing may have been opened or saved at this path while the read was pending.
+            // A drawing may have been opened or saved at this path while the read was pending. One
+            // whose save there is under way belongs to it once that is done.
+            if self.session.saving().is_some_and(|(_, saving)| opening::same_path(&path, Path::new(saving))) {
+                self.wait_for_save();
+            }
             if self.select_open_drawing(&path) {
                 continue;
             }
