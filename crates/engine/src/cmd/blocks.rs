@@ -145,6 +145,15 @@ pub(crate) fn object_attribs(e: &Entity) -> &[Attrib] {
     }
 }
 
+/// [`object_attribs`], to change them.
+pub(crate) fn object_attribs_mut(e: &mut Entity) -> Option<&mut Vec<Attrib>> {
+    match &mut e.kind {
+        EntityKind::Insert(i) => Some(&mut i.attribs),
+        EntityKind::MLeader(m) => m.block.as_mut().map(|b| &mut b.attribs),
+        _ => None,
+    }
+}
+
 /// Whether any of `ents` refers to block `name`, directly or through nested block references,
 /// dimension blocks and multileader block content.
 pub(crate) fn references_block(d: &cadcraft_doc::Drawing, ents: &[Entity], name: &str) -> bool {

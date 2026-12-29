@@ -24,6 +24,7 @@ mod attin_attout;
 mod attrib_modes;
 mod attrib_names;
 mod attrib_props;
+mod attribute_layers;
 mod attribute_tag_matching;
 mod attribute_tools;
 mod attribute_value_baseline;

@@ -1575,3 +1575,99 @@ fn publish_follows_the_plot_flag_of_layers_as_the_plot_does() {
     assert!(on_notes(false, EntityKind::MLeader(note)).is_empty());
     assert_eq!(on_notes(false, EntityKind::Insert(content)), ["gone"]);
 }
+
+/// A site plan whose multileader has block content "Tag" with one attribute, its definition on
+/// layer Notes in text style Notes.
+fn tagged_site() -> Drawing {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "Notes" })).unwrap();
+    s.doc_mut().unwrap().text_styles.push(cadcraft_engine::doc::TextStyle { name: "Notes".into(), ..Default::default() });
+    s.execute("layer.current", &json!({ "name": "Notes" })).unwrap();
+    s.execute("attdef", &json!({ "tag": "NO", "at": [0, 1], "style": "Notes" })).unwrap();
+    s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+    s.execute("selectall", &json!({})).unwrap();
+    s.execute("block", &json!({ "name": "Tag", "base": [0, 0], "keep": "delete" })).unwrap();
+    s.execute("mleader", &json!({ "points": [[0, 0], [5, 5]], "block": "Tag" })).unwrap();
+    let mut d = s.doc().unwrap().clone();
+    let definition = d.block("Tag").unwrap().entities.iter().find_map(|e| match &e.kind {
+        EntityKind::AttDef(a) => Some(a.clone()),
+        _ => None,
+    });
+    let h = d.model.iter().next().unwrap().handle;
+    let mut value = definition.unwrap();
+    value.text.value = "A1".into();
+    d.modify_entity(h, |e| {
+        if let EntityKind::MLeader(m) = &mut e.kind {
+            m.block.as_mut().unwrap().attribs = vec![value];
+        }
+    })
+    .unwrap();
+    d
+}
+
+#[test]
+fn a_multileader_attribute_follows_the_names_attach_and_bind_give() {
+    hooks();
+    let dir = folder("mleader-attribute");
+    save(&tagged_site(), &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    // Attached, bound (Bind type) and bound (Insert type).
+    for (bind, layer, style) in [(None, "site|Notes", "site|Notes"), (Some(false), "site$0$Notes", "site$0$Notes"), (Some(true), "Notes", "Notes")] {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        if let Some(insert) = bind {
+            s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+        }
+        let d = s.doc().unwrap();
+        let (block, attribute) = d
+            .block("site")
+            .unwrap()
+            .entities
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::MLeader(m) => m.block.as_ref().map(|b| (b.block.clone(), b.attribs[0].clone())),
+                _ => None,
+            })
+            .unwrap();
+        // Read from a file it has no layer of its own, so its definition's is its layer.
+        assert_eq!(attribute.props.layer, None, "{bind:?}");
+        let defined = d.block(&block).unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap().common.layer.clone();
+        assert_eq!((defined.as_str(), attribute.text.style.as_str()), (layer, style), "{bind:?}");
+        assert!(d.layer(layer).is_some() && d.text_style(style).is_some(), "{bind:?}");
+    }
+}
+
+/// XBIND of one block brings the text style its multileader's block attribute uses: a value left
+/// naming the xref's own would lose it with the xref.
+#[test]
+fn xbind_block_brings_the_styles_of_multileader_attributes() {
+    hooks();
+    let dir = folder("xbind-mleader-attribute");
+    let mut source = tagged_site();
+    let leader = (**source.model.iter().next().unwrap()).clone();
+    source.model.remove(leader.handle);
+    let mut callout = Block::new("Callout");
+    callout.entities.push(leader);
+    source.blocks.insert("Callout".into(), Arc::new(callout));
+    save(&source, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("site.dxf", false)]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("xbind", &json!({ "type": "block", "names": "site|Callout" })).unwrap();
+    s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+    let d = s.doc().unwrap();
+    let style = d
+        .block("site$0$Callout")
+        .unwrap()
+        .entities
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.attribs[0].text.style.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(style, "site$0$Notes");
+    assert!(d.text_style(&style).is_some());
+}
