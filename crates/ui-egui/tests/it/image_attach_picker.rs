@@ -258,10 +258,14 @@ fn a_drop_on_start_or_a_non_image_uses_open() {
         app.ui.start_tab = start;
         let mut h = drop_harness(app);
         h.run_steps(3);
+        let before = h.state().session.state().unwrap().uid;
         drop_files(&mut h, &[&path]);
         let app = h.state_mut();
         assert!(app.session.running.is_none());
-        assert!(app.opening.busy() || app.take_open_error().is_some(), "{name}: expected an ordinary open");
+        super::typed_open::settle(app);
+        // Which reader is installed depends on the other tests of this binary: it opens any file or none.
+        let opened = app.session.state().unwrap().uid != before;
+        assert!(opened || app.take_open_error().is_some(), "{name}: expected an ordinary open");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -319,4 +323,38 @@ fn a_dropped_image_waits_for_the_text_editor_and_for_the_updater() {
         assert_eq!(app.session.prompt_text(), before, "{what}: the running command stays");
         assert!(app.status.as_ref().is_some_and(|(msg, _)| msg.contains("not attached")), "{what}: {:?}", app.status);
     }
+}
+
+#[test]
+fn an_image_drop_does_not_answer_a_lisp_prompt() {
+    let mut h = drop_harness(app(None).0);
+    h.run_steps(3);
+    h.state_mut().session.cmdline(r#"(setq answer (getstring T "Name: "))"#).unwrap();
+    let before = h.state().session.prompt_text();
+    assert!(before.contains("Name"), "{before}");
+    drop_files(&mut h, &["plan.dxf", "site.png"].map(std::path::Path::new));
+    assert_eq!(h.state().session.prompt_text(), before);
+    assert!(h.state().status.as_ref().is_some_and(|(msg, _)| msg.contains("other files")));
+}
+
+#[test]
+fn an_image_drop_with_a_bad_first_file_does_not_claim_placement() {
+    let mut h = drop_harness(app(None).0);
+    h.run_steps(3);
+    drop_files(&mut h, &["missing.png", "second.png"].map(std::path::Path::new));
+    assert!(h.state().session.prompt_text().contains("Enter image file name"));
+    assert!(h.state().status.as_ref().is_some_and(|(msg, _)| msg.contains("not attached") && msg.contains("other files")));
+}
+
+#[test]
+fn an_image_drop_on_start_stays_an_open_after_selecting_a_drawing() {
+    let (mut app, _) = app(None);
+    let path = std::env::temp_dir().join("already-open.dxf");
+    app.session.state_mut().unwrap().path = Some(path.to_string_lossy().into_owned());
+    app.ui.start_tab = true;
+    let mut h = drop_harness(app);
+    h.run_steps(3);
+    drop_files(&mut h, &[&path, std::path::Path::new("site.png")]);
+    assert!(!h.state().ui.start_tab);
+    assert!(h.state().session.running.is_none());
 }

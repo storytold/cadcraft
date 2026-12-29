@@ -1162,12 +1162,12 @@ impl CadApp {
 
     /// On a drawing, images start IMAGEATTACH and PDFs open Import PDF. On the Start page
     /// and for other file types, use [`Self::open_path`]. `others`: more files came in the same drop
-    /// and are left out, which the status says once an image starts.
+    /// and are left out, even if the image is refused.
     #[cfg(not(target_arch = "wasm32"))]
     fn open_dropped(&mut self, ctx: &egui::Context, path: &Path, others: bool) {
         let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
         let image = xrefs::is_image_file(path);
-        if !(pdf || image) || self.session.docs.is_empty() || self.ui.start_tab {
+        if !(pdf || image) {
             return self.open_path(path);
         }
         // Both commands take the path as text: a name that is not Unicode is refused as opening it is.
@@ -1176,9 +1176,15 @@ impl CadApp {
         // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
         let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some() || canvas::command_dialog_up(self);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        // IMAGEATTACH prompts on the drawing: it also waits for the updater's dialogs and for text being edited there.
-        if image && (busy || self.framework_dialogs.shows_modal() || mtext_editor::editing(self).is_some()) {
-            return self.set_status(tf!("{name} was not attached: close the open window or text editor first.", name = name));
+        let refused = |why: String| {
+            if others { tf!("{why} The other files were skipped.", why = why) } else { why }
+        };
+        if image && (busy || self.framework_dialogs.shows_modal() || mtext_editor::editing(self).is_some() || line_editor::editing(self).is_some()) {
+            return self.set_status(refused(tf!("{name} was not attached: close the open window or text editor first.", name = name)));
+        }
+        // A suspended LISP routine would take the file name as its answer.
+        if image && self.session.running.is_none() && self.session.prompting() {
+            return self.set_status(refused(tf!("{name} was not attached: finish the current prompt first.", name = name)));
         }
         if busy {
             return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
@@ -1190,10 +1196,12 @@ impl CadApp {
             }
             let was_prompting = self.session.prompting();
             match xrefs::attach_image(self, text, was_prompting) {
-                Err(why) => self.set_status(why),
+                Err(why) => self.set_status(refused(why)),
                 Ok(()) => {
                     ctx.memory_mut(|m| m.request_focus(framework::drawing_id()));
-                    if others {
+                    if !self.session.current_prompt().is_some_and(|p| p.accept.point) {
+                        self.set_status(refused(tf!("{name} was not attached. Check the command history.", name = name)));
+                    } else if others {
                         self.set_status(tf!("Only {name} is being attached. Drop the other files one at a time.", name = name));
                     }
                 }
@@ -1783,7 +1791,11 @@ impl CadApp {
                 paths = vec![image];
             }
             for path in paths {
-                self.open_dropped(ctx, path, others);
+                if on_drawing {
+                    self.open_dropped(ctx, path, others);
+                } else {
+                    self.open_path(path);
+                }
             }
         }
         if !self.synthetic.is_empty() {

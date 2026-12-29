@@ -39,7 +39,7 @@ fn edit_id() -> egui::Id {
 }
 
 /// The one-line text the running command asks for, when it is asking for it now.
-fn current(app: &CadApp) -> Option<TextEditor> {
+pub(crate) fn editing(app: &CadApp) -> Option<TextEditor> {
     let ed = app.session.text_editor()?;
     let asking = app.session.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point);
     (asking && matches!(ed.kind, EditorKind::Line | EditorKind::Dimension { .. })).then_some(ed)
@@ -53,7 +53,7 @@ enum Done {
 
 /// Show the editor while TEXTEDIT asks for one line of text; clears its state otherwise.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
-    let Some(ed) = current(app) else {
+    let Some(ed) = editing(app) else {
         ctx.data_mut(|d| d.remove::<State>(state_id()));
         return;
     };
