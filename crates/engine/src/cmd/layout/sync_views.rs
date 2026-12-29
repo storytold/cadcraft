@@ -12,7 +12,7 @@ use super::super::curves::handle_value;
 use super::super::helpers::{lwpoly, rect_vertices};
 use super::super::{bad, targets};
 use super::viewports::{any_viewport_at, viewports_in};
-use super::{MIN_VIEW, run_mspace, run_pspace, space_viewports, target_layout, viewport_json};
+use super::{MIN_VIEW, run_mspace, run_pspace, target_layout, viewport_json};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 const CMD: &str = "vpsync";
@@ -30,6 +30,17 @@ fn viewport(s: &Session, h: Handle) -> Result<&Viewport> {
     }
 }
 
+fn is_locked(s: &Session, h: Handle) -> bool {
+    matches!(s.try_doc().and_then(|d| d.entity(h)).map(|e| &e.kind), Some(EntityKind::Viewport(v)) if v.locked)
+}
+
+/// The viewports of layout `space` with a usable view, those turned off too: one can be picked, so
+/// `All` takes it.
+fn all_in(s: &Session, space: &Space) -> Result<Vec<Handle>> {
+    let all = s.doc()?.space(space).into_iter().flat_map(|st| st.iter());
+    Ok(all.filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if !v.is_sheet())).map(|e| e.handle).filter(|h| viewport(s, *h).is_ok()).collect())
+}
+
 /// `v` showing each point of the model where `master` would show it, were it that large.
 fn following(master: &Viewport, v: &Viewport) -> Option<Viewport> {
     let mut v = v.clone();
@@ -45,18 +56,19 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let master = p.get("master").and_then(handle_value).ok_or_else(|| bad(CMD, "`master` (a viewport's handle) is required"))?;
     let [master] = viewports_in(s.doc()?, &space, &[master])[..] else { return Err(bad(CMD, "`master` is not a viewport of the layout")) };
     let given = match p.get("handles") {
-        Some(Value::String(t)) if t.eq_ignore_ascii_case("all") => space_viewports(s.doc()?, &space).into_iter().map(|(h, _)| h).collect(),
+        Some(Value::String(t)) if t.eq_ignore_ascii_case("all") => all_in(s, &space)?,
         None if p.get("handle").is_none() && s.space() != space => Vec::new(),
         _ => viewports_in(s.doc()?, &space, &targets(s, p)?),
     };
     let from = viewport(s, master)?.clone();
     let (mut lined_up, mut locked, mut changed) = (Vec::new(), Vec::new(), Vec::new());
     for h in given.into_iter().filter(|h| *h != master) {
-        let v = viewport(s, h)?;
-        if v.locked {
+        // A locked one keeps its view, whatever that is.
+        if is_locked(s, h) {
             locked.push(h.hex());
             continue;
         }
+        let v = viewport(s, h)?;
         let new = following(&from, v).ok_or_else(|| other(format!("Viewport {} can't take the master's view.", h.hex())))?;
         lined_up.push(viewport_json(h, &new));
         if new != *v {
@@ -112,7 +124,7 @@ impl VpsyncM {
                 if !several {
                     s.echo("That is the master viewport.");
                 }
-            } else if viewport(s, h).is_ok_and(|v| v.locked) {
+            } else if is_locked(s, h) {
                 s.echo(format!("Viewport {} is locked and keeps its view.", h.hex()));
             } else if !self.picked.contains(&h) {
                 self.picked.push(h);
@@ -156,7 +168,7 @@ impl Interactive for VpsyncM {
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         // In the Model tab, or in the Block Editor, this says why not.
         let space = target_layout(s, CMD, &Value::Null)?;
-        if space_viewports(s.doc()?, &space).len() < 2 {
+        if all_in(s, &space)?.len() < 2 {
             s.echo("This layout has no two viewports to line up.");
             return Ok(Step::Done);
         }
@@ -189,7 +201,7 @@ impl Interactive for VpsyncM {
             Input::Enter => return self.finish(s),
             Input::Keyword(k) | Input::Text(k) => match (self.master, k.trim().to_ascii_lowercase().as_str()) {
                 (Some(_), "all" | "a") => {
-                    let all = space_viewports(s.doc()?, &s.layout_space()).into_iter().map(|(h, _)| h).collect();
+                    let all = all_in(s, &s.layout_space())?;
                     self.add(s, all);
                     // With every other one locked there is still something to choose.
                     if !self.picked.is_empty() {

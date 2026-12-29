@@ -100,6 +100,32 @@ fn a_locked_viewport_keeps_its_view_and_is_told() {
     assert!(one_picture(&viewport(&s, a), &was));
 }
 
+/// A viewport that is turned off can be picked, and so is one of all.
+#[test]
+fn a_viewport_turned_off_is_lined_up_too() {
+    let (mut s, [a, b, c]) = session();
+    s.execute("erase", &json!({ "handles": [c.hex()] })).unwrap();
+    change(&mut s, b, |v| v.on = false);
+    let was = viewport(&s, b);
+    s.execute("vpsync", &json!({ "master": a.hex(), "handles": "all" })).unwrap();
+    assert!(one_picture(&viewport(&s, a), &viewport(&s, b)) && !viewport(&s, b).on);
+    change(&mut s, b, |v| *v = was.clone());
+    s.start("vpsync").unwrap();
+    click(&mut s, 30.0);
+    s.input(Input::Keyword("All".into())).unwrap();
+    assert!(s.running.is_none() && one_picture(&viewport(&s, a), &viewport(&s, b)));
+}
+
+/// A locked viewport keeps its view, so one that is of no use there is no reason to stop.
+#[test]
+fn a_locked_viewport_without_a_usable_view_is_passed_over() {
+    let (mut s, [a, b, c]) = session();
+    change(&mut s, b, |v| (v.view_height, v.locked) = (1e-13, true));
+    let r = s.execute("vpsync", &json!({ "master": a.hex(), "handles": [b.hex(), c.hex()] })).unwrap();
+    assert_eq!(r["locked"], json!([b.hex()]));
+    assert!(one_picture(&viewport(&s, a), &viewport(&s, c)));
+}
+
 #[test]
 fn the_prompts_take_the_master_first_and_one_undo_takes_all_back() {
     let (mut s, all) = session();
