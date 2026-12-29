@@ -122,10 +122,52 @@ fn the_command_line_asks_and_enter_keeps() {
     assert!(s.running.is_none());
     assert_eq!(link(&s, &h[0]), to("", "Sheet", "Layout1"));
     // Two objects with different links: Enter keeps each its own.
-    typed(&mut s, &["HYPERLINK", "ALL", "", "", "", ""]);
+    typed(&mut s, &["HYPERLINK", "ALL", "", "", ""]);
+    assert!(s.running.is_none());
     assert_eq!((link(&s, &h[0]), link(&s, &h[1])), (to("", "Sheet", "Layout1"), None));
     typed(&mut s, &["HYPERLINK", "ALL", "", "R"]);
     assert!(s.running.is_none() && link(&s, &h[0]).is_none());
+}
+
+/// The place in a page is asked for the links to pages: one to a place in this drawing is nothing
+/// but its place, which "none" would take away with the link.
+#[test]
+fn a_place_in_a_page_is_no_answer_for_a_place_in_the_drawing() {
+    let (mut s, h) = lines(4);
+    set(&mut s, json!({ "handles": [h[0]], "url": "#Layout1" }));
+    set(&mut s, json!({ "handles": [h[1]], "url": "#Layout2" }));
+    typed(&mut s, &["HYPERLINK", "ALL", "", "", "Sheet"]);
+    assert!(s.running.is_none(), "no page, so no place in one is asked for");
+    assert_eq!((link(&s, &h[0]), link(&s, &h[1])), (to("", "Sheet", "Layout1"), to("", "Sheet", "Layout2")));
+    set(&mut s, json!({ "handles": [h[2]], "url": "https://example.com", "location": "p2" }));
+    for (answer, place) in [("p3", "p3"), (".", "")] {
+        typed(&mut s, &["HYPERLINK", "ALL", "", "", answer, ""]);
+        assert!(s.running.is_none());
+        assert_eq!(link(&s, &h[2]), to("https://example.com", "", place));
+        assert_eq!((link(&s, &h[0]), link(&s, &h[3])), (to("", "Sheet", "Layout1"), None));
+    }
+}
+
+/// The address shown for the longest place there may be can be given back.
+#[test]
+fn a_long_place_can_be_typed_with_its_mark() {
+    let (mut s, h) = lines(1);
+    let place = "x".repeat(255);
+    set(&mut s, json!({ "handles": h, "location": place }));
+    let shown = link(&s, &h[0]).unwrap().address();
+    for p in [json!({ "handles": h, "url": shown }), json!({ "handles": h, "url": format!("{shown}x") })] {
+        let fits = p["url"].as_str() == Some(&shown);
+        assert_eq!(s.execute("hyperlink", &p).is_ok(), fits);
+        assert_eq!(s.execute("properties.set", &json!({ "handles": h, "hyperlink": p["url"] })).is_ok(), fits);
+    }
+}
+
+/// Listing makes no objects: a script's last object stays the one it made.
+#[test]
+fn only_a_listing_is_a_report() {
+    let reports = cadcraft_engine::find_command("hyperlink").unwrap().report_only;
+    assert!(reports(&json!({})) && reports(&json!({ "handles": ["1"], "remove": false })));
+    assert!(!reports(&json!({ "remove": true })) && !reports(&json!({ "description": null })));
 }
 
 #[test]

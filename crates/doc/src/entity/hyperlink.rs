@@ -108,10 +108,13 @@ pub fn set_hyperlink_in(xdata: &mut Vec<RawTag>, link: Option<&Hyperlink>) {
     let old = xdata_of(xdata, HYPERLINK_APP).unwrap_or_default();
     let at = Places::of(old);
     let mut texts = Vec::new();
-    if !link.description.is_empty() || !link.location.is_empty() {
+    // A text is known by its place in the list: one that is taken away leaves an empty one, or
+    // what follows it would be read in its stead.
+    let location = !link.location.is_empty() || at.location.is_some();
+    if location || !link.description.is_empty() || at.description.is_some() {
         texts.push(tag(1000, &link.description));
     }
-    if !link.location.is_empty() {
+    if location {
         texts.push(tag(1000, &link.location));
     }
     let mut new = vec![tag(1000, &link.url)];
@@ -167,7 +170,7 @@ mod tests {
     #[test]
     fn what_is_not_known_of_a_link_stays() {
         let flags = [(1002, "{"), (1071, "1"), (1002, "}")];
-        let mut tags = vec![(1001, "pe_url"), (1000, "u"), (1002, "{"), (1000, "d"), (1000, "p")];
+        let mut tags = vec![(1001, "pe_url"), (1000, "u"), (1002, "{"), (1000, "d"), (1000, "p"), (1000, "third")];
         tags.extend(flags);
         tags.extend([(1002, "}"), (1002, "{"), (1000, "more"), (1002, "}")]);
         let mut x = data(&tags);
@@ -176,7 +179,7 @@ mod tests {
             set_hyperlink_in(&mut x, Some(&l));
             assert_eq!(hyperlink_in(&x).as_ref(), Some(&l));
             assert!(x.windows(3).any(|w| w == data(&flags)), "{x:?}");
-            assert!(x.iter().any(|t| t.value == "more"));
+            assert!(["third", "more"].iter().all(|v| x.iter().any(|t| t.value == *v)));
         }
     }
 
