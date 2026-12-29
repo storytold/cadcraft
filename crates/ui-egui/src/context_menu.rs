@@ -162,7 +162,7 @@ fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
         return Vec::new();
     }
     match &first.kind {
-        EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) => vec![("textedit", None)],
+        EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::ArcText(_) => vec![("textedit", None)],
         EntityKind::Insert(_) => {
             let mut v = vec![("bedit", None), ("refedit", None)];
             if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.attribs.iter().any(|a| !a.constant))) {
@@ -199,8 +199,8 @@ pub fn object_entries(app: &CadApp) -> Vec<Entry> {
     out
 }
 
-/// The Edit Text entry as the `textedit:<handle>` dialog id, for a single selected text, mtext
-/// or attribute definition; `None` otherwise, so the command line entry stands in.
+/// The Edit Text entry as the `textedit:<handle>` dialog id, for a single selected text, mtext,
+/// text along an arc or attribute definition; `None` otherwise, so the command line entry stands in.
 fn edit_text_window_entry(app: &CadApp) -> Option<Entry> {
     use cadcraft_engine::doc::EntityKind;
     let sel = app.session.selection();
@@ -209,7 +209,7 @@ fn edit_text_window_entry(app: &CadApp) -> Option<Entry> {
     }
     let h = *sel.first()?;
     let d = app.session.doc().ok()?;
-    d.entity(h).filter(|e| matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_)))?;
+    d.entity(h).filter(|e| matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::ArcText(_)))?;
     Some(Entry::Item { label: "Edit Text".into(), id: format!("textedit:{}", h.hex()), shortcut: None, enabled: true })
 }
 

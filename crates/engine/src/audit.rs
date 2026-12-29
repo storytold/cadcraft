@@ -462,6 +462,7 @@ fn references(d: &mut Drawing, out: &mut Vec<Issue>) {
             match &mut fixed.kind {
                 EntityKind::Text(t) => text_style(&mut t.style),
                 EntityKind::MText(t) => text_style(&mut t.style),
+                EntityKind::ArcText(t) => text_style(&mut t.style),
                 EntityKind::AttDef(a) => text_style(&mut a.text.style),
                 EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| text_style(&mut a.text.style)),
                 EntityKind::MLeader(m) => {

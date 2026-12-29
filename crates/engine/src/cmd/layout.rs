@@ -536,6 +536,10 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         if let EntityKind::Viewport(v) = &mut copy.kind {
             v.clip = v.clip.map(|c| copies.get(&c).copied().unwrap_or(c));
         }
+        // A text along an arc goes with the copy of its arc.
+        if let EntityKind::ArcText(t) = &mut copy.kind {
+            t.arc = t.arc.map(|a| copies.get(&a).copied().unwrap_or(a));
+        }
         // An associative hatch follows the copy of its boundary.
         if let EntityKind::Hatch(h) = &mut copy.kind {
             for src in h.loops.iter_mut().flat_map(|l| &mut l.sources) {

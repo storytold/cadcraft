@@ -63,6 +63,7 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
             }
         }
         EntityKind::Tolerance(t) => frame_lines(cadcraft_render::tolerance_in(d, t)),
+        EntityKind::ArcText(t) => arc_text_band(d, e, t, view.frozen()).into_iter().collect(),
         // An OLE object's frame is drawn, so it is picked on its outline (the corners the extents and
         // the renderer use); a frame with no width or height is drawn as a line, so it is picked as
         // one. It stays out of prims(), which TRIM, object snap and the dimension commands read.
@@ -240,6 +241,7 @@ fn object_weight(e: &Entity) -> usize {
         EntityKind::Spline(s) => 8 * s.control.len().max(s.fit.len()),
         EntityKind::Text(t) => 30 * t.value.len().max(1),
         EntityKind::MText(t) => 30 * t.contents.len().max(10),
+        EntityKind::ArcText(t) => 30 * t.value.len().max(1),
         EntityKind::AttDef(_) => 300,
         EntityKind::Tolerance(t) => 30 * t.text.len().max(10),
         EntityKind::Hatch(h) => {
@@ -1081,7 +1083,7 @@ fn turned_window_inside(d: &Drawing, e: &Entity, frozen: &[String], eb: &Bounds2
         return false;
     }
     match e.kind {
-        EntityKind::Text(_) | EntityKind::MText(_) => in_plain_text(d, e, frozen, poly),
+        EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::ArcText(_) => in_plain_text(d, e, frozen, poly),
         EntityKind::Solid(_) | EntityKind::Trace(_) => e.kind.prims().iter().any(|prim| match prim {
             Prim::Fill(fill) => poly.iter().all(|p| point_in_polygon(fill, *p)),
             _ => false,
@@ -1119,6 +1121,14 @@ fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<
             return 0.0;
         }
         return frame_lines(g).iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
+    }
+    // A text along an arc is hit on and inside the band its letters stand in.
+    if let EntityKind::ArcText(t) = &e.kind {
+        return match arc_text_band(d, e, t, view.frozen()) {
+            Some(band) if point_in_polygon(&band, p) => 0.0,
+            Some(band) => dist_to_polyline(&band, p),
+            None => f64::INFINITY,
+        };
     }
     // A text is hit on and inside the box around what it draws ([`drawn_text_box`]), not the
     // document's box, which reaches past the letters and can count lines that are not drawn.
@@ -1300,6 +1310,7 @@ fn text_outlines_of(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>) -> TextB
                     .filter_map(|be| match &be.kind {
                         EntityKind::MText(t) => mtext_box(d, t),
                         EntityKind::Text(t) => plain_text_box(d, t),
+                        EntityKind::ArcText(t) => band_of(d, t),
                         _ => None,
                     })
                     .map(|o| o.into_iter().map(|q| q + off).collect())
@@ -1449,7 +1460,7 @@ fn reference_text_outlines<'a>(
             continue;
         }
         match &be.kind {
-            EntityKind::MText(_) | EntityKind::Text(_) => {}
+            EntityKind::MText(_) | EntityKind::Text(_) | EntityKind::ArcText(_) => {}
             EntityKind::AttDef(a)
                 if a.constant && cadcraft_render::attribute_shown(a.invisible, attmode) && !carried.contains_key(&cadcraft_doc::TagKey(&a.tag)) => {}
             EntityKind::Insert(nested) => {
@@ -1465,6 +1476,7 @@ fn reference_text_outlines<'a>(
             EntityKind::Text(t) if upright && t.rotation != 0.0 => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }),
             EntityKind::MText(t) => mtext_box(d, t),
             EntityKind::Text(t) => plain_text_box(d, t),
+            EntityKind::ArcText(t) => band_of(d, t),
             // A constant definition is drawn as text that keeps the definition's own properties,
             // so one set to match the layout's orientation is drawn upright too.
             EntityKind::AttDef(a) if upright => match a.multiline_text() {
@@ -1569,13 +1581,28 @@ fn selection_polylines_of<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBou
     polys
 }
 
-/// Whether the crossing window with corners `pts`, inside the box of the TEXT or MTEXT `e`, selects
-/// it: for an MTEXT the window has to lie inside what is drawn ([`drawn_text_box`]), as its box can
-/// count lines that are not.
+/// The closed outline of the band the letters of the text along an arc `t` stand in; `None` when it
+/// draws nothing.
+fn band_of(d: &Drawing, t: &cadcraft_doc::ArcText) -> Option<Vec<Vec2>> {
+    Some(cadcraft_render::arc_text_in(d, t).outline).filter(|o| !o.is_empty())
+}
+
+/// [`band_of`] the object `e` of the drawing, kept as an MTEXT's box is ([`drawn_text_box`]): every
+/// letter is measured for it, and the rollover highlight asks on every cursor move.
+fn arc_text_band(d: &Drawing, e: &Entity, t: &cadcraft_doc::ArcText, frozen: &[String]) -> Option<Vec<Vec2>> {
+    let bands = || TextBoxes { single: band_of(d, t).into_iter().collect(), arrays: Vec::new() };
+    hit_geom_cache::get_with(d, e, 0.0, frozen, Part::Text, || hit_geom_cache::Hit::text_only(bands())).text.near(None).next()
+}
+
+/// Whether the crossing window with corners `pts`, inside the box of the TEXT, MTEXT or text along
+/// an arc `e`, selects it: for the last two the window has to lie inside what is drawn
+/// ([`drawn_text_box`], [`arc_text_band`]), as an MTEXT's box can count lines that are not and an
+/// arc's holds the empty space it bends around.
 fn in_plain_text(d: &Drawing, e: &Entity, frozen: &[String], pts: &[Vec2]) -> bool {
     match e.kind {
         EntityKind::Text(_) => true,
         EntityKind::MText(_) => drawn_text_box(d, e, frozen).is_none_or(|o| pts.iter().all(|p| point_in_polygon(&o, *p))),
+        EntityKind::ArcText(ref t) => arc_text_band(d, e, t, frozen).is_some_and(|o| pts.iter().all(|p| point_in_polygon(&o, *p))),
         _ => false,
     }
 }
@@ -2039,7 +2066,7 @@ fn insert_has_text_or_tolerance(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool
     }
     fn has_part(d: &Drawing, be: &Entity, depth: usize, seen: &mut std::collections::HashSet<String>) -> bool {
         match &be.kind {
-            EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Tolerance(_) => true,
+            EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Tolerance(_) | EntityKind::ArcText(_) => true,
             EntityKind::Insert(inner) => walk(d, inner, depth + 1, seen),
             EntityKind::Unknown(u) => u.graphics.iter().any(|g| has_part(d, g, depth, seen)),
             _ => false,
@@ -2049,14 +2076,15 @@ fn insert_has_text_or_tolerance(d: &Drawing, ins: &cadcraft_doc::Insert) -> bool
 }
 
 /// Drawn finite polylines for an entity whose document box ([`entity_bounds`]) can overestimate
-/// what is actually drawn: top-level text, tolerance frames, and block references holding them.
+/// what is actually drawn: top-level text (along an arc too), tolerance frames, and block
+/// references holding them.
 /// Heavy references are skipped so hostile arrays or deep block trees stay bounded.
 fn window_drawn_polylines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, tol: f64) -> Option<Vec<Vec<Vec2>>> {
     if let Some(strokes) = drawn_text(d, e) {
         return Some(strokes);
     }
     let polys = match &e.kind {
-        EntityKind::Tolerance(_) if object_weight(e) < HEAVY => {
+        EntityKind::Tolerance(_) | EntityKind::ArcText(_) if object_weight(e) < HEAVY => {
             let list = cadcraft_render::build_entities(
                 d,
                 std::iter::once(e),

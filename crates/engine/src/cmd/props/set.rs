@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Line, Lineweight, MText,
-    Polyline3d, Text, Transparency, VAlign, Viewport,
+    AnnoScale, Arc, ArcText, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Line,
+    Lineweight, MText, Polyline3d, Text, Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
@@ -588,6 +588,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 EntityKind::AttDef(a) => attdef(a, &c, h, took),
                 EntityKind::MText(t) => mtext(t, &c, took),
+                EntityKind::ArcText(t) => arc_text(t, &c, took),
                 EntityKind::MLeader(m) => mleader(m, &c, h, took),
                 EntityKind::LwPolyline(pl) => {
                     if let Some(x) = c.num("width").filter(|x| *x >= 0.0) {
@@ -883,6 +884,70 @@ fn arc(a: &mut Arc, c: &Call<'_>, used: &mut Used<'_>) {
     if let Some(x) = c.num("endAngle") {
         a.end = cadcraft_geom::norm_angle(x.to_radians());
         used.insert("endAngle");
+    }
+}
+
+/// What a text along an arc says, how it looks, how it runs along its arc, and the arc.
+fn arc_text(t: &mut ArcText, c: &Call<'_>, used: &mut Used<'_>) {
+    if let Some(v) = str_param(c.p, "text") {
+        t.value = v.to_string();
+        used.insert("text");
+    }
+    if let Some(style) = &c.text_style {
+        t.set_style(style);
+        used.insert("style");
+    }
+    // After the style, so a call can give both.
+    if let Some(font) = str_param(c.p, "font") {
+        t.set_font(font);
+        used.insert("font");
+    }
+    if let Some(align) = str_param(c.p, "justify").and_then(|v| serde_json::from_value(json!(v.to_ascii_lowercase())).ok()) {
+        t.align = align;
+        used.insert("justify");
+    }
+    for (key, on, first, second) in [("side", &mut t.concave, "convex", "concave"), ("direction", &mut t.inward, "outward", "inward")] {
+        if let Some(v) = str_param(c.p, key).filter(|v| v.eq_ignore_ascii_case(first) || v.eq_ignore_ascii_case(second)) {
+            *on = v.eq_ignore_ascii_case(second);
+            used.insert(key);
+        }
+    }
+    for (key, on) in [("reversed", &mut t.reversed), ("bold", &mut t.bold), ("italic", &mut t.italic), ("underline", &mut t.underline)] {
+        if let Some(v) = c.p.get(key).and_then(Value::as_bool) {
+            *on = v;
+            used.insert(key);
+        }
+    }
+    for (key, size) in [("height", &mut t.height), ("widthFactor", &mut t.width_factor), ("radius", &mut t.radius)] {
+        if let Some(x) = c.num(key).filter(|x| *x > 0.0) {
+            *size = x;
+            used.insert(key);
+        }
+    }
+    for (key, to) in [
+        ("letterSpacing", &mut t.spacing),
+        ("arcOffset", &mut t.offset),
+        ("leftOffset", &mut t.left_offset),
+        ("rightOffset", &mut t.right_offset),
+        ("centerX", &mut t.center.x),
+        ("centerY", &mut t.center.y),
+        ("centerZ", &mut t.center.z),
+    ] {
+        if let Some(x) = c.num(key) {
+            *to = x;
+            used.insert(key);
+        }
+    }
+    if let Some(v) = c.p.get("center")
+        && set_xy(&mut t.center, v)
+    {
+        used.insert("center");
+    }
+    for (key, angle) in [("startAngle", &mut t.start), ("endAngle", &mut t.end)] {
+        if let Some(x) = c.num(key) {
+            *angle = cadcraft_geom::norm_angle(x.to_radians());
+            used.insert(key);
+        }
     }
 }
 

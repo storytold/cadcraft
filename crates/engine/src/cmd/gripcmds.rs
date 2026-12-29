@@ -104,6 +104,7 @@ fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
         EntityKind::Point(p) => (index == 0).then_some(p.p.z),
         EntityKind::Circle(c) => (index < 5).then_some(c.center.z),
         EntityKind::Arc(a) => (index < 4).then_some(a.center.z),
+        EntityKind::ArcText(t) => (index < 4).then_some(t.center.z),
         EntityKind::Ellipse(e) => (index < 5).then_some(e.center.z),
         EntityKind::LwPolyline(p) => (index < kind.grips().len()).then_some(p.elevation),
         EntityKind::Polyline3d(p) => p.points.get(index).map(|q| q.z),

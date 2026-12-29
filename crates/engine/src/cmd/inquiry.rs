@@ -331,6 +331,7 @@ pub(crate) fn entity_z(e: &Entity, p: Vec2) -> Option<f64> {
         EntityKind::Ellipse(el) => Some(el.center.z),
         EntityKind::Text(t) | EntityKind::AttDef(cadcraft_doc::Attrib { text: t, .. }) => Some(t.insert.z),
         EntityKind::MText(t) => Some(t.insert.z),
+        EntityKind::ArcText(t) => Some(t.center.z),
         EntityKind::Insert(i) => Some(i.insert.z),
         EntityKind::Face3d(f) => face_z(&f.corners, p).or_else(|| along(&f.corners, true)),
         // Drawn as its faces' visible edges: the Z on the nearest one.
@@ -905,6 +906,13 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             EntityKind::Text(t) => {
                 let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
                 push("Text", t.value.clone(), crate::cmd::ucs::text_origin(&st.doc, t, rotation), t.height, t.rotation, &t.style, None)
+            }
+            // Placed by its first letter, as it is read.
+            EntityKind::ArcText(t) => {
+                let laid = cadcraft_render::arc_text_in(&st.doc, t);
+                let first = if t.reversed { laid.letters.last() } else { laid.letters.first() };
+                let (at, rotation) = first.map_or((t.geom_arc().mid_point(), 0.0), |l| (l.at, l.rotation));
+                push("Arc Text", t.value.clone(), at.to3(t.center.z), t.height, rotation, &t.style, None)
             }
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {

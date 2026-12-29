@@ -101,7 +101,7 @@ fn outlines(d: &Drawing, space: &Space, frozen: &[String], only: Option<&HashSet
     let mut view = ViewportBounds::new(frozen);
     for e in store.iter() {
         if !candidate(d, frozen, only, e)
-            || matches!(e.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_))
+            || matches!(e.kind, EntityKind::Hatch(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::ArcText(_) | EntityKind::Dimension(_))
         {
             continue;
         }

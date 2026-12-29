@@ -1,0 +1,236 @@
+//! Text along an arc in the commands every object goes through: picking, grips, properties, text
+//! editing, find, mirror and explode (#5372).
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{ArcText, ArcTextAlign, Common, Drawing, EntityKind, Handle, Space};
+use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
+use cadcraft_engine::select::{pick, select_window};
+use serde_json::{Value, json};
+
+/// "RING ROAD" over the top half of a circle of radius 20 about 5,5.
+fn text() -> ArcText {
+    ArcText {
+        center: Vec3::new(5.0, 5.0, 3.0),
+        radius: 20.0,
+        start: 0.0,
+        end: std::f64::consts::PI,
+        value: "RING ROAD".into(),
+        height: 2.0,
+        width_factor: 1.0,
+        spacing: 0.0,
+        offset: 1.0,
+        left_offset: 0.0,
+        right_offset: 0.0,
+        align: ArcTextAlign::Fit,
+        concave: false,
+        inward: false,
+        reversed: false,
+        style: "Standard".into(),
+        font: String::new(),
+        big_font: String::new(),
+        bold: false,
+        italic: false,
+        underline: false,
+        arc: None,
+        kept: Default::default(),
+    }
+}
+
+fn session(t: ArcText) -> (Session, Handle) {
+    let mut d = Drawing::new_metric();
+    let h = d.add(&Space::Model, Common::default(), EntityKind::ArcText(t)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "t.dxf", None);
+    (s, h)
+}
+
+fn get(s: &Session, h: Handle) -> ArcText {
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::ArcText(t) => t.clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
+/// Every point drawn in model space.
+fn drawn(s: &Session) -> Vec<Vec2> {
+    let list = cadcraft_engine::render::build(s.doc().unwrap(), &Space::Model, &Default::default());
+    list.prims.iter().flat_map(|p| list.points(p).to_vec()).collect()
+}
+
+const TOP: Vec2 = Vec2 { x: 5.0, y: 27.0 };
+
+#[test]
+fn it_is_found_on_its_letters_and_not_in_the_bend() {
+    let (s, h) = session(text());
+    let d = s.doc().unwrap();
+    assert_eq!(pick(d, &Space::Model, TOP, 0.05), Some(h));
+    assert_eq!(pick(d, &Space::Model, Vec2::new(5.0, 10.0), 0.05), None, "inside the arc there is nothing");
+    // A crossing window within the letters, one in the bend, and a window around what is drawn.
+    let at = |c: Vec2| Bounds2::from_points([c - Vec2::new(0.1, 0.1), c + Vec2::new(0.1, 0.1)]);
+    assert_eq!(select_window(d, &Space::Model, at(TOP), true), [h]);
+    assert!(select_window(d, &Space::Model, at(Vec2::new(5.0, 10.0)), true).is_empty());
+    let ink = Bounds2::from_points(drawn(&s));
+    assert_eq!(select_window(d, &Space::Model, ink.expand(1e-6), false), [h]);
+    assert!(select_window(d, &Space::Model, Bounds2::from_points([ink.min + Vec2::new(1.0, 0.0), ink.max]), false).is_empty());
+}
+
+#[test]
+fn it_is_found_inside_a_block() {
+    let (mut s, h) = session(text());
+    s.execute("block", &json!({ "name": "SIGN", "base": [0, 0], "handles": [h.hex()] })).unwrap();
+    let r = s.execute("insert", &json!({ "name": "SIGN", "at": [100, 0] })).unwrap();
+    let i = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(pick(d, &Space::Model, TOP + Vec2::new(100.0, 0.0), 0.05), Some(i));
+    assert_eq!(pick(d, &Space::Model, Vec2::new(105.0, 10.0), 0.05), None);
+}
+
+#[test]
+fn grips_reshape_the_arc_it_stands_on() {
+    let (mut s, h) = session(text());
+    let grips = s.doc().unwrap().entity(h).unwrap().kind.grips();
+    // Its middle pushed out: the ends stay.
+    s.execute("grip.stretch", &json!({ "handle": h.hex(), "index": 1, "to": [5, 35] })).unwrap();
+    let t = get(&s, h);
+    let after = EntityKind::ArcText(t.clone()).grips();
+    assert!(after[0].dist(grips[0]) < 1e-6 && after[2].dist(grips[2]) < 1e-6 && after[1].dist(Vec2::new(5.0, 35.0)) < 1e-6, "{after:?}");
+    assert_eq!((t.center.z, t.height, t.value.as_str()), (3.0, 2.0, "RING ROAD"));
+    // The centre moves all of it.
+    s.execute("grip.stretch", &json!({ "handle": h.hex(), "index": 3, "to": [t.center.x + 7.0, t.center.y] })).unwrap();
+    let moved = get(&s, h);
+    assert!((moved.center.x - t.center.x - 7.0).abs() < 1e-9 && moved.radius == t.radius);
+}
+
+/// Every row the Properties palette shows can be set to another value under its key.
+#[test]
+fn each_described_row_can_be_changed() {
+    let (mut s, h) = session(ArcText { align: ArcTextAlign::Left, ..text() });
+    let rows = |s: &mut Session| -> Vec<Value> {
+        let r = s.execute("properties.describe", &json!({ "handles": [h.hex()] })).unwrap();
+        let groups = r["groups"].as_array().unwrap().iter().filter(|g| g["name"] != "General");
+        groups.flat_map(|g| g["rows"].as_array().unwrap().clone()).collect()
+    };
+    let before = rows(&mut s);
+    assert!(before.len() > 15);
+    for row in before.iter().filter(|r| r["key"] != "style") {
+        let key = row["key"].as_str().unwrap();
+        let new = match &row["value"] {
+            Value::Bool(b) => json!(!b),
+            Value::Number(n) => json!(n.as_f64().unwrap() + 1.0),
+            _ => match row["options"].as_array() {
+                Some(o) => o.iter().map(|o| o["value"].clone()).find(|v| *v != row["value"]).unwrap(),
+                None => json!("arial.ttf"),
+            },
+        };
+        // Spacing is Fit's to set.
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "justify": "left" })).unwrap();
+        let r = s.execute("properties.set", &json!({ "handles": [h.hex()], key: new })).unwrap();
+        assert_eq!((&r["changed"], &r["ignored"]), (&json!(1), &json!([])), "{key}");
+        let now = rows(&mut s).into_iter().find(|r| r["key"] == key).unwrap()["value"].clone();
+        let same = now == new || now.as_f64().zip(new.as_f64()).is_some_and(|(a, b)| (a - b).abs() < 1e-9);
+        assert!(same, "{key}: {now} for {new}");
+    }
+    let t = get(&s, h);
+    for bad in [json!({ "height": 0 }), json!({ "radius": -1 }), json!({ "side": "up" }), json!({ "justify": "top" })] {
+        let mut p = bad.clone();
+        p["handles"] = json!([h.hex()]);
+        assert_eq!(s.execute("properties.set", &p).unwrap()["changed"], 0, "{bad}");
+    }
+    assert_eq!(get(&s, h), t);
+}
+
+/// A style chosen for it is seen: the font it had of its own goes.
+#[test]
+fn a_new_style_replaces_its_own_font() {
+    let (mut s, h) = session(ArcText { font: "txt.shx".into(), big_font: "big.shx".into(), ..text() });
+    s.execute("style", &json!({ "name": "Signs", "font": "romans.shx" })).unwrap();
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "style": "Signs" })).unwrap();
+    let t = get(&s, h);
+    assert_eq!((t.style.as_str(), t.font.as_str(), t.big_font.as_str()), ("Signs", "", ""));
+    s.execute("style.rename", &json!({ "from": "Signs", "to": "Roads" })).unwrap();
+    assert_eq!(get(&s, h).style, "Roads");
+    s.execute("purge", &json!({ "type": "styles" })).unwrap();
+    assert!(s.doc().unwrap().text_style("Roads").is_some(), "a style in use is not purged");
+}
+
+#[test]
+fn text_commands_change_what_it_says() {
+    let (mut s, h) = session(text());
+    let hs = json!([h.hex()]);
+    s.execute("textedit", &json!({ "handles": hs, "text": "Harbour %%uWay" })).unwrap();
+    assert_eq!(get(&s, h).value, "Harbour %%uWay");
+    s.execute("tcase", &json!({ "handles": hs, "case": "upper" })).unwrap();
+    assert_eq!(get(&s, h).value, "HARBOUR %%uWAY", "the code is no letter");
+    s.execute("find", &json!({ "find": "WAY", "replace": "ROAD" })).unwrap();
+    assert_eq!(get(&s, h).value, "HARBOUR %%uROAD");
+    s.execute("tcount", &json!({ "handles": hs })).unwrap();
+    assert!(get(&s, h).value.starts_with('1'), "{}", get(&s, h).value);
+}
+
+/// Mirrored, it stands where a mirror puts it and still reads forward.
+#[test]
+fn a_mirrored_text_reads_forward() {
+    let (mut s, h) = session(ArcText { align: ArcTextAlign::Left, ..text() });
+    let before = Bounds2::from_points(drawn(&s));
+    s.execute("mirror", &json!({ "handles": [h.hex()], "p1": [50, 0], "p2": [50, 10], "erase": true })).unwrap();
+    let after = Bounds2::from_points(drawn(&s));
+    assert!((after.max.x - (100.0 - before.min.x)).abs() < 0.5 && (after.min.y - before.min.y).abs() < 0.5, "{before:?} {after:?}");
+    let t = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::ArcText(t) = &e.kind { Some(t.clone()) } else { None }).unwrap();
+    assert_eq!((t.value.as_str(), t.reversed, t.align), ("RING ROAD", false, ArcTextAlign::Right));
+}
+
+/// The letters EXPLODE leaves are where they were, with the font, face and lines they had.
+#[test]
+fn exploded_letters_stay_where_they_were() {
+    let own_font = ArcText { font: "txt.shx".into(), big_font: "big.shx".into(), width_factor: 0.7, ..text() };
+    for (name, t) in [
+        ("style's font", ArcText { width_factor: 0.7, ..text() }),
+        ("own font", own_font),
+        ("inside", ArcText { concave: true, inward: true, ..text() }),
+    ] {
+        let (mut s, h) = session(t);
+        let before = drawn(&s);
+        s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+        let d = s.doc().unwrap();
+        assert_eq!(d.model.iter().count(), "RINGROAD".len(), "{name}: an object for each letter");
+        assert!(
+            d.model
+                .iter()
+                .all(|e| matches!(&e.kind, EntityKind::Text(t) if t.insert.z == 3.0) || matches!(&e.kind, EntityKind::MText(t) if t.insert.z == 3.0))
+        );
+        let after = drawn(&s);
+        let near = |p: &Vec2, all: &[Vec2]| all.iter().any(|q| q.dist(*p) < 0.02);
+        assert!(before.iter().all(|p| near(p, &after)) && after.iter().all(|p| near(p, &before)), "{name}");
+    }
+    let (mut s, h) = session(ArcText { underline: true, value: "A B".into(), ..text() });
+    s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+    assert!(s.doc().unwrap().model.iter().all(|e| matches!(&e.kind, EntityKind::Text(t) if t.value.starts_with("%%u"))));
+}
+
+/// A name that would end the MTEXT code it goes in can't add codes or text of its own.
+#[test]
+fn a_font_name_cannot_break_out_of_its_code() {
+    let (mut s, h) = session(ArcText { font: "Arial;EXTRA\\P|x".into(), value: "{".into(), ..text() });
+    s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+    let e = s.doc().unwrap().model.last().unwrap().clone();
+    let EntityKind::MText(m) = &e.kind else { panic!("{:?}", e.kind) };
+    let laid = cadcraft_engine::render::layout_mtext_entity(s.doc().unwrap(), m);
+    assert_eq!(laid.lines, ["{"], "{}", m.contents);
+}
+
+/// The copy of a layout's text goes with the copy of its arc.
+#[test]
+fn a_copied_layout_links_the_text_to_its_own_arc() {
+    let mut s = Session::new();
+    let layout = s.doc().unwrap().layouts.iter().find(|l| !l.name.eq_ignore_ascii_case("Model")).unwrap().name.clone();
+    let space = Space::Paper(layout.clone());
+    let d = s.doc_mut().unwrap();
+    let arc = d
+        .add(&space, Common::default(), EntityKind::Arc(cadcraft_engine::doc::Arc { center: text().center, radius: 20.0, start: 0.0, end: 3.0 }))
+        .unwrap();
+    d.add(&space, Common::default(), EntityKind::ArcText(ArcText { arc: Some(arc), ..text() })).unwrap();
+    s.execute("layout", &json!({ "option": "copy", "from": layout, "to": "Second" })).unwrap();
+    let l = s.doc().unwrap().layouts.iter().find(|l| l.name == "Second").unwrap();
+    let own = l.entities.iter().find(|e| matches!(e.kind, EntityKind::Arc(_))).unwrap().handle;
+    assert!(l.entities.iter().any(|e| matches!(&e.kind, EntityKind::ArcText(t) if t.arc == Some(own))) && own != arc);
+}

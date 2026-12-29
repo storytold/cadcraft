@@ -214,20 +214,21 @@ fn font_switch(a: &str) -> Option<TextFont> {
             _ => {}
         }
     }
+    Some(styled_face(name, bold, italic).unwrap_or_else(|| TextFont::resolve(name)))
+}
+
+/// The bold or italic face of the font `name`, when it is installed as one of its own.
+pub fn styled_face(name: &str, bold: bool, italic: bool) -> Option<TextFont> {
     let style = match (bold, italic) {
-        (true, true) => Some("bold italic"),
-        (true, false) => Some("bold"),
-        (false, true) => Some("italic"),
-        _ => None,
+        (true, true) => "bold italic",
+        (true, false) => "bold",
+        (false, true) => "italic",
+        (false, false) => return None,
     };
-    if let Some(st) = style {
-        for cand in [format!("{name} {st}"), format!("{name}-{}", st.replace(' ', "")), format!("{name}{}", if bold { "bd" } else { "i" })] {
-            if let Some(f) = crate::ttf::find(&cand) {
-                return Some(TextFont::Outline(f));
-            }
-        }
-    }
-    Some(TextFont::resolve(name))
+    [format!("{name} {style}"), format!("{name}-{}", style.replace(' ', "")), format!("{name}{}", if bold { "bd" } else { "i" })]
+        .iter()
+        .find_map(|name| crate::ttf::find(name))
+        .map(TextFont::Outline)
 }
 
 /// Parse MTEXT contents into words, spaces and paragraph breaks with their formats.
@@ -806,15 +807,15 @@ fn track_clusters(t: &str) -> Vec<&str> {
 
 /// Text spread by tracking: its `%%` codes read before it is cut into clusters, since a cluster on
 /// its own is too short to hold one.
-struct Tracked {
+pub(crate) struct Tracked {
     /// The characters `t` stands for.
-    text: String,
+    pub(crate) text: String,
     /// For each character of `text`: its byte offset, and whether `%%u` / `%%o` under- or overline it.
     rules: Vec<(usize, bool, bool)>,
 }
 
 impl Tracked {
-    fn new(t: &str) -> Self {
+    pub(crate) fn new(t: &str) -> Self {
         let mut out = Tracked { text: String::with_capacity(t.len()), rules: Vec::new() };
         for (c, under, over) in crate::decode_controls(t) {
             out.rules.push((out.text.len(), under, over));
@@ -823,13 +824,13 @@ impl Tracked {
         out
     }
 
-    fn clusters(&self) -> Vec<&str> {
+    pub(crate) fn clusters(&self) -> Vec<&str> {
         track_clusters(&self.text)
     }
 
     /// Whether any character at the bytes `from..to` (a cluster) is underlined, and whether any is
     /// overlined: a toggle typed inside a cluster rules the whole of it.
-    fn rules_in(&self, from: usize, to: usize) -> (bool, bool) {
+    pub(crate) fn rules_in(&self, from: usize, to: usize) -> (bool, bool) {
         let i = self.rules.partition_point(|&(start, ..)| start < from);
         self.rules.iter().skip(i).take_while(|&&(start, ..)| start < to).fold((false, false), |(u, o), &(_, under, over)| (u || under, o || over))
     }
@@ -839,7 +840,12 @@ impl Tracked {
 /// the next one, so the spacing a font puts between characters (and any kerning) counts. The
 /// last cluster adds its own width. Linear in the clusters: two widths are measured per cluster.
 fn track_advances(f: &Fmt, clusters: &[&str]) -> Vec<f64> {
-    let width = |s: &str| text_width(&f.font, s, f.height, f.wf);
+    advances(&f.font, f.height, f.wf, clusters)
+}
+
+/// [`track_advances`] in `font` at this height and width factor.
+pub(crate) fn advances(font: &TextFont, height: f64, width_factor: f64, clusters: &[&str]) -> Vec<f64> {
+    let width = |s: &str| text_width(font, s, height, width_factor);
     clusters
         .iter()
         .enumerate()

@@ -1,0 +1,118 @@
+//! ARCALIGNEDTEXT is read as text along an arc, drawn, and written back with all it held (#5372).
+
+use cadcraft_doc::{ArcText, ArcTextAlign, Common, Drawing, EntityKind, Handle, Space};
+use cadcraft_geom::Vec2;
+
+/// The object's groups after `AcDbEntity`, on an arc about 55,30: every one different from its
+/// default. (`^ ` in a file is one `^`.)
+const FULL: &str = "100\nAcDbArcAlignedText\n1\nRing %%uroad%%u ^ {x}\n2\ntxt.shx\n3\nbig.shx\n7\nStandard\n10\n55\n20\n30\n30\n2\n40\n25\n41\n0.8\n\
+     42\n4.5\n43\n0.5\n44\n1.25\n45\n3\n46\n2\n50\n30\n51\n150\n70\n1\n71\n2\n72\n4\n73\n2\n74\n1\n75\n1\n76\n1\n77\n134\n78\n34\n79\n1\n90\n3\n280\n1\n";
+
+fn dxf(entities: &str) -> String {
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nCLASSES\n0\nCLASS\n1\nARCALIGNEDTEXT\n2\nAcDbArcAlignedText\n3\nATEXT\n90\n127\n91\n1\n280\n0\n281\n1\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+fn record(groups: &str) -> String {
+    format!("0\nARCALIGNEDTEXT\n5\n2A\n100\nAcDbEntity\n8\n0\n{groups}")
+}
+
+fn read(entities: &str) -> Drawing {
+    cadcraft_io::read(dxf(entities).as_bytes(), "t.dxf").unwrap()
+}
+
+fn text(d: &Drawing) -> Option<ArcText> {
+    d.model.iter().find_map(|e| if let EntityKind::ArcText(t) = &e.kind { Some(t.clone()) } else { None })
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+#[test]
+fn every_value_is_read_and_kept_by_a_save() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let d = read(&record(FULL));
+    let t = text(&d).unwrap();
+    assert_eq!(t.value, "Ring %%uroad%%u ^{x}");
+    assert!((t.left_offset, t.right_offset) == (2.0, 3.0) && t.align == ArcTextAlign::Center);
+    assert!(t.concave && t.inward && t.reversed && t.bold && t.italic && t.underline);
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
+        let b = text(&back).unwrap_or_else(|| panic!("{name}: no text along an arc in {:?}", back.model.iter().map(|e| &e.kind).collect::<Vec<_>>()));
+        assert!(close(b.start, t.start) && close(b.end, t.end), "{name}");
+        assert_eq!(ArcText { start: t.start, end: t.end, ..b }, t, "{name}");
+    }
+}
+
+/// What a file says of an object this can't draw as it is stays in it word for word.
+#[test]
+fn what_cannot_be_drawn_is_kept_as_it_was() {
+    let tilted = format!("{FULL}210\n0.0\n220\n0.6\n230\n0.8\n");
+    let unknown = FULL.replace("\n72\n4\n", "\n72\n9\n");
+    let flat = FULL.replace("\n40\n25\n", "\n40\n0\n");
+    for groups in [tilted.as_str(), &unknown, &flat, "1\nno subclass\n10\n5\n40\n5\n42\n1\n"] {
+        let d = read(&record(groups));
+        assert!(text(&d).is_none(), "{groups}");
+        let out = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+        let plain = |s: &str| s.lines().map(|l| l.trim()).collect::<Vec<_>>().join("|");
+        let kept = groups.split("\n10\n").next().unwrap_or_default();
+        assert!(plain(&out).contains(&plain(kept)), "{groups}");
+    }
+}
+
+/// Text in a plane seen from behind (normal down) stands where the file puts it and reads forward.
+#[test]
+fn text_seen_from_behind_stands_in_its_place() {
+    let d = read(&record(&format!("{FULL}210\n0\n220\n0\n230\n-1\n")));
+    let t = text(&d).unwrap();
+    assert!(close(t.center.x, -55.0) && close(t.center.y, 30.0) && close(t.center.z, -2.0), "{:?}", t.center);
+    // Its ends change places with the mirroring: 30° and 150° are 150° and 30°.
+    assert!(close(t.start, 30f64.to_radians()) && close(t.end, 150f64.to_radians()));
+    assert!((t.left_offset, t.right_offset) == (3.0, 2.0), "left and right are the reader's");
+}
+
+/// The file names the arc only while the text still stands on it.
+#[test]
+fn the_link_is_written_while_the_text_is_on_its_arc() {
+    let arc = "0\nARC\n5\n2B\n100\nAcDbEntity\n8\n0\n100\nAcDbCircle\n10\n55\n20\n30\n30\n2\n40\n25\n100\nAcDbArc\n50\n30\n51\n150\n";
+    let mut d = read(&format!("{arc}{}", record(&format!("{FULL}330\n2B\n"))));
+    let again = |d: &Drawing| text(&cadcraft_io::read(&cadcraft_io::write(d, "t.dxf").unwrap(), "t.dxf").unwrap()).unwrap().arc;
+    assert_eq!(text(&d).unwrap().arc, Some(Handle(0x2B)));
+    assert_eq!(again(&d), Some(Handle(0x2B)));
+    d.modify_entity(Handle(0x2B), |e| {
+        if let EntityKind::Arc(a) = &mut e.kind {
+            a.radius = 40.0;
+        }
+    })
+    .unwrap();
+    assert_eq!(again(&d), None);
+}
+
+/// A drawing that had none gets the class the object needs, once.
+#[test]
+fn a_new_text_brings_its_class() {
+    let mut d = Drawing::new_metric();
+    let t = text(&read(&record(FULL))).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::ArcText(t.clone())).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::ArcText(t)).unwrap();
+    let out = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    assert_eq!(out.matches("AcDbArcAlignedText").count(), 3, "one class and a marker in each of the two");
+    let back = cadcraft_io::read(out.as_bytes(), "t.dxf").unwrap();
+    let again = String::from_utf8(cadcraft_io::write(&back, "t.dxf").unwrap()).unwrap();
+    assert_eq!(again.matches("AcDbArcAlignedText").count(), 3, "and still one after another save");
+}
+
+/// The object is in the picture an export makes.
+#[test]
+fn it_is_drawn_along_the_arc() {
+    let d = read(&record(FULL));
+    let list = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
+    let c = Vec2::new(55.0, 30.0);
+    let points: Vec<Vec2> = list.prims.iter().flat_map(|p| list.points(p).to_vec()).collect();
+    let (near, far) = points.iter().fold((f64::INFINITY, 0.0f64), |(n, f), p| (n.min(p.dist(c)), f.max(p.dist(c))));
+    assert!(points.len() > 20 && near > 15.0 && far < 26.0, "{} points from {near} to {far}", points.len());
+}

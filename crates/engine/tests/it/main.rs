@@ -8,6 +8,7 @@ mod annotate_options;
 mod annotative;
 mod annotative_positions;
 mod arc_ctrl_direction;
+mod arc_text;
 mod array_commands;
 mod array_counts;
 mod array_dwg_source;

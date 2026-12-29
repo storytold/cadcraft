@@ -196,6 +196,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             let (sh, _) = place_text_entity(ctx.d, t, &t.value);
             b.shaped(ctx, rgb, lw, &sh);
         }
+        EntityKind::ArcText(t) => {
+            if b.opts.text {
+                b.shaped(ctx, rgb, lw, &crate::arc_text_in(ctx.d, t).shaped);
+            }
+        }
         EntityKind::AttDef(a) => {
             let (sh, _) = place_text_entity(ctx.d, &a.text, &a.tag);
             b.shaped(ctx, rgb, lw, &sh);

@@ -7,6 +7,7 @@ mod dxf_raw;
 
 /// Annotative text, MText and dimensions: AutoCAD's annotation scale contexts.
 mod dxf_anno;
+mod dxf_arc_text;
 /// XCLIP boundaries as SPATIAL_FILTER objects.
 mod dxf_clip;
 mod dxf_ext;

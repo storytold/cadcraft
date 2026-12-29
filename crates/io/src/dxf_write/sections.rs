@@ -391,6 +391,7 @@ pub(crate) fn class_application(name: &str, bridge: bool) -> Option<&'static str
         "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES" => Some("ISM"),
         "MULTILEADER" => Some("ACDB_MLEADER_CLASS"),
         "MLEADERSTYLE" => Some("ACDB_MLEADERSTYLE_CLASS"),
+        crate::dxf_arc_text::KIND => Some("ATEXT|AutoCAD Express Tool|expresstools@autodesk.com"),
         "WIPEOUT" | "WIPEOUTVARIABLES" => Some("WipeOut|ACAD Express Tool|www.autodesk.com"),
         _ => None,
     }
@@ -419,6 +420,9 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
     }
     if every.iter().any(|e| matches!(e.kind, EntityKind::Wipeout(_))) {
         classes.push(("WIPEOUT", "AcDbWipeout", 127, true));
+    }
+    if every.iter().any(|e| matches!(e.kind, EntityKind::ArcText(_))) {
+        classes.push((crate::dxf_arc_text::KIND, crate::dxf_arc_text::SUBCLASS, 127, true));
     }
     if wipeout_vars {
         classes.push(("WIPEOUTVARIABLES", "AcDbWipeoutVariables", 0, false));
@@ -1881,8 +1885,15 @@ pub(super) fn tags_kept_for(
         .collect();
     user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
     let user_blocks: Vec<(String, String, &Block)> = user_blocks.into_iter().map(|(n, _, b)| (n, w.h(), b)).collect();
-    let mut cx =
-        Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, bridge, ..Ctx::default() };
+    let mut cx = Ctx {
+        paper_views: paper_views(d),
+        arc_links: crate::dxf_arc_text::linked(d),
+        target,
+        frozen_341,
+        modern_table_values: !bridge && version >= Version::R2007,
+        bridge,
+        ..Ctx::default()
+    };
     cx.block_renames = block_renames;
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();

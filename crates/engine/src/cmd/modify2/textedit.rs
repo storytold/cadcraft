@@ -10,6 +10,7 @@ fn text_of(k: &EntityKind) -> Option<String> {
     match k {
         EntityKind::Text(t) => Some(t.value.clone()),
         EntityKind::AttDef(a) => Some(a.text.value.clone()),
+        EntityKind::ArcText(t) => Some(t.value.clone()),
         EntityKind::MText(t) => Some(t.contents.replace("\\P", "\n")),
         // A multileader's text (one with a block instead has none, #1081).
         EntityKind::MLeader(m) => m.text.as_ref().map(|t| t.contents.replace("\\P", "\n")),
@@ -60,8 +61,27 @@ fn drawn(d: &cadcraft_doc::Drawing, t: &cadcraft_doc::Text, value: &str) -> Opti
     ok.then_some(b)
 }
 
+/// The box for a text along an arc: one level line over the middle of its letters.
+fn arc_box(d: &cadcraft_doc::Drawing, t: &cadcraft_doc::ArcText) -> cadcraft_doc::MText {
+    let laid = cadcraft_render::arc_text_in(d, t);
+    let middle = laid.letters.get(laid.letters.len() / 2).map_or_else(|| t.geom_arc().mid_point(), |l| l.at);
+    cadcraft_doc::MText {
+        insert: middle.to3(t.center.z),
+        height: t.height,
+        width: 0.0,
+        attach: 5,
+        rotation: 0.0,
+        style: t.style.clone(),
+        contents: t.value.clone(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    }
+}
+
 /// What the in-place editor edits for object `h`: an MTEXT or multileader text as multiline
-/// text, a TEXT or attribute definition as one line, a dimension's text with `<>` for its value.
+/// text, a TEXT, text along an arc or attribute definition as one line, a dimension's text with `<>` for its value.
 pub(crate) fn editor_for(s: &Session, h: Handle) -> Option<crate::TextEditor> {
     use crate::{EditorKind, TextEditor};
     let d = s.try_doc()?;
@@ -82,6 +102,7 @@ pub(crate) fn editor_for(s: &Session, h: Handle) -> Option<crate::TextEditor> {
         // The box covers the text as drawn: its value, or a definition's tag.
         EntityKind::Text(t) => Some(TextEditor { mtext: line_box(t), kind: EditorKind::Line, key, extents: drawn(d, t, &t.value) }),
         EntityKind::AttDef(a) => Some(TextEditor { mtext: line_box(&a.text), kind: EditorKind::Line, key, extents: drawn(d, &a.text, &a.tag) }),
+        EntityKind::ArcText(t) => Some(TextEditor { mtext: arc_box(d, t), kind: EditorKind::Line, key, extents: None }),
         EntityKind::Dimension(dm) => {
             let paper = d.space_of(h).is_some_and(|s| s.is_paper());
             let g = cadcraft_render::dimension_in_space(d, dm, paper);
@@ -114,6 +135,7 @@ pub(crate) fn set_text(s: &mut Session, h: Handle, text: &str) -> Result<()> {
     match &mut k {
         EntityKind::Text(t) => t.value = text.to_string(),
         EntityKind::AttDef(a) => a.text.value = text.to_string(),
+        EntityKind::ArcText(t) => t.value = text.to_string(),
         EntityKind::MText(t) => t.contents = text.replace('\n', "\\P"),
         EntityKind::MLeader(m) if m.text.is_some() => {
             if let Some(t) = &mut m.text {

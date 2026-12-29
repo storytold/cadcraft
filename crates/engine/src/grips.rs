@@ -121,6 +121,16 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
         EntityKind::Arc(a) => {
             return stretch_arc(kind, a, index, to, delta);
         }
+        // Its arc is dragged as an arc is: by an end, by its middle, or whole by the centre.
+        EntityKind::ArcText(t) => {
+            if index > 2 {
+                return Some(translated(kind, delta));
+            }
+            let arc = cadcraft_doc::Arc { center: t.center, radius: t.radius, start: t.start, end: t.end };
+            let Some(EntityKind::Arc(a)) = stretch_arc(kind, &arc, index, to, delta) else { return None };
+            set_xy(&mut t.center, a.center.xy());
+            (t.radius, t.start, t.end) = (a.radius, a.start, a.end);
+        }
         EntityKind::Ellipse(e) => {
             if e.major.xy().len() <= EPS {
                 return None;

@@ -14,6 +14,8 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Rotate Text in Place** (`TORIENT`) and **Fit Text** (`TEXTFIT`, 24 December 2026). Both say what the command does in ordinary words. “Upright” is left out of the first: it is another company's feature name. BricsCAD, ZWCAD and nanoCAD use “fit” for text set between two points. A web search for the names together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
 
+**Arc Text** (the object `ARCALIGNEDTEXT`, 29 December 2026). It says what the object is in ordinary words. The published help of nanoCAD (“Arc Text”), BricsCAD and GstarCAD (“arc-aligned text”) uses the same description for it. A web search for “ARC TEXT” together with “trademark” and “USPTO” surfaced marks of “ARC” alone and none of these words. The official registers were not searched directly.
+
 ## Compatibility boundary
 
 Command IDs, aliases, prompts, drawing data, DXF/DWG identifiers and interoperability references are unchanged. No assets, attribution, dependencies or rendering behavior change.

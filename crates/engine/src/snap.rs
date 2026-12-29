@@ -715,6 +715,7 @@ pub(crate) fn gather_in(
                 EntityKind::Text(t) => cands.push((mode::INS, t.justify_point())),
                 EntityKind::MText(t) => cands.push((mode::INS, t.insert.xy())),
                 EntityKind::Tolerance(t) => cands.push((mode::INS, t.insert.xy())),
+                EntityKind::ArcText(t) => cands.push((mode::INS, t.center.xy())),
                 EntityKind::Insert(i) => {
                     cands.push((mode::INS, i.insert.xy()));
                     if !i.attribs.is_empty() {

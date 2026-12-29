@@ -353,6 +353,87 @@ fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText)
     Some(texts)
 }
 
+/// The most letters of a text along an arc EXPLODE takes apart, each an object of its own.
+const MAX_ARC_LETTERS: usize = 10_000;
+
+/// The letters of a text along an arc, each where it stands: a TEXT, or an MTEXT when the letters
+/// have a font of their own, which a TEXT can only take from its style. `None` when it draws
+/// nothing or has too many letters.
+fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::ArcText) -> Option<Vec<Entity>> {
+    let letters = cadcraft_fonts::letters(&t.value);
+    if letters.len() > MAX_ARC_LETTERS {
+        return None;
+    }
+    let laid = cadcraft_render::arc_text_in(d, t);
+    let switch = cadcraft_render::arc_text_own_font(d, t).then(|| font_code(&cadcraft_render::arc_text_fonts(d, t), t));
+    let oblique = d.text_style(&t.style).map_or(0.0, |s| s.oblique);
+    let mut common = e.common.clone();
+    common.xdata.clear();
+    let pieces: Vec<Entity> = letters
+        .iter()
+        .zip(&laid.letters)
+        .filter(|(l, _)| !l.text.trim().is_empty() || t.underline || l.underline || l.overline)
+        .map(|(l, place)| {
+            let (under, over) = (t.underline || l.underline, l.overline);
+            let kind = match &switch {
+                None => EntityKind::Text(cadcraft_doc::Text {
+                    insert: place.at.to3(t.center.z),
+                    align_pt: None,
+                    height: t.height,
+                    value: format!("{}{}{}", if under { "%%u" } else { "" }, if over { "%%o" } else { "" }, l.text),
+                    rotation: place.rotation,
+                    width_factor: t.width_factor,
+                    oblique,
+                    style: t.style.clone(),
+                    halign: Default::default(),
+                    valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
+                }),
+                Some(font) => {
+                    let codes = format!("{font}{}{}", if under { "\\L" } else { "" }, if over { "\\O" } else { "" });
+                    let mut m = cadcraft_doc::MText {
+                        insert: place.at.to3(t.center.z),
+                        height: t.height,
+                        width: 0.0,
+                        attach: 7,
+                        rotation: place.rotation,
+                        style: t.style.clone(),
+                        contents: format!("{{{codes}{}}}", cadcraft_doc::mtext_literal(&l.text)),
+                        line_spacing: 1.0,
+                        line_spacing_exact: false,
+                        columns: None,
+                        background: None,
+                    };
+                    // Moved so that its baseline, not its corner, starts where the letter's does.
+                    if let Some(start) = cadcraft_render::layout_mtext_rows_entity(d, &m).line_starts.first() {
+                        m.insert = (place.at + (place.at - *start)).to3(t.center.z);
+                    }
+                    EntityKind::MText(m)
+                }
+            };
+            Entity { handle: Handle(0), common: common.clone(), kind }
+        })
+        .collect();
+    (!pieces.is_empty()).then_some(pieces)
+}
+
+/// The MTEXT codes for the font, face and width of a text along an arc drawn with `(font, big font)`.
+fn font_code((name, big): &(String, String), t: &cadcraft_doc::ArcText) -> String {
+    // A name can't hold what ends or divides the code.
+    let clean = |s: &str| s.trim().replace(['\\', ';', '|', ',', '{', '}'], "");
+    let (name, big) = (clean(name), clean(big));
+    let shapes = !big.is_empty() || name.to_ascii_lowercase().ends_with(".shx");
+    let font = if name.is_empty() {
+        String::new()
+    } else if shapes {
+        format!("\\F{name}{}{big};", if big.is_empty() { "" } else { "," })
+    } else {
+        format!("\\f{name}|b{}|i{};", u8::from(t.bold), u8::from(t.italic))
+    };
+    format!("{font}\\W{};", t.width_factor)
+}
+
 /// The entities of a boundary's lines and arcs, on the object's layer and style and at its height
 /// (0 for a region, which holds none).
 fn segment_entities(e: &Entity, segs: impl IntoIterator<Item = Segment>) -> Vec<Entity> {
@@ -548,6 +629,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         }
         EntityKind::MLine(m) => Some(crate::cmd::draw2::mline::explode(e, m)),
         EntityKind::MText(m) => explode_mtext(d, e, m),
+        EntityKind::ArcText(t) => explode_arc_text(d, e, t),
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
         EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),

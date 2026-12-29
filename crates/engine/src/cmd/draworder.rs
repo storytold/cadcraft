@@ -184,7 +184,7 @@ enum Annot {
 
 impl Annot {
     fn matches(self, k: &EntityKind) -> bool {
-        let text = matches!(k, EntityKind::Text(_) | EntityKind::MText(_));
+        let text = matches!(k, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::ArcText(_));
         let dim = matches!(k, EntityKind::Dimension(_));
         let leader = matches!(k, EntityKind::Leader(_) | EntityKind::MLeader(_));
         match self {

@@ -573,6 +573,7 @@ fn needs_mirror_preview(k: &EntityKind) -> bool {
             EntityKind::Text(_)
                 | EntityKind::AttDef(_)
                 | EntityKind::MText(_)
+                | EntityKind::ArcText(_)
                 | EntityKind::Dimension(_)
                 | EntityKind::MLeader(_)
                 | EntityKind::Table(_)

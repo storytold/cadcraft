@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod arc_text;
 pub mod clip;
 mod dim;
 pub mod emf;
@@ -32,6 +33,7 @@ use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Lineweight, Prim, Space}
 use cadcraft_geom::{Bounds2, Mat3, Polyline, Vec2};
 use pen::Pen;
 
+pub use arc_text::{ArcLetter, ArcTextLayout, arc_text_fonts, arc_text_in, arc_text_own_font};
 pub use dim::{
     ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, TextColorRun, arrow, arrowhead, dimension_geometry, dimension_geometry_in,
     dimension_geometry_with, format_linear_value,

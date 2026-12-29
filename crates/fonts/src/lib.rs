@@ -17,6 +17,7 @@
 
 pub mod bidi;
 mod complex;
+mod letters;
 mod linebreak;
 mod mtext;
 pub mod shx;
@@ -27,11 +28,14 @@ pub mod windows;
 
 use cadcraft_geom::{Bounds2, Vec2};
 
+pub use letters::{Letter, letter_advances, letters};
 pub use mtext::para::{
     DEFAULT_TAB, ListStyle, MTextColumnSpec, ParaAlign, ParaLineSpacing, ParaProps, Paragraphs, TabKind, list_contents, swap_paragraph_sides,
     unjustified,
 };
-pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_rows, layout_mtext_with, plain_mtext, swap_red_blue};
+pub use mtext::{
+    MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_rows, layout_mtext_with, plain_mtext, styled_face, swap_red_blue,
+};
 
 mod craft_fonts;
 pub use craft_fonts::{CRAFT_FONTS, CraftFont};

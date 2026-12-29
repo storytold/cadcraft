@@ -37,6 +37,7 @@ fn yes() -> bool {
 mod region;
 pub use region::*;
 
+mod arc_text;
 mod block;
 mod common;
 mod curves;
@@ -53,6 +54,7 @@ pub use xdata::{
     check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,
 };
 
+pub use arc_text::{ArcText, ArcTextAlign, ArcTextKept};
 pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, TagKey, mtext_literal};
 pub use common::{Common, Handle, IMAGE_LOCK_APP, IMAGE_LOCK_PAYLOAD, Lineweight, RawTag, Transparency, xdata_locks_position};
 pub use curves::{Arc, Circle, Ellipse, Face3d, Line, LwPolyline, Point, PolyfaceMesh, Polyline3d, RayLine, Solid};
@@ -113,6 +115,7 @@ pub enum EntityKind {
     Wipeout(Wipeout),
     Table(Table),
     Tolerance(crate::Tolerance),
+    ArcText(ArcText),
     Unknown(Unknown),
 }
 
@@ -168,6 +171,7 @@ impl EntityKind {
             EntityKind::Wipeout(_) => "Wipeout",
             EntityKind::Table(_) => "Table",
             EntityKind::Tolerance(_) => "Tolerance",
+            EntityKind::ArcText(_) => "Arc Text",
             EntityKind::Unknown(_) => "Proxy",
         }
     }
@@ -204,6 +208,7 @@ impl EntityKind {
             EntityKind::Wipeout(_) => "WIPEOUT",
             EntityKind::Table(_) => "ACAD_TABLE",
             EntityKind::Tolerance(_) => "TOLERANCE",
+            EntityKind::ArcText(_) => "ARCALIGNEDTEXT",
             EntityKind::Unknown(u) => u.dxf_type.as_str(),
         }
     }
@@ -277,6 +282,7 @@ impl EntityKind {
             EntityKind::Image(i) => vec![Prim::Point(i.insert.xy())],
             EntityKind::Table(t) => vec![Prim::Point(t.insert.xy())],
             EntityKind::Tolerance(t) => vec![Prim::Point(t.insert.xy())],
+            EntityKind::ArcText(t) => vec![Prim::Point(t.center.xy())],
             // What its proxy graphics draw, so a proxy can be picked and snapped to. A filled
             // shape's hatch is left out: its outline is drawn too, and the hatch's sides (72 for an
             // ellipse) would offer snaps inside it.
@@ -500,6 +506,7 @@ impl EntityKind {
                 // Like text with MIRRTEXT = 0: a mirrored frame keeps reading left to right.
                 t.dir = Vec2::from_angle(readable_rotation(t.rotation(), rot, mirror)).to3(0.0);
             }
+            EntityKind::ArcText(t) => t.transform(m),
             EntityKind::Unknown(u) if u.is_ole_frame() => crate::ole_frame_transform(&mut u.tags, m),
             EntityKind::Unknown(_) => {}
         }
@@ -599,6 +606,7 @@ impl EntityKind {
             EntityKind::Image(i) => z(&mut i.insert),
             EntityKind::Table(t) => z(&mut t.insert),
             EntityKind::Tolerance(t) => z(&mut t.insert),
+            EntityKind::ArcText(t) => z(&mut t.center),
             EntityKind::Spline(_) | EntityKind::Region(_) | EntityKind::Wipeout(_) | EntityKind::Unknown(_) => {}
         }
     }
@@ -676,6 +684,11 @@ impl EntityKind {
             EntityKind::Wipeout(w) => w.vertices().to_vec(),
             EntityKind::Table(t) => vec![t.insert.xy()],
             EntityKind::Tolerance(t) => vec![t.insert.xy()],
+            // As an arc's: its ends, middle and centre.
+            EntityKind::ArcText(t) => {
+                let g = t.geom_arc();
+                vec![g.start_point(), g.mid_point(), g.end_point(), t.center.xy()]
+            }
             EntityKind::Unknown(_) => Vec::new(),
         }
     }

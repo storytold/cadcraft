@@ -410,7 +410,7 @@ fn arc_aligned_text_is_reported_only_if_the_dwg_loses_it() {
         text("2B", "More text")
     );
     let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
-    let arc_texts = |d: &Drawing| d.model.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "ARCALIGNEDTEXT")).count();
+    let arc_texts = |d: &Drawing| d.model.iter().filter(|e| e.kind.dxf_name() == "ARCALIGNEDTEXT").count();
     assert_eq!(arc_texts(&d), 2);
     for v in [Version::R2000, Version::R2010, Version::R2018] {
         let dwg = cadcraft_io::write_with(&d, "x.dwg", &cadcraft_io::SaveOptions { version: Some(v), binary: false }).unwrap();

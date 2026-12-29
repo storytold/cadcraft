@@ -635,6 +635,7 @@ fn work_of(d: &Drawing, e: &Entity, depth: usize, left: &mut usize) -> Option<()
         EntityKind::Hatch(h) => spend(left, loop_vertices(&h.loops).saturating_add(h.pattern_lines.len())),
         EntityKind::Text(t) => spend(left, text_work(&t.value)),
         EntityKind::MText(t) => spend(left, text_work(&t.contents)),
+        EntityKind::ArcText(t) => spend(left, text_work(&t.value)),
         EntityKind::AttDef(a) => spend(left, text_work(&a.tag)),
         EntityKind::Table(t) => spend(left, total(t.cells.iter().flatten().map(|c| text_work(&c.text).saturating_add(1)))),
         EntityKind::Insert(i) => reference_work(d, i, depth, left),

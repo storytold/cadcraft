@@ -417,6 +417,15 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                         num_row(ui, "Height", id("h"), tx.height, &mut set, "height");
                         num_row(ui, "Rotation", id("rot"), angles.shown(tx.rotation).to_degrees(), &mut set, "rotation");
                     }
+                    Some(EntityKind::ArcText(tx)) => {
+                        let label = ui.label(RichText::new(crate::tl!("Contents")).color(Tokens::get().text_dim));
+                        if let Some(v) = crate::parametric::expr_field(ui, id("atxt"), &tx.value, Some(label.id)) {
+                            set = Some(("text".into(), json!(v)));
+                        }
+                        ui.end_row();
+                        num_row(ui, "Height", id("h"), tx.height, &mut set, "height");
+                        num_row(ui, "Radius", id("r"), tx.radius, &mut set, "radius");
+                    }
                     Some(EntityKind::MText(tx)) => {
                         let label = ui.label(RichText::new(crate::tl!("Contents")).color(Tokens::get().text_dim));
                         if let Some(v) = crate::parametric::expr_field(ui, id("mtxt"), &tx.contents, Some(label.id)) {

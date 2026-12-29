@@ -55,6 +55,14 @@ pub(super) fn detail(here: &Entity, there: &Entity, props: bool) -> Value {
                 o.insert("moved".into(), true.into());
             }
         }
+        (EntityKind::ArcText(a), EntityKind::ArcText(b)) => {
+            if a.value != b.value {
+                o.insert("text".into(), old_new(&b.value, &a.value));
+            }
+            if apart(a.center, b.center) {
+                o.insert("moved".into(), true.into());
+            }
+        }
         (EntityKind::Insert(a), EntityKind::Insert(b)) => {
             // The matcher hashes the name as written, so a change of case alone is a change.
             if a.block != b.block {

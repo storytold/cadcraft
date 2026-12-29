@@ -335,6 +335,7 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         match &mut k {
             EntityKind::Text(t) => _ = apply(&mut t.value),
             EntityKind::MText(t) => _ = apply(&mut t.contents),
+            EntityKind::ArcText(t) => _ = apply(&mut t.value),
             EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| _ = apply(&mut a.text.value)),
             EntityKind::Dimension(dm) => _ = apply(&mut dm.text),
             EntityKind::MLeader(m) => {
