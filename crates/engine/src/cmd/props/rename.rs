@@ -167,14 +167,18 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         _ => {}
     };
     repoint(d, &uses, &fix)?;
+    // Built-in heads are rendering instructions too. A user block named _DOT can
+    // be renamed, but its arrow uses still need the dot symbol.
+    let builtin = cadcraft_render::Arrowhead::parse(key) != cadcraft_render::Arrowhead::ClosedFilled;
+    let arrow = |name: &str| !builtin && belongs(name.trim());
     // Not in an xref: a name there can be a block of the xref's own file, and REFCLOSE writes the
     // working set of an xref edited in place to that file.
     let edited = before.refedit.as_ref().filter(|r| r.xref.is_some());
     let copies: HashSet<Handle> = edited.map(|r| r.items.iter().map(|i| i.copy).collect()).unwrap_or_default();
     let uses = |e: &Entity| match &e.kind {
         _ if copies.contains(&e.handle) => false,
-        EntityKind::Dimension(dm) => override_arrows(dm).any(|n| belongs(&n)),
-        EntityKind::Leader(l) => leader_override_arrows(l).any(|n| belongs(&n)),
+        EntityKind::Dimension(dm) => override_arrows(dm).any(|n| arrow(&n)),
+        EntityKind::Leader(l) => leader_override_arrows(l).any(|n| arrow(&n)),
         _ => false,
     };
     let fix = |e: &mut Entity| {
@@ -184,7 +188,7 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
             _ => return,
         };
         for (_, v) in overrides.iter_mut().filter(|(k, _)| is_arrow_override(k)) {
-            if override_name(v).is_some_and(|n| belongs(&n)) {
+            if override_name(v).is_some_and(|n| arrow(&n)) {
                 *v = json!(to);
             }
         }
@@ -209,14 +213,20 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     {
         r.block.clone_from(&to);
     }
-    for var in ["INSNAME", "DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
-        if belongs(d.header.str(var, "").trim()) {
+    if belongs(&d.header.str("INSNAME", "")) {
+        d.header.set_str("INSNAME", &to);
+    }
+    for var in ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
+        if d.header.get(var).and_then(|v| override_name(&json!(v))).is_some_and(|n| arrow(&n)) {
             d.header.set_str(var, &to);
         }
     }
     for ds in &mut d.dim_styles {
+        if cadcraft_doc::foreign::xref_dependent(&ds.name) {
+            continue;
+        }
         for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2, &mut ds.leader_arrow_block] {
-            if belongs(a) {
+            if arrow(a) {
                 *a = to.clone();
             }
         }

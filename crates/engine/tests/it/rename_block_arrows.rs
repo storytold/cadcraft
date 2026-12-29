@@ -97,3 +97,55 @@ fn an_xrefs_arrowheads_keep_their_name() {
     assert_eq!(arrows(&d.block("site").unwrap().entities), ["PIN"; 2]);
     assert_eq!(arrows(&d.model), ["MARK"; 2]);
 }
+
+#[test]
+fn padded_insert_default_is_a_distinct_block() {
+    let mut s = pinned();
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert(" PIN ".into(), Arc::new(Block::new(" PIN ")));
+    d.header.set_str("INSNAME", " PIN ");
+    run(&mut s, "rename", json!({"table":"block","from":"PIN","to":"MARK"}));
+    assert_eq!(s.doc().unwrap().header.str("INSNAME", ""), " PIN ");
+}
+
+#[test]
+fn padded_arrow_style_tracks_the_trimmed_block() {
+    let mut s = pinned();
+    s.doc_mut().unwrap().dim_styles.push(DimStyle { name: "Pinned".into(), leader_arrow_block: " PIN ".into(), ..Default::default() });
+    run(&mut s, "rename", json!({"table":"block","from":"PIN","to":"MARK"}));
+    assert_eq!(s.doc().unwrap().dim_style("Pinned").unwrap().leader_arrow_block, "MARK");
+}
+
+#[test]
+fn dependent_style_keeps_its_own_arrow() {
+    let mut s = pinned();
+    s.doc_mut().unwrap().dim_styles.push(DimStyle { name: "Site|Pinned".into(), leader_arrow_block: "PIN".into(), ..Default::default() });
+    run(&mut s, "rename", json!({"table":"block","from":"PIN","to":"MARK"}));
+    assert_eq!(s.doc().unwrap().dim_style("Site|Pinned").unwrap().leader_arrow_block, "PIN");
+}
+
+#[test]
+fn numeric_arrow_header_follows_rename() {
+    let mut s = pinned();
+    run(&mut s, "rename", json!({"table":"block","from":"PIN","to":"123"}));
+    s.doc_mut().unwrap().header.set_i64("DIMBLK", 123);
+    run(&mut s, "rename", json!({"table":"block","from":"123","to":"MARK"}));
+    assert_eq!(s.doc().unwrap().header.str("DIMBLK", ""), "MARK");
+}
+
+#[test]
+fn builtin_arrow_shape_survives_rename_and_reload() {
+    use cadcraft_render::Arrowhead;
+    let mut s = pinned();
+    run(&mut s, "rename", json!({"table":"block","from":"PIN","to":"_DOT"}));
+    run(&mut s, "rename", json!({"table":"block","from":"_DOT","to":"MARK"}));
+    let d = s.doc().unwrap();
+    let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+    for drawing in [d, &reopened] {
+        let names = arrows(&drawing.model);
+        assert_eq!(names.len(), 2);
+        for name in names {
+            assert_eq!(Arrowhead::parse(&name), Arrowhead::Dot);
+        }
+    }
+}
