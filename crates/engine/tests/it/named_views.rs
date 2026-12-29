@@ -299,6 +299,43 @@ fn zoomwheel_reverses_the_wheel_direction_only() {
     assert!(close(next.wheel_zoom_factor(50.0), fwd), "a reset puts it back");
 }
 
+#[test]
+fn zoom_settings_typed_as_variables_survive_a_restart() {
+    let mut s = session();
+    s.execute("setvar", &json!({ "name": "ZOOMWHEEL", "value": 1 })).unwrap();
+    s.execute("setvar", &json!({ "name": "ZOOMFACTOR", "value": 25 })).unwrap();
+    let saved = cadcraft_engine::cmd::options::profile(&s);
+    let mut next = session();
+    cadcraft_engine::cmd::options::restore(&mut next, &saved);
+    let value = |s: &mut Session, name: &str| s.execute("getvar", &json!({ "name": name })).unwrap()["value"].clone();
+    assert_eq!(value(&mut next, "ZOOMWHEEL"), json!(1), "the direction comes back");
+    assert_eq!(value(&mut next, "ZOOMFACTOR"), json!(25), "the speed comes back");
+}
+
+#[test]
+fn zoom_settings_are_saved_restored_reset_and_range_checked() {
+    let mut s = session();
+    let usual = s.wheel_zoom_factor(40.0);
+    s.execute("options", &json!({ "ZOOMFACTOR": 25, "ZOOMWHEEL": 1 })).unwrap();
+    let chosen = s.wheel_zoom_factor(40.0);
+    assert!(chosen < 1.0 && close(chosen, 1.0 / 1.25), "a smaller step, the other way round");
+    // Out of range is refused, and nothing changes.
+    for bad in [json!(2), json!(101), json!("x")] {
+        assert!(s.execute("options", &json!({ "ZOOMFACTOR": bad })).is_err(), "{bad}");
+        assert!(close(s.wheel_zoom_factor(40.0), chosen), "{bad}");
+    }
+    // The next session gets the saved step back; a bad saved value is skipped and the rest applies.
+    let saved = cadcraft_engine::cmd::options::profile(&s);
+    let mut next = session();
+    cadcraft_engine::cmd::options::restore(&mut next, &saved);
+    assert!(close(next.wheel_zoom_factor(40.0), chosen), "restored");
+    let mut hostile = session();
+    cadcraft_engine::cmd::options::restore(&mut hostile, &json!({ "ZOOMFACTOR": 1000, "ZOOMWHEEL": 1 }));
+    assert!(close(hostile.wheel_zoom_factor(40.0), 1.0 / usual), "the bad step is skipped");
+    next.execute("options", &json!({ "reset": true })).unwrap();
+    assert!(close(next.wheel_zoom_factor(40.0), usual), "a reset puts both back");
+}
+
 /// The current layer is never frozen, whatever the view's layer snapshot says: what is drawn next
 /// would not show.
 #[test]

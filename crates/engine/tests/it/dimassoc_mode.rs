@@ -649,6 +649,29 @@ fn half_circle(s: &mut Session) -> (Handle, Handle) {
     (pl, d)
 }
 
+/// EXPLODE of a turned block reference leaves the dimension on the arc of the piece.
+#[test]
+fn a_radius_dimension_follows_its_arc_out_of_a_turned_block() {
+    for (reference, what) in [(json!({"rotation": 90}), "turned"), (json!({"scale": [-1, 1]}), "mirrored")] {
+        let mut s = Session::new();
+        let (pl, d) = half_circle(&mut s);
+        s.execute("block", &json!({"name": "B", "handles": [pl.hex(), d.hex()], "base": [0, 0]})).unwrap();
+        let mut insert = json!({"name": "B", "at": [30, 0]});
+        insert.as_object_mut().unwrap().extend(reference.as_object().unwrap().clone());
+        let insert = handle(&s.execute("insert", &insert).unwrap());
+        s.execute("explode", &json!({"handles": [insert.hex()]})).unwrap();
+        let of_kind = |s: &Session, dim: bool| {
+            let found = |k: &EntityKind| if dim { matches!(k, EntityKind::Dimension(_)) } else { matches!(k, EntityKind::LwPolyline(_)) };
+            s.doc().unwrap().model.iter().filter(|e| found(&e.kind)).last().unwrap().handle
+        };
+        let (arc, dim) = (of_kind(&s, false), of_kind(&s, true));
+        let before = dimension(&s, dim);
+        s.execute("scale", &json!({"handles": [arc.hex()], "base": [30, 0], "factor": 2})).unwrap();
+        let after = dimension(&s, dim);
+        assert!((after.measurement - 2.0 * before.measurement).abs() < 1e-6, "{what}: {before:?} {after:?}");
+    }
+}
+
 /// PEDIT Join and JOIN take the dimension of an arc along, whichever polyline is picked first.
 #[test]
 fn a_radius_dimension_goes_into_the_joined_polyline() {

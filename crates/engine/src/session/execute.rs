@@ -1,4 +1,4 @@
-use super::{Arc, Drawing, EngineError, Result, Session, Snapshot, Value, cmd, find_command};
+use super::{Arc, DocState, Drawing, EngineError, Result, Running, Session, Snapshot, Value, cmd, find_command};
 
 /// An independent edit would create an undo snapshot inside a still-open command's batch.
 const FINISH_UNDO_BATCH: &str = "Finish the current command before editing the drawing.";
@@ -85,14 +85,19 @@ impl Session {
         // The drawing this edit started from, so a command that has not changed the drawing yet
         // does not later record this step as its own when it is cancelled.
         let started = before.as_ref().map(|(doc, _, uid)| (Arc::clone(doc), *uid));
+        let started_for_outer = started.clone();
+        let edited_uid = started.as_ref().map(|(_, uid)| *uid);
         // This command already changed the drawing. Park that baseline under the new edit, or
         // finishing would undo both as one step.
         let parked = (!grouped && spec.undoable)
             .then(|| {
                 let (doc, _, uid) = before.as_ref()?;
                 let run = self.running.as_ref()?;
-                // The command belongs to the drawing it started in. Another drawing's edit is its own.
-                if run.doc_uid != *uid || !find_command(&run.id).is_some_and(|c| c.undoable) || Arc::ptr_eq(&run.before, doc) {
+                // The command belongs to the drawing it started in. Another drawing's edit is its
+                // own, and so is one in the Block Editor opened over that drawing.
+                let shown = self.docs.iter().find(|d| d.uid == *uid)?.shown_drawing_id;
+                if run.doc_uid != *uid || run.drawing != shown || !find_command(&run.id).is_some_and(|c| c.undoable) || Arc::ptr_eq(&run.before, doc)
+                {
                     return None;
                 }
                 Some(Snapshot {
@@ -129,15 +134,63 @@ impl Session {
             && run.doc_uid == uid
             && (parked_baseline || Arc::ptr_eq(&run.before, &doc))
             && let Some(st) = self.docs.iter().find(|d| d.uid == uid)
+            // The Block Editor can open on the very drawing a command waits in; an edit there is
+            // not one of that drawing.
+            && run.drawing == st.shown_drawing_id
         {
             // The undo baseline follows this edit. The drawing the command opened on stays put,
             // so the passes after it still see what it did before this edit.
             run.before = Arc::clone(&st.doc);
         }
+        // A command a transparent one interrupts has not changed the drawing either, when its
+        // baseline is the drawing this edit started from: the edit is not its own.
+        if recorded
+            && let Some((doc, uid)) = started_for_outer
+            && let Some(outer) = self.suspended.as_mut()
+            && outer.doc_uid == uid
+            && Arc::ptr_eq(&outer.before, &doc)
+            && let Some(st) = self.docs.iter().find(|d| d.uid == uid)
+        {
+            outer.before = Arc::clone(&st.doc);
+        }
+        if recorded && let Some(uid) = edited_uid {
+            self.notify_doc_edited(uid);
+        }
         if let Some(snap) = in_routine {
             self.lisp_record_step(snap);
         }
         result
+    }
+
+    /// Save the block edited (`save`) into the drawing behind the Block Editor. What a command that
+    /// waits has done in that drawing is recorded first, as before any other edit made meanwhile:
+    /// the save is a step of its own, and the command goes on from the drawing it leaves.
+    pub(crate) fn saving_block(&mut self, save: impl FnOnce(&mut DocState) -> Result<()>) -> Result<()> {
+        let grouped = self.lisp_groups_undo();
+        let uid = self.state()?.uid;
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return Ok(()) };
+        let mut waiting: Vec<&mut Running> = self.suspended.iter_mut().chain(self.running.iter_mut()).collect();
+        let shown = st.block_edit.as_ref().map(|be| be.host.shown_drawing_id);
+        waiting.retain(|run| !grouped && run.doc_uid == uid && Some(run.drawing) == shown && find_command(&run.id).is_some_and(|c| c.undoable));
+        // A save that is refused changes nothing: the host's undo list stays as it was, and so do
+        // the baselines of the commands that wait.
+        let kept =
+            st.block_edit.as_ref().filter(|_| !waiting.is_empty()).map(|be| (be.host.undo.clone(), be.host.redo.clone(), be.host.undo_ctl.clone()));
+        for run in &mut waiting {
+            let label = find_command(&run.id).map_or("Command", |c| c.label).to_string();
+            st.push_host_undo(run.drawing, Snapshot { label, doc: run.before.clone(), selection: run.selection_before.clone() });
+        }
+        let saved = save(st);
+        match (&saved, st.block_edit.as_mut(), kept) {
+            (Ok(()), Some(be), _) => waiting.into_iter().for_each(|run| run.before = be.host.doc.clone()),
+            (Err(_), Some(be), Some((undo, redo, undo_ctl))) => {
+                be.host.undo = undo;
+                be.host.redo = redo;
+                be.host.undo_ctl = undo_ctl;
+            }
+            _ => {}
+        }
+        saved
     }
 
     /// Bump the revision without an undo step (view-only or settings changes that redraw).
@@ -219,8 +272,11 @@ impl Session {
         let st = self.state()?;
         let Some(outer) = self.suspended.as_ref().or(self.running.as_ref()) else { return Ok(None) };
         let undoable = find_command(&outer.id).is_none_or(|c| c.undoable) || cmd::view::dview::will_record_viewport_edit(self, outer);
-        let records =
-            undoable && outer.doc_uid == st.uid && !Arc::ptr_eq(&outer.before, &st.doc) && st.undo_ctl.control != crate::undoctl::Control::None;
+        let records = undoable
+            && outer.doc_uid == st.uid
+            && outer.drawing == st.shown_drawing_id
+            && !Arc::ptr_eq(&outer.before, &st.doc)
+            && st.undo_ctl.control != crate::undoctl::Control::None;
         Ok(records.then_some(&outer.before))
     }
 
@@ -314,8 +370,8 @@ impl Session {
     /// A command whose baseline still is the drawing on screen did not make the step just taken
     /// back or restored. Follow the drawing, or cancelling it would record that step again.
     fn follow_live_baseline(&mut self, pre: &Arc<Drawing>) {
-        let Some(uid) = self.state().ok().map(|st| st.uid) else { return };
-        if !self.running.as_ref().is_some_and(|run| run.doc_uid == uid && Arc::ptr_eq(&run.before, pre)) {
+        let Some((uid, shown)) = self.state().ok().map(|st| (st.uid, st.shown_drawing_id)) else { return };
+        if !self.running.as_ref().is_some_and(|run| run.doc_uid == uid && run.drawing == shown && Arc::ptr_eq(&run.before, pre)) {
             return;
         }
         let Some(doc) = self.state().ok().map(|st| Arc::clone(&st.doc)) else { return };
@@ -345,29 +401,19 @@ mod tests {
         blk.xref_stamp = Some((10, t0));
         let mut before = (*s.doc().unwrap()).clone();
         before.blocks.insert("site".into(), Arc::new(blk.clone()));
-        before.refedit = Some(cadcraft_doc::RefEdit {
-            instance: 1,
-            block: "site".into(),
-            insert: cadcraft_doc::Handle(1),
-            insert_was_visible: true,
-            space: crate::Space::Model,
-            to_world: cadcraft_geom::Mat3::IDENTITY,
-            items: Vec::new(),
-            ghosts: Vec::new(),
-            released: Vec::new(),
-            unlocked_images: Vec::new(),
-            path: Vec::new(),
-            xref: Some(cadcraft_doc::XrefSource {
-                xref: "site".into(),
-                file: "site.dxf".into(),
-                real: "site.dxf".into(),
-                version: None,
-                binary: false,
-                block: None,
-                stamp: Some((10, t0)),
-                sources: Vec::new(),
-            }),
+        let mut edit =
+            cadcraft_doc::RefEdit::begin(&before, 1, "site".into(), cadcraft_doc::Handle(1), crate::Space::Model, cadcraft_geom::Mat3::IDENTITY);
+        edit.xref = Some(cadcraft_doc::XrefSource {
+            xref: "site".into(),
+            file: "site.dxf".into(),
+            real: "site.dxf".into(),
+            version: None,
+            binary: false,
+            block: None,
+            stamp: Some((10, t0)),
+            sources: Vec::new(),
         });
+        before.refedit = Some(edit);
         let snap = Snapshot { label: "Save Reference Edits".into(), doc: Arc::new(before), selection: Vec::new() };
         blk.xref_stamp = Some((20, t1));
         {
@@ -849,20 +895,98 @@ mod tests {
         assert_eq!(s.doc().unwrap().model.len(), 1);
     }
 
-    /// Back ends the open group first, which drops the mark set inside it, so it would go past
-    /// that mark into the barrier.
+    /// Back stops at a mark set inside the open group. The next one has no mark left and would go
+    /// into the barrier.
     #[test]
-    fn undo_back_refused_past_mark_inside_open_group_keeps_command_running() {
+    fn undo_back_in_an_open_group_stops_at_its_mark_and_is_refused_past_it() {
         let mut s = Session::new();
         s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
         s.execute("undo", &json!({ "mode": "begin" })).unwrap();
         push_refclose_save_barrier(&mut s);
         s.execute("undo", &json!({ "mode": "mark" })).unwrap();
         start_copy_at_base_point(&mut s);
+        let r = s.execute("undo", &json!({ "mode": "back" })).unwrap();
+        assert_eq!(r["message"], "Back at the mark");
+        assert!(s.running.is_none(), "UNDO Back at the mark cancels COPY");
 
+        start_copy_at_base_point(&mut s);
         let err = s.execute("undo", &json!({ "mode": "back" })).unwrap_err().to_string();
         assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
         assert!(s.running.is_some(), "refused UNDO Back must keep COPY waiting");
+    }
+
+    /// Steps above a barrier stay when Back can't get past it to its mark, in a group or not.
+    #[test]
+    fn undo_back_past_a_barrier_is_refused_before_any_step() {
+        let cases: [&[&str]; 5] = [&["begin", "mark"], &["mark", "begin"], &["begin"], &["mark"], &[]];
+        for modes in cases {
+            let mut s = Session::new();
+            s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+            for mode in modes {
+                s.execute("undo", &json!({ "mode": mode })).unwrap();
+            }
+            let group = modes.contains(&"begin");
+            s.execute("line", &json!({ "points": [[0, 4], [10, 4]] })).unwrap();
+            push_refclose_save_barrier(&mut s);
+            s.execute("line", &json!({ "points": [[0, 8], [10, 8]] })).unwrap();
+            // A partial edit of a waiting command is one more step above it.
+            s.cmdline("line 0,10 10,10").unwrap();
+            let marks = s.state().unwrap().undo_marks();
+
+            let err = s.execute("undo", &json!({ "mode": "back" })).expect_err(&format!("{modes:?}")).to_string();
+            assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+            assert!(s.running.is_some(), "LINE keeps waiting");
+            assert_eq!(s.doc().unwrap().model.len(), 4, "{modes:?}");
+            let st = s.state().unwrap();
+            assert_eq!((st.undo_marks(), st.undo_ctl.group.is_some(), st.redo.len()), (marks, group, 0));
+        }
+    }
+
+    /// On a full stack the step that ending the waiting command records pushes the oldest one off:
+    /// a barrier there is out of the way, so Back goes all the way as it would once LINE has ended.
+    #[test]
+    fn undo_back_is_not_refused_at_a_barrier_the_pending_step_pushes_off_a_full_stack() {
+        let mut s = Session::new();
+        push_refclose_save_barrier(&mut s);
+        for i in 1..crate::undoctl::MAX_UNDO {
+            s.execute("line", &json!({ "points": [[0, i], [10, i]] })).unwrap();
+        }
+        assert_eq!(s.state().unwrap().undo.len(), crate::undoctl::MAX_UNDO);
+        s.cmdline("line 0,-5 10,-5").unwrap();
+        assert!(s.running.is_some());
+
+        s.execute("undo", &json!({ "mode": "back" })).unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 0);
+    }
+
+    /// Back given by a LISP routine is refused as whole as at the command line, with or without
+    /// steps of the routine's own above the barrier.
+    #[test]
+    fn undo_back_in_a_lisp_routine_past_a_barrier_is_refused_before_any_step() {
+        let back = r#"(command "UNDO" "Back")"#;
+        let edit_and_back = r#"(progn (command "LINE" "0,12" "10,12" "") (command "UNDO" "Back"))"#;
+        let cases: [&[&str]; 3] = [&["begin", "mark"], &["mark", "begin"], &["mark"]];
+        for modes in cases {
+            for (routine, own) in [(back, 0), (edit_and_back, 1)] {
+                let mut s = Session::new();
+                s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+                for mode in modes {
+                    s.execute("undo", &json!({ "mode": mode })).unwrap();
+                }
+                push_refclose_save_barrier(&mut s);
+                s.execute("line", &json!({ "points": [[0, 8], [10, 8]] })).unwrap();
+                let state = |s: &Session| {
+                    let st = s.state().unwrap();
+                    (st.doc.model.len(), st.undo_marks(), st.undo_ctl.group.is_some(), st.redo.len())
+                };
+                let before = state(&s);
+
+                s.lisp_eval(routine, false, false, Vec::new()).unwrap();
+                assert!(s.log.iter().any(|l| l.contains("saved to") && l.contains("site.dxf")), "{modes:?} {routine}");
+                assert_eq!(state(&s), (before.0 + own, before.1, before.2, before.3), "{modes:?} {routine}");
+            }
+        }
     }
 
     #[test]

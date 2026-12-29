@@ -71,6 +71,7 @@ pub(super) fn template_of(d: &Drawing, layouts: &[String]) -> Result<Drawing> {
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut t = d.clone();
     t.detach_floor();
+    t.blocks.remove(crate::blockedit::OUTSIDE);
     t.layouts.retain(|l| layouts.contains(&l.name));
     t.active_layout = layouts.first().cloned();
     t.model = EntityStore::new();
@@ -132,7 +133,7 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let version = own_version(&t, &path);
     report_lost(s, &mut r, &path, version, &lost_writing(&t, &path, version));
     if drops_unknown(&path) {
-        report_dwg_notes(s, &mut r, dwg_notes(&t));
+        report_dwg_notes(s, &mut r, dwg_notes(&t, version));
     }
     Ok(r)
 }
