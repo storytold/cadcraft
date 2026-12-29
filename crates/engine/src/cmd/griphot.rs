@@ -566,7 +566,7 @@ impl Interactive for GripEdit {
                     .map(|e| {
                         let mut k = e.kind.clone();
                         // Only a reflection lays text out: MOVE, ROTATE and SCALE skip that.
-                        transform_reading_forward(&mut k, &m, mirror_size(d, &e.kind, &m).as_ref());
+                        transform_reading_forward(&mut k, &m, mirror_size(d, e, &m).as_ref());
                         k
                     })
                     .collect(),

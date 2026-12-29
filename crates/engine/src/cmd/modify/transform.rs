@@ -1,4 +1,4 @@
-use cadcraft_doc::{Drawing, EntityKind, MText};
+use cadcraft_doc::{Drawing, EntityKind, HAlign, MText};
 use cadcraft_geom::Vec3;
 
 use super::mirror_attribs::{justified_left, keep_readable, turned_over_by};
@@ -231,16 +231,25 @@ pub(crate) enum MirrorSize {
     Text(TextMirror),
 }
 
-/// The [`MirrorSize`] of `k`, for the reflection `m` to be given to [`transform_reading_forward`];
-/// `None` for other objects and other transforms, which lay nothing out.
-pub(crate) fn mirror_size(d: &Drawing, k: &EntityKind, m: &Mat3) -> Option<MirrorSize> {
+/// The [`MirrorSize`] of `e`, for the reflection `m` to be given to [`transform_reading_forward`];
+/// `None` for other transforms, and for objects of which only the points are then moved.
+pub(crate) fn mirror_size(d: &Drawing, e: &Entity, m: &Mat3) -> Option<MirrorSize> {
+    let k = &e.kind;
     match k {
         _ if !m.is_mirroring() => None,
         EntityKind::MText(_) => mtext_span(d, k).map(MirrorSize::Columns),
         EntityKind::Insert(i) if !i.attribs.is_empty() => {
             Some(MirrorSize::Attribs(i.attribs.iter().map(|a| (turned_over_by(d, &a.text), justified_left(d, a))).collect()))
         }
-        EntityKind::Text(t) => Some(MirrorSize::Text(mirror_text::measure(d, t, &t.value))),
+        EntityKind::Text(t) => {
+            let how = mirror_text::measure(d, t, &t.value);
+            let one_point = !matches!(t.halign, HAlign::Aligned | HAlign::Fit);
+            // Drawn unturned whatever its stored angle, which under MIRRTEXT 1 may be the copy's.
+            let slanted = matches!(how, TextMirror::Reflected) && m.apply_vec(Vec2::new(1.0, 0.0)).y.abs() > 1e-9;
+            let turned = e.common.matches_layout_orientation() && (t.rotation != 0.0 || slanted);
+            let sized = matches!(how, TextMirror::Readable(..)) && cadcraft_doc::is_annotative(e);
+            (!(one_point && (turned || sized))).then_some(MirrorSize::Text(how))
+        }
         EntityKind::AttDef(a) if a.multiline.is_none() => Some(MirrorSize::Text(mirror_text::measure(d, &a.text, &a.tag))),
         _ => None,
     }
@@ -271,7 +280,7 @@ fn mirror_sizes(d: &Drawing, hs: &[Handle], pairs: &[(Handle, Handle)], m: &Mat3
         return std::collections::HashMap::new();
     }
     let partners = pairs.iter().flat_map(|(vp, clip)| [*vp, *clip]);
-    hs.iter().copied().chain(partners).filter_map(|h| Some((h, mirror_size(d, &d.entity(h)?.kind, m)?))).collect()
+    hs.iter().copied().chain(partners).filter_map(|h| Some((h, mirror_size(d, d.entity(h)?, m)?))).collect()
 }
 
 /// After MIRROR's matrix `m` moved `t` and its angle was kept: when the mirror line crosses the

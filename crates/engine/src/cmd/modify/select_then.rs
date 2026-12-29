@@ -157,7 +157,7 @@ impl SelectThen {
                 let mut k = e.kind.clone();
                 if self.op == Op::Mirror {
                     // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
-                    mirror_kind(&mut k, &m, mirror_size(d, &e.kind, &m).as_ref());
+                    mirror_kind(&mut k, &m, mirror_size(d, e, &m).as_ref());
                 } else {
                     k.transform(&m);
                 }
@@ -202,7 +202,7 @@ impl SelectThen {
                 individual += 1;
                 let mut k = e.kind.clone();
                 // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
-                mirror_kind(&mut k, &matrix, mirror_size(d, &e.kind, &matrix).as_ref());
+                mirror_kind(&mut k, &matrix, mirror_size(d, e, &matrix).as_ref());
                 extra.push(k);
             }
         }
