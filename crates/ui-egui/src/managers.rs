@@ -1533,7 +1533,7 @@ fn export_params(d: &cadcraft_doc::Drawing, st: &PlotState, preview_dpi: Option<
 
 /// The `pagesetup` parameters of the Plot dialog's Apply to Layout: Model remembers only its
 /// plot style table; a layout keeps the sheet as the dialog plots it.
-fn apply_params(st: &PlotState) -> Value {
+fn apply_params(d: &cadcraft_doc::Drawing, st: &PlotState) -> Value {
     let page = &st.page;
     if st.target == "Model" {
         return json!({ "layout": "Model", "plotStyleTable": style_label(page) });
@@ -1551,11 +1551,18 @@ fn apply_params(st: &PlotState) -> Value {
             // Its device, size and margins: no paper has its name. A device unknown here (another
             // program's `DWG To PDF.pc3`) is left out, so the layout keeps it: `pagesetup` refuses it.
             let label = device_label(page);
-            if label == "None" || cadcraft_engine::cmd::plotters::find_device(&page.device).is_some() {
+            let known = label == "None" || cadcraft_engine::cmd::plotters::find_device(&page.device).is_some();
+            if known {
                 o.insert("device".into(), json!(label));
             }
-            o.insert("width".into(), json!(page.width_mm));
-            o.insert("height".into(), json!(page.height_mm));
+            // On that device the layout's own sheet sends no size, which would rename its paper
+            // ("ISO full bleed A3 ...") to `User (...)`.
+            let own = plot_page(d, &st.target);
+            let sheet = |p: &cadcraft_doc::PageSetup| (p.paper.clone(), p.width_mm, p.height_mm);
+            if known || sheet(page) != sheet(&own) {
+                o.insert("width".into(), json!(page.width_mm));
+                o.insert("height".into(), json!(page.height_mm));
+            }
             o.insert("margins".into(), json!(page.margins_mm));
         } else {
             o.insert("paper".into(), json!(page.paper));
@@ -1803,7 +1810,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             // With several sheets ticked there is no one page setup to save. Export to PDF keeps
             // none: the papers it offers may not be the ones the layout's printer has.
             if !several && !export && ui.add_enabled(sized, egui::Button::new(crate::tl!("Apply to Layout"))).on_hover_text(hover).clicked() {
-                action = Some(("pagesetup", apply_params(&st)));
+                action = Some(("pagesetup", apply_params(d, &st)));
             }
             preview = ui
                 .add_enabled(sized, egui::Button::new(crate::tl!("Preview")))
@@ -2327,7 +2334,7 @@ mod plot_dialog_tests {
         assert_eq!(p["margins"], json!(page.margins_mm));
         let mut s = Session::new();
         // Apply to Layout keeps it in the layout's page setup.
-        let apply = apply_params(&st);
+        let apply = apply_params(s.doc().unwrap(), &st);
         assert!(apply.get("paper").is_none(), "{apply}");
         assert_eq!(apply["device"], json!("CADCraft PDF"));
         s.execute("pagesetup", &apply).unwrap();
@@ -2353,16 +2360,38 @@ mod plot_dialog_tests {
         st.page.device = "DWG To PDF.pc3".into();
         apply_page_change(&mut st.page, "size", &json!({ "width": 594.0, "height": 5000.0, "landscape": true }));
         assert!(custom_sheet(&st.page));
-        let apply = apply_params(&st);
+        let mut s = Session::new();
+        let apply = apply_params(s.doc().unwrap(), &st);
         assert!(apply.get("device").is_none(), "{apply}");
         assert_eq!((apply["width"].as_f64(), apply["height"].as_f64()), (Some(594.0), Some(5000.0)));
-        let mut s = Session::new();
         s.execute("pagesetup", &apply).unwrap();
         let kept = plot_page(s.doc().unwrap(), "Layout1");
         assert_eq!((kept.width_mm, kept.height_mm), (594.0, 5000.0));
         // No device at all is still said, so a layout's device can be cleared.
         st.page.device.clear();
-        assert_eq!(apply_params(&st)["device"], json!("None"));
+        assert_eq!(apply_params(s.doc().unwrap(), &st)["device"], json!("None"));
+    }
+
+    /// Apply to Layout with another program's device and paper on the layout, changing only the
+    /// lineweights, keeps both names: no size is sent, so the paper is not renamed `User (...)`.
+    #[test]
+    fn apply_to_layout_keeps_an_unknown_devices_paper_name() {
+        let paper = "ISO full bleed A3 (420.00 x 297.00 MM)";
+        let mut s = Session::new();
+        {
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            (page.device, page.paper, page.width_mm, page.height_mm) = ("DWG To PDF.pc3".into(), paper.into(), 297.0, 420.0);
+        }
+        let mut st = state("Layout1");
+        st.page = plot_page(s.doc().unwrap(), "Layout1");
+        assert!(custom_sheet(&st.page));
+        st.page.lineweights = !st.page.lineweights;
+        let apply = apply_params(s.doc().unwrap(), &st);
+        assert!(apply.get("device").is_none() && apply.get("width").is_none() && apply.get("height").is_none(), "{apply}");
+        s.execute("pagesetup", &apply).unwrap();
+        let kept = plot_page(s.doc().unwrap(), "Layout1");
+        assert_eq!((kept.device.as_str(), kept.paper.as_str(), kept.lineweights), ("DWG To PDF.pc3", paper, st.page.lineweights));
+        assert_eq!((kept.width_mm, kept.height_mm), (297.0, 420.0));
     }
 
     /// One frame of the Plot dialog, open.
