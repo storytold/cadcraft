@@ -107,14 +107,14 @@ fn the_prompts_draw_the_same_and_undo_takes_all_of_it_back() {
 
 #[test]
 fn labels_keep_the_decimals_of_the_interval() {
-    for (interval, scale) in [(0.25, 1.0), (1e-10, 1e-10), (1000000.5, 1e6)] {
+    for (interval, scale) in [(0.25_f64, 1.0), (1.23456789, 1.0), (1e-10, 1e-10), (1000000.5, 1e6)] {
         let mut s = Session::new();
         let corners = strips()[0].map(|v| Vec3::new(v.x, v.y, v.z * scale));
         let h = s.add_entity(EntityKind::Face3d(Face3d { corners, hidden_edges: 0 })).unwrap().hex();
         s.execute("surfacecontours", &json!({ "handles": [h], "interval": interval, "majorEvery": 1, "labelHeight": 0.1 })).unwrap();
         assert!(!texts(&s).is_empty());
         for (t, z) in texts(&s) {
-            assert!((t.parse::<f64>().unwrap() - z).abs() < interval * 1e-6, "{t} for {z}");
+            assert!((t.parse::<f64>().unwrap() - z).abs() < interval.min(1.0) * 1e-9, "{t} for {z}");
         }
     }
 }

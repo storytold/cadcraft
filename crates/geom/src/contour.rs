@@ -43,7 +43,7 @@ struct Level {
 impl Level {
     fn new(step: i64, interval: f64) -> Level {
         let height = step as f64 * interval;
-        Level { height, slack: (interval * 1e-9).max(height.abs() * 4.0 * f64::EPSILON) }
+        Level { height, slack: height.abs() * 4.0 * f64::EPSILON }
     }
     /// Whether a height is at this level or above it.
     fn is_above(&self, z: f64) -> bool {
@@ -238,6 +238,14 @@ mod tests {
         let v = [(0.0, 0.0, 0.3), (10.0, 0.0, 0.3), (0.0, 10.0, 0.0)].map(|(x, y, z)| Vec3::new(x, y, z));
         let lines = contours(&v, &[[0, 1, 2]], 0.1).unwrap();
         assert!(lines.last().unwrap().points.iter().all(|p| p.y == 0.0), "the top edge");
+    }
+
+    #[test]
+    fn an_interval_far_larger_than_the_surface_keeps_the_zero_contour() {
+        let v = [(0.0, 0.0, -1.0), (10.0, 0.0, 1.0), (0.0, 10.0, -1.0)].map(|(x, y, z)| Vec3::new(x, y, z));
+        let lines = contours(&v, &[[0, 1, 2]], 1e12).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].level == 0.0 && lines[0].points.iter().all(|p| (p.x - 5.0).abs() < 1e-9));
     }
 
     #[test]

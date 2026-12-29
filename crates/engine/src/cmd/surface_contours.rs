@@ -65,13 +65,15 @@ impl Surface {
     }
 }
 
-/// `level` with the decimals the interval has, or for one like 1/3 the first few that tell levels
-/// apart.
+/// `level` with the decimals the interval has, or for one like 1/3, whose digits fill an `f64`, the
+/// first few that tell levels apart.
 fn elevation_text(level: f64, interval: f64) -> String {
     let shown = interval.to_string();
     let decimals = shown.split_once('.').map_or("", |(_, d)| d);
     let zeros = if interval < 1.0 { decimals.len() - decimals.trim_start_matches('0').len() } else { 0 };
-    format!("{level:.*}", decimals.len().min(zeros + 6))
+    let digits = shown.trim_start_matches(['0', '.']).chars().filter(char::is_ascii_digit).count();
+    let ends = digits <= f64::DIGITS as usize;
+    format!("{level:.*}", if ends { decimals.len() } else { decimals.len().min(zeros + 6) })
 }
 
 /// Adds `kind` on `layer` in that layer's colour, whatever the current colour is.
