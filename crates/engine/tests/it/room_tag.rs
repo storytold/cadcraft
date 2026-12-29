@@ -608,6 +608,37 @@ fn the_reference_is_placed_as_insert_places_it() {
     assert!(reference(&s, h).insert.xy().dist(Vec2::new(2500.0, 2000.0)) < 1e-6);
 }
 
+#[test]
+fn roomtag_warns_only_for_line_breaks_left_in_the_label() {
+    let mut d = plain();
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let r = run(&mut s, "roomtag", json!({ "block": "TAG", "outline": o.hex(), "attribs": { "area": "old\narea", "NAME": "West\nhall" } }));
+    assert_eq!(field(&s, handle(&r), "AREA"), r["area"]);
+    assert_eq!(field(&s, handle(&r), "NAME"), "West\nhall");
+    assert!(r["warnings"][0].as_str().is_some_and(|w| w.ends_with(": NAME")), "{r}");
+}
+
+#[test]
+fn a_line_break_in_the_area_default_keeps_both_warnings() {
+    for sep in ["\n", "\r"] {
+        let mut d = studio(4, &[("AREA", &format!("0.00{sep}m²"))], Vec::new());
+        let o = room(&mut d, 0.0, 0.0);
+        let mut s = open(d);
+        let placed = run(&mut s, "roomtag", json!({ "block": "TAG", "outline": o.hex(), "attribs": { "AREA": "old\narea" } }));
+        let h = handle(&placed);
+        let edit = || json!({ "handle": h.hex(), "values": { "area": "old\narea" } });
+        let edited = run(&mut s, "attedit", edit());
+        assert_eq!(field(&s, h, "AREA"), format!("20.00{sep}m²"));
+        erase(&mut s, o);
+        let missing = run(&mut s, "attedit", edit());
+        assert_eq!(field(&s, h, "AREA"), UNKNOWN);
+        for r in [&placed, &edited, &missing] {
+            assert!(r["warnings"][0].as_str().is_some_and(|w| w.ends_with(": AREA")), "{placed} {edited} {missing}");
+        }
+    }
+}
+
 // ---------------- editing the outline ----------------
 
 #[test]
@@ -729,6 +760,15 @@ fn fillet_trim_and_pedit() {
     let gap = handle(&run(&mut s, "pline", json!({ "vertices": [[1000, 0], [2000, 0]] })));
     run(&mut s, "pedit", json!({ "handle": o.hex(), "option": "join", "handles2": [gap.hex()] }));
     assert_eq!(area(&mut s, t), "20.00 m²", "joined up again");
+}
+
+#[test]
+fn attedit_does_not_warn_about_a_line_break_the_linked_area_replaces() {
+    let (mut s, _, t) = tagged();
+    let before = field(&s, t, "AREA");
+    let r = run(&mut s, "attedit", json!({ "handle": t.hex(), "values": { "area": "old\narea" } }));
+    assert_eq!(field(&s, t, "AREA"), before);
+    assert!(r["warnings"].is_null(), "{r}");
 }
 
 #[test]
@@ -5674,6 +5714,28 @@ fn recovered_heading(bsave: bool) {
     assert_eq!(area(&mut r, t), "GIA: 20.00 m²");
     widen(&mut r, 0.0, 0.0);
     assert_eq!(area(&mut r, t), "GIA: 24.00 m²");
+}
+
+/// A drawing file written while the Block Editor is open (the CLI's `--save`) shows the labels of
+/// a heading BSAVE saved the way SAVE writes them, and the drawing open stays as it is.
+#[test]
+fn drawing_for_output_brings_the_labels_of_a_saved_heading_up_to_date() {
+    let mut d = studio(4, &[("NAME", "ROOM"), ("AREA", "NIA: 0.00 m²")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    run(&mut s, "bedit", json!({"name":"TAG"}));
+    let def = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "AREA")).unwrap().handle;
+    run(&mut s, "textedit", json!({"handle":def.hex(),"text":"GIA: 0.00 m²"}));
+    run(&mut s, "bsave", json!({}));
+    let host = s.state().unwrap().drawing().clone();
+    let EntityKind::Insert(stale) = &host.entity(t).unwrap().kind else { panic!("not a reference") };
+    assert_ne!(stale.attribs.iter().find(|a| a.tag == "AREA").unwrap().text.value, "GIA: 20.00 m²", "BSAVE leaves the labels for BCLOSE");
+    let (written, _) = cadcraft_engine::cmd::file::drawing_for_output(&s).unwrap();
+    let EntityKind::Insert(label) = &written.entity(t).unwrap().kind else { panic!("not a reference") };
+    let shown = label.attribs.iter().find(|a| a.tag == "AREA").unwrap().text.value.clone();
+    assert_eq!(shown, "GIA: 20.00 m²");
+    assert!(Arc::ptr_eq(&host, s.state().unwrap().drawing()), "the drawing open stays as it is");
 }
 
 /// A heading BSAVE put in the block, with the editor still open and a later edit BSAVE refuses: the

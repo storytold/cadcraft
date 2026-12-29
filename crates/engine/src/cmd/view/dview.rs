@@ -149,6 +149,26 @@ pub(super) fn record_viewport_edit(s: &mut Session, before: (Arc<cadcraft_doc::D
     Ok(())
 }
 
+/// [`record_viewport_edit`] for a DVIEW that ends while the Block Editor shows another drawing than
+/// the one it started in (`drawing`): the step goes to that drawing when it is parked behind the
+/// editor, and nowhere when it is gone, never to the undo list of the drawing shown.
+fn record_parked_viewport_edit(s: &mut Session, drawing: u64, before: (Arc<cadcraft_doc::Drawing>, Vec<Handle>), h: Handle) -> Result<()> {
+    let twist = |d: &cadcraft_doc::Drawing| {
+        d.entity(h).and_then(|e| match &e.kind {
+            EntityKind::Viewport(vp) => Some(vp.view_twist()),
+            _ => None,
+        })
+    };
+    if s.lisp_groups_undo() {
+        return Ok(());
+    }
+    let st = s.state_mut()?;
+    if st.block_edit.as_ref().is_some_and(|be| twist(&be.host.doc) != twist(&before.0)) {
+        st.push_host_undo(drawing, Snapshot { label: "DView".into(), doc: before.0, selection: before.1 });
+    }
+    Ok(())
+}
+
 /// The drawing and selection now, for [`record_viewport_edit`].
 fn snapshot(s: &Session) -> Result<(Arc<cadcraft_doc::Drawing>, Vec<Handle>)> {
     let st = s.state()?;
@@ -223,6 +243,9 @@ struct DviewM {
     /// undo step).
     target: Option<Target>,
     before: Option<(Arc<cadcraft_doc::Drawing>, Vec<Handle>)>,
+    /// The drawing the document showed then ([`crate::DocState::shown_drawing_id`]): the Block Editor
+    /// opened or closed since puts another one on show, with its own undo list.
+    drawing: u64,
 }
 
 impl DviewM {
@@ -271,7 +294,11 @@ impl DviewM {
     /// regenerated.
     fn end(&mut self, s: &mut Session) -> Result<()> {
         if let (Some(Target::Viewport(h)), Some(before)) = (self.target, self.before.take()) {
-            record_viewport_edit(s, before, h)?;
+            if s.state()?.shown_drawing_id == self.drawing {
+                record_viewport_edit(s, before, h)?;
+            } else {
+                record_parked_viewport_edit(s, self.drawing, before, h)?;
+            }
         }
         s.touch();
         Ok(())
@@ -291,6 +318,7 @@ impl Interactive for DviewM {
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.target = Some(target(s)?);
         self.before = Some(snapshot(s)?);
+        self.drawing = s.state()?.shown_drawing_id;
         Ok(Step::Continue)
     }
     fn prompt(&self, s: &Session) -> Prompt {

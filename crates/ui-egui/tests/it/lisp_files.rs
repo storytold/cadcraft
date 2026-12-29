@@ -231,6 +231,29 @@ fn queued_launch_lisp_files_wait_for_a_command_running_in_another_drawing() {
     assert_eq!(app.session.lisp_var("B").as_number(), Some(1.0));
 }
 
+/// Startup files put off by a running command still come before the launch files, and both go into
+/// the drawing the launch files were meant for.
+#[test]
+fn a_launch_lisp_file_waits_for_startup_files_put_off_by_a_command() {
+    let dir = crate::temp_dir::TempDir::new("launch-lisp-put-off");
+    dir.file("acaddoc.lsp", b"(setq base 5)");
+    let tools = dir.file("tools.lsp", b"(setq a (if base (+ base 1) -1))");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.set_lisp_support_dir(Some(dir.to_path_buf()));
+    let started = app.session.state().unwrap().uid;
+    app.session.cmdline("LINE").unwrap();
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&tools)]);
+    app.finish_opening();
+    assert!(!app.session.log.iter().any(|l| l.contains("successfully loaded")), "{:?}", app.session.log);
+    assert!(app.session.running.is_some(), "LINE goes on");
+
+    // NEW ends LINE and leaves another drawing active.
+    app.session.new_drawing(false);
+    app.finish_opening();
+    assert_eq!(app.session.state().unwrap().uid, started);
+    assert_eq!(app.session.lisp_var("A").as_number(), Some(6.0), "{:?}", app.session.log);
+}
+
 /// When the drawing a launch named does not open, its LISP files are not run in the stand-in.
 #[test]
 fn a_launch_lisp_file_is_not_loaded_when_its_drawing_does_not_open() {
@@ -254,4 +277,44 @@ fn a_launch_lisp_file_is_not_loaded_when_its_drawing_does_not_open() {
     app.session.new_drawing(false);
     app.finish_opening();
     assert!(app.session.lisp_var("LOADED").as_number().is_none());
+}
+
+/// A start with `plan.dxf` and `tools.lsp` while `acad.lsp` holds `startup`: the blank stand-in
+/// is up, and the read is still to be picked up.
+fn launch_with_a_drawing(dir: &crate::temp_dir::TempDir, startup: &[u8]) -> CadApp {
+    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+        read: |_, _| Ok(cadcraft_engine::doc::Drawing::new_metric()),
+        write: |_, _| Ok(b"0\nSECTION\n0\nENDSEC\n0\nEOF\n".to_vec()),
+        plot: None,
+    });
+    dir.file("acad.lsp", startup);
+    let plan = dir.file("plan.dxf", b"0\nEOF\n");
+    let tools = dir.file("tools.lsp", b"(setq loaded 1)");
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.session.set_lisp_support_dir(Some(dir.to_path_buf()));
+    app.open_path(std::path::Path::new(&plan));
+    app.session.new_drawing(true);
+    app.mark_stand_in();
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&tools)]);
+    app
+}
+
+fn wait_for_the_read(app: &mut CadApp) {
+    let t = std::time::Instant::now();
+    while app.opening.busy() && t.elapsed() < std::time::Duration::from_secs(10) {
+        app.finish_opening();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    app.finish_opening();
+}
+
+/// A startup file that makes another drawing does not take the launch files with it.
+#[test]
+fn a_launch_lisp_file_stays_with_its_drawing_when_a_startup_file_makes_another() {
+    let dir = crate::temp_dir::TempDir::new("launch-lisp-acad-new");
+    let mut app = launch_with_a_drawing(&dir, b"(command \"NEW\")");
+    app.session.lisp_tick();
+    wait_for_the_read(&mut app);
+    assert_eq!(app.session.state().unwrap().title, "plan.dxf", "{:?}", app.session.log);
+    assert_eq!(app.session.lisp_var("LOADED").as_number(), Some(1.0), "{:?}", app.session.log);
 }
