@@ -3478,7 +3478,13 @@ fn two_point_block_layout_and_empty_default() {
                 }
                 (EntityKind::AttDef(a), EntityKind::AttDef(b)) => {
                     assert!((a.text.height - b.text.height).abs() < 1e-9);
-                    assert!((a.text.width_factor - b.text.width_factor).abs() < 1e-9);
+                    // A Fit definition with no default value is stretched by its tag; an Aligned one keeps its factor.
+                    let factor = if a.text.halign == HAlign::Fit {
+                        cadcraft_render::fitted_text_entity(&d, &a.text, &a.tag).width_factor
+                    } else {
+                        a.text.width_factor
+                    };
+                    assert!((b.text.width_factor - factor).abs() < 1e-9);
                     assert!((b.text.rotation - b.text.insert.xy().angle_to(b.text.align_pt.unwrap().xy())).abs() < 1e-9);
                 }
                 _ => panic!("unexpected block entity"),

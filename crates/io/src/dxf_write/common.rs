@@ -571,6 +571,18 @@ fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_
     same.then_some(original.height * scale)
 }
 
+/// An Aligned or Fit text that nothing was measured for, computed from its two points. A Fit factor
+/// is measured at the height the text is drawn at (a stored height of 0 reads as 1e-9), with the tag
+/// for a definition with no default value. A Fit text's height stays as stored.
+fn fitted_from_points(d: &Drawing, t: &Text, attrib: Option<(&Attrib, Version)>, definition: bool) -> Text {
+    if t.halign != HAlign::Fit {
+        return cadcraft_render::fitted_text_entity(d, t, &t.value);
+    }
+    let drawn = Text { height: d.text_height(t), ..t.clone() };
+    let tag = attrib.filter(|_| definition && t.value.is_empty()).map(|(a, _)| a.tag.as_str());
+    Text { height: t.height, ..cadcraft_render::fitted_text_entity(d, &drawn, tag.unwrap_or(&t.value)) }
+}
+
 /// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.
 pub(super) fn text_tags(
     w: &mut W,
@@ -614,14 +626,8 @@ pub(super) fn text_tags(
                     resolved.rotation = t.insert.xy().angle_to(second.xy());
                 }
             }
-        } else if t.halign == HAlign::Fit {
-            // The factor is measured at the height the text is drawn at (a stored height of 0 reads
-            // as 1e-9), with the tag for a definition with no default value. The height stays as stored.
-            let drawn = Text { height: d.text_height(t), ..t.clone() };
-            let tag = attrib.filter(|_| attdef_prompt.is_some() && t.value.is_empty()).map(|(a, _)| a.tag.as_str());
-            resolved = Text { height: t.height, ..cadcraft_render::fitted_text_entity(d, &drawn, tag.unwrap_or(&t.value)) };
         } else {
-            resolved = cadcraft_render::fitted_text_entity(d, t, &t.value);
+            resolved = fitted_from_points(d, t, attrib, attdef_prompt.is_some());
         }
         fitted = resolved;
         &fitted
