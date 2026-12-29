@@ -267,7 +267,8 @@ pub(crate) fn hover(app: &mut CadApp, ui: &egui::Ui, p: &egui::Painter, surface:
         let text = format(d.kind, d.value(at), units);
         let size = field_size(p.layout_no_wrap(text.clone(), font.clone(), t.text).size(), false);
         let a = xf.to_screen(d.anchor);
-        let (r, off) = place(a, grip, size, &avoid, p.clip_rect());
+        // No clear place, no box: the grip and the room for its menu stay uncovered.
+        let Some((r, off)) = place(a, grip, size, &avoid, p.clip_rect()) else { continue };
         surface.paint(p, &t, |p, (ink, faint)| {
             p.line_segment([a + off, grip + off], Stroke::new(1.0, ink));
             p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, faint));
@@ -281,11 +282,13 @@ pub(crate) fn hover(app: &mut CadApp, ui: &egui::Ui, p: &egui::Painter, surface:
     }
     // Painted, so give assistive technology the same text, announced politely when it appears.
     let spoken = spoken.join(", ");
-    ui.ctx().accesskit_node_builder(egui::Id::unique("cadcraft-grip-hover-lengths"), |node| {
-        node.set_role(egui::accesskit::Role::Tooltip);
-        node.set_label(spoken);
-        node.set_live(egui::accesskit::Live::Polite);
-    });
+    if !spoken.is_empty() {
+        ui.ctx().accesskit_node_builder(egui::Id::unique("cadcraft-grip-hover-lengths"), |node| {
+            node.set_role(egui::accesskit::Role::Tooltip);
+            node.set_label(spoken);
+            node.set_live(egui::accesskit::Live::Polite);
+        });
+    }
     true
 }
 
@@ -294,8 +297,8 @@ const MENU_ROOM: egui::Vec2 = vec2(190.0, 100.0);
 
 /// Where the box of the length from `a` to `g` goes, and the offset of its dimension line: beside
 /// the line's middle, on the upper or left side first, clear of `avoid` and inside `clip`; farther
-/// out when the line is short.
-fn place(a: Pos2, g: Pos2, size: egui::Vec2, avoid: &[Rect], clip: Rect) -> (Rect, egui::Vec2) {
+/// out when the line is short. `None` when no place tried in view is clear.
+fn place(a: Pos2, g: Pos2, size: egui::Vec2, avoid: &[Rect], clip: Rect) -> Option<(Rect, egui::Vec2)> {
     let along = g - a;
     let mut n = if along.length() > 1e-3 { vec2(-along.y, along.x) / along.length() } else { vec2(0.0, -1.0) };
     if n.x > 1e-3 || (n.x.abs() <= 1e-3 && n.y > 0.0) {
@@ -308,12 +311,15 @@ fn place(a: Pos2, g: Pos2, size: egui::Vec2, avoid: &[Rect], clip: Rect) -> (Rec
         || [18.0, 40.0, 70.0, 110.0, 160.0].into_iter().flat_map(|d| [n * d, -n * d]).flat_map(|off| [0.5, 0.25, near].map(|t| (at(off, t), off)));
     let clear = |r: Rect| !avoid.iter().any(|x| x.intersects(r));
     let inside = |r: Rect| Rect::from_min_size(r.min.min(clip.max - size).max(clip.min), size);
-    // A place wholly in view; else one pushed back into the view that is still clear; else
-    // overlap rather than leave the view.
+    // Over the grip, or over a box already there: a short line by the edge of the view can leave
+    // no clear place beside it.
+    let above = || avoid.iter().map(|x| inside(Rect::from_center_size(pos2(g.x, x.min.y - 2.0 - size.y / 2.0), size)));
+    // A place wholly in view; else one pushed back into the view; else one above. Each must be
+    // clear.
     places()
         .find(|(r, _)| clip.contains_rect(*r) && clear(*r))
         .or_else(|| places().map(|(r, off)| (inside(r), off)).find(|(r, _)| clear(*r)))
-        .unwrap_or_else(|| (inside(at(n * 18.0, near)), n * 18.0))
+        .or_else(|| above().find(|r| clear(*r)).map(|r| (r, n * 18.0)))
 }
 
 /// The size of the field holding text of size `text`.
@@ -388,12 +394,32 @@ mod tests {
     /// Zoomed in on a long segment, every place beside it is out of view; pushed back into the
     /// view, the box must still keep off the grip and the menu's room.
     #[test]
+    fn a_short_segment_by_the_left_edge_leaves_the_grip_clear() {
+        let clip = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 700.0));
+        let grip = egui::pos2(10.0, 350.0);
+        let own = Rect::from_center_size(grip, egui::Vec2::splat(16.0));
+        let avoid = [own, Rect::from_min_size(own.left_bottom(), MENU_ROOM)];
+        let (r, _) = place(egui::pos2(10.0, 370.0), grip, vec2(40.0, 20.0), &avoid, clip).expect("a clear place");
+        assert!(clip.contains_rect(r), "{r:?}");
+        assert!(!avoid.iter().any(|x| x.intersects(r)), "{r:?}");
+    }
+
+    #[test]
+    fn a_grip_in_the_corner_with_no_clear_place_gets_no_box() {
+        let clip = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 700.0));
+        let grip = egui::pos2(10.0, 5.0);
+        let own = Rect::from_center_size(grip, egui::Vec2::splat(16.0));
+        let avoid = [own, Rect::from_min_size(own.left_bottom(), MENU_ROOM)];
+        assert_eq!(place(egui::pos2(10.0, 25.0), grip, vec2(40.0, 20.0), &avoid, clip), None);
+    }
+
+    #[test]
     fn a_box_pushed_into_view_keeps_off_the_grip() {
         let clip = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0));
         let grip = egui::pos2(500.0, 10.0);
         let own = Rect::from_center_size(grip, egui::Vec2::splat(16.0));
         let avoid = [own, Rect::from_min_size(own.left_bottom(), MENU_ROOM)];
-        let (r, _) = place(egui::pos2(500.0, -10_000.0), grip, vec2(40.0, 20.0), &avoid, clip);
+        let (r, _) = place(egui::pos2(500.0, -10_000.0), grip, vec2(40.0, 20.0), &avoid, clip).expect("a clear place");
         assert!(clip.contains_rect(r), "{r:?}");
         assert!(!avoid.iter().any(|x| x.intersects(r)), "{r:?}");
     }
