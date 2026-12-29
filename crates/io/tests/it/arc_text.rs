@@ -124,6 +124,21 @@ fn a_text_follows_its_style_after_a_save() {
     }
 }
 
+/// Two styles whose names differ by the case of a letter outside ASCII are two styles: a font of
+/// the one is a font of its own for a text in the other.
+#[test]
+fn a_font_of_a_style_with_nearly_the_same_name_is_kept() {
+    let mut d = Drawing::new_metric();
+    let style = d.text_styles.iter().next().unwrap().clone();
+    for (name, font) in [("Ä", "arial.ttf"), ("ä", "times.ttf")] {
+        d.text_styles.push(cadcraft_doc::TextStyle { name: name.into(), font: font.into(), big_font: String::new(), ..style.clone() });
+    }
+    let t = ArcText { style: "ä".into(), font: "arial.ttf".into(), big_font: String::new(), ..text(&read(&record(FULL))).unwrap() };
+    d.add(&Space::Model, Common::default(), EntityKind::ArcText(t)).unwrap();
+    let back = cadcraft_io::read(&cadcraft_io::write(&d, "t.dxf").unwrap(), "t.dxf").unwrap();
+    assert_eq!(text(&back).unwrap().font, "arial.ttf");
+}
+
 /// A drawing that had none gets the class the object needs, once.
 #[test]
 fn a_new_text_brings_its_class() {

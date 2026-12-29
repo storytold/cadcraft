@@ -115,11 +115,16 @@ fn follows(st: &EntityStore, t: &ArcText, arc: Handle) -> bool {
 /// A text whose fonts are those of its style is one that follows the style: a file always names
 /// both, so the two are told apart by that.
 pub(crate) fn follow_styles(d: &mut Drawing) {
-    let styles: HashMap<String, (String, String)> =
-        d.text_styles.iter().rev().map(|s| (s.name.to_lowercase(), (s.font.trim().to_lowercase(), s.big_font.trim().to_lowercase()))).collect();
-    let own = |t: &ArcText| (t.font.trim().to_lowercase(), t.big_font.trim().to_lowercase());
+    // Names are matched as `Drawing::text_style` does: `Ä` and `ä` are two styles.
+    let styles: HashMap<String, (String, String)> = d
+        .text_styles
+        .iter()
+        .rev()
+        .map(|s| (s.name.to_ascii_lowercase(), (s.font.trim().to_ascii_lowercase(), s.big_font.trim().to_ascii_lowercase())))
+        .collect();
+    let own = |t: &ArcText| (t.font.trim().to_ascii_lowercase(), t.big_font.trim().to_ascii_lowercase());
     let of_style = |e: &Entity| match &e.kind {
-        EntityKind::ArcText(t) => styles.get(&t.style.to_lowercase()).filter(|fonts| **fonts == own(t)).map(|_| ()),
+        EntityKind::ArcText(t) => styles.get(&t.style.to_ascii_lowercase()).filter(|fonts| **fonts == own(t)).map(|_| ()),
         _ => None,
     };
     let follow = |e: &mut Entity, (): ()| {
