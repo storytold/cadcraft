@@ -108,6 +108,10 @@ impl ArcText {
 
     /// Draw it with the text style `style`, not a font of its own.
     pub fn set_style(&mut self, style: &str) {
+        // Read as following its style, it may still keep what the file said of that style's font.
+        if !style.trim().eq_ignore_ascii_case(self.style.trim()) {
+            (self.kept.charset, self.kept.pitch) = (0, 0);
+        }
         self.style = style.to_string();
         self.set_font("");
     }
@@ -193,34 +197,46 @@ impl ArcText {
         out.iter().all(|(p, r)| p.is_finite() && r.is_finite()).then_some(out)
     }
 
-    /// The angles the letters take up (counter-clockwise, at most a full turn), for their widths
-    /// in the order they are read. `None` when there is nothing to show.
-    pub fn span(&self, widths: &[f64]) -> Option<(f64, f64)> {
-        self.span_at(widths, self.spacing)
+    /// The angles the letters take up (counter-clockwise, at most a full turn), for their widths in
+    /// the order they are read and this space between them. `None` when there is nothing to show.
+    fn span_at(&self, widths: &[f64], spacing: f64) -> Option<(f64, f64)> {
+        let (a, b) = Self::over(&self.stands_at(widths, spacing)?)?;
+        Some((a, a + (b - a).min(TAU)))
     }
 
-    /// [`Self::span`] with this space between the letters.
-    fn span_at(&self, widths: &[f64], spacing: f64) -> Option<(f64, f64)> {
+    /// The angles (the lower one first) each letter takes up, for their widths in the order they are
+    /// read. They run on past a full turn, so what lies between two letters is what lies between
+    /// their angles. `None` when there is nothing to show.
+    pub fn stands(&self, widths: &[f64]) -> Option<Vec<(f64, f64)>> {
+        self.stands_at(widths, self.spacing)
+    }
+
+    fn stands_at(&self, widths: &[f64], spacing: f64) -> Option<Vec<(f64, f64)>> {
         let base = self.baseline();
         if widths.is_empty() || !self.is_valid() || !(base.is_finite() && base > self.height * 1e-6) {
             return None;
         }
         let (mut at, gap) = self.run(base, widths.iter().copied(), spacing);
-        // Letters pushed over each other, by a fit too short for them or a negative spacing, need
-        // not end with the last one.
-        let (mut from, mut to) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut stand = |w: f64| {
-            (from, to) = (from.min(at), to.max(at + w));
+        let mut stand = |w: &f64| {
+            let (a, b) = (self.angle(base, at), self.angle(base, at + w));
             at += w + gap;
+            (a.min(b), a.max(b))
         };
-        if self.reversed {
-            widths.iter().rev().for_each(|w| stand(*w))
+        Some(if self.reversed {
+            let mut out: Vec<_> = widths.iter().rev().map(&mut stand).collect();
+            out.reverse();
+            out
         } else {
-            widths.iter().for_each(|w| stand(*w))
-        }
-        let (a, b) = (self.angle(base, from), self.angle(base, to));
-        let (a, b) = (a.min(b), a.max(b));
-        (a.is_finite() && b.is_finite()).then(|| (a, a + (b - a).min(TAU)))
+            widths.iter().map(&mut stand).collect()
+        })
+    }
+
+    /// The angles these letters of [`Self::stands`] take up together, with what is between them.
+    /// Letters pushed over each other, by a fit too short for them or a negative spacing, need not
+    /// end with the last one.
+    pub fn over(stands: &[(f64, f64)]) -> Option<(f64, f64)> {
+        let (a, b) = stands.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), s| (a.min(s.0), b.max(s.1)));
+        (a.is_finite() && b.is_finite()).then_some((a, b))
     }
 
     /// The outline of the band over `span` between `below` the letters' feet and `above` them, in
@@ -257,9 +273,11 @@ impl ArcText {
         } / base;
         let (from, to) = ((a - back).min(self.start), (b + back).max(self.start + self.sweep()));
         let (from, to) = if letters > MAX_ROOM_LETTERS || to - from > TAU { (0.0, TAU) } else { (from, to) };
+        // Fonts draw a letter of next to no width at its full one, from where it stands.
+        let drawn = if self.width_factor > 1e-6 { w } else { self.height * widest };
         // The limit the fonts lean letters by.
         let lean = oblique.tan().clamp(-10.0, 10.0).abs() * ABOVE * self.height;
-        Bounds2::from_points(self.band((from, to), BELOW, ABOVE)).expand(w / 2.0 + if lean.is_finite() { lean } else { 0.0 })
+        Bounds2::from_points(self.band((from, to), BELOW, ABOVE)).expand(drawn - w / 2.0 + if lean.is_finite() { lean } else { 0.0 })
     }
 
     pub(super) fn transform(&mut self, m: &Mat3) {
@@ -386,6 +404,18 @@ mod tests {
         assert!(now[0][0].x < now[2][0].x);
     }
 
+    /// A file says what set its font is of: that goes with the font, also when it is the style's.
+    #[test]
+    fn what_was_kept_of_a_font_goes_with_it() {
+        let read = ArcText { kept: ArcTextKept { charset: 136, pitch: 34, ..Default::default() }, ..text() };
+        let kept = |t: &ArcText| (t.kept.charset, t.kept.pitch);
+        let mut t = read.clone();
+        t.set_style("STANDARD");
+        assert_eq!(kept(&t), kept(&read), "the same style");
+        t.set_style("Notes");
+        assert_eq!(kept(&t), (0, 0), "another style, so another font");
+    }
+
     #[test]
     fn the_room_holds_every_letter() {
         for align in [ArcTextAlign::Fit, ArcTextAlign::Left, ArcTextAlign::Right, ArcTextAlign::Center] {
@@ -411,7 +441,7 @@ mod tests {
             ArcText { align: ArcTextAlign::Fit, reversed: true, ..short },
         ] {
             for widths in [&[0.1; 9][..], &[1.0; 9], &[1.0, 1.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1], &[0.1, 5.0, 0.1]] {
-                let (a, b) = t.span(widths).unwrap();
+                let (a, b) = t.span_at(widths, t.spacing).unwrap();
                 let room = t.room(widths.len(), 5.0, 0.0);
                 for corner in boxes(&t, widths).iter().flatten() {
                     assert!(room.contains(*corner), "{:?} {widths:?}: {corner:?} outside {room:?}", t.align);
