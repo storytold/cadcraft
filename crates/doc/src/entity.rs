@@ -290,6 +290,12 @@ impl EntityKind {
     /// Apply a 2D affine transform (move/rotate/uniform scale/mirror). Non-uniform scale turns
     /// circles into ellipses only where the kind supports it; otherwise radii use the mean scale.
     pub fn transform(&mut self, m: &Mat3) {
+        // The identity moves nothing and edits nothing: a dimension carried in place by a paste
+        // keeps the picture it was read with, instead of being treated as edited and drawn
+        // again from its definition points.
+        if *m == Mat3::IDENTITY {
+            return;
+        }
         let t3 = |p: &mut Vec3| {
             let q = m.apply(p.xy());
             p.x = q.x;
@@ -398,6 +404,7 @@ impl EntityKind {
                     *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
                 }
                 d.marks.transform(&t3, rot, s, mirror);
+                println!("DBG-TF: dimension transformed, m_identity={} dropping block {:?}", *m == Mat3::IDENTITY, d.block);
                 d.block = None;
             }
             EntityKind::MLine(ml) => {
@@ -526,6 +533,11 @@ impl EntityKind {
     /// [`EntityKind::scale_heights`] with the height `base_z` landing at `at_z`: the heights of a
     /// block's object where a reference to the block draws it.
     pub fn place_heights(&mut self, base_z: f64, f: f64, at_z: f64) {
+        // The heights the object already has: nothing to place, and a dimension keeps the
+        // picture block it was read with instead of being treated as edited.
+        if f == 1.0 && at_z == base_z {
+            return;
+        }
         let scale = |h: &mut f64| *h = at_z + (*h - base_z) * f;
         let z = |p: &mut Vec3| scale(&mut p.z);
         let text_z = |t: &mut Text| {

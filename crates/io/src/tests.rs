@@ -3847,10 +3847,10 @@ fn arc_length_dimension_keeps_its_kind_and_centre_on_roundtrip() {
     let text = write_dxf(&d);
     // Its own entity class, as the bridge and AutoCAD write it: the class is what tells the
     // reader the dimension measures along its arc, so the record carries the arc-length type
-    // nibble (8 | 32) and the centre in group 15.
+    // nibble and the centre in group 15. This save is R2000, whose nibble is the older 5.
     assert!(text.contains("0\nARC_DIMENSION\n") || text.lines().any(|l| l.trim() == "ARC_DIMENSION"), "{text}");
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    assert!(lines.windows(2).any(|w| w == ["70", "40"]) && !lines.windows(2).any(|w| w == ["70", "33"]), "{text}");
+    assert!(lines.windows(2).any(|w| w == ["70", "37"]) && !lines.windows(2).any(|w| w == ["70", "33"]), "{text}");
     assert!(lines.windows(2).any(|w| w == ["100", "AcDbArcDimension"]), "{text}");
     let back = read_dxf(text.as_bytes()).unwrap();
     match &back.entity(h).unwrap().kind {
@@ -4049,6 +4049,153 @@ ENDSEC
         saved2.lines().map(str::trim).zip(saved2.lines().map(str::trim).skip(1)).any(|(c, v)| c == "40" && v == "1.25"),
         "the arc groups survive the second save"
     );
+}
+
+/// The ARC_DIMENSION entity record of `text`, as (group code, value) pairs after its type line.
+fn arc_record(text: &str) -> Vec<(&str, &str)> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let start = lines
+        .iter()
+        .enumerate()
+        .find(|(i, l)| **l == "ARC_DIMENSION" && *i > 0 && lines[i - 1] == "0")
+        .map(|(i, _)| i)
+        .expect("the arc-length dimension record");
+    const TYPES: [&str; 6] = ["SECTION", "ENDSEC", "ARC_DIMENSION", "DIMENSION", "INSERT", "ENDBLK"];
+    let end = (1..)
+        .map(|k| start + k)
+        .take_while(|i| *i + 1 < lines.len())
+        .find(|i| lines[*i] == "0" && TYPES.contains(&lines[i + 1]))
+        .unwrap_or(lines.len());
+    lines[start..end][1..].chunks(2).map(|p| (p[0], p[1])).collect()
+}
+
+/// The dimtype nibble: a dimension as read keeps the type it was read with (#1462's AutoCAD for
+/// Mac wrote 5 | 32 | 128), and a new one follows the ezdxf split — 37 (5 | 32) to R2013, 40
+/// (8 | 32) from R2018. The class is written either way.
+#[test]
+fn arc_dimension_dimtype_nibble_is_as_read_and_versioned_for_new_ones() {
+    let text = concat!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        "0\nARC_DIMENSION\n5\n1FC27B\n8\ndims\n100\nAcDbDimension\n2\n*D1\n10\n20\n20\n20\n30\n0\n11\n20\n21\n31\n31\n0\n70\n165\n3\nStandard\n",
+        "100\nAcDbArcDimension\n13\n10\n23\n20\n33\n0\n14\n30\n24\n20\n34\n0\n15\n20\n25\n20\n35\n0\n",
+        "0\nENDSEC\n0\nEOF\n",
+    );
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let EntityKind::Dimension(dm) = &d.model.iter().next().unwrap().kind else { panic!("a dimension") };
+    assert!(matches!(dm.kind, DimKind::ArcLength));
+    assert!(dm.user_text_pos, "bit 7 is the user text position");
+    for version in [Version::R2013, Version::R2018] {
+        let saved = String::from_utf8(crate::write_with(&d, "case.dxf", &SaveOptions { version: Some(version), binary: false }).unwrap()).unwrap();
+        assert_eq!(arc_record(&saved).iter().find(|(c, _)| *c == "70").map(|(_, v)| *v), Some("165"), "as read, at {version:?}");
+    }
+    // A new one (nothing was read): the ezdxf split.
+    let mut fresh = Drawing::new_metric();
+    fresh
+        .add(&Space::Model, Common::default(), EntityKind::Dimension(dim(DimKind::ArcLength, Vec3::new(0.0, 10.0, 0.0), Vec3::new(10.0, 10.0, 0.0))))
+        .unwrap();
+    for (version, expected) in [(Version::R2013, "37"), (Version::R2018, "40")] {
+        let saved =
+            String::from_utf8(crate::write_with(&fresh, "case.dxf", &SaveOptions { version: Some(version), binary: false }).unwrap()).unwrap();
+        assert_eq!(arc_record(&saved).iter().find(|(c, _)| *c == "70").map(|(_, v)| *v), Some(expected), "new, at {version:?}");
+    }
+}
+
+/// A dimension whose picture block's name a preserved layout block-record holds follows the
+/// block through the renames, as the insert that shares it does: one block under one written
+/// name, named by both. An empty shared block has no picture to keep, so the dimension takes a
+/// fresh generated picture under a name of its own, as main does.
+#[test]
+fn a_shared_block_whose_name_a_layout_holds_is_followed_through_the_renames() {
+    let mut d = Drawing::new_metric();
+    // The layout exists, so its block record's name is taken.
+    d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
+    let mut b = Block::new("*Paper_Space");
+    b.entities.push(Entity {
+        handle: d.new_handle(),
+        common: Common::default(),
+        kind: EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(3.0, 0.0, 0.0) }),
+    });
+    d.blocks.insert("*Paper_Space".into(), std::sync::Arc::new(b));
+    let mut dm = dim(DimKind::ArcLength, Vec3::new(0.0, 10.0, 0.0), Vec3::new(10.0, 10.0, 0.0));
+    dm.block = Some("*Paper_Space".into());
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "*Paper_Space".into(), ..Default::default() })).unwrap();
+    let text = write_dxf(&d);
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let written: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| **l == "BLOCK")
+        .filter_map(|(i, _)| lines[i..].iter().zip(lines[i + 1..].iter()).find(|(c, _)| **c == "2").map(|(_, v)| *v))
+        .collect();
+    // The dimension's record and the insert both name the written name (a generated one: the
+    // layout's own record holds the original).
+    let rec = arc_record(&text);
+    let name = rec.iter().find(|(c, _)| *c == "2").map(|(_, v)| *v).expect("the dimension's picture block");
+    println!("DBG-NAMES: written={:?} dim2={}", written, name);
+    let back = read_dxf(text.as_bytes()).unwrap();
+    let EntityKind::Insert(ins) = &back.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().kind else {
+        panic!("the insert expected")
+    };
+    assert_eq!(ins.block, name, "the insert follows the rename");
+    let EntityKind::Dimension(x) = &back.model.iter().next().unwrap().kind else { panic!("dimension expected") };
+    assert_eq!(x.block.as_deref(), Some(name), "the dimension follows the rename");
+}
+
+/// A shared block with no picture leaves the dimension without one if it were kept as read: the
+/// dimension takes a fresh generated picture under a name of its own, as main does.
+#[test]
+fn an_empty_shared_block_takes_a_fresh_generated_picture() {
+    let mut d = Drawing::new_metric();
+    d.blocks.insert("*D9".into(), std::sync::Arc::new(Block::new("*D9")));
+    let mut dm = dim(DimKind::ArcLength, Vec3::new(0.0, 10.0, 0.0), Vec3::new(10.0, 10.0, 0.0));
+    dm.block = Some("*D9".into());
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "*D9".into(), ..Default::default() })).unwrap();
+    let text = write_dxf(&d);
+    let rec = arc_record(&text);
+    let name = rec.iter().find(|(c, _)| *c == "2").map(|(_, v)| *v).expect("the dimension's picture block");
+    let back = read_dxf(text.as_bytes()).unwrap();
+    assert_ne!(name, "*D9", "the empty block is not the dimension's picture");
+    assert!(back.block(name).is_some_and(|b| !b.entities.is_empty()), "the fresh picture has geometry");
+}
+
+/// A shared block with no picture leaves the dimension without one if it were kept as read: the
+/// dimension takes a fresh generated picture under a name of its own, as main does.
+/// Overrides that were cleared stay cleared through a save (the reader owns an ARC_DIMENSION's
+/// `ACAD` run, so nothing retains it to bring them back), and `entget` says the class and takes
+/// the text as typed, so `entmod` accepts the dimension's own unchanged list.
+#[test]
+fn an_arc_dimensions_overrides_text_and_own_list_behave_like_a_dimensions() {
+    let text = concat!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n",
+        "0\nSECTION\n2\nENTITIES\n",
+        "0\nARC_DIMENSION\n5\n1FC27B\n8\ndims\n100\nAcDbDimension\n2\n*D1\n10\n20\n20\n20\n30\n0\n11\n20\n21\n31\n31\n0\n70\n40\n3\nStandard\n1\n10^ 2\n",
+        "100\nAcDbArcDimension\n13\n10\n23\n20\n33\n0\n14\n30\n24\n20\n34\n0\n15\n20\n25\n20\n35\n0\n",
+        "1001\nACAD\n1000\nDSTYLE\n1002\n{\n1070\n41\n1040\n2.0\n1002\n}\n",
+        "0\nENDSEC\n0\nEOF\n",
+    );
+    let mut d = read_dxf(text.as_bytes()).unwrap();
+    let h = d.model.iter().next().unwrap().handle;
+    d.modify_entity(h, |e| {
+        if let EntityKind::Dimension(dm) = &mut e.kind {
+            assert!(!dm.overrides.is_empty(), "the ACAD run is the model's overrides");
+            assert_eq!(dm.text, "10^2", "the file's `10^ 2` reads as typed");
+            // The user clears the overrides (dimstyle.saveas does).
+            dm.overrides = Default::default();
+        }
+    })
+    .unwrap();
+    let saved = write_dxf(&d);
+    assert!(!saved.contains("DSTYLE"), "cleared overrides stay cleared: {saved}");
+
+    let e = d.entity(h).unwrap().clone();
+    let (kind, tags) = entity_groups(&d, &e);
+    assert_eq!(kind, "ARC_DIMENSION", "entget says the class the record carries");
+    assert_eq!(tags.iter().find(|t| t.code == 1).map(|t| t.str()).as_deref(), Some("10^2"));
+    let (_, k) = entity_from_groups(&kind, &tags).expect("entmod accepts the dimension's own unchanged list");
+    assert!(matches!(k, EntityKind::Dimension(ref x) if matches!(x.kind, DimKind::ArcLength)));
 }
 
 /// Two gradient hatches (true colours, shifted, rotated; index colours, centered) and a plain

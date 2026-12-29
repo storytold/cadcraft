@@ -197,8 +197,28 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     b.base = src.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let mut ents = Vec::new();
     let mut objects = BTreeMap::new();
+    println!(
+        "DBG-DEF renames={:?} src_model={:?}",
+        renames.exact,
+        src.model
+            .iter()
+            .map(|e| match &e.kind {
+                EntityKind::Dimension(dm) => format!("Dim block={:?}", dm.block),
+                EntityKind::Unknown(u) => format!("Unknown {}", u.dxf_type),
+                k => format!("{k:?}"),
+            })
+            .collect::<Vec<_>>()
+    );
     for e in src.model.iter() {
         let c = adopt(&mut d, src, e, &renames);
+        println!(
+            "DBG-DEF adopted={:?}",
+            match &c.kind {
+                EntityKind::Dimension(dm) => format!("Dim block={:?}", dm.block),
+                EntityKind::Unknown(u) => format!("Unknown {}", u.dxf_type),
+                k => format!("{k:?}"),
+            }
+        );
         objects.insert(e.handle, c.handle);
         d.ensure_layer(&c.common.layer);
         ents.push(c);

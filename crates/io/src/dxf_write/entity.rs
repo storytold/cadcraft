@@ -531,6 +531,10 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         if dm.block.is_some() && dm.insertion_point != Vec3::ZERO {
             w.p(12, dm.insertion_point);
         }
+        // The arc groups the record held beyond 13, 14 and 15 come back while the dimension is
+        // as it was read; the fingerprint is what guards an edited one (the groups are the
+        // file's, and plain numbers besides, so an older target takes them too).
+        let kept = d.foreign.kept.get(&e.handle).filter(|k| k.fingerprint == crate::dxf_kept::dimension_fingerprint(dm));
         let ty: i64 = match dm.kind {
             DimKind::Linear { .. } => 0,
             DimKind::Aligned => 1,
@@ -539,10 +543,15 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             DimKind::Radius => 4,
             DimKind::Angular3P => 5,
             DimKind::Ordinate { x_type } => 6 | if x_type { 64 } else { 0 },
-            // The arc-length type nibble: with the class, what says the dimension measures
-            // along its arc. 8 | 32 is the DWG bridge's dimtype for the class; #1462 also saw
-            // 37 (5 | 32) in AutoCAD's own files, and the class carries the kind either way.
-            DimKind::ArcLength => 8,
+            DimKind::ArcLength => {
+                // The class is what says the dimension measures along its arc; the nibble is
+                // the record's for one that is as it was read (the bridge writes 8, and
+                // #1462's AutoCAD for Mac wrote 5), and the ezdxf split for the rest: 5 to
+                // R2013, 8 from R2018.
+                kept.and_then(|k| k.always.iter().find(|g| g.code == 70))
+                    .and_then(|g| g.value.trim().parse::<i64>().ok())
+                    .map_or(if cx.target <= Version::R2013 { 5 } else { 8 }, |v| v & 0x0f)
+            }
         };
         w.i(70, ty | 32 | if dm.user_text_pos { 128 } else { 0 });
         // The actual measurement (read-only in DXF): AutoLISP's entget shows it. Linear
@@ -584,10 +593,6 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
                 w.p(13, dm.p13);
                 w.p(14, dm.p14);
                 w.p(15, dm.p15);
-                let kept = d.foreign.kept.get(&e.handle).filter(|k| {
-                    k.fingerprint == crate::dxf_kept::dimension_fingerprint(dm)
-                        && crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), cx.target)
-                });
                 if let Some(k) = kept {
                     w.t.extend(k.parts.iter().flat_map(|(_, g)| g.iter()).map(crate::dxf_raw::tag));
                 }

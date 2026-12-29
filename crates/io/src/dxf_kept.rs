@@ -121,8 +121,9 @@ pub(crate) fn mleader_groups(tags: &[Tag], d: &Drawing, m: &MLeader) -> Option<K
 
 /// The model fields an arc-length dimension's kept arc groups (the angles 40 and 41, the partial
 /// flag 70, the leader flag 71 and the leader points 16 and 17) describe: the geometry the arc
-/// runs between and the text placement they were read with. Their measurement follows the
-/// geometry, so an edited dimension regenerates them from the model.
+/// runs between and the text placement they were read with. An edited dimension is written
+/// without them — computing the arc's start and end angles from 13, 14 and 15 (#1462's reading
+/// of 40 and 41) is not attempted.
 pub(crate) fn dimension_fingerprint(dm: &Dimension) -> u64 {
     let mut h = DefaultHasher::new();
     matches!(dm.kind, DimKind::ArcLength).hash(&mut h);
@@ -147,13 +148,17 @@ pub(crate) fn dimension_groups(tags: &[Tag], dm: &Dimension) -> Option<KeptGroup
     if after.iter().any(|t| t.code < 1000) {
         return None;
     }
+    // The record's own dimtype: the writer keeps its type nibble while the dimension is as read
+    // (the block and user-position bits it writes from what the dimension is now).
+    let dimtype = tags.iter().take_while(|t| t.code < 1000).find(|t| t.code == 70).map(raw);
     // The model writes 13, 14 and 15 itself (with their companions); the record's arc groups
-    // come back as read, the leader points' companions included.
+    // come back as read, the leader points' companions included. The dimtype alone is worth
+    // keeping too: its type nibble is the writer's while the dimension is as read.
     let own: Vec<RawTag> = own.iter().filter(|t| !matches!(t.code, 13 | 23 | 33 | 14 | 24 | 34 | 15 | 25 | 35)).map(raw).collect();
-    if own.is_empty() {
+    if own.is_empty() && dimtype.is_none() {
         return None;
     }
-    Some(KeptGroups { fingerprint: dimension_fingerprint(dm), always: Vec::new(), parts: vec![(0, own)] })
+    Some(KeptGroups { fingerprint: dimension_fingerprint(dm), always: dimtype.into_iter().collect(), parts: vec![(0, own)] })
 }
 
 /// Whether groups read from a file of version `read` may be written to one of `target`: not to
