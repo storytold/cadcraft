@@ -109,7 +109,13 @@ fn follows(st: &EntityStore, t: &ArcText, arc: Handle) -> bool {
     let near = |gap: f64| gap.abs() <= 1e-9 * t.radius.max(1.0);
     let end = |angle: f64| cadcraft_geom::Vec2::polar(a.center.xy(), a.radius, angle);
     let own = |angle: f64| cadcraft_geom::Vec2::polar(t.center.xy(), t.radius, angle);
-    near(a.radius - t.radius) && near((a.center - t.center).len()) && near(end(a.start).dist(own(t.start))) && near(end(a.end).dist(own(t.end)))
+    // Both ends in one place are those of next to nothing and of a whole circle.
+    let turn = (cadcraft_geom::ccw_sweep(a.start, a.end) - t.sweep()) * t.radius;
+    near(turn)
+        && near(a.radius - t.radius)
+        && near((a.center - t.center).len())
+        && near(end(a.start).dist(own(t.start)))
+        && near(end(a.end).dist(own(t.end)))
 }
 
 /// A text whose fonts are those of its style is one that follows the style: a file always names

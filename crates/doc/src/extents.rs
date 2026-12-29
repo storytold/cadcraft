@@ -1215,7 +1215,8 @@ fn bounds_in<'a>(
             Bounds2::new(t.insert.xy(), t.insert.xy() + Vec2::new(w, -h))
         }
         EntityKind::Tolerance(t) => tolerance_box(d, t),
-        EntityKind::ArcText(t) if blank(&t.value) => Bounds2::EMPTY,
+        // No MTEXT codes: a `\~` is drawn as it is.
+        EntityKind::ArcText(t) if t.value.trim().is_empty() => Bounds2::EMPTY,
         // An East Asian wide character takes at least 1.6 heights, as in an MTEXT.
         EntityKind::ArcText(t) => {
             let oblique = d.text_style(&t.style).map_or(0.0, |s| s.oblique);

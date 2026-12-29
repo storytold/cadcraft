@@ -176,7 +176,7 @@ const MAX_CACHED_NAMES: usize = 4096;
 const MAX_CACHED_CHARS: usize = 50_000;
 /// Cumulative outline points one shaped line may retain, so an oversized expanded glyph repeated
 /// across a string cannot grow the result without bound (CWE-400).
-pub(crate) const MAX_SHAPED_POINTS: usize = 8_000_000;
+pub const MAX_SHAPED_POINTS: usize = 8_000_000;
 
 /// Fonts known to cover many scripts (CJK first), tried first for missing glyphs. Matched as
 /// substrings of the normalised file stem. The last two are the wide nets: GNU FreeSerif (most

@@ -2,8 +2,8 @@
 //! [`ArcText::place`].
 
 use cadcraft_doc::{ArcText, Drawing};
-use cadcraft_fonts::Shaped;
-use cadcraft_geom::{Mat3, TAU, Vec2, norm_angle};
+use cadcraft_fonts::{MAX_SHAPED_POINTS, Shaped};
+use cadcraft_geom::{Line, Mat3, TAU, Vec2, norm_angle};
 
 /// One letter where it is drawn.
 #[derive(Clone, Debug)]
@@ -14,11 +14,22 @@ pub struct ArcLetter {
     pub rotation: f64,
 }
 
+/// A line under or over letters: an arc about the text's centre.
+#[derive(Clone, Copy, Debug)]
+pub struct ArcRule {
+    pub radius: f64,
+    /// The angles it runs over counter-clockwise, at most a full turn.
+    pub from: f64,
+    pub turn: f64,
+}
+
 /// A text along an arc as it is drawn.
 #[derive(Clone, Debug, Default)]
 pub struct ArcTextLayout {
     /// The letters in display order.
     pub letters: Vec<ArcLetter>,
+    /// The lines under them, then those over them.
+    pub rules: Vec<ArcRule>,
     pub shaped: Shaped,
     /// The closed outline of the band the letters stand in. Empty when nothing is drawn.
     pub outline: Vec<Vec2>,
@@ -47,6 +58,12 @@ fn font(d: &Drawing, t: &ArcText) -> cadcraft_fonts::TextFont {
 /// Lay `t` out with its font. Nothing in it when it draws nothing (blank, or an offset that
 /// leaves no room to stand on).
 pub fn arc_text_in(d: &Drawing, t: &ArcText) -> ArcTextLayout {
+    lay_out(d, t, MAX_SHAPED_POINTS)
+}
+
+/// [`arc_text_in`], drawing the letters up to this many points in all: as many as one line of text
+/// gets, which each letter shaped by itself would get again.
+fn lay_out(d: &Drawing, t: &ArcText, most: usize) -> ArcTextLayout {
     let style = crate::text_style(d, &t.style);
     let font = font(d, t);
     let letters = cadcraft_fonts::letters(&t.value);
@@ -56,15 +73,20 @@ pub fn arc_text_in(d: &Drawing, t: &ArcText) -> ArcTextLayout {
         return ArcTextLayout::default();
     }
     let mut out = ArcTextLayout::default();
+    let mut left = Some(most);
     for (l, &(at, rotation)) in letters.iter().zip(&places) {
-        let mut sh = cadcraft_fonts::shape_line_dir(&font, &l.text, t.height, t.width_factor, style.oblique, Some(false));
-        let m = Mat3::rotate(rotation).then(Mat3::translate(at));
-        sh.map(|p| m.apply(p));
-        out.shaped.extend(sh);
+        if let Some(points) = left {
+            let mut sh = cadcraft_fonts::shape_line_dir(&font, &l.text, t.height, t.width_factor, style.oblique, Some(false));
+            left = points.checked_sub(sh.strokes.iter().chain(sh.glyphs.iter().flatten()).map(Vec::len).sum());
+            if left.is_some() {
+                let m = Mat3::rotate(rotation).then(Mat3::translate(at));
+                sh.map(|p| m.apply(p));
+                out.shaped.extend(sh);
+            }
+        }
         out.letters.push(ArcLetter { text: l.text.clone(), at, rotation });
     }
     // Lines under and over the letters, as far from them as a TEXT's.
-    let mut points_left = MAX_LINE_POINTS;
     for (on, y) in
         [(letters.iter().map(|l| t.underline || l.underline).collect::<Vec<_>>(), -0.2), (letters.iter().map(|l| l.overline).collect(), 1.2)]
     {
@@ -77,10 +99,16 @@ pub fn arc_text_in(d: &Drawing, t: &ArcText) -> ArcTextLayout {
             if flags.first() == Some(&true)
                 && let Some(over) = stands.get(from..from + flags.len()).and_then(ArcText::over)
             {
-                out.shaped.strokes.push(ruled(t, over, y * t.height, &mut points_left));
+                let radius = t.baseline() + if t.inward { -y * t.height } else { y * t.height };
+                // Past the centre there is no arc to follow.
+                if radius > 0.0 {
+                    out.rules.push(ArcRule { radius, from: over.0, turn: (over.1 - over.0).min(TAU) });
+                }
             }
         }
     }
+    let mut points_left = MAX_LINE_POINTS;
+    out.shaped.strokes.extend(out.rules.iter().map_while(|r| r.drawn(t.center.xy(), &mut points_left)));
     if let Some(span) = ArcText::over(&stands) {
         let (span, (below, above)) = reach(t, span, &out.shaped);
         out.outline = t.band(span, below, above);
@@ -98,11 +126,15 @@ fn reach(t: &ArcText, span: (f64, f64), drawn: &Shaped) -> ((f64, f64), (f64, f6
     let (mut before, mut after) = (half, half);
     let (ahead, edge) = (Vec2::from_angle(middle), half.cos());
     let mut out = (0.0f64, 1.0f64);
-    for p in drawn.strokes.iter().chain(drawn.glyphs.iter().flatten()).flatten() {
+    let lines = drawn.strokes.iter().chain(drawn.glyphs.iter().flatten());
+    for (p, before_it) in lines.flat_map(|l| l.iter().zip(l.first().into_iter().chain(l))) {
         let (at, r) = (*p - c, p.dist(c));
-        let y = (r - base) / up;
-        if y.is_finite() {
-            out = (out.0.max(-y), out.1.max(y));
+        // A straight stroke comes nearer the centre than either of its ends.
+        for r in [r, Line { a: *before_it, b: *p }.dist(c)] {
+            let y = (r - base) / up;
+            if y.is_finite() {
+                out = (out.0.max(-y), out.1.max(y));
+            }
         }
         // Only a point outside the span is worth an angle: how far past its middle, or before it,
         // whichever is nearer.
@@ -122,14 +154,14 @@ fn reach(t: &ArcText, span: (f64, f64), drawn: &Shaped) -> ((f64, f64), (f64, f6
 /// Most points the lines under and over the letters of one text get.
 const MAX_LINE_POINTS: usize = 100_000;
 
-/// The line at height `y` over the baseline of the letters that stand over these angles, following
-/// the arc once round at most.
-fn ruled(t: &ArcText, over: (f64, f64), y: f64, points_left: &mut usize) -> Vec<Vec2> {
-    let r = t.baseline() + if t.inward { -y } else { y };
-    let turn = (over.1 - over.0).min(TAU);
-    let steps = ((turn / TAU * 360.0).ceil() as usize).clamp(1, (*points_left).max(1));
-    *points_left = points_left.saturating_sub(steps);
-    (0..=steps).map(|i| Vec2::polar(t.center.xy(), r, over.0 + turn * i as f64 / steps as f64)).collect()
+impl ArcRule {
+    /// Its points about the centre `c`. `None` once there are not enough left to follow the arc
+    /// with: fewer would cut across it.
+    fn drawn(&self, c: Vec2, points_left: &mut usize) -> Option<Vec<Vec2>> {
+        let steps = ((self.turn / TAU * 360.0).ceil() as usize).max(1);
+        *points_left = points_left.checked_sub(steps + 1)?;
+        Some((0..=steps).map(|i| Vec2::polar(c, self.radius, self.from + self.turn * i as f64 / steps as f64)).collect())
+    }
 }
 
 #[cfg(test)]
@@ -231,13 +263,18 @@ mod tests {
     fn the_document_box_holds_what_is_drawn() {
         let d = Drawing::new_metric();
         for align in [ArcTextAlign::Fit, ArcTextAlign::Left, ArcTextAlign::Right, ArcTextAlign::Center] {
-            for (value, width_factor) in [("WWWWWWWW", 1.0), ("Âgjy", 1.0), ("一二三", 1.0), ("i", 1.0), ("WWW", 1e-7)] {
-                let t = ArcText { align, underline: true, end: 1.0, width_factor, ..text(value) };
-                let drawn = Bounds2::from_points(ink(&t));
-                let e =
-                    cadcraft_doc::Entity { handle: cadcraft_doc::Handle(1), common: Default::default(), kind: cadcraft_doc::EntityKind::ArcText(t) };
-                let b = cadcraft_doc::entity_bounds(&d, &e, 0);
-                assert!(b.contains_box(&drawn), "{align:?} {value}: {b:?} misses some of {drawn:?}");
+            for (value, width_factor) in
+                [("WWWWWWWW", 1.0), ("Âgjy", 1.0), ("一二三", 1.0), ("i", 1.0), ("WWW", 1e-7), ("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", 1e-7), ("\\~", 1.0)]
+            {
+                // A font of strokes and one of outlines.
+                for font in ["", "arial.ttf"] {
+                    let t = ArcText { align, underline: true, end: 1.0, width_factor, font: font.into(), ..text(value) };
+                    let drawn = Bounds2::from_points(ink(&t));
+                    let kind = cadcraft_doc::EntityKind::ArcText(t);
+                    let e = cadcraft_doc::Entity { handle: cadcraft_doc::Handle(1), common: Default::default(), kind };
+                    let b = cadcraft_doc::entity_bounds(&d, &e, 0);
+                    assert!(b.contains_box(&drawn), "{align:?} {value} {font}: {b:?} misses some of {drawn:?}");
+                }
             }
         }
     }
@@ -260,6 +297,38 @@ mod tests {
             assert!(line.windows(2).all(|w| ((w[0] + w[1]) * 0.5).dist(c) > r * 0.999), "no chord across the circle");
             assert!(line[0].near(line[line.len() - 1], 1e-6), "all the way round, as the letters go");
         }
+    }
+
+    /// However many letters and lines a text has, what is drawn of it is limited, and right as far
+    /// as it goes: the letters are all placed, and no line is a chord across the bend.
+    #[test]
+    fn a_text_too_long_to_draw_is_drawn_in_part() {
+        let d = Drawing::new_metric();
+        let points = |s: &Shaped| s.strokes.iter().chain(s.glyphs.iter().flatten()).map(Vec::len).sum::<usize>();
+        let t = text("HHHHHHHH");
+        let whole = points(&lay_out(&d, &t, usize::MAX).shaped);
+        let part = lay_out(&d, &t, whole / 2);
+        assert!((1..=whole / 2).contains(&points(&part.shaped)));
+        assert_eq!(part.letters.len(), 8);
+
+        let t = ArcText { align: ArcTextAlign::Left, spacing: 61.0, ..text(&"%%uHH".repeat(1200)) };
+        let laid = arc_text_in(&d, &t);
+        let (c, rules) = (t.center.xy(), laid.rules.len());
+        let drawn: Vec<_> = laid.shaped.strokes.iter().filter(|s| s.iter().all(|p| (p.dist(c) - laid.rules[0].radius).abs() < 1e-6)).collect();
+        assert!(rules >= 600 && !drawn.is_empty() && drawn.len() < rules, "{} of {rules}", drawn.len());
+        assert!(drawn.iter().all(|s| s.windows(2).all(|w| w[0].dist(w[1]) < 1.0)));
+        assert!(drawn.iter().map(|s| s.len()).sum::<usize>() <= MAX_LINE_POINTS);
+    }
+
+    /// The middle of a straight stroke below the letters' feet is nearer the centre than its ends.
+    #[test]
+    fn the_band_holds_the_middle_of_a_straight_stroke() {
+        let t = ArcText { height: 20.0, offset: 5.0, ..text("_") };
+        let laid = arc_text_in(&Drawing::new_metric(), &t);
+        let stroke = laid.shaped.strokes.iter().max_by(|a, b| a[0].dist(a[1]).total_cmp(&b[0].dist(b[1]))).unwrap();
+        let middle = (stroke[0] + stroke[1]) * 0.5;
+        let c = t.center.xy();
+        assert!(point_in_polygon(&laid.outline, c + (middle - c) * 1.001), "{stroke:?}");
     }
 
     #[test]
