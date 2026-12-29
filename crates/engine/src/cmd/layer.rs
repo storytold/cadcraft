@@ -690,8 +690,9 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
             l.color = saved.color;
         }
         if has(S::LINETYPE) {
-            l.linetype = restored_linetype(&d.linetypes, &saved.linetype, &l.linetype).to_string();
-            if !l.linetype.eq_ignore_ascii_case(&saved.linetype) {
+            if has_linetype(&d.linetypes, &saved.linetype) {
+                l.linetype.clone_from(&saved.linetype);
+            } else {
                 kept.push(l.name.clone());
             }
         }
@@ -830,7 +831,12 @@ pub(crate) fn rename_linetypes_in_copies(d: &mut cadcraft_doc::Drawing, renamed:
 /// The linetype restoring gives a layer that has `now`: the saved one, unless the drawing lost it
 /// since (PURGE, or an xref detached).
 fn restored_linetype<'a>(table: &cadcraft_doc::NamedList<cadcraft_doc::Linetype>, saved: &'a str, now: &'a str) -> &'a str {
-    if saved.eq_ignore_ascii_case("Continuous") || table.by_name(saved).is_some() { saved } else { now }
+    if has_linetype(table, saved) { saved } else { now }
+}
+
+/// Whether the drawing still has the linetype `name`.
+fn has_linetype(table: &cadcraft_doc::NamedList<cadcraft_doc::Linetype>, name: &str) -> bool {
+    name.eq_ignore_ascii_case("Continuous") || table.by_name(name).is_some()
 }
 
 /// The saved entry that decides for each of the drawing's layers, by its position in the table
@@ -871,11 +877,10 @@ pub(crate) fn restore_layers(d: &mut cadcraft_doc::Drawing, saved: Vec<Layer>) -
         let Some(l) = d.layers.get_mut(i) else { continue };
         let mut layer = layer.clone();
         layer.frozen &= !l.name.eq_ignore_ascii_case(&current);
-        let linetype = restored_linetype(&d.linetypes, &layer.linetype, &l.linetype).to_string();
-        if !linetype.eq_ignore_ascii_case(&layer.linetype) {
+        if !has_linetype(&d.linetypes, &layer.linetype) {
+            layer.linetype.clone_from(&l.linetype);
             kept.push(layer.name.clone());
         }
-        layer.linetype = linetype;
         *l = layer;
         l.plot &= !Layer::never_plots(&l.name);
     }

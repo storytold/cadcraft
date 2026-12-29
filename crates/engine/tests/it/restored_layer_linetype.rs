@@ -127,3 +127,28 @@ fn many_layers() -> Session {
     }
     s
 }
+
+/// When a host layer and its saved copies both still name a linetype from a detached xref (no
+/// longer in the drawing's linetype table), every restore command must still count and report it.
+#[test]
+fn a_restore_reports_missing_saved_linetype_even_when_current_name_matches() {
+    let restores =
+        [("layerp", json!({})), ("layerstate.restore", json!({ "name": "Plan" })), ("view", json!({ "option": "restore", "name": "Front" }))];
+    for (id, params) in restores {
+        let mut s = Session::new();
+        s.doc_mut().unwrap().linetypes.push(cadcraft_doc::Linetype::simple("X|DASHED", "", &[0.5, -0.25]));
+        run(&mut s, "layer.new", json!({ "name": "Walls", "color": 1, "linetype": "X|DASHED", "on": false }));
+        run(&mut s, "layerstate.save", json!({ "name": "Plan" }));
+        run(&mut s, "view", json!({ "option": "save", "name": "Front", "layerSnapshot": true }));
+        // Change another property (so LAYERP records Walls with X|DASHED) while keeping linetype X|DASHED.
+        run(&mut s, "layer.set", json!({ "name": "Walls", "on": true }));
+        // Detaching xref X removes X|DASHED from the linetype table while leaving Walls on X|DASHED.
+        s.doc_mut().unwrap().linetypes.retain(|t| !t.name.eq_ignore_ascii_case("X|DASHED"));
+
+        let told = s.execute(id, &params).unwrap();
+        assert_eq!(told["linetypesKept"]["count"], 1, "{id}: {told}");
+        assert_eq!(told["linetypesKept"]["layers"], json!(["Walls"]), "{id}: {told}");
+        assert!(told["message"].as_str().unwrap_or_default().contains("Walls"), "{id}: {told}");
+        assert_eq!(s.doc().unwrap().layer("Walls").unwrap().linetype, "X|DASHED", "{id}");
+    }
+}
