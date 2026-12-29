@@ -2,8 +2,8 @@
 //! resizes it in proportion about the opposite corner, the centre moves it.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Image, Line, LwPolyline, RawTag, Space, Unknown};
-use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
+use cadcraft_engine::doc::{Arc, Circle, Common, Drawing, EntityKind, Image, Line, LwPolyline, RawTag, Space, Unknown};
+use cadcraft_engine::geom::{PolyVertex, Polyline, Vec2, Vec3};
 use cadcraft_engine::grips::stretch_grip;
 use serde_json::json;
 
@@ -677,4 +677,114 @@ fn a_line_end_stays_on_its_picture_when_another_picture_takes_the_middle() {
         assert!(corner.near(Vec2::new(12.0, 2.0), 1e-9), "{corner:?}");
         assert!(ends(&s, l).1.near(corner, 1e-9), "reversed {reversed}: {:?} / {corner:?}", ends(&s, l).1);
     }
+}
+
+/// The polyline `p` after a drag of its grips `hot` by `delta`.
+fn dragged(p: &LwPolyline, hot: &[usize], delta: Vec2) -> LwPolyline {
+    let mut d = Drawing::new_imperial();
+    let h = d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p.clone())).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let grips: Vec<_> = hot.iter().map(|g| json!([h.hex(), g])).collect();
+    s.execute("grip.stretch", &json!({ "grips": grips, "delta": delta, "handles": [h.hex()] })).unwrap();
+    let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("a polyline") };
+    p.clone()
+}
+
+/// Each dragged grip of a polyline takes its vertices from where they were before the drag, once, also when the drag
+/// brings two vertices together for a moment or for good, in whichever order the grips were picked.
+#[test]
+fn the_dragged_grips_of_a_polyline_each_take_their_own_vertices_once() {
+    let v = Vec2::new;
+    let corner = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0)];
+    let peak = [v(20.0, 0.0), v(10.0, 30.0), v(30.0, 30.0)];
+    let square = [v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0)];
+    // The path, whether it is closed, the hot grips, the drag and the vertices that go along.
+    let cases: [(&[Vec2], bool, [usize; 2], Vec2, &[usize]); 6] = [
+        // The first segment lands on the last vertex, which is dragged as well.
+        (&corner, false, [4, 1], v(0.0, 10.0), &[0, 1, 2]),
+        (&peak, false, [3, 4], v(20.0, 0.0), &[1, 2]),
+        // The middles of two neighbouring segments share a vertex.
+        (&corner, false, [1, 3], v(3.0, 4.0), &[0, 1, 2]),
+        // Two neighbouring vertices, dragged by exactly the segment between them.
+        (&corner, false, [0, 2], v(10.0, 0.0), &[0, 1]),
+        (&corner, false, [2, 4], v(0.0, 10.0), &[1, 2]),
+        // The closing segment and the vertex before it.
+        (&square, true, [7, 4], v(0.0, -10.0), &[0, 2, 3]),
+    ];
+    for (path, closed, hot, delta, along) in cases {
+        for hot in [hot, [hot[1], hot[0]]] {
+            let p = dragged(&LwPolyline { closed, ..polyline(path) }, &hot, delta);
+            for (i, was) in path.iter().enumerate() {
+                let to = if along.contains(&i) { *was + delta } else { *was };
+                assert!(p.vertices[i].p.near(to, 1e-9), "{path:?} {hot:?}: vertex {i} at {:?}, not {to:?}", p.vertices[i].p);
+            }
+        }
+    }
+}
+
+/// The middle of an arc segment is shaped last, between the ends as the drag leaves them.
+#[test]
+fn a_dragged_arc_middle_ends_where_it_was_sent_when_an_end_of_the_arc_is_dragged_too() {
+    let mut p = polyline(&[Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(20.0, 5.0)]);
+    p.vertices[0].bulge = 0.5;
+    let middle = EntityKind::LwPolyline(p.clone()).grips()[1];
+    // Square to the chord, so that the arc's middle alone would land on its point as well.
+    let delta = Vec2::new(0.0, -2.0);
+    // The arc's own end, and the next segment, which takes that end along.
+    for end in [2, 3] {
+        for hot in [[1, end], [end, 1]] {
+            let k = EntityKind::LwPolyline(dragged(&p, &hot, delta));
+            assert!(k.grips()[2].near(Vec2::new(10.0, 0.0) + delta, 1e-9), "{hot:?}: {:?}", k.grips());
+            let EntityKind::LwPolyline(q) = &k else { unreachable!() };
+            let arc = Polyline { vertices: q.vertices[..2].to_vec(), closed: false }.segments()[0];
+            assert!(arc.closest(middle + delta).near(middle + delta, 1e-9), "{hot:?}: the arc misses {:?}", middle + delta);
+        }
+    }
+}
+
+/// A copy is made of an object only when one of its grips could move. Here an arc's start is dragged and its middle is
+/// connected to a dragged line, and each of the two moves would make the arc straight.
+#[test]
+fn an_object_that_refuses_every_move_is_not_copied() {
+    let mut d = Drawing::new_imperial();
+    let half = Arc { center: Vec3::ZERO, radius: 10.0, start: 0.0, end: std::f64::consts::PI };
+    let arc = d.add(&Space::Model, Common::default(), EntityKind::Arc(half)).unwrap();
+    let middle = d.entity(arc).unwrap().kind.grips()[1];
+    let l = line(&mut d, Vec2::new(5.0, 30.0), middle);
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let drag = json!({ "grips": [[arc.hex(), 0], [l.hex(), 2]], "delta": [-30, -10], "handles": [arc.hex(), l.hex()], "copy": true });
+    let r = s.execute("grip.stretch", &drag).unwrap();
+    assert_eq!(r["handles"].as_array().map(Vec::len), Some(1), "only the line has a copy: {r}");
+}
+
+/// A picture decides where the end of a polyline's arc goes: the arc's middle, dragged as well, is shaped after that.
+/// The end lands on the next vertex, and a line joined to the middle of a dragged segment further on still finds it.
+#[test]
+fn a_picture_that_takes_a_vertex_leaves_the_other_dragged_grips_of_the_polyline_on_their_points() {
+    let mut d = Drawing::new_imperial();
+    let picture = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let (from, to) = (Vec2::new(30.0, 20.0), Vec2::new(40.0, 30.0));
+    let far = from.lerp(to, 0.5);
+    let mut p = polyline(&[Vec2::new(0.0, 20.0), Vec2::new(10.0, 20.0), Vec2::new(12.0, 21.0), from, to]);
+    p.vertices[0].bulge = 0.5;
+    let middle = EntityKind::LwPolyline(p.clone()).grips()[1];
+    let poly = d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p)).unwrap();
+    let joined = line_ending_at(&mut d, far);
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    // Off the picture's diagonal: its corner lands on (12, 21).
+    let delta = Vec2::new(1.0, 3.0);
+    let grips = json!([[picture.hex(), 0], [poly.hex(), 1], [poly.hex(), 2], [poly.hex(), 7]]);
+    let handles = [picture, poly, joined].map(|h| h.hex());
+    s.execute("grip.stretch", &json!({ "grips": grips, "delta": delta, "handles": handles })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(picture).unwrap().kind)[0];
+    let EntityKind::LwPolyline(q) = &doc.entity(poly).unwrap().kind else { panic!("a polyline") };
+    assert!(q.vertices[1].p.near(corner, 1e-9) && corner.near(q.vertices[2].p, 1e-9), "{corner:?} {:?}", q.vertices);
+    let arc = Polyline { vertices: q.vertices[..2].to_vec(), closed: false }.segments()[0];
+    assert!(arc.closest(middle + delta).near(middle + delta, 1e-9), "the arc misses {:?}", middle + delta);
+    assert!(q.vertices[3].p.near(from + delta, 1e-9) && q.vertices[4].p.near(to + delta, 1e-9), "{:?}", q.vertices);
+    assert!(ends(&s, joined).1.near(far + delta, 1e-9), "{:?}", ends(&s, joined).1);
 }
