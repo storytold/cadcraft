@@ -305,6 +305,66 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
+    /// A build from before the command line's width reads version 3 and saves it without the width (#5224).
+    #[test]
+    fn the_command_line_width_survives_an_older_build_saving_its_layout() {
+        let directory = temp_dir();
+        let shared = directory.join("workspace-v3.json");
+        let old_build_saves = |ui: &UiState| {
+            let mut record = snapshot(ui).unwrap();
+            record["dockingVersion"] = json!(3);
+            record.as_object_mut().unwrap().remove("cmdlineWidth");
+            write(&shared, &record).unwrap();
+        };
+        let mut ui = UiState::default();
+        ui.show_toolbar = false;
+        old_build_saves(&ui);
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        let mut upgraded = restored.unwrap();
+        assert!(error.is_none() && !upgraded.show_toolbar, "the older layout is read");
+        upgraded.cmdline_width = Some(900.0);
+        store.save_on_exit(&upgraded).unwrap();
+        // Back in the older build, and then in this one again.
+        old_build_saves(&ui);
+        let (_, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        assert_eq!(restored.unwrap().cmdline_width, upgraded.cmdline_width);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_image_panel_and_command_width_survive_importing_version_four() {
+        use cadcraft_ui_egui::docking::Panel;
+        let directory = temp_dir();
+        let previous = directory.join("workspace-v4.json");
+        let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::default(), Default::default());
+        app.ui.cmdline_width = Some(900.0);
+        app.run("ui.dock", json!({"operation":"open","panel":"textStyles"})).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"textStyles","rect":[120,90,340,410]})).unwrap();
+        let mut record = snapshot(&app.ui).unwrap();
+        record["dockingVersion"] = json!(4);
+        write(&previous, &record).unwrap();
+        let previous_bytes = fs::read(&previous).unwrap();
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        let restored = restored.unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        assert_eq!(restored.cmdline_width, app.ui.cmdline_width);
+        app.ui = restored;
+        app.run("ui.dock", json!({"operation":"open","panel":"images"})).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"images","rect":[440,160,340,410]})).unwrap();
+        store.save_on_exit(&app.ui).unwrap();
+        assert!(directory.join("workspace-v5.json").is_file());
+        assert_eq!(fs::read(&previous).unwrap(), previous_bytes);
+        let (_, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        let restored = restored.unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        assert_eq!(restored.cmdline_width, app.ui.cmdline_width);
+        assert!(restored.docking.layout().contains(&Panel::Images));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn unchanged_workspace_import_is_saved_and_newest_version_is_preferred() {
         let directory = temp_dir();

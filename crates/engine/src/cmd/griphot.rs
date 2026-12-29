@@ -16,7 +16,7 @@ use super::gripcmds::stretch_grips;
 use super::helpers::line;
 use super::machines::number;
 use super::modify::{
-    at_elevation, extents_size, mtext_span, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents,
+    at_elevation, extents_size, mirror_size, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents,
     transform_entities, transform_reading_forward,
 };
 use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, grip_actions, mode_matrix};
@@ -565,9 +565,8 @@ impl Interactive for GripEdit {
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
                         let mut k = e.kind.clone();
-                        // Only a reflection reads the span: MOVE, ROTATE and SCALE skip the MTEXT layout.
-                        let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
-                        transform_reading_forward(&mut k, &m, span);
+                        // Only a reflection lays text out: MOVE, ROTATE and SCALE skip that.
+                        transform_reading_forward(&mut k, &m, mirror_size(d, &e.kind, &m).as_ref());
                         k
                     })
                     .collect(),
@@ -614,7 +613,18 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
+        let points_in = Some((st.uid, st.shown_drawing_id, st.edit_space()));
+        self.running = Some(Running {
+            id: "grip".into(),
+            machine,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing_id,
+            points_in,
+            mods_in: None,
+        });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo(label);

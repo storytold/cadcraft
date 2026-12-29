@@ -595,7 +595,7 @@
 	Enter an annotation option	輸入註解選項
 	Enter an implied edge extension mode	輸入隱含邊延伸模式
 	Enter an option	輸入選項
-	Enter an option [Add/Remove] <Add>	輸入選項 [Add/Remove] <Add>
+	Enter an option [Add/Remove] <Add>	輸入選項 [加入(Add)/移除(Remove)] <Add>
 	Enter an option to change	輸入要變更的選項
 	Enter angle of xline	輸入建構線角度
 	Enter angle of xline (0)	輸入建構線角度（0）
@@ -738,7 +738,7 @@
 	Enter old group name	輸入舊群組名稱
 	Enter old layer name	輸入舊圖層名稱
 	Enter option	輸入選項
-	Enter option [Save/Discard reference changes] <Save>	輸入選項 [Save/Discard reference changes] <Save>
+	Enter option [Save/Discard reference changes] <Save>	輸入選項 [儲存(Save)/捨棄參考變更(Discard reference changes)] <Save>
 	Enter percentage length	輸入長度百分比
 	Enter properties to match (SELECTSIMILARMODE bit code)	輸入要比對的性質（SELECTSIMILARMODE 位元碼）
 	Enter property to change	輸入要變更的性質
@@ -885,7 +885,7 @@
 	Get Variable	取得變數
 	Get View	取得視圖
 	Get from the Drawing	從圖面取得
-	Get from the drawing or [Point/Distance/Angle/Intersection]	從圖面取得，或 [Point/Distance/Angle/Intersection]
+	Get from the drawing or [Point/Distance/Angle/Intersection]	從圖面取得，或 [點(Point)/距離(Distance)/角度(Angle)/交點(Intersection)]
 	Gigameters	吉米
 	Global	全域
 	Global width	整體寬度
@@ -1703,7 +1703,7 @@
 	Select item in array	選取陣列中的項目
 	Select jog to remove	選取要移除的折彎
 	Select mline	選取多重線
-	Select multileader to align to or [Options]	選取要對齊的多重引線或 [Options]
+	Select multileader to align to or [Options]	選取要對齊的多重引線或 [選項(Options)]
 	Select nested objects to copy	選取要複製的巢狀物件
 	Select nested objects to copy or	選取要複製的巢狀物件或
 	Select new datum point	選取新的基準點
@@ -1711,7 +1711,7 @@
 	Select object on target layer	選取目標圖層上的物件
 	Select object to break dimension	選取要斷開標註的物件
 	Select object to clip viewport	選取要裁剪視埠的物件
-	Select object to count or [List/Spaces]	選取要計數的物件，或 [List/Spaces]
+	Select object to count or [List/Spaces]	選取要計數的物件，或 [清單(List)/空間(Spaces)]
 	Select object to dimension	選取要標註的物件
 	Select object to divide	選取要等分的物件
 	Select object to extend or shift-select to trim	選取要延伸的物件，或按住 Shift 選取以修剪
@@ -1869,7 +1869,7 @@
 	Specify chamfer length on the first line	指定第一條直線上的倒角長度
 	Specify change point	指定變更點
 	Specify clipping boundary or select invert option	指定裁剪邊界，或選取反轉選項
-	Specify collected multileader location or [Vertical/Horizontal/Wrap]	指定已收集多重引線的位置，或 [Vertical/Horizontal/Wrap]
+	Specify collected multileader location or [Vertical/Horizontal/Wrap]	指定已收集多重引線的位置，或 [垂直(Vertical)/水平(Horizontal)/換行(Wrap)]
 	Specify column height	指定欄高
 	Specify column width	指定欄寬
 	Specify control point	指定控制點
@@ -1926,7 +1926,7 @@
 	Specify first point of mirror line	指定鏡射線第一點
 	Specify first point on circle	指定圓上第一點
 	Specify first point on circle: _tan to	指定圓上第一點：_tan 至
-	Specify first point or [Options]	指定第一點或 [Options]
+	Specify first point or [Options]	指定第一點或 [選項(Options)]
 	Specify first source point	指定第一個來源點
 	Specify fit point	指定擬合點
 	Specify fourth point or	指定第四點或
@@ -1943,12 +1943,12 @@
 	Specify jog location	指定折彎位置
 	Specify jog location (or press ENTER)	指定折彎位置（或按 ENTER）
 	Specify leader arrowhead location	指定引線箭頭位置
-	Specify leader arrowhead location or [Remove leaders]	指定引線箭頭位置，或 [Remove leaders]
+	Specify leader arrowhead location or [Remove leaders]	指定引線箭頭位置，或 [移除引線(Remove leaders)]
 	Specify leader endpoint	指定引線端點
 	Specify leader landing location	指定引線接點位置
 	Specify leader start point	指定引線起點
 	Specify leaders to remove	指定要移除的引線
-	Specify leaders to remove or [Add leaders]	指定要移除的引線，或 [Add leaders]
+	Specify leaders to remove or [Add leaders]	指定要移除的引線，或 [加入引線(Add leaders)]
 	Specify length for rectangles	指定矩形長度
 	Specify length of chord	指定弦長
 	Specify length of line	指定直線長度

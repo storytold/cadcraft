@@ -73,6 +73,7 @@ fn pick_image(app: &mut CadApp, sizing: ImportSizing) -> Option<Result<Value, St
             return Err(crate::tl!("The drawing space changed. Choose the image again.").to_string());
         }
         let path = crate::xrefs::relative_to_host(app, &picked);
+        crate::xrefs::kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
         app.run("imageattach", json!({"path": path, "dpi": sizing.dpi, "autoDpi": sizing.automatic, "unitMm": sizing.unit_mm}))
     })
 }
@@ -472,6 +473,15 @@ mod tests {
         let result = pick_image(&mut app, ImportSizing::default()).unwrap().unwrap();
         assert_eq!(result["path"], "plan.png");
         assert!((result["size"][0].as_f64().unwrap() - 0.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn image_manager_rejects_a_picked_path_that_would_name_another_file() {
+        let services = crate::Services { pick_image: Some(Box::new(|| Some("plan.png ".into()))), ..Default::default() };
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), services);
+        let raster = cadcraft_engine::doc::Raster::new(2, 1, vec![255; 8]).unwrap();
+        app.session.doc_mut().unwrap().rasters.insert("plan.png", std::sync::Arc::new(raster));
+        assert!(pick_image(&mut app, ImportSizing::default()).unwrap().is_err());
     }
 
     #[test]

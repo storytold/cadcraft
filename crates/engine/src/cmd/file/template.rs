@@ -37,11 +37,21 @@ pub(super) fn run_new(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     let d = read_template(&path)?;
     s.untitled_counter = s.untitled_counter.saturating_add(1);
     let title = format!("Drawing{}", s.untitled_counter);
-    let i = s.open_drawing(d, &title, None);
-    // An empty template shows its drawing limits.
-    if let Some(st) = s.docs.get_mut(i)
-        && st.doc.extents(&cadcraft_doc::Space::Model).is_empty()
-        && let (Some(lo), Some(hi)) = (st.doc.header.point("LIMMIN"), st.doc.header.point("LIMMAX"))
+    let i = s.open_with_view_policy(d, &title, None, false);
+    if let Some(st) = s.docs.get_mut(i) {
+        if st.doc.extents(&cadcraft_doc::Space::Model).is_empty() {
+            show_limits(st);
+        } else if st.open_model_view == crate::doc_state::OpenModelView::Fit {
+            // A template without an authored view used the last drawing's canvas size.
+            st.first_frame_fits.push(cadcraft_doc::Space::Model);
+        }
+    }
+    Ok(Some(json!({ "index": i, "title": title, "template": path })))
+}
+
+/// An empty template shows its drawing limits.
+fn show_limits(st: &mut crate::DocState) {
+    if let (Some(lo), Some(hi)) = (st.doc.header.point("LIMMIN"), st.doc.header.point("LIMMAX"))
         && lo.x.is_finite()
         && lo.y.is_finite()
         && hi.x.is_finite()
@@ -54,7 +64,6 @@ pub(super) fn run_new(s: &mut Session, p: &Value) -> Result<Option<Value>> {
         let twist = st.model_view().twist;
         st.set_model_view_quiet(crate::View { center, height: (hi.y - lo.y).max(1e-6), twist });
     }
-    Ok(Some(json!({ "index": i, "title": title, "template": path })))
 }
 
 /// Read a template drawing through the io hooks (DWG content for `.dwt`, or DXF).

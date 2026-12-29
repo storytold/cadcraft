@@ -102,11 +102,61 @@ mod tests {
 
     #[test]
     fn panel_layout_storage_prefers_the_latest_version() {
-        let keys: Vec<_> = storage_keys(4).collect();
+        let keys: Vec<_> = storage_keys(docking::LAYOUT_VERSION).collect();
         assert_eq!(
             keys,
-            ["cadcraft.panel-layout.v4", "cadcraft.panel-layout.v3", "cadcraft.panel-layout.v2", "cadcraft.panel-layout.v1", "cadcraft.panel-layout"]
+            [
+                "cadcraft.panel-layout.v5",
+                "cadcraft.panel-layout.v4",
+                "cadcraft.panel-layout.v3",
+                "cadcraft.panel-layout.v2",
+                "cadcraft.panel-layout.v1",
+                "cadcraft.panel-layout"
+            ]
         );
+    }
+
+    /// A build from before the command line's width saves the version 3 record without it (#5224).
+    #[test]
+    fn the_command_line_width_survives_an_older_build_saving_its_layout() {
+        let mut storage = std::collections::HashMap::new();
+        let old_record = || {
+            let mut record: Value = serde_json::from_str(&save(&UiState::default()).unwrap()).unwrap();
+            record["version"] = json!(3);
+            record.as_object_mut().unwrap().remove("cmdlineWidth");
+            (storage_key(3), record.to_string())
+        };
+        let mut ui = UiState::default();
+        ui.cmdline_width = Some(900.0);
+        storage.insert(storage_key(docking::LAYOUT_VERSION), save(&ui).unwrap());
+        storage.extend([old_record()]);
+        let saved = storage_keys(docking::LAYOUT_VERSION).find_map(|key| storage.get(&key)).unwrap();
+        let mut restored = UiState::default();
+        restore(&mut restored, saved).unwrap();
+        assert_eq!(restored.cmdline_width, ui.cmdline_width);
+    }
+
+    #[test]
+    fn version_four_panel_layout_is_imported_and_images_round_trip() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        app.ui.cmdline_width = Some(900.0);
+        app.run("ui.dock", json!({"operation":"open","panel":"textStyles"})).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"textStyles","rect":[120,90,340,410]})).unwrap();
+        let mut record: Value = serde_json::from_str(&save(&app.ui).unwrap()).unwrap();
+        record["version"] = json!(4);
+        let mut restored = UiState::default();
+        restore(&mut restored, &record.to_string()).unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        assert_eq!(restored.cmdline_width, app.ui.cmdline_width);
+        app.ui = restored;
+        app.run("ui.dock", json!({"operation":"open","panel":"images"})).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"images","rect":[440,160,340,410]})).unwrap();
+        let saved = save(&app.ui).unwrap();
+        let mut restored = UiState::default();
+        restore(&mut restored, &saved).unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        assert!(restored.docking.layout().contains(&docking::Panel::Images));
+        assert_eq!(restored.cmdline_width, app.ui.cmdline_width);
     }
 
     #[test]

@@ -6,19 +6,27 @@ use std::sync::Arc;
 
 use cadcraft_engine::cmd::ImageReference;
 
-pub(super) fn row_status(row: &ImageReference, found: Option<&BTreeSet<String>>) -> &'static str {
+#[derive(Debug)]
+pub(super) struct Found {
+    paths: BTreeSet<String>,
+    confined: bool,
+}
+
+pub(super) fn row_status(row: &ImageReference, found: Option<&Found>) -> &'static str {
     if row.pixels.is_some() {
         "Loaded"
     } else {
         match found {
-            Some(files) if files.contains(&row.path) => "Not loaded",
-            Some(_) => "Not Found",
-            None => "Not checked",
+            Some(result) if result.paths.contains(&row.path) => "Not loaded",
+            // The resolver reports both a denied lookup and absence as None. A confined
+            // negative is therefore not evidence that the file is missing.
+            Some(result) if !result.confined => "Not Found",
+            _ => "Not checked",
         }
     }
 }
 
-pub(super) fn files(app: &crate::CadApp, ui: &egui::Ui, uid: u64, host: Option<String>, rows: &[ImageReference]) -> Option<Arc<BTreeSet<String>>> {
+pub(super) fn files(app: &crate::CadApp, ui: &egui::Ui, uid: u64, host: Option<String>, rows: &[ImageReference]) -> Option<Arc<Found>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         native::files(app, ui, uid, host, rows)
@@ -28,13 +36,13 @@ pub(super) fn files(app: &crate::CadApp, ui: &egui::Ui, uid: u64, host: Option<S
         // The web app cannot resolve external drawing-relative files; loaded pixels still show.
         let _ = (app, uid, host, rows);
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-        Some(Arc::new(BTreeSet::new()))
+        None
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use super::{Arc, BTreeSet, ImageReference};
+    use super::{Arc, Found, ImageReference};
     use cadcraft_engine::cmd::image_file_found_at;
     use cadcraft_engine::file_access::{self, AutomationRoots};
     use std::sync::{Mutex, mpsc};
@@ -74,20 +82,37 @@ mod native {
                 }
         }
 
-        fn probe(&self) -> BTreeSet<String> {
+        fn probe(&self) -> Found {
             // The engine's read roots are thread-local; carry the caller's authority over.
-            file_access::confine(self.roots.as_ref(), || {
+            let paths = file_access::confine(self.roots.as_ref(), || {
                 self.paths.iter().filter(|path| image_file_found_at(path, self.host.as_deref()).is_some()).cloned().collect()
-            })
+            });
+            Found { paths, confined: self.roots.is_some() }
         }
     }
 
-    type Found = BTreeSet<String>;
+    // A slow filesystem operation cannot be cancelled safely. Reserve a second slot
+    // for another drawing or authority without allowing an unlimited number of workers.
+    const MAX_PENDING: usize = 2;
 
     #[derive(Clone)]
     struct Pending {
         query: Query,
         receiver: Arc<Mutex<mpsc::Receiver<Found>>>,
+    }
+
+    impl Pending {
+        fn start(query: &Query) -> Option<Self> {
+            let (tx, rx) = mpsc::channel();
+            let work = query.clone();
+            let _worker = std::thread::Builder::new()
+                .name("cadcraft-image-probe".into())
+                .spawn(move || {
+                    let _ = tx.send(work.probe());
+                })
+                .ok()?;
+            Some(Self { query: query.clone(), receiver: Arc::new(Mutex::new(rx)) })
+        }
     }
 
     #[derive(Clone)]
@@ -99,23 +124,26 @@ mod native {
 
     #[derive(Clone, Default)]
     struct Cache {
-        pending: Option<Pending>,
+        pending: Vec<Pending>,
         completed: Option<Completed>,
-        retry_after: f64,
+        retry: Option<(Query, f64)>,
     }
 
     impl Cache {
         fn poll(&mut self, query: &Query, now: f64) {
-            let Some(pending) = self.pending.take() else { return };
-            // The worker owns only the sender, never the UI's receiver lock.
-            let result = pending.receiver.lock().map_or(Err(mpsc::TryRecvError::Disconnected), |rx| rx.try_recv());
-            match result {
-                Ok(found) if pending.query.same_as(query) => {
-                    self.completed = Some(Completed { query: pending.query, at: now, found: Arc::new(found) });
+            for pending in std::mem::take(&mut self.pending) {
+                // The worker owns only the sender, never the UI's receiver lock.
+                let result = pending.receiver.lock().map_or(Err(mpsc::TryRecvError::Disconnected), |rx| rx.try_recv());
+                match result {
+                    Ok(found) if pending.query.same_as(query) => {
+                        self.completed = Some(Completed { query: pending.query, at: now, found: Arc::new(found) });
+                    }
+                    Err(mpsc::TryRecvError::Empty) => self.pending.push(pending),
+                    Err(mpsc::TryRecvError::Disconnected) if pending.query.same_as(query) => {
+                        self.retry = Some((pending.query, now + 1.0));
+                    }
+                    _ => {}
                 }
-                Ok(_) => {}
-                Err(mpsc::TryRecvError::Empty) => self.pending = Some(pending),
-                Err(mpsc::TryRecvError::Disconnected) => self.retry_after = now + 1.0,
             }
         }
 
@@ -124,47 +152,39 @@ mod native {
         }
 
         fn refresh(&mut self, query: &Query, now: f64) {
+            self.refresh_with(query, now, Pending::start);
+        }
+
+        fn refresh_with(&mut self, query: &Query, now: f64, start: impl FnOnce(&Query) -> Option<Pending>) {
             self.poll(query, now);
-            // One worker per palette, even if the drawing changes while a network file
-            // is taking a long time. Keep the last matching result visible during refresh.
-            if self.pending.is_some()
+            // Keep the last matching result visible during a refresh. A query already
+            // in flight, or a failed start of that same query, must not start again yet.
+            if self.pending.len() >= MAX_PENDING
+                || self.pending.iter().any(|pending| pending.query.same_as(query))
                 || query.paths.is_empty()
                 || self.matching(query).is_some_and(|done| now - done.at < 1.0)
-                || now < self.retry_after
+                || self.retry.as_ref().is_some_and(|(failed, at)| failed.same_as(query) && now < *at)
             {
                 return;
             }
-            let (tx, rx) = mpsc::channel();
-            let work = query.clone();
-            if std::thread::Builder::new()
-                .name("cadcraft-image-probe".into())
-                .spawn(move || {
-                    let _ = tx.send(work.probe());
-                })
-                .is_ok()
-            {
-                self.pending = Some(Pending { query: query.clone(), receiver: Arc::new(Mutex::new(rx)) });
+            if let Some(pending) = start(query) {
+                self.pending.push(pending);
+                self.retry = None;
             } else {
                 // Failure to start is not evidence that a file is missing.
-                self.retry_after = now + 1.0;
+                self.retry = Some((query.clone(), now + 1.0));
             }
         }
     }
 
-    pub(super) fn files(
-        app: &crate::CadApp,
-        ui: &egui::Ui,
-        uid: u64,
-        host: Option<String>,
-        rows: &[ImageReference],
-    ) -> Option<Arc<BTreeSet<String>>> {
+    pub(super) fn files(app: &crate::CadApp, ui: &egui::Ui, uid: u64, host: Option<String>, rows: &[ImageReference]) -> Option<Arc<Found>> {
         let id = egui::Id::unique("raster-image-file-status");
         let now = ui.input(|i| i.time);
         let query = Query::for_rows(app, uid, host, rows);
         let mut cache = ui.data(|d| d.get_temp::<Cache>(id)).unwrap_or_default();
         cache.refresh(&query, now);
         let found = cache.matching(&query).map(|done| done.found.clone());
-        let delay = if cache.pending.is_some() { Duration::from_millis(100) } else { Duration::from_secs(1) };
+        let delay = if cache.pending.is_empty() { Duration::from_secs(1) } else { Duration::from_millis(100) };
         ui.ctx().request_repaint_after(delay);
         ui.data_mut(|d| d.insert_temp(id, cache));
         found
@@ -174,31 +194,42 @@ mod native {
     mod tests {
         use super::super::row_status;
         use super::*;
+        use std::collections::BTreeSet;
 
         fn query(uid: u64) -> Query {
             Query { uid, host: None, paths: Arc::new(vec!["plan.png".into()]), roots: None }
+        }
+
+        fn pending(query: &Query) -> (Pending, mpsc::Sender<Found>) {
+            let (tx, rx) = mpsc::channel();
+            (Pending { query: query.clone(), receiver: Arc::new(Mutex::new(rx)) }, tx)
+        }
+
+        fn found(paths: BTreeSet<String>) -> Found {
+            Found { paths, confined: false }
         }
 
         #[test]
         fn a_slow_probe_never_blocks_rows_or_replaces_another_drawings_status() {
             let first = query(1);
             let second = query(2);
-            let (tx, rx) = mpsc::channel();
-            let mut cache = Cache { pending: Some(Pending { query: first.clone(), receiver: Arc::new(Mutex::new(rx)) }), ..Default::default() };
-            // Nothing has answered yet. A drawing switch must not wait or start another worker.
-            cache.refresh(&second, 0.0);
-            assert!(cache.pending.as_ref().is_some_and(|pending| pending.query.same_as(&first)));
-            assert!(cache.matching(&second).is_none());
+            let third = query(3);
+            let (first_pending, first_tx) = pending(&first);
+            let mut cache = Cache { pending: vec![first_pending], ..Default::default() };
 
-            tx.send(BTreeSet::from(["plan.png".into()])).unwrap();
+            // The first lookup has not answered. The second must be able to start.
+            let (second_pending, second_tx) = pending(&second);
+            cache.refresh_with(&second, 0.0, |_| Some(second_pending));
+            assert_eq!(cache.pending.len(), MAX_PENDING);
+            assert!(cache.matching(&second).is_none());
+            // Repeated paints and drawing switches cannot start unlimited blocked workers.
+            cache.refresh_with(&second, 0.1, |_| panic!("duplicate probe"));
+            cache.refresh_with(&third, 0.2, |_| panic!("worker budget exceeded"));
+            assert_eq!(cache.pending.len(), MAX_PENDING);
+
+            second_tx.send(found(BTreeSet::from(["plan.png".into()]))).unwrap();
             cache.poll(&second, 1.0);
-            assert!(cache.pending.is_none());
-            assert!(cache.matching(&second).is_none());
-
-            let (tx, rx) = mpsc::channel();
-            cache.pending = Some(Pending { query: second.clone(), receiver: Arc::new(Mutex::new(rx)) });
-            tx.send(BTreeSet::from(["plan.png".into()])).unwrap();
-            cache.poll(&second, 2.0);
+            assert_eq!(cache.pending.len(), 1);
             let row = ImageReference { name: "Plan".into(), path: "plan.png".into(), references: 2, pixels: None };
             assert_eq!(row_status(&row, cache.matching(&second).map(|done| done.found.as_ref())), "Not loaded");
             assert!(cache.matching(&first).is_none());
@@ -207,20 +238,69 @@ mod native {
             assert!(cache.matching(&moved).is_none());
             assert!(cache.matching(&confined).is_none());
 
-            // A refresh on the same drawing keeps its last status until the new result arrives.
-            let (tx, rx) = mpsc::channel();
-            cache.pending = Some(Pending { query: second.clone(), receiver: Arc::new(Mutex::new(rx)) });
-            cache.refresh(&second, 4.0);
+            // The late result must not overwrite the current drawing's status.
+            first_tx.send(found(BTreeSet::new())).unwrap();
+            cache.poll(&second, 2.0);
+            assert!(cache.pending.is_empty());
             assert_eq!(row_status(&row, cache.matching(&second).map(|done| done.found.as_ref())), "Not loaded");
-            tx.send(BTreeSet::new()).unwrap();
+
+            // A refresh on the same drawing keeps its last result until the new result arrives.
+            let (refresh_pending, refresh_tx) = pending(&second);
+            cache.refresh_with(&second, 4.0, |_| Some(refresh_pending));
+            assert_eq!(row_status(&row, cache.matching(&second).map(|done| done.found.as_ref())), "Not loaded");
+            refresh_tx.send(found(BTreeSet::new())).unwrap();
             cache.poll(&second, 5.0);
             assert_eq!(row_status(&row, cache.matching(&second).map(|done| done.found.as_ref())), "Not Found");
+        }
+
+        #[test]
+        fn a_change_of_authority_gets_a_free_slot_without_showing_the_old_result() {
+            let ambient = query(1);
+            let confined = Query { roots: Some(AutomationRoots::none()), ..ambient.clone() };
+            let (old, old_tx) = pending(&ambient);
+            let mut cache = Cache { pending: vec![old], ..Default::default() };
+            let (next, tx) = pending(&confined);
+            cache.refresh_with(&confined, 0.0, |_| Some(next));
+            assert_eq!(cache.pending.len(), MAX_PENDING);
+
+            // The confined lookup completes while the unrestricted worker is still blocked.
+            tx.send(Found { paths: BTreeSet::new(), confined: true }).unwrap();
+            cache.poll(&confined, 1.0);
+            let row = ImageReference { name: "Plan".into(), path: "plan.png".into(), references: 1, pixels: None };
+            assert_eq!(row_status(&row, cache.matching(&confined).map(|done| done.found.as_ref())), "Not checked");
+            assert!(cache.matching(&ambient).is_none());
+
+            // The freed slot can now be used by a third query, still with only two workers.
+            let another = query(2);
+            let (next, _tx) = pending(&another);
+            cache.refresh_with(&another, 1.1, |_| Some(next));
+            assert_eq!(cache.pending.len(), MAX_PENDING);
+            old_tx.send(found(BTreeSet::from(["plan.png".into()]))).unwrap();
+            cache.poll(&confined, 1.2);
+            assert_eq!(row_status(&row, cache.matching(&confined).map(|done| done.found.as_ref())), "Not checked");
+        }
+
+        #[test]
+        fn a_failed_probe_only_delays_retrying_its_own_query() {
+            let first = query(1);
+            let second = query(2);
+            let mut cache = Cache::default();
+            cache.refresh_with(&first, 0.0, |_| None);
+            cache.refresh_with(&first, 0.1, |_| panic!("retry too soon"));
+            let (next, tx) = pending(&second);
+            cache.refresh_with(&second, 0.1, |_| Some(next));
+            assert_eq!(cache.pending.len(), 1);
+            // A disconnected old worker does not delay a different query.
+            drop(tx);
+            let (next, _tx) = pending(&first);
+            cache.refresh_with(&first, 0.2, |_| Some(next));
+            assert!(cache.pending.iter().any(|p| p.query.same_as(&first)));
         }
 
         fn run_probe(query: &Query) -> Found {
             let mut cache = Cache::default();
             cache.refresh(query, 0.0);
-            let pending = cache.pending.take().unwrap();
+            let pending = cache.pending.pop().unwrap();
             let receiver = pending.receiver.lock().unwrap();
             receiver.recv_timeout(Duration::from_secs(10)).unwrap()
         }
@@ -236,7 +316,7 @@ mod native {
             std::fs::write(folder.join("plan.png"), b"").unwrap();
             assert_eq!(row_status(&row, Some(&run_probe(&query))), "Not loaded");
             let denied = Query { roots: Some(AutomationRoots::none()), ..query };
-            assert_eq!(row_status(&row, Some(&run_probe(&denied))), "Not Found");
+            assert_eq!(row_status(&row, Some(&run_probe(&denied))), "Not checked");
             std::fs::remove_dir_all(folder).unwrap();
         }
 
@@ -260,7 +340,7 @@ mod native {
             let mut app = crate::CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
             let uid = app.session.state().unwrap().uid;
             let ambient = Query::for_rows(&app, uid, None, &rows);
-            assert_eq!(run_probe(&ambient), BTreeSet::from([rows[0].path.clone(), rows[1].path.clone()]));
+            assert_eq!(run_probe(&ambient).paths, BTreeSet::from([rows[0].path.clone(), rows[1].path.clone()]));
 
             let ctx = egui::Context::default();
             let link = AgentLink::new(Some(folder.clone()), "CADCraft test");
@@ -276,7 +356,10 @@ mod native {
             // It must neither reuse the ambient result nor probe the denied reference.
             let deferred = Query::for_rows(&app, uid, None, &rows);
             assert!(!deferred.same_as(&ambient));
-            assert_eq!(run_probe(&deferred), BTreeSet::from([rows[0].path.clone()]));
+            let result = run_probe(&deferred);
+            assert_eq!(result.paths, BTreeSet::from([rows[0].path.clone()]));
+            assert_eq!(row_status(&rows[0], Some(&result)), "Not loaded");
+            assert_eq!(row_status(&rows[1], Some(&result)), "Not checked");
             drop(app);
             std::fs::remove_dir_all(folder).unwrap();
         }
