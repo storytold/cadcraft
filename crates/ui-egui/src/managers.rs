@@ -946,6 +946,7 @@ fn area_label(a: &str) -> &str {
         "extents" => crate::tl!("Extents"),
         "display" => crate::tl!("Display"),
         "limits" => crate::tl!("Limits"),
+        "view" => crate::tl!("View"),
         "window" => crate::tl!("Window"),
         other => other,
     }
@@ -1256,6 +1257,11 @@ pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
     let state = temp::<PlotState>(ctx, "plot_state");
     app.ui.dialog = Some(plot_dialog(state.as_ref().is_some_and(|st| st.export)).into());
     if let (Some(([a, b], twist)), Some(mut st)) = (app.session.plot_window.take(), state) {
+        // Another tab may have been shown before the first corner: its corners are not this target's.
+        if app.session.space().tab_name() != st.target {
+            app.session.echo(crate::tl!("The window was picked in another tab: the plot area is unchanged."));
+            return;
+        }
         if st.target == "Model" {
             (st.window, st.twist) = ([a.x, a.y, b.x, b.y], twist);
         } else {
@@ -1340,8 +1346,10 @@ fn start_page(d: &cadcraft_doc::Drawing, target: &str, export: bool) -> cadcraft
             page.device.clear();
             page.scale_to_fit = saved.fit;
         }
-        if saved.window.is_some() || saved.extents {
-            page.plot_area = l.page.plot_area.to_ascii_lowercase();
+        let stored = l.page.plot_area.to_ascii_lowercase();
+        // The last three plot the sheet too, but without its plot offset.
+        if saved.window.is_some() || saved.extents || matches!(stored.as_str(), "display" | "limits" | "view") {
+            page.plot_area = stored;
         }
         if saved.window.is_none() {
             let unit_mm = cadcraft_render::paper::page_unit_mm(d, &page);
@@ -1503,15 +1511,23 @@ fn valid_scale(page: &cadcraft_doc::PageSetup) -> f64 {
     Some(page.scale).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0)
 }
 
-/// The `plot` and `pagesetup` parameters both have for the area, scale and centring of a layout.
+/// Whether a layout is plotted over a part of its sheet, which can be centred on the paper.
+fn places_area(page: &cadcraft_doc::PageSetup) -> bool {
+    matches!(page.plot_area.as_str(), "extents" | "window")
+}
+
+/// The `plot` and `pagesetup` parameters both have for the area, scale and centring of a layout. An
+/// area that only a file can store (display, limits, view) is not sent: the page setup has it.
 fn layout_area_params(page: &cadcraft_doc::PageSetup, o: &mut serde_json::Map<String, Value>) {
-    o.insert("plotArea".into(), json!(page.plot_area));
+    if LAYOUT_AREAS.contains(&page.plot_area.as_str()) {
+        o.insert("plotArea".into(), json!(page.plot_area));
+    }
     if page.plot_area == "window" {
         let [x1, y1, x2, y2] = page.plot_window;
         o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
     }
     // A whole sheet sits by its plot offset alone.
-    if page.plot_area != "layout" {
+    if places_area(page) {
         o.insert("center".into(), json!(page.center));
     }
     if !page.scale_to_fit {
@@ -1580,10 +1596,9 @@ fn apply_params(d: &cadcraft_doc::Drawing, st: &PlotState) -> Value {
             o.insert("paper".into(), json!(page.paper));
         }
         layout_area_params(page, o);
-        // The area as the dialog opened with it stays as the page setup stores it: a drawing file can
-        // name one that plots the whole sheet (display, limits).
+        // The area as the dialog opened with it stays as the page setup stores it.
         let own = start_page(d, &st.target, false);
-        if (&page.plot_area, page.plot_window) == (&own.plot_area, own.plot_window) || (page.plot_area == "layout" && own.plot_area == "layout") {
+        if page.plot_area == own.plot_area && (page.plot_area != "window" || page.plot_window == own.plot_window) {
             o.remove("plotArea");
             o.remove("window");
         }
@@ -1776,7 +1791,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                         PageRows { device: !export, areas: MODEL_AREAS, scale, center: false, paper_mm: None, unit_mm: 1.0, svg_at_one: false }
                     } else {
                         // A whole sheet sits by its page setup's plot offset; the other areas can be centred.
-                        let center = st.page.plot_area != "layout";
+                        let center = places_area(&st.page);
                         PageRows { device: !export, areas: LAYOUT_AREAS, scale: unit_mm, center, paper_mm: None, unit_mm, svg_at_one }
                     };
                     let placement = model.then_some((&mut st.center, &mut st.offset_mm, offset_supported));
@@ -2372,7 +2387,7 @@ mod plot_dialog_tests {
         s.execute("pagesetup", &json!({ "layout": "Layout1", "scaleToFit": false, "scale": 0.5, "plotOffset": [4, 9] })).unwrap();
         let plain = s.doc().unwrap().clone();
         let space = Space::Paper("Layout1".into());
-        let stored = [("layout", [0.0; 4]), ("display", [0.0; 4]), ("extents", [0.0; 4]), ("window", [0.5, 0.5, 4.5, 3.5])];
+        let stored = [("layout", [0.0; 4]), ("display", [0.0; 4]), ("limits", [0.0; 4]), ("extents", [0.0; 4]), ("window", [0.5, 0.5, 4.5, 3.5])];
         let window = [4.5, 0.5, 8.5, 5.5];
         for (area, at) in stored {
             for fit in [false, true] {
@@ -2386,16 +2401,17 @@ mod plot_dialog_tests {
                         apply_page_change(&mut st.page, "plotArea", &json!(picked));
                         st.page.plot_window = window;
                     }
-                    if st.page.plot_area == "layout" && fit {
+                    if !places_area(&st.page) && fit {
                         // Fit to paper on a whole sheet is for this plot alone: a page setup has no use for it.
                         continue;
                     }
                     let shown = format!("{area} stored, fit {fit}, {picked:?} picked");
                     s.state_mut().unwrap().doc = d.clone().into();
                     let plot = |p: &Value| {
-                        let area = p["plotArea"].as_str().unwrap();
                         let mut o = p.clone();
-                        o["layoutArea"] = if area == "window" { p["window"].clone() } else { json!(area) };
+                        if let Some(area) = p.get("plotArea") {
+                            o["layoutArea"] = if area == "window" { p["window"].clone() } else { area.clone() };
+                        }
                         cadcraft_io::plotter::plot(&d, &space, &o).unwrap()
                     };
                     let (sent, preview) = (plot(&plot_params(&st, None)), plot(&plot_params(&st, Some(50.0))));
@@ -2430,6 +2446,26 @@ mod plot_dialog_tests {
         let p = plot_params(&st, None);
         assert_eq!((&p["plotArea"], &p["window"]), (&json!("window"), &json!([[2.0, 1.0], [7.0, 5.0]])));
         assert!(p.get("twist").is_none(), "a sheet plots unturned: {p}");
+    }
+
+    /// Corners picked after another tab is shown are not the target's, for a layout and for Model.
+    #[test]
+    fn a_window_picked_in_another_tab_is_not_kept() {
+        let ctx = egui::Context::default();
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        for (target, other) in [("Layout1", "Layout2"), ("Layout1", "Model"), ("Model", "Layout1")] {
+            app.session.execute("layout.set", &json!({ "name": target })).unwrap();
+            set_temp(&ctx, "plot_state", state(target));
+            app.ui.dialog = None;
+            pick_plot_window(&mut app, &ctx);
+            app.session.execute("layout.set", &json!({ "name": other })).unwrap();
+            app.session.cmdline("7,5").unwrap();
+            app.session.cmdline("2,1").unwrap();
+            assert!(app.session.plot_window.is_some(), "{target}: the pick went on in {other}");
+            plot_window_resume(&mut app, &ctx);
+            assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
+            assert!(temp::<PlotState>(&ctx, "plot_state").unwrap() == state(target), "{target}, picked in {other}");
+        }
     }
 
     /// One frame of the Plot dialog, open.

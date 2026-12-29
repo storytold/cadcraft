@@ -100,13 +100,8 @@ impl LayoutArea {
     /// Make `page` the page setup that stores this area.
     fn store(self, page: &mut PageSetup) {
         match self {
-            LayoutArea::Sheet => {
-                // The other stored areas (display, limits) plot the sheet already.
-                let saved = paper::saved_plot(page);
-                if saved.window.is_some() || saved.extents {
-                    page.plot_area = "layout".into();
-                }
-            }
+            // Also over an area that plots the sheet (display, limits): only Layout takes the plot offset.
+            LayoutArea::Sheet => page.plot_area = "layout".into(),
             LayoutArea::Extents => page.plot_area = "extents".into(),
             LayoutArea::Window(w) => {
                 page.plot_area = "window".into();

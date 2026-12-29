@@ -589,6 +589,10 @@ fn store_plot_area(s: &mut Session, layout: &str, area: &str, window: [f64; 4]) 
 fn a_layout_is_offered_the_plot_area_it_really_plots() {
     let mut s = session();
     let dir = TempDir::new("dash-plot-layout-area");
+    // Something on the sheet, so that a plot shows where the sheet sits.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("line", &json!({ "points": [[1, 1], [4, 3]] })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
     s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
     let sheet = out(&dir, "sheet.pdf");
     s.execute("plot", &json!({ "layout": "Layout1", "fit": false, "scale": 1, "path": sheet })).unwrap();
@@ -611,6 +615,24 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
         assert!(std::fs::read(&pdf).unwrap() == std::fs::read(&sheet).unwrap(), "stored {area}: the sheet is what is plotted");
         assert_eq!(page(&mut s, "Layout1")["plotArea"], area, "saving answered No: the stored area stays");
     }
+
+    // Layout answered over an area that ignores the plot offset sits at the offset, as a stored Layout does.
+    let offset = [5.0, 6.0];
+    let l = s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap();
+    l.page.plot_offset = offset;
+    let plot = |s: &mut Session, stored: &str| {
+        store_plot_area(s, "Layout1", stored, [0.0; 4]);
+        let pdf = out(&dir, &format!("{stored}-offset.pdf"));
+        s.script("-PLOT Y\nLayout1\n\n\nM P N\nL 1=1\n").unwrap();
+        assert!(asked(s).contains("<5,6>"), "stored {stored}: {}", asked(s));
+        s.script(&format!("\nY\n.\nY N N N\n{pdf}\nN Y\n")).unwrap();
+        assert!(s.current_prompt().is_none(), "stored {stored}: the command ended: {:?}", s.current_prompt());
+        std::fs::read(&pdf).unwrap()
+    };
+    let moved = plot(&mut s, "layout");
+    assert!(moved != std::fs::read(&sheet).unwrap(), "the offset moves the sheet");
+    assert!(plot(&mut s, "display") == moved, "Layout over a stored Display is moved too");
+    s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.plot_offset = [0.0; 2];
 
     // A real stored window is what the plot covers: it is shown, and Layout plots the sheet instead.
     store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);

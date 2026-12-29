@@ -348,8 +348,14 @@ fn a_plot_area_sent_for_a_layout_is_the_page_setup_that_stores_it() {
             plots.push(formats.map(|f| layout_plot(&mut s, f, &json!({}))));
         }
         // From each stored area, the others.
-        for stored in &areas {
-            set(&mut s, stored);
+        let from_file = [json!({ "plotArea": "display" }), json!({ "plotArea": "limits" })];
+        for stored in areas.iter().chain(&from_file) {
+            if from_file.contains(stored) {
+                let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+                page.plot_area = stored["plotArea"].as_str().unwrap().into();
+            } else {
+                set(&mut s, stored);
+            }
             let before = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
             for (area, want) in areas.iter().zip(&plots) {
                 for (f, want) in formats.iter().zip(want) {
@@ -390,11 +396,19 @@ fn a_layout_window_is_checked() {
     assert!(refused("pagesetup", json!({ "layout": "Layout1", "window": window })).contains("plotArea"));
     // One window belongs to one sheet, whichever tab shows.
     let two = json!({ "layouts": ["Layout1", "Layout2"], "plotArea": "window", "window": window });
-    assert!(refused("plot", two).contains("one layout at a time"));
+    assert!(refused("plot", two.clone()).contains("one layout at a time"));
     assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_area, "layout", "nothing refused is stored");
     // A single sheet in `layouts` is that sheet, also from the Model tab.
     let named = layout_plot(&mut s, "pdf", &json!({ "plotArea": "window", "window": window }));
     s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    let extents = json!({ "layouts": ["Layout1", "Layout2"], "plotArea": "extents" });
+    for several in [two, extents] {
+        let e = s.execute("plot", &several).unwrap_err().to_string();
+        assert!(e.contains("one layout at a time"), "{several}: {e}");
+    }
+    assert!(s.execute("plot", &json!({ "layouts": ["Layout1"], "plotArea": "display" })).is_err());
+    // With Model among the sheets, the window is Model's.
+    s.execute("plot", &json!({ "layouts": ["Model", "Layout1"], "plotArea": "window", "window": window })).unwrap();
     let r = s.execute("plot", &json!({ "layouts": ["Layout1"], "compress": false, "plotArea": "window", "window": window })).unwrap();
     assert!(base64_decode(r["data"].as_str().unwrap()).unwrap() == named);
 }

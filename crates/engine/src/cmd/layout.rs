@@ -1259,10 +1259,11 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         // `twist` belongs to a window plot; no other area takes one.
         o.remove("twist");
         o.remove("layoutArea");
-        if let Some(area) = layout_area(p, cmd, &space, sheets.as_deref())? {
+        let on = area_space(&space, sheets.as_deref());
+        if let Some(area) = layout_area(p, cmd, &on, sheets.as_deref())? {
             o.remove("window");
             o.insert("layoutArea".into(), area);
-        } else if let Some((w, twist)) = plot_window(s, p, cmd, &space)? {
+        } else if let Some((w, twist)) = plot_window(s, p, cmd, &on)? {
             o.insert("window".into(), json!([[w.min.x, w.min.y], [w.max.x, w.max.y]]));
             // Sent at 0 too: the window's own twist replaces the current view's, turned or not.
             if let Some(twist) = twist {
@@ -1387,14 +1388,21 @@ fn sheet_corners(cmd: &str, p: &Value) -> Result<Bounds2> {
     if super::plotters::has_area(&w, 0.0) { Ok(w) } else { Err(bad(cmd, "the plot area is empty")) }
 }
 
+/// The space a plot's `plotArea` is in: a sheet when only layouts are plotted, whatever tab is showing.
+fn area_space(space: &Space, sheets: Option<&[String]>) -> Space {
+    match sheets {
+        Some(names) if !names.iter().any(|n| n.eq_ignore_ascii_case("model")) => {
+            names.first().map_or_else(|| space.clone(), |n| Space::Paper(n.clone()))
+        }
+        _ => space.clone(),
+    }
+}
+
 /// The plotter's `layoutArea` for a layout plotted over `plotArea` instead of the area its page
 /// setup stores: its sheet (`layout`), its `extents` or a `window` of the sheet. `None` for Model,
 /// for an area a layout does not take and without `plotArea`. Several sheets each plot their own.
 fn layout_area(p: &Value, cmd: &str, space: &Space, sheets: Option<&[String]>) -> Result<Option<Value>> {
-    let paper = match sheets {
-        Some([only]) => !only.eq_ignore_ascii_case("model"),
-        _ => space.is_paper(),
-    };
+    let paper = space.is_paper() && !matches!(sheets, Some([only]) if only.eq_ignore_ascii_case("model"));
     let Some(area) = str_param(p, "plotArea").filter(|_| paper).map(str::to_ascii_lowercase) else { return Ok(None) };
     let several = sheets.is_some_and(|names| names.len() > 1);
     match area.as_str() {

@@ -508,11 +508,8 @@ impl PlotM {
         }
         let placed = self.places_area(s);
         if let Some(p) = self.page(s) {
-            // A sheet sits at the offset when the page setup stores Layout, and when Layout is
-            // answered over a stored window or extents.
-            let saved = cadcraft_render::paper::saved_plot(&p);
-            let replaced = self.a.area == Some(Area::Layout) && (saved.window.is_some() || saved.extents);
-            let whole = p.plot_area.eq_ignore_ascii_case("layout") || replaced;
+            // A sheet sits at the offset when the page setup stores Layout or Layout is answered.
+            let whole = p.plot_area.eq_ignore_ascii_case("layout") || self.a.area == Some(Area::Layout);
             let sheet = whole && self.scale(s) != Scale::Fit && self.extension(s) != "svg";
             if !placed && !sheet && !self.edits_layout_offset(s) {
                 return Offset::At(0.0, 0.0);
