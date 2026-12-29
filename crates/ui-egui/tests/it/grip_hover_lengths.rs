@@ -117,6 +117,23 @@ fn a_line_with_ends_at_different_heights_keeps_the_details_card() {
     assert!(h.state().canvas.hover_details().is_some());
 }
 
+/// By the top left corner no place is clear for the box, so nothing replaces the card.
+#[test]
+fn a_grip_with_no_clear_place_keeps_the_details_card() {
+    let mut h = harness(&[]);
+    let xf = h.state().canvas.xf.unwrap();
+    let a = xf.to_world(xf.rect.min + vec2(10.0, 5.0));
+    let b = xf.to_world(xf.rect.min + vec2(10.0, 25.0));
+    let session = &mut h.state_mut().session;
+    session.execute("line", &json!({ "points": [[a.x, a.y], [b.x, b.y]] })).unwrap();
+    let all = session.doc().unwrap().model.handles();
+    session.set_selection(all);
+    h.run_steps(5);
+    rest(&mut h, a.x, a.y, 2.0);
+    assert!(shown(&h).is_empty());
+    assert!(h.state().canvas.hover_details().is_some());
+}
+
 #[test]
 fn a_circles_quadrant_shows_the_radius_and_its_centre_nothing() {
     let mut h = harness(&[("circle", json!({ "center": [50, 50], "radius": 20 }))]);

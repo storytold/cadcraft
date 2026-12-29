@@ -226,8 +226,8 @@ pub(crate) struct GripHover {
 }
 
 /// Show what a stretch of grip `under` (the one below the idle cursor) would change, once the
-/// cursor has rested there: read only. `true` while the cursor is on a grip that has lengths to
-/// show, also during the wait.
+/// cursor has rested there: read only. `true` when the lengths take the details card's place:
+/// during the wait on a grip that has some, then while any box is drawn.
 pub(crate) fn hover(app: &mut CadApp, ui: &egui::Ui, p: &egui::Painter, surface: crate::canvas::AidSurface, under: Option<(Handle, usize)>) -> bool {
     app.canvas.grip_hover.shown.clear();
     let dims = under.map(|(h, i)| hover_grip_dims(&app.session, h, i)).unwrap_or_default();
@@ -289,7 +289,7 @@ pub(crate) fn hover(app: &mut CadApp, ui: &egui::Ui, p: &egui::Painter, surface:
             node.set_live(egui::accesskit::Live::Polite);
         });
     }
-    true
+    !app.canvas.grip_hover.shown.is_empty()
 }
 
 /// The room left free below a grip for its menu, in screen points.
@@ -391,8 +391,6 @@ mod tests {
             .unwrap_or(Vec2::new(f64::NAN, f64::NAN))
     }
 
-    /// Zoomed in on a long segment, every place beside it is out of view; pushed back into the
-    /// view, the box must still keep off the grip and the menu's room.
     #[test]
     fn a_short_segment_by_the_left_edge_leaves_the_grip_clear() {
         let clip = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 700.0));
@@ -413,6 +411,8 @@ mod tests {
         assert_eq!(place(egui::pos2(10.0, 25.0), grip, vec2(40.0, 20.0), &avoid, clip), None);
     }
 
+    /// Zoomed in on a long segment, every place beside it is out of view; pushed back into the
+    /// view, the box must still keep off the grip and the menu's room.
     #[test]
     fn a_box_pushed_into_view_keeps_off_the_grip() {
         let clip = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0));
