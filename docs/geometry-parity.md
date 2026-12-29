@@ -95,6 +95,11 @@ constraints 10%.
 
 Where line and arc are supported the results are exact.
 
+After the first pick in FILLET or CHAMFER, point at the second object to preview the
+corner. On a T junction, moving across the intersection switches the side to keep.
+With No trim, only the joining arc or line appears. Moving away clears the preview.
+The drawing changes on the second pick (#4211).
+
 ## Measurement (≈ 40%)
 
 | Quantity | AutoCAD | CADCraft |

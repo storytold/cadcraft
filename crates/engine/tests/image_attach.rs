@@ -283,6 +283,235 @@ fn the_alias_and_the_command_line_reach_the_command() {
     assert!(s.running.is_none() && images(&s).is_empty());
 }
 
+/// #1702: IMAGEATTACH at the command line asks for the file, the insertion point, the scale
+/// factor and the rotation, with the frame following the cursor, and one undo takes it away.
+#[test]
+fn imageattach_at_the_command_line_places_the_image() {
+    use cadcraft_engine::Input;
+    use cadcraft_engine::doc::geom::Vec2;
+    hooks();
+    let dir = folder("prompts");
+    let file = dir.join("site.png");
+    std::fs::write(&file, png()).unwrap();
+    let mut s = Session::new();
+    s.start("imageattach").unwrap();
+    assert!(s.prompt_text().contains("Enter image file name"), "{}", s.prompt_text());
+
+    // A file that isn't there is reported and the name asked again.
+    s.input(Input::Text(dir.join("none.png").to_string_lossy().into_owned())).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("file not found")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Enter image file name"), "{}", s.prompt_text());
+
+    s.input(Input::Text(file.to_string_lossy().into_owned())).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Height: 0.500000")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Specify insertion point"), "{}", s.prompt_text());
+    // The frame (4 x 2 pixels, one unit wide) hangs on the cursor.
+    let frame = s.preview(Vec2::new(3.0, 4.0));
+    assert_eq!(frame.len(), 1);
+    let EntityKind::LwPolyline(p) = &frame[0].kind else { panic!("{:?}", frame[0].kind) };
+    let corners: Vec<(f64, f64)> = p.vertices.iter().map(|v| (v.p.x, v.p.y)).collect();
+    assert_eq!(corners, [(3.0, 4.0), (4.0, 4.0), (4.0, 4.5), (3.0, 4.5)]);
+
+    s.cmdline("10,20").unwrap();
+    assert!(s.prompt_text().contains("Specify scale factor"), "{}", s.prompt_text());
+    // At the scale prompt the cursor's distance from the insertion point is the width.
+    let EntityKind::LwPolyline(p) = &s.preview(Vec2::new(10.0, 28.0))[0].kind else { panic!() };
+    assert_eq!((p.vertices[1].p.x, p.vertices[1].p.y), (18.0, 20.0));
+    s.cmdline("-3").unwrap();
+    assert!(s.prompt_text().contains("Specify scale factor"), "a negative scale is refused: {}", s.prompt_text());
+    // Positive but so small a pixel would have no size that can be drawn: asked again, not ended.
+    s.cmdline("1e-320").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("too small or too large to draw")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Specify scale factor"), "{}", s.prompt_text());
+    s.cmdline("40").unwrap();
+    assert!(s.prompt_text().contains("Specify rotation angle"), "{}", s.prompt_text());
+    s.cmdline("90").unwrap();
+    assert!(s.running.is_none());
+
+    let i = images(&s).pop().unwrap();
+    assert_eq!((i.insert.x, i.insert.y, i.size.x, i.size.y), (10.0, 20.0, 4.0, 2.0));
+    assert!(i.u.x.abs() < 1e-9 && (i.u.y - 10.0).abs() < 1e-9 && (i.v.x + 10.0).abs() < 1e-9 && i.v.y.abs() < 1e-9, "{i:?}");
+    assert_eq!(i.name, "site");
+    assert!(s.doc().unwrap().rasters.get(&i.path).is_some());
+    s.execute("undo", &json!({})).unwrap();
+    assert!(images(&s).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file given at the prompt is read, even when pixels handed over with `data` are kept under
+/// the same name: those may not be the file's.
+#[test]
+fn imageattach_reads_the_chosen_file_not_pixels_kept_under_its_name() {
+    use cadcraft_engine::Input;
+    hooks();
+    let dir = folder("cached");
+    let file = dir.join("photo.png");
+    let path = file.to_string_lossy().into_owned();
+    let mut s = Session::new();
+    // 4 x 2 pixels handed over under the file's name; the file itself is missing.
+    s.execute("imageattach", &json!({ "path": path, "data": base64_encode(&png()) })).unwrap();
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(path.clone())).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("file not found")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Enter image file name"), "{}", s.prompt_text());
+    // The file, 2 x 2 pixels: its own size is what is placed.
+    let square: Vec<u8> = (0..4u8).flat_map(|i| [i * 60, 0, 0, 255]).collect();
+    std::fs::write(&file, cadcraft_io::raster::encode_png(&Raster::new(2, 2, square).unwrap()).unwrap()).unwrap();
+    s.input(Input::Text(path)).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Height: 1.000000")), "{:?}", s.log);
+    s.cancel();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review on #2769: a path copied with its quotes is found; a relative name typed in a drawing
+/// without a folder yet keeps its full path, so the drawing still finds it once saved elsewhere.
+#[test]
+fn imageattach_takes_quoted_paths_and_keeps_full_paths_in_new_drawings() {
+    use cadcraft_engine::Input;
+    hooks();
+    let dir = folder("quoted");
+    let file = dir.join("my photo.png");
+    std::fs::write(&file, png()).unwrap();
+    let mut s = Session::new();
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(format!("\"{}\"", file.to_string_lossy()))).unwrap();
+    assert!(s.prompt_text().contains("Specify insertion point"), "{} {:?}", s.prompt_text(), s.log);
+    s.cancel();
+
+    // A bare name, found in the working folder (the crate's, when tests run).
+    let name = format!("imageattach-cwd-{}.png", std::process::id());
+    let here = std::env::current_dir().unwrap().join(&name);
+    std::fs::write(&here, png()).unwrap();
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(name.clone())).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    let _ = std::fs::remove_file(&here);
+    let stored = images(&s).pop().map(|i| i.path).unwrap_or_default();
+    assert!(Path::new(&stored).is_absolute() && stored.ends_with(&name), "{stored}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Review on #2769: a file named relative to the drawing's folder is stored so, and found
+/// again when the saved drawing is opened.
+#[test]
+fn imageattach_beside_the_drawing_is_found_again_on_open() {
+    use cadcraft_engine::Input;
+    hooks();
+    let dir = folder("beside");
+    std::fs::create_dir_all(dir.join("maps")).unwrap();
+    std::fs::write(dir.join("maps").join("site.png"), png()).unwrap();
+    let host = dir.join("host.dxf");
+    std::fs::write(&host, cadcraft_io::write(&Drawing::new_metric(), "host.dxf").unwrap()).unwrap();
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.start("imageattach").unwrap();
+    s.input(Input::Text("maps/site.png".into())).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    assert_eq!(images(&s).pop().map(|i| i.path).as_deref(), Some("maps/site.png"));
+    s.execute("qsave", &json!({})).unwrap();
+
+    let mut s = Session::new();
+    open(&mut s, &host);
+    assert!(s.doc().unwrap().rasters.get("maps/site.png").is_some(), "{:?}", s.log);
+    assert_eq!(listed(&mut s)[0]["status"], "Loaded");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file given at the prompt is that file or none: a missing one is not replaced by a file of
+/// the same name beside the drawing. A relative name is taken from the drawing's folder.
+#[test]
+fn imageattach_never_attaches_another_file_of_the_same_name() {
+    use cadcraft_engine::Input;
+    hooks();
+    let dir = folder("chosen");
+    std::fs::write(dir.join("logo.png"), png()).unwrap();
+    let host = dir.join("host.dxf");
+    std::fs::write(&host, cadcraft_io::write(&Drawing::new_metric(), "host.dxf").unwrap()).unwrap();
+    let mut s = Session::new();
+    open(&mut s, &host);
+
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(dir.join("elsewhere").join("logo.png").to_string_lossy().into_owned())).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("file not found")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Enter image file name"), "{}", s.prompt_text());
+
+    s.input(Input::Text("logo.png".into())).unwrap();
+    assert!(s.prompt_text().contains("Specify insertion point"), "{}", s.prompt_text());
+    s.cancel();
+    assert!(images(&s).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Outside the automation folders the prompt says the same whether a file is there or not.
+#[test]
+fn imageattach_does_not_tell_whether_a_file_outside_the_automation_roots_exists() {
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+    hooks();
+    let dir = folder("roots");
+    let (inside, outside) = (dir.join("in"), dir.join("out"));
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("there.png"), png()).unwrap();
+    std::fs::write(inside.join("mine.png"), png()).unwrap();
+    let roots = AutomationRoots::new(Some(&inside), Some(&inside)).unwrap();
+    let answer = |file: PathBuf| {
+        let mut s = Session::new();
+        confine(roots.as_ref(), || {
+            s.start("imageattach").unwrap();
+            s.input(cadcraft_engine::Input::Text(file.to_string_lossy().into_owned())).unwrap();
+        });
+        s.log.iter().map(|l| l.replace(&*file.to_string_lossy(), "FILE")).collect::<Vec<_>>()
+    };
+    let there = answer(outside.join("there.png"));
+    assert_eq!(there, answer(outside.join("none.png")));
+    assert_ne!(there, answer(inside.join("mine.png")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Enter takes the defaults: at the origin, one unit wide, not rotated. Points answer the scale
+/// and rotation prompts by their distance and direction from the insertion point.
+#[test]
+fn imageattach_prompts_take_defaults_and_points() {
+    use cadcraft_engine::Input;
+    use cadcraft_engine::doc::geom::Vec2;
+    hooks();
+    let dir = folder("defaults");
+    let file = dir.join("logo.png");
+    std::fs::write(&file, png()).unwrap();
+    let mut s = Session::new();
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(file.to_string_lossy().into_owned())).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    let i = images(&s).pop().unwrap();
+    assert_eq!((i.insert.x, i.insert.y, i.u.x, i.u.y), (0.0, 0.0, 0.25, 0.0));
+
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(file.to_string_lossy().into_owned())).unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 5.0))).unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 13.0))).unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 9.0))).unwrap();
+    let i = images(&s).pop().unwrap();
+    // 8 units wide (2 per pixel), turned 90 degrees.
+    assert!((i.u.x).abs() < 1e-9 && (i.u.y - 2.0).abs() < 1e-9, "{i:?}");
+    assert_eq!(images(&s).len(), 2, "the second file reference shares the first one's definition");
+    assert_eq!(listed(&mut s)[0]["references"], 2);
+
+    // Cancelled before the last answer: nothing is added.
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(file.to_string_lossy().into_owned())).unwrap();
+    s.input(Input::Point(Vec2::new(1.0, 1.0))).unwrap();
+    s.cancel();
+    assert!(s.running.is_none());
+    assert_eq!(images(&s).len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn images_in_blocks_and_layouts_are_loaded_on_open() {
     use cadcraft_engine::doc::geom::{Vec2, Vec3};
@@ -604,5 +833,92 @@ fn a_world_file_outside_the_automation_folders_is_not_read() {
     assert!(confine(roots.as_ref(), || s.execute("imageattach", &p)).is_err());
     assert!(images(&s).is_empty());
     s.execute("imageattach", &p).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Attach the file at `path` with the command line's defaults.
+fn attach_with_defaults(s: &mut Session, path: &str) {
+    use cadcraft_engine::Input;
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(path.to_string())).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    assert!(s.running.is_none(), "{} {:?}", s.prompt_text(), s.log);
+}
+
+/// The same file attached again shares the pixels the drawing holds, which every undo step keeps; a
+/// file that changed is read, and the user is told what that does to the images already attached.
+#[test]
+fn imageattach_shares_the_pixels_of_a_file_attached_before() {
+    use std::sync::Arc;
+    hooks();
+    let dir = folder("shared");
+    let file = dir.join("logo.png");
+    std::fs::write(&file, png()).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let mut s = Session::new();
+    attach_with_defaults(&mut s, &path);
+    let first = s.doc().unwrap().rasters.get(&path).unwrap().clone();
+    attach_with_defaults(&mut s, &path);
+    assert!(Arc::ptr_eq(&first, s.doc().unwrap().rasters.get(&path).unwrap()));
+    assert!(!s.log.iter().any(|l| l.contains("The file has changed")), "{:?}", s.log);
+
+    let other: Vec<u8> = (0..8u8).flat_map(|i| [i * 20, 0, 0, 255]).collect();
+    std::fs::write(&file, cadcraft_io::raster::encode_png(&Raster::new(4, 2, other).unwrap()).unwrap()).unwrap();
+    attach_with_defaults(&mut s, &path);
+    assert_ne!(first.rgba(), s.doc().unwrap().rasters.get(&path).unwrap().rgba());
+    assert!(s.log.iter().any(|l| l.contains("The file has changed")), "{:?}", s.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Enter at the rotation prompt is the 0 it shows: measured from ANGBASE, as 0 typed.
+#[test]
+fn imageattach_reads_the_default_angle_as_the_same_angle_typed() {
+    use cadcraft_engine::Input;
+    hooks();
+    let dir = folder("angbase");
+    let file = dir.join("logo.png");
+    std::fs::write(&file, png()).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let mut s = Session::new();
+    s.execute("setvar", &json!({ "name": "ANGBASE", "value": 90 })).unwrap();
+    attach_with_defaults(&mut s, &path);
+    s.start("imageattach").unwrap();
+    s.input(Input::Text(path)).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Text("0".into())).unwrap();
+    let placed = images(&s);
+    let (entered, typed) = (&placed[0], &placed[1]);
+    assert!(typed.u.y > 0.0 && typed.u.x.abs() < 1e-9, "{typed:?}");
+    assert!((entered.u.x - typed.u.x).abs() < 1e-9 && (entered.u.y - typed.u.y).abs() < 1e-9, "{entered:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Backslashes separate folders everywhere: a new drawing keeps the path of the file that was read,
+/// and says when that is one it will not load again by itself.
+#[cfg(unix)]
+#[test]
+fn imageattach_in_a_new_drawing_keeps_the_path_of_the_file_it_read() {
+    hooks();
+    let dir = folder("backslash");
+    let file = dir.join("logo.png");
+    std::fs::write(&file, png()).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let mut s = Session::new();
+    attach_with_defaults(&mut s, &path.replace('/', "\\"));
+    assert!(!s.log.iter().any(|l| l.contains("network share")), "{:?}", s.log);
+    let drawing = dir.join("plan.dxf");
+    s.execute("saveas", &json!({ "path": drawing.to_string_lossy() })).unwrap();
+    let mut again = Session::new();
+    open(&mut again, &drawing);
+    let stored = images(&again).pop().unwrap().path;
+    assert!(again.doc().unwrap().rasters.get(&stored).is_some(), "{stored} {:?}", again.log);
+
+    // Two separators in front name another computer's share when a drawing says so.
+    let mut s = Session::new();
+    attach_with_defaults(&mut s, &format!("/{path}"));
+    assert!(s.log.iter().any(|l| l.contains("network share")), "{:?}", s.log);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -49,11 +49,13 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     if ctx.d.is_hidden_object(e.handle) || b.opts.cancelled() {
         return;
     }
-    // Once the build holds all the points or primitives it may, nothing more is drawn (or
-    // computed).
-    if b.spent() {
-        b.list.truncated = true;
-        // An object that is not drawn anyway (see [`would_draw`]) is not left out.
+    // Once the build holds all the points or primitives it may and has left something out,
+    // nothing more is drawn (or computed). A list filled exactly has left nothing out yet: an
+    // object that draws nothing (text with text display off) leaves it whole, and the first that
+    // draws something is refused when it is charged, which marks it.
+    if b.spent() && b.list.truncated {
+        // A list marked only by the dash limit has left no object out yet. An object that is not
+        // drawn anyway (see [`would_draw`]) is not left out.
         b.list.left_out |= would_draw(ctx, e, b);
         return;
     }

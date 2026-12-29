@@ -50,6 +50,7 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "propertiesAll": ui.properties_all,
         "inWindowMenu": ui.in_window_menu,
         "historyLines": ui.history_lines,
+        "cmdlineWidth": ui.cmdline_width,
         "systemTitleBar": ui.system_title_bar,
     }))
 }
@@ -248,6 +249,7 @@ mod tests {
         ui.toolset_tab = "Modeling".into();
         ui.collapsed_groups = vec!["Solid".into()];
         ui.history_lines = 5;
+        ui.cmdline_width = Some(900.0);
         ui.system_title_bar = true;
         ui.dialog = Some("layers".into());
         ui.start_tab = true;
@@ -261,6 +263,7 @@ mod tests {
         assert!(error.is_none());
         let restored = restored.unwrap();
         assert_eq!(snapshot(&restored).unwrap(), snapshot(&ui).unwrap());
+        assert_eq!(restored.cmdline_width, Some(900.0));
         assert!(restored.dialog.is_none() && !restored.start_tab);
         let mut transient_only = ui.clone();
         transient_only.dialog = None;
@@ -299,6 +302,33 @@ mod tests {
         let (_, restored, error) = Workspace::load(Some(&directory));
         assert!(error.is_none());
         assert_eq!(restored.unwrap().docking, app.ui.docking);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// A build from before the command line's width reads version 3 and saves it without the width (#5224).
+    #[test]
+    fn the_command_line_width_survives_an_older_build_saving_its_layout() {
+        let directory = temp_dir();
+        let shared = directory.join("workspace-v3.json");
+        let old_build_saves = |ui: &UiState| {
+            let mut record = snapshot(ui).unwrap();
+            record["dockingVersion"] = json!(3);
+            record.as_object_mut().unwrap().remove("cmdlineWidth");
+            write(&shared, &record).unwrap();
+        };
+        let mut ui = UiState::default();
+        ui.show_toolbar = false;
+        old_build_saves(&ui);
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        let mut upgraded = restored.unwrap();
+        assert!(error.is_none() && !upgraded.show_toolbar, "the older layout is read");
+        upgraded.cmdline_width = Some(900.0);
+        store.save_on_exit(&upgraded).unwrap();
+        // Back in the older build, and then in this one again.
+        old_build_saves(&ui);
+        let (_, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        assert_eq!(restored.unwrap().cmdline_width, upgraded.cmdline_width);
         fs::remove_dir_all(directory).unwrap();
     }
 
