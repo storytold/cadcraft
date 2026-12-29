@@ -237,31 +237,49 @@ fn one_case(text: &str) -> (String, Vec<(usize, usize)>) {
     (low, starts)
 }
 
+/// How much of `needle` the text read so far ends with, once `byte` follows text that ended with its
+/// first `matched` bytes. `borders` holds, for each length, the longest shorter start of `needle`
+/// that ends there too, so no byte of the text is read twice.
+fn matched_with(needle: &[u8], borders: &[usize], mut matched: usize, byte: u8) -> usize {
+    while matched > 0 && needle.get(matched) != Some(&byte) {
+        matched = borders.get(matched - 1).copied().unwrap_or(0);
+    }
+    matched + usize::from(needle.get(matched) == Some(&byte))
+}
+
 /// Where `find` is in `text`, from left to right and without overlaps. A part of a letter's lower
-/// case is no hit.
+/// case is no hit. A place that is no hit doesn't hide one that starts inside it.
 fn hits(text: &str, find: &str, case: bool, whole: bool) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let folded = (!case).then(|| (one_case(text), one_case(find).0));
     let (hay, needle) = folded.as_ref().map_or((text, find), |((hay, _), needle)| (hay.as_str(), needle.as_str()));
-    let Some(first) = needle.chars().next() else { return out };
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return out;
+    }
+    let mut borders = vec![0];
+    for byte in needle.iter().skip(1) {
+        borders.push(matched_with(needle, &borders, borders.last().copied().unwrap_or(0), *byte));
+    }
     // The place in `text` of the letter that starts at `at` in `hay`.
     let place = |at: usize| match &folded {
         None => Some(at),
         Some(((_, starts), _)) => starts.binary_search_by_key(&at, |s| s.0).ok().and_then(|i| starts.get(i)).map(|s| s.1),
     };
     let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
-    let mut at = 0;
-    while let Some(pos) = hay.get(at..).and_then(|h| h.find(needle)).map(|p| p + at) {
-        let end = pos + needle.len();
-        let (Some(from), Some(to)) = (place(pos), place(end)) else {
-            at = pos + first.len_utf8();
+    let mut matched = 0;
+    for (i, byte) in hay.bytes().enumerate() {
+        matched = matched_with(needle, &borders, matched, byte);
+        if matched < needle.len() {
             continue;
-        };
-        at = end;
+        }
+        let end = i + 1;
+        let (Some(from), Some(to)) = (place(end - matched), place(end)) else { continue };
         let before = text.get(..from).and_then(|s| s.chars().next_back());
         let after = text.get(to..).and_then(|s| s.chars().next());
         if !whole || !(word(before) || word(after)) {
             out.push(from..to);
+            matched = 0;
         }
     }
     out
@@ -714,6 +732,10 @@ mod tests {
         assert_eq!(replace_in("Bolt bolt BOLTS", "bolt", "Pin", false, true), ("Pin Pin BOLTS".to_string(), 2));
         assert_eq!(replace_in("aaa", "a", "b", true, false), ("bbb".to_string(), 3));
         assert_eq!(replace_in("x", "", "y", true, false).1, 0);
+        // The first A A is part of a longer word, and the second one starts inside it.
+        assert_eq!(replace_in("BA A A", "A A", "x", true, true), ("BA x".to_string(), 1));
+        assert_eq!(replace_in("aabaabaac", "aabaac", "x", true, false), ("aabx".to_string(), 1));
+        assert_eq!(replace_in("abababab", "abab", "x", true, false), ("xx".to_string(), 2));
     }
 
     /// A letter that is longer in lower case, in the text or in the word, moves nothing after it.
