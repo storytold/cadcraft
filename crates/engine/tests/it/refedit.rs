@@ -72,6 +72,10 @@ fn save_after_refclose_in_block_editor_waits_for_bsave() {
     assert_ne!(moved, block_lines(&host, "B"));
     let err = s.execute("qsave", &json!({})).unwrap_err();
     assert!(err.to_string().contains("BSAVE"), "{err}");
+    for (cmd, params) in [("document.bytes", json!({})), ("layout.saveas", json!({ "path": dir.path_str("sheet.dwt") }))] {
+        let err = s.execute(cmd, &params).unwrap_err();
+        assert!(err.to_string().contains("BSAVE"), "{err}");
+    }
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let st = s.state().unwrap();
     assert!(Arc::ptr_eq(&editor, &st.doc) && Arc::ptr_eq(&host, st.drawing()));
@@ -1635,4 +1639,31 @@ fn a_definition_changed_beside_its_objects_counts_as_changed() {
     assert!(!untouched(reverse, ""), "the order of the objects, as of attributes");
     assert!(untouched(|b| b.description = "other".into(), "B"));
     assert!(!untouched(reverse, "B"));
+}
+
+#[test]
+fn discard_in_another_block_waits_for_bclose() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("refclose-outside");
+    let path = dir.path_str("host.dxf");
+    let (mut s, a, _) = setup();
+    let line = h(&s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap());
+    s.execute("block", &json!({ "name": "Other", "base": [0, 0], "handles": [line], "keep": "delete" })).unwrap();
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    let original = block_lines(s.doc().unwrap(), "B");
+    let work = handles(&s.execute("refedit", &json!({ "handle": a })).unwrap());
+    s.execute("move", &json!({ "handles": work, "delta": [0, 5] })).unwrap();
+    s.execute("bedit", &json!({ "name": "Other" })).unwrap();
+    for option in ["save", "discard"] {
+        let err = s.execute("refclose", &json!({ "option": option })).unwrap_err();
+        assert!(err.to_string().contains("BCLOSE"), "{err}");
+    }
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    s.execute("qsave", &json!({})).unwrap();
+    let reopened = cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap();
+    assert_eq!(block_lines(&reopened, "B"), original);
+    assert_eq!(reopened.model.len(), 2);
+    assert!(reopened.model.iter().all(|e| e.common.visible && matches!(e.kind, EntityKind::Insert(_))));
 }

@@ -996,7 +996,7 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()>
 
 /// REFCLOSE in the Block Editor can finish the edit on its copy alone. A drawing
 /// file would then omit the changes still pending in the host.
-fn check_save_refedit(state: &crate::DocState, writing_drawing: bool) -> std::result::Result<(), &'static str> {
+pub(super) fn check_save_refedit(state: &crate::DocState, writing_drawing: bool) -> std::result::Result<(), &'static str> {
     if state.doc.refedit.is_some() {
         return Err("A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving.");
     }
@@ -1465,6 +1465,10 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let lost = host_dwg_lost(s, version);
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
+    // An edit still open is left out of it, as before; one closed in the editor waits for BSAVE.
+    if is_drawing_file(&name) && s.doc()?.refedit.is_none() {
+        check_save_refedit(s.state()?, true).map_err(|why| bad("document.bytes", why))?;
+    }
     refresh_output(s, &name)?;
     let state = s.state()?;
     let d = if is_drawing_file(&name) { state.drawing().clone() } else { state.shown_drawing() };
