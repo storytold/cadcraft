@@ -1911,8 +1911,14 @@ pub(super) fn tags_kept_for(
     let mut arrow_defs = arrow_block_definitions(d, &every, &user_blocks, &arrow_taken, &mut w, &mut cx);
     let arrow_blocks: HashMap<&str, &str> =
         user_blocks.iter().map(|(n, h, _)| (h.as_str(), n.as_str())).chain(arrow_defs.iter().map(|(n, h, _)| (h.as_str(), n.as_str()))).collect();
-    let arrow_names: HashMap<String, String> =
+    let mut arrow_names: HashMap<String, String> =
         cx.arrows.iter().filter_map(|(key, h)| Some((key.clone(), (*arrow_blocks.get(h.as_str())?).to_string()))).collect();
+    // Blocks can differ only in the case of their names: a block of the exact name comes first.
+    let exact = user_blocks.iter().map(|(n, _, _)| n).filter(|n| {
+        let key = n.to_ascii_uppercase();
+        cx.arrows.contains_key(&key) && !arrow_taken.contains(&key)
+    });
+    arrow_names.extend(exact.map(|n| (n.clone(), n.clone())));
     let mut table_defs = table_block_definitions(d, &every, &ps_brs, &mut w, &mut cx);
     // Image definitions (IMAGEDEF objects) of raster images anywhere in the drawing, and the
     // drawing's IMAGEFRAME, which the RASTERVARIABLES object holds.

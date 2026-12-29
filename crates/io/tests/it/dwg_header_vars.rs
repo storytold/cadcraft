@@ -195,7 +195,22 @@ fn an_arrowhead_set_beside_the_style_follows_its_renamed_block() {
     for file in ["x.dxf", "x.dwg"] {
         let back = cadcraft_io::read(&cadcraft_io::write(&d, file).unwrap(), file).unwrap();
         let by_handle = &back.dim_style("DOTS").unwrap().arrow_block;
+        assert!(!bare(by_handle).is_empty(), "{file}: the style has an arrowhead");
         assert_ne!(bare(by_handle), "DOT", "{file}: the sheet has that name");
         assert_eq!(bare(&back.header.str("DIMBLK", "")), bare(by_handle), "{file}");
+    }
+}
+
+/// Blocks can differ only in the case of their names; the header keeps the one it spells.
+#[test]
+fn an_arrowhead_set_beside_the_style_keeps_the_case_of_its_block() {
+    let mut d = Drawing::new_metric();
+    for name in ["TAG", "tag"] {
+        d.blocks.insert(name.into(), std::sync::Arc::new(cadcraft_doc::Block::new(name)));
+    }
+    for name in ["TAG", "tag"] {
+        d.header.set_str("DIMBLK", name);
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, "x.dxf").unwrap(), "x.dxf").unwrap();
+        assert_eq!(back.header.str("DIMBLK", ""), name);
     }
 }

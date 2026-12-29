@@ -88,8 +88,8 @@ pub(super) fn model_ucs(d: &Drawing) -> Ucs {
 /// otherwise stay its defaults (0.18 text, 4 decimals) whatever the current style says (#1051).
 /// `$DIMSCALE` is a header variable of its own. Variables set with SETVAR that differ from the
 /// style are its overrides and are written instead, so they are kept with the drawing (#3100).
-/// An arrowhead is named as its block is in the file (`arrows`, by upper-case name), so that the
-/// name leads to the block: "Architectural tick" is `_ArchTick` there.
+/// An arrowhead is named as its block is in the file (`arrows`, by exact name, else by upper-case
+/// name), so that the name leads to the block: "Architectural tick" is `_ArchTick` there.
 fn dim_header_vars(w: &mut W, d: &Drawing, arrows: &HashMap<String, String>) {
     let name = d.header.str("DIMSTYLE", "Standard");
     let Some(style) = d.dim_style(&name) else { return };
@@ -114,7 +114,8 @@ fn dim_header_vars(w: &mut W, d: &Drawing, arrows: &HashMap<String, String>) {
                 if *kind == K::TextStyle {
                     w.s(7, n);
                 } else {
-                    w.s(1, arrows.get(&n.trim().to_ascii_uppercase()).map_or(n, String::as_str));
+                    let written = arrows.get(n.trim()).or_else(|| arrows.get(&n.trim().to_ascii_uppercase()));
+                    w.s(1, written.map_or(n, String::as_str));
                 }
             }
             K::Linetype => {}
