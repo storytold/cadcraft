@@ -1589,13 +1589,15 @@ fn arrow_block_definitions(
     for s in &d.dim_styles {
         arrow_names.extend([s.arrow_block.clone(), s.arrow_block1.clone(), s.arrow_block2.clone(), s.leader_arrow_block.clone()]);
     }
-    for e in every {
-        // The arrowheads a dimension's or a leader's own overrides name.
-        let overrides = match &e.kind {
-            EntityKind::Dimension(dm) => &dm.overrides,
-            EntityKind::Leader(l) => &l.overrides,
-            _ => continue,
-        };
+    // The arrowheads a dimension's or a leader's own overrides name, and those set for new
+    // dimensions beside the current style: a DWG header holds them as handles of their blocks.
+    let set = d.dim_overrides();
+    let own = every.iter().filter_map(|e| match &e.kind {
+        EntityKind::Dimension(dm) => Some(&dm.overrides),
+        EntityKind::Leader(l) => Some(&l.overrides),
+        _ => None,
+    });
+    for overrides in std::iter::once(&set).chain(own) {
         for (k, v) in overrides {
             let Some(f) = DimStyle::field_name(k).filter(|f| f.starts_with("arrowBlock") || *f == "leaderArrowBlock") else { continue };
             if let Some(s) = dxf_ext::canonical(f, v).as_ref().and_then(|v| v.as_str()) {

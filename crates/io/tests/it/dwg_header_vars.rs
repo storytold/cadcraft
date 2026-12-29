@@ -156,3 +156,23 @@ fn last_saved_by_round_trips() {
     let as_dwg = cadcraft_io::read(&dwg, "x.dwg").unwrap();
     assert_eq!(as_dwg.header.str("LASTSAVEDBY", ""), "Drafter", "DWG");
 }
+
+/// Standard arrowheads set for new dimensions beside the current style (SETVAR DIMBLK…) come back
+/// from a DWG, which names an arrowhead only by the handle of its block.
+#[test]
+fn arrowheads_set_beside_the_style_come_back_from_a_dwg() {
+    use cadcraft_render::Arrowhead;
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let set = [("DIMBLK", Arrowhead::Dot), ("DIMBLK1", Arrowhead::Oblique), ("DIMBLK2", Arrowhead::Origin), ("DIMLDRBLK", Arrowhead::Open30)];
+    for ((var, _), name) in set.iter().zip(["_DOT", "Oblique", "_Origin", "OPEN30"]) {
+        d.header.set_str(var, name);
+    }
+    for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2018] {
+        let dwg = cadcraft_io::write_with(&d, "x.dwg", &cadcraft_io::SaveOptions { version: Some(version), binary: false }).unwrap();
+        let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+        for (var, kind) in &set {
+            assert_eq!(Arrowhead::parse(&back.header.str(var, "")), *kind, "{version:?} {var}");
+        }
+    }
+}
