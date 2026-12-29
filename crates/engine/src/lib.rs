@@ -580,6 +580,11 @@ impl Session {
         self.add_entity_on(kind, None)
     }
 
+    /// [`Session::add_entity`] in `space`, whichever one is current.
+    pub(crate) fn add_entity_in(&mut self, kind: EntityKind, space: &Space) -> Result<Handle> {
+        self.add_entity_with(kind, self.current_common(), space)
+    }
+
     /// Add a new dimension: like [`Session::add_entity`], on the DIMLAYER layer when one is set.
     pub fn add_dimension(&mut self, kind: EntityKind) -> Result<Handle> {
         let layer = Some(self.settings.dimlayer.clone()).filter(|l| !l.is_empty());
@@ -605,7 +610,7 @@ impl Session {
                 }
             };
         }
-        let h = self.add_entity_with(kind, common);
+        let h = self.add_entity_with(kind, common, &self.space());
         if h.is_err()
             && let Some(name) = made
             && let Ok(d) = self.doc_mut()
@@ -615,8 +620,7 @@ impl Session {
         h
     }
 
-    fn add_entity_with(&mut self, kind: EntityKind, mut common: Common) -> Result<Handle> {
-        let space = self.space();
+    fn add_entity_with(&mut self, kind: EntityKind, mut common: Common, space: &Space) -> Result<Handle> {
         let true_color = self.doc()?.header.get("CECOLOR_RGB").and_then(|v| v.as_i64());
         if let Some(rgb) = true_color {
             common.color = cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(rgb as u32));
@@ -640,7 +644,7 @@ impl Session {
         ) {
             common.thickness = Some(d.header.f64("THICKNESS", 0.0)).filter(|t| t.is_finite()).unwrap_or(0.0);
         }
-        let h = self.doc_mut()?.add(&space, common, kind)?;
+        let h = self.doc_mut()?.add(space, common, kind)?;
         Ok(h)
     }
 
