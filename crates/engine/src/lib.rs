@@ -158,6 +158,20 @@ pub struct EnteredZ {
     pub given: bool,
 }
 
+/// The numeric height and its provenance while a point is being entered or held as LASTPOINT.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PointHeight {
+    entered: EnteredZ,
+    /// A snap supplied only a numeric fallback, which cannot anchor a relative height.
+    snap_fallback: bool,
+}
+
+impl PointHeight {
+    fn supplied(z: f64) -> Self {
+        Self { entered: EnteredZ { z, given: true }, snap_fallback: false }
+    }
+}
+
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
     pub docs: Vec<DocState>,
@@ -231,13 +245,13 @@ pub struct Session {
     pub(crate) last_paste_image: Option<Vec<u8>>,
     /// LASTPOINT.
     pub last_point: Vec2,
-    /// LASTPOINT's Z, as `(last_point, z)`: it holds only while `last_point` is still that point
-    /// (whatever sets `last_point` without a Z puts it back on z = 0). See [`Session::last_point3`].
-    last_point_z: (Vec2, EnteredZ),
+    /// LASTPOINT's Z and whether it was supplied, stored with its XY. Commands that write only
+    /// XY clear the stored height even when the coordinates match. See [`Session::last_point3`].
+    last_point_z: (Vec2, PointHeight),
     /// The Z of the point being entered: the third number of a typed point
     /// ([`prompt::parse_point3_with`]) or what an object snap found, 0 for a picked one. See
     /// [`Session::point_z`] and [`Session::point_height`].
-    point_z: EnteredZ,
+    point_z: PointHeight,
     /// How the point being entered was typed, `(vector, place)`: the numbers typed as a world
     /// vector ([`Session::parse_typed_displacement`]) and the point they name (what LASTPOINT
     /// gets). Set by the command line around the input; `None` for a picked point.
@@ -264,6 +278,8 @@ pub struct Session {
     pub last_polar: Option<(f64, f64)>,
     /// Point modifiers pending at the current point prompt (`FROM`, `M2P`, `.x`, `<a`…).
     pub point_mods: Vec<pointmod::Frame>,
+    /// Fallback provenance for the modifier frames that hold heights, in their stack order.
+    point_mod_fallbacks: Vec<Option<pointmod::Frame>>,
     /// Cursor position in world coordinates (from the UI; used for direct distance entry).
     pub cursor: Vec2,
     /// The deferred tangent/perpendicular snap under the cursor, if any (from the UI; lets the
@@ -387,8 +403,8 @@ impl Session {
             last_paste_table: None,
             last_paste_image: None,
             last_point: Vec2::ZERO,
-            last_point_z: (Vec2::ZERO, EnteredZ::default()),
-            point_z: EnteredZ::default(),
+            last_point_z: (Vec2::ZERO, PointHeight::default()),
+            point_z: PointHeight::default(),
             point_typed: None,
             feed_typed: None,
             last_point_vec: None,
@@ -398,6 +414,7 @@ impl Session {
             last_segment: None,
             last_polar: None,
             point_mods: Vec::new(),
+            point_mod_fallbacks: Vec::new(),
             cursor: Vec2::ZERO,
             cursor_deferred: None,
             ctrl_down: false,

@@ -14,7 +14,7 @@ use cadcraft_geom::Vec2;
 
 use crate::prompt::{Accept, Input, Prompt};
 use crate::snap::{SnapHit, mode};
-use crate::{EnteredZ, Result, Session};
+use crate::{EnteredZ, PointHeight, Result, Session};
 
 /// The most modifiers pending at once (bounds hostile scripts such as `FROM FROM FROM …`).
 const MAX_FRAMES: usize = 32;
@@ -93,6 +93,10 @@ pub enum Frame {
 }
 
 impl Frame {
+    fn holds_height(self) -> bool {
+        matches!(self, Self::Mid { first: Some(_), .. } | Self::Track { last: Some(_), .. })
+    }
+
     /// Whether it was given its first point, which `@` is measured from next.
     pub(crate) fn has_point(self) -> bool {
         match self {
@@ -337,28 +341,29 @@ impl Session {
             Input::Point(p) => self.give_modifier_point(p),
             // A deferred tangent/perpendicular picked under a TAN/PER override.
             Input::Deferred(d) if matches!(self.point_mods.as_slice(), [Frame::Snap { .. }]) => {
-                self.point_mods.clear();
+                self.clear_point_modifiers();
                 (self.input(Input::Deferred(d)), None)
             }
             Input::Deferred(d) => self.give_modifier_point(d.at),
             // Enter ends tracking with its last point; otherwise it drops the modifiers and
             // returns to the command's prompt.
             Input::Enter => match self.point_mods.last().copied() {
-                Some(Frame::Track { last: Some(l), z }) => {
+                Some(frame @ Frame::Track { last: Some(l), z }) => {
                     self.point_mods.pop();
                     // Enter comes without a Z: the point keeps its own.
-                    let before = std::mem::replace(&mut self.point_z, z);
+                    let height = self.take_modifier_height(frame, z);
+                    let before = std::mem::replace(&mut self.point_z, height);
                     let result = self.give_modifier_point(l);
                     self.point_z = before;
                     result
                 }
                 _ => {
-                    self.point_mods.clear();
+                    self.clear_point_modifiers();
                     (Ok(()), Some(self.pending_mods() + 1))
                 }
             },
             Input::Cancel => {
-                self.point_mods.clear();
+                self.clear_point_modifiers();
                 (self.input(Input::Cancel), None)
             }
             Input::Keyword(_) | Input::Text(_) | Input::Pick(_) => {
@@ -392,6 +397,34 @@ impl Session {
         result
     }
 
+    pub(crate) fn clear_point_modifiers(&mut self) {
+        self.point_mods.clear();
+        self.point_mod_fallbacks.clear();
+    }
+
+    fn modifier_height_count(&self) -> usize {
+        self.point_mods.iter().filter(|f| f.holds_height()).count()
+    }
+
+    fn push_modifier_height(&mut self, frame: Frame) {
+        // Count only frames with heights so dropping a snap override cannot shift these entries.
+        let slot = self.modifier_height_count();
+        self.point_mod_fallbacks.truncate(slot);
+        if self.point_z.snap_fallback {
+            self.point_mod_fallbacks.resize(slot, None);
+            self.point_mod_fallbacks.push(Some(frame));
+        }
+        self.point_mods.push(frame);
+    }
+
+    fn take_modifier_height(&mut self, frame: Frame, entered: EnteredZ) -> PointHeight {
+        let slot = self.modifier_height_count();
+        // Public frame values can be replaced. Only the frame that saved a fallback gets it back.
+        let snap_fallback = self.point_mod_fallbacks.get(slot) == Some(&Some(frame));
+        self.point_mod_fallbacks.truncate(slot);
+        PointHeight { entered, snap_fallback }
+    }
+
     /// Hands `p` down the pending frames, until one keeps it or the command's point is done.
     fn modifier_point_frames(&mut self, mut p: Vec2) -> Result<Took> {
         if !p.is_finite() {
@@ -404,14 +437,12 @@ impl Session {
                 Frame::From { base: None } => {
                     self.point_mods.push(Frame::From { base: Some(p) });
                     // `@dx,dy` at "<Offset>:" is measured from the base point.
-                    self.last_point = p;
-                    self.last_point_z = (p, self.point_z);
+                    self.set_last_point_with_height(p, self.point_z);
                     return Ok(Took::Modifier(depth));
                 }
                 Frame::Mid { first: None, .. } => {
-                    self.point_mods.push(Frame::Mid { first: Some(p), z: self.point_z });
-                    self.last_point = p;
-                    self.last_point_z = (p, self.point_z);
+                    self.push_modifier_height(Frame::Mid { first: Some(p), z: self.point_z.entered });
+                    self.set_last_point_with_height(p, self.point_z);
                     return Ok(Took::Modifier(depth));
                 }
                 Frame::Filter { keep, first: None } => {
@@ -420,16 +451,14 @@ impl Session {
                 }
                 Frame::TempTrack => {
                     self.tracking.acquire_temporary(p);
-                    self.last_point = p;
-                    self.last_point_z = (p, self.point_z);
+                    self.set_last_point_with_height(p, self.point_z);
                     return Ok(Took::Modifier(depth));
                 }
                 Frame::Track { last, .. } => {
                     // Each point after the first goes straight across or up from the last one.
                     let q = last.map_or(p, |l| crate::snap::ortho_at(l, p, self.drafting_settings().ucs_angle));
-                    self.point_mods.push(Frame::Track { last: Some(q), z: self.point_z });
-                    self.last_point = q;
-                    self.last_point_z = (q, self.point_z);
+                    self.push_modifier_height(Frame::Track { last: Some(q), z: self.point_z.entered });
+                    self.set_last_point_with_height(q, self.point_z);
                     return Ok(Took::Modifier(depth));
                 }
                 // The offset point is already measured from the base (`@` reads the last point).
@@ -437,7 +466,14 @@ impl Session {
                 Frame::Mid { first: Some(f), z } => {
                     p = (f + p) * 0.5;
                     // Midway in Z too: between two snapped levels, or typed `x,y,z` points.
-                    self.point_z = EnteredZ { z: (z.z + self.point_z.z) * 0.5, given: z.given && self.point_z.given };
+                    let first = self.take_modifier_height(top, z);
+                    self.point_z = PointHeight {
+                        entered: EnteredZ {
+                            z: (first.entered.z + self.point_z.entered.z) * 0.5,
+                            given: first.entered.given && self.point_z.entered.given,
+                        },
+                        snap_fallback: first.snap_fallback || self.point_z.snap_fallback,
+                    };
                 }
                 Frame::Filter { keep, first: Some(f) } => p = keep.combine_in(&self.input_ucs(), f, p),
                 Frame::Angle { base, dir } => p = base + dir * (p - base).dot(dir),
@@ -458,7 +494,7 @@ impl Session {
                         Some(h) if self.point_mods.is_empty() => return self.input_snapped(h).map(|()| Took::Nothing),
                         Some(h) => {
                             // The Z of what it snapped to, as for a snapped pick (OSNAPZ-aware).
-                            self.point_z = if h.viewport.is_none() { self.snap_z(&h) } else { EnteredZ::default() };
+                            self.point_z = if h.viewport.is_none() { self.snap_z(&h) } else { PointHeight::default() };
                             p = h.point;
                         }
                         None => {
@@ -469,7 +505,7 @@ impl Session {
                 }
             }
         }
-        self.point_mods.clear();
+        self.clear_point_modifiers();
         Ok(Took::Command(p))
     }
 }

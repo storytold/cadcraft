@@ -1,4 +1,4 @@
-use crate::EnteredZ;
+use crate::PointHeight;
 use crate::cmd::curves;
 
 use super::{
@@ -115,8 +115,7 @@ impl LineM {
             s.echo("No line or arc to continue.");
             return Step::Done;
         };
-        s.last_point = end.at.xy();
-        s.last_point_z = (s.last_point, EnteredZ { z: end.at.z, given: true });
+        s.set_last_point_with_height(end.at.xy(), PointHeight::supplied(end.at.z));
         self.pts.push(end.at.xy());
         self.zs.push(end.at.z);
         self.tangent = end.arc.then_some(end.dir);
@@ -140,7 +139,7 @@ impl LineM {
         self.pts = vec![a, b];
         self.zs = vec![0.0, z];
         self.first = None;
-        s.last_point = b;
+        s.set_last_point_with_height(b, s.point_z);
         Ok(Step::Continue)
     }
 }
@@ -182,7 +181,7 @@ impl Interactive for LineM {
                         self.handles.push(s.add_entity(line(t, e))?);
                         self.pts = vec![t, e];
                         self.zs = vec![0.0, 0.0];
-                        s.last_point = e;
+                        s.set_last_point(e);
                         self.first = None;
                         return Ok(Step::Continue);
                     }
@@ -206,8 +205,7 @@ impl Interactive for LineM {
                 self.handles.push(s.add_entity(line3(a.to3(z), b.to3(z)))?);
                 self.pts.push(b);
                 self.zs.push(z);
-                s.last_point = b;
-                s.last_point_z = (b, EnteredZ { z, given: true });
+                s.set_last_point_with_height(b, PointHeight::supplied(z));
                 // A typed length is no point, and a picked one is not where the line ends.
                 s.last_segment = Some((a, b));
             }
@@ -254,8 +252,7 @@ impl Interactive for LineM {
                 } else if let (Some(_), [a], [z]) = (self.tangent, self.pts.as_slice(), self.zs.as_slice()) {
                     // LASTPOINT tells which way a clockwise arc ran: Enter must find the same end
                     // again after the next Undo.
-                    s.last_point = *a;
-                    s.last_point_z = (*a, EnteredZ { z: *z, given: true });
+                    s.set_last_point_with_height(*a, PointHeight::supplied(*z));
                 }
                 Ok(Step::Continue)
             }

@@ -37,8 +37,9 @@ fn slack(len: f64, k: f64) -> f64 {
 }
 
 /// The move that takes `s1` to `d1` and turns the direction of `s2` to that of `d2`, with `scale`
-/// also its length. Objects turn about the Z axis only: two pairs that tilt them are refused. A
-/// pair with a point that has no height is worked out as seen from above.
+/// also its length. Objects turn about the Z axis only. With four heights, check that the chosen
+/// scale can achieve the requested rise. If the second pair lacks a height, take its rotation and
+/// scale from XY, and apply that scale to Z only when the first pair provides both heights.
 fn alignment(s1: Place, d1: Place, pair2: Option<(Place, Place)>, scale: bool) -> Result<Alignment> {
     let heights = s1.z.zip(d1.z);
     let mut a = Alignment { m: Mat3::translate(d1.p - s1.p), f: 1.0, heights };
@@ -46,42 +47,59 @@ fn alignment(s1: Place, d1: Place, pair2: Option<(Place, Place)>, scale: bool) -
     let (vs, vd) = (s2.p - s1.p, d2.p - d1.p);
     let rises = heights.zip(s2.z.zip(d2.z)).map(|((zs1, zd1), (zs2, zd2))| (zs2 - zs1, zd2 - zd1));
     let (rs, rd) = rises.unwrap_or((0.0, 0.0));
-    let (ls, ld) = (vs.len().hypot(rs), vd.len().hypot(rd));
+    let (run_s, run_d) = (vs.len(), vd.len());
+    let (ls, ld) = (run_s.hypot(rs), run_d.hypot(rd));
     if ls <= 1e-12 || ld <= 1e-12 {
         return Ok(a);
     }
-    // Turning about Z keeps how far a direction goes across and how far up.
-    let k = ld / ls;
-    if rises.is_some() && (vs.len() * k - vd.len()).hypot(rs * k - rd) > slack(ld, k) {
-        return Err(other("The second pair of points tilts the objects out of the XY plane; ALIGN cannot do that."));
+    let (upright_s, upright_d) = (run_s <= slack(ls, 1.0), run_d <= slack(ld, 1.0));
+    let can_turn = run_s > 0.0 && run_d > 0.0;
+    let mut turn = can_turn && !(upright_s && upright_d);
+    a.f = if scale { ld / ls } else { 1.0 };
+    if rises.is_some() {
+        let tolerance = slack(ld, a.f);
+        let rise_miss = rs * a.f - rd;
+        // An unscaled turn can leave different horizontal lengths. A vertical direction can
+        // only match a horizontal run small enough to come from rounding.
+        let run_miss = if scale || !can_turn { run_s * a.f - run_d } else { 0.0 };
+        if run_miss.hypot(rise_miss) > tolerance {
+            return Err(other("The second pair of points tilts the objects out of the XY plane; ALIGN cannot do that."));
+        }
+        // Even a small horizontal direction can matter once the source has been scaled up.
+        if scale && can_turn && (vs * a.f - vd).len().hypot(rise_miss) > tolerance {
+            turn = true;
+        }
     }
-    // An upright pair has no direction seen from above: what it leans by can be rounding alone.
-    if vs.len() > slack(ls, 1.0) && vd.len() > slack(ld, 1.0) {
+    if turn {
         a.m = Mat3::rotate_about(d1.p, vd.angle() - vs.angle()).then_before(a.m);
     }
     if scale {
-        a.f = k;
         a.m = Mat3::scale_about(d1.p, a.f).then_before(a.m);
     }
     Ok(a)
 }
 
-/// The objects aligned, and those of them that store no height and so stayed at theirs.
+/// The objects aligned, and those of them whose height could not be changed.
 fn align(s: &mut Session, hs: &[Handle], a: &Alignment) -> Result<(Vec<Handle>, Vec<Handle>)> {
     let Some((from, to)) = a.heights else {
         return Ok((crate::cmd::modify::transform_entities(s, hs, &a.m, false)?, Vec::new()));
     };
-    let done = crate::cmd::modify::place_entities(s, hs, &a.m, a.f, (from, to), false)?;
+    let done = crate::cmd::modify::align_entities(s, hs, &a.m, a.f, (from, to))?;
     let mut kept = Vec::new();
-    // They lie at Z 0, which goes to this height.
-    if (to - from * a.f).abs() > 1e-9 {
+    let moves_zero = (to - from * a.f).abs() > 1e-9;
+    if moves_zero || a.f != 1.0 {
         let d = s.doc()?;
-        let flat =
-            |h: &Handle| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Spline(_) | EntityKind::Region(_) | EntityKind::Wipeout(_)));
-        kept.extend(done.iter().copied().filter(flat));
+        kept.extend(done.iter().copied().filter(|h| {
+            d.entity(*h).is_some_and(|e| match &e.kind {
+                EntityKind::Spline(_) | EntityKind::Region(_) | EntityKind::Wipeout(_) => moves_zero,
+                // OLE frames can have stored Z coordinates. A scale can affect them even if Z 0 stays put.
+                EntityKind::Unknown(u) => u.is_ole_frame(),
+                _ => false,
+            })
+        }));
     }
     if !kept.is_empty() {
-        s.echo(format!("{} object(s) (splines, regions, wipeouts) have no height to change and stayed at theirs.", kept.len()));
+        s.echo(format!("ALIGN could not apply the requested height change to {} object(s).", kept.len()));
     }
     Ok((done, kept))
 }
@@ -119,10 +137,19 @@ pub(super) struct AlignM {
 }
 
 impl AlignM {
-    fn finish(&self, s: &mut Session, scale: bool) -> Result<Step> {
+    fn finish(&mut self, s: &mut Session, scale: bool) -> Result<Step> {
         let (Some(s1), Some(d1)) = (self.pts.first().copied(), self.pts.get(1).copied()) else { return Ok(Step::Cancel) };
         let pair2 = self.pts.get(2).copied().zip(self.pts.get(3).copied());
-        align(s, &self.objs, &alignment(s1, d1, pair2, scale)?)?;
+        let a = match alignment(s1, d1, pair2, scale) {
+            Ok(a) => a,
+            Err(e) => {
+                self.pts.truncate(3);
+                self.ask_scale = false;
+                self.refused = true;
+                return Err(e);
+            }
+        };
+        align(s, &self.objs, &a)?;
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }
@@ -174,9 +201,12 @@ impl Interactive for AlignM {
                 let p = Place { p, z: s.point_height() };
                 if self.pts.len() < 4 {
                     if let [s1, d1, s2] = self.pts[..] {
-                        // Refused here, the prompt asks for another destination point.
+                        // The scale choice comes later. Keep a destination if either choice can fit.
+                        let pair = Some((s2, p));
                         self.refused = true;
-                        alignment(s1, d1, Some((s2, p)), false)?;
+                        if alignment(s1, d1, pair, false).is_err() {
+                            alignment(s1, d1, pair, true)?;
+                        }
                         self.refused = false;
                     }
                     self.pts.push(p);

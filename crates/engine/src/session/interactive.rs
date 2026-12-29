@@ -1,4 +1,4 @@
-use crate::{DisplayOnly, EnteredZ};
+use crate::{DisplayOnly, EnteredZ, PointHeight};
 
 use super::{
     Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, PendingWindow, Prompt, Result, Running, Session, Snapshot, Space,
@@ -99,7 +99,7 @@ impl Session {
             mods_in: None,
         });
         self.pending_window = None;
-        self.point_mods.clear();
+        self.clear_point_modifiers();
         self.feed(None)?;
         Ok(())
     }
@@ -469,17 +469,18 @@ impl Session {
         // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
         // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
         // picked through a layout viewport stays at z = 0.
-        self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { EnteredZ::default() };
+        self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { PointHeight::default() };
         let result = self.input(hit.input());
-        self.point_z = EnteredZ::default();
+        self.point_z = PointHeight::default();
         self.picked_viewport = previous;
         result
     }
 
     /// The Z an object snap gives a point: the Z of the object it snapped to at that point (of
     /// the object found there, [`cmd::inquiry::z_at`], when the snap doesn't say), or ELEVATION
-    /// with OSNAPZ on. It is not `given` when the object holds no Z that can be read.
-    pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> EnteredZ {
+    /// with OSNAPZ on. When the object holds no readable Z, the numeric fallback is kept
+    /// for other commands, and a relative point cannot use it to establish a height.
+    pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> PointHeight {
         let elevation = self.doc().map(|d| d.header.f64("ELEVATION", 0.0)).unwrap_or(0.0);
         let on_source = || {
             let d = self.doc().ok()?;
@@ -510,39 +511,44 @@ impl Session {
             Some(src) => own.is_some() && !of_reference(src),
             None => found.is_some(),
         };
-        EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given }
+        let given = given && z.is_finite();
+        PointHeight { entered: EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given }, snap_fallback: !given }
     }
 
     /// Make `p` LASTPOINT with Z 0, as a typed `x,y` at a prompt does: for a command that accepts
     /// a point without it being fed in (a default taken with Enter).
     pub fn set_last_point(&mut self, p: Vec2) {
-        self.last_point = p;
-        self.last_point_z = (p, EnteredZ::default());
+        self.set_last_point_with_height(p, PointHeight::default());
     }
 
-    /// LASTPOINT with its Z (z = 0 unless the last point was typed with one, or relative to one).
+    pub(crate) fn set_last_point_with_height(&mut self, p: Vec2, z: PointHeight) {
+        self.last_point = p;
+        self.last_point_z = (p, z);
+    }
+
+    /// LASTPOINT including the numeric Z of the last point, when available.
     pub fn last_point3(&self) -> Vec3 {
-        self.last_point.to3(self.last_height().z)
+        self.last_point.to3(self.last_height().entered.z)
     }
 
     /// LASTPOINT's Z, and whether that point named one.
-    pub(crate) fn last_height(&self) -> EnteredZ {
+    pub(crate) fn last_height(&self) -> PointHeight {
         let (p, z) = self.last_point_z;
-        if p == self.last_point { z } else { EnteredZ::default() }
+        if p == self.last_point { z } else { PointHeight::default() }
     }
 
     /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
     pub fn point_z(&self) -> f64 {
-        self.point_z.z
+        self.point_z.entered.z
     }
 
     /// [`Session::point_z`], or `None` for a point given without a height: picked in empty space,
     /// typed as `x,y`, or snapped to an object that holds none. A typed or snapped height of 0 is
     /// `Some(0.0)`.
     pub(crate) fn point_height(&self) -> Option<f64> {
-        self.point_z.given.then_some(self.point_z.z)
+        self.point_z.entered.given.then_some(self.point_z.entered.z)
     }
 
     /// Give an input to the running command. With no command running, `Enter` repeats the last
@@ -829,7 +835,7 @@ impl Session {
 
     /// End the running command, whose points lie in another space ([`Self::points_left_behind`]).
     pub(crate) fn end_left_behind(&mut self) -> Result<()> {
-        self.point_mods.clear();
+        self.clear_point_modifiers();
         self.echo("The space changed since the last point was given; the command ended.");
         let nested = self.suspended.is_some();
         let r = self.feed(Some(Input::Cancel));
@@ -866,11 +872,10 @@ impl Session {
                     // A non-finite point must not become the last point: `@` alone answers with it, so one would
                     // poison relative input for the session.
                     if p.is_finite() {
-                        self.last_point = *p;
+                        self.set_last_point_with_height(*p, self.point_z);
                         if self.suspended.is_none() {
                             self.last_point_vec = typed.map(|(v, place)| (place, v));
                         }
-                        self.last_point_z = (*p, self.point_z);
                     }
                     if self.suspended.is_none()
                         && let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12)
@@ -888,7 +893,7 @@ impl Session {
             }
             // A command starts with no modifiers pending.
             None => {
-                self.point_mods.clear();
+                self.clear_point_modifiers();
                 if self.suspended.is_none() {
                     self.tracking.release_temporary();
                 }
@@ -1100,6 +1105,7 @@ impl Session {
                     self.cal_answer = None;
                 }
                 pending.point_mods.clear();
+                pending.point_mod_fallbacks.clear();
                 pending.window = None;
                 if let Some(mode) = &mut pending.select_mode {
                     mode.pts.clear();
@@ -1107,6 +1113,7 @@ impl Session {
             }
             self.restore_last_point(&pending);
             self.point_mods = pending.point_mods;
+            self.point_mod_fallbacks = pending.point_mod_fallbacks;
             self.pending_window = pending.window;
             self.select_mode = pending.select_mode;
             self.select_single = pending.select_single;
@@ -1146,6 +1153,7 @@ impl Session {
             space: self.pick_space(),
             last_point: (has_points || !sets_last_point).then_some((self.last_point, self.last_point_z)),
             point_mods: std::mem::take(&mut self.point_mods),
+            point_mod_fallbacks: std::mem::take(&mut self.point_mod_fallbacks),
             window: self.pending_window.take(),
             select_mode: self.select_mode.take(),
             select_single: std::mem::take(&mut self.select_single),
@@ -1155,7 +1163,7 @@ impl Session {
     /// Cancel the running command (Esc). With no command, clears the selection. Inside a
     /// transparent command, cancels it and the command it interrupted.
     pub fn cancel(&mut self) {
-        self.point_mods.clear();
+        self.clear_point_modifiers();
         // Esc stops a LISP routine waiting for input, and the command it paused in.
         if self.lisp_waiting() {
             if self.running.is_some() {

@@ -300,18 +300,49 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
 /// and every height of the objects about its Z, their thickness too.
 pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64, copy: bool) -> Result<Vec<Handle>> {
-    place_entities(s, hs, &Mat3::scale_about(base.xy(), f), f, (base.z, base.z), copy)
+    let pairs = clip_pairs(s, hs);
+    place_entities(s, hs, &Mat3::scale_about(base.xy(), f), f, (base.z, base.z), copy, &pairs)
+}
+
+/// Place the alignment in world Z. Elevation changes on a tilted OCS also move the object in XY.
+pub(crate) fn align_entities(s: &mut Session, hs: &[Handle], m: &Mat3, f: f64, (from, to): (f64, f64)) -> Result<Vec<Handle>> {
+    let pairs = clip_pairs(s, hs);
+    let d = s.doc()?;
+    for h in expanded_handles(s, hs, false, &pairs) {
+        let Some(e) = d.entity(h) else { continue };
+        let n = e.common.extrusion;
+        if d.space_of(h).is_none() || d.layer(&e.common.layer).is_some_and(|l| l.locked) || (n.x == 0.0 && n.y == 0.0) {
+            continue;
+        }
+        let elevation = match &e.kind {
+            EntityKind::LwPolyline(p) => p.elevation,
+            EntityKind::Hatch(p) => p.elevation,
+            _ => continue,
+        };
+        let z = if n.z < 0.0 { -elevation } else { elevation };
+        if to + (z - from) * f != z {
+            return Err(crate::EngineError::Other("ALIGN cannot change the height of a tilted polyline or hatch.".into()));
+        }
+    }
+    place_entities(s, hs, m, f, (from, to), false, &pairs)
 }
 
 /// Transform `hs` in 3D: `m`, which scales by `f`, seen from above, and every height, the
 /// thickness too, by `f`, with the height `from_z` landing at `to_z`.
-pub(crate) fn place_entities(s: &mut Session, hs: &[Handle], m: &Mat3, f: f64, (from_z, to_z): (f64, f64), copy: bool) -> Result<Vec<Handle>> {
+fn place_entities(
+    s: &mut Session,
+    hs: &[Handle],
+    m: &Mat3,
+    f: f64,
+    (from_z, to_z): (f64, f64),
+    copy: bool,
+    pairs: &[(Handle, Handle)],
+) -> Result<Vec<Handle>> {
     crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
-    let pairs = clip_pairs(s, hs);
     let originals = if copy { Some(s.state()?.doc.clone()) } else { None };
-    edit_entities(s, hs, copy, &pairs, |e| {
+    edit_entities(s, hs, copy, pairs, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
         // The elevation of a polyline or hatch runs along its normal: for one facing down it is the

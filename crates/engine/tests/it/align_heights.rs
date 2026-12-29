@@ -1,9 +1,10 @@
 //! ALIGN takes the heights of its points.
 
-use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, Line, LwPolyline, Space};
+use cadcraft_engine::doc::{EntityKind, Handle, Line, LwPolyline, RawTag, Space, Unknown};
 use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
+use cadcraft_engine::pointmod::Frame;
 use cadcraft_engine::snap;
+use cadcraft_engine::{EnteredZ, Session};
 use serde_json::{Value, json};
 
 /// A line from 0,0,2 to 12,0,11.
@@ -64,6 +65,61 @@ fn align_puts_the_points_at_the_heights_given() {
     }
 }
 
+#[test]
+fn align_checks_the_transform_for_the_chosen_scale() {
+    let (mut s, h) = sloping();
+    let before = ends(&s);
+    let mut params = json!({ "handles": [h], "s1": [0, 0, 2], "d1": [1, 1, 0], "s2": [12, 0, 11], "d2": [1, 25, 18] });
+    s.execute("align", &params).unwrap_err();
+    assert_eq!(ends(&s), before);
+    s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+    s.script("ALIGN 0,0,2 1,1,0 12,0,11 1,25,18\n\n").unwrap();
+    assert!(s.prompt_text().contains("Scale objects"));
+    let _ = s.cmdline("No");
+    assert_eq!(ends(&s), before);
+    assert!(s.prompt_text().contains("second destination point"));
+    s.script("1,25,9\n\nNo\n").unwrap();
+    assert_ends(&s, [[1.0, 1.0, 0.0], [1.0, 13.0, 9.0]], "unscaled retry");
+
+    let (mut s, _) = sloping();
+    params["d2"] = json!([1, 25, 9]);
+    params["scale"] = json!(true);
+    s.execute("align", &params).unwrap_err();
+    assert_eq!(ends(&s), before);
+    params["scale"] = json!(false);
+    params["s2"] = json!([0.0001, 0, 11]);
+    s.execute("align", &params).unwrap();
+    assert_ends(&s, [[1.0, 1.0, 0.0], [1.0, 13.0, 9.0]], "unscaled JSON with a nearly upright source");
+}
+
+#[test]
+fn align_keeps_the_arity_of_lisp_command_points() {
+    for (command, point, z) in [("command", "(4 5)", 2.0), ("command-s", "(4 5 0)", 0.0), ("vl-cmdf", "(4 5 8)", 8.0)] {
+        let (mut s, h) = sloping();
+        s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+        let code = format!("({command} \"ALIGN\" '(0 0 2) '{point} \"\")");
+        s.execute("lisp", &json!({ "code": code })).unwrap();
+        assert_ends(&s, [[4.0, 5.0, z], [16.0, 5.0, z + 9.0]], command);
+    }
+}
+
+#[test]
+fn relative_align_uses_the_height_from_the_latest_lastpoint_write() {
+    for (cmd, params) in [("id", json!({ "at": [10, 20] })), ("dist", json!({ "p1": [10, 20], "p2": [30, 40] }))] {
+        let (mut s, h) = sloping();
+        s.cmdline("ID 10,20,5").unwrap();
+        s.execute(cmd, &params).unwrap();
+        s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+        s.script("ALIGN @10,0 24,25,8\n\n").unwrap();
+        assert_ends(&s, [[4.0, 5.0, 2.0], [16.0, 5.0, 11.0]], cmd);
+    }
+    let (mut s, h) = sloping();
+    s.cmdline("DIST 10,20,5 10,20,9").unwrap();
+    s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+    s.script("ALIGN @10,0 24,25,8\n\n").unwrap();
+    assert_ends(&s, [[4.0, 5.0, 5.0], [16.0, 5.0, 14.0]], "interactive DIST restores its first point");
+}
+
 /// A second pair that would tilt the objects is refused and nothing moves; at the command line
 /// another destination point can be given.
 #[test]
@@ -92,6 +148,22 @@ fn align_moves_a_polyline_facing_down_to_the_height() {
     s.execute("align", &json!({ "handles": [h.hex()], "s1": [0, 0, 2], "d1": [0, 0, 8] })).unwrap();
     let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
     assert!((p.elevation + 8.0).abs() < 1e-9, "{p:?}");
+}
+
+#[test]
+fn align_refuses_a_tilted_polyline_before_moving_the_line() {
+    let (mut s, h) = sloping();
+    let before = ends(&s);
+    let vertices = [Vec2::ZERO, Vec2::X].map(PolyVertex::new).to_vec();
+    let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 2.0, plinegen: false };
+    let tilted = s.add_entity(EntityKind::LwPolyline(pl)).unwrap();
+    s.doc_mut().unwrap().modify_entity(tilted, |e| e.common.extrusion = Vec3::new(0.0, 0.6, 0.8)).unwrap();
+    let mut params = json!({ "handles": [h, tilted.hex()], "s1": [0, 0, 2], "d1": [0, 0, 8] });
+    s.execute("align", &params).unwrap_err();
+    assert_eq!(ends(&s), before);
+    params["d1"] = json!([4, 5, 2]);
+    s.execute("align", &params).unwrap();
+    assert_ends(&s, [[4.0, 5.0, 2.0], [16.0, 5.0, 11.0]], "same height");
 }
 
 /// A point given without a height leaves the heights of its pair out: snapped ends at height 5
@@ -176,6 +248,60 @@ fn align_names_the_objects_that_keep_their_height() {
     let sp = s.execute("spline", &json!({ "fit": [[0, 0], [5, 5], [10, 0]] })).unwrap()["handle"].as_str().unwrap().to_string();
     let r = s.execute("align", &json!({ "handles": [h, sp], "s1": [0, 0, 0], "d1": [0, 0, 8] })).unwrap();
     assert_eq!(r["height_kept"], json!([sp]));
+}
+
+#[test]
+fn align_reports_ole_heights_that_cannot_be_scaled_or_shifted() {
+    let (mut s, h) = sloping();
+    let tags =
+        [(10, "30"), (20, "10"), (30, "4"), (11, "35"), (21, "5"), (31, "4")].map(|(code, value)| RawTag { code, value: value.into() }).to_vec();
+    let ole = s.add_entity(EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: Vec::new() })).unwrap();
+    let mut params = json!({ "handles": [h, ole.hex()], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [5, 0, 0], "d2": [10, 0, 0], "scale": true });
+    let scaled = s.execute("align", &params).unwrap();
+    assert_eq!(scaled["height_kept"], json!([ole.hex()]));
+    params = json!({ "handles": [h, ole.hex()], "s1": [0, 0, 0], "d1": [0, 0, 8] });
+    let raised = s.execute("align", &params).unwrap();
+    assert_eq!(raised["height_kept"], json!([ole.hex()]));
+    params["d1"] = json!([2, 0, 0]);
+    let plan_move = s.execute("align", &params).unwrap();
+    assert_eq!(plan_move["height_kept"], json!([]));
+}
+
+#[test]
+fn relative_offset_cannot_supply_an_unknown_snap_height() {
+    for (modifier, osnapz, elevation) in [("", false, 0.0), ("", false, 12.0), ("", true, 12.0), (" M2P", false, 12.0), (" TK", false, 12.0)] {
+        let (mut s, h) = sloping();
+        s.execute("mline", &json!({ "points": [[50, 50], [90, 50]] })).unwrap();
+        s.doc_mut().unwrap().header.set_f64("ELEVATION", elevation);
+        s.settings.osnapz = osnapz;
+        s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+        s.script(&format!("ALIGN 0,0,2 FROM{modifier}\n")).unwrap();
+        let hit = snap::osnap(s.doc().unwrap(), &Space::Model, Vec2::new(50.0, 50.2), 2.0, snap::mode::END, None, false).unwrap();
+        let p = hit.point;
+        let at = p + Vec2::new(20.0, 0.0);
+        s.input_snapped(hit).unwrap();
+        match modifier {
+            " M2P" => s.script(&format!("'ID 10,20,5\n{},{},{elevation}\n", p.x, p.y)).unwrap(),
+            " TK" => s.cmdline("").unwrap(),
+            _ => {}
+        }
+        s.script("@20,0,1\n\n").unwrap();
+        let numeric = elevation + 1.0;
+        let height = if osnapz { numeric } else { 2.0 };
+        assert_ends(&s, [[at.x, at.y, height], [at.x + 12.0, at.y, height + 9.0]], modifier);
+        assert!((s.last_point3().z - numeric).abs() < 1e-9, "numeric snap fallback");
+    }
+}
+
+#[test]
+fn align_accepts_a_tracking_frame_with_a_public_entered_z_literal() {
+    let (mut s, h) = sloping();
+    s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+    s.script("ALIGN 0,0,2\n").unwrap();
+    let z = EnteredZ { z: 8.0, given: true };
+    s.point_mods.push(Frame::Track { last: Some(Vec2::new(4.0, 5.0)), z });
+    s.script("\n\n").unwrap();
+    assert_ends(&s, [[4.0, 5.0, 8.0], [16.0, 5.0, 17.0]], "public tracking frame");
 }
 
 /// A snap to an object whose height is not known, a multiline, gives the pair none, also when it is

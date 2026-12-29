@@ -1,5 +1,5 @@
 use super::{EngineError, Input, Result, Session, Value, Vec2, Vec3, cmd, lisp, prompt, snap, units};
-use crate::EnteredZ;
+use crate::{EnteredZ, PointHeight};
 
 impl Session {
     /// Process one line typed at the command line (Enter pressed). Spaces separate inputs as in a
@@ -206,9 +206,9 @@ impl Session {
             {
                 let at = self.parse_typed_point3(tt, self.last_point3());
                 self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
-                self.point_z = at.map_or(EnteredZ::default(), |p| typed_z(tt, p.z, self.last_height()));
+                self.point_z = at.map_or(PointHeight::default(), |p| typed_z(tt, p.z, self.last_height()));
                 let r = self.input(Input::Point(v));
-                self.point_z = EnteredZ::default();
+                self.point_z = PointHeight::default();
                 self.point_typed = None;
                 return r;
             }
@@ -217,7 +217,7 @@ impl Session {
                 self.point_z = typed_z(tt, p.z, self.last_height());
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
-                self.point_z = EnteredZ::default();
+                self.point_z = PointHeight::default();
                 self.point_typed = None;
                 return r;
             }
@@ -252,27 +252,26 @@ impl Session {
             lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
             lisp::value::Value::Str(s) => self.typed_token(&s, false),
             other => match other.as_point() {
-                // A point from LISP is in the current UCS, as typed coordinates are, and a 3D
-                // point keeps its Z, as a typed `x,y,z` does.
-                Some([x, y, z]) => {
-                    let ucs = self.input_ucs();
-                    let xy = ucs.to_wcs(Vec2::new(x, y));
-                    // as_point fills in zero for a 2D list. Only a third number gives a height.
-                    self.point_z = if z.is_finite() {
-                        EnteredZ { z: ucs.to_wcs3(Vec3::new(x, y, z)).z, given: other.iter().nth(2).is_some() }
-                    } else {
-                        EnteredZ::default()
-                    };
-                    let r = self.input(Input::Point(xy));
-                    self.point_z = EnteredZ::default();
-                    r
-                }
+                Some(point) => self.input_lisp_point(point, other.iter().nth(2).is_some()),
                 None => {
                     self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
                     Ok(())
                 }
             },
         }
+    }
+
+    /// Feed a UCS point from a LISP list. `as_point` fills in zero for 2D lists, so the caller
+    /// checks arity on the original list.
+    pub(crate) fn input_lisp_point(&mut self, [x, y, z]: [f64; 3], has_z: bool) -> Result<()> {
+        let ucs = self.input_ucs();
+        let xy = ucs.to_wcs(Vec2::new(x, y));
+        let z = ucs.to_wcs3(Vec3::new(x, y, z)).z;
+        let height = if has_z && z.is_finite() { PointHeight::supplied(z) } else { PointHeight::default() };
+        let previous = std::mem::replace(&mut self.point_z, height);
+        let result = self.input(Input::Point(xy));
+        self.point_z = previous;
+        result
     }
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty
@@ -487,11 +486,13 @@ fn lisp_token_end(rest: &str) -> Option<Option<usize>> {
 
 /// The Z `z` a point typed as `text` was read with, `last` being LASTPOINT's. The point names it
 /// with a third number. A relative one has a height when LASTPOINT has one, or when it steps up
-/// or down itself.
-fn typed_z(text: &str, z: f64, last: EnteredZ) -> EnteredZ {
+/// or down from a base other than a snap with unknown height.
+fn typed_z(text: &str, z: f64, last: PointHeight) -> PointHeight {
     let relative = text.trim_start().trim_start_matches('*').trim_start().starts_with('@');
-    let given = if relative { last.given || z != last.z } else { z != 0.0 || text.splitn(3, ',').nth(2).is_some() };
-    EnteredZ { z, given }
+    let snap_fallback = relative && last.snap_fallback;
+    let given =
+        if relative { !snap_fallback && (last.entered.given || z != last.entered.z) } else { z != 0.0 || text.splitn(3, ',').nth(2).is_some() };
+    PointHeight { entered: EnteredZ { z, given }, snap_fallback }
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, bool_or, f64_req, point_req, point_value, points_param, targets};
 
 use crate::units::{format_angle, format_distance};
-use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
+use crate::{Accept, Input, Interactive, PointHeight, Prompt, Result, Session, Step};
 
 mod arcs;
 mod loops;
@@ -237,21 +237,21 @@ fn dist_text(s: &Session, dist: f64, d: Vec3) -> String {
 
 /// A point parameter with its Z: the third number when given, else the Z of what is drawn
 /// there ([`z_at`]).
-fn point3_req(s: &Session, cmd: &str, p: &Value, key: &str) -> Result<Vec3> {
+fn point3_req(s: &Session, cmd: &str, p: &Value, key: &str) -> Result<(Vec3, PointHeight)> {
     let q = point_req(cmd, p, key)?;
     let z = p.get(key).and_then(|v| v.get(2)).and_then(Value::as_f64).filter(|z| z.is_finite());
-    Ok(Vec3::new(q.x, q.y, z.unwrap_or_else(|| z_at(s, q))))
+    Ok((q.to3(z.unwrap_or_else(|| z_at(s, q))), z.map_or_else(PointHeight::default, PointHeight::supplied)))
 }
 
 fn run_dist(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = point3_req(s, "dist", p, "p1")?;
-    let b = point3_req(s, "dist", p, "p2")?;
+    let (a, height) = point3_req(s, "dist", p, "p1")?;
+    let (b, _) = point3_req(s, "dist", p, "p2")?;
     let d = b - a;
     if !d.len().is_finite() {
         return Err(bad("dist", "the distance is too large"));
     }
     s.distance = d.len();
-    s.last_point = a.xy();
+    s.set_last_point_with_height(a.xy(), height);
     // Top level: the world values, as ID's x, y, z are; `ucs` has what the message shows.
     let du = dist_delta(s, a, b);
     Ok(json!({
@@ -279,8 +279,8 @@ fn id_text(s: &Session, a: Vec3) -> String {
 }
 
 fn run_id(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = point3_req(s, "id", p, "at")?;
-    s.last_point = a.xy();
+    let (a, height) = point3_req(s, "id", p, "at")?;
+    s.set_last_point_with_height(a.xy(), height);
     let u = s.input_ucs().to_ucs3(a);
     Ok(json!({ "x": a.x, "y": a.y, "z": a.z, "ucs": [u.x, u.y, u.z], "message": id_text(s, a) }))
 }
@@ -952,6 +952,7 @@ mod count;
 #[derive(Default)]
 pub(super) struct DistM {
     first: Option<Vec2>,
+    first_height: PointHeight,
     first_source: Option<crate::snap::ViewportPoint>,
     /// Multiple points: the points so far, the first included.
     multi: Option<Vec<Vec2>>,
@@ -1110,6 +1111,7 @@ impl Interactive for DistM {
         match (self.first, i) {
             (None, Input::Point(p)) => {
                 self.first = Some(p);
+                self.first_height = s.point_z;
                 self.first_source = s.picked_viewport;
                 Ok(Step::Continue)
             }
@@ -1122,7 +1124,7 @@ impl Interactive for DistM {
                 let (a, b) = (Vec3::new(a.x, a.y, za), Vec3::new(b.x, b.y, zb));
                 if !(b - a).len().is_finite() {
                     // The first point stays LASTPOINT, as after a measurement.
-                    s.last_point = first;
+                    s.set_last_point_with_height(first, self.first_height);
                     return Err(bad("dist", "the distance is too large"));
                 }
                 let t = dist_text(s, (b - a).len(), dist_delta(s, a, b));
@@ -1131,7 +1133,7 @@ impl Interactive for DistM {
                 }
                 // As in AutoCAD, the second point doesn't become LASTPOINT: the first stays.
                 s.distance = (b - a).len();
-                s.last_point = first;
+                s.set_last_point_with_height(first, self.first_height);
                 Ok(Step::Done)
             }
             (Some(a), Input::Keyword(k)) if k == "Multiple points" => {
