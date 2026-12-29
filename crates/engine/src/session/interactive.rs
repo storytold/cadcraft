@@ -87,7 +87,17 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: id.to_string(), machine: guarded, before, started, selection_before, doc_uid: st.uid });
+        self.running = Some(Running {
+            id: id.to_string(),
+            machine: guarded,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing_id,
+            points_in: None,
+            mods_in: None,
+        });
         self.pending_window = None;
         self.point_mods.clear();
         self.feed(None)?;
@@ -405,12 +415,22 @@ impl Session {
                 let before = st.doc.clone();
                 let started = before.clone();
                 let selection_before = st.selection.clone();
-                let doc_uid = st.uid;
+                let (doc_uid, drawing) = (st.uid, st.shown_drawing_id);
                 if nested {
                     self.suspended = self.running.take();
-                    self.suspended_input = self.take_pending_input();
+                    self.suspended_input = self.take_pending_input(spec.id);
                 }
-                self.running = Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid });
+                self.running = Some(Running {
+                    id: spec.id.to_string(),
+                    machine,
+                    before,
+                    started,
+                    selection_before,
+                    doc_uid,
+                    drawing,
+                    points_in: None,
+                    mods_in: None,
+                });
                 self.pending_window = None;
                 // Some commands complete immediately (e.g. ERASE with a pickfirst selection).
                 self.feed(None)?;
@@ -753,7 +773,56 @@ impl Session {
         Ok(None)
     }
 
+    /// The coordinates a point given now is in.
+    fn points_in(&self) -> Option<crate::running::PointsIn> {
+        let st = self.state().ok()?;
+        Some((st.uid, st.shown_drawing_id, st.edit_space()))
+    }
+
+    /// Whether the running command has points from another space of the drawing shown: the layout
+    /// tab, MSPACE or PSPACE, or the Block Editor changed it while the command waited.
+    /// In a space that is gone, the command refuses its points itself.
+    pub(crate) fn points_left_behind(&self) -> bool {
+        let Some(run) = &self.running else { return false };
+        let waiting = self.point_mods.iter().any(|f| f.has_point()) || self.tracking.has_temporary();
+        let mut kept = run.points_in.iter().chain(run.mods_in.as_ref().filter(|_| waiting)).peekable();
+        if kept.peek().is_none() {
+            return false;
+        }
+        self.points_in().is_some_and(|now| self.doc().is_ok_and(|d| d.space(&now.2).is_some()) && kept.any(|was| now.0 == was.0 && now != *was))
+    }
+
+    /// A point modifier now keeps a point in the space shown for the running command.
+    pub(crate) fn note_modifier_space(&mut self) {
+        let mods_in = self.points_in();
+        if let Some(run) = &mut self.running {
+            run.mods_in = mods_in;
+        }
+    }
+
+    /// End the running command, whose points lie in another space ([`Self::points_left_behind`]).
+    pub(crate) fn end_left_behind(&mut self) -> Result<()> {
+        self.point_mods.clear();
+        self.echo("The space changed since the last point was given; the command ended.");
+        let nested = self.suspended.is_some();
+        let r = self.feed(Some(Input::Cancel));
+        self.lisp_paused_command_ended(nested);
+        r
+    }
+
     pub(crate) fn feed(&mut self, input: Option<Input>) -> Result<()> {
+        // A text being typed in place is kept: ending the command would lose it.
+        if input.as_ref().is_some_and(|i| *i != Input::Cancel)
+            && self.points_left_behind()
+            && self.editing_mtext().is_none()
+            && self.text_editor().is_none()
+        {
+            return self.end_left_behind();
+        }
+        let point = matches!(input, Some(Input::Point(_) | Input::Deferred(_)));
+        // An object selected before the command, or at its prompt (picked, or by a keyword such as
+        // All), lies in a space too.
+        let select = matches!(input, None | Some(Input::Pick(_) | Input::Text(_) | Input::Keyword(_)));
         let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
         let step = match input {
@@ -776,7 +845,9 @@ impl Session {
                         }
                         self.last_point_z = (*p, self.point_z);
                     }
-                    if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
+                    if self.suspended.is_none()
+                        && let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12)
+                    {
                         self.last_segment = Some((b, *p));
                     }
                     // A temporary tracking point (TT) serves one point.
@@ -791,6 +862,9 @@ impl Session {
             // A command starts with no modifiers pending.
             None => {
                 self.point_mods.clear();
+                if self.suspended.is_none() {
+                    self.tracking.release_temporary();
+                }
                 run.machine.begin(self)
             }
         };
@@ -802,6 +876,10 @@ impl Session {
         }
         match step {
             Ok(Step::Continue) => {
+                // A command that changes the space itself knows what its points mean there.
+                let taken = point || (select && run.machine.holds_object());
+                let held = (taken || run.points_in.is_some()) && run.machine.holds_point();
+                run.points_in = if held { self.points_in() } else { None };
                 self.running = Some(run);
                 Ok(())
             }
@@ -878,11 +956,34 @@ impl Session {
         // MSPACE/PSPACE run during the command (a program can run one) cleared the selection and
         // changed the space, so only objects in the space the drawing is in now come back; the
         // next command would otherwise take objects from another space as its selection.
-        if cancelled && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid) {
+        // The Block Editor's drawing and the one behind it share handles, so a selection of the one
+        // is not put back in the other.
+        let left = self.docs.iter().any(|d| d.uid == run.doc_uid && d.shown_drawing_id != run.drawing);
+        if cancelled
+            && !left
+            && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
+        {
             let space = st.edit_space();
             let mut kept = run.selection_before.clone();
             kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
             st.selection = kept;
+        }
+        // The Block Editor was opened or closed meanwhile: the drawing shown is not the one the
+        // command changed, and has its own Undo and Redo.
+        if cancelled && left {
+            self.pending_window = None;
+            if self.suspended.is_none()
+                && (host || !self.lisp_groups_undo())
+                && find_command(&run.id).is_some_and(|c| c.undoable)
+                && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
+            {
+                let label = find_command(&run.id).map_or("Command", |c| c.label).to_string();
+                st.push_host_undo(run.drawing, Snapshot { label, doc: run.before, selection: run.selection_before });
+            }
+            if host {
+                self.lisp_rebase();
+            }
+            return;
         }
         // A command outside undo that changed the drawing (UNDO, which swapped it for an earlier
         // one) records no undo step, as in `execute`.
@@ -976,17 +1077,23 @@ impl Session {
                 if let Some(mode) = &mut pending.select_mode {
                     mode.pts.clear();
                 }
-                pending.last_point = None;
             }
+            self.restore_last_point(&pending);
             self.point_mods = pending.point_mods;
             self.pending_window = pending.window;
             self.select_mode = pending.select_mode;
             self.select_single = pending.select_single;
-            // The points given to the transparent command are not what `@` is measured from.
-            if let Some((p, z)) = pending.last_point {
-                self.last_point = p;
-                self.last_point_z = z;
-            }
+        }
+    }
+
+    /// The points given to a transparent command are not what `@` is measured from after it, unless
+    /// it leaves the drawing or space they were given in.
+    fn restore_last_point(&mut self, pending: &PendingInput) {
+        if let Some((p, z)) = pending.last_point
+            && pending.space == self.pick_space()
+        {
+            self.last_point = p;
+            self.last_point_z = z;
         }
     }
 
@@ -1003,12 +1110,14 @@ impl Session {
         self.suspended_input.point_mods.len() + self.point_mods.len()
     }
 
-    /// Take what is pending at the prompt, for a transparent command to run inside it.
-    fn take_pending_input(&mut self) -> PendingInput {
+    /// Take what is pending at the prompt, for the transparent command `id` to run inside it.
+    fn take_pending_input(&mut self, id: &str) -> PendingInput {
+        // ID and DIST leave a point for `@`; what is already pending still comes first.
+        let sets_last_point = matches!(id, "id" | "dist");
         let has_points = self.pending_window.is_some() || self.select_mode.is_some() || self.point_mods.iter().any(|f| f.has_point());
         PendingInput {
             space: self.pick_space(),
-            last_point: has_points.then_some((self.last_point, self.last_point_z)),
+            last_point: (has_points || !sets_last_point).then_some((self.last_point, self.last_point_z)),
             point_mods: std::mem::take(&mut self.point_mods),
             window: self.pending_window.take(),
             select_mode: self.select_mode.take(),
@@ -1036,7 +1145,8 @@ impl Session {
                     self.finish(nested, true);
                 }
                 self.running = self.suspended.take();
-                self.suspended_input = PendingInput::default();
+                let pending = std::mem::take(&mut self.suspended_input);
+                self.restore_last_point(&pending);
             }
             let _ = self.feed(Some(Input::Cancel));
         } else {
@@ -1054,6 +1164,12 @@ impl Session {
     /// The text the running command edits in place ([`Interactive::text_editor`]).
     pub fn text_editor(&self) -> Option<crate::TextEditor> {
         self.running.as_ref().and_then(|r| r.machine.text_editor())
+    }
+
+    /// The settings dialog the running command waits on ([`Interactive::settings_dialog`]): the
+    /// UI shows it, and answers Enter when it closes.
+    pub fn settings_dialog(&self) -> Option<&'static str> {
+        self.running.as_ref().and_then(|r| r.machine.settings_dialog())
     }
 
     /// The attribute values the running command asks for in the Edit Attributes dialog
@@ -1159,6 +1275,7 @@ impl Session {
         let mut common = self.current_common();
         let (kinds, mut out) = match (self.lisp_preview(cursor), &self.running) {
             (Some(k), _) => (k, Vec::new()),
+            (None, Some(_)) if self.points_left_behind() => (Vec::new(), Vec::new()),
             (None, Some(r)) => (r.machine.preview(self, cursor), r.machine.preview_objects(self, cursor)),
             (None, None) => (Vec::new(), Vec::new()),
         };
@@ -1213,7 +1330,7 @@ impl Session {
     /// What the running command will change wherever the cursor is, with each part's properties
     /// ([`Interactive::highlight_all`]: TRIM's Fence and Crossing). `None`: nothing of the kind.
     pub fn highlight_all(&self, cursor: Vec2) -> Option<Vec<Entity>> {
-        let parts = self.running.as_ref()?.machine.highlight_all(self, cursor)?;
+        let parts = self.running.as_ref().filter(|_| !self.points_left_behind())?.machine.highlight_all(self, cursor)?;
         let d = self.doc().ok()?;
         Some(parts.into_iter().filter_map(|(h, k)| Some(Entity { handle: h, common: d.entity(h)?.common.clone(), kind: k })).collect())
     }
@@ -1225,10 +1342,55 @@ impl Session {
         [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.display_only(self))
     }
 
+    /// The drawing the drawing area shows: the one being edited, unless the running command shows
+    /// another in its place ([`Interactive::shown_doc`]), also while a transparent command
+    /// interrupts it.
+    pub fn shown_doc(&self) -> Result<Arc<Drawing>> {
+        match [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.shown_doc(self)) {
+            Some(d) => Ok(d),
+            None => Ok(self.state()?.doc.clone()),
+        }
+    }
+
+    /// The state of LAYWALK while it runs, for its window; `None` also while a transparent
+    /// command interrupts it.
+    pub fn layer_walk(&self) -> Option<crate::LayerWalk> {
+        self.running.as_ref()?.machine.layer_walk(self)
+    }
+
+    /// Show `chosen` (lower-case layer names) and the `held` layers in the running LAYWALK.
+    pub fn set_layer_walk(&mut self, chosen: Option<std::collections::HashSet<String>>, held: std::collections::HashSet<String>) {
+        if let Some(mut r) = self.running.take() {
+            r.machine.set_layer_walk(self, chosen, held);
+            self.running = Some(r);
+        }
+    }
+
+    /// Tell the waiting commands, the running one and the one a transparent command interrupts, that
+    /// a program's edit changed the drawing ([`Interactive::doc_edited`]).
+    /// `uid` is the drawing that was edited: only the commands of the drawing on show hear of it.
+    pub(super) fn notify_doc_edited(&mut self, uid: u64) {
+        if !self.state().is_ok_and(|st| st.uid == uid) {
+            return;
+        }
+        if let Some(mut r) = self.running.take() {
+            if r.doc_uid == uid {
+                r.machine.doc_edited(self);
+            }
+            self.running = Some(r);
+        }
+        if let Some(mut r) = self.suspended.take() {
+            if r.doc_uid == uid {
+                r.machine.doc_edited(self);
+            }
+            self.suspended = Some(r);
+        }
+    }
+
     /// The active command's preview as a transform of existing objects (see
     /// [`Interactive::drag`]), with its extra rubber-band geometry as entities.
     pub fn drag(&self, cursor: Vec2) -> Option<(Drag, Vec<Entity>)> {
-        let r = self.running.as_ref()?;
+        let r = self.running.as_ref().filter(|_| !self.points_left_behind())?;
         let d = r.machine.drag(self, cursor)?;
         let common = self.current_common();
         let extra = d.extra.iter().map(|k| Entity { handle: Handle(0), common: common.clone(), kind: k.clone() }).collect();

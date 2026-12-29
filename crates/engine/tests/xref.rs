@@ -608,6 +608,34 @@ fn bind_keeps_the_xdata_of_the_xrefs_linetypes_and_styles() {
     }
 }
 
+/// LAYERP leaves the layers of a newly attached xref alone when one detached, or merged into the
+/// host's layers by Bind, had the same name.
+#[test]
+fn layerp_leaves_the_layers_of_an_xref_attached_again_alone() {
+    hooks();
+    let dir = folder("layerp-again");
+    save(&site(), &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    let mut with_walls = host_with(&[("site.dxf", false)]);
+    with_walls.layers.push(Layer { name: "Walls".into(), ..Layer::default() });
+    save(&with_walls, &host);
+    for option in [json!({ "option": "detach", "names": "site" }), json!({ "option": "bind", "names": "site", "insert": true })] {
+        let mut s = Session::new();
+        open(&mut s, &host);
+        s.execute("layer.set", &json!({ "name": "site|Walls", "on": false })).unwrap();
+        s.execute("layer.set", &json!({ "name": "site|Walls", "on": true })).unwrap();
+        s.execute("-xref", &option).unwrap();
+        assert!(s.doc().unwrap().layer("site|Walls").is_none(), "{option}");
+        if s.doc().unwrap().block("site").is_some() {
+            s.execute("rename", &json!({ "table": "block", "from": "site", "to": "bound" })).unwrap();
+        }
+        s.execute("xattach", &json!({ "path": dir.join("site.dxf").to_string_lossy(), "at": [0, 0] })).unwrap();
+        assert!(s.doc().unwrap().layer("site|Walls").unwrap().on);
+        let _ = s.execute("layerp", &json!({}));
+        assert!(s.doc().unwrap().layer("site|Walls").unwrap().on, "{option}");
+    }
+}
+
 /// Detach forgets what the host's file has for the xref's symbols: another file attached under the
 /// same name doesn't get it, in Bind either. Another xref keeps its own, and undo brings it back.
 #[test]
