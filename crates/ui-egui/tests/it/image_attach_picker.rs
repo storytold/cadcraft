@@ -212,7 +212,7 @@ fn an_image_dropped_on_a_drawing_is_attached_where_it_is_placed() {
     let app = h.state_mut();
     let prompt = app.session.prompt_text();
     assert!(prompt.contains("Specify insertion point"), "{prompt}");
-    assert!(app.status.as_ref().is_some_and(|(msg, _)| msg.contains("first image")), "{:?}", app.status);
+    assert!(app.status.as_ref().is_some_and(|(msg, _)| msg.contains("Only site.PNG")), "{:?}", app.status);
     app.cmdline("2,3");
     assert!(app.session.prompt_text().contains("scale factor"));
     app.cmdline("8");
@@ -264,4 +264,59 @@ fn a_drop_on_start_or_a_non_image_uses_open() {
         assert!(app.opening.busy() || app.take_open_error().is_some(), "{name}: expected an ordinary open");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_image_dropped_with_other_files_goes_alone() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-drop-mixed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |name: &str| dir.join(name);
+    for name in ["site.png", "plan.pdf", "other.dxf"] {
+        std::fs::write(file(name), png()).unwrap();
+    }
+    for names in [["site.png", "plan.pdf"], ["plan.pdf", "site.png"], ["site.png", "other.dxf"], ["other.dxf", "site.png"]] {
+        let mut h = drop_harness(app(None).0);
+        h.run_steps(3);
+        drop_files(&mut h, &names.map(file).each_ref().map(|p| p.as_path()));
+        let app = h.state();
+        assert!(app.session.prompt_text().contains("Specify insertion point"), "{names:?}: {:?}", app.session.log);
+        assert!(app.ui.dialog.is_none() && !app.opening.busy(), "{names:?}: nothing else starts");
+        assert!(app.status.as_ref().is_some_and(|(msg, _)| msg.contains("Only site.png")), "{names:?}: {:?}", app.status);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The reason an image is refused stays: the status does not claim that it was the one taken.
+#[cfg(unix)]
+#[test]
+fn a_dropped_image_whose_name_a_drawing_cannot_keep_is_refused() {
+    let mut h = drop_harness(app(None).0);
+    h.run_steps(3);
+    drop_files(&mut h, &["sub\\photo.png", "good.png"].map(std::path::Path::new));
+    let app = h.state();
+    assert!(app.session.running.is_none(), "{:?}", app.session.log);
+    assert!(app.status.as_ref().is_some_and(|(why, _)| why.contains("file name")), "{:?}", app.status);
+}
+
+#[test]
+fn a_dropped_image_waits_for_the_text_editor_and_for_the_updater() {
+    let mut typing = app(None).0;
+    typing.start("mtext");
+    for corner in [(0.0, 0.0), (5.0, 5.0)] {
+        typing.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(corner.0, corner.1))).unwrap();
+    }
+    assert!(typing.session.editing_mtext().is_some(), "MTEXT asks for its text in the editor");
+    let mut notice = app(None).0;
+    notice.disable_updates();
+    menus::activate(&mut notice, "ui.updates.check");
+    assert!(notice.framework_dialogs.shows_modal(), "the updater's notice is up");
+    for (what, app) in [("the text editor", typing), ("the updater", notice)] {
+        let mut h = drop_harness(app);
+        h.run_steps(3);
+        let before = h.state().session.prompt_text();
+        drop_files(&mut h, &[std::path::Path::new("site.png")]);
+        let app = h.state();
+        assert_eq!(app.session.prompt_text(), before, "{what}: the running command stays");
+        assert!(app.status.as_ref().is_some_and(|(msg, _)| msg.contains("not attached")), "{what}: {:?}", app.status);
+    }
 }

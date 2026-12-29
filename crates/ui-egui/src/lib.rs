@@ -1161,9 +1161,10 @@ impl CadApp {
     }
 
     /// On a drawing, images start IMAGEATTACH and PDFs open Import PDF. On the Start page
-    /// and for other file types, use [`Self::open_path`].
+    /// and for other file types, use [`Self::open_path`]. `others`: more files came in the same drop
+    /// and are left out, which the status says once an image starts.
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_dropped(&mut self, ctx: &egui::Context, path: &Path) {
+    fn open_dropped(&mut self, ctx: &egui::Context, path: &Path, others: bool) {
         let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
         let image = xrefs::is_image_file(path);
         if !(pdf || image) || self.session.docs.is_empty() || self.ui.start_tab {
@@ -1173,17 +1174,29 @@ impl CadApp {
         let Some(text) = path.to_str() else { return self.open_path(path) };
         // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
         // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
-        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some();
-        if busy || canvas::command_dialog_up(self) {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some() || canvas::command_dialog_up(self);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        // IMAGEATTACH prompts on the drawing: it also waits for the updater's dialogs and for text being edited there.
+        if image && (busy || self.framework_dialogs.shows_modal() || mtext_editor::editing(self).is_some()) {
+            return self.set_status(tf!("{name} was not attached: close the open window or text editor first.", name = name));
+        }
+        if busy {
             return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
         }
         if image {
+            // As for any other command started: a paste still waiting for the clipboard is dropped.
+            if !self.paste.running {
+                self.paste.cancel();
+            }
             let was_prompting = self.session.prompting();
-            if let Err(why) = xrefs::attach_image(self, text, was_prompting) {
-                self.set_status(why);
-            } else {
-                ctx.memory_mut(|m| m.request_focus(framework::drawing_id()));
+            match xrefs::attach_image(self, text, was_prompting) {
+                Err(why) => self.set_status(why),
+                Ok(()) => {
+                    ctx.memory_mut(|m| m.request_focus(framework::drawing_id()));
+                    if others {
+                        self.set_status(tf!("Only {name} is being attached. Drop the other files one at a time.", name = name));
+                    }
+                }
             }
         } else {
             exchange::import_pdf_window(self, text.to_string());
@@ -1761,19 +1774,16 @@ impl CadApp {
         {
             let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
             let on_drawing = !self.session.docs.is_empty() && !self.ui.start_tab;
-            let mut saw_image = false;
-            for file in dropped {
-                let path = file.path();
-                if on_drawing && xrefs::is_image_file(path) {
-                    if saw_image {
-                        self.set_status(tl!("Only the first image was selected. Drop the others one at a time."));
-                        continue;
-                    }
-                    saw_image = true;
-                }
-                if !path.as_os_str().is_empty() {
-                    self.open_dropped(ctx, path);
-                }
+            let mut paths: Vec<&Path> = dropped.iter().map(|file| file.path()).filter(|path| !path.as_os_str().is_empty()).collect();
+            // An image asks for its place on this drawing. Another file of the drop would end those
+            // prompts, cover them with a window or show another drawing, so the first image goes alone.
+            let image = paths.iter().copied().find(|path| on_drawing && xrefs::is_image_file(path));
+            let others = image.is_some() && paths.len() > 1;
+            if let Some(image) = image {
+                paths = vec![image];
+            }
+            for path in paths {
+                self.open_dropped(ctx, path, others);
             }
         }
         if !self.synthetic.is_empty() {
