@@ -145,15 +145,15 @@ pub(crate) fn block_renames_of(
             // same up to there share one search.
             let base = format!("{}{mark}", &prefix[..prefix.floor_char_boundary(MAX_BASE)]);
             let cursor = next.entry(base.to_ascii_uppercase()).or_insert(from);
-            match (*cursor..=1_000_000)
-                .map(|i| (i, format!("{base}{i}")))
-                .find(|(_, n)| !taken.contains(&n.to_ascii_uppercase()) && !avoid.contains(&n.to_ascii_uppercase()))
-            {
-                Some((i, n)) => {
-                    *cursor = i + 1;
-                    n
+            // No last number: only finitely many names are occupied or reserved, so a free one
+            // comes up, and a needed definition is never left out for want of a name.
+            loop {
+                let candidate = format!("{base}{cursor}");
+                *cursor += 1;
+                let folded = candidate.to_ascii_uppercase();
+                if !taken.contains(&folded) && !avoid.contains(&folded) {
+                    break candidate;
                 }
-                None => continue,
             }
         } else {
             continue;
@@ -560,6 +560,28 @@ mod tests {
         let mut all: HashSet<String> =
             d.blocks.keys().chain(["M8", "TAG", "TAG_2"].map(String::from).iter()).map(|n| n.to_ascii_uppercase()).collect();
         assert!(given.iter().all(|n| all.insert(n.to_ascii_uppercase())), "{given:?}");
+    }
+
+    /// Names that are only referenced, however many of the numbers they use up, never cost a
+    /// needed block its definition.
+    #[test]
+    fn a_second_spelling_is_named_past_a_million_referenced_numbers() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray, ReplacedItem};
+
+        let replaced = (2..=1_000_000).map(|i| ReplacedItem { i, j: 0, level: 0, block: format!("TAG_{i}") }).collect();
+        let kind = ArrayKind::Rect(RectArray { cols: 1, rows: 1, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 });
+        let mut array = Block::new("*U1");
+        array.array = Some(ArrayParams { source: "TAG".into(), kind, levels: 1, level_spacing: 0.0, replaced, editing: None });
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert(array.name.clone(), Arc::new(array));
+        let mut src = Drawing::new_imperial();
+        for name in ["TAG", "tag"] {
+            src.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        let renames = block_renames(&d, &src, None);
+        let to = renames.get("tag").expect("the second spelling still gets a name");
+        assert_ne!(to.to_ascii_uppercase(), "TAG");
+        assert!(!reserved_names(&d, &src, &[]).contains(&to.to_ascii_uppercase()), "{to} is referenced");
     }
 
     /// A generated-name block from the other file colliding with ours is renamed
