@@ -865,6 +865,16 @@ pub(crate) fn named_expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, na
 /// [`expr_field`], also committing a field the user emptied (as `""`), for a caller that refuses
 /// that entry and says why rather than quietly putting the value back.
 pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
+    left_with(ui, id, value, label).map(|t| t.trim().to_string()).filter(|t| t != value)
+}
+
+/// [`expr_commit`] for words rather than a number: the spaces around them belong to them.
+pub(crate) fn text_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
+    left_with(ui, id, value, label).filter(|t| t != value)
+}
+
+/// The text of a field in the frame it is left, whether or not it was changed.
+fn left_with(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
     let typed = ui.data(|d| d.get_temp::<String>(id));
     let was_typed = typed.is_some();
     let mut buf = typed.unwrap_or_else(|| value.to_string());
@@ -880,7 +890,7 @@ pub fn expr_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<e
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
-    (resp.lost_focus() && buf.trim() != value).then(|| buf.trim().to_string())
+    resp.lost_focus().then_some(buf)
 }
 
 /// The same editor, with its buffer owned by a longer-lived draft rather than the widget.
