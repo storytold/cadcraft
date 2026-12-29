@@ -438,6 +438,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // keeps even when the command then fails): no object may end up with more xdata than a
     // file holds for one.
     let xd = p.get("xdata").filter(|v| !v.is_null()).map(super::xdata::xdata_from_json).transpose().map_err(|m| bad("properties.set", m))?;
+    let link = p.get("hyperlink").filter(|v| !v.is_null()).map(LinkEdit::from_json).transpose().map_err(|m| bad("properties.set", m))?;
     if let Some(changes) = &xd {
         for h in &hs {
             let Some(e) = d.entity(*h) else { continue };
@@ -483,20 +484,18 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     format!("{}: the frozen layers a hatch is traced without are kept by CADCraft and can't be set as raw data", h.hex()),
                 ));
             }
+            // The link is in the xdata too: what counts is the size with both changes made.
+            if let Some(link) = &link {
+                link.apply(&mut after).map_err(|m| bad("properties.set", format!("{}: {m}", h.hex())))?;
+            }
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
         }
-    }
-    let link = p.get("hyperlink").filter(|v| !v.is_null()).map(LinkEdit::from_json).transpose().map_err(|m| bad("properties.set", m))?;
-    if let Some(link) = &link {
+    } else if let Some(link) = &link {
         for h in &hs {
             let Some(e) = d.entity(*h) else { continue };
-            let mut after = e.common.xdata.clone();
-            if let Some(changes) = &xd {
-                super::xdata::apply(&mut after, changes);
-            }
-            link.apply(&mut after).map_err(|m| bad("properties.set", format!("{}: {m}", h.hex())))?;
+            link.apply(&mut e.common.xdata.clone()).map_err(|m| bad("properties.set", format!("{}: {m}", h.hex())))?;
         }
     }
     // A multileader's landing length; zero is no landing (#3134).

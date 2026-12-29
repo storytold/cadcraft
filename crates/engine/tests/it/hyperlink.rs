@@ -44,7 +44,7 @@ fn what_is_not_given_stays() {
     set(&mut s, json!({ "handles": [h[0]], "description": null, "location": "" }));
     assert_eq!(link(&s, &h[0]), to("https://example.com/b", "", ""));
     // To a place in this drawing and back: the place was no place on the page.
-    set(&mut s, json!({ "handles": [h[0]], "url": "#Layout1" }));
+    set(&mut s, json!({ "handles": [h[0]], "url": "#Layout1", "location": "" }));
     assert_eq!(link(&s, &h[0]), to("", "", "Layout1"));
     set(&mut s, json!({ "handles": [h[0]], "url": "https://example.com/c" }));
     assert_eq!(link(&s, &h[0]), to("https://example.com/c", "", ""));
@@ -55,6 +55,29 @@ fn what_is_not_given_stays() {
     assert_eq!((link(&s, &h[0]), link(&s, &h[1])), (None, None));
     s.undo().unwrap();
     assert!(link(&s, &h[0]).is_some() && link(&s, &h[1]).is_some(), "one undo step");
+}
+
+/// The link and other extended data share one limit: a link taken away makes room in the same call,
+/// and one that is added counts.
+#[test]
+fn a_link_and_other_data_are_counted_together() {
+    let (mut s, h) = lines(1);
+    let groups = |s: &Session| s.doc().unwrap().entity(Handle::parse_hex(&h[0]).unwrap()).unwrap().common.xdata.len();
+    let url = "https://example.com/a";
+    set(&mut s, json!({ "handles": h, "url": url }));
+    let room = cadcraft_engine::doc::MAX_XDATA_GROUPS - groups(&s);
+    let fill: Vec<Value> = (1..room).map(|_| json!([1000, "x"])).collect();
+    let mut change = |p: Value| {
+        let mut p = p;
+        p["handles"] = json!(h);
+        s.execute("properties.set", &p).map(|_| groups(&s))
+    };
+    let full = change(json!({ "xdata": { "FILL": fill } })).unwrap();
+    assert_eq!(full, cadcraft_engine::doc::MAX_XDATA_GROUPS);
+    let more = json!({ "MORE": [[1000, "x"]] });
+    assert!(change(json!({ "xdata": more })).is_err());
+    assert!(change(json!({ "xdata": more, "hyperlink": "" })).unwrap() <= full);
+    assert!(change(json!({ "xdata": { "LAST": [[1000, "x"]] }, "hyperlink": url })).is_err());
 }
 
 /// A call that changes nothing, one that only asks and a refused one leave no undo step.
