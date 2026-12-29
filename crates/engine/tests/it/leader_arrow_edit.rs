@@ -1,0 +1,64 @@
+//! A leader's arrowhead is edited as a dimension's is: on or off and its size in Properties, the size
+//! kept as an override of the leader's dimension style.
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{EntityKind, Handle, Leader};
+use serde_json::{Value, json};
+
+/// A drawing with one leader, and its handle.
+fn with_leader() -> (Session, String) {
+    let mut s = Session::new();
+    s.execute("leader", &json!({ "points": [[0, 0], [40, 40], [45, 40]] })).unwrap();
+    let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Leader(_))).unwrap().handle.hex();
+    (s, h)
+}
+
+fn leader(s: &Session, h: &str) -> Leader {
+    match &s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).unwrap().kind {
+        EntityKind::Leader(l) => l.clone(),
+        other => panic!("not a leader: {other:?}"),
+    }
+}
+
+/// The arrowhead size a leader draws with.
+fn size(s: &Session, h: &str) -> f64 {
+    let l = leader(s, h);
+    s.doc().unwrap().dim_style(&l.style).unwrap().with_overrides(&l.overrides).arrow_size
+}
+
+/// The `properties.describe` row for `key`.
+fn row(s: &mut Session, h: &str, key: &str) -> Value {
+    let d = s.execute("properties.describe", &json!({ "handles": [h] })).unwrap();
+    let groups = d["groups"].as_array().unwrap();
+    groups.iter().flat_map(|g| g["rows"].as_array().unwrap()).find(|r| r["key"] == key).unwrap_or_else(|| panic!("no {key} row: {d}")).clone()
+}
+
+#[test]
+fn properties_show_and_set_a_leaders_arrow() {
+    let (mut s, h) = with_leader();
+    let styled = size(&s, &h);
+    let before = row(&mut s, &h, "arrowSize");
+    assert_eq!((&before["value"], &before["overridden"]), (&json!(styled), &Value::Null), "the style's size: {before}");
+    assert_eq!(row(&mut s, &h, "arrow")["value"], true);
+
+    let r = s.execute("properties.set", &json!({ "handles": [h], "arrow": false, "arrowSize": styled * 3.0, "textHeight": 9 })).unwrap();
+    assert_eq!((&r["changed"], &r["ignored"]), (&json!(1), &json!(["textHeight"])), "a leader has no text: {r}");
+    assert!(!leader(&s, &h).arrow);
+    assert_eq!(size(&s, &h), styled * 3.0);
+    assert_eq!(row(&mut s, &h, "arrow")["value"], false);
+    let after = row(&mut s, &h, "arrowSize");
+    assert_eq!((&after["value"], &after["overridden"]), (&json!(styled * 3.0), &json!(true)), "{after}");
+
+    // Both are kept by a save.
+    let bytes = cadcraft_io::write(s.doc().unwrap(), "out.dxf").unwrap();
+    let back = cadcraft_io::read(&bytes, "out.dxf").unwrap();
+    let l = back.model.iter().find_map(|e| if let EntityKind::Leader(l) = &e.kind { Some(l.clone()) } else { None }).unwrap();
+    assert!(!l.arrow);
+    assert_eq!(back.dim_style(&l.style).unwrap().with_overrides(&l.overrides).arrow_size, styled * 3.0);
+
+    // The palette's "Use the style's value" goes back to the style.
+    s.execute("properties.set", &json!({ "handles": [h], "clear": ["arrowSize"] })).unwrap();
+    assert_eq!(size(&s, &h), styled);
+    // A size that can't be drawn is refused and changes nothing.
+    assert!(s.execute("properties.set", &json!({ "handles": [h], "arrowSize": -1 })).is_err());
+    assert_eq!(size(&s, &h), styled);
+}

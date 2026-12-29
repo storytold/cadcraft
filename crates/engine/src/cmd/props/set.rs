@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Line, Lineweight, MText,
-    Polyline3d, Text, Transparency, VAlign, Viewport,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Leader, Line, Lineweight,
+    MText, Polyline3d, Text, Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
@@ -220,11 +220,17 @@ fn shift(t: &mut Text, d: Vec2) {
 /// Set a per-dimension override, replacing the same variable under another spelling (a DIM*
 /// name read from a file).
 fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value) {
-    dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(field));
     if field == "textInside" {
         crate::cmd::annotate::forget_text_inside(dm);
     }
-    dm.overrides.insert(field.to_string(), v);
+    replace_override(&mut dm.overrides, field, v);
+}
+
+/// Set style field `field` in a dimension's or leader's own overrides `o`, in place of the same
+/// variable under any spelling.
+pub(super) fn replace_override(o: &mut serde_json::Map<String, Value>, field: &str, v: Value) {
+    o.retain(|k, _| DimStyle::field_name(k) != Some(field));
+    o.insert(field.to_string(), v);
 }
 
 /// A `properties.set` call, checked before any object changes: the values every object takes,
@@ -602,6 +608,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Polyline3d(pl) => polyline3d(pl, &c, took),
                 EntityKind::Insert(i) => insert(i, &c, took),
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
+                EntityKind::Leader(l) => leader(l, &c, took),
                 EntityKind::Hatch(ha) => hatch(ha, &c, took),
                 EntityKind::Viewport(v) => viewport(v, &c, took),
                 EntityKind::Image(i) => image(i, &c, took),
@@ -1172,6 +1179,31 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
     // The geometry block read from a file no longer matches: draw and save it anew.
     if *dm != before {
         dm.block = None;
+    }
+}
+
+/// A leader's arrowhead, on or off, and its size as an override of the leader's dimension style.
+fn leader<'c>(l: &mut Leader, c: &'c Call<'_>, used: &mut Used<'c>) {
+    if let Some(arrow) = c.p.get("arrow").and_then(Value::as_bool) {
+        l.arrow = arrow;
+        used.insert("arrow");
+    }
+    // Overrides: clear first, then set, as on a dimension.
+    if c.p.get("clearOverrides").and_then(Value::as_bool) == Some(true) {
+        l.overrides.clear();
+        used.insert("clearOverrides");
+    }
+    if let Some(names) = c.p.get("clear").and_then(Value::as_array) {
+        for f in names.iter().filter_map(Value::as_str).filter_map(DimStyle::field_name) {
+            l.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+        }
+        used.insert("clear");
+    }
+    for ((field, v), key) in c.dim_vars.fields.iter().zip(&c.dim_vars.keys) {
+        if *field == "arrowSize" {
+            replace_override(&mut l.overrides, field, v.clone());
+            used.insert(key);
+        }
     }
 }
 
