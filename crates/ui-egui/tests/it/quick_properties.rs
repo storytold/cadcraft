@@ -229,6 +229,13 @@ fn a_text_keeps_the_spaces_around_it() {
         h.key_press(Key::Enter);
         h.run_steps(3);
         assert_eq!(value(&h, i), if i == 2 { "" } else { "  B " }, "{label} {i}");
+        // Spaces alone are blank too.
+        if i != 2 {
+            type_over(&mut h, label, "   ");
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+            assert_eq!(value(&h, i), "  B ", "{label} {i}");
+        }
     }
 }
 
