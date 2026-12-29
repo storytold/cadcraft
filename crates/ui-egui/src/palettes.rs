@@ -15,6 +15,8 @@ mod described;
 mod layer_menu_tests;
 /// The hatch pattern picker.
 pub mod patterns;
+/// The rows of one 3D polyline.
+mod polyline3d;
 /// The QuickCalc palette.
 pub mod quickcalc;
 
@@ -679,9 +681,62 @@ fn read_only_value_box(ui: &mut egui::Ui, text: &str, name: &str) -> egui::Respo
     response
 }
 
-/// An editable numeric/text field that commits on Enter or focus loss.
+/// The Properties field being typed into, and the objects its rows were drawn for.
+#[derive(Clone)]
+struct Typing {
+    field: egui::Id,
+    objects: Vec<cadcraft_engine::doc::Handle>,
+    /// The drawing's revision then.
+    revision: u64,
+}
+
+/// Where a field says, each frame it has the keyboard, that it has it.
+fn typing_field() -> egui::Id {
+    egui::Id::unique("properties-typing-field")
+}
+
+/// Every Properties field calls this while it has the keyboard, so that the palette keeps its row
+/// until the typed text is applied ([`objects_shown`]).
+fn note_typing(ui: &egui::Ui, field: egui::Id) {
+    ui.data_mut(|d| d.insert_temp(typing_field(), field));
+}
+
+/// The objects whose rows the palette draws this frame: the selected ones. A field applies its text in
+/// the frame it loses the keyboard, but the click that takes the keyboard away can also pick another
+/// object before the palette is drawn. The rows then stay on the objects the text was typed for one
+/// more frame, or their field would be gone, and the text with it (#4994). Not after Esc, which
+/// drops the text, nor when the drawing changed as well: after an undo the text would edit the
+/// drawing again and empty Redo.
+fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc::Handle>, revision: u64) -> Vec<cadcraft_engine::doc::Handle> {
+    let typing = ui.data_mut(|d| {
+        d.remove::<egui::Id>(typing_field());
+        let typing = d.get_temp::<Typing>(id);
+        d.remove::<Typing>(id);
+        typing
+    });
+    let Some(typing) = typing else { return selected };
+    if typing.objects == selected {
+        // In a window without the focus a field doesn't say it has the keyboard, but keeps its text.
+        if ui.memory(|m| m.has_focus(typing.field)) {
+            note_typing(ui, typing.field);
+        }
+        return selected;
+    }
+    if typing.revision != revision || crate::framework::escape_pressed(ui.ctx()) {
+        return selected;
+    }
+    ui.memory_mut(|m| m.surrender_focus(typing.field));
+    ui.ctx().request_repaint();
+    typing.objects
+}
+
+/// An editable numeric/text field that commits on Enter or focus loss. Typed text is kept while the
+/// field has the keyboard; until something is typed the field follows the drawing, or leaving it
+/// would write back a value an undo had changed.
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
+    let typed = ui.data(|d| d.get_temp::<String>(id));
+    let was_typed = typed.is_some();
+    let mut buf = typed.unwrap_or_else(|| value.clone());
     let w = ui.available_width() - 10.0;
     let te = id.with("te");
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
@@ -689,7 +744,10 @@ fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> 
     // Keyboard focus from memory: `Response::has_focus` is false while the window itself is
     // unfocused, which dropped the typed text every frame.
     if ui.memory(|m| m.has_focus(te)) {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        note_typing(ui, te);
+        if was_typed || resp.changed() {
+            ui.data_mut(|d| d.insert_temp(id, buf.clone()));
+        }
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
@@ -733,6 +791,7 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
     // Keyboard focus from memory, as in `edit_field`.
     if ui.memory(|m| m.has_focus(te)) {
+        note_typing(ui, te);
         ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf.clone() }));
     } else {
         ui.data_mut(|d| d.remove::<PendingAttr>(id));
@@ -768,6 +827,7 @@ fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: u64, s
     let mut buf = pending.map_or_else(|| shown.to_string(), |p| p.text);
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
     if ui.memory(|m| m.has_focus(te)) {
+        note_typing(ui, te);
         ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf.clone() }));
     } else {
         ui.data_mut(|d| d.remove::<PendingMulti>(id));
@@ -873,6 +933,16 @@ fn pick_menu_response(ui: &mut egui::Ui, current: &str, items: impl IntoIterator
         });
     });
     (out, menu.response)
+}
+
+/// The Closed row of several polylines: `closed` is "Yes", "No" or `*VARIES*`, untranslated so that a
+/// change of language does not show stale text.
+fn closed_menu(ui: &mut egui::Ui, closed: &str, ids: &[String], set: &mut Option<Value>) {
+    prop_row(ui, "Closed", |ui| {
+        if let Some(n) = pick_menu_named(ui, "Closed", crate::i18n::t(closed), ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
+            *set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
+        }
+    });
 }
 
 /// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
@@ -1164,7 +1234,16 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // drawing (and the block the Block Editor has open in it) in every id, text typed into one
     // drawing's field never reaches another's.
     let drawing = app.session.state().ok().map(|st| (st.uid, st.block_edit.as_ref().map(|be| be.name.clone())));
-    ui.push_id(drawing, |ui| drawing_properties(app, ui));
+    ui.push_id(drawing, |ui| {
+        properties_header(app, ui);
+        let typing = ui.scope_id().with("typing");
+        let revision = |app: &CadApp| app.session.state().map_or(0, |st| st.revision);
+        let objects = objects_shown(ui, typing, app.session.selection(), revision(app));
+        drawing_properties(app, ui, &objects);
+        if let Some(field) = ui.data(|d| d.get_temp::<egui::Id>(typing_field())) {
+            ui.data_mut(|d| d.insert_temp(typing, Typing { field, objects, revision: revision(app) }));
+        }
+    });
 }
 
 /// The attributes the block references `sel` have, one row per tag (in any case): the tag, the value they
@@ -1268,10 +1347,9 @@ fn several_attribute_rows(
     }
 }
 
-fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
+/// The rows under the palette's header, for the objects `sel`.
+fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engine::doc::Handle]) {
     let t = Tokens::get();
-    properties_header(app, ui);
-    let sel = app.session.selection();
     let uid = app.session.state().ok().map(|st| st.uid);
     let Ok(d) = app.session.doc() else { return };
     ui.add_space(4.0);
@@ -1436,7 +1514,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     // What the palette works out from the selection is kept while the drawing and the selection
     // stay as they are: with thousands of objects selected, redoing it every frame is slow.
     let memo =
-        selection_memo(ui, app, &sel, (lu, lp, app.session.angle_settings().shown(0.0).to_bits(), app.session.angle_settings().shown(1.0).to_bits()));
+        selection_memo(ui, app, sel, (lu, lp, app.session.angle_settings().shown(0.0).to_bits(), app.session.angle_settings().shown(1.0).to_bits()));
     let same = |key: &'static str, f: &dyn Fn(&cadcraft_doc::Entity) -> String| -> String {
         memo.get(key, || {
             let vals: Vec<String> = sel.iter().filter_map(|h| d.entity(*h)).map(|e| f(e)).collect();
@@ -1557,10 +1635,15 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
                 let label = ui.label(crate::tl!("Percent"));
-                // A slider shows the 0 to 90 range; its box takes a typed value.
-                let r = ui.add(egui::Slider::new(&mut pct, 0..=90)).labelled_by(label.id);
+                // A slider shows the 0 to 90 range; its box takes a typed value. Each selection has a
+                // slider of its own: the next one's would otherwise lose the focus this one had, and
+                // set its own percentage.
+                let r = ui.push_id(tid, |ui| ui.add(egui::Slider::new(&mut pct, 0..=90))).inner.labelled_by(label.id);
                 if r.dragged() || r.has_focus() {
                     ui.data_mut(|d| d.insert_temp(tid, pct));
+                    if let Some(field) = ui.memory(|m| m.focused()) {
+                        note_typing(ui, field);
+                    }
                 }
                 if r.drag_stopped() || r.lost_focus() {
                     if cur != Some(pct) {
@@ -1583,7 +1666,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         });
     };
     // Text, mtext, dimensions and layout viewports: the rows the engine describes, for one or many of them.
-    let desc = described::described(ui, app, &sel);
+    let desc = described::described(ui, app, sel);
     let mut edit: Option<described::Edit> = None;
     let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, desc, ids, &mut edit, &mut bad));
     if !drawn && sel.len() == 1 {
@@ -1671,6 +1754,10 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                         set = Some(json!({ "handles": ids, "closed": c }));
                     }
                 });
+            }
+            EntityKind::Polyline3d(pl) => {
+                let key = ui.scope_id().with(("poly3d", uid, e.handle));
+                polyline3d::rows(ui, pl, key, ids, &len, &mut set, &mut bad);
             }
             EntityKind::Hatch(hh) => {
                 prop_row(ui, "Pattern", |ui| {
@@ -1809,7 +1896,10 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 set = Some(json!({ "handles": ids, key: n }));
             }
         });
-    } else if !drawn && sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)) {
+    } else if !drawn
+        && memo
+            .get("one type", || sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)))
+    {
         // Several objects of one type: the properties of one object, `*VARIES*` where they differ.
         // Edits apply to all of them; positions are shown but stay read-only, since typing one
         // would move every object to the same place.
@@ -1920,14 +2010,9 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 let closed = shared("poly.closed", &|k| {
                     if let EntityKind::LwPolyline(p) = k { Some(if p.closed { "Yes" } else { "No" }.to_string()) } else { None }
                 });
-                // Kept untranslated, so a change of language does not show stale text.
-                let closed = if closed == VARIES { closed } else { crate::i18n::t(&closed).to_string() };
-                prop_row(ui, "Closed", |ui| {
-                    if let Some(n) = pick_menu(ui, &closed, ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
-                        set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
-                    }
-                });
+                closed_menu(ui, &closed, ids, &mut set);
             }
+            EntityKind::Polyline3d(_) => polyline3d::shared_rows(ui, &shared, &lenx, ids, &mut set),
             EntityKind::Hatch(_) => {
                 let pattern = shared("hatch.pattern", &|k| if let EntityKind::Hatch(h) = k { Some(h.pattern.clone()) } else { None });
                 prop_row(ui, "Pattern", |ui| {
@@ -1974,7 +2059,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 num(ui, "Rotation", "rotation", rotation, &mut set, &mut bad, ids);
                 let scale = shared("insert.scale", &|k| if let EntityKind::Insert(i) = k { Some(realx(i.scale.x)) } else { None });
                 num(ui, "Scale", "scale", scale, &mut set, &mut bad, ids);
-                several_attribute_rows(ui, d, &sel, &memo, ids, (&mut att_set, &mut att_stale), &group);
+                several_attribute_rows(ui, d, sel, &memo, ids, (&mut att_set, &mut att_stale), &group);
             }
             _ => {}
         }

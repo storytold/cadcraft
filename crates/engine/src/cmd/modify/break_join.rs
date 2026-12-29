@@ -250,8 +250,18 @@ pub(super) fn run_breakat(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
+/// A saved selection can span layouts. JOIN can work in a space other than the current
+/// one, but must never erase objects in one space to extend a source in another.
+fn spans_spaces(d: &cadcraft_doc::Drawing, hs: &[Handle]) -> bool {
+    let mut spaces = hs.iter().filter_map(|h| d.space_of(*h));
+    spaces.next().is_some_and(|first| spaces.any(|space| space != first))
+}
+
 /// Join lines/arcs/polylines that share endpoints into one polyline (or merge collinear lines).
 pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
+    if spans_spaces(s.doc()?, hs) {
+        return Err(EngineError::Other("The objects are not in the same space.".into()));
+    }
     if let Some(h) = crate::cmd::modify2::join_curves(s, hs)? {
         return Ok(Some(h));
     }
@@ -391,7 +401,7 @@ pub(crate) fn join_makes_circle(s: &Session, hs: &[Handle]) -> bool {
     let Ok(d) = s.doc() else { return false };
     // Elliptical arcs and splines join another way, and a locked object stops the join.
     let other_way = |h: &Handle| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Ellipse(_) | EntityKind::Spline(_)));
-    if hs.iter().any(|h| other_way(h) || crate::cmd::curves::is_locked(s, *h)) {
+    if spans_spaces(d, hs) || hs.iter().any(|h| other_way(h) || crate::cmd::curves::is_locked(s, *h)) {
         return false;
     }
     let picks = joinable_picks(d, hs);
@@ -569,8 +579,8 @@ fn onto_polyline(sp: &cadcraft_doc::LwPolyline, src: Handle, links: &[Piece], cl
 /// - Arcs on the source's circle join counterclockwise from the source's start to the farthest
 ///   end; arcs that reach all the way round make a circle, a new object in their place.
 ///
-/// With a sloped line source and only lines picked, leave off-axis lines alone if at least one
-/// other line lies on the source. Otherwise return `None` if the picks do not fit this join.
+/// With a sloped line source, leave everything picked that isn't a line on it alone if at least
+/// one other line is. Otherwise return `None` if the picks do not fit this join.
 fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     let d = s.doc()?;
     let ents: Vec<std::sync::Arc<Entity>> = hs.iter().filter_map(|h| d.entity(*h).cloned()).collect();
@@ -598,7 +608,7 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
                     _ => None,
                 })
                 .collect();
-            if lines.len() != rest.len() || len <= 0.0 || !len.is_finite() {
+            if len <= 0.0 || !len.is_finite() {
                 return Ok(None);
             }
             let u = run * (1.0 / len);
@@ -606,8 +616,8 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
                 let off = (p - l.a).cross(u);
                 if level { off.z.abs() < tol && (p.z - l.a.z).abs() < tol } else { off.len() < tol }
             };
-            // An unrelated line must not force a sloped source and its collinear lines through
-            // the polyline fallback, which would flatten them. Keep the existing level-line path.
+            // Nothing else picked may force a sloped source and its collinear lines through the
+            // polyline fallback, which would flatten them. Keep the existing level-line path.
             lines.retain(|(_, o)| on_line(o.a) && on_line(o.b));
             if lines.is_empty() || (level && lines.len() != rest.len()) {
                 return Ok(None);
@@ -718,6 +728,9 @@ pub(super) struct BreakM {
 }
 
 impl Interactive for BreakM {
+    fn holds_point(&self) -> bool {
+        self.obj.is_some()
+    }
     fn name(&self) -> &'static str {
         "BREAK"
     }
@@ -770,6 +783,9 @@ pub(super) struct BreakAtPointM {
 }
 
 impl Interactive for BreakAtPointM {
+    fn holds_point(&self) -> bool {
+        self.obj.is_some()
+    }
     fn name(&self) -> &'static str {
         "BREAKATPOINT"
     }

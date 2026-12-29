@@ -846,9 +846,9 @@ pub struct PageSetup {
     pub scale: f64,
     pub plot_style_table: String,
     pub center: bool,
-    /// Plot origin offset `[x, y]` (DXF groups 46, 47) in millimetres: where the plot
-    /// area's lower-left corner sits from the printable area's lower-left corner when `center`
-    /// is off. Not the same as `image_origin` (groups 148, 149).
+    /// Plot origin offset `[x, y]` (DXF groups 46, 47) in millimetres. Layout measures from
+    /// the sheet corner regardless of `center`. Window and Extents measure from the printable
+    /// corner when `center` is off. Separate from `image_origin` (groups 148, 149).
     pub plot_offset: [f64; 2],
     pub lineweights: bool,
     /// Draw the layout on screen (and in its PNG/SVG exports) with its plot style table
@@ -986,6 +986,11 @@ pub fn plot_offset_from_tags(tags: &[craft_dxf::Tag], limit: f64) -> Option<[f64
 pub struct Layout {
     pub name: String,
     pub tab_order: u32,
+    /// Undo snapshots share this allocation. New sheets and copies have
+    /// their own, even when reusing a tab's name and order. Only pointer
+    /// identity distinguishes them, so layout equality still compares content.
+    #[serde(skip)]
+    pub tab_identity: Arc<()>,
     pub page: PageSetup,
     #[serde(skip)]
     pub entities: EntityStore,
@@ -1021,6 +1026,7 @@ impl Layout {
         Layout {
             name: name.into(),
             tab_order,
+            tab_identity: Arc::default(),
             page: PageSetup::default(),
             entities: EntityStore::new(),
             view: None,

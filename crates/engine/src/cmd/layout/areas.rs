@@ -196,3 +196,33 @@ fn set_area(s: &mut Session, p: &Value, h: Handle) -> Result<Value> {
     })?;
     Ok(json!({ "layout": layout, "handle": h.hex(), "center": [center.x, center.y], "height": height }))
 }
+
+/// A layout viewport that shows model space, with its clip outline built once for many point tests.
+pub(crate) struct ShownArea {
+    v: Viewport,
+    clip: Option<cadcraft_render::clip::PolyClip>,
+}
+
+/// The viewports of the layout called `name` (any case) that show model space, or `None` when
+/// there is no such layout. A viewport that is off, invisible or hidden (HIDEOBJECTS) shows nothing, as when
+/// drawn; its layer is not checked.
+pub(crate) fn layout_viewports(d: &cadcraft_doc::Drawing, name: &str) -> Option<Vec<ShownArea>> {
+    let l = d.layout(name)?;
+    Some(
+        l.entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Viewport(v) if v.on && e.common.visible && !d.is_hidden_object(e.handle) && window(v).is_some() => {
+                    Some(ShownArea { v: v.clone(), clip: cadcraft_render::viewport_clip(d, e.handle, v) })
+                }
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// Is the model point `at` in the area one of `viewports` shows: its sheet image (twist and
+/// scale applied) is inside the viewport's clip outline, or its rectangle when it is not clipped?
+pub(crate) fn shows(viewports: &[ShownArea], at: Vec2) -> bool {
+    viewports.iter().any(|a| super::viewports::inside(a.clip.as_ref(), &a.v, a.v.model_to_paper(at)))
+}
