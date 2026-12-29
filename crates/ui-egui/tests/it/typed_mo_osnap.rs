@@ -181,14 +181,19 @@ fn osnap_picked_from_autocomplete_opens_the_settings() {
         if by_click {
             h.get_by_label_contains("OSNAP").click();
         } else {
-            h.key_press(egui::Key::ArrowDown);
+            // Shift+arrows move through the list and select its row.
+            h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowDown);
             h.run_steps(3);
-            h.key_press(egui::Key::ArrowUp);
+            h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowUp);
             h.run_steps(3);
             h.key_press(egui::Key::Enter);
         }
         h.run_steps(4);
         assert_eq!((h.state().ui.dialog.as_deref(), snap_on(h.state())), (OPENED, true), "click: {by_click}");
+        if !by_click {
+            // Enter took the row's command, not the two letters typed.
+            assert_eq!(h.state().cmd.history.last().map(|l| l.to_ascii_lowercase()).as_deref(), Some("osnap"));
+        }
     }
 }
 
