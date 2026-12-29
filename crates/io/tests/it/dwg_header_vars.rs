@@ -158,21 +158,44 @@ fn last_saved_by_round_trips() {
 }
 
 /// Standard arrowheads set for new dimensions beside the current style (SETVAR DIMBLK…) come back
-/// from a DWG, which names an arrowhead only by the handle of its block.
+/// from a DWG, which names an arrowhead only by the handle of its block, whatever their spelling.
 #[test]
 fn arrowheads_set_beside_the_style_come_back_from_a_dwg() {
     use cadcraft_render::Arrowhead;
     cadcraft_io::dwg_worker::allow_in_process();
     let mut d = Drawing::new_metric();
-    let set = [("DIMBLK", Arrowhead::Dot), ("DIMBLK1", Arrowhead::Oblique), ("DIMBLK2", Arrowhead::Origin), ("DIMLDRBLK", Arrowhead::Open30)];
-    for ((var, _), name) in set.iter().zip(["_DOT", "Oblique", "_Origin", "OPEN30"]) {
-        d.header.set_str(var, name);
-    }
-    for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2018] {
-        let dwg = cadcraft_io::write_with(&d, "x.dwg", &cadcraft_io::SaveOptions { version: Some(version), binary: false }).unwrap();
-        let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
-        for (var, kind) in &set {
-            assert_eq!(Arrowhead::parse(&back.header.str(var, "")), *kind, "{version:?} {var}");
+    let vars = ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"];
+    for names in [["_DOT", "Oblique", "_Origin", "OPEN30"], ["Architectural tick", "Closed blank", "Dot small", "tick"]] {
+        for (var, name) in vars.iter().zip(names) {
+            d.header.set_str(var, name);
         }
+        for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2018] {
+            let dwg = cadcraft_io::write_with(&d, "x.dwg", &cadcraft_io::SaveOptions { version: Some(version), binary: false }).unwrap();
+            let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+            for (var, name) in vars.iter().zip(names) {
+                assert_eq!(Arrowhead::parse(&back.header.str(var, "")), Arrowhead::parse(name), "{version:?} {var} {name}");
+            }
+        }
+    }
+}
+
+/// An arrowhead whose block is saved under another name, as a sheet has its own, is named so in
+/// the header too: it is the block a style with the same arrowhead refers to by handle.
+#[test]
+fn an_arrowhead_set_beside_the_style_follows_its_renamed_block() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let mut sheet = cadcraft_doc::Layout::new("Sheet", 2);
+    sheet.block_name = Some("_DOT".into());
+    d.layouts.push(sheet);
+    d.dim_styles.push(cadcraft_doc::DimStyle { name: "DOTS".into(), arrow_block: "_DOT".into(), ..Default::default() });
+    d.header.set_str("DIMBLK", "_DOT");
+    // A DWG's header comes back without the leading underscore.
+    let bare = |name: &str| name.trim_start_matches('_').to_ascii_uppercase();
+    for file in ["x.dxf", "x.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, file).unwrap(), file).unwrap();
+        let by_handle = &back.dim_style("DOTS").unwrap().arrow_block;
+        assert_ne!(bare(by_handle), "DOT", "{file}: the sheet has that name");
+        assert_eq!(bare(&back.header.str("DIMBLK", "")), bare(by_handle), "{file}");
     }
 }
