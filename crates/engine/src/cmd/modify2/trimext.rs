@@ -81,13 +81,23 @@ fn touches(eval: &dyn Fn(f64) -> Vec2, deriv: &dyn Fn(f64) -> Vec2, ts: &[f64], 
     out
 }
 
+/// Where a spline is cut: the parameter and, for a cut at an end of a cutting segment that the spline
+/// runs along, that segment and which end it is.
+type Cut = (f64, Option<(usize, bool)>);
+
+/// Whether two cuts are at the two ends of one segment, so two places however close they are: an arc
+/// can almost close.
+fn at_both_ends(a: &Cut, b: &Cut) -> bool {
+    matches!((a.1, b.1), (Some((c, end)), Some((d, other))) if c == d && end != other)
+}
+
 /// Parameters where the spline `sp` meets the cutting segments: from its samples ([`sample_cuts`])
 /// and from the exact solver. The solver finds two crossings between two samples, but stops after
 /// very many; the samples miss those, but none where the spline ends up on the other side. The
 /// solver also returns near misses within its wider tolerance, so only its hits where the spline
 /// changes side of the segment count. A closed spline cut where it starts and ends is given both
 /// ends of its domain. Also whether the whole spline runs along one of the segments.
-fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline, cut: &[Segment]) -> (Vec<f64>, bool) {
+fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline, cut: &[Segment]) -> (Vec<Cut>, bool) {
     let (lo, hi) = sp.domain();
     let eval = |t: f64| curve.eval(t);
     let step = 1e-7 * (hi - lo);
@@ -98,67 +108,100 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
     ts.dedup();
     let pts: Vec<Vec2> = ts.iter().map(|t| eval(*t)).collect();
     let size = pts.iter().fold(0.0_f64, |m, p| m.max(p.dist(eval(lo))));
-    let mut out = Vec::new();
+    let mut out: Vec<Cut> = Vec::new();
     let mut along = false;
-    for c in cut {
+    for (i, c) in cut.iter().enumerate() {
         let finer = samples_off(&eval, (&ts, &pts), size, sp.degree, c);
         let (ts, pts) = finer.as_ref().map_or((&ts, &pts), |(t, p)| (t, p));
         let crosses = |t: f64| side_of(c, eval((t - step).max(lo))) * side_of(c, eval((t + step).min(hi))) < 0.0;
         let rests = rests_on(ts, pts, size, c);
         let mut found = sample_cuts(&eval, &|t| curve.derivative(t), (ts, pts), size, &rests, c);
         let whole = rests.iter().any(|r| !r.spot && r.before.is_none() && r.after.is_none());
-        // Two samples in a row: a spline in line with the edge can also only touch its end.
-        along |= whole && pts.iter().zip(pts.iter().skip(1)).any(|(p, q)| on_segment(c, *p) && on_segment(c, *q));
+        // Two samples in a row, further apart than rounding: a spline in line with the edge can also
+        // only touch its end.
+        along |= whole && pts.iter().zip(pts.iter().skip(1)).any(|(p, q)| p.dist(*q) > 1e-9 * size && on_segment(c, *p) && on_segment(c, *q));
         if sp.closed && !whole && cut_at_seam(&rests) && on_segment(c, eval(lo)) {
             found.extend([lo, hi]);
         }
         // Compared with the crossings only: the two ends of an arc that almost closes are close, too.
-        let crossings = found.len();
-        for (t, end) in edge_ends(&eval, ts, &rests, size, c) {
+        let mut ends = Vec::new();
+        for (t, end) in edge_ends(&eval, ts, &rests, size, c, sp.closed) {
             let p = eval(t);
-            let known = found.iter().take(crossings).any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
+            let known = found.iter().any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
             // Another edge can run on from there, such as the next segment of a polyline.
             if !known && !cut.iter().any(|next| runs_on(c, end, next, size)) {
-                found.push(t);
+                ends.push((t, Some((i, end))));
             }
         }
         for (t, p) in curve.intersect_segment_in_box(c, None, &mut { usize::MAX }) {
             let resting = rests.get(rests.partition_point(|r| r.to < t)).is_some_and(|r| r.from <= t);
-            let known = || found.iter().any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
+            let known = || found.iter().chain(ends.iter().map(|(t, _)| t)).any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
             if on_segment(c, p) && !resting && crosses(t) && !known() {
                 found.push(t);
             }
         }
-        out.extend(found);
+        out.extend(found.into_iter().map(|t| (t, None)));
+        out.extend(ends);
     }
     (out, along)
 }
 
 /// Where the curve passes an end of the cutting segment `c` within a stretch along its line or
 /// circle: the parameter, and which end it is, as in [`past_end`] (#5386). One that only comes to
-/// the end, within rounding of `size`, and turns back does not pass it.
-fn edge_ends(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], rests: &[Rest], size: f64, c: &Segment) -> Vec<(f64, bool)> {
+/// the end, within rounding of `size`, and turns back does not pass it, and neither does one that
+/// starts or stops there. A `closed` curve goes on from its last sample to its first.
+fn edge_ends(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], rests: &[Rest], size: f64, c: &Segment, closed: bool) -> Vec<(f64, bool)> {
+    /// Where the curve is on one side of the place where it meets an end.
+    enum Goes {
+        /// Clear of the end: past it or not.
+        Along(bool),
+        /// Off the segment's line or circle.
+        Off,
+        /// Nowhere: the curve starts or stops.
+        Nowhere,
+    }
     let mut out = Vec::new();
     let tol = match c {
         Segment::Line(_) => 1e-9 * size,
         Segment::Arc { arc, .. } => 1e-9 * size / arc.radius,
     };
+    let samples = |r: &Rest| ts.iter().copied().filter(|t| (r.from..=r.to).contains(t)).map(|t| (t, eval(t))).collect::<Vec<_>>();
+    let clear = |f: &f64| f.abs() > tol;
     for r in rests.iter().filter(|r| !r.spot) {
-        let run = ts.iter().copied().filter(|t| (r.from..=r.to).contains(t)).map(|t| (t, eval(t))).collect::<Vec<_>>();
+        let run = samples(r);
         for end in [false, true] {
             let past: Vec<f64> = run.iter().map(|(_, p)| past_end(c, end, *p)).collect();
+            // Where the curve goes from the first sample of the run (`back`) or from its last.
+            let goes_on = |back: bool| {
+                if (if back { r.before } else { r.after }).is_some() {
+                    return Goes::Off;
+                }
+                if !closed {
+                    return Goes::Nowhere;
+                }
+                let next = if back { rests.last().filter(|n| n.after.is_none()) } else { rests.first().filter(|n| n.before.is_none()) };
+                let mut over: Vec<f64> = next.map(samples).unwrap_or_default().iter().map(|(_, p)| past_end(c, end, *p)).collect();
+                if back {
+                    over.reverse();
+                }
+                over.into_iter().find(clear).map_or(Goes::Off, |f| Goes::Along(f > 0.0))
+            };
             for (i, (((a, _), (b, _)), (fa, fb))) in run.iter().zip(run.iter().skip(1)).zip(past.iter().zip(past.iter().skip(1))).enumerate() {
                 // On a circle the sign also changes across from the end: that is no end.
                 let across = matches!(c, Segment::Arc { .. }) && (fa - fb).abs() >= std::f64::consts::PI;
                 if (*fa > 0.0) == (*fb > 0.0) || across {
                     continue;
                 }
-                // The samples nearest to these two that are clear of the end.
+                // From the samples nearest to these two that are clear of the end.
                 let (before, after) = past.split_at(i + 1);
-                let clear = |f: &&f64| f.abs() > tol;
-                if let (Some(f), Some(g)) = (before.iter().rev().find(clear), after.iter().find(clear))
-                    && (*f > 0.0) == (*g > 0.0)
-                {
+                let from = before.iter().copied().rev().find(clear).map_or_else(|| goes_on(true), |f| Goes::Along(f > 0.0));
+                let to = after.iter().copied().find(clear).map_or_else(|| goes_on(false), |f| Goes::Along(f > 0.0));
+                let passes = match (from, to) {
+                    (Goes::Nowhere, _) | (_, Goes::Nowhere) => false,
+                    (Goes::Along(f), Goes::Along(g)) => f != g,
+                    _ => true,
+                };
+                if !passes {
                     continue;
                 }
                 let (mut a, mut b) = (*a, *b);
@@ -507,20 +550,31 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             // Not "does not intersect": Quick mode erases an object on that answer.
             let Some(curve) = cadcraft_geom::PreparedSpline::new(sp) else { return Err(other("Invalid spline.")) };
             let (lo_d, hi_d) = sp.domain();
-            let (mut ts, along) = spline_hits(sp, &curve, cut);
+            let (mut cuts, along) = spline_hits(sp, &curve, cut);
             let inside = |t: f64| t > lo_d + 1e-9 * (hi_d - lo_d) && t < hi_d - 1e-9 * (hi_d - lo_d);
             // Close in parameter isn't enough to be one place: a short knot span can be a long piece.
             let start = curve.eval(lo_d);
             let tol = 1e-7 * sp.control.iter().fold(0.0_f64, |m, p| m.max(p.dist(start)));
             let same = |a: f64, b: f64| curve.eval(a).dist(curve.eval(b)) <= tol;
             if sp.closed {
-                // Both ends of the domain are the one place where the spline closes.
-                ts.iter_mut().filter(|t| !inside(**t) && same(**t, lo_d)).for_each(|t| *t = lo_d);
+                // Both ends of the domain are the one place where the spline closes, unless an arc
+                // almost closes there: its ends stay on either side.
+                let seam: Vec<Cut> = cuts.iter().copied().filter(|(t, _)| !inside(*t) && same(*t, lo_d)).collect();
+                for cut in cuts.iter_mut().filter(|cut| seam.contains(cut) && !seam.iter().any(|other| at_both_ends(cut, other))) {
+                    cut.0 = lo_d;
+                }
             } else {
-                ts.retain(|t| inside(*t));
+                cuts.retain(|(t, _)| inside(*t));
             }
-            ts.sort_by(f64::total_cmp);
-            ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9 && same(*a, *b));
+            cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            cuts.dedup_by(|a, b| {
+                let one = (a.0 - b.0).abs() < 1e-9 && same(a.0, b.0) && !at_both_ends(a, b);
+                if one {
+                    b.1 = b.1.or(a.1);
+                }
+                one
+            });
+            let ts: Vec<f64> = cuts.into_iter().map(|(t, _)| t).collect();
             // Not "does not intersect" here either: the spline meets the edge all along.
             if along && ts.is_empty() {
                 return Err(other("The object lies along a cutting edge: nothing to trim."));

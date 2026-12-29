@@ -702,27 +702,34 @@ fn trim_cuts_a_spline_at_the_far_ends_of_two_arcs_that_run_on_into_each_other() 
 }
 
 /// An arc that is a circle but for a very small opening is cut at both sides of the opening: it
-/// does not run on into itself. A closed spline keeps the piece in the opening, also in Quick mode.
+/// does not run on into itself. A closed spline keeps the piece in the opening, also in Quick mode,
+/// where the opening is even shorter in its parameter, and where the spline closes in it.
 #[test]
 fn trim_cuts_a_spline_at_the_ends_of_an_arc_that_almost_closes() {
     let on = |rad: f64| Vec2::new(5.0, 0.0).rotate(rad);
-    let whole = round_spline();
-    let half = Spline {
-        control: whole.control[..5].to_vec(),
-        weights: whole.weights[..5].to_vec(),
-        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
-        closed: false,
-        ..whole.clone()
-    };
-    // The middle of the opening: between two samples, and at a knot.
-    for middle in [1.8, std::f64::consts::FRAC_PI_2] {
-        let arc = cadcraft_doc::Arc { center: Vec2::ZERO.to3(0.0), radius: 5.0, start: middle + 5e-9, end: middle - 5e-9 + std::f64::consts::TAU };
-        let arc = [EntityKind::Arc(arc)];
-        let at = (on(middle).x, on(middle).y);
-        for quick in [false, true] {
-            assert_ends(&trim_along(&whole, &arc, on(4.0), 0.0, quick), &[at, at]);
-            assert_ends(&trim_along(&half, &arc, on(0.5), 0.0, quick), &[(-5.0, 0.0), at]);
-            assert_ends(&trim_along(&half, &arc, on(2.8), 0.0, quick), &[at, (5.0, 0.0)]);
+    for scale in [1.0, 0.125] {
+        let faster = |knots: Vec<f64>| knots.into_iter().map(|k| k * scale).collect::<Vec<f64>>();
+        let whole = Spline { knots: faster(round_spline().knots), ..round_spline() };
+        let half = Spline {
+            control: whole.control[..5].to_vec(),
+            weights: whole.weights[..5].to_vec(),
+            knots: faster(vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]),
+            closed: false,
+            ..whole.clone()
+        };
+        // The middle of the opening: between two samples, at a knot, and where the closed spline starts.
+        for middle in [1.8, std::f64::consts::FRAC_PI_2, 0.0] {
+            let arc =
+                cadcraft_doc::Arc { center: Vec2::ZERO.to3(0.0), radius: 5.0, start: middle + 5e-9, end: middle - 5e-9 + std::f64::consts::TAU };
+            let arc = [EntityKind::Arc(arc)];
+            let at = (on(middle).x, on(middle).y);
+            for quick in [false, true] {
+                assert_ends(&trim_along(&whole, &arc, on(4.0), 0.0, quick), &[at, at]);
+                if middle > 0.0 {
+                    assert_ends(&trim_along(&half, &arc, on(0.5), 0.0, quick), &[(-5.0, 0.0), at]);
+                    assert_ends(&trim_along(&half, &arc, on(2.8), 0.0, quick), &[at, (5.0, 0.0)]);
+                }
+            }
         }
     }
 }
@@ -771,7 +778,8 @@ fn trim_finds_no_cut_where_a_straight_spline_meets_the_end_of_an_edge_in_line() 
 
 /// A straight spline in line with an edge that comes to its end and turns back there is not cut:
 /// from outside it does not intersect the edge, and from inside it lies along it. One that passes
-/// the end is cut there, also when a sample is exactly at the end.
+/// the end is cut there, also when a sample is exactly at the end. One that starts within rounding of
+/// the end does not pass it either, and a closed one does where it comes from the other side.
 #[test]
 fn trim_does_not_cut_a_straight_spline_that_turns_back_at_the_end_of_an_edge() {
     for turn in [0.0, 0.3] {
@@ -784,6 +792,15 @@ fn trim_does_not_cut_a_straight_spline_that_turns_back_at_the_end_of_an_edge() {
             let pick = Vec2::new(pick, 0.0).rotate(turn);
             let e = s.execute("trim", &json!({ "handle": sp, "pick": [pick.x, pick.y] })).unwrap_err().to_string();
             assert!(e.contains(answer), "{x:?}: {e}");
+        }
+        for x in [[-5e-10, 0.0, -1.0], [-1.0, 0.0, -5e-10]] {
+            let mut s = Session::new();
+            s.add_entity(line.clone()).unwrap();
+            let bent = Spline::from_control(x.map(|x| Vec2::new(x, 0.0).rotate(turn)).to_vec(), 1);
+            let sp = s.add_entity(EntityKind::Spline(bent)).unwrap().hex();
+            let pick = Vec2::new(-0.5, 0.0).rotate(turn);
+            let e = s.execute("trim", &json!({ "handle": sp, "pick": [pick.x, pick.y] })).unwrap_err().to_string();
+            assert!(e.contains("does not intersect"), "{x:?}: {e}");
         }
         let left = trim_along(&straight([-2.0, 0.0, 2.0]), &[line], Vec2::new(-1.0, 0.0).rotate(turn), turn, false);
         assert_ends(&left, &[(0.0, 0.0), (2.0, 0.0)]);
