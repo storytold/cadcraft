@@ -576,6 +576,105 @@ fn trim_leaves_a_spline_that_lies_on_an_edge() {
     }
 }
 
+/// The ends, turned back by `turn`, of what TRIM leaves of `curve` when it is picked at `pick` with
+/// `edges` in the drawing: in Quick mode, or with the handle.
+fn trim_along(curve: &Spline, edges: &[EntityKind], pick: Vec2, turn: f64, quick: bool) -> Vec<Vec2> {
+    let mut s = Session::new();
+    for e in edges {
+        s.add_entity(e.clone()).unwrap();
+    }
+    // Drawn last, so the pick takes the spline and not the edge under it.
+    let sp = s.add_entity(EntityKind::Spline(curve.clone())).unwrap().hex();
+    if quick {
+        s.script(&format!("TRIM {},{}\n\n", pick.x, pick.y)).unwrap();
+    } else {
+        s.execute("trim", &json!({ "handle": sp, "pick": [pick.x, pick.y] })).unwrap();
+    }
+    spline_ends_turned(&s, turn)
+}
+
+/// An open polyline through `points`, turned by `turn`.
+fn edge(points: &[(f64, f64)], turn: f64) -> EntityKind {
+    let vertices = points.iter().map(|(x, y)| cadcraft_engine::geom::PolyVertex::new(Vec2::new(*x, *y).rotate(turn))).collect();
+    EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false })
+}
+
+/// A spline that runs along an edge and on past its ends is cut at those ends, but not where one
+/// segment of the edge runs on into the next (#5386).
+#[test]
+fn trim_cuts_a_spline_at_the_ends_of_an_edge_it_runs_along() {
+    let (start, end) = ((0.0, 0.0), (12.0, 0.0));
+    let at = |p: (f64, f64), turn: f64| Vec2::new(p.0, p.1).rotate(turn);
+    for (turn, quick) in [(0.0, false), (0.0, true), (0.3, false)] {
+        let curve = Spline::from_control([start, (2.0, 2.0), (10.0, 2.0), end].map(|p| at(p, turn)).to_vec(), 1);
+        let trim = |points: &[(f64, f64)], pick| trim_along(&curve, &[edge(points, turn)], at(pick, turn), turn, quick);
+        // The edge lies within the stretch, in one piece, backwards or in three pieces.
+        for points in [&[(4.0, 2.0), (7.0, 2.0)][..], &[(7.0, 2.0), (4.0, 2.0)], &[(4.0, 2.0), (5.0, 2.0), (6.5, 2.0), (7.0, 2.0)]] {
+            assert_ends(&trim(points, (5.7, 2.0)), &[start, (4.0, 2.0), (7.0, 2.0), end]);
+            assert_ends(&trim(points, (3.0, 2.0)), &[(4.0, 2.0), end]);
+            assert_ends(&trim(points, (11.0, 1.0)), &[start, (7.0, 2.0)]);
+        }
+        // The edge runs past one end of the stretch.
+        assert_ends(&trim(&[(-5.0, 2.0), (7.0, 2.0)], (5.0, 2.0)), &[start, (2.0, 2.0), (7.0, 2.0), end]);
+        assert_ends(&trim(&[(-5.0, 2.0), (7.0, 2.0)], (8.0, 2.0)), &[start, (7.0, 2.0)]);
+    }
+}
+
+/// The same along a circle, also over the place where a closed spline starts, and where that place
+/// is an end of the edge.
+#[test]
+fn trim_cuts_a_spline_at_the_ends_of_an_arc_it_runs_along() {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let on = |deg: f64| Vec2::new(5.0, 0.0).rotate(deg.to_radians());
+    let round = [(5.0, 0.0), (5.0, 5.0), (0.0, 5.0), (-5.0, 5.0), (-5.0, 0.0), (-5.0, -5.0), (0.0, -5.0), (5.0, -5.0), (5.0, 0.0)];
+    let whole = Spline {
+        weights: vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+        closed: true,
+        ..Spline::from_control(round.map(|(x, y)| Vec2::new(x, y)).to_vec(), 2)
+    };
+    for (from, to, pick, away) in [(30.0, 80.0, 50.0, 200.0), (-40.0, 30.0, 10.0, 200.0), (0.0, 60.0, 20.0, 200.0), (300.0, 0.0, 330.0, 100.0)] {
+        for quick in [false, true] {
+            let mut s = Session::new();
+            s.execute("arc", &json!({ "center": [0, 0], "radius": 5, "start": from, "end": to })).unwrap();
+            let arc = s.doc().unwrap().model.iter().next().unwrap().kind.clone();
+            let mut want = [on(from), on(to)];
+            want.sort_by(|a, b| a.x.total_cmp(&b.x));
+            for at in [pick, away] {
+                let left = trim_along(&whole, std::slice::from_ref(&arc), on(at), 0.0, quick);
+                assert_ends(&left, &want.map(|p| (p.x, p.y)));
+            }
+        }
+    }
+}
+
+/// A closed spline that starts at an end of the edge, on a stretch that runs on past it.
+#[test]
+fn trim_cuts_a_closed_spline_that_starts_at_the_end_of_an_edge() {
+    let square = [(5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)];
+    for turn in [0.0, 0.3] {
+        let curve = closed_polygon(&square, turn);
+        for far in [8.0, 2.0] {
+            for pick in [((5.0 + far) / 2.0, 0.0), (5.0, 10.0)] {
+                let left = trim_along(&curve, &[edge(&[(5.0, 0.0), (far, 0.0)], turn)], Vec2::new(pick.0, pick.1).rotate(turn), turn, false);
+                let (a, b) = if far > 5.0 { (5.0, far) } else { (far, 5.0) };
+                assert_ends(&left, &[(a, 0.0), (b, 0.0)]);
+            }
+        }
+    }
+}
+
+/// A straight spline in line with an edge, up to its end, does not lie along it.
+#[test]
+fn trim_finds_no_cut_where_a_straight_spline_meets_the_end_of_an_edge_in_line() {
+    let mut s = Session::new();
+    s.add_entity(edge(&[(4.0, 0.0), (9.0, 0.0)], 0.0)).unwrap();
+    let straight = Spline::from_control([0.0, 2.0, 4.0].map(|x| Vec2::new(x, 0.0)).to_vec(), 2);
+    let sp = s.add_entity(EntityKind::Spline(straight)).unwrap().hex();
+    let e = s.execute("trim", &json!({ "handle": sp, "pick": [1, 0] })).unwrap_err().to_string();
+    assert!(e.contains("does not intersect"), "{e}");
+}
+
 #[test]
 fn trim_does_not_cut_a_spline_at_a_near_miss() {
     let mut s = Session::new();

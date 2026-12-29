@@ -107,9 +107,20 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
         let rests = rests_on(ts, pts, size, c);
         let mut found = sample_cuts(&eval, &|t| curve.derivative(t), (ts, pts), size, &rests, c);
         let whole = rests.iter().any(|r| !r.spot && r.before.is_none() && r.after.is_none());
-        along |= whole && pts.iter().any(|p| on_segment(c, *p));
+        // Two samples in a row: a spline in line with the edge can also only touch its end.
+        along |= whole && pts.iter().zip(pts.iter().skip(1)).any(|(p, q)| on_segment(c, *p) && on_segment(c, *q));
         if sp.closed && !whole && cut_at_seam(&rests) && on_segment(c, eval(lo)) {
             found.extend([lo, hi]);
+        }
+        for (t, past) in edge_ends(&eval, ts, &rests, c) {
+            let (p, next) = (eval(t), eval((t + past * step).clamp(lo, hi)));
+            let known = found.iter().any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
+            // Another edge can run on from there, such as the next segment of a polyline.
+            let holds =
+                |c: &Segment| side_of(c, next).abs() <= touch_tol(size, next) && [false, true].iter().all(|end| past_end(c, *end, next) <= 0.0);
+            if !known && !cut.iter().any(holds) {
+                found.push(t);
+            }
         }
         for (t, p) in curve.intersect_segment_in_box(c, None, &mut { usize::MAX }) {
             let resting = rests.get(rests.partition_point(|r| r.to < t)).is_some_and(|r| r.from <= t);
@@ -121,6 +132,55 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
         out.extend(found);
     }
     (out, along)
+}
+
+/// Where the curve reaches an end of the cutting segment `c` within a stretch along its line or
+/// circle: the parameter, and 1 or -1 for the way the curve goes on past the end (#5386).
+fn edge_ends(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], rests: &[Rest], c: &Segment) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for r in rests.iter().filter(|r| !r.spot) {
+        let run = ts.iter().copied().filter(|t| (r.from..=r.to).contains(t)).map(|t| (t, eval(t))).collect::<Vec<_>>();
+        for ((a, p), (b, q)) in run.iter().zip(run.iter().skip(1)) {
+            for end in [false, true] {
+                let (fa, fb) = (past_end(c, end, *p), past_end(c, end, *q));
+                // On a circle the sign also changes across from the end: that is no end.
+                let across = matches!(c, Segment::Arc { .. }) && (fa - fb).abs() >= std::f64::consts::PI;
+                if (fa > 0.0) == (fb > 0.0) || across {
+                    continue;
+                }
+                let (mut a, mut b) = (*a, *b);
+                for _ in 0..80 {
+                    let m = (a + b) / 2.0;
+                    if (past_end(c, end, eval(m)) > 0.0) == (fa > 0.0) {
+                        a = m;
+                    } else {
+                        b = m;
+                    }
+                }
+                // The side still on the segment.
+                out.push(if fa > 0.0 { (b, -1.0) } else { (a, 1.0) });
+            }
+        }
+    }
+    out
+}
+
+/// How far a point on the line or circle of `c` is past one end of `c` (its second with `end`): a
+/// length on a line, the shorter way round as an angle on a circle; negative on the side of `c`. A
+/// full circle has no ends, and no point is past them.
+fn past_end(c: &Segment, end: bool, p: Vec2) -> f64 {
+    match c {
+        Segment::Line(l) => {
+            let u = (l.b - l.a) / l.len().max(1e-300);
+            if end { (p - l.b).dot(u) } else { (l.a - p).dot(u) }
+        }
+        Segment::Arc { arc, .. } if arc.sweep() >= TAU - 1e-9 => -1.0,
+        Segment::Arc { arc, .. } => {
+            let at = arc.center.angle_to(p);
+            let past = norm_angle(if end { at - arc.end } else { arc.start - at });
+            if past > std::f64::consts::PI { past - TAU } else { past }
+        }
+    }
 }
 
 /// Whether a closed curve with these `rests` on a cutting segment is cut where it starts and ends:
