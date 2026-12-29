@@ -220,6 +220,8 @@ fn bind_one(d: &mut Drawing, key: &str, insert: bool, viewports: &mut ViewportNo
     let mut map: HashMap<(Sym, String), String> = HashMap::new();
     let mut any_case: HashMap<(Sym, String), String> = HashMap::new();
     let mut bound_blocks = vec![key.clone()];
+    let mut transferred_dim_styles = HashSet::new();
+    let mut transferred_layers = HashSet::new();
     let mut renamed_layers: HashMap<String, String> = HashMap::new();
     // Every bound layer, those merged into a layer of the host too.
     let mut bound_layers: HashMap<String, String> = HashMap::new();
@@ -245,11 +247,15 @@ fn bind_one(d: &mut Drawing, key: &str, insert: bool, viewports: &mut ViewportNo
             if sym == Sym::Block && !merged {
                 bound_blocks.push(new.clone());
             }
+            if sym == Sym::DimStyle && !merged {
+                transferred_dim_styles.insert(new.clone());
+            }
             if sym == Sym::Layer {
                 bound_layers.insert(old.to_ascii_lowercase(), new.clone());
                 if merged {
                     merged_layers.insert(new.to_ascii_lowercase());
                 } else {
+                    transferred_layers.insert(new.clone());
                     viewports.source_by_target.insert(new.to_ascii_lowercase(), old.clone());
                     renamed_layers.insert(old.to_ascii_lowercase(), new.clone());
                 }
@@ -259,12 +265,11 @@ fn bind_one(d: &mut Drawing, key: &str, insert: bool, viewports: &mut ViewportNo
         }
     }
     // As a reference finds its block: the exact name first.
-    let get = |sym: Sym, n: &str| {
-        map.get(&(sym, n.to_string()))
-            .or_else(|| any_case.get(&(sym, n.to_ascii_uppercase())))
-            .cloned()
-            .or_else(|| (sym == Sym::Linetype && has_prefix(n, &prefix)).then(|| UNDEFINED_LINETYPE.to_string()))
-    };
+    let get = |sym: Sym, n: &str| map.get(&(sym, n.to_string())).or_else(|| any_case.get(&(sym, n.to_ascii_uppercase()))).cloned();
+    // Only transferred content gets the fallback for a missing definition. A host setting can
+    // still name a linetype from a previously detached xref.
+    let get_bound =
+        |sym: Sym, n: &str| get(sym, n).or_else(|| (sym == Sym::Linetype && has_prefix(n, &prefix)).then(|| UNDEFINED_LINETYPE.to_string()));
     // The xref's layers that went into a layer the drawing already had, or into another of its own.
     let merged: HashMap<String, String> =
         bound_layers.iter().filter(|(old, _)| !renamed_layers.contains_key(*old)).map(|(old, new)| (old.clone(), new.clone())).collect();
@@ -276,19 +281,24 @@ fn bind_one(d: &mut Drawing, key: &str, insert: bool, viewports: &mut ViewportNo
         bound_layers.contains_key(&l) && !renamed_layers.contains_key(&l)
     });
     let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
+    let layer_linetype = |l: &cadcraft_doc::Layer| {
+        if transferred_layers.contains(&l.name) { get_bound(Sym::Linetype, &l.linetype) } else { get(Sym::Linetype, &l.linetype) }
+    };
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|st| st.layers.iter_mut())) {
-        if let Some(n) = get(Sym::Linetype, &l.linetype) {
+        if let Some(n) = layer_linetype(l) {
             l.linetype = n;
         }
     }
     // The copies of the layers LAYERP and LAYUNISO keep name the linetypes too.
-    crate::cmd::layer::rename_linetypes_in_copies(d, |name| get(Sym::Linetype, name));
+    crate::cmd::layer::rename_linetypes_in_copies(d, layer_linetype);
     for t in &mut d.dim_styles {
         if let Some(n) = get(Sym::Style, &t.text_style) {
             t.text_style = n;
         }
+        let transferred = transferred_dim_styles.contains(&t.name);
         for l in dim_style_linetypes(t) {
-            if let Some(n) = get(Sym::Linetype, l) {
+            let new = if transferred { get_bound(Sym::Linetype, l) } else { get(Sym::Linetype, l) };
+            if let Some(n) = new {
                 *l = n;
             }
         }
@@ -306,7 +316,7 @@ fn bind_one(d: &mut Drawing, key: &str, insert: bool, viewports: &mut ViewportNo
                 let mut e = (**e).clone();
                 // Loaded objects keep source links for REFEDIT. Once bound they are host objects.
                 roomtag::cut(&mut e);
-                rename_refs(&mut e, &get);
+                rename_refs(&mut e, &get_bound);
                 store.push(e);
             }
             b.entities = store;

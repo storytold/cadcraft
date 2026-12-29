@@ -1659,6 +1659,63 @@ fn a_linetype_the_xrefs_file_lacks_is_bound_as_continuous() {
     }
 }
 
+/// Bind applies the missing-linetype fallback to transferred records and their saved copies.
+#[test]
+fn bind_preserves_undefined_linetype_references_in_host_settings() {
+    hooks();
+    let dir = folder("bind-host-linetype");
+    let (mut xref, _) = site();
+    let missing = "site|Fence";
+    xref.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    let style = cadcraft_doc::DimStyle { name: "Plan".into(), ..xref.dim_style("Standard").unwrap().clone() };
+    xref.dim_styles.push(style.clone());
+    std::fs::create_dir(dir.join("missing")).unwrap();
+    save(&xref, &dir.join("missing/site.dxf"));
+    let linetype = cadcraft_doc::Linetype { name: "Fence".into(), ..xref.linetype("Continuous").unwrap().clone() };
+    xref.linetypes.push(linetype);
+    save(&xref, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+
+    for insert in [false, true] {
+        let mut s = Session::new();
+        s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+        s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "Walls", "linetype": missing })).unwrap();
+        s.doc_mut().unwrap().dim_styles.push(cadcraft_doc::DimStyle { dim_linetype: missing.into(), ..style.clone() });
+        s.execute("layerstate.save", &json!({ "name": "Plan" })).unwrap();
+        s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+        s.execute("xattach", &json!({ "path": "missing/site.dxf", "at": [0, 0] })).unwrap();
+        let d = s.doc_mut().unwrap();
+        assert!(d.linetype(missing).is_none());
+        assert_eq!(d.layer("site|Walls").unwrap().linetype, missing);
+        // Model the unresolved linetype of an imported style directly because DXF stores a handle.
+        d.dim_styles.by_name_mut("site|Plan").unwrap().dim_linetype = missing.into();
+        s.execute("point", &json!({ "at": [5, 5] })).unwrap();
+        let point = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("layiso", &json!({ "handles": [point] })).unwrap();
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+
+        let d = s.doc().unwrap();
+        assert_eq!(d.layer("Walls").unwrap().linetype, missing);
+        assert_eq!(d.dim_style("Plan").unwrap().dim_linetype, missing);
+        for key in ["CADCRAFT_LAYERP", "CADCRAFT_LAYISO"] {
+            let layers: Vec<Layer> = serde_json::from_str(&d.header.str(key, "")).unwrap();
+            assert_eq!(layers.iter().find(|l| l.name == "Walls").unwrap().linetype, missing);
+            if !insert {
+                assert_eq!(layers.iter().find(|l| l.name == "site$0$Walls").unwrap().linetype, "Continuous");
+            }
+        }
+        if !insert {
+            assert_eq!(d.layer("site$0$Walls").unwrap().linetype, "Continuous");
+            assert_eq!(d.dim_style("site$0$Plan").unwrap().dim_linetype, "Continuous");
+        }
+        s.execute("layer.set", &json!({ "name": "Walls", "linetype": "Continuous" })).unwrap();
+        s.execute("layerstate.restore", &json!({ "name": "Plan" })).unwrap();
+        assert_eq!(s.doc().unwrap().layer("Walls").unwrap().linetype, missing);
+    }
+}
+
 /// A dimension style saved from an xref's dimension during REFEDIT goes into the xref's file with
 /// its linetypes: the file's own under their own names, and the host's brought along.
 #[test]
