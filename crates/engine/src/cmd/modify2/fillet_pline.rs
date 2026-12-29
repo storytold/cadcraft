@@ -10,8 +10,7 @@ use cadcraft_doc::{Entity, EntityKind, Handle, LwPolyline};
 use cadcraft_geom::{Circle, Line, PolyVertex, Polyline, Segment, Vec2, arc_to_bulge, bulge_to_arc, line_circle, line_line_infinite};
 
 use super::{curves, other, push_entity, set_kind};
-use crate::cmd::helpers::{arc_at, line};
-use crate::cmd::inquiry::entity_z;
+use crate::cmd::helpers::arc_at;
 use crate::{Result, Session};
 
 /// CHAMFER's distances back from a corner along the first and second picked objects, given the
@@ -70,8 +69,18 @@ fn picked_segment(segs: &[Segment], p: Vec2) -> Option<usize> {
 
 /// The Z of an object at `t`, a point on it or on a line's extension.
 fn z_at(e: &Entity, t: Vec2) -> f64 {
-    let on_line = matches!(e.kind, EntityKind::Line(_)).then(|| crate::cmd::modify::inherit(&e.kind, line(t, t)));
-    if let Some(EntityKind::Line(l)) = on_line { l.a.z } else { entity_z(e, t).unwrap_or(0.0) }
+    let EntityKind::Line(l) = &e.kind else { return curves::end_heights(e).0 };
+    // A very short projection can still span the entire rise. Use its larger
+    // component without clamping points on an extension.
+    let delta = l.b - l.a;
+    let (a, b, x) = if delta.x.abs() >= delta.y.abs() { (l.a.x, l.b.x, t.x) } else { (l.a.y, l.b.y, t.y) };
+    if x == a || a == b {
+        l.a.z
+    } else if x == b {
+        l.b.z
+    } else {
+        l.a.z + delta.z * ((x - a) / (b - a))
+    }
 }
 
 /// Whether the line or polyline `other` lies at the height of the polyline `pl`, so it can join
@@ -80,7 +89,7 @@ fn at_height_of(pl: &Entity, other: &Entity) -> bool {
     let z = z_at(pl, Vec2::ZERO);
     let same = |h: f64| (h - z).abs() < 1e-6;
     match &other.kind {
-        EntityKind::Line(l) => same(l.a.z) && same(l.b.z),
+        EntityKind::Line(l) => same(l.a.z) && same(l.b.z) && (l.b.z - l.a.z).abs() < 1e-6,
         _ => same(z_at(other, Vec2::ZERO)),
     }
 }
@@ -94,7 +103,9 @@ fn add_loose(s: &mut Session, near: Handle, far: Handle, c: &Corner) -> Result<O
     let (z1, z2) = (z_at(&e, c.t1), z_at(&curves::entity(s, far)?, c.t2));
     let k = match bulge_to_arc(c.t1, c.t2, c.bulge) {
         Some((a, _)) => arc_at(&a, z1),
-        None if !c.t1.near(c.t2, 1e-12) => EntityKind::Line(cadcraft_doc::Line { a: c.t1.to3(z1), b: c.t2.to3(z2) }),
+        None if !c.t1.near(c.t2, 1e-12) => {
+            EntityKind::Line(cadcraft_doc::Line { a: c.t1.to3(z1), b: c.t2.to3(if c.bulge == 0.0 { z2 } else { z1 }) })
+        }
         None => return Ok(None),
     };
     Ok(Some(push_entity(s, &space, e.common.clone(), k)?))

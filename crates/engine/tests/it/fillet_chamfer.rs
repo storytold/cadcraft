@@ -379,3 +379,45 @@ fn with(mut params: serde_json::Value, more: &serde_json::Value) -> serde_json::
     }
     params
 }
+
+#[test]
+fn tilted_normal_keeps_polyline_height() {
+    let (mut s, p) = raised_polyline_and_line([7., 7.], true);
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion = Vec3::new(0., 2e-9, 1.)).unwrap();
+    s.execute("chamfer", &with(p, &json!({"d1":2,"d2":2,"trim":false}))).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!() };
+    assert_eq!(l.a.z, l.b.z);
+}
+
+#[test]
+fn short_projection_chamfer_meets_line_endpoint() {
+    let (mut s, p) = raised_polyline_and_line([17., 7.], true);
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Line(l) = &mut e.kind {
+                l.a.y = 2.0000000005;
+                l.b.y = 2.;
+            }
+        })
+        .unwrap();
+    s.execute("chamfer", &with(p, &json!({"d1":2,"d2":2,"trim":false}))).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!() };
+    assert_eq!(l.b.z, 7.);
+}
+
+#[test]
+fn tiny_fillet_stays_planar() {
+    let (mut s, p) = raised_polyline_and_line([17., 17.], true);
+    s.execute("fillet", &with(p, &json!({"radius":1e-10,"trim":false}))).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!() };
+    assert_eq!(l.a.z, l.b.z);
+}
+
+#[test]
+fn join_checks_total_rise() {
+    let (mut s, p) = raised_polyline_and_line([7. - 7.5e-7, 7. + 7.5e-7], true);
+    assert!(s.execute("fillet", &with(p, &json!({"radius":2}))).is_err());
+}
