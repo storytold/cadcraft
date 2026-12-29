@@ -11,8 +11,9 @@
 //! CADCraft keeps an annotative object at paper size with the list of scales it supports
 //! ([`cadcraft_doc::Common::anno_scales`]). It writes the object at its default scale with a
 //! context per scale ([`plan`], [`objects`]), and reads the scales and paper size back from the
-//! contexts ([`resolve`]). An object's position at each scale is the one the scale gives it:
-//! AutoCAD lets a context move an object at one scale only, which CADCraft doesn't model.
+//! contexts ([`resolve`]). A context can place the object somewhere else at its scale (moved with
+//! grips at that scale in AutoCAD or CADCraft): that is the object's offset at the scale
+//! ([`cadcraft_doc::AnnoMove`]), written into and read back from the context's position.
 //!
 //! Objects inside block definitions are left alone, and files older than AutoCAD 2007's format
 //! (before annotation scaling) don't get contexts.
@@ -67,8 +68,16 @@ fn by_alignment(t: &Text) -> bool {
 
 /// `e` at annotation scale `f`, as its groups are written there: sizes scaled (see
 /// [`cadcraft_doc::anno_scaled`]) and justified text's start point moved with its size about its
-/// alignment point. A dimension's definition gets that scale (DIMSCALE).
+/// alignment point. A dimension's definition gets that scale (DIMSCALE). The object's offset at
+/// that scale moves it there.
 pub(crate) fn at_scale(e: &Entity, f: f64) -> Entity {
+    let mut out = shared_at_scale(e, f);
+    cadcraft_doc::shift_position(&mut out.kind, e.common.moved_at_factor(f));
+    out
+}
+
+/// [`at_scale`] at the object's shared position (without its offset there).
+fn shared_at_scale(e: &Entity, f: f64) -> Entity {
     let mut out = cadcraft_doc::anno_scaled(e, f);
     if let (EntityKind::Text(t), EntityKind::Text(paper)) = (&mut out.kind, &e.kind)
         && by_alignment(paper)
@@ -77,6 +86,47 @@ pub(crate) fn at_scale(e: &Entity, f: f64) -> Entity {
         t.insert = a + (paper.insert - a) * f;
     }
     out
+}
+
+/// The point that places `e` (as written at some scale): a text's start or alignment point, an
+/// MText's insertion point, a dimension's text position, a multileader's landing.
+fn anchor(d: &Drawing, e: &Entity) -> Option<cadcraft_geom::Vec2> {
+    let p = match &e.kind {
+        EntityKind::Text(t) if by_alignment(t) => t.align_pt?.xy(),
+        EntityKind::Text(t) => t.insert.xy(),
+        EntityKind::MText(t) => t.insert.xy(),
+        EntityKind::Dimension(dm) if dm.user_text_pos => dm.text_mid.xy(),
+        EntityKind::Dimension(dm) => cadcraft_render::dimension_in(d, dm).text_pos,
+        EntityKind::MLeader(m) => m.landing.xy(),
+        _ => return None,
+    };
+    p.is_finite().then_some(p)
+}
+
+/// The same point as a context of `e` holds it (`g`: the context's groups after its SCALE
+/// handle).
+fn context_anchor(e: &Entity, g: &[Tag]) -> Option<cadcraft_geom::Vec2> {
+    let xy = |code: i32| -> Option<cadcraft_geom::Vec2> {
+        let i = g.iter().position(|t| t.code == code)?;
+        let y = g.get(i + 1).filter(|t| t.code == code + 10)?;
+        let v = cadcraft_geom::Vec2::new(g.get(i)?.f64(), y.f64());
+        v.is_finite().then_some(v)
+    };
+    match &e.kind {
+        EntityKind::Text(t) if by_alignment(t) => xy(11),
+        EntityKind::Text(_) => xy(10),
+        EntityKind::MText(_) => xy(11),
+        // Only a text the user placed (294 = 0) holds its own position.
+        EntityKind::Dimension(_) => g.iter().find(|t| t.code == 294).is_some_and(|t| t.i64() == 0).then(|| xy(10)).flatten(),
+        EntityKind::MLeader(_) => {
+            let mut tags = vec![Tag::s(100, "AcDbMLeader"), Tag::s(300, "CONTEXT_DATA{")];
+            tags.extend(g.iter().cloned());
+            tags.push(Tag::s(301, "}"));
+            let p = crate::dxf_mleader::read(&tags).landing.xy();
+            p.is_finite().then_some(p)
+        }
+        _ => None,
+    }
 }
 
 /// One context: its handle, the SCALE object's handle and the scale.
@@ -347,6 +397,16 @@ pub(crate) fn mleader_at(tags: &mut [Tag], f: f64) {
     }
 }
 
+/// A multileader's groups (as [`crate::dxf_mleader::entity_tags`] writes them) marked annotative:
+/// the entity's "enable annotation scale" (its 293, after the `CONTEXT_DATA{` block) is on.
+/// Without it AutoCAD keeps the contexts but its ANNORESET passes the multileader over.
+pub(crate) fn mleader_annotative(tags: &mut [Tag]) {
+    let Some(close) = tags.iter().position(|t| t.code == 301) else { return };
+    if let Some(t) = tags.iter_mut().skip(close + 1).find(|t| t.code == 293) {
+        *t = Tag::i(293, 1);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Reading
 
@@ -391,6 +451,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     });
     current_scale(&objs, d);
+    current_table_style(secs, &objs, d);
     if !objs.values().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) {
         return;
     }
@@ -422,6 +483,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             .and_then(|s| objs.get(&s));
         let Some((_, dict)) = dict else { continue };
         let mut list: Vec<(AnnoScale, bool)> = Vec::new();
+        let mut placed: Vec<(String, f64, cadcraft_geom::Vec2)> = Vec::new();
         for c in all_entries(dict) {
             let Some((_, t)) = objs.get(&c).filter(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) else { continue };
             let g = own(t);
@@ -431,6 +493,10 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
                 && !list.iter().any(|(x, _)| x.name.eq_ignore_ascii_case(&s.name))
             {
                 list.push((s.clone(), default));
+                let after = g.iter().position(|t| t.code == 340).map_or(&[][..], |i| g.get(i + 1..).unwrap_or(&[]));
+                if let Some(at) = context_anchor(e, after) {
+                    placed.push((s.name.clone(), s.factor(), at));
+                }
             }
         }
         if list.is_empty() {
@@ -443,6 +509,23 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             e.common.anno_scales = list;
             to_paper(e, f);
         });
+        // A context placing the object elsewhere than its scale would: its offset there.
+        let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+        let moves: Vec<(String, cadcraft_geom::Vec2)> = placed
+            .iter()
+            .filter_map(|(name, f, at)| {
+                let by = *at - anchor(d, &shared_at_scale(&e, *f))?;
+                let tol = 1e-6 * (1.0 + at.len());
+                (by.is_finite() && by.len() > tol).then(|| (name.clone(), by))
+            })
+            .collect();
+        if !moves.is_empty() {
+            let _ = d.modify_entity(h, |e| {
+                for (name, by) in &moves {
+                    e.common.move_at(name, *by);
+                }
+            });
+        }
     }
 }
 
@@ -451,14 +534,35 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
 /// newer than CADCraft's own record when AutoCAD saved the file last (AutoCAD keeps that record as
 /// it was), and CADCraft writes the two alike. A name the scale list lacks is passed over.
 fn current_scale(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
-    let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
-    let Some((_, (_, root))) = root.min_by_key(|(h, _)| h.0) else { return };
-    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, "CANNOSCALE")).and_then(|c| objs.get(&c));
-    let Some(name) = var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str)) else { return };
+    let Some(name) = drawing_variable(objs, "CANNOSCALE") else { return };
     let name = name.trim();
     if d.anno_scale(name).is_some_and(AnnoScale::is_valid) {
         d.header.set_str("CANNOSCALE", name);
     }
+}
+
+/// The current table style, which AutoCAD keeps beside `CANNOSCALE`. A DWG has it nowhere else;
+/// `$CTABLESTYLE` in a DXF's header, which CADCraft writes, comes before it. In both places a name
+/// that is no table style's is passed over.
+fn current_table_style(secs: &[SectionRef<'_>], objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
+    let in_header =
+        secs.iter().any(|s| s.name == "HEADER" && s.tags.iter().any(|t| t.code == 9 && t.str().trim().eq_ignore_ascii_case("$CTABLESTYLE")));
+    let current = d.header.str("CTABLESTYLE", "");
+    if in_header && d.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(current.trim())) {
+        return;
+    }
+    let Some(name) = drawing_variable(objs, "CTABLESTYLE") else { return };
+    if let Some(style) = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim())) {
+        d.header.set_str("CTABLESTYLE", &style.name);
+    }
+}
+
+/// The value (group 1) of `name` in the named object dictionary's `AcDbVariableDictionary`.
+fn drawing_variable(objs: &HashMap<Handle, (String, &[Tag])>, name: &str) -> Option<String> {
+    let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
+    let (_, (_, root)) = root.min_by_key(|(h, _)| h.0)?;
+    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, name)).and_then(|c| objs.get(&c));
+    var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str))
 }
 
 /// Take an object written at annotation scale `f` back to paper size (the inverse of

@@ -12,12 +12,16 @@ const LR: (f64, f64) = (35.27, -22.39);
 
 /// The OLE data: the envelope with the frame's corners.
 fn blob() -> Vec<u8> {
-    let mut b = vec![1u8, 0];
+    let mut b = 0x5580u16.to_le_bytes().to_vec();
     for (x, y) in [UL, (LR.0, UL.1), LR, (UL.0, LR.1)] {
         for v in [x, y, 0.0] {
             b.extend_from_slice(&v.to_le_bytes());
         }
     }
+    let mut extension = [0u8; 26];
+    extension[16..20].copy_from_slice(&1u32.to_le_bytes()); // embedded object
+    b.extend_from_slice(&extension);
+    b.extend_from_slice(&0u32.to_le_bytes()); // no compound-file bytes
     b
 }
 

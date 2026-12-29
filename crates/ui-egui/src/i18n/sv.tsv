@@ -267,6 +267,7 @@
 	Drawing Template (DWT)	Ritningsmall (DWT)
 	Drawing Utilities	Ritningsverktyg
 	Drawings (DWG, DXF)	Ritningar (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Rasterbilder (PNG, JPEG, BMP, TIFF)
 	Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off.	Ritningar som ännu saknar fil sparas i standardversionen. 0 minuter stänger av automatiskt sparande.
 	Dynamic	Dynamisk
 	Dynamic Dimensions	Dynamiska mått
@@ -1449,6 +1450,8 @@ menu	Modify	Ändra
 	Check for Updates…	Sök efter uppdateringar…
 	CADCraft is up to date.	CADCraft är uppdaterat.
 	Could not check for updates.	Det gick inte att söka efter uppdateringar.
+	Check for Updates	Sök efter uppdateringar
+	Release updates are disabled for this development build.	Versionsuppdateringar är inaktiverade för det här utvecklingsbygget.
 	Add a drawing file as a block library	Lägg till en ritningsfil som blockbibliotek
 	Add a folder of drawings or a drawing file to use its blocks.	Lägg till en mapp med ritningar eller en ritningsfil för att använda dess block.
 	Block Libraries	Blockbibliotek
@@ -1511,6 +1514,8 @@ menu	Modify	Ändra
 	Ctrl+Enter to apply	Ctrl+Enter to apply
 	Edit Text	Edit Text
 	The drawing changed. Close the window and open it again.	Ritningen har ändrats. Stäng fönstret och öppna det igen.
+	Use system title bar	Använd systemets namnlist
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Visar en enkel namnlist med fönsterknapparna ovanför CADCrafts egen. GNOME ritar inga namnlister åt appar, så den här följer inte dess tema.
 	DView	DView
 	Keyboard Shortcuts...	Kortkommandon...
 	Multiple Insert	Infoga flera
@@ -2219,3 +2224,6 @@ menu	Modify	Ändra
 	Zero suppression	Nollundertryckning
 	{count} differences	{count} skillnader
 	{property}: that value can't be used here.	{property}: det värdet kan inte användas här.
+	Drawing list	Ritningslista
+	Scroll tabs left	Bläddra flikar åt vänster
+	Scroll tabs right	Bläddra flikar åt höger

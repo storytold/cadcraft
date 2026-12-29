@@ -84,7 +84,7 @@ enum Tab {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum View {
+pub(crate) enum View {
     ExtraLarge,
     Large,
     #[default]
@@ -95,10 +95,10 @@ enum View {
 }
 
 impl View {
-    const ALL: [View; 6] = [View::ExtraLarge, View::Large, View::Medium, View::Small, View::Details, View::List];
+    pub(crate) const ALL: [View; 6] = [View::ExtraLarge, View::Large, View::Medium, View::Small, View::Details, View::List];
 
     /// The name shown on the view's button.
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             View::ExtraLarge => crate::tl!("Extra Large Icons"),
             View::Large => crate::tl!("Large Icons"),
@@ -110,7 +110,7 @@ impl View {
     }
 
     /// The side of a gallery tile, for the icon views.
-    fn tile(self) -> Option<f32> {
+    pub(crate) fn tile(self) -> Option<f32> {
         match self {
             View::ExtraLarge => Some(150.0),
             View::Large => Some(104.0),

@@ -1,5 +1,5 @@
 //! Shared preservation assertions for ordered entities, authored blocks and referenced tables.
-//! Every field of the explicitly supported entities is checked; converted angles alone allow
+//! Every field of the explicitly supported entities is checked; converted angles and interpolated spline controls allow
 //! floating-point roundoff, never wrapping or geometric approximation. Blocks are visited once
 //! as stored definitions, not recursively expanded, so cyclic references remain bounded.
 //! Header defaults, generated objects and other drawing collections are outside this slice.
@@ -12,8 +12,7 @@ fn equal<T: PartialEq + Debug>(expected: &T, actual: &T, context: &str, field: &
     assert_eq!(actual, expected, "{context}.{field}");
 }
 
-fn angle(expected: f64, actual: f64, context: &str, field: &str) {
-    // Two floating-point unit conversions, not a geometric approximation or angle wrapping.
+fn roundoff(expected: f64, actual: f64, context: &str, field: &str) {
     let tolerance = 8.0 * f64::EPSILON * expected.abs().max(1.0);
     assert!(
         expected.is_finite() && actual.is_finite() && (actual - expected).abs() <= tolerance,
@@ -144,7 +143,7 @@ fn linetype(expected: Option<&cadcraft_doc::Linetype>, actual: Option<&cadcraft_
         equal(shape, &b.shape, &path, "shape");
         equal(style, &b.style, &path, "style");
         equal(scale, &b.scale, &path, "scale");
-        angle(*rotation, b.rotation, &path, "rotation");
+        roundoff(*rotation, b.rotation, &path, "rotation");
         equal(offset, &b.offset, &path, "offset");
         equal(absolute, &b.absolute, &path, "absolute");
     }
@@ -167,8 +166,23 @@ fn entity(expected: &Entity, actual: &Entity, context: &str) {
         (EntityKind::Arc(Arc { center, radius, start, end }), EntityKind::Arc(b)) => {
             equal(center, &b.center, context, "arc.center");
             equal(radius, &b.radius, context, "arc.radius");
-            angle(*start, b.start, context, "arc.start");
-            angle(*end, b.end, context, "arc.end");
+            roundoff(*start, b.start, context, "arc.start");
+            roundoff(*end, b.end, context, "arc.end");
+        }
+        (EntityKind::Spline(a), EntityKind::Spline(b)) if !a.fit.is_empty() => {
+            // DWG stores the fit points. The decoder interpolates the cubic controls for DXF.
+            let cadcraft_geom::Spline { degree, knots, control, weights, fit, closed, fit_opts } = a;
+            equal(degree, &b.degree, context, "spline.degree");
+            equal(knots, &b.knots, context, "spline.knots");
+            equal(weights, &b.weights, context, "spline.weights");
+            equal(fit, &b.fit, context, "spline.fit");
+            equal(closed, &b.closed, context, "spline.closed");
+            equal(fit_opts, &b.fit_opts, context, "spline.fit_opts");
+            equal(&control.len(), &b.control.len(), context, "spline.control.len");
+            for (p, q) in control.iter().zip(&b.control) {
+                roundoff(p.x, q.x, context, "spline.control.x");
+                roundoff(p.y, q.y, context, "spline.control.y");
+            }
         }
         (EntityKind::MText(a), EntityKind::MText(b)) => mtext(a, b, context),
         (EntityKind::AttDef(a), EntityKind::AttDef(b)) => attrib(a, b, context),
@@ -204,8 +218,21 @@ fn entity(expected: &Entity, actual: &Entity, context: &str) {
 
 fn common(expected: &Common, actual: &Common, context: &str) {
     // No `..`: adding a field requires deciding its preservation contract here.
-    let Common { layer, color, linetype, lineweight, ltscale, transparency, visible, thickness, extrusion, plot_style, anno_scales, xdata } =
-        expected;
+    let Common {
+        layer,
+        color,
+        linetype,
+        lineweight,
+        ltscale,
+        transparency,
+        visible,
+        thickness,
+        extrusion,
+        plot_style,
+        anno_scales,
+        anno_moves,
+        xdata,
+    } = expected;
     equal(layer, &actual.layer, context, "layer");
     equal(color, &actual.color, context, "color");
     equal(linetype, &actual.linetype, context, "linetype");
@@ -217,6 +244,7 @@ fn common(expected: &Common, actual: &Common, context: &str) {
     equal(extrusion, &actual.extrusion, context, "extrusion");
     equal(plot_style, &actual.plot_style, context, "plot_style");
     equal(anno_scales, &actual.anno_scales, context, "anno_scales");
+    equal(anno_moves, &actual.anno_moves, context, "anno_moves");
     equal(xdata, &actual.xdata, context, "xdata");
 }
 
@@ -226,9 +254,9 @@ fn text(expected: &Text, actual: &Text, context: &str) {
     equal(align_pt, &actual.align_pt, context, "align_pt");
     equal(height, &actual.height, context, "height");
     equal(value, &actual.value, context, "value");
-    angle(*rotation, actual.rotation, context, "rotation");
+    roundoff(*rotation, actual.rotation, context, "rotation");
     equal(width_factor, &actual.width_factor, context, "width_factor");
-    angle(*oblique, actual.oblique, context, "oblique");
+    roundoff(*oblique, actual.oblique, context, "oblique");
     equal(style, &actual.style, context, "style");
     equal(halign, &actual.halign, context, "halign");
     equal(valign, &actual.valign, context, "valign");
@@ -242,7 +270,7 @@ fn mtext(expected: &MText, actual: &MText, context: &str) {
     equal(height, &actual.height, context, "mtext.height");
     equal(width, &actual.width, context, "mtext.width");
     equal(attach, &actual.attach, context, "mtext.attach");
-    angle(*rotation, actual.rotation, context, "mtext.rotation");
+    roundoff(*rotation, actual.rotation, context, "mtext.rotation");
     equal(style, &actual.style, context, "mtext.style");
     equal(contents, &actual.contents, context, "mtext.contents");
     equal(line_spacing, &actual.line_spacing, context, "mtext.line_spacing");
@@ -274,7 +302,7 @@ fn insert(expected: &Insert, actual: &Insert, context: &str) {
     equal(block, &actual.block, context, "insert.block");
     equal(insert, &actual.insert, context, "insert.insert");
     equal(scale, &actual.scale, context, "insert.scale");
-    angle(*rotation, actual.rotation, context, "insert.rotation");
+    roundoff(*rotation, actual.rotation, context, "insert.rotation");
     equal(cols, &actual.cols, context, "insert.cols");
     equal(rows, &actual.rows, context, "insert.rows");
     equal(col_spacing, &actual.col_spacing, context, "insert.col_spacing");
@@ -375,9 +403,9 @@ fn comparison_rejects_block_and_attribute_dependency_losses() {
 
 #[test]
 fn angle_tolerance_does_not_hide_real_changes_or_nonfinite_values() {
-    angle(0.7, 0.7_f64.to_degrees().to_radians(), "self-test", "angle");
+    roundoff(0.7, 0.7_f64.to_degrees().to_radians(), "self-test", "angle");
     for actual in [0.700001, f64::NAN, f64::INFINITY] {
-        assert!(std::panic::catch_unwind(|| angle(0.7, actual, "self-test", "angle")).is_err());
+        assert!(std::panic::catch_unwind(|| roundoff(0.7, actual, "self-test", "angle")).is_err());
     }
 }
 

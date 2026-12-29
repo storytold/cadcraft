@@ -81,7 +81,7 @@ fn unsupported_scale_hides_unless_annoallvisible() {
     let (mut s, h) = with_text();
     setvar(&mut s, "CANNOSCALE", json!("1:20"));
     // ANNOALLVISIBLE 1 (the default): shown, at the object's own scale.
-    assert_eq!(s.doc().unwrap().anno_draw(&entity(&s, h)), AnnoDraw::Scaled(1.0));
+    assert_eq!(s.doc().unwrap().anno_draw(&entity(&s, h)), AnnoDraw::Scaled { factor: 1.0, by: cadcraft_engine::geom::Vec2::ZERO });
     assert!(drawn_height(s.doc().unwrap(), h).is_some());
     s.execute("annovisible.current", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().header.i64("ANNOALLVISIBLE", 1), 0);
@@ -356,4 +356,96 @@ fn the_text_edit_box_of_annotative_text_is_as_drawn() {
     // The text's layout box (cell height), so a little taller than the strokes, never the
     // stored 0.25-high text's.
     assert!(b.height() >= drawn * 0.95 && b.height() <= drawn * 2.0, "box extents {} vs drawn {drawn}", b.height());
+}
+
+/// Stores a text (or block attribute, or multileader text) without a height (0, as a DXF reader keeps
+/// a file that stored none): it draws at the height a new text gets ([`Drawing::text_height`]).
+fn store_zero_height(s: &mut Session, h: Handle) {
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| match &mut e.kind {
+            EntityKind::Text(t) => t.height = 0.0,
+            EntityKind::MText(t) => t.height = 0.0,
+            EntityKind::MLeader(m) => {
+                if let Some(t) = &mut m.text {
+                    t.height = 0.0;
+                }
+            }
+            EntityKind::Insert(i) => {
+                for a in &mut i.attribs {
+                    a.text.height = 0.0;
+                }
+            }
+            _ => {}
+        })
+        .unwrap();
+}
+
+/// EXPLODE of an annotative MTEXT stored at height 0, at 1:100 with TEXTSIZE 3, gives text at the
+/// height it is drawn at (3 x 100 = 300), not 0.
+#[test]
+fn explode_of_a_stored_zero_height_mtext_gives_the_drawn_height() {
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    setvar(&mut s, "TEXTSIZE", json!(3));
+    setvar(&mut s, "CANNOSCALE", json!("1:100"));
+    let r = s.execute("mtext", &json!({ "at": [0, 0], "text": "NOTE", "height": 0.25, "width": 20 })).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    store_zero_height(&mut s, h);
+    s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+    let d = s.doc().unwrap();
+    let heights: Vec<f64> = d
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Text(t) => Some(t.height),
+            _ => None,
+        })
+        .collect();
+    assert!(!heights.is_empty(), "explode gives text");
+    for hh in &heights {
+        assert!((hh - 300.0).abs() < 1e-9, "exploded text height {hh}");
+    }
+}
+
+/// TEXTEDIT's box for annotative TEXT stored at height 0, at 1:100 with TEXTSIZE 3, is as drawn:
+/// 300 high, not the stored 0.
+#[test]
+fn the_text_edit_box_of_stored_zero_height_text_is_as_drawn() {
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    setvar(&mut s, "TEXTSIZE", json!(3));
+    setvar(&mut s, "CANNOSCALE", json!("1:100"));
+    let r = s.execute("text", &json!({ "at": [0, 0], "text": "NOTE", "height": 0.25 })).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    store_zero_height(&mut s, h);
+    let drawn = drawn_height(s.doc().unwrap(), h).unwrap();
+    assert!(drawn > 150.0, "drawn {drawn}");
+    s.cmdline("TEXTEDIT").unwrap();
+    s.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(0.0, 0.0))).unwrap();
+    let ed = s.text_editor().expect("the editor opens on the text");
+    assert!((ed.mtext.height - 300.0).abs() < 1e-9, "box height {}", ed.mtext.height);
+    let b = ed.extents.unwrap();
+    assert!(b.height() >= drawn * 0.95 && b.height() <= drawn * 2.0, "box extents {} vs drawn {drawn}", b.height());
+}
+
+/// Stretching a shape grip (a leader vertex) of an annotative multileader whose text is stored at
+/// height 0, at 1:100: the vertex lands where it was dragged, and the stored text height stays 0
+/// (the resolved height is not written back as a real one).
+#[test]
+fn stretching_a_shape_grip_keeps_a_stored_zero_text_height() {
+    let mut s = Session::new();
+    s.execute("mleaderstyle", &json!({ "name": "Anno", "annotative": true })).unwrap();
+    setvar(&mut s, "TEXTSIZE", json!(3));
+    setvar(&mut s, "CANNOSCALE", json!("1:100"));
+    let r = s.execute("mleader", &json!({ "points": [[0, 0], [5, 5]], "text": "A" })).unwrap();
+    let ml = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    s.execute("objectscale", &json!({ "handles": [ml.hex()], "add": "1:100" })).unwrap();
+    store_zero_height(&mut s, ml);
+    let to = cadcraft_engine::geom::Vec2::new(2.0, 3.0);
+    s.grip_edit(ml, 0, to, cadcraft_engine::grips::GripMode::Stretch).unwrap();
+    let e = entity(&s, ml);
+    let EntityKind::MLeader(m) = &e.kind else { panic!("multileader") };
+    assert!(m.leaders[0][0].xy().near(to, 1e-9), "arrow at {:?}", m.leaders[0][0]);
+    assert_eq!(m.text.as_ref().unwrap().height, 0.0, "stored text height");
 }

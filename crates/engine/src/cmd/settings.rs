@@ -100,10 +100,15 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("setvar", "Set Variable", run_setvar)
             .menu(&["Tools", "Inquiry", "Set Variable"])
             .alias(&["set"])
-            .params("{name, value}")
+            .params("{name, value} → {name, value, warnings?: a value that is kept but has no effect}")
             .transparent()
             .interactive(|_| Ok(Box::new(SetvarM::default()))),
-        CommandSpec::new("getvar", "Get Variable", run_getvar).params("{name}").enabled(always).noundo(),
+        CommandSpec::new("getvar", "Get Variable", run_getvar)
+            .params("{name}")
+            .enabled(always)
+            .noundo()
+            .transparent()
+            .interactive(|_| Ok(Box::new(GetvarM))),
         CommandSpec::new("sysvars", "List System Variables", |s, _| Ok(crate::sysvars::list(s))).enabled(always).noundo(),
     ]
 }
@@ -173,7 +178,11 @@ fn run_setvar(s: &mut Session, p: &Value) -> Result<Value> {
     let v = p.get("value").ok_or_else(|| bad("setvar", "`value` is required"))?;
     crate::sysvars::set(s, name, v)?;
     s.touch();
-    Ok(json!({ "name": name.to_ascii_uppercase(), "value": crate::sysvars::get(s, name) }))
+    let mut result = json!({ "name": name.to_ascii_uppercase(), "value": crate::sysvars::get(s, name) });
+    if let Some(warning) = crate::sysvars::warning(name) {
+        result["warnings"] = json!([warning]);
+    }
+    Ok(result)
 }
 
 /// A system variable value as the command line shows it.
@@ -202,6 +211,8 @@ impl Interactive for SetvarM {
             None => Prompt::new("Enter variable name", accept).kw(&["?"]),
             Some(n) => {
                 let p = Prompt::new(format!("Enter new value for {n}"), accept);
+                // Only a layer's name: a quote is a value of its own elsewhere (`"` for inches in DIMPOST).
+                let p = if n == "CLAYER" { p.quoted_names() } else { p };
                 match crate::sysvars::get(s, n) {
                     Some(v) => p.default(show_value(&v)),
                     None => p,
@@ -237,9 +248,18 @@ impl Interactive for SetvarM {
                     }
                 }
             }
-            (Some(n), Input::Text(t)) => match crate::sysvars::set(s, &n, &Value::String(t)) {
+            // Quotes that hold no name (`""`) arrive as typed. The variable would take them as the
+            // current layer's name.
+            (Some(n), Input::Text(t)) if n == "CLAYER" && t.contains('"') => {
+                s.echo("A layer name cannot contain a quotation mark.");
+                Ok(Step::Continue)
+            }
+            (Some(n), Input::Text(t)) => match crate::sysvars::set(s, &n, &crate::sysvars::typed_value(&n, t)) {
                 Ok(()) => {
                     s.touch();
+                    if let Some(warning) = crate::sysvars::warning(&n) {
+                        s.echo(warning);
+                    }
                     Ok(Step::Done)
                 }
                 Err(e) => {
@@ -249,6 +269,31 @@ impl Interactive for SetvarM {
             },
             _ => Ok(Step::Continue),
         }
+    }
+}
+
+/// GETVAR at the command line: "Enter variable name", then the value is echoed, so a drawing's
+/// settings (`GETVAR DIMSCALE`) can be read without changing them (#3273). Run without a name it
+/// said only that `name` was required.
+struct GetvarM;
+
+impl Interactive for GetvarM {
+    fn name(&self) -> &'static str {
+        "GETVAR"
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        // Space ends the name, as for SETVAR.
+        Prompt::new("Enter variable name", Accept { number: true, ..Accept::TEXT })
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if let Input::Text(t) = i {
+            let n = t.trim().to_ascii_uppercase();
+            match crate::sysvars::get(s, &n) {
+                Some(v) => s.echo(format!("{n} = {}", show_value(&v))),
+                None => s.echo(format!("Unknown variable {n}. Type SETVAR ? to list variables.")),
+            }
+        }
+        Ok(Step::Done)
     }
 }
 

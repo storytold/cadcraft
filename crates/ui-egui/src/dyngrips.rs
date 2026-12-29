@@ -205,13 +205,19 @@ pub(crate) fn menu(app: &mut CadApp, ctx: &egui::Context, xf: &Xf) {
     // The click that opened the list isn't a click elsewhere.
     let fresh = std::mem::take(&mut app.canvas.dyn_menu_fresh);
     let clicked_elsewhere = !fresh && ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer();
+    // An Esc while a shortcut is being recorded is the recorder's.
+    let escape = !crate::keys::recording(ctx) && crate::framework::escape_pressed(ctx);
     if let Some(value) = chosen {
         app.canvas.dyn_menu = None;
         if let Err(e) = app.run("blocks.reference.set", json!({ "handle": h.hex(), "name": g.property, "value": value })) {
             app.session.echo(e);
         }
-    } else if clicked_elsewhere || crate::framework::escape_pressed(ctx) {
+    } else if clicked_elsewhere || escape {
         app.canvas.dyn_menu = None;
+    }
+    // The list took the Esc, whether it closed by it or by a click elsewhere in the same frame.
+    if escape {
+        app.canvas.esc_used = true;
     }
 }
 
@@ -339,5 +345,37 @@ mod tests {
         enter_and_select(&mut app, &a, h);
         assert!(crate::bedit::route(&mut app, "bedit", &serde_json::Value::Null).is_some(), "the dialog must open");
         assert_eq!(app.ui.dialog.as_deref(), Some("bedit"));
+    }
+
+    /// A list grip's open choices close on Esc, except an Esc that ends the recording of a
+    /// shortcut (Tools ▸ Shortcuts): that one is the recorder's alone.
+    #[test]
+    fn esc_closes_a_list_grip_s_choices_unless_a_shortcut_is_being_recorded() {
+        let (session, h) = door();
+        let mut app = CadApp::new(session, Services::default());
+        app.session.set_selection(vec![h]);
+        let list = of_selection(&mut app).iter().find(|(_, g)| !g.choices.is_empty()).cloned().expect("the door's visibility grip");
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let xf = crate::canvas::Xf { rect, center: list.1.at, scale: 1.0, twist: 0.0 };
+        let ctx = egui::Context::default();
+        let esc = || egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        };
+        app.canvas.dyn_menu = Some(list);
+        crate::keys::start_recording(&ctx, "circle");
+        let mut out = ctx.run_ui(esc(), |ui| super::menu(&mut app, ui.ctx(), &xf));
+        out.textures_delta.clear();
+        assert!(app.canvas.dyn_menu.is_some(), "the recorder's Esc leaves the choices open");
+        crate::keys::stop_recording(&ctx);
+        let mut out = ctx.run_ui(esc(), |ui| super::menu(&mut app, ui.ctx(), &xf));
+        out.textures_delta.clear();
+        assert!(app.canvas.dyn_menu.is_none(), "with nothing recording Esc closes them");
     }
 }

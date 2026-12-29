@@ -11,6 +11,7 @@ pub enum Format {
     /// Gzip-compressed SVG.
     Svgz,
     Png,
+    Jpg,
     Pdf,
     /// LandXML: TIN surfaces, read only.
     LandXml,
@@ -20,7 +21,7 @@ impl Format {
     /// The formats a drawing can be read from by name. DXF and DWG are also recognised by content.
     pub const READ: &'static [Format] = &[Format::Dxf, Format::Dwg, Format::Svg, Format::Svgz, Format::LandXml];
     /// The formats a drawing can be written to.
-    pub const WRITE: &'static [Format] = &[Format::Dxf, Format::Dwg, Format::Dwt, Format::Svg, Format::Png, Format::Pdf];
+    pub const WRITE: &'static [Format] = &[Format::Dxf, Format::Dwg, Format::Dwt, Format::Svg, Format::Png, Format::Jpg, Format::Pdf];
 
     /// The format `path`'s extension names. A name without an extension is DXF; an unknown
     /// extension is `None`.
@@ -33,6 +34,7 @@ impl Format {
             "svg" => Format::Svg,
             "svgz" => Format::Svgz,
             "png" => Format::Png,
+            "jpg" | "jpeg" => Format::Jpg,
             "pdf" => Format::Pdf,
             "xml" => Format::LandXml,
             _ => return None,
@@ -48,6 +50,7 @@ impl Format {
             Format::Svg => "svg",
             Format::Svgz => "svgz",
             Format::Png => "png",
+            Format::Jpg => "jpg",
             Format::Pdf => "pdf",
             Format::LandXml => "xml",
         }
@@ -55,7 +58,7 @@ impl Format {
 
     /// Written as an image (model space fitted to a frame), so framing applies. SVGZ is read only.
     pub fn is_image(self) -> bool {
-        matches!(self, Format::Svg | Format::Png | Format::Pdf)
+        matches!(self, Format::Svg | Format::Png | Format::Jpg | Format::Pdf)
     }
 
     /// A drawing file (DXF, DWG, template) rather than an image.
@@ -80,7 +83,7 @@ mod tests {
 
     #[test]
     fn from_path_by_extension() {
-        for f in [Format::Dxf, Format::Dwg, Format::Dwt, Format::Svg, Format::Svgz, Format::Png, Format::Pdf, Format::LandXml] {
+        for f in [Format::Dxf, Format::Dwg, Format::Dwt, Format::Svg, Format::Svgz, Format::Png, Format::Jpg, Format::Pdf, Format::LandXml] {
             assert_eq!(Format::from_path(format!("a/b.{}", f.extension())), Some(f));
             assert_eq!(Format::from_path(format!("B.{}", f.extension().to_ascii_uppercase())), Some(f));
         }
@@ -90,13 +93,14 @@ mod tests {
         assert_eq!(Format::from_path("a.txt"), None);
         assert_eq!(Format::from_path("a.dxf.bak"), None);
         assert_eq!(Format::from_path(std::path::Path::new("x.PnG")), Some(Format::Png));
+        assert_eq!(Format::from_path("scan.JPEG"), Some(Format::Jpg));
     }
 
     #[test]
     fn classes() {
         assert!(Format::READ.contains(&Format::Svgz) && !Format::WRITE.contains(&Format::Svgz));
         assert!(Format::WRITE.contains(&Format::Dwt) && !Format::READ.contains(&Format::Dwt));
-        assert!(Format::WRITE.iter().filter(|f| f.is_image()).count() == 3 && !Format::Svgz.is_image());
+        assert!(Format::WRITE.iter().filter(|f| f.is_image()).count() == 4 && !Format::Svgz.is_image());
         assert!(Format::Dwt.drops_unknown() && Format::Dwg.drops_unknown() && !Format::Dxf.drops_unknown());
         assert!(Format::Dwt.is_drawing() && !Format::Pdf.is_drawing());
         assert_eq!(Format::list(Format::READ), "dxf, dwg, svg, svgz, xml");
