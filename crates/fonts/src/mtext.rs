@@ -199,7 +199,8 @@ fn num(a: &str) -> Option<f64> {
     a.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// `\fArial|b1|i0|c0|p34;` → the font, trying a bold/italic face first.
+/// `\fArial|b1|i0|c0|p34;` → the font, trying a bold/italic face first. `\Ftxt.shx,bigfont.shx;`
+/// names a big font after the SHX one.
 fn font_switch(a: &str) -> Option<TextFont> {
     let mut parts = a.split('|');
     let name = parts.next().unwrap_or("").trim();
@@ -214,7 +215,11 @@ fn font_switch(a: &str) -> Option<TextFont> {
             _ => {}
         }
     }
-    Some(styled_face(name, bold, italic).unwrap_or_else(|| TextFont::resolve(name)))
+    Some(styled_face(name, bold, italic).unwrap_or_else(|| match name.split_once(',') {
+        // A comma can also be part of an installed font's own name.
+        Some((main, big)) if crate::ttf::find(name).is_none() => TextFont::resolve_style(main, big, false),
+        _ => TextFont::resolve(name),
+    }))
 }
 
 /// The bold or italic face of the font `name`, when it is installed as one of its own.

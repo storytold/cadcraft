@@ -152,10 +152,14 @@ fn referred_names(d: &cadcraft_doc::Drawing) -> HashSet<String> {
     names
 }
 
-/// Whether `m` skews block object `be`, a nested block reference: it stretches it at an angle to its
-/// axes, which no block reference can hold.
+/// Whether `m` skews block object `be`, so that no object of its kind can show it: a nested block
+/// reference stretched at an angle to its axes, or a text along an arc stretched in any direction.
 fn is_skewed(be: &Entity, m: &Mat3) -> bool {
-    matches!(&be.kind, EntityKind::Insert(i) if m.similarity_scale().is_none() && i.stretched(m).is_none())
+    match &be.kind {
+        EntityKind::Insert(i) => m.similarity_scale().is_none() && i.stretched(m).is_none(),
+        EntityKind::ArcText(_) => m.similarity_scale().is_none(),
+        _ => false,
+    }
 }
 
 /// What EXPLODE takes from the block `blk` of reference `e`, in the block's coordinates: its
@@ -167,7 +171,7 @@ fn block_objects<'a>(d: &cadcraft_doc::Drawing, e: &Entity, blk: &'a cadcraft_do
     }
 }
 
-/// Whether reference `e` draws nothing but references that it skews.
+/// Whether reference `e` draws nothing but objects that it skews.
 fn only_skewed(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
     let EntityKind::Insert(ins) = &e.kind else { return false };
     let Some(blk) = d.block(&ins.block) else { return false };
@@ -180,7 +184,7 @@ fn only_skewed(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
 }
 
 /// Give the references that EXPLODE leaves of `exploded` among its `parts` (see
-/// [`explode_block_ref`]) blocks of their own, each holding a run of the nested references that
+/// [`explode_block_ref`]) blocks of their own, each holding a run of the objects that
 /// `exploded` skews. `made` has the blocks made so far, for references to one block to share.
 /// Returns whether there was such a reference.
 pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts: &mut [Entity], made: &mut SkewedBlocks) -> bool {
@@ -225,7 +229,7 @@ pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts
     true
 }
 
-/// The pieces of a block reference. The nested references it skews can't be pieces of their own:
+/// The pieces of a block reference. The objects it skews can't be pieces of their own:
 /// one piece stands for each run of them (what is drawn between two runs can hide the first and be
 /// hidden by the second), a copy of the reference with its handle, which [`keep_skewed`] gives a
 /// block with only them. `None` when there would be no other piece.
@@ -428,8 +432,12 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
                 EntityKind::Circle(cadcraft_doc::Circle { center, radius })
             } else if ccw_sweep(start, end) < TAU {
                 EntityKind::Arc(cadcraft_doc::Arc { center, radius, start, end })
-            } else {
+            } else if r.turn > 0.0 {
                 // Too short for the numbers of an arc, which would go all the way round.
+                let from = Vec2::polar(center.xy(), radius, r.from);
+                let to = from + Vec2::polar(Vec2::ZERO, radius * r.turn, r.from).perp();
+                EntityKind::Line(cadcraft_doc::Line { a: from.to3(center.z), b: to.to3(center.z) })
+            } else {
                 return None;
             };
             Some(Entity { handle: Handle(0), common: lines.clone(), kind })
@@ -440,8 +448,8 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
 
 /// The MTEXT codes for the font, face and width of a text along an arc drawn with `(font, big font)`.
 fn font_code((name, big): &(String, String), t: &cadcraft_doc::ArcText) -> String {
-    // A name can't hold what ends or divides the code.
-    let clean = |s: &str| s.trim().replace(['\\', ';', '|', ',', '{', '}'], "");
+    // A name can't hold what ends or divides the code. The folder of a file is not part of its name.
+    let clean = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).trim().replace([';', '|', ',', '{', '}'], "");
     let (name, big) = (clean(name), clean(big));
     let shapes = !big.is_empty() || name.to_ascii_lowercase().ends_with(".shx");
     let font = if name.is_empty() {
@@ -697,7 +705,7 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
                 )
         })
         .count();
-    // A reference with nothing in it but nested ones that it skews is left whole, and said so.
+    // A reference with nothing in it but objects that it skews is left whole, and said so.
     let whole = hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| only_skewed(d, e))).count();
     for _ in 0..grids {
         s.echo("The object is minserted.");
@@ -706,7 +714,7 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
         s.echo("A multileader with leader points off its landing's plane can't be exploded.");
     }
     for _ in 0..whole {
-        s.echo("A block reference holding only references that its uneven scale skews can't be exploded.");
+        s.echo("A block reference holding only references or texts along an arc that its uneven scale skews can't be exploded.");
     }
     for _ in 0..splined {
         s.echo("A spline leader was exploded into a polyline that approximates its curve.");
@@ -775,7 +783,7 @@ fn explode_in(
         }
     }
     for _ in 0..kept {
-        s.echo("Nested block references that the uneven scale skews were kept together in unnamed blocks.");
+        s.echo("Nested block references and texts along an arc that the uneven scale skews were kept together in unnamed blocks.");
     }
     s.set_selection(Vec::new());
     Ok(out)
