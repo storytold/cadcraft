@@ -25,9 +25,11 @@ mod burst;
 mod description;
 mod dyngrip;
 mod extract;
+mod frame;
 pub(crate) mod refedit;
 pub(crate) mod roomtag;
-mod wblock;
+pub(in crate::cmd) mod wblock;
+pub(crate) use wblock::renumber;
 mod xclip;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -107,6 +109,7 @@ pub fn specs() -> Vec<CommandSpec> {
         extract::attout_spec(),
         attin::attin_spec(),
         description::description_spec(),
+        frame::frame_spec(),
     ]
     .into_iter()
     .chain(attribs::attdisp_menu_specs())
@@ -228,14 +231,14 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
             return Err(crate::image_lock::refusal(&locked));
         }
     }
-    let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
+    let mut ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
     }
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
     }
-    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
+    if refedit::holds_block(d, name) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     if let Some(why) = roomtag::invalid_redefinition(d, name, ents.iter()) {
@@ -245,8 +248,8 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     b.base = v3(base);
     b.description = description.to_string();
     let doc = s.doc_mut()?;
-    for mut e in ents {
-        e.handle = doc.new_handle();
+    renumber(doc, &mut ents);
+    for e in ents {
         b.entities.push(e);
     }
     doc.blocks.insert(name.to_string(), Arc::new(b));
@@ -353,7 +356,8 @@ fn insert_scaled(
     value: &dyn Fn(usize, &Attrib) -> Option<String>,
     grid: Grid,
 ) -> Result<Handle> {
-    let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    let blk = s.doc()?.block(name).filter(|b| b.name != crate::blockedit::OUTSIDE).cloned();
+    let blk = blk.ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
     s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, value, grid)))
 }
 
@@ -497,7 +501,7 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
         let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
         return (explode.run)(s, &json!({ "handles": [h.hex()] })).map(|r| with_cleared(r, cleared));
     }
-    Ok(with_cleared(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })), cleared))
+    Ok(with_cleared(attedit::inserted(s, h, &vals, json!({ "handle": h.hex() })), cleared))
 }
 
 /// `scale`: one factor, or [x, y] for different X and Y scale factors.
@@ -807,7 +811,7 @@ impl Interactive for WblockPickM {
     }
 }
 
-mod insert_file;
+pub(in crate::cmd) mod insert_file;
 pub(crate) mod library;
 pub(crate) mod xref;
 

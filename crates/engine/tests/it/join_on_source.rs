@@ -190,6 +190,31 @@ fn an_unrelated_line_does_not_flatten_a_sloped_join() {
     assert_eq!(objects(&s), before);
 }
 
+/// #4780: an arc or a polyline picked with the lines, also one that meets them, is left
+/// alone as an unrelated line is.
+#[test]
+fn an_arc_or_a_polyline_does_not_flatten_a_sloped_join() {
+    let far: fn(&mut Session) -> Handle = |s| arc(s, [50.0, 150.0], 5.0, 0.0, 90.0);
+    let meets: fn(&mut Session) -> Handle = |s| arc(s, [-5.0, 100.0], 5.0, 0.0, 90.0);
+    let open: fn(&mut Session) -> Handle = |s| pline(s, &[(6.0, 100.0, 0.0, 0.0, 0.0), (20.0, 100.0, 0.0, 0.0, 0.0)]);
+    for (name, other) in [("far", far), ("meets the start", meets), ("polyline", open)] {
+        let mut s = Session::new();
+        let a = line3(&mut s, [0.0, 100.0, 0.0], [3.0, 100.0, 4.0]);
+        let o = other(&mut s);
+        let b = line3(&mut s, [3.0, 100.0, 4.0], [6.0, 100.0, 8.0]);
+        let kept = s.doc().unwrap().entity(o).unwrap().kind.clone();
+        let mark = s.log_mark();
+        assert_eq!(join(&mut s, &[a, o, b]), a, "{name}");
+        assert!(s.log_since(mark).iter().any(|m| m == "JOIN: 1 joined to source; 1 left unchanged."), "{name}");
+        let after = objects(&s);
+        assert_eq!(after.len(), 2, "{name}: {after:?}");
+        let d = s.doc().unwrap();
+        assert_eq!(d.entity(o).unwrap().kind, kept, "{name}");
+        let EntityKind::Line(l) = &d.entity(a).unwrap().kind else { panic!("{name}: flattened: {after:?}") };
+        assert!(near(l.a.z, 0.0) && near(l.b.x, 6.0) && near(l.b.z, 8.0), "{name}: {l:?}");
+    }
+}
+
 #[test]
 fn a_level_line_source_with_an_unrelated_line_still_uses_the_polyline_fallback() {
     let mut s = Session::new();
@@ -577,6 +602,38 @@ fn join_asks_about_a_circle_only_when_it_would_make_one() {
     s.script("JOIN\n").unwrap();
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert!(s.log.iter().any(|l| l == "An object is on a locked layer."), "{:?}", s.log);
+}
+
+/// A selection set can include a line on another sheet. Even across a gap, JOIN would
+/// extend the sloped source and erase that line when an unrelated arc was picked too.
+#[test]
+fn join_leaves_lines_in_different_spaces_alone() {
+    let mut s = Session::new();
+    let a = line3(&mut s, [0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+    let extra = arc(&mut s, [50.0, 100.0], 5.0, 0.0, 90.0);
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let b = line3(&mut s, [12.0, 0.0, 16.0], [9.0, 0.0, 12.0]);
+    let before = s.doc().unwrap().clone();
+    for picks in [[a, extra, b], [b, a, extra]] {
+        let result = s.execute("join", &json!({"handles": picks.map(|h| h.hex())}));
+        for h in picks {
+            assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+        }
+        assert!(result.is_err());
+    }
+}
+
+#[test]
+fn join_does_not_offer_a_circle_across_layouts() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+    let b = arc(&mut s, [0.0, 0.0], 5.0, 180.0, 0.0);
+    s.set_selection(vec![a, b]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().entity(a).is_some() && s.doc().unwrap().entity(b).is_some());
 }
 
 #[test]
