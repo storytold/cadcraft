@@ -162,6 +162,10 @@ fn uses(t: &ArcText, key: &str) -> bool {
 
 /// Make the new text or change the one there. Nothing is changed when `p` can't be followed.
 fn apply(s: &mut Session, from: Source, p: &Value) -> Result<Value> {
+    if let Source::Text(h) = from {
+        // Its layer may have been locked since the prompts began.
+        LeftOut::refuse(s, h)?;
+    }
     let color = match p.get("color").filter(|v| !v.is_null()) {
         Some(v) => Some(parse_color(v).ok_or_else(|| bad("arctext", "`color` must be a colour name, a number or r,g,b"))?),
         None => None,
@@ -388,7 +392,11 @@ impl ArcTextM {
     /// The layer, colour and so on the text has or will have.
     fn common(&self, s: &Session) -> Option<cadcraft_doc::Common> {
         match self.from? {
-            Source::Arc(_) => Some(s.current_common()),
+            Source::Arc(_) => {
+                let mut c = s.current_common();
+                c.color = s.current_color();
+                Some(c)
+            }
             Source::Text(h) => s.doc().ok()?.entity(h).map(|e| e.common.clone()),
         }
     }

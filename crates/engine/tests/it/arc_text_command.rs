@@ -205,6 +205,35 @@ fn the_prompts_change_a_text_and_ask_again() {
 }
 
 /// Something else picked is refused with a reason; leaving early changes nothing.
+/// What is shown while the command asks has the colour the text gets, a true colour too.
+#[test]
+fn the_preview_has_the_colour_of_the_text() {
+    let (mut s, arc) = session();
+    s.execute("setvar", &json!({ "name": "CECOLOR", "value": "RGB:10,120,200" })).unwrap();
+    s.execute("select", &json!({ "handles": [arc.hex()] })).unwrap();
+    s.cmdline("ARCTEXT").unwrap();
+    s.cmdline("ROAD").unwrap();
+    let shown = s.running.as_ref().unwrap().machine.preview_objects(&s, Vec2::ZERO)[0].common.color;
+    s.cmdline("").unwrap();
+    assert_eq!(entity(&s, texts(&s)[0]).common.color, shown);
+    assert!(matches!(shown, cadcraft_engine::doc::color::Color::True(_)), "{shown:?}");
+}
+
+/// A layer locked from elsewhere while the command asks is locked all the same.
+#[test]
+fn a_text_locked_meanwhile_is_not_changed() {
+    let (mut s, arc) = session();
+    let h = handle(&s.execute("arctext", &json!({ "handle": arc.hex(), "text": "ROAD" })).unwrap());
+    s.execute("select", &json!({ "handles": [h.hex()] })).unwrap();
+    for l in ["ARCTEXT", "T", "LANE"] {
+        s.cmdline(l).unwrap();
+    }
+    let layer = entity(&s, h).common.layer.clone();
+    s.execute("layer.set", &json!({ "name": layer, "locked": true })).unwrap();
+    let _ = s.cmdline("");
+    assert_eq!(get(&s, h).value, "ROAD");
+}
+
 #[test]
 fn leaving_the_prompts_changes_nothing() {
     let (mut s, arc) = session();
