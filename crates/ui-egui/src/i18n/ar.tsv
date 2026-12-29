@@ -3,8 +3,9 @@
 # Written from CADCraft's English strings; no proprietary translations were copied.
 # UTF-8: context<TAB>English source<TAB>Arabic (العربية) translation.
 # Empty context = ordinary label; @plural = zero|one|two|few|many|other forms with {n}.
-# "added as {name}" is wrapped in two invisible characters, U+2067 RIGHT-TO-LEFT ISOLATE and U+2069 POP
-# DIRECTIONAL ISOLATE: its line starts with a Latin paper name, and without them {name} is shown away from its words.
+# "added as {name}" and "SVG draws the sheet at 1:1..." are wrapped in two invisible characters, U+2067 RIGHT-TO-LEFT
+# ISOLATE and U+2069 POP DIRECTIONAL ISOLATE: their lines can start with a Latin name, and without them the words after it
+# are shown out of order.
 # " or [" starts with an invisible U+200E LEFT-TO-RIGHT MARK, which keeps the bracket beside the options after it.
 # Command IDs, typed keywords, technology/product names and user data stay unchanged.
 	  Cancel  	  إلغاء  
@@ -1547,6 +1548,7 @@ menu	View	عرض
 	** ROTATE ** Specify rotation angle	** تدوير ** حدد زاوية التدوير
 	** SCALE ** Specify scale factor	** تحجيم ** حدد معامل المقياس
 	** STRETCH ** Specify stretch point	** تمطيط ** حدد نقطة التمطيط
+	*VARIES* values stay as each image has them until you change them.	تحتفظ كل صورة بقيمها في الحقول التي تعرض «*متفاوت*» حتى تغيّرها.
 	.X of	خذ X من
 	.XY of	خذ XY من
 	.XZ of	خذ XZ من
@@ -1554,12 +1556,15 @@ menu	View	عرض
 	.YZ of	خذ YZ من
 	.Z of	خذ Z من
 	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0 يعني طلب الارتفاع عند وضع كل نص. الارتفاع الثابت يُستخدم لكل نصوص النمط.
+	0 is any angle	القيمة 0 تعني أي زاوية
 	3 Point	3 نقاط
 	<Offset>	<إزاحة>
 	<style overrides>	<تجاوزات النمط>
 	>> Expression	>> تعبير
 	A dimension style with this name already exists.	يوجد نمط أبعاد بهذا الاسم بالفعل.
 	A file path is required.	مسار الملف مطلوب.
+	A multiline style with this name already exists.	يوجد نمط خط متعدد بهذا الاسم بالفعل.
+	A name has up to 31 characters and none of < > / \ " : ; ? * | , = `	لا يحتوي الاسم على أي من الرموز < > / \ " : ; ? * | , = ` ولا يزيد على 31 حرفاً
 	A segment is too small for the tile capture precision.	إحدى القطع صغيرة جداً بالنسبة لدقة التقاط وحدة التكرار.
 	A sheet of the width and height you type	ورقة بالعرض والارتفاع اللذين تكتبهما
 	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	لاختصارك الأولوية على اختصار CADCraft. تُطبق التغييرات فوراً وتُحفظ للمرة القادمة.
@@ -1574,6 +1579,8 @@ menu	View	عرض
 	Add a boundary to enable OK: use {pick} or {select}.	لتفعيل زر «موافق»، أضف حدوداً باستخدام «{pick}» أو «{select}».
 	Add line family	إضافة مجموعة خطوط
 	Add vertex	إضافة نقطة
+	Adjust Image	ضبط الصورة
+	Adjust...	ضبط...
 	Alias files (PGP)	ملفات الأسماء المختصرة (PGP)
 	Aliases are saved in your CADCraft profile and survive restarts.	تُحفظ الأسماء المختصرة في ملف تعريف CADCraft وتبقى بعد إعادة التشغيل.
 	Align below previous attribute definition	محاذاة تحت تعريف السمة السابق
@@ -1591,12 +1598,17 @@ menu	View	عرض
 	Alt suffix	لاحقة الوحدات البديلة
 	Alt zero suppression	إخفاء أصفار الوحدات البديلة
 	Alternate Units	وحدات بديلة
+	Always left justify	ضبط المحاذاة لليسار دائماً
 	An export of the drawing as shown: the drawing keeps its own file.	تصدير للرسم كما يظهر: يبقى الرسم مرتبطاً بملفه الحالي.
+	Angle Constraints	قيود الزوايا
 	Angle between	زاوية بين العناصر
 	Angle format	تنسيق الزاوية
 	Angle precision	دقة الزاوية
+	Angle: enter 10 to 170 degrees	الزاوية: أدخل قيمة من 10 إلى 170 درجة
 	Angular zero suppression	إخفاء أصفار الزوايا
 	Annotation	توضيح
+	Annotation Reuse	إعادة استخدام التوضيح
+	Annotation Type	نوع التوضيح
 	Annotative	توضيحي
 	Another command started while the file dialog was open; choose Layout from Template again.	بدأ أمر آخر أثناء فتح نافذة اختيار الملف؛ اختر «تخطيط من قالب» مرة أخرى.
 	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	حفظ برنامج أو شخص آخر هذا الملف بعد أن فتحته. الكتابة فوق الملف تضع هذا الرسم مكان تغييراته.
@@ -1608,6 +1620,7 @@ menu	View	عرض
 	Area of layout {name}	منطقة التخطيط {name}
 	Arrow 1	سهم 1
 	Arrow 2	سهم 2
+	Arrowhead	رأس السهم
 	Arrowheads	رؤوس الأسهم
 	Arrows	أسهم
 	Associate	ربط
@@ -1616,9 +1629,11 @@ menu	View	عرض
 	At Ext Line 1	عند خط الامتداد 1
 	At Ext Line 2	عند خط الامتداد 2
 	At least	على الأقل
+	Attachment	نقطة الاتصال
 	Attribute Editor	محرر السمات
 	Attributes	سمات
 	AutoLISP (LSP)	AutoLISP (LSP)
+	Automatic	تلقائي
 	Back	للخلف
 	Back to CADCraft's shortcut	العودة إلى اختصار CADCraft
 	Backwards	معكوس
@@ -1638,15 +1653,18 @@ menu	View	عرض
 	Both	كلاهما
 	Bottom	أسفل
 	Bottom center	أسفل الوسط
+	Bottom of bottom line	أسفل السطر الأخير
 	Box blank	مربع مفرغ
 	Box filled	مربع ممتلئ
 	Breakline extension distance	مسافة امتداد خط الكسر
 	Breakline symbol size	حجم رمز خط الكسر
+	Brightness	السطوع
 	Bring to front	إحضار إلى الأمام
 	Button {n}	زر {n}
 	Buttons	أزرار
 	Calculate rectangle dimensions based on	احسب أبعاد المستطيل بناءً على
 	Can't open the plot styles folder: {why}	تعذر فتح مجلد أنماط الطباعة: {why}
+	Caps	إغلاق الطرفين
 	Capture hatch tile	التقاط وحدة تكرار التهشير
 	Capture square tile from drawing	التقاط وحدة تكرار مربعة من الرسم
 	Center mark size	حجم علامة المركز
@@ -1667,6 +1685,7 @@ menu	View	عرض
 	Closed blank	مغلق مفرغ
 	Closed filled	مغلق ممتلئ
 	Color used by at least one object	لون يستخدمه عنصر واحد على الأقل
+	Color, element {number}	لون الخط رقم {number}
 	Color-dependent (.ctb): a style for each color	حسب اللون (.ctb): نمط لكل لون
 	Column spacing	تباعد الأعمدة
 	Columns	أعمدة
@@ -1678,16 +1697,20 @@ menu	View	عرض
 	Combine zooms and pans into one undo step?	هل تريد دمج عمليات التكبير وتحريك العرض في خطوة تراجع واحدة؟
 	Combined arc segments form a circle.  Convert to circle?	قطع الأقواس المدمجة تشكل دائرة. هل تريد التحويل إلى دائرة؟
 	Comma	فاصلة
+	Command Line Width	تغيير عرض سطر الأوامر
 	Command Mode	وضع الأمر
+	Command line width	عرض سطر الأوامر
 	Compare	مقارنة
 	Compare Dimension Styles	مقارنة أنماط الأبعاد
 	Compare...	مقارنة...
 	Constant	ثابتة
 	Constant?	هل القيمة ثابتة؟
 	Continuous	متصل
+	Contrast	التباين
 	Convert Lines, Arcs and Splines to polylines	تحويل الخطوط والأقواس والمنحنيات الحرة إلى خطوط مركبة
 	Converting the DWG	تحويل ملف DWG
 	Copy Objects to New Layer	نسخ العناصر إلى طبقة جديدة
+	Copy an Object	نسخ عنصر
 	Create	إنشاء
 	Create New Dimension Style	إنشاء نمط أبعاد جديد
 	Create a custom hatch pattern	إنشاء نقش تهشير مخصص
@@ -1696,6 +1719,7 @@ menu	View	عرض
 	Create annotative text style?	هل تريد إنشاء نمط نص توضيحي؟
 	Create associative array	إنشاء مصفوفة مرتبطة
 	Current dimension style: {style}	نمط الأبعاد الحالي: {style}
+	Current multiline style: {style}	نمط الخط المتعدد الحالي: {style}
 	Current text style	نمط النص الحالي
 	Current text style: {style}	نمط النص الحالي: {style}
 	Custom size	حجم مخصص
@@ -1712,7 +1736,7 @@ menu	View	عرض
 	Default template	القالب الافتراضي
 	Deferred Perpendicular	متعامد مؤجل
 	Deferred Tangent	مماس مؤجل
-	Degrees Minutes Seconds	درجات ودقائق وثوان
+	Degrees Minutes Seconds	درجات ودقائق وثوانٍ
 	Delete old boundary(s)?	هل تريد حذف الحدود القديمة؟
 	Delete {name}?	هل تريد حذف {name}؟
 	Delete...	حذف...
@@ -1732,8 +1756,10 @@ menu	View	عرض
 	Dimension Style	نمط الأبعاد
 	Dimension Style Manager	مدير أنماط الأبعاد
 	Dimension Style Overrides	تجاوزات نمط الأبعاد
+	Dimension style's	حسب نمط الأبعاد
 	Dimensions	أبعاد
 	Discard Changes	تجاهل التغييرات
+	Display joints	إظهار الوصلات عند الأركان
 	Display text backwards?	هل تريد عرض النص معكوساً؟
 	Display text upside-down?	هل تريد عرض النص مقلوباً؟
 	Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm	المسافة من الركن الأيسر السفلي للمنطقة القابلة للطباعة؛ القيم من −100000 إلى 100000 مم
@@ -1742,7 +1768,7 @@ menu	View	عرض
 	Dot	نقطة
 	Dot blank	نقطة مفرغة
 	Dot small	نقطة صغيرة
-	Double hatch area?	هل تريد تهشيراً مزدوجاً للمساحة؟
+	Double hatch area?	هل تريد تهشيراً مزدوجاً للمنطقة؟
 	Drafting mode?	أي وضع للرسم؟
 	Drag to pan; press Esc or Enter to exit	اسحب لتحريك العرض؛ اضغط Esc أو Enter للخروج
 	Drag to resize; double-click to fit	اسحب لتغيير الحجم؛ انقر نقراً مزدوجاً للملاءمة
@@ -1762,6 +1788,8 @@ menu	View	عرض
 	Editing plot styles in the dialog.	يتم تحرير أنماط الطباعة في النافذة.
 	Editing text styles in the dialog.	يتم تحرير أنماط النص في النافذة.
 	Effects	تأثيرات
+	Elements	الخطوط
+	End	النهاية
 	Endpoint of	اختر عنصراً لالتقاط نقطة نهايته
 	Enter Trim mode option	أدخل خيار وضع التشذيب
 	Enter UCS name(s) to delete	أدخل أسماء UCS لحذفها
@@ -1797,6 +1825,7 @@ menu	View	عرض
 	Enter an UNDO control option	أدخل خيار التحكم في UNDO
 	Enter an annotation option	أدخل خيار التوضيح
 	Enter an extend mode option	أدخل خيار وضع التمديد
+	Enter an image setting to change	أدخل إعداداً للصورة لتغييره
 	Enter an implied edge extension mode	أدخل وضع التمديد الضمني للحافة
 	Enter an option [Add/Remove] <Add>	أدخل خياراً [Add/Remove] <Add>
 	Enter an option to change	أدخل خياراً لتغييره
@@ -1811,11 +1840,13 @@ menu	View	عرض
 	Enter block name or select a block reference [?]	أدخل اسم الكتلة أو اختر مرجع كتلة [?]
 	Enter block name specification	أدخل اسم الكتلة المطلوب
 	Enter block(s) to list	أدخل أسماء الكتل لسردها
+	Enter brightness (0 to 100)	أدخل السطوع (من 0 إلى 100)
 	Enter cell margin	أدخل هامش الخلية
 	Enter choice, 1 to 5	أدخل الاختيار، من 1 إلى 5
 	Enter clipping option	أدخل خيار الاقتصاص
 	Enter color name or number (1-255)	أدخل اسم اللون أو رقمه (1-255)
 	Enter column type	أدخل نوع الأعمدة
+	Enter contrast (0 to 100)	أدخل التباين (من 0 إلى 100)
 	Enter data format [General/Decimal/Percent/Text]	أدخل تنسيق البيانات [General/Decimal/Percent/Text]
 	Enter datum reference 1	أدخل حرف المرجع الأول
 	Enter datum reference 2	أدخل حرف المرجع الثاني
@@ -1831,6 +1862,7 @@ menu	View	عرض
 	Enter destination layer name	أدخل اسم الطبقة المستهدفة
 	Enter dimension style(s) to list	أدخل أسماء أنماط الأبعاد لسردها
 	Enter distance between rows or specify unit cell (---)	أدخل المسافة بين الصفوف أو حدد خلية الوحدة (---)
+	Enter fade (0 to 100)	أدخل التلاشي (من 0 إلى 100)
 	Enter file name	أدخل اسم الملف
 	Enter file name to import	أدخل اسم الملف لاستيراده
 	Enter fill color or None	أدخل لون التعبئة أو None
@@ -1844,6 +1876,7 @@ menu	View	عرض
 	Enter group name	أدخل اسم المجموعة
 	Enter group name(s) to list	أدخل أسماء المجموعات لسردها
 	Enter how to sort the text	أدخل طريقة فرز النصوص
+	Enter image file name	أدخل اسم ملف الصورة
 	Enter image frame setting	أدخل إعداد إطار الصورة
 	Enter image lock option	أدخل خيار قفل الصورة
 	Enter inspection rate	أدخل نسبة الفحص
@@ -2081,12 +2114,17 @@ menu	View	عرض
 	Extended Trim	تشذيب موسع
 	Extension of	اختر عنصراً لالتقاط نقطة على امتداده
 	Face	وجه
+	Fade	التلاشي
 	File name and path	اسم الملف ومساره
 	File type	نوع الملف
+	Fill	تعبئة
 	Fill angle	زاوية التوزيع
+	Fill color	لون التعبئة
 	First point of mid	النقطة الأولى للمنتصف
+	First segment	القطعة الأولى
 	First tracking point	نقطة التعقب الأولى
 	Fit	ملاءمة
+	Fit Text	ملاءمة النص
 	Fit columns	ملاءمة الأعمدة
 	Fix any errors detected?	هل تريد إصلاح الأخطاء المكتشفة؟
 	Font Name	اسم الخط
@@ -2112,6 +2150,8 @@ menu	View	عرض
 	Hide paper space objects?	هل تريد إخفاء عناصر فراغ الورقة؟
 	Horizontal stacking	تكديس أفقي
 	How many drawing units a length on paper shows. A ratio such as 1:50 typed in either field sets both.	عدد وحدات الرسم التي يمثلها طول على الورقة. كتابة نسبة مثل 1:50 في أي من الحقلين تضبط الاثنين معاً.
+	How much one notch of the mouse wheel zooms.	مقدار التكبير عند تدوير عجلة الفأرة خطوة واحدة.
+	Image	صورة
 	Image Frame	إطار الصورة
 	Image Position Lock	قفل موضع الصورة
 	Import Attribute Values...	استيراد قيم السمات...
@@ -2133,6 +2173,7 @@ menu	View	عرض
 	Incomplete system clipboard DXF. Using the original drawing copy.	بيانات DXF في حافظة النظام غير مكتملة. ستُستخدم النسخة الأصلية التي احتفظ بها البرنامج.
 	Indicate dimension point to add	حدد نقطة بُعد لإضافتها
 	Indicate dimension point to remove	حدد نقطة بُعد لإزالتها
+	Inner arcs	أقواس داخلية
 	Insertion Point	نقطة الإدراج
 	Insertion of	اختر عنصراً لالتقاط نقطة إدراجه
 	Insertion point	نقطة الإدراج
@@ -2159,6 +2200,7 @@ menu	View	عرض
 	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	محفوظ في هذا الرسم ويُستخدم لطباعته. يوجد في مجلد أنماط الطباعة ملف بالاسم نفسه يظهر منفصلاً في القائمة.
 	Keyboard Shortcuts	اختصارات لوحة المفاتيح
 	Keyboard Shortcuts...	اختصارات لوحة المفاتيح...
+	LISP command	أمر LISP
 	Layout Areas	مناطق التخطيطات
 	Layout Mode	وضع التخطيط
 	Layout from Template	تخطيط من قالب
@@ -2166,6 +2208,9 @@ menu	View	عرض
 	Layout from Template...	تخطيط من قالب...
 	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	وضع التخطيط: انقر على مستطيل لاختياره، وانقر على مقبض ثم على موضعه الجديد، وانقر على نقطتين في مكان فارغ لإضافة تخطيط، وانقر نقراً مزدوجاً للفتح
 	Layouts to add from {file}:	تخطيطات الملف {file} التي ستُضاف:
+	Leader Line	خط الإشارة
+	Leader Line & Arrow	خط الإشارة والسهم
+	Leader Settings	إعدادات خط الإشارة
 	Leader arrow	سهم خط الإشارة
 	Leading	أصفار البداية
 	Leave the default template empty to start from a blank drawing.	اترك القالب الافتراضي فارغاً للبدء من رسم فارغ.
@@ -2177,6 +2222,7 @@ menu	View	عرض
 	Lines	خطوط
 	Lines & Arrows	خطوط وأسهم
 	Linetype Manager	مدير أنواع الخطوط
+	Linetype, element {number}	نوع الخط رقم {number}
 	List Fonts	قائمة الخطوط
 	Lock position	قفل الموضع
 	Lock the view of viewports?	هل تريد قفل العرض في نوافذ العرض؟
@@ -2185,15 +2231,20 @@ menu	View	عرض
 	Looking for the printer {device}...	البحث عن الطابعة {device}...
 	Looking for the system printers	البحث عن طابعات النظام
 	Lower tolerance	سماحية دنيا
+	MText options	خيارات النص متعدد الأسطر
 	Major radius	نصف القطر الأكبر
 	Match text orientation to layout	مطابقة اتجاه النص مع التخطيط
 	Match text orientation to layout?	هل تريد مطابقة اتجاه النص مع التخطيط؟
+	Maximum	الحد الأقصى
 	Measure angles clockwise?	هل تريد قياس الزوايا باتجاه عقارب الساعة؟
 	Measurement	قياس
 	Menu Bar	شريط القوائم
 	Middle	منتصف
 	Middle center	منتصف الوسط
 	Middle left	منتصف اليسار
+	Middle of bottom line	منتصف السطر الأخير
+	Middle of multi-line text	منتصف النص متعدد الأسطر
+	Middle of top line	منتصف السطر الأول
 	Middle right	منتصف اليمين
 	Midpoint of	اختر عنصراً لالتقاط نقطة منتصفه
 	Minor radius	نصف القطر الأصغر
@@ -2203,16 +2254,21 @@ menu	View	عرض
 	Model-space offset placement is not supported by SVG	لا يدعم SVG تحديد الموضع بالإزاحة في فراغ النموذج
 	Model: {table}	النموذج: {table}
 	Modify Dimension Style: {style}	تعديل نمط الأبعاد: {style}
+	Modify Multiline Style: {style}	تعديل نمط الخط المتعدد: {style}
 	Modify...	تعديل...
+	Mouse wheel zoom speed	سرعة التكبير بعجلة الفأرة
 	Move text, add leader	نقل النص، إضافة خط إشارة
 	Move text, no leader	نقل النص، بدون خط إشارة
+	Multiline Style Manager	مدير أنماط الخط المتعدد
 	Multiline: edit it with Edit Attributes	متعدد الأسطر: حرره باستخدام تحرير السمات
+	Multilines use this style, so only its description can change. New makes a copy to edit.	توجد خطوط متعددة تستخدم هذا النمط، لذا يمكن تغيير وصفه فقط. زر «جديد» ينشئ نسخة لتحريرها.
 	Named (.stb): styles that layers and objects name	حسب الاسم (.stb): أنماط تحددها الطبقات والعناصر بالاسم
 	Named UCS	نظام UCS مسمى
 	Nearest of	اختر عنصراً لالتقاط أقرب نقطة عليه إلى المؤشر
 	Needs Ctrl, Alt or a function key	يحتاج إلى Ctrl أو Alt أو أحد مفاتيح الوظائف
 	New Dimension Style: {style}	نمط أبعاد جديد: {style}
 	New Layout from Area...	تخطيط جديد من منطقة...
+	New Multiline Style	نمط خط متعدد جديد
 	New Text Style	نمط نص جديد
 	New UCS	نظام UCS جديد
 	New Viewport	نافذة عرض جديدة
@@ -2229,6 +2285,7 @@ menu	View	عرض
 	No drawing open.	لا يوجد رسم مفتوح.
 	No file picker available for export.	لا تتوفر نافذة لاختيار ملف للتصدير.
 	No file picker available for import.	لا تتوفر نافذة لاختيار ملف للاستيراد.
+	No limit	بلا حد
 	No mark: undo everything?	لا توجد علامة: هل تريد التراجع عن كل شيء؟
 	No objects selected	لا توجد عناصر محددة
 	No objects selected and no command running:	لا توجد عناصر محددة ولا أمر قيد التنفيذ:
@@ -2241,8 +2298,10 @@ menu	View	عرض
 	Not an angle: {text}	ليست زاوية: {text}
 	Not available yet: CADCraft doesn't keep this setting.	هذا الإعداد غير متاح بعد. لا يحفظه CADCraft.
 	Not changed (edit them one reference at a time, in Edit Attributes): {tags}	لم تتغير (حرر كل مرجع على حدة في تحرير السمات): {tags}
+	Not in this drawing	ليس في هذا الرسم
 	Not stacked	غير مكدس
 	Number Text	ترقيم النصوص
+	Number of Points	عدد النقاط
 	Number of copies	عدد النسخ
 	Number of objects to move	عدد العناصر لنقلها
 	Object color	لون العنصر
@@ -2251,6 +2310,8 @@ menu	View	عرض
 	Objects selected and no command running:	توجد عناصر محددة ولا يوجد أمر قيد التنفيذ:
 	Oblique Angle	زاوية الميل
 	Obliquing	ميل
+	Offset, element {number}	إزاحة الخط رقم {number}
+	Offset: enter a valid number	الإزاحة: أدخل رقماً صالحاً
 	Offsets must be within ±100000 mm	يجب أن تكون الإزاحات ضمن ±100000 مم
 	Only the file is renamed: drawings that keep a copy of the table keep its old name.	تُعاد تسمية الملف فقط: الرسومات التي تحتفظ بنسخة من الجدول تحتفظ باسمه القديم.
 	Only this one	هذا فقط
@@ -2265,6 +2326,7 @@ menu	View	عرض
 	Origin indicator	مؤشر الأصل
 	Origin indicator 2	مؤشر الأصل 2
 	Ortho	تعامد
+	Outer arc	قوس خارجي
 	Outside	خارج
 	Over Ext Line 1	فوق خط الامتداد 1
 	Over Ext Line 2	فوق خط الامتداد 2
@@ -2318,6 +2380,7 @@ menu	View	عرض
 	Primary Units	وحدات أساسية
 	Print in grayscale	طباعة بتدرج رمادي
 	Prompt	موجه
+	Prompt for width	السؤال عن عرض النص
 	Property to switch	خاصية لتشغيلها أو إيقافها
 	Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were.	العناصر الوكيلة المحولة إلى كتل أو عناصر عادية تُحفظ بصورتها الجديدة، لا كعناصر مخصصة كما كانت.
 	Proxy objects of opened drawings	العناصر الوكيلة في الرسومات المفتوحة
@@ -2339,6 +2402,7 @@ menu	View	عرض
 	Remove from Working Set	إزالة من مجموعة العمل
 	Remove objects	إزالة العناصر
 	Remove vertex	إزالة نقطة
+	Remove, element {number}	إزالة الخط رقم {number}
 	Rename	إعادة تسمية
 	Rename Drawing Objects...	إعادة تسمية عناصر الرسم...
 	Rename {name}	إعادة تسمية {name}
@@ -2346,11 +2410,14 @@ menu	View	عرض
 	Replaces the shortcut of {commands}	يحل محل اختصار {commands}
 	Reset	إعادة ضبط
 	Reset all bindings	إعادة ضبط كل التعيينات
-	Reset the scale list to the defaults?	هل تريد إعادة ضبط قائمة المقاييس إلى القيم الافتراضية؟
+	Reset the scale list to the defaults?	هل تريد إعادة ضبط قائمة مقاييس الرسم إلى القيم الافتراضية؟
 	Restore this button's default	استعادة التعيين الافتراضي لهذا الزر
+	Reuse Current	إعادة استخدام الحالي
+	Reuse Next	إعادة استخدام التالي
 	Reverse direction	عكس الاتجاه
 	Reverse left/right pan	عكس اتجاه تحريك العرض يساراً ويميناً
 	Reverse up/down pan	عكس اتجاه تحريك العرض لأعلى ولأسفل
+	Reverse wheel zoom direction	عكس اتجاه التكبير بعجلة الفأرة
 	Right angle	زاوية قائمة
 	Right-Click Customization	تخصيص النقر الأيمن
 	Right-Click Customization...	تخصيص النقر الأيمن...
@@ -2358,6 +2425,7 @@ menu	View	عرض
 	Room area	مساحة الغرفة
 	Room name	اسم الغرفة
 	Room number	رقم الغرفة
+	Rotate Text in Place	تدوير النص في مكانه
 	Rotate arrayed items?	هل تريد تدوير عناصر المصفوفة؟
 	Rotate arrayed objects?	هل تريد تدوير عناصر المصفوفة؟
 	Rotate items	تدوير العناصر
@@ -2365,6 +2433,7 @@ menu	View	عرض
 	Row spacing	تباعد الصفوف
 	Rows	صفوف
 	Run ALIASEDIT with the file's contents using its text parameter.	شغّل ALIASEDIT ومرر محتوى الملف عبر معامل النص.
+	SVG draws the sheet at 1:1: Fit to paper and the scale do not apply	⁧يرسم SVG الورقة بمقياس 1:1، لذا لا تُطبق «ملاءمة للورقة» ولا مقياس الرسم⁩
 	Save As (file picker)	حفظ باسم (نافذة اختيار الملف)
 	Save As and Export will write DXF and DWG files as version {version}	ستُحفظ ملفات DXF وDWG بالإصدار {version} عند استخدام «حفظ باسم» أو «تصدير»
 	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	يحتفظ «حفظ باسم» بالنسختين: يُحفظ هذا الرسم في ملف جديد ويبقى الملف على القرص كما هو.
@@ -2391,6 +2460,7 @@ menu	View	عرض
 	Search commands	بحث في الأوامر
 	Search fonts	بحث في الخطوط
 	Second point of mid	النقطة الثانية للمنتصف
+	Second segment	القطعة الثانية
 	Segment {n}	قطعة {n}
 	Select a block	اختر كتلة
 	Select a block reference	اختر مرجع كتلة
@@ -2440,8 +2510,9 @@ menu	View	عرض
 	Select grip to edit array	اختر مقبضاً لتحرير المصفوفة
 	Select group	اختر مجموعة
 	Select hatch object	اختر عنصر تهشير
+	Select images	اختر صوراً
 	Select item in array	اختر عنصراً في المصفوفة
-	Select jog to remove	اختر التعرج لإزالته
+	Select jog to remove	اختر تعرجاً لإزالته
 	Select mline	اختر خطاً متعدداً
 	Select more vertices or press Enter to move them	اختر المزيد من النقاط أو اضغط Enter لنقلها
 	Select multileader to align to or [Options]	اختر خط إشارة متعدداً للمحاذاة معه أو [Options]
@@ -2473,6 +2544,7 @@ menu	View	عرض
 	Select second mline	اختر الخط المتعدد الثاني
 	Select source object	اختر العنصر المصدر
 	Select spline-fit polylines to convert	اختر خطوطاً مركبة تمت ملاءمتها بمنحنيات حرة لتحويلها
+	Select text to stretch or shrink	اختر نصاً لتمطيطه أو تقليصه
 	Select the cutting edge (line, arc, circle, ellipse, polyline or spline)	اختر حافة القطع (خط أو قوس أو دائرة أو شكل بيضاوي أو خط مركب أو منحنى حر)
 	Select viewport to clip	اختر نافذة عرض لاقتصاصها
 	Select viewport to join	اختر نافذة عرض لوصلها
@@ -2493,6 +2565,7 @@ menu	View	عرض
 	Show borders? [On/Off]	هل تريد إظهار الحدود؟ [On/Off]
 	Show object details when the cursor rests on an object	إظهار تفاصيل العنصر عند توقف المؤشر عليه
 	Show only used colors	إظهار الألوان المستخدمة فقط
+	Show the images as their files have them	عرض الصور كما هي في ملفاتها
 	Show, move, resize and add the model area of every layout	إظهار منطقة النموذج في كل تخطيط ونقلها وتغيير حجمها وإضافتها
 	Size	حجم
 	Skipped: {why}	تم التخطي: {why}
@@ -2550,6 +2623,7 @@ menu	View	عرض
 	Specify displacement destination	حدد وجهة الإزاحة
 	Specify distance between columns (|||)	حدد المسافة بين الأعمدة (|||)
 	Specify end parameter	حدد معامل النهاية
+	Specify end point	حدد نقطة النهاية
 	Specify end point or length change	حدد نقطة النهاية أو مقدار تغيير الطول
 	Specify end tangent	حدد مماس النهاية
 	Specify ending half-width	حدد نصف عرض النهاية
@@ -2580,7 +2654,7 @@ menu	View	عرض
 	Specify jog location	حدد موضع التعرج
 	Specify jog location (or press ENTER)	حدد موضع التعرج (أو اضغط ENTER)
 	Specify key point on replacement objects to use as base point	حدد نقطة رئيسية على العناصر البديلة لاستخدامها كنقطة أساس
-	Specify key point on source objects to use as base point	حدد نقطة رئيسية على عناصر المصدر لاستخدامها كنقطة أساس
+	Specify key point on source objects to use as base point	حدد نقطة رئيسية على العناصر المصدر لاستخدامها كنقطة أساس
 	Specify leader arrowhead location or [Remove leaders]	حدد موضع رأس سهم خط الإشارة أو [Remove leaders]
 	Specify leader start point	حدد نقطة بداية خط الإشارة
 	Specify leaders to remove	حدد خطوط الإشارة لإزالتها
@@ -2597,6 +2671,7 @@ menu	View	عرض
 	Specify middle-left point of text	حدد نقطة منتصف يسار النص
 	Specify middle-right point of text	حدد نقطة منتصف يمين النص
 	Specify new angle	حدد الزاوية الجديدة
+	Specify new angle for the text	حدد الزاوية الجديدة للنص
 	Specify new block insertion point	حدد نقطة الإدراج الجديدة للكتلة
 	Specify new block rotation angle	حدد زاوية التدوير الجديدة للكتلة
 	Specify new circle radius	حدد نصف القطر الجديد للدائرة
@@ -2682,6 +2757,7 @@ menu	View	عرض
 	Start from	البدء من
 	Start with	البدء من
 	Stay as they were read	إبقاؤها كما قُرئت
+	Straight	مستقيم
 	Style	نمط
 	Style Name	اسم النمط
 	Styles	أنماط
@@ -2701,6 +2777,8 @@ menu	View	عرض
 	Text inside align	إبقاء النص أفقياً في الداخل
 	Text movement	نقل النص
 	Text offset	إزاحة النص
+	Text on left side	النص على اليسار
+	Text on right side	النص على اليمين
 	Text outside align	إبقاء النص أفقياً في الخارج
 	Text pos hor	موضع النص الأفقي
 	Text pos vert	موضع النص العمودي
@@ -2730,7 +2808,9 @@ menu	View	عرض
 	Thicken	زيادة السُمك
 	This drawing only	هذا الرسم فقط
 	This drawing's layouts that use the table follow the new name.	تخطيطات هذا الرسم التي تستخدم الجدول تتبع الاسم الجديد.
+	This multiline style was changed or removed meanwhile. Cancel and open it again.	تغيّر نمط الخط المتعدد هذا أو أُزيل في هذه الأثناء. انقر «إلغاء» ثم افتحه مرة أخرى.
 	Tick size	حجم الشرطة المائلة
+	Tolerance	سماحية
 	Tolerance height	معامل ارتفاع نص السماحية
 	Tolerance pos vert	موضع السماحية العمودي
 	Tolerance precision	دقة السماحية
@@ -2738,6 +2818,7 @@ menu	View	عرض
 	Tolerances	سماحيات
 	Top	أعلى
 	Top center	أعلى الوسط
+	Top of top line	أعلى السطر الأول
 	Top radius	نصف القطر العلوي
 	Trailing	أصفار النهاية
 	Transparent background	خلفية شفافة
@@ -2755,6 +2836,7 @@ menu	View	عرض
 	Type something to find	اكتب ما تريد البحث عنه
 	UCS	UCS
 	UCS Icon at Origin	أيقونة UCS عند نقطة الأصل
+	Underline bottom line	تسطير السطر الأخير
 	Unnamed	بلا اسم
 	Upper tolerance	سماحية عليا
 	Upside down	مقلوب
@@ -2812,17 +2894,20 @@ menu	View	عرض
 	mm =	= مم
 	no alias	بلا اسم مختصر
 	styles selected	من الأنماط ضمن التحديد
+	{command} is not defined in this drawing. Load its LISP file first.	الأمر {command} غير معرّف في هذا الرسم. حمّل ملف LISP الخاص به أولاً.
 	{count} differences	عدد الاختلافات: {count}
+	{count} images	عدد الصور: {count}
 	{font} (not installed)	{font} (غير مثبت)
 	{name} changed on disk	تغير {name} على القرص
 	{name} could not be checked	تعذر التحقق من {name}
 	{name} was not imported: close the open window first.	لم يتم استيراد {name}: أغلق النافذة المفتوحة أولاً.
-	{name}: draw its area	{name}: ارسم منطقته
-	{name}: no area, click to give it one	{name}: بلا منطقة، انقر لتحديد منطقة له
+	{name}: draw its area	ارسم منطقة التخطيط {name}
+	{name}: no area, click to give it one	لا منطقة للتخطيط {name}، انقر لتحديدها
 	{n} commits	عدد الإيداعات: {n}
 	{n} contributors	عدد المساهمين: {n}
 	{n} in the working set	عدد العناصر في مجموعة العمل: {n}
 	{n} layouts selected: a change applies to all of them	عدد التخطيطات المحددة: {n}؛ أي تغيير يُطبق عليها كلها
+	{n} more files could not be opened; the command line lists them.	ملفات أخرى تعذر فتحها: {n}؛ أسماؤها في سطر الأوامر.
 	{n} more warnings; see the command line.	تحذيرات إضافية: {n}؛ راجع سطر الأوامر.
 	{n} object	عدد العناصر: {n}
 	{n} object selected	عدد العناصر المحددة: {n}
