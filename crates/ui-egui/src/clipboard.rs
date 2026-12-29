@@ -224,7 +224,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // it, and the objects this window holds.
                 if held.as_ref().is_some_and(|p| p.id == crate::paste_special::COMMAND) {
                     let picture = picture_beside_text(app);
-                    crate::paste_special::open(app, if drawing_payload { String::new() } else { text }, picture);
+                    crate::paste_special::open(app, if drawing_payload { String::new() } else { text }, picture, drawing_payload);
                     continue;
                 }
                 // A paste asked for from a menu or the command line is the command that was held.
@@ -265,7 +265,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     continue;
                 }
                 if held.as_ref().is_some_and(|p| p.id == crate::paste_special::COMMAND) {
-                    crate::paste_special::open(app, String::new(), Some((*image).clone()));
+                    crate::paste_special::open(app, String::new(), Some((*image).clone()), false);
                     continue;
                 }
                 // A paste other than the plain one asked for (Paste as Block, Paste to Original Coordinates, or one typed)

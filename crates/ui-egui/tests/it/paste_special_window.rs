@@ -154,7 +154,7 @@ fn objects_with_a_picture_beside_them_offer_both() {
         });
     }
     open(&mut h, Event::Paste(copied.expect("the copy is on the system clipboard as text")));
-    assert!(h.query_by_role_and_label(Role::RadioButton, "Drawing Objects").is_some());
+    assert!(chosen(&h, "Drawing Objects") && focused(&h, "Drawing Objects"), "what an ordinary paste gives");
     assert!(h.query_by_role_and_label(Role::RadioButton, "Picture").is_some());
     assert!(h.query_by_role_and_label(Role::RadioButton, "Multiline Text").is_none(), "the text is only how the objects travel");
 }

@@ -45,13 +45,14 @@ pub(crate) fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result
         return None;
     }
     if !crate::clipboard::defer(app, COMMAND, None) {
-        open(app, String::new(), None);
+        open(app, String::new(), None, false);
     }
     Some(Ok(Value::Null))
 }
 
-/// Open the window for `text` and `picture` from the system clipboard, and the copied objects.
-pub(crate) fn open(app: &mut CadApp, text: String, picture: Option<egui::ColorImage>) {
+/// Open the window for `text` and `picture` from the system clipboard, and the copied objects. The first row is chosen, or
+/// with `objects` (they are what the system clipboard holds, whatever is beside them) the objects.
+pub(crate) fn open(app: &mut CadApp, text: String, picture: Option<egui::ColorImage>, objects: bool) {
     let Ok(uid) = app.session.state().map(|s| s.uid) else { return };
     let mut note = None;
     let picture = picture.filter(|p| {
@@ -66,12 +67,13 @@ pub(crate) fn open(app: &mut CadApp, text: String, picture: Option<egui::ColorIm
     {
         note = Some(crate::tf!("The clipboard's text can't be pasted as text: {reason}.", reason = why));
     }
-    let rows = paste_formats(&app.session, Some(&text), picture.is_some())
+    let rows: Vec<Row> = paste_formats(&app.session, Some(&text), picture.is_some())
         .into_iter()
         .map(|kind| Row { kind, about: about(app, kind, &text, picture.as_ref()) })
         .collect();
+    let chosen = rows.iter().position(|r| objects && r.kind == PasteAs::Objects).unwrap_or(0);
     let serial = app.session.clipboard_source.as_ref().map(|c| c.serial);
-    app.paste_special = Some(State { uid, text, picture, serial, rows, chosen: 0, note, focus: true, on_cancel: false });
+    app.paste_special = Some(State { uid, text, picture, serial, rows, chosen, note, focus: true, on_cancel: false });
 }
 
 fn label(kind: PasteAs) -> &'static str {
