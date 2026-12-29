@@ -108,7 +108,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         CommandSpec::new("dimstyle.update", "Update", run_update)
             .menu(&["Dimension", "Update"])
-            .params("{handles?} → {updated, locked: dimensions left as they are (on a locked layer, or outside the working set of a reference edited in place), message?}")
+            .params("{handles?} → {updated: how many dimensions and leaders took the current style, locked: those left as they are (on a locked layer, or outside the working set of a reference edited in place), message?}")
             .interactive(|_| Ok(Box::new(SelectRun::new("dimstyle.update", "DIMSTYLE")))),
         CommandSpec::new("dimoverride", "Override", run_override)
             .menu(&["Dimension", "Override"])

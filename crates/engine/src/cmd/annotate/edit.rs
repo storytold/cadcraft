@@ -6,19 +6,24 @@ use super::{
 use crate::cmd::props::LeftOut;
 
 pub(super) fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
-    let (hs, left_out) = LeftOut::split_dimensions(s, targets(s, p)?)?;
+    let (hs, left_out) = LeftOut::split_dimensions_and_leaders(s, targets(s, p)?)?;
     let mut n = 0;
-    // With no dimension it may change the drawing is not touched, so no undo step is made.
+    // With no dimension or leader it may change the drawing is not touched, so no undo step is made.
     if !hs.is_empty() {
         let st = style(s);
         let d = s.doc_mut()?;
         for h in hs {
-            let _ = d.modify_entity(h, |e| {
-                if let EntityKind::Dimension(dm) = &mut e.kind {
+            let _ = d.modify_entity(h, |e| match &mut e.kind {
+                EntityKind::Dimension(dm) => {
                     dm.style = st.clone();
                     dm.block = None;
                     n += 1;
                 }
+                EntityKind::Leader(l) => {
+                    l.style = st.clone();
+                    n += 1;
+                }
+                _ => {}
             });
         }
     }

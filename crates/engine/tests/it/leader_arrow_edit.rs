@@ -109,3 +109,14 @@ fn dimoverride_text_leaves_a_leader_and_a_locked_one_is_counted() {
         assert_eq!(size(&s, &h), styled * 2.0);
     }
 }
+
+#[test]
+fn dimstyle_update_gives_a_leader_the_current_style() {
+    let (mut s, h) = with_leader();
+    let styled = size(&s, &h);
+    s.execute("dimstyle", &json!({ "name": "BIG", "current": true, "DIMASZ": styled * 4.0 })).unwrap();
+    assert_eq!(size(&s, &h), styled);
+    let r = s.execute("dimstyle.update", &json!({ "handles": [h] })).unwrap();
+    assert_eq!(r["updated"], 1, "{r}");
+    assert_eq!(size(&s, &h), styled * 4.0);
+}
