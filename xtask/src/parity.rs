@@ -71,7 +71,6 @@ pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("File > Markup Import...", "no", "engine-gap", "the import could be a command"),
     ("File > Attach...", "no", "engine-gap", "attaching a reference could be a command"),
     ("Edit > Undo Group of commands", "no", "engine-gap", "undo groups could be a command"),
-    ("Insert > Raster Image Reference...", "no", "engine-gap", "the reference could be inserted by a command"),
     ("Insert > PDF Underlay...", "no", "engine-gap", "the underlay could be inserted by a command"),
     ("Insert > Field...", "no", "engine-gap", "fields could be inserted by a command"),
     ("Insert > Drawing Exchange Binary...", "no", "engine-gap", "the import could be a command"),

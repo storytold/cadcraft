@@ -1,4 +1,4 @@
-//! Moving drawings in and out: EXPORT (DXF, DWG, SVG, PNG or PDF), IMPORT (the objects of another
+//! Moving drawings in and out: EXPORT (DXF, DWG, SVG, PNG, JPEG or PDF), IMPORT (the objects of another
 //! DXF/DWG file or a PDF page), PREVIEW (a picture of the plot) and PUBLISH (plot several sheets at once).
 //! ATTACH, SHARE and 3DORBIT are registered so the tool bar and command line say they are not
 //! available yet.
@@ -26,7 +26,7 @@ use super::{CommandSpec, bad, point_value, str_param};
 use crate::{EngineError, Result, Session};
 
 /// Formats EXPORT writes (the io layer picks the writer from the extension).
-pub const EXPORT_FORMATS: &[&str] = &["dxf", "dwg", "svg", "png", "pdf"];
+pub const EXPORT_FORMATS: &[&str] = &["dxf", "dwg", "svg", "png", "jpg", "jpeg", "pdf"];
 /// Default and largest plot preview width, in pixels.
 const PREVIEW_PX: u64 = 1200;
 const MAX_PREVIEW_PX: u64 = 4096;
@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
-            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white), trueSize?: false (SVG only; width and height in mm at the drawing's own size, no margin, only layers that plot, for laser cutters and other CAM; the units come from INSUNITS, and a unitless drawing counts as mm), layerGroups?: false (with trueSize only; the objects of each layer in one group named after it, as Inkscape layers, the layers in the order they are first drawn, so where objects of different layers overlap another one may be on top)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
+            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|jpg|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white), trueSize?: false (SVG only; width and height in mm at the drawing's own size, no margin, only layers that plot, for laser cutters and other CAM; the units come from INSUNITS, and a unitless drawing counts as mm), layerGroups?: false (with trueSize only; the objects of each layer in one group named after it, as Inkscape layers, the layers in the order they are first drawn, so where objects of different layers overlap another one may be on top)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
@@ -106,11 +106,12 @@ pub(super) fn deliver_file(cmd: &str, path: &str, bytes: &[u8], hook: Option<sup
     let mime = match extension(&name).as_str() {
         "svg" => "image/svg+xml",
         "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     };
     let deliver = hook.ok_or_else(|| bad(cmd, "files can't be written in this build; omit `path` to get the file as base64 `data`"))?;
-    deliver(&name, mime, bytes).map_err(|e| bad(cmd, format!("{name}: {e}")))
+    deliver(&name, mime, bytes, super::file::Delivery::Export).map_err(|e| bad(cmd, format!("{name}: {e}")))
 }
 
 // ---------- EXPORT ----------
@@ -123,7 +124,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         None => path.map(extension).unwrap_or_default(),
     };
     if !EXPORT_FORMATS.contains(&format.as_str()) {
-        return Err(bad("export", "`format` must be dxf, dwg, svg, png or pdf (or give a `path` with one of those extensions)"));
+        return Err(bad("export", "`format` must be dxf, dwg, svg, png, jpg or pdf (or give a `path` with one of those extensions)"));
     }
     let file = format!("export.{format}");
     // DXF and DWG take SAVEAS's version and binary options; the drawing keeps its own version and
@@ -160,15 +161,20 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("export", "`layerGroups` needs `trueSize`"));
     }
     super::file::update_room_labels(s)?;
-    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(s.doc()?)) } else { None }, layer_groups };
+    let state = s.state()?;
+    let mut d = state.shown_drawing();
+    if drawing_format && let Some(name) = state.edited_key() {
+        crate::blockedit::copies::for_export(&mut d, name);
+    }
+    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(&d)) } else { None }, layer_groups };
     let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
-        (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
+        (w(&d, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, s.doc()?, &file, image).map_err(|e| bad("export", e))?
+        super::file::write_noted(hooks, &d, &file, image).map_err(|e| bad("export", e))?
     };
-    if true_size && s.doc()?.header.i64("INSUNITS", 0) == 0 {
+    if true_size && d.header.i64("INSUNITS", 0) == 0 {
         notes.push("The drawing has no insertion unit, so one drawing unit was written as 1 mm. Set the unit with UNITS for another size.".into());
     }
     let folder = path.and_then(super::file::new_folder);
@@ -183,7 +189,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         o.insert("version".into(), json!(v.year()));
     }
     super::file::report_new_folder(s, &mut r, folder);
-    super::file::report_loss(s, &mut r, &file, opts.version);
+    super::file::report_loss(s, &mut r, &d, &file, opts.version);
     super::file::report_notes(s, &mut r, notes);
     Ok(r)
 }
@@ -200,7 +206,7 @@ pub fn set_pdf_import(hook: PdfImportHook) {
     let _ = PDF_IMPORT.set(hook);
 }
 
-fn is_pdf(bytes: &[u8]) -> bool {
+pub(super) fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(b"%PDF-")
 }
 
@@ -466,29 +472,10 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     super::blocks::roomtag::cut(&mut e);
-    match &mut e.kind {
-        EntityKind::Insert(i) => {
-            if let Some(n) = renames.get(&i.block) {
-                i.block = n.clone();
-            }
-        }
-        EntityKind::Dimension(dm) => {
-            dm.assoc.clear();
-            if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
-                dm.block = Some(n.clone());
-            }
-            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
-        }
-        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
-        EntityKind::MLeader(m) => {
-            if let Some(b) = &mut m.block
-                && let Some(n) = renames.get(&b.block)
-            {
-                b.block = n.clone();
-            }
-        }
-        _ => {}
+    if let EntityKind::Dimension(dm) = &mut e.kind {
+        dm.assoc.clear();
     }
+    crate::cmd::merge::rename_object_blocks(&mut e, renames);
     e
 }
 
@@ -945,7 +932,7 @@ mod tests {
     use cadcraft_doc::{Block, Circle, Common, Handle, Insert, Layer, Line};
     use cadcraft_geom::Vec3;
 
-    use super::super::file::{IoHooks, set_io};
+    use super::super::file::{Delivery, IoHooks, set_io};
 
     use super::super::resolve_alias;
     use super::*;
@@ -953,7 +940,8 @@ mod tests {
 
     static DELIVERED: std::sync::Mutex<Vec<(String, String, usize)>> = std::sync::Mutex::new(Vec::new());
 
-    fn record(name: &str, mime: &str, bytes: &[u8]) -> std::result::Result<(), String> {
+    fn record(name: &str, mime: &str, bytes: &[u8], delivery: Delivery) -> std::result::Result<(), String> {
+        assert_eq!(delivery, Delivery::Export);
         DELIVERED.lock().map_err(|e| e.to_string())?.push((name.into(), mime.into(), bytes.len()));
         Ok(())
     }
@@ -1108,6 +1096,10 @@ mod tests {
         assert_eq!(r["format"], "png");
         assert_eq!(std::fs::read(&path).unwrap(), b"export.png:2");
         let _ = std::fs::remove_file(&path);
+        for format in ["jpg", "jpeg"] {
+            let r = s.execute("export", &json!({ "format": format })).unwrap();
+            assert_eq!(base64_decode(r["data"].as_str().unwrap()).unwrap(), format!("export.{format}:2").into_bytes());
+        }
         let st = s.state().unwrap();
         assert!(st.path.is_none() && st.title == "Drawing1", "the drawing keeps its name");
     }
