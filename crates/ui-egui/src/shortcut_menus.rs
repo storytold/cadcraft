@@ -90,7 +90,7 @@ pub fn drawing_tab_entries(app: &CadApp, index: usize) -> Vec<Vec<Entry>> {
 }
 
 /// A layout tab's menu (`name` is the layout, "Model" the model tab): New Layout, From Template,
-/// Delete, Rename and Copy (layouts only), Page Setup Manager and Print. Delete, Rename and Copy
+/// Delete, Rename, Copy, Move and Copy to Drawing (layouts only), Page Setup Manager and Print. Delete, Rename and Copy
 /// go through LAYOUT's prompts, so Rename and Copy ask for the new name on the command line.
 pub fn layout_tab_entries(app: &CadApp, name: &str) -> Vec<Vec<Entry>> {
     let model = name == "Model";
@@ -103,6 +103,18 @@ pub fn layout_tab_entries(app: &CadApp, name: &str) -> Vec<Vec<Entry>> {
             new.extend([layout("delete", "Delete Layout"), layout("rename", "Rename Layout"), layout("copy", "Copy Layout")]);
             if find_command("layout.move").is_some() {
                 new.push(layout("move", "Move to..."));
+            }
+            // Copy to another open drawing (with the layers, styles and blocks the layout uses).
+            let others: Vec<Entry> = app
+                .session
+                .docs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != app.session.active)
+                .filter_map(|(i, d)| run(&d.title, "layout.copyto", json!({ "name": name, "to": i })))
+                .collect();
+            if !others.is_empty() {
+                new.push(Entry::Sub { label: "Copy to Drawing".into(), children: others });
             }
         }
     }

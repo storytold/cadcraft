@@ -61,6 +61,7 @@ fn save_anyway_saves_and_the_same_loss_is_not_asked_again() {
     let (mut app, path) = opened("anyway", &["MLINE"]);
     menus::activate(&mut app, "qsave");
     app.answer_save_loss(Choice::SaveAnyway);
+    assert_eq!(app.busy.as_ref().map(|b| b.label()), Some("Saving..."), "the file is written under the progress window");
     cadcraft_ui_egui::busy::wait(&mut app);
     assert!(app.save_loss.is_none());
     assert_ne!(std::fs::read(&path).unwrap(), ORIGINAL);

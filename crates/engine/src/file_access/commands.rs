@@ -362,6 +362,7 @@ pub const NO_FILES: &[&str] = &[
     "layout.delete",
     "layout.rename",
     "layout.move",
+    "layout.copyto",
     "layout.copy",
     "layout.list",
     "mview",
