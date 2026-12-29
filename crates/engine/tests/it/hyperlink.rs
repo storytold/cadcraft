@@ -315,7 +315,9 @@ fn where_a_link_leads() {
     let (k, a, _) = opened(&doc, "details", "door.dxf", "");
     assert_eq!((k.as_str(), std::path::Path::new(&a)), ("drawing", dir.join("details").join("door.dxf").as_path()));
     // The top folder is a base too.
-    assert_eq!(opened(&doc, "/", "door.dxf", ""), opened(&doc, "", "/door.dxf", ""));
+    let top = opened(&doc, "/", "door.dxf", "");
+    assert_eq!(top.0, "drawing");
+    assert_eq!(top, opened(&doc, "", "/door.dxf", ""));
     assert_eq!(opened(&doc, "https://example.com/set/", "door.html", ""), kind("page", "https://example.com/set/door.html", ""));
     // The base is for relative links only.
     assert_eq!(opened(&doc, "https://example.com", &at("site.dwg"), "").0, "drawing");

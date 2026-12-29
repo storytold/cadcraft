@@ -16,8 +16,8 @@ const ID: &str = "hyperlink.open";
 pub(crate) struct State {
     /// The question on screen and what it asks about.
     asked: Option<(DialogId, LinkTarget)>,
-    /// A drawing being opened, and the layout or view to show in it.
-    place: Option<(PathBuf, String)>,
+    /// The drawings being opened, and the layout or view to show in each.
+    places: Vec<(PathBuf, String)>,
 }
 
 /// Whether the selection has a link to open.
@@ -99,10 +99,14 @@ pub(crate) fn show(app: &mut CadApp, ctx: &egui::Context) {
     match (choice, target) {
         (PromptChoice::Proceed, LinkTarget::Page(address)) => ctx.open_url(egui::OpenUrl::new_tab(address)),
         (PromptChoice::Proceed, LinkTarget::Drawing(path, place)) => {
-            app.link.place = (!place.is_empty()).then(|| (path.clone(), place));
+            // The last link followed to a drawing says what to show in it.
+            app.link.places.retain(|(asked, _)| !crate::opening::same_path(asked, &path));
+            if !place.is_empty() {
+                app.link.places.push((path.clone(), place));
+            }
             app.open_path(&path);
-            // It may have been open already.
-            if !app.opening.paths().iter().any(|p| crate::opening::same_path(p, &path)) {
+            // It may have been open already, even with a read of it still running.
+            if on_screen(app, &path) || !app.opening.paths().iter().any(|p| crate::opening::same_path(p, &path)) {
                 finished(app, &path);
             }
         }
@@ -115,17 +119,23 @@ pub(crate) fn show(app: &mut CadApp, ctx: &egui::Context) {
 /// The read of the drawing at `path` is over. When a link asked for a place in it and it is the
 /// drawing on screen now, the place is shown; when it didn't open, the place is forgotten.
 pub(crate) fn finished(app: &mut CadApp, path: &Path) {
-    let Some((_, place)) = app.link.place.take_if(|(asked, _)| crate::opening::same_path(asked, path)) else { return };
-    let here = app.session.state().ok().and_then(|s| s.path.as_deref()).is_some_and(|p| crate::opening::same_path(Path::new(p), path));
-    if here && let Err(e) = go_to_place(&mut app.session, &place) {
+    let Some(i) = app.link.places.iter().position(|(asked, _)| crate::opening::same_path(asked, path)) else { return };
+    let (_, place) = app.link.places.swap_remove(i);
+    if on_screen(app, path)
+        && let Err(e) = go_to_place(&mut app.session, &place)
+    {
         app.session.echo(e.to_string());
     }
 }
 
+fn on_screen(app: &CadApp, path: &Path) -> bool {
+    app.session.state().ok().and_then(|s| s.path.as_deref()).is_some_and(|p| crate::opening::same_path(Path::new(p), path))
+}
+
 impl State {
-    /// The drawings being opened were given up, and a place in one with them.
+    /// The drawings being opened were given up, and the places in them.
     pub(crate) fn cancelled(&mut self) {
-        self.place = None;
+        self.places.clear();
     }
 }
 

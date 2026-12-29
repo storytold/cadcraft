@@ -164,14 +164,17 @@ fn a_link_to_a_drawing_shows_its_place_there() {
     open(&mut app, &plan);
     settle(&mut app);
     app.ui.start_tab = false;
-    let h = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
-    app.run("hyperlink", json!({ "handles": [h], "url": "site.dxf", "location": "Layout1" })).unwrap();
+    let [h, h2] = [("site.dxf", "Layout1"), ("other.dxf", "Layout2")].map(|(url, place)| {
+        let h = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+        app.run("hyperlink", json!({ "handles": [h], "url": url, "location": place })).unwrap();
+        h
+    });
     let mut w = egui_kittest::Harness::builder()
         .with_context_setup(cadcraft_ui_egui::framework::install_headless)
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(|ui, app: &mut CadApp| app.ui(ui), app);
     // Agrees to open the link; the drawing is being read then.
-    let agree = |w: &mut egui_kittest::Harness<'_, CadApp>| {
+    let agree = |w: &mut egui_kittest::Harness<'_, CadApp>, h: &serde_json::Value| {
         w.state_mut().session.active = 0;
         w.state_mut().run("select", json!({ "handles": [h] })).unwrap();
         cadcraft_ui_egui::menus::activate(w.state_mut(), "hyperlink.open");
@@ -180,7 +183,7 @@ fn a_link_to_a_drawing_shows_its_place_there() {
         w.run_steps(3);
     };
     let follow = |w: &mut egui_kittest::Harness<'_, CadApp>| {
-        agree(w);
+        agree(w, &h);
         settle(w.state_mut());
     };
     let site = files.0.join("site.dxf");
@@ -205,17 +208,37 @@ fn a_link_to_a_drawing_shows_its_place_there() {
         |w: &egui_kittest::Harness<'_, CadApp>| w.state().session.docs.iter().map(|d| d.space.layout().map(str::to_string)).collect::<Vec<_>>();
     w.state_mut().session.active = 1;
     w.state_mut().run("close", json!({})).unwrap();
-    agree(&mut w);
+    agree(&mut w, &h);
     assert!(w.state_mut().cancel_opening());
     open(w.state_mut(), &site);
     settle(w.state_mut());
     assert_eq!(plain(&w), [None, None]);
-    // Another drawing read at the same time, and on screen in the end, takes nothing from it.
     w.state_mut().run("close", json!({})).unwrap();
-    let other = files.drawing("other.dxf");
-    agree(&mut w);
-    open(w.state_mut(), &other);
-    std::thread::sleep(Duration::from_millis(200));
-    settle(w.state_mut());
-    assert_eq!(plain(&w), [None, Some("Layout1".to_string()), None]);
+    // Opened by other means while a read of it still runs: the place is shown there, not lost with the read.
+    open(w.state_mut(), &site);
+    w.state_mut().run("new", json!({})).unwrap();
+    w.state_mut().session.state_mut().unwrap().path = site.to_str().map(str::to_string);
+    agree(&mut w, &h);
+    w.state_mut().cancel_opening();
+    assert_eq!(plain(&w), [None, Some("Layout1".to_string())]);
+    w.state_mut().run("close", json!({})).unwrap();
+    // Two links one after the other: each drawing shows its own place, also when both are ready in
+    // one pass. A read can be late, so that is tried until it happens.
+    files.drawing("other.dxf");
+    let at_once = (1..=10).any(|i| {
+        agree(&mut w, &h);
+        agree(&mut w, &h2);
+        std::thread::sleep(Duration::from_millis(20 * i * i));
+        let before = w.state().session.docs.len();
+        w.state_mut().finish_opening();
+        let at_once = w.state().session.docs.len() == before + 2;
+        settle(w.state_mut());
+        assert_eq!(plain(&w), [None, Some("Layout1".to_string()), Some("Layout2".to_string())]);
+        for _ in 0..2 {
+            w.state_mut().session.active = 1;
+            w.state_mut().run("close", json!({})).unwrap();
+        }
+        at_once
+    });
+    assert!(at_once, "the two reads never ended in one pass");
 }
