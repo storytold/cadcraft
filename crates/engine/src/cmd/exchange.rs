@@ -1,6 +1,6 @@
 //! Moving drawings in and out: EXPORT (DXF, DWG, SVG, PNG, JPEG or PDF), IMPORT (the objects of another
-//! DXF/DWG file or a PDF page), DXFOUT and DXFIN (AutoCAD's names for writing a DXF and bringing one
-//! in), PREVIEW (a picture of the plot) and PUBLISH (plot several sheets at once).
+//! DXF/DWG file or a PDF page), DXFOUT and DXFIN (AutoCAD's names for writing a DXF and opening one as a
+//! drawing), PREVIEW (a picture of the plot) and PUBLISH (plot several sheets at once).
 //! ATTACH, SHARE and 3DORBIT are registered so the tool bar and command line say they are not
 //! available yet.
 //!
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use super::blocks::wblock::{exists, replace_answer, replace_prompt};
 use super::file::{ImageBackground, ImageOptions};
 use super::file::{base64_decode, base64_encode, io};
-use super::{CommandSpec, bad, point_value, str_param};
+use super::{CommandSpec, always, bad, point_value, str_param};
 
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -51,7 +51,9 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|jpg|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white), trueSize?: false (SVG only; width and height in mm at the drawing's own size, no margin, only layers that plot, for laser cutters and other CAM; the units come from INSUNITS, and a unitless drawing counts as mm)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("dxfin", "DXF In", run_dxfin)
-            .params("{path | data: base64, name?} (DXF or DWG), at?: [x,y] (default 0,0), scale?: (default 1) → as IMPORT; typed: the file name")
+            .params("{path | data: base64, name?} (a DXF) → as OPEN: a new drawing, the current one stays (IMPORT and INSERT bring objects into it; in a routine or script use -INSERT or import); typed: the file name")
+            .enabled(always)
+            .noundo()
             .interactive(|_| Ok(Box::new(DxfFileM { out: false, replace: None }))),
         CommandSpec::new("dxfout", "DXF Out", run_dxfout)
             .params("{path? (else returns base64 `data`; `.dxf` is added when it ends otherwise), version?: 2000|2004|2007|2010|2013|2018 (default: the drawing's own), binary?: false} → {format: \"dxf\", bytes, version?, path? | data}; always DXF; typed: the file name (default: the drawing's, as .dxf)")
@@ -224,15 +226,14 @@ fn with_dxf(name: &str) -> String {
     if extension(name) == "dxf" { name.to_string() } else { format!("{name}.dxf") }
 }
 
-/// DXFIN: a DXF's (or DWG's) objects into the current drawing, as IMPORT. A PDF or an SVG, which
-/// IMPORT reads too, is refused: the command is for a DXF.
+/// DXFIN: opens a DXF as a drawing, as OPEN does, leaving the current drawing as it is. Bringing
+/// objects into the current drawing is IMPORT's and INSERT's job.
 fn run_dxfin(s: &mut Session, p: &Value) -> Result<Value> {
-    let (at, scale) = placement("dxfin", p)?;
-    let (bytes, name) = source_file("dxfin", p, "import.dxf")?;
-    if is_pdf(&bytes) || matches!(extension(&name).as_str(), "svg" | "svgz") {
-        return Err(bad("dxfin", "this is a PDF or an SVG, not a DXF; use IMPORT for it"));
+    if p.get("at").is_some() || p.get("scale").is_some() {
+        return Err(bad("dxfin", "DXFIN opens the DXF as a drawing and takes no `at` or `scale`; IMPORT does"));
     }
-    import_bytes(s, &bytes, &name, at, scale)
+    path_param("dxfin", p)?;
+    super::file::open_dxf(s, p)
 }
 
 /// DXFOUT's default file: the drawing's, with a .dxf extension.
@@ -292,7 +293,16 @@ impl Interactive for DxfFileM {
                 run_dxfout(s, &json!({ "path": path }))?
             }
             (false, true) => return Ok(Step::Cancel),
-            (false, false) => run_dxfin(s, &json!({ "path": typed }))?,
+            // A file that can't be opened ends the command, so that a routine's next inputs
+            // don't go to this prompt.
+            (false, false) => match run_dxfin(s, &json!({ "path": typed })) {
+                Ok(r) => r,
+                Err(e @ EngineError::Internal(..)) => return Err(e),
+                Err(e) => {
+                    s.echo(e.to_string());
+                    return Ok(Step::Done);
+                }
+            },
         };
         echo_message(s, &r);
         Ok(Step::Done)
@@ -376,15 +386,10 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
     if is_pdf(&bytes) {
         return import_pdf(s, "import", p, &bytes, &name, at, scale);
     }
-    import_bytes(s, &bytes, &name, at, scale)
-}
-
-/// The part of IMPORT that reads a drawing file (DXF or DWG), which DXFIN shares.
-fn import_bytes(s: &mut Session, bytes: &[u8], name: &str, at: Vec2, scale: f64) -> Result<Value> {
     let hooks = io().ok_or_else(|| bad("import", "file formats are not available in this build"))?;
-    let mut src = (hooks.read)(bytes, name).map_err(|e| bad("import", e))?;
+    let mut src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
     let notes = super::blocks::roomtag::receive(&mut src).notes();
-    let imported = import_drawing(s, &src, at, scale, &source_name(name))?;
+    let imported = import_drawing(s, &src, at, scale, &source_name(&name))?;
     notes.into_iter().for_each(|n| s.echo(n));
     Ok(imported)
 }

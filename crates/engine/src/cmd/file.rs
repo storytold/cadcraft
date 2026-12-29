@@ -832,6 +832,43 @@ fn opened(s: &Session, i: usize, entities: bool) -> Value {
 
 /// Open a drawing from bounded regular-file bytes or base64 data and resolve its external references.
 fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
+    open_checked(s, p, |_| Ok(()))
+}
+
+/// DXFIN: OPEN, for a DXF only.
+pub(super) fn open_dxf(s: &mut Session, p: &Value) -> Result<Value> {
+    open_checked(s, p, |bytes| not_a_dxf(bytes).map_or(Ok(()), |why| Err(bad("dxfin", why))))
+}
+
+/// Why DXFIN does not take a file that starts with `head`; `None` for a DXF. An ASCII DXF starts
+/// with a group code, a binary one with its own signature.
+fn not_a_dxf(head: &[u8]) -> Option<&'static str> {
+    if head.starts_with(b"AutoCAD Binary DXF") {
+        return None;
+    }
+    if head.starts_with(b"%PDF-") {
+        return Some("this is a PDF, not a DXF; use OPEN or IMPORT for it");
+    }
+    if head.starts_with(b"AC") && head.get(2).is_some_and(u8::is_ascii_digit) {
+        return Some("this is a DWG, not a DXF; use OPEN for it");
+    }
+    let text = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
+    let first = text.split(|b| *b == b'\n' || *b == b'\r').map(<[u8]>::trim_ascii).find(|line| !line.is_empty());
+    let group_code = first.and_then(|line| std::str::from_utf8(line).ok()).is_some_and(|line| line.parse::<i32>().is_ok());
+    (!group_code).then_some("this is not a DXF; use OPEN or IMPORT for an SVG or another drawing file")
+}
+
+/// [`not_a_dxf`] of the file at `path`, for a host that reads it itself. A file that can't be
+/// read is left to the open that follows to report.
+pub fn dxf_file_refusal(path: &std::path::Path) -> Option<&'static str> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
+    not_a_dxf(&head)
+}
+
+/// [`run_open`] with `check` of the file's bytes before they are read as a drawing.
+fn open_checked(s: &mut Session, p: &Value, check: impl Fn(&[u8]) -> Result<()>) -> Result<Value> {
     if let Some(_path) = str_param(p, "path") {
         #[cfg(not(target_arch = "wasm32"))]
         let path = _path;
@@ -840,6 +877,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
             crate::file_access::check_read(path).map_err(|e| bad("open", e))?;
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
+            check(&bytes)?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
             load_referenced(s, i);
             return Ok(opened(s, i, true));
@@ -850,6 +888,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
     let data = str_param(p, "data").ok_or_else(|| bad("open", "`path` or `data` (base64) is required"))?;
     let bytes = base64_decode(data).ok_or_else(|| bad("open", "invalid base64"))?;
     let name = str_param(p, "name").unwrap_or("Drawing.dxf");
+    check(&bytes)?;
     let i = open_bytes(s, &bytes, name, None)?;
     load_referenced(s, i);
     Ok(opened(s, i, false))

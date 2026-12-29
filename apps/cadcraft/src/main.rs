@@ -238,6 +238,7 @@ fn services() -> Services {
         })),
         // PDFIMPORT: PDF files first.
         pick_pdf: Some(Box::new(|| file_dialog(&Pick::Pdf).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_dxf: Some(Box::new(|| file_dialog(&Pick::Dxf).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
         // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
         start_pick: None,
@@ -288,6 +289,7 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("All files"), vec!["*"]),
         ],
         Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
+        Pick::Dxf => vec![(i18n::t("DXF files (DXF)"), vec!["dxf"]), (i18n::t("All files"), vec!["*"])],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, exts)| (i18n::t(label), exts.to_vec())).collect(),
         Pick::PlotStyleOpen | Pick::PlotStyleSave(_) => {
             vec![(i18n::t("CADCraft plot styles (JSON)"), vec!["json"]), (i18n::t("All files"), vec!["*"])]

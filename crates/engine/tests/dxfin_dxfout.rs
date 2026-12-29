@@ -3,6 +3,7 @@
 //! line, in a script or from LISP) both ask for the file name, as AutoCAD does with FILEDIA 0.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
@@ -70,19 +71,32 @@ fn dxfout_always_writes_dxf_and_dxfin_brings_its_objects_in() {
         assert!(e.contains("`path` must be a string"), "{cmd}: {e}");
     }
 
-    // DXFIN brings the objects into the current drawing, as IMPORT does.
+    // DXFIN opens the DXF as a drawing; the one that was current stays as it was, unsaved.
     let mut t = drawing();
-    let r = t.execute("dxfin", &json!({"path": out.to_string_lossy(), "at": [100, 0]})).unwrap();
-    assert_eq!(r["imported"], 2);
-    assert_eq!(count(&t), 4);
+    t.execute("circle", &json!({"center": [20, 0], "radius": 1})).unwrap();
+    let before = t.state().unwrap().doc.clone();
+    t.execute("dxfin", &json!({"path": out.to_string_lossy()})).unwrap();
+    assert_eq!((t.docs.len(), t.active, count(&t)), (2, 1, 2));
+    assert_eq!(t.docs[1].title, "plan.dxf");
+    assert!(Arc::ptr_eq(&t.docs[0].doc, &before), "the old drawing is untouched");
+    assert!(!Arc::ptr_eq(&t.docs[0].doc, &t.docs[0].saved), "and still unsaved");
+    // Nothing to open: no file, a missing one, or one that is not a DXF or is damaged.
     assert!(t.execute("dxfin", &json!({})).is_err(), "a file is required");
-    assert!(t.execute("dxfin", &json!({"path": dir.join("missing.dxf").to_string_lossy()})).is_err());
-    // A file named .dxf that holds something else is refused with a reason.
     let notes = dir.join("notes.dxf");
     std::fs::write(&notes, "These are meeting notes, not a drawing.\n").unwrap();
-    let e = t.execute("dxfin", &json!({"path": notes.to_string_lossy()})).unwrap_err().to_string();
-    assert!(!e.trim().is_empty(), "the refusal says why");
-    assert_eq!(count(&t), 4, "a refused DXFIN adds nothing");
+    let damaged = dir.join("damaged.dxf");
+    std::fs::write(&damaged, b"AutoCAD Binary DXF\r\n\x1a\x00\xff").unwrap();
+    for bad in [dir.join("missing.dxf"), notes, damaged] {
+        let e = t.execute("dxfin", &json!({"path": bad.to_string_lossy()})).unwrap_err().to_string();
+        assert!(!e.trim().is_empty(), "the refusal says why");
+    }
+    for extra in [json!({"at": [1, 1]}), json!({"scale": 2})] {
+        let mut p = extra;
+        p["path"] = json!(out.to_string_lossy());
+        let e = t.execute("dxfin", &p).unwrap_err().to_string();
+        assert!(e.contains("IMPORT"), "{e}");
+    }
+    assert_eq!(t.docs.len(), 2, "a refused DXFIN opens nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -107,22 +121,13 @@ fn typed_dxfout_and_dxfin_ask_for_the_file_name() {
     assert_eq!(t.current_prompt().unwrap().message, "Enter name of file to import");
     t.cmdline(&out.display().to_string()).unwrap();
     assert!(t.running.is_none());
-    assert_eq!(count(&t), 4);
-    assert!(t.log.iter().any(|l| l.contains("2 objects imported from site plan.dxf")), "{:?}", t.log);
+    assert_eq!((t.docs.len(), t.docs[1].title.as_str()), (2, "site plan.dxf"));
 
-    // Enter at DXFIN's prompt brings nothing in.
+    // Enter at DXFIN's prompt opens nothing.
     t.cmdline("DXFIN").unwrap();
     t.cmdline("").unwrap();
     assert!(t.running.is_none());
-    assert_eq!(count(&t), 4);
-
-    // A script line takes the rest of the line as the name.
-    t.script(&format!("DXFIN {}\n", out.display())).unwrap();
-    assert_eq!(count(&t), 6);
-    // And so does LISP's `command`.
-    let lisp = format!("(command \"DXFIN\" \"{}\")", out.display().to_string().replace('\\', "/"));
-    t.cmdline(&lisp).unwrap();
-    assert_eq!(count(&t), 8);
+    assert_eq!(t.docs.len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -228,6 +233,86 @@ fn dxfout_takes_version_and_binary() {
     assert!(s.execute("dxfout", &json!({"background": "transparent"})).is_err(), "SVG only");
 }
 
+/// A script goes on after DXFIN, in the drawing it opened.
+#[test]
+fn a_script_goes_on_in_the_drawing_dxfin_opened() {
+    install_io();
+    let dir = folder("script");
+    let out = dir.join("part.dxf");
+    drawing().execute("dxfout", &json!({"path": out.to_string_lossy()})).unwrap();
+    let mut t = drawing();
+    t.script(&format!("DXFIN {}\nLINE 0,0 1,1 \n", out.display())).unwrap();
+    assert_eq!((t.docs.len(), t.active), (2, 1));
+    assert_eq!((t.docs[0].doc.model.iter().count(), count(&t)), (2, 3));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// DXFIN in a routine leaves the session as `open` of the same file does. A file DXFIN can't open
+/// leaves the routine running in its drawing.
+#[test]
+fn dxfin_in_a_routine_opens_the_drawing_as_open_does() {
+    install_io();
+    let dir = folder("lisp");
+    let out = dir.join("part.dxf");
+    drawing().execute("dxfout", &json!({"path": out.to_string_lossy()})).unwrap();
+    let slash = |p: &Path| p.display().to_string().replace('\\', "/");
+    let state = |t: &Session| {
+        let first = t.docs[0].doc.model.iter().count();
+        (t.docs.len(), t.active, first, count(t), t.lisp_running(), t.running.is_some())
+    };
+    let mut opened = drawing();
+    opened.execute("open", &json!({"path": out.to_string_lossy()})).unwrap();
+    let mut t = drawing();
+    t.cmdline(&format!(r#"(command "DXFIN" "{}")"#, slash(&out))).unwrap();
+    assert_eq!(state(&t), state(&opened), "{:?}", t.log);
+    assert_eq!(state(&t), (2, 1, 2, 2, false, false));
+
+    let line = r#"(command "LINE" "0,0" "1,1" "")"#;
+    let mut t = drawing();
+    t.cmdline(&format!(r#"(progn (command "DXFIN" "{}") {line})"#, slash(&dir.join("missing.dxf")))).unwrap();
+    assert_eq!((t.docs.len(), count(&t)), (1, 3), "{:?}", t.log);
+    assert!(t.running.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How a routine or a script brings a DXF's objects into the current drawing.
+#[test]
+fn insert_brings_a_dxfs_objects_in_from_lisp_and_import_from_a_script() {
+    install_io();
+    let dir = folder("bring");
+    let out = dir.join("part.dxf");
+    drawing().execute("dxfout", &json!({"path": out.to_string_lossy()})).unwrap();
+    let path = out.display().to_string().replace('\\', "/");
+    let mut t = drawing();
+    t.cmdline(&format!(r#"(command "-INSERT" "*{path}" "0,0" 1 0)"#)).unwrap();
+    assert_eq!((t.docs.len(), count(&t)), (1, 4), "{:?}", t.log);
+    t.script(&format!("import {{\"path\": \"{path}\"}}\n")).unwrap();
+    assert_eq!((t.docs.len(), count(&t)), (1, 6), "{:?}", t.log);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// In the Block Editor and with a block open in place, DXFIN does what OPEN does.
+#[test]
+fn dxfin_does_what_open_does_in_the_block_editor_and_under_refedit() {
+    install_io();
+    let dir = folder("editors");
+    let out = dir.join("part.dxf");
+    drawing().execute("dxfout", &json!({"path": out.to_string_lossy()})).unwrap();
+    for editor in ["bedit", "refedit"] {
+        let outcome = ["open", "dxfin"].map(|cmd| {
+            let (mut s, insert) = with_block();
+            let params = if editor == "bedit" { json!({"name": "K"}) } else { json!({"handle": insert}) };
+            s.execute(editor, &params).unwrap();
+            let r = s.execute(cmd, &json!({"path": out.to_string_lossy()}));
+            let kept = (s.docs[0].block_editor().map(str::to_string), s.docs[0].doc.refedit.is_some());
+            assert!(kept.0.is_some() || kept.1, "{cmd}: the editor stays open");
+            (r.is_ok(), s.docs.len(), s.active, kept)
+        });
+        assert_eq!(outcome[0], outcome[1], "{editor}: (succeeded, drawings, current, editor kept)");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// IMPORT reads a PDF page and an SVG; DXFIN is for a DXF and says so.
 #[test]
 fn dxfin_refuses_a_pdf_and_an_svg() {
@@ -239,7 +324,10 @@ fn dxfin_refuses_a_pdf_and_an_svg() {
     let svg = cadcraft_engine::cmd::file::base64_encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
     let e = s.execute("dxfin", &json!({"data": svg, "name": "plan.svg"})).unwrap_err().to_string();
     assert!(e.contains("not a DXF"), "{e}");
-    assert_eq!(count(&s), 2);
+    let dwg = cadcraft_engine::cmd::file::base64_encode(b"AC1032\0\0\0");
+    let e = s.execute("dxfin", &json!({"data": dwg, "name": "plan.dwg"})).unwrap_err().to_string();
+    assert!(e.contains("not a DXF") && e.contains("OPEN"), "{e}");
+    assert_eq!((s.docs.len(), count(&s)), (1, 2));
 }
 
 /// With no file system (the web), a typed `dxfout {}` keeps the file's bytes out of the history.

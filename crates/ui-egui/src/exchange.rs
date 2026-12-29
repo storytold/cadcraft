@@ -32,8 +32,16 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
         "import" | "imp" => app
             .pick_then(Pick::Open, |app, path| app.run("import", json!({ "path": path })))
             .unwrap_or_else(|| no_picker(app, "IMPORT", r#"import {"path": "parts.dxf"}"#)),
+        // As OPEN's dialog: the file is read in the background and opens as its own drawing.
         "dxfin" => app
-            .pick_then(Pick::Open, |app, path| app.run("dxfin", json!({ "path": path })))
+            .pick_then_open(Pick::Dxf, |app, path| {
+                let file = std::path::Path::new(&path);
+                if let Some(why) = cadcraft_engine::cmd::file::dxf_file_refusal(file) {
+                    return Err(format!("dxfin: {why}"));
+                }
+                app.open_path(file);
+                Ok(Value::Null)
+            })
             .unwrap_or_else(|| no_picker(app, "DXFIN", r#"dxfin {"path": "parts.dxf"}"#)),
         "dxfout" => app
             .pick_then(Pick::Save(format!("{stem}.dxf")), |app, path| {
@@ -937,6 +945,25 @@ mod tests {
         let _ = app.run("dxfout", json!({}));
         let _ = app.run("dxfin", json!({}));
         assert_eq!(asked.borrow().len(), 2);
+    }
+
+    /// DXFIN's dialog opens the chosen DXF as OPEN's does, and takes nothing else.
+    #[test]
+    fn dxfins_dialog_opens_a_dxf_and_refuses_another_file() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-dxfin-dialog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, head, opens) in [("part.dwg", "AC1032", false), ("part.dxf", "0\nSECTION\n0\nEOF\n", true)] {
+            let file = dir.join(name);
+            std::fs::write(&file, head).unwrap();
+            let picked = file.to_string_lossy().to_string();
+            let services =
+                Services { pick_dxf: Some(Box::new(move || Some(picked.clone()))), pick_open: Some(Box::new(|| None)), ..Services::default() };
+            let mut app = CadApp::new(Session::new(), services);
+            let r = super::route(&mut app, "dxfin");
+            assert_eq!(r.is_ok(), opens, "{name}: {r:?}");
+            assert_eq!(app.opening.busy(), opens, "{name}: read in the background, as OPEN reads");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A name typed without .dxf in a dialog that doesn't add it (GTK) is written with .dxf; an
