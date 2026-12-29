@@ -20,6 +20,7 @@ use cadcraft_render::paper::{self, Sheet};
 use cadcraft_render::raster::{RasterOptions, View};
 use serde_json::{Value, json};
 
+use super::blocks::wblock::{exists, replace_answer, replace_prompt};
 use super::file::{ImageBackground, ImageOptions};
 use super::file::{base64_decode, base64_encode, io};
 use super::{CommandSpec, bad, point_value, str_param};
@@ -51,11 +52,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo(),
         CommandSpec::new("dxfin", "DXF In", run_dxfin)
             .params("{path | data: base64, name?} (DXF or DWG), at?: [x,y] (default 0,0), scale?: (default 1) → as IMPORT; typed: the file name")
-            .interactive(|_| Ok(Box::new(DxfFileM { out: false }))),
+            .interactive(|_| Ok(Box::new(DxfFileM { out: false, replace: None }))),
         CommandSpec::new("dxfout", "DXF Out", run_dxfout)
             .params("{path? (else returns base64 `data`; `.dxf` is added when it ends otherwise), version?: 2000|2004|2007|2010|2013|2018 (default: the drawing's own), binary?: false} → {format: \"dxf\", bytes, version?, path? | data}; always DXF; typed: the file name (default: the drawing's, as .dxf)")
             .noundo()
-            .interactive(|_| Ok(Box::new(DxfFileM { out: true }))),
+            .interactive(|_| Ok(Box::new(DxfFileM { out: true, replace: None }))),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
             .alias(&["pre"])
@@ -209,13 +210,18 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
 /// DXFOUT: the drawing as DXF. A name without the .dxf extension gets it, as AutoCAD adds it, so
 /// a DXF is never written under another format's name (EXPORT picks the format from the name).
 fn run_dxfout(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = path_param("dxfout", p)?.map(|p| if extension(p) == "dxf" { p.to_string() } else { format!("{p}.dxf") });
+    let path = path_param("dxfout", p)?.map(with_dxf);
     let mut params = p.as_object().cloned().unwrap_or_default();
     params.insert("format".into(), json!("dxf"));
     if let Some(path) = path {
         params.insert("path".into(), json!(path));
     }
     run_export(s, &Value::Object(params))
+}
+
+/// The file DXFOUT writes for a name: as named when it ends in .dxf, else with .dxf added.
+fn with_dxf(name: &str) -> String {
+    if extension(name) == "dxf" { name.to_string() } else { format!("{name}.dxf") }
 }
 
 /// DXFIN: a DXF's (or DWG's) objects into the current drawing, as IMPORT. A PDF or an SVG, which
@@ -241,6 +247,8 @@ fn dxf_file_name(s: &Session) -> String {
 /// dialog instead while FILEDIA is 1.
 struct DxfFileM {
     out: bool,
+    /// DXFOUT's file that is already there, while it asks whether to replace it.
+    replace: Option<String>,
 }
 
 impl Interactive for DxfFileM {
@@ -248,13 +256,26 @@ impl Interactive for DxfFileM {
         if self.out { "DXFOUT" } else { "DXFIN" }
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        if self.out {
+        if let Some(path) = &self.replace {
+            replace_prompt(path)
+        } else if self.out {
             Prompt::new("Enter file name", Accept::TEXT).default(dxf_file_name(s))
         } else {
             Prompt::new("Enter name of file to import", Accept::TEXT)
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if let Some(path) = &self.replace {
+            return match replace_answer(s, &i) {
+                Some(true) => {
+                    let r = run_dxfout(s, &json!({ "path": path }))?;
+                    echo_message(s, &r);
+                    Ok(Step::Done)
+                }
+                Some(false) => Ok(Step::Done),
+                None => Ok(Step::Continue),
+            };
+        }
         // A path typed with quotes, as AutoCAD takes one with spaces, is the path inside them.
         let typed = match &i {
             Input::Text(t) => t.trim().trim_matches('"').trim().to_string(),
@@ -262,15 +283,25 @@ impl Interactive for DxfFileM {
             _ => return Ok(Step::Continue),
         };
         let r = match (self.out, typed.is_empty()) {
-            (true, true) => run_dxfout(s, &json!({ "path": dxf_file_name(s) }))?,
-            (true, false) => run_dxfout(s, &json!({ "path": typed }))?,
+            (true, _) => {
+                let path = with_dxf(&if typed.is_empty() { dxf_file_name(s) } else { typed });
+                if exists(&path) {
+                    self.replace = Some(path);
+                    return Ok(Step::Continue);
+                }
+                run_dxfout(s, &json!({ "path": path }))?
+            }
             (false, true) => return Ok(Step::Cancel),
             (false, false) => run_dxfin(s, &json!({ "path": typed }))?,
         };
-        if let Some(m) = r["message"].as_str() {
-            s.echo(m);
-        }
+        echo_message(s, &r);
         Ok(Step::Done)
+    }
+}
+
+fn echo_message(s: &mut Session, result: &Value) {
+    if let Some(m) = result["message"].as_str() {
+        s.echo(m);
     }
 }
 

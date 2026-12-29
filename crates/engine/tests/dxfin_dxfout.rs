@@ -252,3 +252,58 @@ fn a_typed_dxfout_keeps_the_file_out_of_the_history_where_there_is_no_file_syste
     let history = s.log.join("\n");
     assert!(history.contains("The file is not shown here") && !history.contains("\"data\""), "{history}");
 }
+
+/// Typed DXFOUT asks before it replaces a file, as -WBLOCK does: No, the default, keeps the bytes.
+#[test]
+fn typed_dxfout_asks_before_it_replaces_a_file() {
+    install_io();
+    let dir = folder("replace");
+    let mut s = drawing();
+    let out = dir.join("plan.dxf");
+    // A new name writes at once.
+    s.cmdline("DXFOUT").unwrap();
+    s.cmdline(&out.display().to_string()).unwrap();
+    assert!(s.running.is_none());
+    assert!(is_dxf(&std::fs::read(&out).unwrap()));
+
+    // The name without .dxf is the same file, and so is asked about.
+    std::fs::write(&out, b"mine").unwrap();
+    s.cmdline("DXFOUT").unwrap();
+    s.cmdline(&dir.join("plan").display().to_string()).unwrap();
+    let p = s.current_prompt().unwrap();
+    assert!(p.message.ends_with("plan.dxf already exists, do you want to replace it?"), "{}", p.message);
+    assert_eq!(p.default.as_deref(), Some("N"));
+    // Anything else asks again.
+    s.cmdline("maybe").unwrap();
+    assert!(s.running.is_some());
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(std::fs::read(&out).unwrap(), b"mine");
+
+    s.cmdline("DXFOUT").unwrap();
+    s.cmdline(&out.display().to_string()).unwrap();
+    s.cmdline("Y").unwrap();
+    assert!(s.running.is_none());
+    assert!(is_dxf(&std::fs::read(&out).unwrap()));
+
+    // Enter on the default name, with the drawing's .dxf there.
+    let dwg = dir.join("house.dwg");
+    s.execute("saveas", &json!({"path": dwg.display().to_string()})).unwrap();
+    let next = dir.join("house.dxf");
+    std::fs::write(&next, b"mine").unwrap();
+    s.cmdline("DXFOUT").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(std::fs::read(&next).unwrap(), b"mine");
+    s.cmdline("DXFOUT").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("Yes").unwrap();
+    assert!(is_dxf(&std::fs::read(&next).unwrap()));
+
+    // A JSON call replaces, as EXPORT's does.
+    std::fs::write(&next, b"mine").unwrap();
+    s.execute("dxfout", &json!({"path": next.display().to_string()})).unwrap();
+    assert!(is_dxf(&std::fs::read(&next).unwrap()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
