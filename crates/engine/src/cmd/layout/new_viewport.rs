@@ -28,7 +28,7 @@ fn scale_value(d: &Drawing, v: &Value) -> Option<f64> {
 }
 
 /// How a scale reads: its name in the drawing's list, else a ratio such as `1:200`.
-fn scale_name(d: &Drawing, scale: f64) -> String {
+pub(super) fn scale_name(d: &Drawing, scale: f64) -> String {
     if let Some((n, _)) = listed(d).find(|(_, s)| same_factor(*s, scale)) {
         return n.to_string();
     }
@@ -36,7 +36,7 @@ fn scale_name(d: &Drawing, scale: f64) -> String {
 }
 
 /// A number with at most four decimals.
-fn decimal(v: f64) -> String {
+pub(super) fn decimal(v: f64) -> String {
     format!("{v:.4}").trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
