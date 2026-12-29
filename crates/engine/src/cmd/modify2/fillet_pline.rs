@@ -75,10 +75,10 @@ fn z_at(e: &Entity, t: Vec2) -> f64 {
 }
 
 /// Whether the line or polyline `other` lies at the height of the polyline `pl`, so it can join
-/// it.
+/// it: within the 1e-6 that PEDIT's Join allows.
 fn at_height_of(pl: &Entity, other: &Entity) -> bool {
     let z = z_at(pl, Vec2::ZERO);
-    let same = |h: f64| (h - z).abs() <= 1e-9 * (1.0 + z.abs());
+    let same = |h: f64| (h - z).abs() < 1e-6;
     match &other.kind {
         EntityKind::Line(l) => same(l.a.z) && same(l.b.z),
         _ => same(z_at(other, Vec2::ZERO)),

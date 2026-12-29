@@ -322,10 +322,10 @@ fn untrimmed_chamfer_of_a_polyline_and_a_sloping_line_meets_both() {
 }
 
 /// A line that is not at the polyline's height cannot join it without losing its own: both stay.
-/// One at its height joins it.
+/// One at its height joins it, also when a difference is as small as PEDIT's Join allows.
 #[test]
 fn a_line_at_another_height_does_not_join_a_polyline() {
-    for heights in [[7.0, 17.0], [0.0, 0.0], [7.0, 7.0]] {
+    for (heights, joins) in [([7.0, 17.0], false), ([0.0, 0.0], false), ([7.0, 7.0], true), ([7.000_000_5, 7.000_000_5], true)] {
         for polyline_first in [true, false] {
             for (command, size) in [("fillet", json!({ "radius": 2 })), ("fillet", json!({ "radius": 0 })), ("chamfer", json!({ "d1": 2, "d2": 2 }))]
             {
@@ -333,8 +333,29 @@ fn a_line_at_another_height_does_not_join_a_polyline() {
                 let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
                 let joined = s.execute(command, &with(params, &size)).is_ok();
                 let after: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
-                assert_eq!((joined, after == before), (heights == [7.0; 2], heights != [7.0; 2]), "{command} {heights:?}: {after:?}");
+                assert_eq!((joined, after == before), (joins, !joins), "{command} {heights:?}: {after:?}");
             }
+        }
+    }
+}
+
+/// Two polylines at different heights stay as they are too; at the same height they join.
+#[test]
+fn polylines_at_different_heights_do_not_join() {
+    for (height, joins) in [(0.0, false), (7.0, true)] {
+        for (command, size) in [("fillet", json!({ "radius": 2 })), ("chamfer", json!({ "d1": 2, "d2": 2 }))] {
+            let mut s = Session::new();
+            let mut add = |points: [(f64, f64); 2], elevation: f64| {
+                let vertices = points.map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+                let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation, plinegen: false };
+                s.add_entity(EntityKind::LwPolyline(pl)).unwrap().hex()
+            };
+            let (a, b) = (add([(0.0, 0.0), (10.0, 0.0)], 7.0), add([(10.0, 0.0), (10.0, 10.0)], height));
+            let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+            let params = json!({ "h1": a, "p1": [5, 0], "h2": b, "p2": [10, 5] });
+            let joined = s.execute(command, &with(params, &size)).is_ok();
+            let after: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+            assert_eq!((joined, after == before), (joins, !joins), "{command} {height}: {after:?}");
         }
     }
 }
