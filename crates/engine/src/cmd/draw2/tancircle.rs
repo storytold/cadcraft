@@ -1,6 +1,6 @@
 use super::{
     Accept, Circle, Handle, Input, Interactive, Prompt, Result, Session, Step, TanObj, Value, Vec2, added, bad, circle, curves, f64_req, number,
-    other, point_param, point_req,
+    other, point_param, point_req, raised,
 };
 
 pub(super) fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
@@ -58,11 +58,13 @@ pub(super) fn run_circle_ttt(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) struct TanCircleM {
     radius_mode: bool,
     picks: Vec<(TanObj, Vec2)>,
+    /// The Z of the first pick, which the circle lies at.
+    z: f64,
 }
 
 impl TanCircleM {
     pub(crate) fn new(radius_mode: bool) -> Self {
-        TanCircleM { radius_mode, picks: Vec::new() }
+        TanCircleM { radius_mode, picks: Vec::new(), z: 0.0 }
     }
 }
 
@@ -77,7 +79,7 @@ impl Interactive for TanCircleM {
                 0 => Prompt::new("Specify point on object for first tangent of circle", Accept::POINT),
                 1 => Prompt::new("Specify point on object for second tangent of circle", Accept::POINT),
                 _ => {
-                    let r = s.doc().map(|d| d.header.f64("CIRCLERAD", 0.0)).unwrap_or(0.0);
+                    let r = s.try_doc().map(|d| d.header.f64("CIRCLERAD", 0.0)).unwrap_or(0.0);
                     let p = Prompt::new("Specify radius of circle", Accept::POINT_OR_NUMBER).base_opt(self.picks.last().map(|x| x.1)).distance();
                     if r > 0.0 { p.default(format!("{r:.4}")) } else { p }
                 }
@@ -94,6 +96,9 @@ impl Interactive for TanCircleM {
                 Input::Point(p) => {
                     let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
                     let o = tan_obj(s, h, p)?;
+                    if self.picks.is_empty() {
+                        self.z = s.point_z();
+                    }
                     self.picks.push((o, p));
                     if !self.radius_mode && self.picks.len() == 3 {
                         let (Some(a), Some(b), Some(c)) = (self.picks.first(), self.picks.get(1), self.picks.get(2)) else {
@@ -103,7 +108,7 @@ impl Interactive for TanCircleM {
                             self.picks.clear();
                             other("Circle does not exist.")
                         })?;
-                        s.add_entity(circle(c.center, c.radius))?;
+                        s.add_entity(raised(circle(c.center, c.radius), self.z))?;
                         return Ok(Step::Done);
                     }
                     Ok(Step::Continue)
@@ -127,7 +132,7 @@ impl Interactive for TanCircleM {
         };
         match curves::ttr(o1, p1, o2, p2, r) {
             Some(c) => {
-                s.add_entity(circle(c.center, c.radius))?;
+                s.add_entity(raised(circle(c.center, c.radius), self.z))?;
                 s.doc_mut()?.header.set_f64("CIRCLERAD", r);
                 Ok(Step::Done)
             }

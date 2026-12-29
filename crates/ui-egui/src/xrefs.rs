@@ -6,12 +6,12 @@
 use egui::RichText;
 use serde_json::{Value, json};
 
-use crate::CadApp;
 use crate::docking::Panel;
+use crate::{CadApp, Pick};
 
-/// XREF typed or chosen from a menu opens this palette; XATTACH there asks for the file first
-/// (with the host's file picker, where there is one). JSON calls (with parameters) run the
-/// engine's commands as they are.
+/// XREF typed or chosen from a menu opens this palette; XATTACH and IMAGEATTACH there ask for the
+/// file first (with the host's file picker, where there is one). JSON calls (with parameters) run
+/// the engine's commands as they are.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if !params.is_null() {
         return None;
@@ -19,19 +19,49 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
     match cadcraft_engine::cmd::resolve_alias(id).as_str() {
         "xref" => Some(open_palette(app)),
         "xattach" => {
-            let picked = app.services.pick_open.as_ref().and_then(|f| f())?;
-            let path = relative_to_host(app, &picked);
-            if let Err(e) = app.session.start("xattach") {
-                return Some(Err(e.to_string()));
+            app.services.pick_open.as_ref()?;
+            let was_prompting = app.session.prompting();
+            app.pick_then(Pick::Open, move |app, picked| {
+                let path = relative_to_host(app, &picked);
+                kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
+                app.start_after_pick("xattach", was_prompting)?;
+                // Submit the picked filename as literal text, not through the command line: a
+                // path is attacker-controlled (the file picker returns whatever the user
+                // selected), and `cmdline` interprets command syntax, so a name like `'closeall`
+                // would run an engine command instead of naming the file (CWE-74).
+                app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            })
+        }
+        // IMAGEATTACH asks for the image with the host's file picker and then for its place at
+        // the command line; cancelling the picker attaches nothing. Without a picker the command
+        // asks for the file name. With no file system to read an image from (the web) it says
+        // so instead of asking for a name it could not read.
+        "imageattach" => {
+            if app.services.no_file_system {
+                // Short lines: the command history shows each on one row, however narrow.
+                for line in [
+                    crate::tl!("IMAGEATTACH: no file system here to read an image from."),
+                    crate::tl!("Attach the image in the desktop app,"),
+                    crate::tl!("or with IMAGEATTACH's JSON form and the file's `data`."),
+                ] {
+                    app.session.echo(line.to_string());
+                }
+                app.set_status(crate::tl!("IMAGEATTACH: no file system here; see the command history"));
+                return Some(Ok(Value::Null));
             }
-            // Submit the picked filename as literal text, not through the command line: a path is
-            // attacker-controlled (the file picker returns whatever the user selected), and
-            // `cmdline` interprets command syntax, so a name like `'closeall` would run an engine
-            // command instead of naming the file (CWE-74).
-            if let Err(e) = app.session.input(cadcraft_engine::Input::Text(path)) {
-                return Some(Err(e.to_string()));
-            }
-            Some(Ok(Value::Null))
+            // As XATTACH: the picker may answer in a later frame (a macOS sheet), and then starts
+            // the command.
+            app.services.pick_image.as_ref()?;
+            let was_prompting = app.session.prompting();
+            app.pick_then(Pick::Image, move |app, picked| {
+                let path = relative_to_host(app, &picked);
+                kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
+                app.start_after_pick("imageattach", was_prompting)?;
+                // The picked name as literal text, as for XATTACH above (CWE-74).
+                app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            })
         }
         _ => None,
     }
@@ -43,15 +73,35 @@ fn open_palette(app: &mut CadApp) -> Result<Value, String> {
     crate::docking::command(app, false, &json!({ "operation": "open", "panel": Panel::ExternalRefs.id() }))
 }
 
+/// Close the palette: Window ▸ Reference Manager while it is open, as Window ▸ QuickCalc closes
+/// QuickCalc (#2273).
+pub(crate) fn close_palette(app: &mut CadApp) -> Result<Value, String> {
+    crate::docking::command(app, false, &json!({ "operation": "close", "panel": Panel::ExternalRefs.id() }))
+}
+
 /// A picked file inside the host drawing's folder is attached by its relative path, so the
-/// project folder can move.
+/// project folder can move. A name that starts with a space keeps its full path: alone it would be
+/// read without the space, as another file.
 fn relative_to_host(app: &CadApp, picked: &str) -> String {
     let host = app.session.state().ok().and_then(|st| st.path.clone());
     let dir = host.as_deref().and_then(|h| std::path::Path::new(h).parent());
     match dir.and_then(|d| std::path::Path::new(picked).strip_prefix(d).ok()) {
-        Some(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().into_owned(),
+        Some(rel) if !rel.as_os_str().is_empty() && !rel.to_string_lossy().starts_with(char::is_whitespace) => rel.to_string_lossy().into_owned(),
         _ => picked.to_string(),
     }
+}
+
+/// Refuse a picked file whose name a file prompt and a drawing can't keep: spaces and quotation marks
+/// at the ends are dropped and a backslash separates folders, so another file could be attached.
+fn kept_by_a_prompt(path: &str) -> Result<(), String> {
+    let ends = |c: char| c.is_whitespace() || c == '"';
+    if path.starts_with(ends) || path.ends_with(ends) || (!cfg!(windows) && path.contains('\\')) {
+        return Err(crate::tf!(
+            "{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first.",
+            path = path
+        ));
+    }
+    Ok(())
 }
 
 /// One xref as the palette lists it.
@@ -78,10 +128,16 @@ fn rows(app: &CadApp, ui: &egui::Ui) -> Vec<Row> {
     let xrefs: Vec<_> = d.blocks.values().filter(|b| b.xref_path.is_some() && !b.name.contains('|')).collect();
     let mut counts = vec![0usize; xrefs.len()];
     if !xrefs.is_empty() {
+        // Xref name (ASCII-upper-cased) → its row, the first of names that differ only in case, so
+        // each INSERT is one lookup instead of a scan of the xref list.
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (k, b) in xrefs.iter().enumerate() {
+            index.entry(b.name.to_ascii_uppercase()).or_insert(k);
+        }
         let mut count = |store: &cadcraft_engine::doc::EntityStore| {
             for e in store.iter() {
                 if let cadcraft_engine::doc::EntityKind::Insert(i) = &e.kind
-                    && let Some(k) = xrefs.iter().position(|b| b.name.eq_ignore_ascii_case(&i.block))
+                    && let Some(&k) = index.get(&i.block.to_ascii_uppercase())
                     && let Some(c) = counts.get_mut(k)
                 {
                     *c += 1;
@@ -192,7 +248,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
 fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>) {
     let name = r.name.clone();
     let loaded = r.status == "Loaded" || r.status == "Unreferenced";
-    let op = |option: &str| json!({ "option": option, "names": name });
+    let op = |option: &str| json!({ "option": option, "names": name, "exact": true });
     ui.horizontal_wrapped(|ui| {
         ui.add_space(8.0);
         if ui.button(crate::tl!("Reload")).clicked() {
@@ -216,7 +272,7 @@ fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>)
             .on_hover_text(crate::tl!("Make it a block of this drawing, keeping its layer names"))
             .clicked()
         {
-            *act = Some(Act::Run("-xref", json!({ "option": "bind", "names": name, "insert": true })));
+            *act = Some(Act::Run("-xref", json!({ "option": "bind", "names": name, "exact": true, "insert": true })));
         }
         if ui.add_enabled(r.status != "Not Found", egui::Button::new(crate::tl!("Open"))).clicked() {
             *act = Some(Act::Run("xopen", json!({ "name": name })));
@@ -230,7 +286,7 @@ fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>)
         let a = ui.radio_value(&mut overlay, false, crate::tl!("Attach")).clicked();
         let o = ui.radio_value(&mut overlay, true, crate::tl!("Overlay")).clicked();
         if (a || o) && overlay != r.overlay {
-            *act = Some(Act::Run("-xref", json!({ "option": "type", "names": name, "overlay": overlay })));
+            *act = Some(Act::Run("-xref", json!({ "option": "type", "names": name, "exact": true, "overlay": overlay })));
         }
     });
     ui.add_space(4.0);
@@ -243,7 +299,7 @@ fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>)
         let apply = ui.add_enabled(!text.trim().is_empty() && text != r.path, egui::Button::new(crate::tl!("Apply"))).clicked()
             || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && text != r.path);
         if apply {
-            *act = Some(Act::Run("-xref", json!({ "option": "path", "names": name, "path": text.trim() })));
+            *act = Some(Act::Run("-xref", json!({ "option": "path", "names": name, "exact": true, "path": text.trim() })));
             ui.data_mut(|d| d.remove::<String>(path_id));
         } else if text != r.path {
             ui.data_mut(|d| d.insert_temp(path_id, text));

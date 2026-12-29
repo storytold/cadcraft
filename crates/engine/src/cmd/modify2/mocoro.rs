@@ -6,9 +6,10 @@
 //! or Scale turns about the same spot on the objects. The whole command is one undo step; Undo
 //! inside it steps back one option at a time (Base included), up to the last 1000.
 
+use crate::cmd::own_undo::OwnUndo;
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityKind, Handle};
+use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
 
@@ -16,7 +17,9 @@ use super::other;
 use crate::cmd::curves::KW;
 use crate::cmd::helpers::line;
 use crate::cmd::machines::{SelOutcome, SelectPhase, number};
-use crate::cmd::modify::transform_entities;
+use crate::cmd::modify::{
+    extents_size, refuse_ole_frames, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
+};
 use crate::cmd::{bad, point_req, point_value, targets};
 use crate::prompt::Drag;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -108,6 +111,27 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Every option is checked before the drawing changes.
     let ops = list.iter().enumerate().map(|(i, v)| parse_op(i, v)).collect::<Result<Vec<_>>>()?;
+    // Refuse a locked placement before an earlier copy can change the drawing or its history,
+    // including a viewport partner that a later move/rotate/scale would expand to.
+    if ops.iter().any(|op| matches!(op, Op::Move(_) | Op::Rotate(_) | Op::Scale(_))) {
+        crate::cmd::modify::refuse_coupled_moved(s, &objs, false)?;
+    }
+    // An OLE frame only translates or scales uniformly: a rotate step (or any step) that would refuse it must do so before an
+    // earlier move or copy changes the drawing (a refused command is not rolled back).
+    for op in &ops {
+        match *op {
+            Op::Rotate(a) => refuse_ole_frames(s, &objs, &Mat3::rotate_about(base, a), false)?,
+            Op::Scale(f) => refuse_ole_frames(s, &objs, &Mat3::scale_about(base, f), false)?,
+            _ => {}
+        }
+    }
+    // Each Copy clones every selected object: the copies together stay within MAXARRAY, as an array's do.
+    // Erased handles are skipped by `apply`, so only live objects count (none: nothing is copied) —
+    // including the clipped-viewport partners a copy carries with it.
+    let live = crate::cmd::modify::coupled_count(s, &objs);
+    if live > 0 {
+        crate::cmd::array::check_size(s, ops.iter().filter(|o| matches!(o, Op::Copy(_))).count() as u64, live)?;
+    }
     let mut copies = Vec::new();
     for op in ops {
         copies.extend(apply(s, &objs, &mut base, op)?);
@@ -136,19 +160,30 @@ pub(super) struct MocoroM {
     base: Vec2,
     mode: Mode,
     /// The drawing and base point before each option that changed either, for Undo.
-    history: Vec<(Arc<Drawing>, Vec2)>,
+    history: OwnUndo<Vec2>,
+    /// Scale: the extents of the objects the scale changes (those not on a locked layer), measured
+    /// each time the option is chosen.
+    extents: Option<cadcraft_geom::Bounds2>,
+    /// Scale reLative, for that one Scale only (it is off again the next time Scale is chosen): a
+    /// point's factor is measured against `extents` ([`scale_point_unit`]) instead of being its
+    /// distance from the base point.
+    relative: bool,
 }
 
 impl MocoroM {
     fn run(&mut self, s: &mut Session, op: Op) -> Result<Step> {
+        if matches!(op, Op::Copy(_)) {
+            let live = crate::cmd::modify::coupled_count(s, &self.objs);
+            if live > 0 {
+                crate::cmd::array::check_size(s, 1, live)?;
+            }
+        }
         let before = s.state()?.doc.clone();
         let base = self.base;
         apply(s, &self.objs, &mut self.base, op)?;
         if !Arc::ptr_eq(&before, &s.state()?.doc) || self.base != base {
-            if self.history.len() >= MAX_HISTORY {
-                self.history.remove(0);
-            }
-            self.history.push((before, base));
+            self.history.push(before, base);
+            self.history.keep_newest(MAX_HISTORY);
         }
         self.mode = Mode::Options;
         Ok(Step::Continue)
@@ -156,18 +191,19 @@ impl MocoroM {
 
     fn undo(&mut self, s: &mut Session) -> Result<Step> {
         match self.history.pop() {
-            Some((doc, base)) => {
-                // Settings changed meanwhile (a transparent command) stay.
-                let header = s.doc()?.header.clone();
-                s.state_mut()?.doc = doc;
-                if s.doc()?.header != header {
-                    s.doc_mut()?.header = header;
-                }
+            Ok((doc, base)) => {
+                crate::cmd::own_undo::put_back(s, doc)?;
                 self.base = base;
             }
-            None => s.echo("Nothing to undo."),
+            Err(why) => s.echo(why),
         }
         Ok(Step::Continue)
+    }
+
+    /// Scale: the distance from the base point that gives a point a factor of 1, after reLative
+    /// only ([`scale_point_unit`]).
+    fn point_unit(&self) -> Option<f64> {
+        scale_point_unit(self.relative, self.extents, self.base)
     }
 
     /// The transform under the cursor in an option that drags the objects.
@@ -176,7 +212,7 @@ impl MocoroM {
         match self.mode {
             Mode::Move | Mode::Copy => Some(Mat3::translate(c - b)),
             Mode::Rotate => Some(Mat3::rotate_about(b, b.angle_to(c))),
-            Mode::Scale => positive_factor(b.dist(c)).map(|f| Mat3::scale_about(b, f)),
+            Mode::Scale => Some(Mat3::scale_about(b, scale_preview_factor(self.point_unit(), b, c))),
             _ => None,
         }
     }
@@ -202,9 +238,19 @@ impl Interactive for MocoroM {
             Mode::Options => Prompt::new("Enter an option", KW).kw(&["Move", "Copy", "Rotate", "Scale", "Base", "Undo", "eXit"]).default("eXit"),
             Mode::Move | Mode::Copy => Prompt::new("Specify second point", Accept::POINT).base(b),
             Mode::Rotate => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).base(b),
-            Mode::Scale => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER).base(b),
+            Mode::Scale => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
+                .kw(&["reLative"])
+                .base(b)
+                .factor(extents_size(self.extents))
+                .factor_unit(self.point_unit()),
             Mode::Base => Prompt::new("Specify base point", Accept::POINT).base(b),
         }
+    }
+    fn before_input(&mut self, s: &Session) {
+        self.history.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.history.leave(s);
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match (self.mode, i) {
@@ -231,7 +277,12 @@ impl Interactive for MocoroM {
                     "Move" => Mode::Move,
                     "Copy" => Mode::Copy,
                     "Rotate" => Mode::Rotate,
-                    "Scale" => Mode::Scale,
+                    "Scale" => {
+                        // In place, so objects on a locked layer are left alone and left out.
+                        self.extents = s.try_doc().and_then(|d| selection_extents(d, &self.objs, false));
+                        self.relative = false;
+                        Mode::Scale
+                    }
                     "Base" => Mode::Base,
                     "Undo" => return self.undo(s),
                     _ => {
@@ -259,8 +310,17 @@ impl Interactive for MocoroM {
                 let a = s.angle_settings().rotation(&t).filter(|a| a.is_finite()).ok_or_else(|| other("Requires an angle or point."))?;
                 self.run(s, Op::Rotate(a))
             }
+            (Mode::Scale, Input::Keyword(k)) if k == "reLative" => {
+                self.relative = true;
+                if self.point_unit().is_some() {
+                    s.echo("A point's factor is now measured against the objects: the farthest corner of their extents gives 1.");
+                } else {
+                    s.echo("The objects have no size to measure against: a point's factor stays its distance from the base point.");
+                }
+                Ok(Step::Continue)
+            }
             (Mode::Scale, Input::Point(p)) => {
-                let f = positive_factor(self.base.dist(p)).ok_or_else(|| other("Requires a positive number."))?;
+                let f = positive_factor(scale_drag_factor(self.point_unit(), self.base, p)).ok_or_else(|| other("Requires a positive number."))?;
                 self.run(s, Op::Scale(f))
             }
             (Mode::Scale, Input::Text(t)) => {
@@ -289,5 +349,14 @@ impl Interactive for MocoroM {
     fn drag(&self, _s: &Session, c: Vec2) -> Option<Drag> {
         let matrix = self.matrix(c)?;
         Some(Drag { handles: self.objs.clone(), matrix, extra: vec![line(self.base, c)], clipboard: false })
+    }
+    /// Scale: the factor a pick at the cursor would apply, which is the factor the preview is drawn
+    /// at. Where a pick would be refused there is none, and the preview is drawn at
+    /// [`scale_preview_factor`]'s fallback.
+    fn live_factor(&self, _s: &Session, c: Vec2) -> Option<f64> {
+        if self.mode != Mode::Scale {
+            return None;
+        }
+        positive_factor(scale_drag_factor(self.point_unit(), self.base, c))
     }
 }

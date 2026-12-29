@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use cadcraft_color::Color;
 use cadcraft_doc::*;
-use cadcraft_dxf::{Tag, parse_ascii, records, sections, write_ascii};
 use cadcraft_geom::Vec3;
 use cadcraft_io::{read_dxf, write_dxf};
+use craft_dxf::{Tag, parse_ascii, records, sections, write_ascii};
 
 fn roundtrip(d: &Drawing) -> Drawing {
     read_dxf(write_dxf(d).as_bytes()).expect("reopen")
@@ -52,6 +52,7 @@ fn host() -> Drawing {
             rows: 1,
             col_spacing: 0.0,
             row_spacing: 0.0,
+            clip: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).expect("add");
     }
@@ -154,4 +155,23 @@ fn objects_in_a_read_xref_block_are_ignored() {
     let site = r.block("SITE").expect("kept");
     assert_eq!(site.xref_path.as_deref(), Some("site.dxf"));
     assert!(site.entities.is_empty());
+}
+
+/// Another program can name an ordinary block and an xref alike but for their case: the path stays
+/// the xref's, whichever comes first in the file (#5134).
+#[test]
+fn an_xref_keeps_its_path_beside_a_block_of_its_name_in_another_case() {
+    for (block, xref) in [("SITE", "site"), ("site", "SITE")] {
+        let mut d = Drawing::new_metric();
+        let mut own = Block::new(block);
+        own.entities.push(line("0"));
+        d.blocks.insert(block.into(), Arc::new(own));
+        let mut external = Block::new(xref);
+        external.xref_path = Some("site.dxf".into());
+        d.blocks.insert(xref.into(), Arc::new(external));
+        let back = roundtrip(&roundtrip(&d));
+        let paths: Vec<_> = [block, xref].iter().map(|n| back.blocks.get(*n).expect("both blocks").xref_path.as_deref()).collect();
+        assert_eq!(paths, [None, Some("site.dxf")], "{block} and the xref {xref}");
+        assert_eq!(back.blocks[block].entities.len(), 1);
+    }
 }

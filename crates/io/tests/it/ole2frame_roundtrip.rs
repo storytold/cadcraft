@@ -5,20 +5,25 @@
 
 use cadcraft_doc::EntityKind;
 
-/// Stand-in OLE data as a DWG carries it: a two-byte marker, the frame's four corners (upper
-/// left, upper right, lower right, lower left; x, y, z doubles), then the object's bytes, here
-/// opaque text long enough to take several 310 groups.
+/// A saved-layout OLE frame header followed by opaque stand-in object bytes, long enough to
+/// take several 310 groups. The payload is not claimed to be a valid compound file.
 fn payload() -> Vec<u8> {
-    let mut data = vec![0x80, 0x00];
+    let mut data = 0x5580u16.to_le_bytes().to_vec();
     for [x, y] in [[10.0f64, 40.0], [70.0, 40.0], [70.0, 5.0], [10.0, 5.0]] {
         for v in [x, y, 0.0] {
             data.extend_from_slice(&v.to_le_bytes());
         }
     }
+    let mut extension = [0u8; 26];
+    extension[16..20].copy_from_slice(&1u32.to_le_bytes()); // embedded object
+    data.extend_from_slice(&extension);
+    let mut object = vec![];
     for i in 0..12u8 {
-        data.extend_from_slice(b"synthetic embedded object ");
-        data.push(i);
+        object.extend_from_slice(b"synthetic embedded object ");
+        object.push(i);
     }
+    data.extend_from_slice(&(object.len() as u32).to_le_bytes());
+    data.extend_from_slice(&object);
     data
 }
 
@@ -85,12 +90,13 @@ fn assert_kept(rec: &[(String, String)]) {
 
 #[test]
 fn dwg_keeps_ole_objects() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let d = cadcraft_io::read_dxf(dxf().as_bytes()).unwrap();
     let ole = |d: &cadcraft_doc::Drawing| d.model.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "OLE2FRAME")).count();
     assert_eq!(ole(&d), 1);
 
     let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
-    let back = String::from_utf8(cadcraft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap();
+    let back = String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap();
     let got = frames(&back);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_kept(&got[0]);
@@ -99,14 +105,14 @@ fn dwg_keeps_ole_objects() {
     let again = cadcraft_io::read(&dwg, "x.dwg").unwrap();
     assert_eq!(ole(&again), 1);
     let dwg = cadcraft_io::write(&again, "x.dwg").unwrap();
-    let got = frames(&String::from_utf8(cadcraft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap());
+    let got = frames(&String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap());
     assert_eq!(got.len(), 1, "{got:?}");
     assert_kept(&got[0]);
 
     // Older DWG versions keep it the same way.
     for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2010] {
         let dwg = cadcraft_io::write_with(&d, "x.dwg", &cadcraft_io::SaveOptions { version: Some(version), binary: false }).unwrap();
-        let got = frames(&String::from_utf8(cadcraft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap());
+        let got = frames(&String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap());
         assert_eq!(got.len(), 1, "{version:?}: {got:?}");
         assert_kept(&got[0]);
     }

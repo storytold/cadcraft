@@ -140,8 +140,9 @@ fn format(kind: GripDimKind, v: f64, (lu, lp): (i64, i64)) -> String {
 }
 
 /// Draw the fields for the stretched grip at the cursor; `false` when there are none (the
-/// pointer boxes show instead).
-pub fn draw(app: &mut CadApp, p: &egui::Painter) -> bool {
+/// pointer boxes show instead). `surface` is what the lines are drawn over (the model background,
+/// or the sheet and the grey around it on a layout tab); each line takes the ink of what it is over.
+pub(crate) fn draw(app: &mut CadApp, p: &egui::Painter, surface: crate::canvas::AidSurface) -> bool {
     let dims = dims(app);
     let (Some(xf), Some(c)) = (app.canvas.xf, app.canvas.cursor) else { return false };
     if dims.is_empty() {
@@ -149,7 +150,6 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter) -> bool {
     }
     let t = Tokens::get();
     let font = crate::theme::small();
-    let line = Stroke::new(1.0, t.text_dim);
     let st = app.canvas.grip_dyn.clone();
     let cs = xf.to_screen(c);
     let units = crate::canvas::length_units(&app.session);
@@ -180,7 +180,9 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter) -> bool {
                 sweep += std::f32::consts::TAU;
             }
             let pts: Vec<Pos2> = (0..=24).map(|k| a + egui::Vec2::angled(a0 + sweep * k as f32 / 24.0) * r).collect();
-            p.add(Shape::line(pts, line));
+            surface.paint(p, &t, |p, (ink, _)| {
+                p.add(Shape::line(pts.clone(), Stroke::new(1.0, ink)));
+            });
             a + egui::Vec2::angled(a0 + sweep / 2.0) * (r + 24.0)
         } else {
             offset_rank += 1.0;
@@ -188,9 +190,11 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter) -> bool {
             let n = if along.length() > 1e-3 { vec2(-along.y, along.x) / along.length() } else { vec2(0.0, -1.0) };
             // Each further length sits farther out and farther along, clear of the one before.
             let off = n * (24.0 * offset_rank);
-            p.line_segment([a + off, cs + off], line);
-            p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, t.text_faint));
-            p.line_segment([cs + off * 0.2, cs + off * 1.1], Stroke::new(1.0, t.text_faint));
+            surface.paint(p, &t, |p, (ink, faint)| {
+                p.line_segment([a + off, cs + off], Stroke::new(1.0, ink));
+                p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, faint));
+                p.line_segment([cs + off * 0.2, cs + off * 1.1], Stroke::new(1.0, faint));
+            });
             a + off + along * (0.25 + 0.25 * offset_rank.min(2.0))
         };
         let live = locked.is_none() && !(active && !app.cmd.buffer.is_empty());
@@ -269,6 +273,7 @@ mod tests {
         let r = app.session.execute("line", &serde_json::json!({"points": [[0, 0], [10, 0]]})).unwrap();
         let h = Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         run_frame(&mut app, &ctx, Vec::new());
         let at = app.canvas.rect.map_or(pos2(700.0, 450.0), |r| r.center() + vec2(40.0, -30.0));
         run_frame(&mut app, &ctx, vec![Event::PointerMoved(at)]);
@@ -278,8 +283,7 @@ mod tests {
 
         // `20` Tab: the length locks and the next field is active; the grip sits on the circle.
         run_frame(&mut app, &ctx, vec![Event::Text("20".into())]);
-        // (Tab reaches the command line as text: `cmdline::capture_tab`.)
-        run_frame(&mut app, &ctx, vec![Event::Text("\t".into())]);
+        run_frame(&mut app, &ctx, key(egui::Key::Tab));
         assert_eq!(app.canvas.grip_dyn.locked, [(0, "20".to_owned())]);
         assert_eq!(app.canvas.grip_dyn.active, 1);
         assert!(app.cmd.buffer.is_empty());
@@ -309,9 +313,10 @@ mod tests {
         for cartesian in [true, false] {
             let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
             app.session.settings.dynpi_cartesian = cartesian;
-            // The UCS icon paints "X" and "Y" too.
-            app.ui.show_ucs_icon = false;
+            // The UCS icon paints "X" and "Y" too: off (UCSICON, which the drawing keeps).
+            app.run("ucsicon", serde_json::json!({"on": false})).unwrap();
             let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
             crate::canvas::tests::painted_text(&mut app, &ctx, pos2(700.0, 450.0));
             let at = app.canvas.xf.unwrap().to_screen(Vec2::ZERO) + vec2(130.0, -70.0);
             let labels = |text: &str| text.lines().filter(|l| matches!(*l, "X" | "Y" | "<")).map(str::to_owned).collect::<Vec<_>>();
@@ -341,6 +346,46 @@ mod tests {
         }
     }
 
+    /// RECTANG's other corner asks for X and Y whatever DYNPIFORMAT says, as the reference
+    /// application does, so `40` Tab `30` Enter is a 40 by 30 rectangle, not 40 at 30 degrees.
+    #[test]
+    fn rectangle_corner_asks_for_x_and_y_in_either_format() {
+        for cartesian in [false, true] {
+            let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+            app.session.settings.dynpi_cartesian = cartesian;
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            crate::canvas::tests::painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+            let at = app.canvas.xf.unwrap().to_screen(Vec2::new(10.0, 20.0)) + vec2(130.0, -70.0);
+            app.session.cmdline("rectang").unwrap();
+            app.session.input(Input::Point(Vec2::new(10.0, 20.0))).unwrap();
+            crate::canvas::tests::painted_text(&mut app, &ctx, at);
+            crate::canvas::tests::painted_text(&mut app, &ctx, at);
+            let frame = crate::cmdline::dyn_frame(&app).unwrap();
+            assert_eq!(frame.default_format(), crate::dyninput::Format::Cartesian, "DYNPIFORMAT {cartesian}");
+
+            run_frame(&mut app, &ctx, vec![Event::Text("40".into())]);
+            run_frame(&mut app, &ctx, key(egui::Key::Tab));
+            run_frame(&mut app, &ctx, vec![Event::Text("30".into())]);
+            run_frame(&mut app, &ctx, key(egui::Key::Enter));
+            assert!(app.session.running.is_none(), "DYNPIFORMAT {cartesian}");
+            let bounds = app.session.doc().unwrap().model.iter().find_map(|e| match &e.kind {
+                EntityKind::LwPolyline(pl) => {
+                    let xs = pl.vertices.iter().map(|v| v.p.x);
+                    let ys = pl.vertices.iter().map(|v| v.p.y);
+                    Some((
+                        xs.clone().fold(f64::MAX, f64::min),
+                        ys.clone().fold(f64::MAX, f64::min),
+                        xs.fold(f64::MIN, f64::max),
+                        ys.fold(f64::MIN, f64::max),
+                    ))
+                }
+                _ => None,
+            });
+            assert_eq!(bounds, Some((10.0, 20.0, 50.0, 50.0)), "DYNPIFORMAT {cartesian}");
+        }
+    }
+
     /// The grip's length fields read the drawing's length units (LUNITS/LUPREC) (#841).
     #[test]
     fn length_fields_follow_the_drawing_units() {
@@ -349,6 +394,7 @@ mod tests {
         let r = app.session.execute("line", &serde_json::json!({"points": [[0, 0], [10, 0]]})).unwrap();
         let h = Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         crate::canvas::tests::painted_text(&mut app, &ctx, pos2(700.0, 450.0));
         let at = app.canvas.xf.unwrap().to_screen(Vec2::ZERO) + vec2(130.0, -70.0);
         app.session.start_grip_edit(&[(h, 2)]).unwrap();

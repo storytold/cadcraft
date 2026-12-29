@@ -40,6 +40,7 @@ fn drawing() -> (Session, Handle) {
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
+        clip: None,
     };
     s.doc_mut().unwrap().add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Insert(ins)).unwrap();
     (s, Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap())
@@ -58,6 +59,16 @@ fn insert(s: &Session, h: Handle) -> (Insert, String) {
     let e = s.doc().unwrap().entity(h).unwrap();
     let EntityKind::Insert(i) = &e.kind else { panic!("not a block reference") };
     (i.clone(), e.common.layer.clone())
+}
+
+#[test]
+fn select_shortcut_still_works_with_a_block_named_s() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 1})).unwrap();
+    make_block(&mut s, "S");
+    s.execute("insert", &json!({"name": "S", "at": [0, 0]})).unwrap();
+    s.script("BLOCKREPLACE\nS\n").unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Select a block reference");
 }
 
 #[test]
