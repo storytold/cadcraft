@@ -46,3 +46,14 @@ fn a_description_the_code_page_holds_is_kept_whole() {
     assert_eq!(description(&reopen(&d, Version::R2004)), text);
     assert_eq!(dwg_notes(&d, Version::R2004), Vec::<String>::new());
 }
+
+#[test]
+fn the_dwg_code_page_fallback_also_applies_to_the_description_limit() {
+    let long = "墙".repeat(50);
+    let mut d = drawing(&long);
+    d.header.set_str("DWGCODEPAGE", "GBK");
+    let back = reopen(&d, Version::R2004);
+    let kept = description(&back);
+    assert!(!kept.is_empty() && kept.len() < long.len() && long.starts_with(kept), "{kept:?}");
+    assert!(matches!(dwg_notes(&d, Version::R2004).as_slice(), [note] if note.contains("WALLS")));
+}

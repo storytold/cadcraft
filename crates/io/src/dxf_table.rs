@@ -449,7 +449,7 @@ pub(crate) fn may_exceed_dwg(t: &Table) -> bool {
 
 /// The code page a DWG before 2007 is written in for the bridge's `code_page`: acadrust takes the
 /// names it doesn't know, such as `GBK`, for Windows-1252.
-fn dwg_code_page(code_page: &str) -> &str {
+pub(crate) fn dwg_code_page(code_page: &str) -> &str {
     let name = code_page.to_ascii_lowercase();
     let known = match name.strip_prefix("ansi_").or_else(|| name.strip_prefix("dos")) {
         Some(number) => number.bytes().all(|b| b.is_ascii_digit()),

@@ -324,6 +324,7 @@ const DWG_MAX_XDATA_TEXT: usize = 255;
 /// the object, by its name or handle, and the application. The tables' JSON is left alone, as
 /// [`crate::dxf_table::table_json_to_bridge`] splits it to fit.
 fn cut_long_xdata(tags: &mut [Tag], code_page: &str) -> Vec<String> {
+    let code_page = crate::dxf_table::dwg_code_page(code_page);
     let len = |text: &str| craft_dxf::write_ascii_in_page(&[Tag::s(1000, text)], code_page).len();
     let empty = len("");
     let mut cut = Vec::new();
