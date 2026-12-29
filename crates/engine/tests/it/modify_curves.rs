@@ -490,6 +490,92 @@ fn quick_trim_keeps_the_rest_of_a_spline_that_rests_on_an_edge() {
     }
 }
 
+/// The points of a spline of straight pieces through `control`, closed: it starts and ends at the first.
+fn closed_polygon(control: &[(f64, f64)], turn: f64) -> Spline {
+    let points = control.iter().chain(control.first()).map(|(x, y)| Vec2::new(*x, *y).rotate(turn)).collect();
+    Spline { closed: true, ..Spline::from_control(points, 1) }
+}
+
+/// A closed spline is also cut where it starts and ends, whichever side of that place is picked, in
+/// Quick mode too, where an object no edge cuts is erased (#5384).
+#[test]
+fn trim_cuts_a_closed_spline_where_it_closes() {
+    for quick in [false, true] {
+        for gone in [0.25, 0.75] {
+            let mut s = Session::new();
+            let sp = h(&s.execute("spline", &json!({ "fit": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true })).unwrap());
+            let before = spline(&s, &sp);
+            let (lo, hi) = before.domain();
+            let on = |f: f64| before.eval(lo + (hi - lo) * f);
+            // Through the start of the spline and the corner across from it.
+            s.execute("line", &json!({ "points": [[-20, -20], [30, 30]] })).unwrap();
+            let pick = on(gone);
+            if quick {
+                s.script(&format!("TRIM {},{}\n\n", pick.x, pick.y)).unwrap();
+            } else {
+                s.execute("trim", &json!({ "handle": sp, "pick": [pick.x, pick.y] })).unwrap();
+            }
+            assert_ends(&spline_ends_turned(&s, 0.0), &[(0.0, 0.0), (10.0, 10.0)]);
+            let left = spline(&s, &sp);
+            assert!(!left.closed && dist_to(&left, on(gone)) > 1.0 && dist_to(&left, on(1.0 - gone)) < 1e-6, "{gone}");
+        }
+    }
+}
+
+/// Where a closed spline starts at one end of a stretch along an edge, it is cut there; where it
+/// starts within the stretch, it isn't.
+#[test]
+fn trim_cuts_a_closed_spline_at_the_ends_of_a_stretch_it_starts_on() {
+    let corner = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+    let middle = [(5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)];
+    for turn in [0.0, 0.3] {
+        for (control, seam) in [(&corner[..], false), (&middle[..], true)] {
+            for (pick, stays) in [((3.0, 0.0), (5.0, 10.0)), ((5.0, 10.0), (3.0, 0.0))] {
+                let xy = |x: f64, y: f64| {
+                    let p = Vec2::new(x, y).rotate(turn);
+                    json!([p.x, p.y])
+                };
+                let mut s = Session::new();
+                let sp = s.add_entity(EntityKind::Spline(closed_polygon(control, turn))).unwrap().hex();
+                s.execute("line", &json!({ "points": [xy(-20.0, 0.0), xy(20.0, 0.0)] })).unwrap();
+                s.execute("trim", &json!({ "handle": sp, "pick": xy(pick.0, pick.1) })).unwrap();
+                assert_ends(&spline_ends_turned(&s, turn), &[(0.0, 0.0), (10.0, 0.0)]);
+                let left = spline(&s, &sp);
+                let off = |(x, y): (f64, f64)| dist_to(&left, Vec2::new(x, y).rotate(turn));
+                assert!(off(stays) < 1e-6 && off(pick) > 1.0, "{pick:?}, starts within the stretch: {seam}");
+            }
+        }
+    }
+}
+
+/// A spline that lies on an edge from end to end meets it all along: TRIM says so and leaves it, in
+/// Quick mode too (#5385).
+#[test]
+fn trim_leaves_a_spline_that_lies_on_an_edge() {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let at = |points: &[(f64, f64)]| points.iter().map(|(x, y)| Vec2::new(*x, *y)).collect::<Vec<_>>();
+    let quarter = Spline { weights: vec![1.0, w, 1.0], ..Spline::from_control(at(&[(5.0, 0.0), (5.0, 5.0), (0.0, 5.0)]), 2) };
+    let round = at(&[(5.0, 0.0), (5.0, 5.0), (0.0, 5.0), (-5.0, 5.0), (-5.0, 0.0), (-5.0, -5.0), (0.0, -5.0), (5.0, -5.0), (5.0, 0.0)]);
+    let whole = Spline {
+        weights: vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+        closed: true,
+        ..Spline::from_control(round, 2)
+    };
+    let straight = Spline::from_control(at(&[(-4.0, 9.0), (0.0, 9.0), (4.0, 9.0)]), 2);
+    for (curve, pick) in [(quarter, (5.0 * w, 5.0 * w)), (whole, (5.0 * w, 5.0 * w)), (straight, (1.0, 9.0))] {
+        let mut s = Session::new();
+        s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
+        s.execute("line", &json!({ "points": [[-20, 9], [20, 9]] })).unwrap();
+        // Drawn last, so the pick takes the spline and not the edge under it.
+        let sp = s.add_entity(EntityKind::Spline(curve.clone())).unwrap().hex();
+        let e = s.execute("trim", &json!({ "handle": sp, "pick": [pick.0, pick.1] })).unwrap_err().to_string();
+        assert!(e.contains("lies along a cutting edge"), "{e}");
+        s.script(&format!("TRIM {},{}\n\n", pick.0, pick.1)).unwrap();
+        assert_eq!(spline(&s, &sp), curve);
+    }
+}
+
 #[test]
 fn trim_does_not_cut_a_spline_at_a_near_miss() {
     let mut s = Session::new();

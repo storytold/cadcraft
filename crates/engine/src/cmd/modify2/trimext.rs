@@ -85,8 +85,9 @@ fn touches(eval: &dyn Fn(f64) -> Vec2, deriv: &dyn Fn(f64) -> Vec2, ts: &[f64], 
 /// and from the exact solver. The solver finds two crossings between two samples, but stops after
 /// very many; the samples miss those, but none where the spline ends up on the other side. The
 /// solver also returns near misses within its wider tolerance, so only its hits where the spline
-/// changes side of the segment count.
-fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline, cut: &[Segment]) -> Vec<f64> {
+/// changes side of the segment count. A closed spline cut where it starts and ends is given both
+/// ends of its domain. Also whether the whole spline runs along one of the segments.
+fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline, cut: &[Segment]) -> (Vec<f64>, bool) {
     let (lo, hi) = sp.domain();
     let eval = |t: f64| curve.eval(t);
     let step = 1e-7 * (hi - lo);
@@ -98,12 +99,18 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
     let pts: Vec<Vec2> = ts.iter().map(|t| eval(*t)).collect();
     let size = pts.iter().fold(0.0_f64, |m, p| m.max(p.dist(eval(lo))));
     let mut out = Vec::new();
+    let mut along = false;
     for c in cut {
         let finer = samples_off(&eval, (&ts, &pts), size, sp.degree, c);
         let (ts, pts) = finer.as_ref().map_or((&ts, &pts), |(t, p)| (t, p));
         let crosses = |t: f64| side_of(c, eval((t - step).max(lo))) * side_of(c, eval((t + step).min(hi))) < 0.0;
         let rests = rests_on(ts, pts, size, c);
         let mut found = sample_cuts(&eval, &|t| curve.derivative(t), (ts, pts), size, &rests, c);
+        let whole = rests.iter().any(|r| !r.spot && r.before.is_none() && r.after.is_none());
+        along |= whole && pts.iter().any(|p| on_segment(c, *p));
+        if sp.closed && !whole && cut_at_seam(&rests) && on_segment(c, eval(lo)) {
+            found.extend([lo, hi]);
+        }
         for (t, p) in curve.intersect_segment_in_box(c, None, &mut { usize::MAX }) {
             let resting = rests.get(rests.partition_point(|r| r.to < t)).is_some_and(|r| r.from <= t);
             let known = || found.iter().any(|f| (f - t).abs() <= step && eval(*f).dist(p) <= 1e-7 * size);
@@ -113,7 +120,14 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
         }
         out.extend(found);
     }
-    out
+    (out, along)
+}
+
+/// Whether a closed curve with these `rests` on a cutting segment is cut where it starts and ends:
+/// it is on the segment there, and doesn't run along it on both sides of that point.
+fn cut_at_seam(rests: &[Rest]) -> bool {
+    let (first, last) = (rests.first().filter(|r| r.before.is_none()), rests.last().filter(|r| r.after.is_none()));
+    (first.is_some() || last.is_some()) && (first.is_none_or(|r| r.spot) || last.is_none_or(|r| r.spot))
 }
 
 /// The samples `ts`, `pts` of a spline of `degree` with more of them where two in a row are on `c`
@@ -377,10 +391,20 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             // Not "does not intersect": Quick mode erases an object on that answer.
             let Some(curve) = cadcraft_geom::PreparedSpline::new(sp) else { return Err(other("Invalid spline.")) };
             let (lo_d, hi_d) = sp.domain();
-            let mut ts: Vec<f64> =
-                spline_hits(sp, &curve, cut).into_iter().filter(|t| *t > lo_d + 1e-9 * (hi_d - lo_d) && *t < hi_d - 1e-9 * (hi_d - lo_d)).collect();
+            let (mut ts, along) = spline_hits(sp, &curve, cut);
+            let inside = |t: f64| t > lo_d + 1e-9 * (hi_d - lo_d) && t < hi_d - 1e-9 * (hi_d - lo_d);
+            if sp.closed {
+                // Both ends of the domain are the one place where the spline closes.
+                ts.iter_mut().filter(|t| !inside(**t)).for_each(|t| *t = lo_d);
+            } else {
+                ts.retain(|t| inside(*t));
+            }
             ts.sort_by(f64::total_cmp);
             ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+            // Not "does not intersect" here either: the spline meets the edge all along.
+            if along && ts.is_empty() {
+                return Err(other("The object lies along a cutting edge: nothing to trim."));
+            }
             let tp = curves::spline_param_of(sp, pick);
             if sp.closed {
                 return curve_edits::trim_closed_spline(sp, &ts, tp);
