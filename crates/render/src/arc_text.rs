@@ -3,7 +3,7 @@
 
 use cadcraft_doc::{ArcText, Drawing};
 use cadcraft_fonts::Shaped;
-use cadcraft_geom::{Mat3, Vec2};
+use cadcraft_geom::{Mat3, TAU, Vec2};
 
 /// One letter where it is drawn.
 #[derive(Clone, Debug)]
@@ -55,7 +55,7 @@ pub fn arc_text_in(d: &Drawing, t: &ArcText) -> ArcTextLayout {
     if t.value.trim().is_empty() {
         return ArcTextLayout::default();
     }
-    let mut out = ArcTextLayout { outline: t.band(span, false), ..Default::default() };
+    let mut out = ArcTextLayout::default();
     for (l, &(at, rotation)) in letters.iter().zip(&places) {
         let mut sh = cadcraft_fonts::shape_line_dir(&font, &l.text, t.height, t.width_factor, style.oblique, Some(false));
         let m = Mat3::rotate(rotation).then(Mat3::translate(at));
@@ -81,24 +81,56 @@ pub fn arc_text_in(d: &Drawing, t: &ArcText) -> ArcTextLayout {
             }
         }
     }
+    let (below, above) = reach(t, &out.shaped);
+    out.outline = t.band(span, below, above);
+    out
+}
+
+/// How far what is drawn reaches below the letters' feet and above them, in heights: at least from
+/// the feet to the tops of capitals.
+fn reach(t: &ArcText, drawn: &Shaped) -> (f64, f64) {
+    let (c, base) = (t.center.xy(), t.baseline());
+    let up = if t.inward { -t.height } else { t.height };
+    let mut out = (0.0f64, 1.0f64);
+    for p in drawn.strokes.iter().chain(drawn.glyphs.iter().flatten()).flatten() {
+        let y = (p.dist(c) - base) / up;
+        if y.is_finite() {
+            out = (out.0.max(-y), out.1.max(y));
+        }
+    }
     out
 }
 
 /// The line at height `y` over the baseline of the letters `part`, following the arc.
 fn ruled(t: &ArcText, part: &[(Vec2, f64, f64)], y: f64) -> Vec<Vec2> {
-    let c = t.center.xy();
-    let base = t.baseline();
+    const STEP: f64 = TAU / 96.0;
+    let (c, base) = (t.center.xy(), t.baseline());
     let r = base + if t.inward { -y } else { y };
-    // From end to end in the order the letters stand in, a point at both ends and the middle of each.
-    let ordered: Vec<&(Vec2, f64, f64)> = if t.reversed { part.iter().rev().collect() } else { part.iter().collect() };
-    ordered
-        .into_iter()
-        .flat_map(|&(at, rotation, width)| {
-            let middle = c.angle_to(at + Vec2::from_angle(rotation) * (width / 2.0));
-            let half = if t.inward { width / base / 2.0 } else { -width / base / 2.0 };
-            [middle - half, middle, middle + half].map(|a| Vec2::polar(c, r, a))
-        })
-        .collect()
+    // The way the letters are read about the centre.
+    let way = if t.inward { 1.0 } else { -1.0 };
+    let mut angles: Vec<f64> = Vec::new();
+    let mut before = 0.0;
+    let mut stand = |&(at, rotation, width): &(Vec2, f64, f64)| {
+        let middle = c.angle_to(at + Vec2::from_angle(rotation) * (width / 2.0));
+        let turn = width / base;
+        let from = middle - way * turn / 2.0;
+        // The space since the letter before; nearly a full turn is one letter over the other.
+        if let Some(last) = angles.last().copied() {
+            let gap = ((from - last) * way).rem_euclid(TAU);
+            if gap < TAU - (before + turn) - 1e-9 {
+                let steps = (gap / STEP).ceil();
+                angles.extend((1..steps as usize).map(|i| last + way * gap * i as f64 / steps));
+            }
+        }
+        angles.extend([from, middle, middle + way * turn / 2.0]);
+        before = turn;
+    };
+    if t.reversed {
+        part.iter().rev().for_each(&mut stand)
+    } else {
+        part.iter().for_each(&mut stand)
+    }
+    angles.into_iter().map(|a| Vec2::polar(c, r, a)).collect()
 }
 
 #[cfg(test)]
@@ -208,6 +240,24 @@ mod tests {
                 let b = cadcraft_doc::entity_bounds(&d, &e, 0);
                 assert!(b.contains_box(&drawn), "{align:?} {value}: {b:?} misses some of {drawn:?}");
             }
+        }
+    }
+
+    /// A line under letters far apart bends with the arc, and what is drawn under the letters is
+    /// part of what a click finds.
+    #[test]
+    fn a_line_under_the_text_follows_the_arc_and_is_within_the_outline() {
+        for (inward, reversed) in [(false, false), (true, true)] {
+            let t = ArcText { align: ArcTextAlign::Fit, underline: true, inward, reversed, ..text("gj") };
+            let laid = arc_text_in(&Drawing::new_metric(), &t);
+            let line = laid.shaped.strokes.last().unwrap();
+            let c = t.center.xy();
+            let r = line[0].dist(c);
+            assert!(line.windows(2).all(|w| ((w[0] + w[1]) * 0.5).dist(c) > r * 0.99), "no chord across the bend");
+            assert!(line[0].dist(line[line.len() - 1]) > t.radius * 1.5, "from end to end");
+            let inside = |p: Vec2| point_in_polygon(&laid.outline, c + (p - c) * (1.0 + 1e-3 * if inward { -1.0 } else { 1.0 }));
+            assert!(line[1..line.len() - 1].iter().all(|p| inside(*p)), "{inward}");
+            assert!(!point_in_polygon(&laid.outline, c));
         }
     }
 }

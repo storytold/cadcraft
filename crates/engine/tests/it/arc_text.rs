@@ -234,3 +234,50 @@ fn a_copied_layout_links_the_text_to_its_own_arc() {
     let own = l.entities.iter().find(|e| matches!(e.kind, EntityKind::Arc(_))).unwrap().handle;
     assert!(l.entities.iter().any(|e| matches!(&e.kind, EntityKind::ArcText(t) if t.arc == Some(own))) && own != arc);
 }
+
+/// Text around a whole circle has both ends in one point: any grip on the circle resizes it.
+#[test]
+fn text_around_a_whole_circle_is_resized_by_its_grips() {
+    for index in 0..3 {
+        let (mut s, h) = session(ArcText { end: 0.0, ..text() });
+        s.execute("grip.stretch", &json!({ "handle": h.hex(), "index": index, "to": [5, 40] })).unwrap();
+        let t = get(&s, h);
+        assert_eq!((t.radius, t.center.xy()), (35.0, Vec2::new(5.0, 5.0)), "{index}");
+        assert!(EntityKind::ArcText(t).grips()[index].dist(Vec2::new(5.0, 40.0)) < 1e-9, "{index}: the grip is where it was put");
+    }
+}
+
+#[test]
+fn the_same_font_again_keeps_what_came_with_it() {
+    let (mut s, h) = session(ArcText { font: "txt.shx".into(), big_font: "big.shx".into(), ..text() });
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "font": " TXT.shx" })).unwrap();
+    assert_eq!(get(&s, h).big_font, "big.shx");
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "font": "arial.ttf" })).unwrap();
+    assert_eq!(get(&s, h).big_font, "");
+}
+
+/// The letters of a style that sets text downwards are upright along the arc, and stay so.
+#[test]
+fn explode_keeps_the_letters_of_a_downward_style() {
+    // Of our own making: a dual font whose C is a line 6 up, drawn 8 lower in vertical text.
+    let font = "*0,4,cadcraft arc vertical test\n6,2,2,0\n*67,12,UCC\n2,14,8,(0,-8),1,064,2,14,8,(0,-6),040,0\n";
+    cadcraft_fonts::shx::register("cadcraft-arc-vertical.shx", &cadcraft_fonts::shx::compile(font).unwrap()).unwrap();
+    let (mut s, h) = session(ArcText { style: "Down".into(), value: "CCC".into(), ..text() });
+    let style =
+        cadcraft_engine::doc::TextStyle { name: "Down".into(), font: "cadcraft-arc-vertical.shx".into(), vertical: true, ..Default::default() };
+    s.doc_mut().unwrap().text_styles.push(style);
+    let before = Bounds2::from_points(drawn(&s));
+    s.execute("explode", &json!({ "handles": [h.hex()] })).unwrap();
+    let after = Bounds2::from_points(drawn(&s));
+    assert!(before.min.dist(after.min) < 1e-6 && before.max.dist(after.max) < 1e-6, "{before:?} {after:?}");
+}
+
+/// A size no TEXT is drawn at, or a width no MTEXT is: it stays one object, not other letters.
+#[test]
+fn explode_leaves_what_its_pieces_cannot_show() {
+    for t in [ArcText { height: 1e-9, ..text() }, ArcText { width_factor: 0.005, font: "arial.ttf".into(), ..text() }] {
+        let (mut s, h) = session(t);
+        let _ = s.execute("explode", &json!({ "handles": [h.hex()] }));
+        assert_eq!(s.doc().unwrap().model.iter().map(|e| e.handle).collect::<Vec<_>>(), [h]);
+    }
+}
