@@ -132,7 +132,9 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.s(0, "POINT");
             common(w, e, owner, paper, "AcDbPoint");
             w.p(10, p.p);
-            thickness(w, e);
+            let n = plane_normal(e);
+            plane_thickness(w, e, n);
+            write_plane_normal(w, e, n);
             if p.angle != 0.0 {
                 w.f(50, p.angle.to_degrees());
             }
@@ -140,23 +142,30 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Circle(c) => {
             w.s(0, "CIRCLE");
             common(w, e, owner, paper, "AcDbCircle");
-            thickness(w, e);
-            w.p(10, c.center);
+            let n = plane_normal(e);
+            plane_thickness(w, e, n);
+            w.p(10, n.map_or(c.center, |n| to_ocs(n, c.center)));
             w.f(40, c.radius);
+            write_plane_normal(w, e, n);
         }
         EntityKind::Arc(a) => {
             w.s(0, "ARC");
             common(w, e, owner, paper, "AcDbCircle");
-            write_arc(w, e, a);
+            write_arc_body(w, e, a);
         }
         EntityKind::Ellipse(el) => {
             w.s(0, "ELLIPSE");
             common(w, e, owner, paper, "AcDbEllipse");
             w.p(10, el.center);
             w.p(11, el.major);
+            // An axis along the normal is no ellipse of that plane (a rotated flat one that kept the
+            // normal of a plane it left): written in world form, as before.
+            let n = plane_normal(e).filter(|&n| perpendicular(n, el.major));
+            write_plane_normal(w, e, n);
             w.f(40, el.ratio);
-            w.f(41, el.start);
-            w.f(42, el.end);
+            let (start, end) = ellipse_params(n, el.start, el.end);
+            w.f(41, start);
+            w.f(42, end);
         }
         EntityKind::LwPolyline(p) => {
             w.s(0, "LWPOLYLINE");
@@ -370,11 +379,25 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.p(10, t.insert);
             w.f(40, t.height);
             w.f(41, t.width);
+            // The defined height (46) and extents (42, 43) the file gave, while the text, style
+            // and size are as read (#4182).
+            let kept = d.foreign.kept.get(&e.handle);
+            let sized: &[(usize, Vec<cadcraft_doc::RawTag>)] = kept
+                .filter(|k| k.fingerprint == crate::dxf_kept::mtext_fingerprint(t, d.text_styles.by_name(&t.style)))
+                .map_or(&[], |k| k.parts.as_slice());
+            let sized_tags = sized.iter().flat_map(|(_, g)| g.iter());
+            // Not with columns: the embedded object's form (2018) writes the entity's 46 itself,
+            // and the older column groups have none. Nor to a version older than the file's.
+            let height_fits = t.columns.is_none() && crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), cx.target);
+            w.t.extend(sized_tags.clone().filter(|g| g.code == 46 && height_fits).map(crate::dxf_raw::tag));
             w.i(71, i64::from(t.attach));
-            // Drawing direction: 5, by style.
-            w.i(72, 5);
+            // Drawing direction (1 left to right, 3 top to bottom), as the file gave it; else 5,
+            // by style.
+            let direction = kept.and_then(|k| k.always.iter().find(|g| g.code == 72)).and_then(|g| g.value.trim().parse::<i64>().ok());
+            w.i(72, direction.unwrap_or(5));
             contents_tags(w, &t.contents);
             w.s(7, &t.style);
+            w.t.extend(sized_tags.filter(|g| g.code != 46).map(crate::dxf_raw::tag));
             if t.rotation != 0.0 {
                 w.f(50, t.rotation.to_degrees());
             }
@@ -424,6 +447,10 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
             w.f(44, i.col_spacing);
             w.f(45, i.row_spacing);
         }
+        // A reference in a tilted plane is kept as read, in that plane's coordinates (the reader
+        // leaves it so): only its normal is written. Not when it has attributes: their text would
+        // not follow it into the plane.
+        write_plane_normal(w, e, plane_normal(e).filter(|_| i.attribs.is_empty()));
         if !i.attribs.is_empty() {
             // The block's definitions by tag, gathered once for all the attributes (#1923).
             let defs = d.block(&i.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
@@ -586,9 +613,10 @@ fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.s(2, bname);
         w.p(10, t.insert);
         w.s(100, "AcDbTable");
-        if let Some(k) = cx.kept_table(d, t, &e.common.layer) {
+        if let Some(k) = cx.kept_table(d, e, t) {
             // As read, but for the handles of the style and the block, which are this file's.
-            for g in &k.groups {
+            let in_cells = (cx.bridge && cx.target >= Version::R2010).then(|| crate::dxf_table::with_cell_text_heights(&k.groups, t));
+            for g in in_cells.as_ref().unwrap_or(&k.groups) {
                 match g.code {
                     342 => w.s(342, cx.table_style(&t.style)),
                     343 => w.s(343, brh),
@@ -687,7 +715,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             };
             w.s(0, "MULTILEADER");
             common(w, e, owner, paper, "AcDbMLeader");
-            let mut tags = cx.mleader_tags(d, m);
+            let mut tags = cx.mleader_kept(d, e, m).unwrap_or_else(|| cx.mleader_tags(d, m));
             if let Some(o) = cx.anno.objs.get(&e.handle) {
                 crate::dxf_anno::mleader_at(&mut tags, crate::dxf_anno::default_factor(o));
                 crate::dxf_anno::mleader_annotative(&mut tags);
@@ -708,6 +736,11 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             // Its overrides, as a dimension's. Other `ACAD` data kept for the leader joins this
             // run when the file is finished (`dxf_raw`).
             dstyle_xdata(w, &l.overrides, cx);
+            let colors = dxf_ext::true_colors_xdata(&l.overrides);
+            if !colors.is_empty() {
+                w.s(1001, dxf_ext::APP);
+                w.xdata(colors);
+            }
         }
         EntityKind::Image(i) => {
             // Every image has its IMAGEDEF (planned in `write`); the fallback never happens.
@@ -720,11 +753,18 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             let solid = matches!(e.kind, EntityKind::Solid(_));
             w.s(0, if solid { "SOLID" } else { "TRACE" });
             common(w, e, owner, paper, "AcDbTrace");
-            w.p(10, s.corners[0]);
-            w.p(11, s.corners[1]);
-            w.p(12, s.corners[2]);
-            w.p(13, s.corners[3]);
-            thickness(w, e);
+            // The corners of a SOLID are at one elevation of its plane: pieces that kept the normal
+            // of the plane they were cut from (an arrowhead of an exploded dimension) are written in
+            // world form, as before.
+            let flat = |n: Vec3| s.corners.iter().all(|&p| (to_ocs(n, p).z - to_ocs(n, s.corners[0]).z).abs() <= 1e-9 * (1.0 + p.len()));
+            let n = plane_normal(e).filter(|&n| flat(n));
+            let c = s.corners.map(|p| n.map_or(p, |n| to_ocs(n, p)));
+            w.p(10, c[0]);
+            w.p(11, c[1]);
+            w.p(12, c[2]);
+            w.p(13, c[3]);
+            plane_thickness(w, e, n);
+            write_plane_normal(w, e, n);
         }
         EntityKind::Face3d(f) => {
             w.s(0, "3DFACE");
@@ -736,6 +776,28 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             w.i(70, i64::from(f.hidden_edges));
         }
         _ => {}
+    }
+}
+
+/// A loop's edge groups as kept. With `fit_counts`, a spline edge (72 = 4) read from a file older
+/// than 2010, which has no fit count (97), gets `97 0` after its control points.
+fn write_kept_edges(w: &mut W, groups: &[cadcraft_doc::RawTag], fit_counts: bool) {
+    let mut uncounted = false;
+    for tag in groups.iter().map(crate::dxf_raw::tag) {
+        // The count comes before the tangents (12/22, 13/23, either alone) and the next edge.
+        if uncounted && matches!(tag.code, 72 | 12 | 13) {
+            w.i(97, 0);
+            uncounted = false;
+        }
+        match tag.code {
+            72 => uncounted = fit_counts && tag.i64() == 4,
+            97 => uncounted = false,
+            _ => {}
+        }
+        w.t.push(tag);
+    }
+    if uncounted {
+        w.i(97, 0);
     }
 }
 
@@ -759,18 +821,33 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         // (#3664). A size that was read is written back with the bit (#3972).
         let pixel_size = h.pixel_size.filter(|size| size.is_finite() && *size > 0.0);
         let keep_derived = pixel_size.is_some() && h.loops.iter().any(|l| l.boundary_flags.unwrap_or(0) & 4 != 0);
-        for l in &h.loops {
+        // The edges of the loops that had elliptic or spline ones, as the file gave them, while
+        // the boundary is as read (#4182): the loop is not turned into a polyline.
+        let edges = d.foreign.kept.get(&e.handle).filter(|k| {
+            k.fingerprint == crate::dxf_kept::hatch_fingerprint(h) && crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), cx.target)
+        });
+        // The retained loops are in loop order: one pass over them, not a search for each loop.
+        let mut retained = edges.into_iter().flat_map(|k| k.parts.iter()).peekable();
+        for (index, l) in h.loops.iter().enumerate() {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
             let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
-            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived);
-            let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
-            w.i(72, i64::from(has_bulge));
-            w.i(73, 1);
-            w.i(93, l.vertices.len() as i64);
-            for v in &l.vertices {
-                w.p2(10, v.p);
-                if has_bulge {
-                    w.f(42, v.bulge);
+            let flags = 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived;
+            if let Some((_, groups)) = retained.next_if(|(i, _)| *i == index) {
+                w.i(92, flags & !2);
+                // From 2010 a spline edge counts its fit points, 0 when it has none, and the DWG
+                // bridge's reader takes the next 97 for that count in every version.
+                write_kept_edges(w, groups, cx.edge_fit_counts);
+            } else {
+                w.i(92, flags);
+                let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
+                w.i(72, i64::from(has_bulge));
+                w.i(73, 1);
+                w.i(93, l.vertices.len() as i64);
+                for v in &l.vertices {
+                    w.p2(10, v.p);
+                    if has_bulge {
+                        w.f(42, v.bulge);
+                    }
                 }
             }
             // Source boundary objects of an associative hatch (the ones still beside it, in
@@ -882,7 +959,12 @@ fn write_viewport_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper:
         // Within one turn, so a hostile twist (from JSON or MCP) writes a sane angle.
         let twist = cadcraft_geom::norm_angle(v.view_twist());
         // The view centre in display coordinates (turned by the twist).
-        w.p2(12, dxf_ext::model_center_to_dcs(v.view_center, twist));
+        if v.from_below {
+            w.p2(12, dxf_ext::model_center_to_below(v.view_center, twist));
+            w.p(16, Vec3::new(0.0, 0.0, -1.0));
+        } else {
+            w.p2(12, dxf_ext::model_center_to_dcs(v.view_center, twist));
+        }
         w.f(45, v.view_height);
         // View twist (degrees), when the viewport has one.
         if twist != 0.0 {
@@ -1075,10 +1157,32 @@ fn gradient_xdata(w: &mut W, g: &Gradient) {
     w.s(1000, g.color2.name());
 }
 
-/// The groups of the arc `a` from its circle on. One facing down is written with normal 0,0,-1, the
-/// centre and the angles seen from below, as it was read (#4695): seen from above its angles run the
-/// other way, so without the normal its start and end would change places. The arc is held flat, so a
-/// tilted one is written flat too.
+/// The groups of the arc `a` from its circle on. A tilted plane is written as it is; the plain one, and a
+/// flat one facing down (#4695), as `write_arc`.
+fn write_arc_body(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
+    match plane_normal(e) {
+        Some(n) => write_tilted_arc(w, e, a, n),
+        None => write_arc(w, e, a),
+    }
+}
+
+/// The groups of the arc `a` in the tilted plane of normal `n`, from its circle on: its centre in that
+/// plane's own coordinates, its normal, and its angles as the reader turned them for a plane facing down.
+fn write_tilted_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc, n: Vec3) {
+    plane_thickness(w, e, Some(n));
+    w.p(10, to_ocs(n, a.center));
+    w.f(40, a.radius);
+    write_plane_normal(w, e, Some(n));
+    let (start, end) = arc_angles(Some(n), a.start, a.end);
+    w.s(100, "AcDbArc");
+    w.f(50, start.to_degrees());
+    w.f(51, end.to_degrees());
+}
+
+/// The groups of the arc `a` from its circle on, for a plane within 1e-3 of the Z axis (a tilted one is
+/// written by `write_tilted_arc`). One facing down is written with normal 0,0,-1, the centre and the
+/// angles seen from below, as it was read (#4695): seen from above its angles run the other way, so
+/// without the normal its start and end would change places.
 fn write_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
     if e.common.extrusion.z < 0.0 {
         if e.common.thickness != 0.0 {
@@ -1101,8 +1205,8 @@ fn write_arc(w: &mut W, e: &Entity, a: &cadcraft_doc::Arc) {
     }
 }
 
-/// Group 39 (thickness) of the entities whose DXF Reference record has one; only when set. They
-/// are written with no normal, so they extrude along Z: one whose normal points down Z extrudes
+/// Group 39 (thickness) of the entities written with no normal ([`plane_thickness`] covers those that
+/// are written with one), only when set. They extrude along Z: one whose normal points down Z extrudes
 /// the other way, and its thickness changes sign. That is exact for a normal of 0,0,-1; a tilted
 /// one pointing partly down only gets the closer of the two directions.
 fn thickness(w: &mut W, e: &Entity) {
@@ -1112,20 +1216,100 @@ fn thickness(w: &mut W, e: &Entity) {
     }
 }
 
-/// The extrusion (210) of an entity whose points are world coordinates, when it is not the Z axis.
-fn extrusion(w: &mut W, e: &Entity) {
-    // Zero and non-finite vectors are not a direction: nothing is written. `Vec3::normalized` would
-    // also drop a tiny one (its zero threshold is the drawing tolerance) and turn infinity into NaN.
-    let v = e.common.extrusion;
+/// The normal of the tilted plane a 2D object lies in (an elevation drawn in a vertical plane,
+/// say): its extrusion when that leaves the Z axis, either way up, by more than the 1e-3 of its
+/// Z component the readers allow as noise. `None` for the ordinary plane and for (0,0,-1), which MIRROR
+/// leaves: the reader turned that one into world coordinates and it is written as such, without a
+/// normal (an arc facing down alone keeps its normal, `write_arc`). A normal no longer than
+/// `cadcraft_geom::EPS` names no plane: `Mat4::ocs` takes it as the Z axis, so `to_ocs` would leave the
+/// points as they are beside a written normal. The same goes for one whose length overflows to
+/// infinity (`Vec3::normalized` gives zero for it), though its components are finite.
+fn plane_normal(e: &Entity) -> Option<Vec3> {
+    let n = e.common.extrusion;
+    (n.is_finite() && n.len().is_finite() && n.len() > cadcraft_geom::EPS && n.x.hypot(n.y) > 1e-3 * n.z.abs()).then_some(n)
+}
+
+/// Whether `axis` lies in the plane of normal `n` (to 1e-6 of their lengths). A zero axis does. Both
+/// are scaled by their largest component first, so a huge axis does not overflow its length.
+fn perpendicular(n: Vec3, axis: Vec3) -> bool {
+    let scaled = |v: Vec3| {
+        let max = v.x.abs().max(v.y.abs()).max(v.z.abs());
+        if max > 0.0 && max.is_finite() { Vec3::new(v.x / max, v.y / max, v.z / max) } else { v }
+    };
+    let (n, axis) = (scaled(n), scaled(axis));
+    n.dot(axis).abs() <= 1e-6 * n.len() * axis.len()
+}
+
+/// The angles of an arc as written, in the plane `n` that is written. The reader turns the angles of
+/// any extrusion with negative z round; they are turned back for a tilted plane.
+fn arc_angles(n: Option<Vec3>, start: f64, end: f64) -> (f64, f64) {
+    match n {
+        Some(n) if n.z < 0.0 => (cadcraft_geom::norm_angle(std::f64::consts::PI - end), cadcraft_geom::norm_angle(std::f64::consts::PI - start)),
+        _ => (start, end),
+    }
+}
+
+/// The parameters of an ellipse as written: those of a partial ellipse in a plane facing down were
+/// turned round when read, and are turned back.
+fn ellipse_params(n: Option<Vec3>, start: f64, end: f64) -> (f64, f64) {
+    let partial = (cadcraft_geom::ccw_sweep(start, end) - std::f64::consts::TAU).abs() > 1e-9;
+    match n {
+        Some(n) if n.z < 0.0 && partial => (cadcraft_geom::norm_angle(-end), cadcraft_geom::norm_angle(-start)),
+        _ => (start, end),
+    }
+}
+
+/// Group 210 for an entity in a tilted plane `n` ([`plane_normal`]).
+fn write_plane_normal(w: &mut W, e: &Entity, n: Option<Vec3>) {
+    if n.is_some() {
+        extrusion(w, e);
+    }
+}
+
+/// Group 39 of an entity in a tilted plane: along the normal that is written, so its sign stays.
+/// Any other entity: as [`thickness`].
+fn plane_thickness(w: &mut W, e: &Entity, n: Option<Vec3>) {
+    if n.is_some() {
+        if e.common.thickness != 0.0 {
+            w.f(39, e.common.thickness);
+        }
+    } else {
+        thickness(w, e);
+    }
+}
+
+/// World point `p` in the object coordinate system of extrusion `n`: the inverse of the readers'
+/// OCS to WCS (the frame is orthonormal, so its transpose). The frame is that of the direction
+/// [`extrusion`] writes, not of the stored vector: a reader builds its frame from the written
+/// numbers, and the arbitrary axis algorithm switches its reference axis at 1/64, where the last
+/// bit of a separately normalized vector could otherwise choose the other axis.
+fn to_ocs(n: Vec3, p: Vec3) -> Vec3 {
+    let m = cadcraft_geom::Mat4::ocs(unit_extrusion(n).unwrap_or(n)).m;
+    Vec3::new(
+        m[0][0] * p.x + m[1][0] * p.y + m[2][0] * p.z,
+        m[0][1] * p.x + m[1][1] * p.y + m[2][1] * p.z,
+        m[0][2] * p.x + m[1][2] * p.y + m[2][2] * p.z,
+    )
+}
+
+/// The unit direction of extrusion `v` as group 210 holds it, `None` for a vector that is not a
+/// direction (zero or not finite).
+fn unit_extrusion(v: Vec3) -> Option<Vec3> {
+    // Zero and non-finite vectors are not a direction. `Vec3::normalized` would also drop a tiny
+    // one (its zero threshold is the drawing tolerance) and turn infinity into NaN.
     let max = v.x.abs().max(v.y.abs()).max(v.z.abs());
     if !v.is_finite() || max == 0.0 {
-        return;
+        return None;
     }
     // Scaled by the largest component first: the length of a huge one would overflow to infinity.
     let v = Vec3::new(v.x / max, v.y / max, v.z / max);
     let len = v.len();
-    let n = Vec3::new(v.x / len, v.y / len, v.z / len);
-    if n != Vec3::Z {
+    Some(Vec3::new(v.x / len, v.y / len, v.z / len))
+}
+
+/// The extrusion (210) of an entity whose points are world coordinates, when it is not the Z axis.
+fn extrusion(w: &mut W, e: &Entity) {
+    if let Some(n) = unit_extrusion(e.common.extrusion).filter(|&n| n != Vec3::Z) {
         w.p(210, n);
     }
 }

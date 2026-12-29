@@ -39,6 +39,7 @@ use objects::Objects;
 use tables::{header, tables};
 
 pub(crate) mod mtext_dxf;
+pub(crate) use hatch::edge_loops as hatch_edge_loops;
 
 /// A block record's properties (see [`Rx::block_props`]).
 #[derive(Clone, Copy, Default)]
@@ -63,6 +64,8 @@ struct Rx {
     explicit_block_names: HashSet<String>,
     /// LTYPE record handle (upper case) → linetype name (DIMLTYPE, DIMLTEX1, DIMLTEX2).
     ltypes: HashMap<String, String>,
+    /// Upper-case dimension style name → the colours the drawing overrides it with.
+    set_dim_colors: HashMap<String, Vec<&'static str>>,
     /// Upper-case block name → its BLOCK_RECORD's properties: units (70), explodable (280),
     /// scale uniformly (281) and annotative (`AcadAnnotative` xdata).
     block_props: HashMap<String, BlockProps>,
@@ -70,8 +73,9 @@ struct Rx {
     table_blocks: std::collections::HashSet<String>,
     /// Upper-case block names used by INSERTs.
     inserted: std::collections::HashSet<String>,
-    /// Tables whose style is known only by TABLESTYLE handle: (table, style handle).
-    table_style_fix: Vec<(Handle, String)>,
+    /// Tables whose style is known only by TABLESTYLE handle: (table, style handle, title and
+    /// header row suppression of the table's own).
+    table_style_fix: Vec<(Handle, String, crate::dxf_table::RowsOff, [Option<f64>; 3])>,
     /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
     /// (table, upper-case block name, groups from `AcDbTable` on).
     table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,
@@ -89,8 +93,6 @@ struct Rx {
     table_block_ents: HashMap<String, Vec<cadcraft_doc::Entity>>,
     /// Multileaders' style handles and block attribute values, resolved with the objects.
     mleader_fix: Vec<(Handle, crate::dxf_mleader::Pending)>,
-    /// Upper-case xref block name → the external drawing's path (BLOCK group 1).
-    xref_paths: HashMap<String, String>,
     /// Plot style name placeholder handle (upper case) → plot style name (`ACAD_PLOTSTYLENAME`).
     pstyles: HashMap<String, String>,
     /// Upper-case block name → associative array parameters from its BLOCK_RECORD.
@@ -117,6 +119,10 @@ struct Rx {
     linetypes_cut: usize,
     /// IMAGE entity handle, as read (a repeated one reassigned) → its IMAGEDEF handle (upper case).
     image_defs: HashMap<Handle, String>,
+    /// For each HATCH, MTEXT and MULTILEADER entity read, under its final handle, where its
+    /// record's groups are (their address): what is kept beside the model is taken from that
+    /// record and no other. `None` outside a whole-file read.
+    records_of: Option<HashMap<Handle, usize>>,
     /// Tests: refuse room for more than this many entities in one list, to grow it or to move it
     /// into the drawing, as an allocator out of memory refuses, so the error paths run without
     /// exhausting memory. `None` when reading.
@@ -253,8 +259,8 @@ pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool, control: &ReadContr
 }
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
-/// flag, entity) and block flags.
-type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64, String);
+/// flag, entity), an xref's path and whether it is an overlay, and the owner's handle.
+type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, Option<(String, bool)>, String);
 
 /// A layout read from OBJECTS: name, tab order, paper block handle and page setup.
 /// A LAYOUT object: name, tab order, block record, page setup, its limits (groups 10/11) and
@@ -299,7 +305,10 @@ fn read_budgeted(
     if control.cancelled() {
         return Err(IoError::Cancelled);
     }
-    let tags = parsed.map_err(|e| IoError::Format(e.to_string()))?;
+    let mut tags = parsed.map_err(|e| IoError::Format(e.to_string()))?;
+    if from_dwg {
+        crate::dxf_table::table_json_from_bridge(&mut tags);
+    }
     let secs = section_slices(&tags);
     if secs.is_empty() {
         return Err(IoError::Format("no sections found".into()));
@@ -313,6 +322,7 @@ fn read_budgeted(
         curves: hatch::CurvePoints { left: curve_points, cut: 0, given_back: 0 },
         entities_refused_past,
         from_dwg,
+        records_of: Some(HashMap::new()),
         control: control.clone(),
         records_total: secs.iter().filter(|s| RECORD_SECTIONS.contains(&s.name)).map(|s| s.tags.iter().filter(|t| t.code == 0).count()).sum(),
         ..Rx::default()
@@ -429,7 +439,8 @@ fn read_budgeted(
     // A file CADCraft wrote names its own next handle (#495): its table records and objects
     // are numbered above it and rebuilt on save, so following $HANDSEED would drift every save.
     let own_seed = objs.xrecord_text(crate::dxf_ext::HANDSEED_KEY).and_then(|t| Handle::parse_hex(t.trim()));
-    let older_styles = objs.xrecord_text(crate::dxf_ext::OLDER_STYLES_KEY).is_some();
+    let older_styles = objs.xrecord_text(crate::dxf_ext::OLDER_STYLES_KEY);
+    let listed_styles = objs.xrecord_pointers(crate::dxf_ext::OLDER_STYLES_KEY);
     rx.check()?;
     control.stage(ReadStage::Finishing);
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
@@ -449,6 +460,7 @@ fn read_budgeted(
     // tag another writer put in HEADER must not decide what the drawing does.
     let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
+    crate::dxf_ext::drop_rounded_dim_colors(&mut d, &rx.set_dim_colors);
     d.header.vars.remove("IMAGEFRAME");
     if let Some(mode) = image_frame {
         d.header.set_i64("IMAGEFRAME", mode);
@@ -470,9 +482,16 @@ fn read_budgeted(
         d.layers.insert(0, Layer::default());
     }
     rx.check()?;
-    crate::dxf_raw::read(&secs, &mut d);
-    if older_styles {
-        std::sync::Arc::make_mut(&mut d.foreign).older_styles = true;
+    crate::dxf_raw::read(&secs, &mut d, &rx.records_of.take().unwrap_or_default());
+    if let Some(text) = older_styles {
+        let f = std::sync::Arc::make_mut(&mut d.foreign);
+        if text.trim() == crate::dxf_ext::OLDER_STYLES_LISTED {
+            let styles = f.objects.iter().filter(|o| cadcraft_doc::foreign::old_visual_style(o)).map(|o| o.handle);
+            let source = |h: Handle| cadcraft_doc::foreign::StyleSource { version: None, older: listed_styles.contains(&h) };
+            f.style_sources = styles.map(|h| (h, source(h))).collect();
+        } else {
+            f.older_styles = true;
+        }
     }
     rx.check()?;
     crate::dxf_clip::read(&mut d);
@@ -924,6 +943,50 @@ mod table_budget_tests {
 #[cfg(test)]
 mod hatch_budget_tests {
     use super::*;
+
+    /// The groups of the first HATCH record of a DXF text.
+    fn hatch_record(text: &str) -> Vec<(i32, String)> {
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        lines
+            .chunks(2)
+            .filter_map(|p| Some((p.first()?.parse::<i32>().ok()?, p.get(1)?.to_string())))
+            .skip_while(|(c, v)| !(*c == 0 && v == "HATCH"))
+            .skip(1)
+            .take_while(|(c, _)| *c != 0)
+            .collect()
+    }
+
+    /// A hatch read coarsely because the curve allowance was spent still saves its spline edge as
+    /// the file gave it, until the boundary is edited: then the coarse form is what is written.
+    #[test]
+    fn a_coarsely_read_hatch_saves_its_spline_edge_until_edited() {
+        let source = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+            0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n2\nSOLID\n70\n1\n91\n1\n92\n1\n93\n2\n\
+            72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n40\n0\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n40\n1\n\
+            10\n0\n20\n0\n10\n2\n20\n6\n10\n8\n20\n6\n10\n10\n20\n0\n72\n1\n10\n10\n20\n0\n11\n0\n21\n0\n97\n0\n\
+            75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n";
+        let mut d = read_budgeted(source.as_bytes(), 4_000_000, 0, None, false, &ReadControl::default()).unwrap();
+        // The control polygon and the line, not the sampled curve.
+        assert!(hatch_points(&d) <= 5, "read coarsely");
+
+        let opts = crate::SaveOptions { version: Some(crate::Version::R2018), binary: false };
+        let save = |d: &Drawing| hatch_record(&String::from_utf8(crate::write_with(d, "x.dxf", &opts).unwrap()).unwrap());
+        let edges = |groups: &[(i32, String)]| groups.iter().filter(|(c, _)| *c == 40).count();
+        let kept = save(&d);
+        assert!(kept.iter().any(|(c, v)| *c == 72 && v == "4"), "the spline edge");
+        assert_eq!(edges(&kept), 8, "its knots");
+
+        let handle = d.model.iter().next().unwrap().handle;
+        d.modify_entity(handle, |e| {
+            if let EntityKind::Hatch(h) = &mut e.kind {
+                h.loops[0].vertices[0].p.y -= 1.0;
+            }
+        })
+        .unwrap();
+        let edited = save(&d);
+        assert_eq!(edges(&edited), 0, "no spline edge");
+        assert!(edited.iter().any(|(c, v)| *c == 93 && v != "2"), "written as the polyline it was read into");
+    }
 
     /// A HATCH of `edges` strongly curved degree-3 spline edges: a dozen groups each, sampled
     /// into thousands of points.

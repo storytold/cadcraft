@@ -145,6 +145,9 @@ impl LineM {
 }
 
 impl Interactive for LineM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty() || self.first.is_some()
+    }
     fn name(&self) -> &'static str {
         "LINE"
     }
@@ -369,6 +372,9 @@ impl PlineM {
 }
 
 impl Interactive for PlineM {
+    fn holds_point(&self) -> bool {
+        !self.verts.is_empty()
+    }
     fn name(&self) -> &'static str {
         "PLINE"
     }
@@ -451,6 +457,10 @@ impl Interactive for PlineM {
         match i {
             Input::Point(p) => {
                 if self.verts.is_empty() {
+                    // The first point's Z is the polyline's elevation, as in AutoCAD; without one
+                    // (or typed as 0) it is ELEVATION.
+                    let z = s.point_z();
+                    self.elevation = if z == 0.0 { current_elevation(s)? } else { z };
                     s.echo(format!("Current line-width is {:.4}", self.start_w));
                 }
                 self.begin_segment();

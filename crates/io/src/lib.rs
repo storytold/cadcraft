@@ -1,4 +1,4 @@
-//! CADCraft file formats: DXF/DWG read, SVG/SVGZ import, PDF page conversion and SVG/PNG/PDF plotting.
+//! CADCraft file formats: DXF/DWG read, SVG/SVGZ import, PDF page conversion and SVG/PNG/JPEG/PDF plotting.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
@@ -11,6 +11,7 @@ mod dxf_anno;
 mod dxf_clip;
 mod dxf_ext;
 mod dxf_image;
+mod dxf_kept;
 mod dxf_layer_states;
 mod dxf_mleader;
 mod dxf_read;
@@ -158,7 +159,7 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
     Ok((d, None))
 }
 
-/// Write a drawing in the format chosen by the name's extension. Images (PNG, SVG, PDF) show
+/// Write a drawing in the format chosen by the name's extension. Images (PNG, JPEG, SVG, PDF) show
 /// model space fitted to its extents. DXF and DWG are written in the drawing's version
 /// ([`save_version`]), DXF as ASCII.
 pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
@@ -168,9 +169,10 @@ pub fn write(d: &Drawing, name: impl AsRef<Path>) -> Result<Vec<u8>> {
 /// The drawing as a DXF to recover it from after a crash, in its own version: as [`write`] makes it,
 /// but with what a save of that version leaves out where the file can hold it all the same (#4870).
 pub fn write_recovery(d: &Drawing) -> Result<Vec<u8>> {
-    match dxf_write::recovery_tags(d, save_version(d)) {
-        // Only from 2013 on, so the text is UTF-8.
-        Some(tags) => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+    let version = save_version(d);
+    match dxf_write::recovery_tags(d, version) {
+        Some(tags) if version.utf8() => Ok(craft_dxf::write_ascii_as(&tags, true).into_bytes()),
+        Some(tags) => Ok(craft_dxf::write_ascii_in(&tags, &dxf_write::code_page(d, version))),
         None => write(d, "recovery.dxf"),
     }
 }
@@ -195,7 +197,9 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
         // The DWG bridge reads our R2000 DXF and writes the DWG at the version asked for. Without
         // one, at least 2004: R2000 DWG has no true colours, transparency, table styles or
         // gradients, so a drawing from an R2000 DXF doesn't lose them by default.
-        Some(Format::Dwg) if !opts.binary => write_dwg(d, opts.version.unwrap_or_else(|| version.max(Version::R2004))).map(|(dwg, _)| dwg),
+        Some(Format::Dwg | Format::Dwt) if !opts.binary => {
+            write_dwg(d, opts.version.unwrap_or_else(|| version.max(Version::R2004))).map(|(dwg, _)| dwg)
+        }
         _ if opts.binary => Err(IoError::Format(format!("binary output is for DXF files, not `{}`", ext(name)))),
         _ => write_framed(d, name, None),
     }
@@ -206,7 +210,7 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
 /// objects); for other formats, nothing.
 pub fn write_noted(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<(Vec<u8>, craft_dwg::Unwritten)> {
     let name = name.as_ref();
-    if matches!(Format::from_path(name), Some(Format::Dwg)) && !opts.binary {
+    if matches!(Format::from_path(name), Some(Format::Dwg | Format::Dwt)) && !opts.binary {
         return write_dwg(d, opts.version.unwrap_or_else(|| save_version(d).max(Version::R2004)));
     }
     write_with(d, name, opts).map(|b| (b, craft_dwg::Unwritten::new()))
@@ -226,7 +230,7 @@ fn write_dwg(d: &Drawing, version: Version) -> Result<(Vec<u8>, craft_dwg::Unwri
     Ok((bytes, unwritten))
 }
 
-/// Like [`write`], but image formats (PNG, SVG, PDF) show `window` (a model-space rectangle in
+/// Like [`write`], but image formats (PNG, JPEG, SVG, PDF) show `window` (a model-space rectangle in
 /// drawing units, centred and scaled to fit the image without distortion) instead of the
 /// extents. Formats that are not images (DXF, DWG) ignore the window. The window is checked with
 /// [`check_window`].
@@ -234,9 +238,10 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
     write_framed_noted(d, name, window).map(|(bytes, _)| bytes)
 }
 
-/// [`write_framed`], also returning notes about dashed runs drawn continuous
-/// ([`undashed_note`]) and SVGs with no geometry despite a populated model.
-/// DXF and DWG have no image notes.
+/// [`write_framed`], also returning notes: what an image (PNG, JPEG, SVG, PDF) draws short of the
+/// drawing because of a render limit, such as the dashed runs drawn continuous
+/// ([`undashed_note`]), and SVGs with no geometry despite a populated model. DXF and DWG have no
+/// image notes.
 pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>) -> Result<(Vec<u8>, Vec<String>)> {
     write_framed_noted_with_background(d, name, window, svg::SvgBackground::White)
 }
@@ -249,13 +254,23 @@ pub fn write_framed_noted_with_background(
     window: Option<Bounds2>,
     background: svg::SvgBackground,
 ) -> Result<(Vec<u8>, Vec<String>)> {
+    write_framed_noted_with_svg(d, name, window, svg::SvgOptions { background, true_size: None })
+}
+
+/// Like [`write_framed_noted`], with the options of an SVG output. Other formats ignore them.
+pub fn write_framed_noted_with_svg(
+    d: &Drawing,
+    name: impl AsRef<Path>,
+    window: Option<Bounds2>,
+    options: svg::SvgOptions,
+) -> Result<(Vec<u8>, Vec<String>)> {
     let name = name.as_ref();
     // A drawing template (.dwt) is DWG content.
     let format = Format::from_path(name);
     if format == Some(Format::Dwt) {
         let mut dwg = name.as_os_str().to_owned();
         dwg.push(".dwg");
-        return write_framed_noted_with_background(d, PathBuf::from(dwg), None, background);
+        return write_framed_noted_with_svg(d, PathBuf::from(dwg), None, options);
     }
     if let Some(w) = &window
         && is_image(name)
@@ -266,13 +281,17 @@ pub fn write_framed_noted_with_background(
     let (bytes, undashed) = match format {
         Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
         Some(Format::Svg) => {
-            let output = svg::render(d, &Space::Model, window, true, background);
+            let output = match options.true_size {
+                Some(mm) => svg::render_true_size(d, &Space::Model, window, true, options.background, mm)?,
+                None => svg::render(d, &Space::Model, window, true, options.background),
+            };
             if !d.model.is_empty() && !output.has_geometry {
                 notes.push("SVG contains no drawing geometry. Check for hidden or unsupported entities in model space.".to_owned());
             }
             (output.svg.into_bytes(), output.undashed)
         }
         Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
+        Some(Format::Jpg) => framed_noted(d, &Space::Model, (2400, 1600), window, cadcraft_render::raster::render_jpeg)?,
         // An export is not a plot of the Model tab: it stays in plan, as the SVG and PNG
         // exports do, whatever twist the saved `*Active` tile holds.
         Some(Format::Pdf) => {
@@ -303,7 +322,7 @@ pub fn undashed_note(n: usize) -> Option<String> {
     })
 }
 
-/// Whether `name` is written as an image (PNG, SVG, PDF), i.e. whether framing applies to it.
+/// Whether `name` is written as an image (PNG, JPEG, SVG, PDF), i.e. whether framing applies to it.
 pub fn is_image(name: impl AsRef<Path>) -> bool {
     Format::from_path(name).is_some_and(Format::is_image)
 }
@@ -346,11 +365,17 @@ pub fn png_framed(d: &Drawing, space: &Space, width: u32, height: u32, window: O
 /// [`png_framed`], also returning the dashed runs it drew continuous because of a dash limit
 /// ([`cadcraft_render::DisplayList::undashed`]).
 pub fn png_framed_noted(d: &Drawing, space: &Space, width: u32, height: u32, window: Option<Bounds2>) -> Result<(Vec<u8>, usize)> {
+    framed_noted(d, space, (width, height), window, cadcraft_render::raster::render_png)
+}
+
+type Encode = fn(&cadcraft_render::DisplayList, &cadcraft_render::raster::View, &cadcraft_render::raster::RasterOptions) -> Option<Vec<u8>>;
+
+/// [`png_framed_noted`] in the raster format `encode` writes.
+fn framed_noted(d: &Drawing, space: &Space, (width, height): (u32, u32), window: Option<Bounds2>, encode: Encode) -> Result<(Vec<u8>, usize)> {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency: true, ..cadcraft_render::Options::default() });
     let view = png_view(&list.bounds, width, height, window);
-    let png = cadcraft_render::raster::render_png(&list, &view, &cadcraft_render::raster::RasterOptions::default())
-        .ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    let image = encode(&list, &view, &cadcraft_render::raster::RasterOptions::default()).ok_or_else(|| IoError::Format("render failed".into()))?;
+    Ok((image, list.undashed))
 }
 
 /// The raster view a PNG export uses.

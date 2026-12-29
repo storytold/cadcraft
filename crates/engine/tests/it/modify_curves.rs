@@ -263,6 +263,233 @@ fn trim_cuts_a_spline_where_a_line_and_a_circle_only_touch_it() {
     }
 }
 
+/// TRIM cuts a spline that crosses itself on the cutting line on both of its visits there: the loop
+/// between them goes, and both tails stay.
+#[test]
+fn trim_cuts_a_spline_on_both_visits_to_a_point_where_it_crosses_itself() {
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": [[0, 0], [2, 2], [0, 2], [2, 0]] })).unwrap());
+    s.execute("line", &json!({ "points": [[-1, 1], [3, 1]] })).unwrap();
+    let r = s.execute("trim", &json!({ "handle": sp, "pick": [1, 2] })).unwrap();
+    let mut left: Vec<Vec2> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp),
+            _ => None,
+        })
+        .flat_map(|sp| [ends(sp).0, ends(sp).1])
+        .collect();
+    left.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+    let want = [(0.0, 0.0), (2.0, 0.0), (1.0, 1.0), (1.0, 1.0)].map(|(x, y)| Vec2::new(x, y));
+    assert!(left.len() == 4 && left.iter().zip(want).all(|(a, b)| a.near(b, 1e-6)), "{left:?} {r}");
+}
+
+/// Past any number of crossings before it, TRIM cuts at those on either side of the pick.
+#[test]
+fn trim_cuts_a_spline_at_the_crossings_next_to_the_pick_after_very_many_others() {
+    let mut s = Session::new();
+    let control: Vec<_> = (0..=700).map(|i| json!([i, if i % 2 == 0 { -1 } else { 1 }])).collect();
+    let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": control })).unwrap());
+    s.execute("line", &json!({ "points": [[-1, 0], [701, 0]] })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": [601, 1] })).unwrap();
+    let mut left: Vec<f64> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp),
+            _ => None,
+        })
+        .flat_map(|sp| [ends(sp).0.x, ends(sp).1.x])
+        .collect();
+    left.sort_by(f64::total_cmp);
+    let want = [0.0, 600.5, 601.5, 700.0];
+    assert!(left.len() == 4 && left.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6), "{left:?}");
+}
+
+/// Crossings far apart in the drawing are all cuts, however close they are in the spline's parameter.
+#[test]
+fn trim_cuts_a_spline_at_crossings_that_are_close_only_in_its_parameter() {
+    let mut s = Session::new();
+    let control = [(0.0, -8.0), (1.0, 14.0), (2.0, -14.0), (3.0, 8.0), (4.0, 8.0), (5.0, 8.0), (6.0, 8.0)];
+    let mut curve = Spline::from_control(control.map(|(x, y)| Vec2::new(x, y)).to_vec(), 3);
+    curve.knots = vec![0.0, 0.0, 0.0, 0.0, 1e-7, 1e-7, 1e-7, 1.0, 1.0, 1.0, 1.0];
+    let sp = s.add_entity(EntityKind::Spline(curve)).unwrap().hex();
+    s.execute("line", &json!({ "points": [[-1, 0], [7, 0]] })).unwrap();
+    // It crosses at x = 0.6, 1.5 and 2.4.
+    s.execute("trim", &json!({ "handle": sp, "pick": [1, 1.04] })).unwrap();
+    let mut left: Vec<f64> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp),
+            _ => None,
+        })
+        .flat_map(|sp| [ends(sp).0.x, ends(sp).1.x])
+        .collect();
+    left.sort_by(f64::total_cmp);
+    let want = [0.0, 0.6, 1.5, 6.0];
+    assert!(left.len() == 4 && left.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{left:?}");
+}
+
+/// The cutting edge ends just before the spline: however long the spline is, that is no cut.
+#[test]
+fn trim_does_not_cut_a_long_spline_just_past_the_end_of_an_edge() {
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": [[0.01, -1e6], [0.01, 1e6]] })).unwrap());
+    s.execute("line", &json!({ "points": [[-1, 0], [0, 0]] })).unwrap();
+    let before = spline(&s, &sp);
+    assert!(s.execute("trim", &json!({ "handle": sp, "pick": [0.01, 5] })).is_err());
+    assert_eq!(spline(&s, &sp), before);
+}
+
+/// The ends of every spline in the drawing, turned back by `turn` about the origin, by x.
+fn spline_ends_turned(s: &Session, turn: f64) -> Vec<Vec2> {
+    let mut left: Vec<Vec2> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(ends(sp)),
+            _ => None,
+        })
+        .flat_map(|(a, b)| [a.rotate(-turn), b.rotate(-turn)])
+        .collect();
+    left.sort_by(|a, b| a.x.total_cmp(&b.x));
+    left
+}
+
+/// TRIMs the spline of `degree` through `control` at `pick`, with a line from x = -20 to 20 at the
+/// height `y` as the edge, all turned by `turn`: the ends of what stays, turned back.
+fn trim_at_level(degree: usize, control: &[(f64, f64)], y: f64, pick: (f64, f64), turn: f64) -> Result<Vec<Vec2>, String> {
+    let at = |(x, y): (f64, f64)| Vec2::new(x, y).rotate(turn);
+    let xy = |p: (f64, f64)| json!([at(p).x, at(p).y]);
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({ "degree": degree, "control": control.iter().map(|p| xy(*p)).collect::<Vec<_>>() })).unwrap());
+    s.execute("line", &json!({ "points": [xy((-20.0, y)), xy((20.0, y))] })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": xy(pick) })).map_err(|e| e.to_string())?;
+    Ok(spline_ends_turned(&s, turn))
+}
+
+fn assert_ends(left: &[Vec2], want: &[(f64, f64)]) {
+    let near = left.iter().zip(want).all(|(a, b)| a.near(Vec2::new(b.0, b.1), 1e-6));
+    assert!(left.len() == want.len() && near, "{left:?}, not {want:?}");
+}
+
+/// The touch is where TRIM samples the spline: halfway along it, or at a corner between two of its
+/// straight pieces.
+#[test]
+fn trim_cuts_a_spline_that_touches_an_edge_at_one_of_the_samples() {
+    for turn in [0.0, 0.3] {
+        let arch = trim_at_level(2, &[(0.0, 0.0), (5.0, 10.0), (10.0, 0.0)], 5.0, (1.0, 1.8), turn);
+        assert_ends(&arch.unwrap(), &[(5.0, 5.0), (10.0, 0.0)]);
+        let corner = trim_at_level(1, &[(0.0, 0.0), (5.0, 5.0), (10.0, 0.0), (12.0, -4.0)], 5.0, (1.0, 1.0), turn);
+        assert_ends(&corner.unwrap(), &[(5.0, 5.0), (12.0, -4.0)]);
+    }
+}
+
+/// A spline that runs along the edge for a while is cut where it comes to the edge and where it
+/// leaves it, on whichever side, and nowhere in between.
+#[test]
+fn trim_cuts_a_spline_at_the_ends_of_a_stretch_along_an_edge() {
+    for turn in [0.0, 0.3] {
+        for end in [(9.0, 0.0), (9.0, 4.0)] {
+            let control = [(0.0, 0.0), (2.0, 2.0), (6.0, 2.0), end];
+            let along = |pick| trim_at_level(1, &control, 2.0, pick, turn).unwrap();
+            assert_ends(&along((1.0, 1.0)), &[(2.0, 2.0), end]);
+            assert_ends(&along((4.0, 2.0)), &[(0.0, 0.0), (2.0, 2.0), (6.0, 2.0), end]);
+        }
+        assert!(trim_at_level(1, &[(0.0, 2.0), (3.0, 2.0), (9.0, 2.0)], 2.0, (4.0, 2.0), turn).is_err());
+    }
+}
+
+/// Both ends of a short knot span can be on the edge while the spline leaves it in between and
+/// crosses it there: that is no stretch along the edge, and the crossing is a cut.
+#[test]
+fn trim_cuts_a_spline_between_two_samples_on_an_edge() {
+    let mut s = Session::new();
+    let control = json!([[0, 0], [1, 1], [2, -1], [3, 0], [4, 1], [5, 1], [6, 1]]);
+    let sp = h(&s.execute("spline", &json!({ "degree": 3, "control": control })).unwrap());
+    let k = 1e-4;
+    let short = |e: &mut cadcraft_doc::Entity| {
+        let EntityKind::Spline(sp) = &mut e.kind else { unreachable!() };
+        sp.knots = vec![0.0, 0.0, 0.0, 0.0, k, k, k, 1.0, 1.0, 1.0, 1.0];
+    };
+    s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&sp).unwrap(), short).unwrap();
+    s.execute("line", &json!({ "points": [[-1, 0], [7, 0]] })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": [2.25, -0.28125] })).unwrap();
+    assert_ends(&spline_ends_turned(&s, 0.0), &[(0.0, 0.0), (1.5, 0.0), (3.0, 0.0), (6.0, 1.0)]);
+}
+
+/// Straight pieces that each pass right through a small circle are cut at it, also the pieces after
+/// more crossings than one search returns.
+#[test]
+fn trim_cuts_a_late_pass_of_a_zigzag_spline_through_a_small_circle() {
+    let mut s = Session::new();
+    let control: Vec<_> = (0..400).map(|i| json!([if i % 2 == 0 { -10 } else { 10 }, 1e-4 * f64::from(i)])).collect();
+    let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": control })).unwrap());
+    s.execute("circle", &json!({ "center": [0, 0.03], "radius": 0.5 })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": [0, 1e-4 * 350.5] })).unwrap();
+    let left = spline_ends_turned(&s, 0.0);
+    let at_circle = left.iter().filter(|p| (p.dist(Vec2::new(0.0, 0.03)) - 0.5).abs() < 1e-6 && (p.y - 1e-4 * 350.5).abs() < 1e-4);
+    assert!(left.len() == 4 && at_circle.count() == 2, "{left:?}");
+}
+
+/// A straight piece that leaves a corner on a circle, or comes to one, passes through the circle
+/// between two samples: it is cut where it crosses, also after more crossings than one search returns.
+#[test]
+fn trim_cuts_a_spline_beside_a_corner_on_a_circle_after_very_many_crossings() {
+    let pieces = |last: &[(f64, f64)]| {
+        let mut s = Session::new();
+        let zigzag = (0..200).map(|i| (if i % 2 == 0 { -10.0 } else { 10.0 }, 1e-4 * f64::from(i)));
+        let control: Vec<_> = zigzag.chain(last.iter().copied()).map(|(x, y)| json!([x, y])).collect();
+        let sp = h(&s.execute("spline", &json!({ "degree": 1, "control": control })).unwrap());
+        s.execute("circle", &json!({ "center": [0, 0.03], "radius": 0.5 })).unwrap();
+        s.execute("trim", &json!({ "handle": sp, "pick": [0, 0.03] })).unwrap();
+        spline_ends_turned(&s, 0.0)
+    };
+    // It leaves the corner through the circle.
+    let leaving = [(10.0, -5.0), (-10.0, -5.0), (-10.0, 0.03), (-0.5, 0.03), (1000.0, 0.03)];
+    // It comes through the circle to the corner.
+    let arriving = [(10.0, -5.0), (1000.0, -5.0), (1000.0, 0.03), (-0.5, 0.03), (-10.0, 0.03)];
+    for last in [leaving, arriving] {
+        let left = pieces(&last);
+        let cut = |x: f64| left.iter().any(|p| p.near(Vec2::new(x, 0.03), 1e-6));
+        assert!(left.len() == 4 && cut(-0.5) && cut(0.5), "{left:?}");
+    }
+}
+
+/// Weights past the last control point are never read: they don't stop TRIM from finding the cut.
+#[test]
+fn trim_cuts_a_spline_with_a_surplus_weight_that_is_not_a_number() {
+    let mut s = Session::new();
+    let mut curve = Spline::from_control([(0.0, 0.0), (3.0, 3.0), (6.0, -3.0), (9.0, 0.0)].map(|(x, y)| Vec2::new(x, y)).to_vec(), 3);
+    curve.weights = vec![1.0, 1.0, 1.0, 1.0, f64::NAN];
+    let sp = s.add_entity(EntityKind::Spline(curve)).unwrap().hex();
+    s.execute("line", &json!({ "points": [[4.5, -5], [4.5, 5]] })).unwrap();
+    s.execute("trim", &json!({ "handle": sp, "pick": [8, -0.5] })).unwrap();
+    assert_ends(&spline_ends_turned(&s, 0.0), &[(0.0, 0.0), (4.5, 0.0)]);
+}
+
+/// Quick mode erases what no edge cuts: not a spline that rests on one.
+#[test]
+fn quick_trim_keeps_the_rest_of_a_spline_that_rests_on_an_edge() {
+    for control in [json!([[0, 0], [5, 5], [10, 0]]), json!([[0, 0], [5, 5], [7, 5], [10, 0]])] {
+        let mut s = Session::new();
+        s.execute("spline", &json!({ "degree": 1, "control": control })).unwrap();
+        s.execute("line", &json!({ "points": [[-20, 5], [20, 5]] })).unwrap();
+        s.script("TRIM 1,1\n\n").unwrap();
+        assert_ends(&spline_ends_turned(&s, 0.0), &[(5.0, 5.0), (10.0, 0.0)]);
+    }
+}
+
 #[test]
 fn trim_does_not_cut_a_spline_at_a_near_miss() {
     let mut s = Session::new();
@@ -902,4 +1129,34 @@ fn polyline_fillet_refusals_leave_it_alone() {
         assert_eq!(verts(&s, &p), before);
     }
     assert_eq!(count(&s), 3);
+}
+
+#[test]
+fn trim_spline_cuts_at_exact_line_and_circle_intersections() {
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({ "fit": [[0, 0], [3, 4], [6, -2], [10, 1]] })).unwrap());
+    let orig = spline(&s, &sp);
+    let _c = h(&s.execute("circle", &json!({ "center": [5, 1], "radius": 3 })).unwrap());
+    let hits = orig.intersect_circle(&cadcraft_geom::Circle::new(Vec2::new(5.0, 1.0), 3.0));
+    assert!(hits.len() >= 2);
+    let mid_t = 0.5 * (hits[0].0 + hits[1].0);
+    let mid_p = orig.eval(mid_t);
+    s.execute("trim", &json!({ "handle": sp, "pick": [mid_p.x, mid_p.y] })).unwrap();
+    // Both kept pieces must end right on the cutting circle within 1e-9.
+    let ends_on_circle: usize = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(x) => {
+                let (lo, hi) = x.domain();
+                Some([x.eval(lo), x.eval(hi)])
+            }
+            _ => None,
+        })
+        .flatten()
+        .filter(|pt| (pt.dist(Vec2::new(5.0, 1.0)) - 3.0).abs() < 1e-9)
+        .count();
+    assert_eq!(ends_on_circle, 2);
 }

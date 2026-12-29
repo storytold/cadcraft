@@ -6,17 +6,17 @@
 //! (names this drawing already has keep this drawing's definitions). The file is read through the
 //! host's io hooks like OPEN, so the engine stays I/O-agnostic.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
 use super::super::file::io;
-use super::super::modify::{explode_kind, push_pieces};
-use super::purge::{Kind, candidates, leader_override_arrows, override_arrows, scan_reads_everything};
-use super::{referenced_block, references_block, valid_block_name};
-use crate::cmd::merge::{Renames, rename_override_arrows, rename_style_arrows};
+use super::super::modify::{explode_kind, keep_skewed, push_pieces};
+use super::purge::{Kind, array_blocks, candidates, object_blocks, scan_reads_everything, style_arrows};
+use super::{references_block, valid_block_name};
+use crate::cmd::merge::{Renames, rename_object_blocks, rename_style_arrows};
 use crate::cmd::{bad, bool_or, str_param};
 use crate::{EngineError, Result, Session};
 
@@ -118,7 +118,8 @@ fn read_file(_path: &str) -> Result<Vec<u8>> {
 /// taken from a library drawing: only what the block needs comes along. Nothing changes when the
 /// definition fails (an invalid name, or a block that would contain itself). `picked` names the
 /// block of `src` whose objects `src`'s model space holds (a block picked from a library): the new
-/// block takes that block's record's extension dictionary. Returns the block's name and how many
+/// block takes that block's record's extension dictionary and its associative array (with the
+/// source and replacement blocks the array names). Returns the block's name and how many
 /// links in the copied blocks' extension dictionaries were removed (also told on the command
 /// line), which a command's result reports as `clearedReferences`.
 pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_needed: bool, picked: Option<&str>) -> Result<(String, usize)> {
@@ -171,21 +172,28 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
             }
         }
     };
-    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
+    if super::refedit::holds_block(&d, &name) {
         return Err(bad("insert", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
     merge_tables(&mut d, src);
-    let mut renames = crate::cmd::merge::block_renames(&d, src, Some(&name));
-    if only_needed {
-        // The other blocks of the file are not copied at all.
-        let need = needed_blocks(src);
-        renames.retain(|from, _| need.contains(&from.to_ascii_uppercase()));
-    }
-    let renames = Renames::new(renames);
+    // With `only_needed` the other blocks of the file are not copied at all.
+    // A picked associative array keeps its source and replacement blocks: no object names them.
+    let picked_array = picked.and_then(|p| src.block(p)).filter(|b| b.array.is_some());
+    let need = only_needed.then(|| {
+        let mut need = needed_blocks(src, src.model.iter().map(AsRef::as_ref));
+        need.extend(reachable(src, picked_array.iter().flat_map(|b| array_blocks(b)).collect()));
+        need
+    });
+    let wanted = |n: &str| need.as_ref().is_none_or(|need| need.contains(n));
+    let renames = Renames::new(crate::cmd::merge::block_renames_of(&d, src, Some(&name), picked, wanted));
     rename_style_arrows(&mut d, &own_dim_styles, &renames);
-    let mut copied = copy_blocks(&mut d, src, &renames);
+    let mut copied = copy_blocks(&mut d, src, &renames, Some(&name));
     let mut b = Block::new(&name);
+    if let Some(from) = picked_array {
+        b.array.clone_from(&from.array);
+        crate::cmd::merge::remap_array_refs(&mut b, &renames);
+    }
     b.base = src.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let mut ents = Vec::new();
     let mut objects = BTreeMap::new();
@@ -198,7 +206,13 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     super::wblock::relink(&mut ents, &objects);
     // For an exploded insertion: in the block itself the links end.
     super::roomtag::relink_objects(&mut ents, &objects);
-    if references_block(&d, &ents, &name) {
+    // An array's source or replacement block named like the block defined here is not copied (the
+    // name is the new block's): the array would take the new block for its source. Only the arrays
+    // of the blocks the new one needs count: a copied block nothing here draws can't loop back.
+    let roots: Vec<String> = ents.iter().flat_map(object_blocks).chain(array_blocks(&b)).collect();
+    let needed = reachable(&d, roots);
+    let array_roots: Vec<String> = array_blocks(&b).chain(needed.iter().filter_map(|n| d.block(n)).flat_map(|blk| array_blocks(blk))).collect();
+    if references_block(&d, &ents, &name) || super::blocks_reach(&d, array_roots, &name) {
         return Err(bad("insert", format!("Block \"{name}\" references itself.")));
     }
     for e in ents {
@@ -228,14 +242,15 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     if cleared > 0 {
         s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
     }
+    renames.case_notes(s.doc()?).into_iter().for_each(|n| s.echo(n));
     Ok((name, cleared))
 }
 
 /// Copy the blocks of `src` that `renames` names into `d` under their new names, each object under
-/// a fresh handle ([`adopt`]).
-pub(in crate::cmd) fn copy_blocks(d: &mut Drawing, src: &Drawing, renames: &Renames) -> Vec<crate::cmd::merge::CopiedBlock> {
+/// a fresh handle ([`adopt`]), but for the one named `made` here, which the caller defines.
+pub(in crate::cmd) fn copy_blocks(d: &mut Drawing, src: &Drawing, renames: &Renames, made: Option<&str>) -> Vec<crate::cmd::merge::CopiedBlock> {
     let mut copied = Vec::new();
-    for (from, to) in &renames.exact {
+    for (from, to) in renames.exact.iter().filter(|(_, to)| Some(to.as_str()) != made) {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
@@ -286,8 +301,9 @@ impl TableNames {
     }
 }
 
-/// Upper-case names of the blocks `roots` and every block they need, through nested references,
-/// dimension blocks, multileader block content and dimension arrowheads.
+/// The blocks `roots` and every block they need, through nested references, dimension blocks,
+/// multileader block content, dimension arrowheads and what an array keeps, each by its name in the
+/// block table (another block's name can differ from it only in case).
 fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
     reachable_by(d, roots, |_| true)
 }
@@ -296,52 +312,36 @@ fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
 /// does not follow are still in the result.
 fn reachable_by(d: &Drawing, roots: Vec<String>, follow: impl Fn(&str) -> bool) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
+    let keys: HashMap<*const Block, &String> = d.blocks.iter().map(|(k, b)| (Arc::as_ptr(b), k)).collect();
     let mut todo = roots;
     // Each block is walked once, so this ends, cycles included.
     while let Some(n) = todo.pop() {
-        if !seen.insert(n.to_ascii_uppercase()) || !follow(&n) {
+        let Some(b) = d.block(&n) else { continue };
+        let Some(key) = keys.get(&Arc::as_ptr(b)) else { continue };
+        if !seen.insert((*key).clone()) || !follow(&n) {
             continue;
         }
-        let Some(b) = d.block(&n) else { continue };
-        for e in b.entities.iter() {
-            todo.extend(block_roots(e));
-        }
+        todo.extend(b.entities.iter().flat_map(|e| object_blocks(e)));
+        todo.extend(array_blocks(b));
     }
     seen
 }
 
-/// The blocks object `e` names: the one it draws and its arrowhead overrides.
-fn block_roots(e: &Entity) -> Vec<String> {
-    let mut roots: Vec<String> = referenced_block(e).into_iter().collect();
-    match &e.kind {
-        EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
-        EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
-        _ => {}
-    }
-    roots
-}
-
-/// Upper-case names of the blocks the objects `ents` of `src` need, going into the blocks `follow`
+/// The blocks the objects `ents` of `src` need ([`reachable`]), going into the blocks `follow`
 /// names only: those it does not follow are in the result but what they hold is not.
 pub(in crate::cmd) fn blocks_shown_by<'a>(
     src: &Drawing,
     ents: impl Iterator<Item = &'a Arc<Entity>>,
     follow: impl Fn(&str) -> bool,
 ) -> BTreeSet<String> {
-    reachable_by(src, ents.flat_map(|e| block_roots(e)).collect(), follow)
+    reachable_by(src, ents.flat_map(|e| object_blocks(e)).collect(), follow)
 }
 
-/// Upper-case names of the blocks the model space of `src` needs: the ones it refers to, what
-/// those need, and the arrowheads of its dimension styles.
-fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
-    let mut roots: Vec<String> = Vec::new();
-    for e in src.model.iter() {
-        roots.extend(block_roots(e));
-    }
-    for st in &src.dim_styles {
-        let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
-        roots.extend(arrows.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));
-    }
+/// The blocks the objects `ents` of `src` need ([`reachable`]): the ones they refer to, what
+/// those need, and the arrowheads of the dimension styles of `src`.
+pub(in crate::cmd) fn needed_blocks<'a>(src: &Drawing, ents: impl Iterator<Item = &'a Entity>) -> BTreeSet<String> {
+    let mut roots: Vec<String> = ents.flat_map(object_blocks).collect();
+    roots.extend(src.dim_styles.iter().flat_map(style_arrows));
     reachable(src, roots)
 }
 
@@ -373,7 +373,7 @@ fn drop_unused_pass(d: &mut Drawing, before: &TableNames, keep: &str) -> bool {
         let keep_blocks = if matches!(kind, Kind::Blocks) { reachable(d, vec![keep.to_string()]) } else { BTreeSet::new() };
         let fresh: BTreeSet<String> = candidates(d, *kind)
             .into_iter()
-            .filter(|n| !old.contains(&n.to_ascii_lowercase()) && !keep_blocks.contains(&n.to_ascii_uppercase()))
+            .filter(|n| !old.contains(&n.to_ascii_lowercase()) && !keep_blocks.contains(n))
             .map(|n| n.to_ascii_lowercase())
             .collect();
         let gone = |name: &str| fresh.contains(&name.to_ascii_lowercase());
@@ -423,28 +423,7 @@ pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames:
         foreign.adopt_tree(&src.foreign, &tree, &fresh, e.handle);
         foreign.entities.entry(e.handle).or_default().xdict = fresh.first().copied();
     }
-    match &mut e.kind {
-        EntityKind::Insert(i) => {
-            if let Some(n) = renames.get(&i.block) {
-                i.block = n.clone();
-            }
-        }
-        EntityKind::Dimension(dm) => {
-            if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
-                dm.block = Some(n.clone());
-            }
-            rename_override_arrows(&mut dm.overrides, renames);
-        }
-        EntityKind::Leader(l) => rename_override_arrows(&mut l.overrides, renames),
-        EntityKind::MLeader(m) => {
-            if let Some(b) = &mut m.block
-                && let Some(n) = renames.get(&b.block)
-            {
-                b.block = n.clone();
-            }
-        }
-        _ => {}
-    }
+    rename_object_blocks(&mut e, renames);
     e
 }
 
@@ -452,8 +431,12 @@ pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames:
 pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> {
     let space = s.space();
     let e = s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
-    let parts = explode_kind(s.doc()?, &e).unwrap_or_default();
+    let Some(mut parts) = explode_kind(s.doc()?, &e) else {
+        s.echo("The block reference can't be exploded and was inserted whole.");
+        return Ok(vec![h]);
+    };
     let d = s.doc_mut()?;
+    keep_skewed(d, h, &mut parts, &mut Default::default());
     d.remove_entity(h);
     Ok(push_pieces(d, &space, parts))
 }
@@ -482,6 +465,7 @@ pub(super) fn json_params(s: &mut Session, p: &Value) -> Result<(Value, Option<u
 
 #[cfg(test)]
 mod tests {
+    use super::super::referenced_block;
     use super::*;
 
     #[test]
@@ -514,7 +498,7 @@ mod tests {
         d.blocks.insert("Big".into(), Arc::new(big));
         d.blocks.insert("Deep".into(), Arc::new(Block::new("Deep")));
         d.blocks.insert("Leaf".into(), Arc::new(Block::new("Leaf")));
-        assert!(reachable(&d, vec!["Big".into()]).contains("DEEP"));
+        assert!(reachable(&d, vec!["Big".into()]).contains("Deep"));
     }
 
     /// A drawing with very many references does not lose the arrowhead of a merged dimension
@@ -678,6 +662,95 @@ mod tests {
         d.block(&to).unwrap().description.clone()
     }
 
+    /// A block picked from a library drawing keeps its associative array: the parameters, and the
+    /// source and replacement blocks no object of the block names, under the names they get here.
+    #[test]
+    fn a_picked_array_block_keeps_its_array_and_the_blocks_it_names() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray, ReplacedItem};
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("*U1".into(), anonymous("from the file"));
+        src.blocks.insert("Source".into(), Arc::new(Block::new("Source")));
+        let mut array = Block::new("Grid");
+        let rect = RectArray { cols: 2, rows: 2, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 };
+        array.array = Some(ArrayParams {
+            source: "Source".into(),
+            kind: ArrayKind::Rect(rect),
+            levels: 1,
+            level_spacing: 0.0,
+            replaced: vec![ReplacedItem { i: 0, j: 0, level: 0, block: "*U1".into() }],
+            editing: None,
+        });
+        src.blocks.insert("Grid".into(), Arc::new(array.clone()));
+        src.model = array.entities.clone();
+        let mut s = Session::new();
+        s.doc_mut().unwrap().blocks.insert("*U1".into(), anonymous("from the drawing"));
+        define_from(&mut s, &src, "Grid", true, Some("Grid")).unwrap();
+        let d = s.doc().unwrap();
+        let a = d.block("Grid").unwrap().array.as_ref().expect("the array stays");
+        assert!(d.block(&a.source).is_some(), "the source block comes along");
+        let replaced = &a.replaced[0].block;
+        assert_ne!(replaced, "*U1", "the drawing's own *U1 is not taken for the replacement");
+        assert_eq!(d.block(replaced).unwrap().description, "from the file");
+    }
+
+    /// A picked array block can't take the name of its own source block: the array would use itself
+    /// as its source, so the import is refused and the drawing stays as it was.
+    #[test]
+    fn a_picked_array_block_refuses_the_name_of_its_source() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray};
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("Source".into(), Arc::new(Block::new("Source")));
+        let mut array = Block::new("Grid");
+        let rect = RectArray { cols: 2, rows: 2, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 };
+        array.array = Some(ArrayParams {
+            source: "Source".into(),
+            kind: ArrayKind::Rect(rect),
+            levels: 1,
+            level_spacing: 0.0,
+            replaced: Vec::new(),
+            editing: None,
+        });
+        src.blocks.insert("Grid".into(), Arc::new(array));
+        let mut s = Session::new();
+        let err = define_from(&mut s, &src, "Source", true, Some("Grid")).unwrap_err();
+        assert!(err.to_string().contains("references itself"), "{err}");
+        assert!(s.doc().unwrap().block("Source").is_none(), "nothing is defined");
+    }
+
+    /// Only the arrays the new block needs can make it reference itself: an array block of the
+    /// file that its model space does not use, whose source draws a block named like the file, is
+    /// copied along without harm; one that the model space uses is refused.
+    #[test]
+    fn an_unused_array_does_not_make_a_file_reference_itself() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray};
+        let build = |used: bool| {
+            let mut src = Drawing::new_metric();
+            let mut source = Block::new("*U1");
+            source.entities.push(reference(0x40, "chair"));
+            src.blocks.insert("*U1".into(), Arc::new(source));
+            let mut array = Block::new("*U2");
+            let rect = RectArray { cols: 2, rows: 2, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 };
+            array.array = Some(ArrayParams {
+                source: "*U1".into(),
+                kind: ArrayKind::Rect(rect),
+                levels: 1,
+                level_spacing: 0.0,
+                replaced: Vec::new(),
+                editing: None,
+            });
+            src.blocks.insert("*U2".into(), Arc::new(array));
+            let line: cadcraft_doc::Line = serde_json::from_value(json!({ "a": [0, 0, 0], "b": [1, 0, 0] })).unwrap();
+            src.model.push(if used { reference(0x41, "*U2") } else { Entity::new(Handle(0x41), EntityKind::Line(line)) });
+            src
+        };
+        let mut s = Session::new();
+        define_from(&mut s, &build(false), "chair", false, None).unwrap();
+        assert!(s.doc().unwrap().block("chair").is_some(), "the file is inserted");
+        let mut s = Session::new();
+        let err = define_from(&mut s, &build(true), "chair", false, None).unwrap_err();
+        assert!(err.to_string().contains("references itself"), "{err}");
+    }
+
     /// A block that only an unused dimension style's arrowhead needs is copied, then dropped with
     /// the style when a block comes from a library drawing: its record's extension dictionary is
     /// not left behind, where a later block of that name would pick it up.
@@ -773,6 +846,97 @@ mod tests {
         let e = d.block("Part").unwrap().entities.iter().next().unwrap().clone();
         let EntityKind::Dimension(dm) = &e.kind else { panic!("not a dimension") };
         assert_eq!(dm.overrides["DIMBLK1"], json!(45));
+    }
+
+    /// The kept data has one record for both spellings: its dictionary goes to the block whose
+    /// objects it links to.
+    #[test]
+    fn a_dictionary_follows_the_spelling_whose_objects_it_names() {
+        use cadcraft_doc::RawTag;
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        for (owner, other, linked) in [("TAG", "tag", "71"), ("tag", "TAG", "72")] {
+            let mut src = Drawing::new_metric();
+            for (h, name) in [(0x71, "TAG"), (0x72, "tag")] {
+                let mut b = Block::new(name);
+                b.entities.push(Entity::new(Handle(h), EntityKind::Circle(cadcraft_doc::Circle { center: Default::default(), radius: 1.0 })));
+                src.blocks.insert(name.into(), Arc::new(b));
+                src.model.push(reference(h + 0x100, name));
+            }
+            let f = Arc::make_mut(&mut src.foreign);
+            f.records.insert(("BLOCK_RECORD".into(), "TAG".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+            let tags = [(5, "60"), (100, "AcDbDictionary"), (3, "NOTE"), (330, linked)];
+            let tags = tags.iter().map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect();
+            f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags });
+            let mut s = Session::new();
+            define_from(&mut s, &src, "Part", false, None).unwrap();
+            let d = s.doc().unwrap();
+            let names: Vec<String> = d.block("Part").unwrap().entities.iter().filter_map(|e| referenced_block(e)).collect();
+            let has = |spelling: &str| {
+                let name = &names[usize::from(spelling == "tag")];
+                d.foreign.records.get(&("BLOCK_RECORD".to_string(), name.to_ascii_uppercase())).is_some_and(|x| x.xdict.is_some())
+            };
+            assert!(has(owner) && !has(other), "{owner}: {names:?}");
+            // Without the block it belongs to, it is nobody's.
+            src.model = Default::default();
+            src.model.push(reference(0x200, other));
+            let mut s = Session::new();
+            define_from(&mut s, &src, "Part", true, None).unwrap();
+            let d = s.doc().unwrap();
+            assert!(d.blocks.contains_key(other) && !d.blocks.contains_key(owner));
+            assert!(d.foreign.records.values().all(|x| x.xdict.is_none()), "{other} has the dictionary of {owner}");
+        }
+    }
+
+    /// The block picked from a library is made once: what its attribute definitions keep has no
+    /// second copy that nothing names.
+    #[test]
+    fn a_picked_block_leaves_no_kept_data_behind() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut src = Drawing::new_metric();
+        let mut b = Block::new("Title");
+        let def: cadcraft_doc::Attrib =
+            serde_json::from_value(json!({ "tag": "DATE", "text": { "insert": [0, 0, 0], "height": 1, "value": "" } })).unwrap();
+        b.entities.push(Entity::new(Handle(0x71), EntityKind::AttDef(def)));
+        src.model = b.entities.clone();
+        src.blocks.insert("Title".into(), Arc::new(b));
+        let f = Arc::make_mut(&mut src.foreign);
+        f.entities.insert(Handle(0x71), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: Vec::new() });
+        let mut s = Session::new();
+        define_from(&mut s, &src, "Title", true, Some("Title")).unwrap();
+        let d = s.doc().unwrap();
+        let def = d.block("Title").unwrap().entities.iter().next().unwrap().handle;
+        assert_eq!(d.foreign.objects.len(), 1);
+        assert_eq!(d.foreign.entities.keys().collect::<Vec<_>>(), [&def]);
+    }
+
+    /// An array names blocks that it does not draw: its source when every item is replaced, and a
+    /// replacement outside its grid, for when it grows.
+    #[test]
+    fn an_array_brings_the_blocks_it_does_not_draw() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray, ReplacedItem};
+        let mut src = Drawing::new_metric();
+        for name in ["Source", "Drawn", "Outside", "Unused"] {
+            src.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        let grid = RectArray { cols: 1, rows: 1, col_spacing: 20.0, row_spacing: 0.0, axis_angle: 0.0, row_elevation: 0.0 };
+        let mut b = Block::new("*U1");
+        b.array = Some(ArrayParams {
+            source: "Source".into(),
+            kind: ArrayKind::Rect(grid),
+            levels: 1,
+            level_spacing: 0.0,
+            replaced: [(0, "Drawn"), (5, "Outside")].map(|(i, block)| ReplacedItem { i, j: 0, level: 0, block: block.into() }).into(),
+            editing: None,
+        });
+        b.entities.push(reference(0x90, "Drawn"));
+        src.blocks.insert("*U1".into(), Arc::new(b));
+        src.model.push(reference(0x100, "*U1"));
+        let mut s = Session::new();
+        define_from(&mut s, &src, "Part", true, None).unwrap();
+        let d = s.doc().unwrap();
+        assert!(["Source", "Drawn", "Outside"].iter().all(|n| d.blocks.contains_key(*n)), "{:?}", d.blocks.keys());
+        assert!(!d.blocks.contains_key("Unused"));
     }
 
     /// Arrowheads are references too: a dimension style that came along and a dimension's override
