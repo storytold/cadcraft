@@ -290,6 +290,43 @@ fn an_empty_selection_at_eattext_keeps_every_block() {
     assert!(s.log.iter().any(|l| l == "4 rows extracted."), "{:?}", s.log);
 }
 
+#[test]
+fn modified_dynamic_block_references_count_under_their_definition() {
+    let mut s = crate::dynamic_block_data::session_with(true);
+    let plain_anon = {
+        let d = s.doc_mut().unwrap();
+        let name = d.anonymous_block_name("*U");
+        let b = cadcraft_doc::Block::new(&name);
+        d.blocks.insert(name.clone(), std::sync::Arc::new(b));
+        name
+    };
+    s.add_entity(EntityKind::Insert(cadcraft_doc::Insert { block: plain_anon, ..Default::default() })).unwrap();
+    let changed = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "Door")).unwrap().handle;
+    let changed_hex = changed.hex();
+    let unchanged =
+        s.execute("insert", &json!({"name": "Door", "at": [10, 0], "attribs": {"NO": "1"}})).unwrap()["handle"].as_str().unwrap().to_string();
+    s.execute("blocks.reference.set", &json!({"handle": changed_hex, "name": "Visibility1", "value": "Closed"})).unwrap();
+    assert!(matches!(&s.doc().unwrap().entity(changed).unwrap().kind, EntityKind::Insert(i) if i.block.starts_with('*')));
+
+    let r = s.execute("dataextraction", &json!({})).unwrap();
+    assert_eq!(r["columns"], json!(["Count", "Name", "NO"]));
+    assert_eq!(r["rows"], json!([[2, "Door", "1"]]));
+
+    let filtered = s.execute("dataextraction", &json!({"blocks": "D*"})).unwrap();
+    assert_eq!(filtered["rows"], json!([[2, "Door", "1"]]));
+
+    let anon = s.execute("dataextraction", &json!({"blocks": "*U*"})).unwrap();
+    assert_eq!(anon["rows"], json!([]));
+
+    let dir = crate::temp_dir::TempDir::new("extract-dyn");
+    let out = s.execute("attout", &json!({"file": dir.path_str("attout.txt"), "blocks": "Door"})).unwrap();
+    let rows = out["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row[0] == "Door" && row[6] == "1"), "{rows:?}");
+    let handles: Vec<&str> = rows.iter().map(|row| row[1].as_str().unwrap()).collect();
+    assert!(handles.contains(&changed_hex.as_str()) && handles.contains(&unchanged.as_str()), "{handles:?}");
+}
+
 /// The tables in model space: whether each has a title row, and its cell texts.
 fn tables(s: &Session) -> Vec<(bool, Vec<Vec<String>>)> {
     s.doc()

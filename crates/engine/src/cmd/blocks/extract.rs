@@ -150,6 +150,20 @@ fn values(ins: &Insert, consts: &[(String, String)], selected: &[String]) -> Vec
     v
 }
 
+/// The block name a reference reports and matches against: a dynamic block reference whose
+/// properties were changed points to an anonymous `*U` block, yet still counts under its dynamic
+/// block's name. Other anonymous blocks are skipped.
+fn extracted_name(d: &Drawing, ins: &Insert) -> Option<String> {
+    if let Some(name) = super::bedit::dynamic_definition(d, &ins.block) {
+        return d.block(&name).filter(|b| !b.anonymous && !b.name.starts_with('*')).map(|b| b.name.clone());
+    }
+    let anonymous = ins.block.starts_with('*') || d.block(&ins.block).is_some_and(|b| b.anonymous);
+    if anonymous {
+        return None;
+    }
+    Some(d.block(&ins.block).map(|b| b.name.clone()).unwrap_or_else(|| ins.block.clone()))
+}
+
 /// Select the output columns before copying any attribute text. A block definition can contain
 /// many large constants that do not survive the table's 190-column limit.
 fn selected_tags(ents: &[std::sync::Arc<cadcraft_doc::Entity>], d: &Drawing, o: &Options) -> Vec<String> {
@@ -163,8 +177,8 @@ fn selected_tags(ents: &[std::sync::Arc<cadcraft_doc::Entity>], d: &Drawing, o: 
     let mut scanned = std::collections::HashSet::new();
     for entity in ents {
         let EntityKind::Insert(ins) = &entity.kind else { continue };
-        let anonymous = ins.block.starts_with('*') || d.block(&ins.block).is_some_and(|b| b.anonymous);
-        if anonymous || !matches(&o.blocks, &ins.block) {
+        let Some(name) = extracted_name(d, ins) else { continue };
+        if !matches(&o.blocks, &name) {
             continue;
         }
         for attribute in &ins.attribs {
@@ -201,11 +215,11 @@ fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
     let mut consts: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for e in &ents {
         let EntityKind::Insert(ins) = &e.kind else { continue };
-        let anonymous = ins.block.starts_with('*') || d.block(&ins.block).is_some_and(|b| b.anonymous);
-        if anonymous || !matches(&o.blocks, &ins.block) {
+        let Some(block) = extracted_name(d, ins) else { continue };
+        if !matches(&o.blocks, &block) {
             continue;
         }
-        let block = d.block(&ins.block).map(|b| b.name.clone()).unwrap_or_else(|| ins.block.clone());
+        let source = d.block(&ins.block).map(|b| b.name.clone()).unwrap_or_else(|| ins.block.clone());
         // Charged from the lengths, before any text is copied.
         let selected_bytes: usize = ins
             .attribs
@@ -214,8 +228,8 @@ fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
             .map(|a| a.text.value.len() + a.tag.len() + VALUE_SLOT)
             .sum();
         // The constants this row copies (those its own attributes do not override), from the lengths.
-        let first_of_block = !const_sizes.contains_key(&block);
-        let consts_sizes = const_sizes.entry(block.clone()).or_insert_with(|| {
+        let first_of_block = !const_sizes.contains_key(&source);
+        let consts_sizes = const_sizes.entry(source.clone()).or_insert_with(|| {
             // As `constants` copies them: the first definition of each tag.
             let mut v: Vec<(String, usize)> = Vec::new();
             for e in d.block(&ins.block).map(|b| b.entities.iter()).into_iter().flatten() {
@@ -241,8 +255,9 @@ fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
         charge(&mut used, selected_bytes.saturating_add(const_bytes), MAX_VALUE_BYTES)?;
         let values = values(
             ins,
-            // Keyed by the resolved definition's exact name: `Part` and `PART` can both exist.
-            consts.entry(block.clone()).or_insert_with(|| d.block(&ins.block).map(|b| constants(b, &selected)).unwrap_or_default()),
+            // Keyed by the active block's exact name: `Part` and `PART` can both exist, and a
+            // modified dynamic reference's `*U` block can differ from its parent definition.
+            consts.entry(source).or_insert_with(|| d.block(&ins.block).map(|b| constants(b, &selected)).unwrap_or_default()),
             &selected,
         );
         out.push(Found {
@@ -250,7 +265,7 @@ fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
             layer: e.common.layer.clone(),
             at: ins.insert.xy(),
             rotation: ins.rotation.to_degrees(),
-            block: block.clone(),
+            block,
             values,
         });
     }
