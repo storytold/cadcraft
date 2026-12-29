@@ -159,9 +159,15 @@ fn entmod_keeps_a_multileaders_block_and_attribute_values() {
     assert_eq!(values(&last_mleader(&s)), expected);
     assert_eq!(last_mleader(&s), before);
     // The list reads as having no block, so turning block content on can't be followed.
-    let code = "(setq e (entget (entlast))) (if (entmod (subst (cons 296 1) (assoc 296 e) e)) 1 0)";
-    assert_eq!(lisp(&mut s, code), json!("0"));
-    assert_eq!(last_mleader(&s), before);
+    let on = "(subst (cons 296 1) (assoc 296 e) e)";
+    // It has no attribute values either: the only 302 opens the leader, and a value added is no
+    // value of the list's.
+    let opener = "(subst (cons 302 \"7\") (assoc 302 e) e)";
+    let added = "(append e (list (cons 302 \"7\")))";
+    for edit in [on, opener, added] {
+        assert_eq!(lisp(&mut s, &format!("(setq e (entget (entlast))) (if (entmod {edit}) 1 0)")), json!("0"), "{edit}");
+        assert_eq!(last_mleader(&s), before, "{edit}");
+    }
 }
 
 /// `entmod` of the list after `edit` has run on it, as 1 (accepted) or 0.
@@ -197,6 +203,12 @@ fn entmod_refuses_a_leader_line_that_is_not_closed() {
 }
 
 #[test]
+fn entmod_refuses_a_leader_line_closed_without_being_opened() {
+    let edit = "(setq e (vl-remove-if (function (lambda (g) (equal g (cons 304 \"LEADER_LINE{\")))) e))";
+    assert_eq!(entmod_of_edited(edit), (json!("0"), true));
+}
+
+#[test]
 fn entmod_refuses_a_leader_opened_inside_another() {
     let edit = "(setq out nil)
         (foreach g e
@@ -209,4 +221,25 @@ fn entmod_refuses_a_leader_opened_inside_another() {
 #[test]
 fn entmod_refuses_a_context_that_is_not_closed() {
     assert_eq!(entmod_of_edited(&without_closer(301)), (json!("0"), true));
+}
+
+#[test]
+fn entmod_refuses_a_missing_context_opener_after_removing_the_last_leader() {
+    let mut s = session();
+    let m = s.execute("mleader", &json!({"points": [[0, 0], [20, 20]], "text": "note"})).unwrap();
+    s.execute("mleaderedit.remove", &json!({"handle": m["handle"], "index": 0})).unwrap();
+    let before = last_mleader(&s);
+    assert!(before.leaders.is_empty());
+    put_back(&mut s);
+    assert_eq!(last_mleader(&s), before);
+    let code = "(setq e (entget (entlast))) (if (entmod (vl-remove (assoc 300 e) e)) 1 0)";
+    assert_eq!((lisp(&mut s, code), last_mleader(&s) == before), (json!("0"), true));
+}
+
+#[test]
+fn entmod_refuses_closing_groups_after_the_context() {
+    for code in [301, 303, 305] {
+        let edit = format!("(setq e (append e (list (cons {code} \"}}\"))))");
+        assert_eq!(entmod_of_edited(&edit), (json!("0"), true), "{code}");
+    }
 }

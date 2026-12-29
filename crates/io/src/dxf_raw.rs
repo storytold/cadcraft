@@ -2234,7 +2234,7 @@ fn extra_for<'a>(
         ("BLOCKS", "ENDBLK") => None,
         // An attribute by its reference and tag (its handle is new).
         ("ENTITIES" | "BLOCKS", "ATTRIB") => f.records.get(&("ATTRIB".to_string(), attribs.get(&rec.start)?.clone())).map(Cow::Borrowed),
-        ("ENTITIES" | "BLOCKS", _) => entity_extra(f, xd, handle(&head(body).handle?)?),
+        ("ENTITIES" | "BLOCKS", _) => entity_extra(f, xd, record_handle(body)?),
         ("TABLES", kind) => {
             let name = up(&val(body, 2).unwrap_or_default());
             // A BLOCK_RECORD's extras are keyed by the source block name, like
@@ -2769,6 +2769,10 @@ fn plan_unknown(
     target_modern: bool,
     renames: BlockRenames,
 ) -> HashMap<usize, Vec<(String, Vec<Tag>)>> {
+    // Without one there is nothing to place, and the search for each block's end is slow (#1077).
+    if !all_entities(d).any(|e| matches!(e.kind, EntityKind::Unknown(_))) {
+        return HashMap::new();
+    }
     let stored = d.foreign.data_store_entities();
     let mut out: HashMap<usize, Vec<(String, Vec<Tag>)>> = HashMap::new();
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);

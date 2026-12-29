@@ -156,16 +156,27 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     super::file::update_room_labels(s)?;
     let state = s.state()?;
     let mut d = state.shown_drawing();
-    if drawing_format && let Some(name) = state.edited_key() {
-        crate::blockedit::copies::for_export(&mut d, name);
+    // A drawing file records the tab that was shown, as a save does. In the Block Editor an export
+    // is of the drawing being edited (the block's objects, in model space), not of the drawing outside
+    // it: it opens on Model, whatever `$TILEMODE` the drawing outside it was read with.
+    if drawing_format {
+        if state.block_editor().is_some() {
+            std::sync::Arc::make_mut(&mut d).header.set_i64("TILEMODE", 1);
+        } else if let Some(tab) = super::file::on_shown_tab(state) {
+            d = std::sync::Arc::new(tab);
+        }
+        if let Some(name) = state.edited_key() {
+            crate::blockedit::copies::for_export(&mut d, name);
+        }
     }
-    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(&d)) } else { None } };
+    let d: &Drawing = &d;
+    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(d)) } else { None } };
     let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
-        (w(&d, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
+        (w(d, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, &d, &file, image).map_err(|e| bad("export", e))?
+        super::file::write_noted(hooks, d, &file, image).map_err(|e| bad("export", e))?
     };
     if true_size && d.header.i64("INSUNITS", 0) == 0 {
         notes.push("The drawing has no insertion unit, so one drawing unit was written as 1 mm. Set the unit with UNITS for another size.".into());
@@ -182,7 +193,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         o.insert("version".into(), json!(v.year()));
     }
     super::file::report_new_folder(s, &mut r, folder);
-    super::file::report_loss(s, &mut r, &d, &file, opts.version);
+    super::file::report_loss(s, &mut r, d, &file, opts.version);
     super::file::report_notes(s, &mut r, notes);
     Ok(r)
 }

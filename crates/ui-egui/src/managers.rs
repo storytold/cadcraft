@@ -17,6 +17,8 @@ use crate::{CadApp, Pick};
 mod battman;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The native Linetype Manager.
+pub(crate) mod linetype;
 /// The Multiline Style Manager (MLSTYLE).
 mod mlstyle;
 /// Named Viewports (View > Viewports > Named Viewports...).
@@ -30,7 +32,7 @@ pub(crate) use textstyle::fonts as installed_fonts;
 /// Open a manager for a typed or menu-invoked command. `None` if `id` has no manager here or the
 /// call carries parameters.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if !params.is_null() && id != "ui.panel.textstyles" {
+    if !params.is_null() && !matches!(id, "ui.panel.textstyles" | "ui.panel.linetypes") {
         return None;
     }
     // Both the command and the Window menu raise the same native panel. Outside a drawing
@@ -49,9 +51,21 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         }
         return Some(crate::docking::command(app, false, &json!({"operation":"open","panel":"textStyles"})));
     }
+    if matches!(id, "linetype" | "lt" | "ltype" | "ui.panel.linetypes") {
+        if app.ui.start_tab || app.opening.busy() || app.session.docs.is_empty() {
+            if !params.is_null() {
+                return Some(Err("Linetype Manager requires an active drawing workspace.".into()));
+            }
+            app.ui.dialog = Some("linetype".into());
+            return Some(Ok(Value::Null));
+        }
+        if app.ui.dialog.as_deref() == Some("linetype") {
+            app.ui.dialog = None;
+        }
+        return Some(crate::docking::command(app, false, &json!({"operation":"open","panel":"linetypes"})));
+    }
     let dialog = match id {
         "battman" => "battman",
-        "linetype" | "lt" | "ltype" => "linetype",
         "ddptype" | "ptype" => "ptype",
         "dimstyle" | "dimstyle.dimension" | "d" | "dst" | "ddim" => "dimstyle",
         "tablestyle" | "ts" => "tablestyle",
@@ -1438,6 +1452,12 @@ fn svg_at_one_note() -> &'static str {
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
 /// asks for a PNG at that resolution instead of the device's output, on the same sheet.
 fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
+    plot_params_for(st, preview_dpi, cadcraft_engine::cmd::plotters::find_device(&st.page.device).as_ref())
+}
+
+/// [`plot_params`] for the page's device as `known` found it (`None`: not available here), so a
+/// caller that also decides by the device (printer or file) decides by the same lookup.
+fn plot_params_for(st: &PlotState, preview_dpi: Option<f64>, known: Option<&cadcraft_doc::PlotterConfig>) -> Value {
     let page = &st.page;
     let mut p = json!({
         "layout": st.target,
@@ -1447,8 +1467,10 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
         "plotTransparency": page.plot_transparency,
     });
     if let Some(o) = p.as_object_mut() {
-        let device = device_label(page) != "None";
-        let output = cadcraft_engine::cmd::plotters::find_device(&page.device).map_or("pdf", |d| d.output.as_str());
+        // Only a device known here is handed on: another program's (`DWG To PDF.pc3`, read from
+        // its drawing) plots on the page's own sheet, as a page without a device does.
+        let device = known.is_some();
+        let output = known.map_or("pdf", |d| d.output.as_str());
         match preview_dpi {
             // The page's own sheet, so a device's paper and printable area show as they plot.
             Some(dpi) => {
@@ -1466,7 +1488,7 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
             // A sheet of the user's own size goes by its size and margins: no paper has its name.
             None => {
                 o.insert("device".into(), json!(if device { page.device.as_str() } else { "None" }));
-                if custom_sheet(page) {
+                if cadcraft_engine::cmd::plotters::custom_paper(known, page) {
                     o.insert("width".into(), json!(page.width_mm));
                     o.insert("height".into(), json!(page.height_mm));
                     o.insert("margins".into(), json!(page.margins_mm));
@@ -1587,18 +1609,36 @@ fn apply_params(d: &cadcraft_doc::Drawing, st: &PlotState) -> Value {
     });
     if let Some(o) = params.as_object_mut() {
         if custom_sheet(page) {
-            // Its device, size and margins: no paper has its name.
-            o.insert("device".into(), json!(device_label(page)));
-            o.insert("width".into(), json!(page.width_mm));
-            o.insert("height".into(), json!(page.height_mm));
+            // Its device, size and margins: no paper has its name. A device unknown here (another
+            // program's `DWG To PDF.pc3`) is left out, so the layout keeps it: `pagesetup` refuses it.
+            let label = device_label(page);
+            let known = label == "None" || cadcraft_engine::cmd::plotters::find_device(&page.device).is_some();
+            if known {
+                o.insert("device".into(), json!(label));
+            }
+            // On that device the layout's own sheet sends no size, which would rename its paper
+            // ("ISO full bleed A3 ...") to `User (...)`.
+            let own = plot_page(d, &st.target);
+            let sheet = |p: &cadcraft_doc::PageSetup| (p.paper.clone(), p.width_mm, p.height_mm);
+            if known || sheet(page) != sheet(&own) {
+                o.insert("width".into(), json!(page.width_mm));
+                o.insert("height".into(), json!(page.height_mm));
+            }
             o.insert("margins".into(), json!(page.margins_mm));
         } else {
             o.insert("paper".into(), json!(page.paper));
+            // The window and the scale are in the units the dialog plots with, the layout's, which
+            // `pagesetup` would otherwise take from the new paper.
+            if page.paper != plot_page(d, &st.target).paper {
+                let mm = cadcraft_render::paper::page_unit_mm(d, page) == 1.0;
+                o.insert("paperUnits".into(), json!(if mm { "mm" } else { "inches" }));
+            }
         }
         layout_area_params(page, o);
-        // The area as the dialog opened with it stays as the page setup stores it.
-        let own = start_page(d, &st.target, false);
-        if page.plot_area == own.plot_area && (page.plot_area != "window" || page.plot_window == own.plot_window) {
+        // The area the page setup stores stays as it is. A stored window without a size is none: the
+        // dialog plots the sheet instead, so that is what is kept.
+        let stored = d.layout(&st.target).map(|l| (l.page.plot_area.to_ascii_lowercase(), l.page.plot_window));
+        if stored.is_some_and(|(area, window)| page.plot_area == area && (area != "window" || page.plot_window == window)) {
             o.remove("plotArea");
             o.remove("window");
         }
@@ -1942,18 +1982,19 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
         // With several ticked, each sheet plots with its own page setup, also the one of a preview.
         let several = st.sheets.len() > 1;
         let sheets = if from_preview { std::slice::from_ref(&st.target) } else { st.sheets.as_slice() };
-        let mut params = match app.session.doc() {
-            _ if several => sheets_params(sheets),
-            Ok(d) if export => export_params(d, &st, None),
-            _ => plot_params(&st, None),
-        };
         let cmd = plot_dialog(export);
         let what = if sheets.len() > 1 { crate::tf!("{n} sheets", n = sheets.len()) } else { st.target.clone() };
         // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
         // printer listed since prints rather than asking for a file, and one gone since (a user
         // plotter of that name, say) asks for one. The file type follows that device too.
         // Several sheets always make a PDF file; Export to PDF names no device, so it does too.
+        // The parameters follow that one lookup: a second could see a printer the first did not.
         let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
+        let mut params = match app.session.doc() {
+            _ if several => sheets_params(sheets),
+            Ok(d) if export => export_params(d, &st, None),
+            _ => plot_params_for(&st, None, found.as_ref()),
+        };
         let printer = !several && found.as_ref().is_some_and(|d| d.system);
         let ext = if several { "pdf" } else { found.as_ref().map_or("pdf", |d| d.output.as_str()) };
         // Also with one sheet left (a plot from the preview): a file name of an image format is
@@ -2182,6 +2223,26 @@ mod plot_dialog_tests {
         assert_eq!(plot_params(&st, None)["plotStyleTable"], json!("None"));
         st.target = "Layout1".into();
         assert!(plot_params(&st, None).get("plotStyleTable").is_none());
+        // Another program's device and paper names (read from its drawing) are not sent: the
+        // page's own sheet is plotted.
+        st.page.device = "DWG To PDF.pc3".into();
+        st.page.paper = "ISO full bleed A3 (420.00 x 297.00 MM)".into();
+        let p = plot_params(&st, None);
+        assert_eq!((p["device"].as_str(), p.get("paper")), (Some("None"), None));
+        assert_eq!(p["width"].as_f64(), Some(st.page.width_mm));
+        // Even when that device's paper name is one known here, the page's saved sheet is
+        // plotted (as the preview shows it), not the standard size of that name.
+        st.page.paper = "A3".into();
+        (st.page.width_mm, st.page.height_mm) = (400.0, 280.0);
+        let p = plot_params(&st, None);
+        assert_eq!((p["device"].as_str(), p.get("paper")), (Some("None"), None));
+        assert_eq!((p["width"].as_f64(), p["height"].as_f64()), (Some(400.0), Some(280.0)));
+        // The parameters follow the lookup they are given, not one of their own: OK decides
+        // printer or file by that same lookup, so the two cannot disagree.
+        let png = cadcraft_engine::cmd::plotters::find_device("CADCraft PNG").unwrap();
+        assert_eq!(plot_params_for(&st, None, Some(&png))["device"].as_str(), Some("DWG To PDF.pc3"));
+        st.page.device = "CADCraft PNG".into();
+        assert_eq!(plot_params_for(&st, None, None)["device"].as_str(), Some("None"));
     }
 
     #[test]
@@ -2429,6 +2490,67 @@ mod plot_dialog_tests {
         }
     }
 
+    /// The dialog plots another paper in the layout's own units, and Apply to Layout keeps them: a
+    /// window and a scale in inches would be millimetres once A4 is stored, 25.4 times smaller.
+    #[test]
+    fn apply_to_layout_keeps_the_units_of_the_window_on_another_paper() {
+        use cadcraft_doc::Space;
+        for (units, unit_mm, paper) in [("inches", 25.4, "A4"), ("mm", 1.0, "ANSI A")] {
+            for explicit in [false, true] {
+                let mut s = Session::new();
+                s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+                s.doc_mut().unwrap().header.set_i64("MEASUREMENT", i64::from(units == "mm"));
+                let own_paper = if units == "mm" { "A4" } else { "ANSI A" };
+                s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": own_paper, "paperUnits": units, "scaleToFit": false })).unwrap();
+                if !explicit {
+                    s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.paper_mm = None;
+                }
+                s.execute("line", &json!({ "points": [[1, 1], [4, 3]] })).unwrap();
+                let d = s.doc().unwrap().clone();
+                let mut st = PlotState { page: start_page(&d, "Layout1", false), ..state("Layout1") };
+                apply_page_change(&mut st.page, "paper", &json!(paper));
+                apply_page_change(&mut st.page, "plotArea", &json!("window"));
+                (st.page.plot_window, st.page.scale_to_fit, st.page.scale) = ([1.0, 1.0, 5.0, 3.0], false, 1.0);
+                let plot = plot_params(&st, None);
+                let mut o = plot.clone();
+                o["layoutArea"] = plot["window"].clone();
+                let space = Space::Paper("Layout1".into());
+                let sent = cadcraft_io::plotter::plot(&d, &space, &o).unwrap();
+                s.execute("pagesetup", &apply_params(&d, &st)).unwrap();
+                let kept = s.doc().unwrap();
+                let page = &kept.layout("Layout1").unwrap().page;
+                assert_eq!(cadcraft_render::paper::page_unit_mm(kept, page), unit_mm, "{units}, explicit {explicit}");
+                assert!(cadcraft_io::plotter::plot(kept, &space, &json!({})).unwrap() == sent, "{units}, explicit {explicit}");
+            }
+        }
+    }
+
+    /// A stored window without a size opens the dialog on the sheet. Apply to Layout keeps that, so
+    /// the layout then plots at its plot offset, as the dialog does.
+    #[test]
+    fn apply_to_layout_replaces_a_stored_window_without_a_size() {
+        use cadcraft_doc::Space;
+        let mut s = Session::new();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        s.execute("line", &json!({ "points": [[1, 1], [4, 3]] })).unwrap();
+        s.execute("pagesetup", &json!({ "layout": "Layout1", "scaleToFit": false, "plotOffset": [4, 9] })).unwrap();
+        {
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            (page.plot_area, page.plot_window) = ("Window".into(), [2.0, 2.0, 2.0, 2.0]);
+        }
+        let d = s.doc().unwrap().clone();
+        let st = PlotState { page: start_page(&d, "Layout1", false), ..state("Layout1") };
+        assert_eq!(st.page.plot_area, "layout");
+        let mut o = plot_params(&st, None);
+        o["layoutArea"] = o["plotArea"].clone();
+        let space = Space::Paper("Layout1".into());
+        let sent = cadcraft_io::plotter::plot(&d, &space, &o).unwrap();
+        s.execute("pagesetup", &apply_params(&d, &st)).unwrap();
+        let kept = s.doc().unwrap();
+        assert_eq!(kept.layout("Layout1").unwrap().page.plot_area, "layout");
+        assert!(cadcraft_io::plotter::plot(kept, &space, &json!({})).unwrap() == sent);
+    }
+
     /// #5351: "Window <" picks a layout's window on its sheet, and Model keeps the one it had.
     #[test]
     fn a_window_picked_on_a_sheet_is_the_layouts() {
@@ -2466,6 +2588,49 @@ mod plot_dialog_tests {
             assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
             assert!(temp::<PlotState>(&ctx, "plot_state").unwrap() == state(target), "{target}, picked in {other}");
         }
+    }
+
+    /// Apply to Layout with another program's device (read from its drawing) on a sheet of the
+    /// user's own size leaves the device out, so `pagesetup` keeps the layout's rather than
+    /// refusing it as an unknown plotter (#3072), and the sheet is still applied.
+    #[test]
+    fn apply_to_layout_leaves_out_an_unknown_device() {
+        let mut st = state("Layout1");
+        st.page.device = "DWG To PDF.pc3".into();
+        apply_page_change(&mut st.page, "size", &json!({ "width": 594.0, "height": 5000.0, "landscape": true }));
+        assert!(custom_sheet(&st.page));
+        let mut s = Session::new();
+        let apply = apply_params(s.doc().unwrap(), &st);
+        assert!(apply.get("device").is_none(), "{apply}");
+        assert_eq!((apply["width"].as_f64(), apply["height"].as_f64()), (Some(594.0), Some(5000.0)));
+        s.execute("pagesetup", &apply).unwrap();
+        let kept = plot_page(s.doc().unwrap(), "Layout1");
+        assert_eq!((kept.width_mm, kept.height_mm), (594.0, 5000.0));
+        // No device at all is still said, so a layout's device can be cleared.
+        st.page.device.clear();
+        assert_eq!(apply_params(s.doc().unwrap(), &st)["device"], json!("None"));
+    }
+
+    /// Apply to Layout with another program's device and paper on the layout, changing only the
+    /// lineweights, keeps both names: no size is sent, so the paper is not renamed `User (...)`.
+    #[test]
+    fn apply_to_layout_keeps_an_unknown_devices_paper_name() {
+        let paper = "ISO full bleed A3 (420.00 x 297.00 MM)";
+        let mut s = Session::new();
+        {
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            (page.device, page.paper, page.width_mm, page.height_mm) = ("DWG To PDF.pc3".into(), paper.into(), 297.0, 420.0);
+        }
+        let mut st = state("Layout1");
+        st.page = plot_page(s.doc().unwrap(), "Layout1");
+        assert!(custom_sheet(&st.page));
+        st.page.lineweights = !st.page.lineweights;
+        let apply = apply_params(s.doc().unwrap(), &st);
+        assert!(apply.get("device").is_none() && apply.get("width").is_none() && apply.get("height").is_none(), "{apply}");
+        s.execute("pagesetup", &apply).unwrap();
+        let kept = plot_page(s.doc().unwrap(), "Layout1");
+        assert_eq!((kept.device.as_str(), kept.paper.as_str(), kept.lineweights), ("DWG To PDF.pc3", paper, st.page.lineweights));
+        assert_eq!((kept.width_mm, kept.height_mm), (297.0, 420.0));
     }
 
     /// One frame of the Plot dialog, open.

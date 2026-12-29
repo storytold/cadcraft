@@ -2,7 +2,7 @@
 //! them. [`update`] runs after every command that changed the drawing (from
 //! `Session::execute` and when an interactive command finishes).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, Entity, EntityKind, Handle, LwPolyline, Space};
@@ -242,6 +242,12 @@ fn follow(d: &mut Drawing, old: &EntityKind, pieces: &[Handle], arcs_only: bool)
 
 /// Give each dimension the attachments `f` returns for it, if any.
 fn relink(d: &mut Drawing, f: impl Fn(&Drawing, &Dimension) -> Option<Vec<DimAssoc>>) {
+    let changes = changed_links(d, f);
+    restore_links(d, changes);
+}
+
+/// The dimensions `f` returns other attachments for, with those attachments.
+fn changed_links(d: &Drawing, f: impl Fn(&Drawing, &Dimension) -> Option<Vec<DimAssoc>>) -> Links {
     let mut changes: Vec<(Handle, Vec<DimAssoc>)> = Vec::new();
     for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
         for e in store.iter() {
@@ -252,27 +258,59 @@ fn relink(d: &mut Drawing, f: impl Fn(&Drawing, &Dimension) -> Option<Vec<DimAss
             }
         }
     }
-    restore_links(d, changes);
+    changes
 }
 
 /// The attachments of dimensions, by dimension.
-pub(crate) type Links = Vec<(Handle, Vec<DimAssoc>)>;
+type Links = Vec<(Handle, Vec<DimAssoc>)>;
 
-/// The attachments of the dimensions on an arc segment of `h`, to put back with
-/// [`restore_links`] when a step of a command is undone.
-pub(crate) fn arc_links(d: &Drawing, h: Handle) -> Links {
+/// What a step of a command did to the attachments of one dimension, for [`undo_links`].
+pub(crate) struct LinkChange {
+    dim: Handle,
+    before: Vec<DimAssoc>,
+    after: Vec<DimAssoc>,
+}
+
+/// The dimensions on an arc segment of one of `hs`, with the attachments they have before a step.
+/// Once the step is made, [`links_left`] keeps what it left them with.
+pub(crate) fn arc_links(d: &Drawing, hs: &HashSet<Handle>) -> Vec<LinkChange> {
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
-    let on_arc = |dm: &Dimension| dm.assoc.iter().any(|a| a.handle == h && segment_of(&a.snap).is_some());
+    let on_arc = |dm: &Dimension| dm.assoc.iter().any(|a| hs.contains(&a.handle) && segment_of(&a.snap).is_some());
     stores
         .flat_map(|store| store.iter())
         .filter_map(|e| match &e.kind {
-            EntityKind::Dimension(dm) if on_arc(dm) => Some((e.handle, dm.assoc.clone())),
+            EntityKind::Dimension(dm) if on_arc(dm) => Some(LinkChange { dim: e.handle, before: dm.assoc.clone(), after: dm.assoc.clone() }),
             _ => None,
         })
         .collect()
 }
 
-pub(crate) fn restore_links(d: &mut Drawing, links: Links) {
+fn attachments(d: &Drawing, h: Handle) -> Option<&Vec<DimAssoc>> {
+    match &d.entity(h)?.kind {
+        EntityKind::Dimension(dm) => Some(&dm.assoc),
+        _ => None,
+    }
+}
+
+/// The step [`arc_links`] was called for is made: keep what it left the dimensions with.
+pub(crate) fn links_left(d: &Drawing, links: &mut [LinkChange]) {
+    for l in links {
+        if let Some(now) = attachments(d, l.dim) {
+            l.after.clone_from(now);
+        }
+    }
+}
+
+/// Undo of a step: give back the attachments it changed. A dimension that a later command gave
+/// other attachments, or none, keeps those. One the step did not change is not written: REFEDIT
+/// refuses a command that writes anything outside its working set.
+pub(crate) fn undo_links(d: &mut Drawing, links: Vec<LinkChange>) {
+    let back = links.into_iter().filter(|l| l.before != l.after && attachments(d, l.dim) == Some(&l.after)).map(|l| (l.dim, l.before)).collect();
+    restore_links(d, back);
+}
+
+/// Put `links` on their dimensions.
+fn restore_links(d: &mut Drawing, links: Links) {
     for (dh, assoc) in links {
         let _ = d.modify_entity(dh, |e| {
             if let EntityKind::Dimension(dm) = &mut e.kind {
@@ -318,6 +356,33 @@ fn polyline(d: &Drawing, h: Handle) -> Option<&LwPolyline> {
         EntityKind::LwPolyline(p) => Some(p),
         _ => None,
     }
+}
+
+/// JOIN, PEDIT Join and FILLET or CHAMFER of two objects put the polylines `was` into the polyline
+/// `to`: move the attachments on their arc segments to what is left of each arc there. An
+/// attachment whose arc is gone is released, and so is one from another polyline than `to` whose
+/// arc lies there more than once: which of them is its own can't be told. A dimension outside the
+/// working set of a block edited in place is left alone, so that it doesn't keep the objects from
+/// being joined. A command that may go on to change the vertices of `to`, or cuts it, moves the
+/// attachments `to` had before with [`follow_arcs`] instead: left alone, they could name another
+/// arc.
+pub(crate) fn follow_join(d: &mut Drawing, was: &HashMap<Handle, LwPolyline>, to: Handle) {
+    let mut links = changed_links(d, |d, dm| {
+        let joined = polyline(d, to)?;
+        let arrow = arrow_angle(&dm.assoc);
+        let moved = |a: &DimAssoc| {
+            let Some((segment, p)) = segment_of(&a.snap).zip(was.get(&a.handle)) else { return Some(a.clone()) };
+            let arc = segment_arc(p, segment)?;
+            if a.handle != to && arc_segments(joined).filter(|(_, other)| same_arc(other, &arc)).nth(1).is_some() {
+                return None;
+            }
+            let (_, at) = find_segment(joined, &arc, arrow)?;
+            Some(DimAssoc { handle: to, snap: on_segment(&a.snap, at), ..a.clone() })
+        };
+        dm.assoc.iter().any(|a| was.contains_key(&a.handle)).then(|| dm.assoc.iter().filter_map(moved).collect())
+    });
+    links.retain(|(dh, _)| !crate::cmd::blocks::refedit::locked(d, *dh));
+    restore_links(d, links);
 }
 
 /// The piece attachment `a` moves to when its object became `pieces` (see [`follow_pieces`]).
