@@ -380,6 +380,9 @@ impl LinkM {
 }
 
 impl Interactive for LinkM {
+    fn holds_object(&self) -> bool {
+        !matches!(self.stage, Stage::Select)
+    }
     fn name(&self) -> &'static str {
         "HYPERLINK"
     }

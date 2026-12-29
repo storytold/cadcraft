@@ -80,6 +80,19 @@ fn a_link_and_other_data_are_counted_together() {
     assert!(change(json!({ "xdata": { "LAST": [[1000, "x"]] }, "hyperlink": url })).is_err());
 }
 
+/// The answers are for the objects of the space they were chosen in: when a script shows another
+/// one meanwhile, the command ends.
+#[test]
+fn another_space_shown_meanwhile_ends_the_prompts() {
+    let (mut s, h) = lines(1);
+    s.execute("select", &json!({ "handles": h })).unwrap();
+    s.start("hyperlink").unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let _ = s.cmdline("https://example.com");
+    assert!(s.running.is_none());
+    assert_eq!(link(&s, &h[0]), None);
+}
+
 /// A call that changes nothing, one that only asks and a refused one leave no undo step.
 #[test]
 fn nothing_changed_is_no_undo_step() {
