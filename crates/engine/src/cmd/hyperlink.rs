@@ -17,21 +17,27 @@ const NAME: &str = "hyperlink";
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new(NAME, "Hyperlink", run)
-            .menu(&["Insert", "Hyperlink"])
-            .alias(&["-hyperlink"])
-            .key("Cmd+K")
-            .params(
-                "{handles? (default the selection), url?: the address of a page or a file, or \"#\" and a place in this drawing (a layout or a named view), \
-                 location?: the place in the target, description?: the text shown for the link, remove?: true} → {changed, ignored, locked, message?}: \
-                 what is not given stays as it is, null or \"\" clears it, and an object without a link takes only a call that gives an address or a place \
-                 (`ignored` counts the objects that stay as they are). \
-                 With none of these, → {count, links: [{handle, url, description, location}]}: the links of the objects, or, with nothing selected, \
-                 of every object in the current space",
-            )
-            .interactive(|_| Ok(Box::<LinkM>::default())),
+            CommandSpec::new(NAME, "Hyperlink", run)
+                .menu(&["Insert", "Hyperlink"])
+                .alias(&["-hyperlink"])
+                .key("Cmd+K")
+                .params(
+                    "{handles? (default the selection), url?: the address of a page or a file, or \"#\" and a place in this drawing (a layout or a named view), \
+                     location?: the place in the target, description?: the text shown for the link, remove?: true} → {changed, ignored, locked, message?}: \
+                     what is not given stays as it is, null or \"\" clears it, and an object without a link takes only a call that gives an address or a place \
+                     (`ignored` counts the objects that stay as they are). \
+                     With none of these, → {count, links: [{handle, url, description, location}]}: the links of the objects, or, with nothing selected, \
+                     of every object in the current space",
+                )
+                .interactive(|_| Ok(Box::<LinkM>::default()))
+            .report_only_if(only_lists),
         open::spec(),
-    ]
+        ]
+}
+
+/// Whether the call `p` changes no link: it lists those there are.
+fn only_lists(p: &Value) -> bool {
+    LinkEdit::from_keys(p).is_ok_and(|edit| edit.is_empty()) && !matches!(p.get("remove"), Some(Value::Bool(true)))
 }
 
 /// A new address of a link.
@@ -51,6 +57,9 @@ pub(super) struct LinkEdit {
     address: Option<Address>,
     location: Option<String>,
     description: Option<String>,
+    /// `location` is for the links to a page or a file only: one to a place in the drawing is
+    /// nothing but its place, and keeps it.
+    location_away: bool,
 }
 
 /// `text` without the spaces around it, checked.
@@ -62,29 +71,34 @@ fn checked(text: &str) -> std::result::Result<String, String> {
 
 impl Address {
     fn parse(text: &str) -> std::result::Result<Address, String> {
+        // The # is no part of the text that is stored.
+        if let Some(place) = text.trim().strip_prefix('#') {
+            let place = checked(place)?;
+            return if place.is_empty() {
+                Err("a place in this drawing is a # and the name of a layout or a view".into())
+            } else {
+                Ok(Address::Here(place))
+            };
+        }
         let text = checked(text)?;
-        Ok(match text.strip_prefix('#').map(str::trim) {
-            Some("") => return Err("a place in this drawing is a # and the name of a layout or a view".into()),
-            Some(place) => Address::Here(place.to_string()),
-            None if text.is_empty() => Address::None,
-            None => Address::Url(text),
-        })
+        Ok(if text.is_empty() { Address::None } else { Address::Url(text) })
     }
 }
 
 impl LinkEdit {
-    const REMOVE: LinkEdit = LinkEdit { address: Some(Address::None), location: None, description: None };
+    const REMOVE: LinkEdit = LinkEdit { address: Some(Address::None), location: None, description: None, location_away: false };
 
     /// The keys `url`, `location` and `description` of `p`.
     fn from_keys(p: &Value) -> std::result::Result<LinkEdit, String> {
         let text = |key: &str| match p.get(key) {
             None => Ok(None),
             Some(Value::Null) => Ok(Some(String::new())),
-            Some(Value::String(t)) => checked(t).map(Some),
+            Some(Value::String(t)) => Ok(Some(t.clone())),
             Some(_) => Err(format!("`{key}` must be a text or null")),
         };
+        let stored = |key: &str| text(key)?.map(|t| checked(&t)).transpose();
         let address = text("url")?.map(|t| Address::parse(&t)).transpose()?;
-        let edit = LinkEdit { address, location: text("location")?, description: text("description")? };
+        let edit = LinkEdit { address, location: stored("location")?, description: stored("description")?, location_away: false };
         if matches!(edit.address, Some(Address::Here(_))) && edit.location.as_ref().is_some_and(|l| !l.is_empty()) {
             return Err("give a place in this drawing once: after the # of `url`, or as `location`".into());
         }
@@ -125,7 +139,7 @@ impl LinkEdit {
             Some(Address::Here(place)) => (link.url, link.location) = (String::new(), place.clone()),
             Some(Address::None) => (link.url, link.location) = Default::default(),
         }
-        if let Some(l) = &self.location {
+        if let Some(l) = self.location.as_ref().filter(|_| !(self.location_away && link.url.is_empty())) {
             link.location.clone_from(l);
         }
         if let Some(t) = &self.description {
@@ -270,6 +284,8 @@ struct LinkM {
     stage: Stage,
     hs: Vec<Handle>,
     linked: bool,
+    /// Some of the links lead to a page or a file.
+    away: bool,
     address: Shared,
     location: Shared,
     description: Shared,
@@ -289,10 +305,10 @@ impl LinkM {
         let d: &Drawing = s.doc()?;
         let links: Vec<Option<Hyperlink>> = free.iter().map(|h| d.entity(*h).and_then(|e| e.common.hyperlink())).collect();
         self.linked = links.iter().any(Option::is_some);
+        self.away = links.iter().flatten().any(|l| !l.url.is_empty());
         self.address = Shared::of(links.iter().map(|l| l.as_ref().map(Hyperlink::address).unwrap_or_default()));
         // The place in the drawing itself is a part of the address.
-        let place = |l: &Hyperlink| if l.url.is_empty() { String::new() } else { l.location.clone() };
-        self.location = Shared::of(links.iter().flatten().map(place));
+        self.location = Shared::of(links.iter().flatten().filter(|l| !l.url.is_empty()).map(|l| l.location.clone()));
         self.description = Shared::of(links.iter().flatten().map(|l| l.description.clone()));
         self.hs = free;
         self.stage = Stage::Address;
@@ -319,7 +335,7 @@ impl LinkM {
     fn leads_away(&self) -> bool {
         match &self.edit.address {
             Some(a) => matches!(a, Address::Url(_)),
-            None => !matches!(&self.address, Shared::All(a) if a.starts_with('#')),
+            None => self.away,
         }
     }
 
@@ -354,6 +370,7 @@ impl LinkM {
                     return self.finish(s, &self.edit);
                 }
                 self.edit.location = new;
+                self.edit.location_away = true;
                 self.stage = Stage::Text;
             }
         }
