@@ -1,6 +1,7 @@
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{Drawing, EntityKind, MText};
 use cadcraft_geom::Vec3;
 
+use super::mirror_attribs::{justified_left, keep_readable, turned_over_by};
 use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, erase_kept, f64_req, json, point_param, point_req, targets};
 
 // ---------------- core operations ----------------
@@ -20,8 +21,10 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
+    let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
     edit_entities(s, hs, copy, &pairs, |e| {
-        e.kind.transform(m);
+        // Of the callers, only grip MIRROR reflects.
+        transform_reading_forward(&mut e.kind, m, sizes.get(&e.handle));
         e.common.transform_moves(m);
     })
 }
@@ -152,13 +155,13 @@ pub(crate) fn coupled_count(s: &Session, hs: &[Handle]) -> usize {
 /// MIRROR's default hatch policy retains the fill direction while reflecting its boundary.
 /// Keep this in the command layer: a reflection of an entire inserted block still transforms
 /// all of its contents, rather than applying the policy for individually selected hatches.
-pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
+pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3, size: Option<&MirrorSize>) {
     // The file-defined line families are part of the hatch's fill direction too, so keep them.
     let retained = match k {
         EntityKind::Hatch(h) => Some((h.angle, h.gradient.as_ref().map(|g| g.angle), std::mem::take(&mut h.pattern_lines))),
         _ => None,
     };
-    k.transform(m);
+    transform_reading_forward(k, m, size);
     if let (EntityKind::Hatch(h), Some((angle, gradient_angle, pattern_lines))) = (k, retained) {
         h.angle = angle;
         h.pattern_lines = pattern_lines;
@@ -166,6 +169,119 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
             g.angle = angle;
         }
     }
+}
+
+/// `k` moved by `m` as MIRROR and grip MIRROR move an object: MTEXT has no backwards or
+/// upside-down flags, so a reflection keeps its angle and it reads forward like a TEXT (#1169).
+/// A reflected block reference is another matter: its contents turn with it (EXPLODE), so this
+/// belongs to the commands and not to `EntityKind::transform`. The reference's own attributes stay
+/// readable where that puts them (#4395). `size` is what [`mirror_size`] measured of `k`.
+pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, size: Option<&MirrorSize>) {
+    if !m.is_mirroring() {
+        return k.transform(m);
+    }
+    match k {
+        EntityKind::MText(t) => {
+            let angle = t.rotation;
+            k.transform(m);
+            if let EntityKind::MText(t) = k {
+                t.rotation = angle;
+                let span = if let Some(MirrorSize::Columns(w)) = size { Some(*w) } else { None };
+                keep_mirrored_mtext_box(t, m, span);
+            }
+        }
+        EntityKind::Insert(i) if !i.attribs.is_empty() => {
+            let was = i.attribs.clone();
+            k.transform(m);
+            if let (EntityKind::Insert(i), Some(MirrorSize::Attribs(sizes))) = (k, size) {
+                for ((a, was), (by, justified_left)) in i.attribs.iter_mut().zip(&was).zip(sizes) {
+                    keep_readable(a, was, m, *by, *justified_left);
+                }
+            }
+        }
+        _ => k.transform(m),
+    }
+}
+
+/// What a reflection has to know of an object's text as it is laid out.
+pub(crate) enum MirrorSize {
+    /// The width of an MTEXT's columns ([`mtext_span`]), for [`keep_mirrored_mtext_box`].
+    Columns(f64),
+    /// [`turned_over_by`] and [`justified_left`] of each attribute of a block reference.
+    Attribs(Vec<(f64, bool)>),
+}
+
+/// The [`MirrorSize`] of `k`, for the reflection `m` to be given to [`transform_reading_forward`];
+/// `None` for other objects and other transforms, which lay nothing out.
+pub(crate) fn mirror_size(d: &Drawing, k: &EntityKind, m: &Mat3) -> Option<MirrorSize> {
+    match k {
+        _ if !m.is_mirroring() => None,
+        EntityKind::MText(_) => mtext_span(d, k).map(MirrorSize::Columns),
+        EntityKind::Insert(i) if !i.attribs.is_empty() => {
+            Some(MirrorSize::Attribs(i.attribs.iter().map(|a| (turned_over_by(d, &a.text), justified_left(d, a))).collect()))
+        }
+        _ => None,
+    }
+}
+
+/// The width an MTEXT with columns spans, as it is laid out: dynamic columns make as many columns
+/// as the text needs, which the column count does not know. `None` for other objects and for an
+/// MTEXT without columns, which spans its defined width.
+fn mtext_span(d: &Drawing, k: &EntityKind) -> Option<f64> {
+    let EntityKind::MText(t) = k else { return None };
+    let columns = t.columns.as_ref()?;
+    // The width does not depend on the angle, so lay the text out unturned: its column boxes are
+    // then axis-aligned.
+    let unturned = MText { rotation: 0.0, ..t.clone() };
+    let (lo, hi) = cadcraft_render::layout_mtext_entity(d, &unturned)
+        .column_bounds
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), b| (lo.min(b.min.x), hi.max(b.max.x)));
+    Some(if lo <= hi { hi - lo } else { columns.total_width(t.width) })
+}
+
+/// The [`mirror_size`] of each object among `hs`, and of the partners `pairs` couples to them
+/// (a viewport's boundary, which a malformed file may make a block reference), that a reflection `m`
+/// moves, by handle. Read before an edit takes the drawing for writing, for the edit's closure to
+/// look up.
+fn mirror_sizes(d: &Drawing, hs: &[Handle], pairs: &[(Handle, Handle)], m: &Mat3) -> std::collections::HashMap<Handle, MirrorSize> {
+    if !m.is_mirroring() {
+        return std::collections::HashMap::new();
+    }
+    let partners = pairs.iter().flat_map(|(vp, clip)| [*vp, *clip]);
+    hs.iter().copied().chain(partners).filter_map(|h| Some((h, mirror_size(d, &d.entity(h)?.kind, m)?))).collect()
+}
+
+/// After MIRROR's matrix `m` moved `t` and its angle was kept: when the mirror line crosses the
+/// text's direction at right angles (a vertical line for horizontal text), move the insertion point
+/// across the width of its columns (`span`, else the defined width), so the copy fills the box its
+/// mirror image would. A left-attached copy then ends where the mirror image ends instead of running
+/// back over the mirror line; the attachment stays.
+///
+/// The shift is `(dir - m·dir) / 2`, which is `dir`'s component along the mirror line's normal times
+/// that normal. A reflection negates a vector along its normal, so mirroring the same line again
+/// negates the shift and gives the insertion point back exactly, at any admitted angle. Along `dir`
+/// itself the shift would not cancel: it would drift by the width times the angle off perpendicular.
+///
+/// A line along the text or at any other angle keeps the mirrored insertion point, and so does an
+/// MTEXT without a defined width: only the font can measure that width.
+fn keep_mirrored_mtext_box(t: &mut MText, m: &Mat3, span: Option<f64>) {
+    if !(t.width.is_finite() && t.width > 0.0) {
+        return;
+    }
+    let dir = Vec2::from_angle(t.rotation);
+    let mirrored = m.apply_vec(dir);
+    if mirrored.normalized().dot(dir) > -1.0 + 1e-9 {
+        return;
+    }
+    let width = span.unwrap_or_else(|| t.columns.as_ref().map_or(t.width, |c| c.total_width(t.width)));
+    // Attachment 1-9 runs left, centre, right along each row: the copy's insertion point moves by
+    // a whole width for a left or right attachment and stays for a centred one.
+    let column = f64::from((t.attach.clamp(1, 9) - 1) % 3);
+    let across = (dir - mirrored) * 0.5;
+    let shift = across * (width * (column - 1.0));
+    t.insert.x += shift.x;
+    t.insert.y += shift.y;
 }
 
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.
@@ -177,7 +293,8 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m))
+    let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
+    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m, sizes.get(&e.handle)))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -192,7 +309,10 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     edit_entities(s, hs, copy, &pairs, |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
-        e.kind.scale_heights(base.z, f);
+        // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
+        // height's negative, so the base point's height is negated too.
+        let down = e.common.extrusion.z < 0.0 && matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
+        e.kind.scale_heights(if down { -base.z } else { base.z }, f);
         e.common.thickness *= f;
         if let Some(d) = &originals {
             crate::assoc::refresh_copy(e, d);
@@ -286,37 +406,59 @@ pub(super) fn edit_entities(
     if !any {
         return Ok(Vec::new());
     }
-    let d = s.doc_mut()?;
-    let mut out = Vec::new();
-    let mut copies = Vec::new();
-    for h in hs {
-        let Some(sp) = d.space_of(*h) else { continue };
-        if d.entity(*h).is_some_and(|e| !e.kind.transforms()) {
-            continue;
-        }
-        if copy {
-            let Some(e) = d.entity(*h).map(|e| (**e).clone()) else { continue };
-            let nh = d.new_handle();
+    // The copies are made and checked before any is added: a copy with infinite or undefined
+    // numbers (a scaled length, a measurement with DIMLFAC applied) is refused with the drawing
+    // untouched, instead of being seen in it until the command ends. The edit runs while the
+    // copy still has its original's handle.
+    let mut candidates: Vec<(Handle, cadcraft_doc::Space, Entity)> = Vec::new();
+    if copy {
+        let d = s.doc()?;
+        let mut cache = cadcraft_doc::BlockBoundsCache::default();
+        for h in hs {
+            let Some(sp) = d.space_of(*h) else { continue };
+            let Some(e) = d.entity(*h).filter(|e| e.kind.transforms()).map(|e| (**e).clone()) else { continue };
             let mut ne = e;
             crate::cmd::blocks::roomtag::cut(&mut ne);
             edit(&mut ne);
-            ne.handle = nh;
-            if let Some(st) = d.space_mut(&sp) {
-                st.push(ne);
-                out.push(nh);
-                copies.push((*h, nh));
+            if !crate::finite::entity_is_finite(d, &ne, &mut cache) {
+                return Err(crate::EngineError::Other(crate::finite::too_large(*h)));
             }
-        } else {
-            let locked = d.entity(*h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
-            if locked {
-                continue;
-            }
-            d.modify_entity(*h, &edit)?;
-            out.push(*h);
+            candidates.push((*h, sp, ne));
         }
+    }
+    let d = s.doc_mut()?;
+    let had = d.groups.len();
+    let mut out = Vec::new();
+    let mut copies = Vec::new();
+    for (h, sp, mut ne) in candidates {
+        let nh = d.new_handle();
+        ne.handle = nh;
+        if let Some(st) = d.space_mut(&sp) {
+            st.push(ne);
+            out.push(nh);
+            copies.push((h, nh));
+        }
+    }
+    for h in hs.iter().filter(|_| !copy) {
+        if d.space_of(*h).is_none() || d.entity(*h).is_some_and(|e| !e.kind.transforms()) {
+            continue;
+        }
+        let locked = d.entity(*h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
+        if locked {
+            continue;
+        }
+        d.modify_entity(*h, &edit)?;
+        out.push(*h);
     }
     if copy && !copies.is_empty() {
         let map: std::collections::HashMap<Handle, Handle> = copies.iter().copied().collect();
+        // A hatch copied together with its boundary follows the copied boundary.
+        for (_, h) in &copies {
+            let Some(EntityKind::Hatch(mut x)) = d.entity(*h).map(|e| e.kind.clone()) else { continue };
+            if crate::cmd::hatch::remap_copied_sources(&mut x, &map) {
+                d.modify_entity(*h, |e| e.kind = EntityKind::Hatch(x))?;
+            }
+        }
         for (vp, clip) in pairs {
             if let (Some(&new_vp), Some(&new_clip)) = (map.get(vp), map.get(clip)) {
                 d.modify_entity(new_vp, |e| {
@@ -330,6 +472,7 @@ pub(super) fn edit_entities(
         crate::cmd::blocks::roomtag::relink(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
+        crate::cmd::groups::tell_added(s, had);
     }
     Ok(out)
 }

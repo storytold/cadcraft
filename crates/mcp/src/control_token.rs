@@ -11,7 +11,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 /// Length of the token in bytes (256 bits), rendered as lowercase hex.
@@ -49,7 +49,7 @@ pub fn valid_nonce(nonce: &str) -> bool {
 /// HMAC-SHA-256 of the proof label and `nonce`, keyed with the session token (HMAC takes keys of
 /// any length, so it is always `Some`).
 fn proof_mac(token: &str, nonce: &str) -> Option<Hmac<Sha256>> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(token.as_bytes()).ok()?;
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(token.as_bytes()).ok()?;
     mac.update(PROOF_LABEL);
     mac.update(nonce.as_bytes());
     Some(mac)
@@ -234,6 +234,19 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The proof's bytes, for a fixed token and nonce: HMAC-SHA-256 keyed with the token over the
+    /// proof label and the nonce. The expected value was computed apart from this crate, with
+    /// Python's `hmac` and `hashlib` modules, so a change of the HMAC or SHA-2 crate that changes
+    /// the answer fails here (a client and an app built with different versions must agree).
+    #[test]
+    fn a_server_proof_is_hmac_sha256_of_the_label_and_nonce() {
+        let token = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        let nonce = "00112233445566778899aabbccddeeff";
+        let expected = "125c388df33f0f9adb9158f2199c23d4b0ee6e2f551e98a1a94b86ddccb23c77";
+        assert_eq!(server_proof(token, nonce), expected);
+        assert!(verify_server_proof(token, nonce, expected));
+    }
 
     /// A proof checks out only for the token and nonce it was made with, and is neither the token
     /// nor readable as one.

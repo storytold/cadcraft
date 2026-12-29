@@ -100,8 +100,27 @@ impl Unknown {
     /// block, so CADCraft draws it from there too, and saving keeps it (#3438, #1161). `None`
     /// for other records.
     pub fn dimension_block(&self) -> Option<&str> {
+        self.dimension_block_tag().map(|i| self.tags[i].value.trim())
+    }
+
+    /// Give the block of a dimension CADCraft keeps as read ([`Unknown::dimension_block`]) its new
+    /// name `name`, also in the reference to it that draws the dimension.
+    pub fn set_dimension_block(&mut self, name: &str) {
+        let Some(i) = self.dimension_block_tag() else { return };
+        let old = std::mem::replace(&mut self.tags[i].value, name.to_string());
+        for g in &mut self.graphics {
+            if let EntityKind::Insert(r) = &mut g.kind
+                && r.block.eq_ignore_ascii_case(old.trim())
+            {
+                r.block = name.to_string();
+            }
+        }
+    }
+
+    fn dimension_block_tag(&self) -> Option<usize> {
         let m = self.tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbDimension")?;
-        self.tags[m + 1..].iter().take_while(|t| t.code != 100).find(|t| t.code == 2).map(|t| t.value.trim()).filter(|n| !n.is_empty())
+        let part = self.tags.iter().enumerate().skip(m + 1).take_while(|(_, t)| t.code != 100);
+        part.into_iter().find(|(_, t)| t.code == 2).filter(|(_, t)| !t.value.trim().is_empty()).map(|(i, _)| i)
     }
 
     /// Where the proxy graphics size group (92, or 160 in newer files) is, and the size it gives

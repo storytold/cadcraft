@@ -7,7 +7,7 @@
 //! - `cmdline.key {key}`: Enter / Escape at the command line
 //! - `cmdline.state`: current prompt, keywords, history tail
 //! - `engine.commands`: every command with menu path, aliases, params and enablement
-//! - `drawing.inspect {entities?, limit?}`: drawing summary and entities (verifies agent work)
+//! - `drawing.inspect {entities?, layers?, …, limit?}`: drawing summary; entities and full lists opt-in (verifies agent work)
 //! - `ui.inspect`: UI state, canvas rect, view, performance
 //! - `ui.elements {label?, role?, focused?}`: observed visible controls and actual egui focus
 //! - `ui.menu.list`: the menu tree; `ui.menu.invoke {command}`: like choosing a menu item
@@ -224,7 +224,11 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("cmdline.state", "", "Current prompt, keywords, accepted input kinds and history tail."),
     ("engine.execute", "{command, params}", "Run any command with JSON parameters. Never opens a dialog."),
     ("engine.commands", "", "Every command: id, label, menu path, shortcut, aliases, params doc, enabled."),
-    ("drawing.inspect", "{entities?, limit?}", "Drawing summary and entities with handles and geometry."),
+    (
+        "drawing.inspect",
+        "{entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}",
+        "Drawing summary; entities and each full list only when asked.",
+    ),
     ("ui.inspect", "", "UI state, canvas rect, view, cursor and snap, performance, keyboard focus."),
     ("ui.elements", "{label?, role?, focused?}", "Observed visible controls with their egui id, rectangle, state and focus."),
     ("ui.menu.list", "", "The menu tree."),
@@ -314,6 +318,8 @@ fn agents_json(_: &CadApp) -> Value {
     Value::Null
 }
 
+/// The key a `ui.key` request names: egui's own key names, plus the common aliases (`return`,
+/// `esc`, …).
 fn key_from(name: &str) -> Option<egui::Key> {
     egui::Key::from_name(name).or(match name.to_ascii_lowercase().as_str() {
         "enter" | "return" => Some(egui::Key::Enter),
@@ -326,8 +332,13 @@ fn key_from(name: &str) -> Option<egui::Key> {
     })
 }
 
+/// Run one control-channel request against the app and its frame: the `ui.*`, `app.*`, `cmdline.*`
+/// and `engine.*` methods listed in `METHODS`.
 pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+    // An open that fails for an agent queues no alert: the window may be unattended.
+    app.opening.unattended = true;
     let out = handle_request(app, ctx, req);
+    app.opening.unattended = false;
     // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR): apply it before
     // the next request, so a later query or `ui.set` sees the bars as they are now.
     app.sync_bars();
@@ -353,7 +364,12 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         "cmdline.input" => {
             let text = s("text").unwrap_or("");
             let before = app.session.log_mark();
-            let error = app.cmdline(text);
+            // A value the frames are still working out answers its own prompt first: what that
+            // command says to it is not about this line.
+            app.session.lisp_settle_answer();
+            app.session.take_refusal();
+            // A running command that refused the input has echoed why, and keeps asking.
+            let error = app.cmdline(text).or_else(|| app.session.take_refusal());
             let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
@@ -379,14 +395,19 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                 "escape" | "esc" => {
                     app.paste.cancel();
                     app.session.cancel();
+                    // Escape is never refused: this is about a script a LISP `*error*` ran.
+                    app.session.take_refusal();
                     None
                 }
-                // As pressing Enter in the command line: a refused Enter is echoed to the history.
-                _ => app.session.input(Input::Enter).err().map(|e| e.to_string()),
+                // As pressing Enter in the empty command line: repeats a command with its window, and a refused Enter is
+                // echoed to the history.
+                _ => {
+                    app.session.lisp_settle_answer();
+                    app.session.take_refusal();
+                    app.cmdline("")
+                }
             };
-            if let Some(e) = &error {
-                app.session.echo(e.clone());
-            }
+            let error = error.or_else(|| app.session.take_refusal());
             let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
@@ -497,26 +518,13 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             app.synthetic.push(egui::Event::Text(s("text").unwrap_or("").to_string()));
             ok(Value::Null)
         }
-        "ui.set" => {
-            let mut cur = serde_json::to_value(&app.ui).unwrap_or(json!({}));
-            if let (Some(o), Some(src)) = (cur.as_object_mut(), p.as_object()) {
-                for (k, v) in src {
-                    o.insert(k.clone(), v.clone());
-                }
-            }
-            match serde_json::from_value::<crate::UiState>(cur) {
-                Ok(mut u) => {
-                    // Shortcuts are checked as the preferences check them.
-                    u.shortcuts = crate::keys::from_prefs(&json!(u.shortcuts));
-                    if let Err(error) = crate::docking::validate(&u.docking) {
-                        return err(error);
-                    }
-                    app.ui = u;
-                    ok(serde_json::to_value(&app.ui).unwrap_or_default())
-                }
+        "ui.set" => match p.as_object() {
+            Some(src) => match app.set_ui_state(src) {
+                Ok(()) => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
                 Err(e) => err(e),
-            }
-        }
+            },
+            None => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
+        },
         "ui.resize" => {
             let (Some(w), Some(h)) = (f("width"), f("height")) else { return err("missing width/height") };
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32, h as f32)));

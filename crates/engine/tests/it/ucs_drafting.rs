@@ -222,6 +222,67 @@ fn dimlinear_horizontal_and_vertical_follow_the_ucs() {
     assert!(ang_eq(last_dim_rotation(&s), 90.0 * DEG));
 }
 
+/// The value of the last ordinate dimension, as drawn.
+fn last_ordinate_value(s: &Session) -> String {
+    let d = s.doc().unwrap();
+    match d.model.iter().filter_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm) } else { None }).last() {
+        Some(dm) if matches!(dm.kind, DimKind::Ordinate { .. }) => cadcraft_engine::render::dimension_in(d, dm).value,
+        other => panic!("not an ordinate dimension: {other:?}"),
+    }
+}
+
+/// DIMORDINATE measures from the current UCS origin (#3848): after the origin moves, the
+/// datum moves with it and the ordinates are the feature's UCS coordinates.
+#[test]
+fn dimordinate_measures_from_the_ucs_origin() {
+    let mut s = session();
+    s.cmdline("dimordinate 30,20 30,40").unwrap();
+    let world = last_ordinate_value(&s);
+    s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+    // Typed points are UCS coordinates: the same typed feature is at (130, 70) in the world.
+    s.cmdline("dimordinate 30,20 30,40").unwrap();
+    assert_eq!(last_ordinate_value(&s), world, "X datum: the feature's UCS X");
+    s.cmdline("dimordinate 30,20 50,20").unwrap();
+    let y = last_ordinate_value(&s);
+    s.execute("ucs", &json!({"option": "world"})).unwrap();
+    s.cmdline("dimordinate 30,20 50,20").unwrap();
+    assert_eq!(y, last_ordinate_value(&s), "Y datum: the feature's UCS Y");
+}
+
+/// In a UCS moved and turned, DIMORDINATE keeps the world datum, as it measures along the world
+/// axes ([`Session::ordinate_datum`]).
+#[test]
+fn dimordinate_keeps_the_world_datum_in_a_turned_ucs() {
+    for deg in [30.0, 90.0] {
+        let mut s = session();
+        s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+        s.execute("ucs", &json!({"option": "z", "angle": deg})).unwrap();
+        for leader in ["30,40", "50,20"] {
+            s.cmdline(&format!("dimordinate 30,20 {leader}")).unwrap();
+            let d = s.doc().unwrap();
+            let Some(EntityKind::Dimension(dm)) = d.model.iter().last().map(|e| &e.kind) else { panic!("no dimension at {deg} degrees") };
+            assert!(dm.defpt.xy().dist(Vec2::ZERO) < 1e-9, "world datum at {deg} degrees: {:?}", dm.defpt);
+        }
+    }
+}
+
+/// A UCS turned 180 degrees still runs along the world axes, so DIMORDINATE measures from its
+/// origin and reads the feature's UCS coordinates.
+#[test]
+fn dimordinate_measures_from_the_origin_of_a_half_turned_ucs() {
+    let mut s = session();
+    s.cmdline("dimordinate 30,20 30,40").unwrap();
+    let x = last_ordinate_value(&s);
+    s.cmdline("dimordinate 30,20 50,20").unwrap();
+    let y = last_ordinate_value(&s);
+    s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+    s.execute("ucs", &json!({"option": "z", "angle": 180})).unwrap();
+    s.cmdline("dimordinate 30,20 30,40").unwrap();
+    assert_eq!(last_ordinate_value(&s), x, "X datum: the feature's UCS X");
+    s.cmdline("dimordinate 30,20 50,20").unwrap();
+    assert_eq!(last_ordinate_value(&s), y, "Y datum: the feature's UCS Y");
+}
+
 /// DIMLINEAR on a selected circle measures its diameter along the dimension line, also when the
 /// UCS is turned and Horizontal runs along world Y.
 #[test]
@@ -275,4 +336,75 @@ fn point_filters_and_ortho_follow_the_ucs() {
     let l = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.clone()) } else { None }).unwrap();
     // UCS (3, 9): the UCS at (5, 5) turned 90° puts it at world (5 - 9, 5 + 3).
     assert!(near(l.b.xy(), -4.0, 8.0), "{l:?}");
+}
+
+/// What `script` draws, the vertices of a polyline or a construction line's point and direction,
+/// in the current UCS.
+fn drawn_in_ucs(s: &mut Session, script: &str) -> Vec<Vec2> {
+    s.script(script).unwrap();
+    assert!(s.running.is_none(), "{script}: {}", s.prompt_text());
+    let ucs = s.input_ucs();
+    let kind = s.doc().unwrap().model.iter().last().expect("something drawn").kind.clone();
+    match kind {
+        EntityKind::LwPolyline(p) => p.vertices.iter().map(|v| ucs.to_ucs(v.p)).collect(),
+        EntityKind::XLine(x) => vec![ucs.to_ucs(x.base.xy()), ucs.to_ucs(x.base.xy() + x.dir.xy())],
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Shapes whose sides are horizontal and vertical are so in the current UCS: the same input
+/// draws the same shape in it as in the World UCS.
+#[test]
+fn shapes_with_level_sides_follow_the_ucs_axes() {
+    for script in [
+        "RECTANG 1,2 6,5\n",
+        "RECTANG 1,2 D 4 2 -9,9\n",
+        "RECTANG 1,2 A 20 L 4\n",
+        "RECTANG CE 1,2 6,5\n",
+        "RECTANG 1,2 R 30 6,9\n",
+        "RECTANG 1,2 R 4,5 6,9\n",
+        "RECTANG 1,2 R P 0,0 4,1 6,9\n",
+        "RECTANG 1,2 R 1,2 6,9\n",
+        "RECTANG 1,2 R P 0,0 0,0 6,9\n",
+        "REVCLOUD R 1,2 60,50\n",
+        "POLYGON 5 1,2 I 3\n",
+        "POLYGON 6 1,2 C 3\n",
+        "XLINE H 1,2 \n",
+        "XLINE V 1,2 \n",
+    ] {
+        let world = drawn_in_ucs(&mut session(), script);
+        let mut s = session();
+        turned(&mut s, 30.0);
+        let drawn = drawn_in_ucs(&mut s, script);
+        assert_eq!(drawn.len(), world.len(), "{script}");
+        assert!(drawn.iter().zip(&world).all(|(a, b)| a.dist(*b) < 1e-9), "{script}: {drawn:?} for {world:?}");
+    }
+}
+
+/// The rubber band shows the rectangle that the next point draws.
+#[test]
+fn the_rectangle_shown_while_drawing_follows_the_ucs_axes() {
+    let mut s = session();
+    turned(&mut s, 30.0);
+    s.cmdline("RECTANG").unwrap();
+    s.cmdline("0,0").unwrap();
+    let corner = s.input_ucs().to_wcs(Vec2::new(4.0, 2.0));
+    let shown: Vec<_> = s.preview(corner).into_iter().map(|e| e.kind).collect();
+    s.cmdline("4,2").unwrap();
+    assert_eq!(shown, vec![s.doc().unwrap().model.iter().last().unwrap().kind.clone()]);
+}
+
+/// RECTANG keeps its rotation from the X axis of the UCS it is used in, not a world direction.
+#[test]
+fn the_rotation_rectang_remembers_follows_the_ucs() {
+    let mut s = session();
+    turned(&mut s, 30.0);
+    // Along the X axis is no rotation: no mode is left on.
+    s.script("RECTANG 1,2 R P 0,0 5,0 6,9\nRECTANG 1,2 6,5\n").unwrap();
+    assert!(!s.log.iter().any(|l| l.contains("rectangle modes")), "{:?}", s.log);
+    s.script("RECTANG 1,2 R 20 6,9\n").unwrap();
+    let drawn = drawn_in_ucs(&mut s, "RECTANG 1,2 6,9\n");
+    turned(&mut s, 45.0);
+    let later = drawn_in_ucs(&mut s, "RECTANG 1,2 6,9\n");
+    assert!(drawn.iter().zip(&later).all(|(a, b)| a.dist(*b) < 1e-9), "{later:?} for {drawn:?}");
 }

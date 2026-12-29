@@ -18,9 +18,122 @@ pub fn dimension_in(d: &Drawing, dm: &cadcraft_doc::Dimension) -> DimGeometry {
 /// Geometry of a dimension in a drawing, in paper space (`paper`) or model space: a negative
 /// DIMLFAC scales the measurement in paper space only.
 pub fn dimension_in_space(d: &Drawing, dm: &cadcraft_doc::Dimension, paper: bool) -> DimGeometry {
-    let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
-    let st = style.with_overrides(&dm.overrides);
-    dim::dimension_geometry_in(dm, &style, d.header.f64("DIMSCALE", 1.0), &dim_text(d, &st), paper)
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+    styled_dimension(d, dm, style, paper, d.header.i64("TEXTFILL", 1) != 0)
+}
+
+pub(super) fn styled_dimension(
+    d: &Drawing,
+    dm: &cadcraft_doc::Dimension,
+    style: cadcraft_doc::DimStyle,
+    paper: bool,
+    fill_glyphs: bool,
+) -> DimGeometry {
+    let font = dim_text(d, &style);
+    dim::geometry_with_style(dm, style, d.header.f64("DIMSCALE", 1.0), &font, paper, fill_glyphs)
+}
+
+/// The definition top-level object `e` draws from when it is a dimension drawn from its
+/// definition whose text can stand past the document's box ([`cadcraft_doc::entity_bounds`]),
+/// which has room only beside the definition points: a linear or aligned one that may move its
+/// text off the dimension line (DIMTMOVE 1 and 2, #2513), and any whose text style fixes the
+/// height of its text, as those of Revit exports do: that box has room for the height, not for a
+/// long text beside a short dimension. `shown` gives `e` as it draws at the view's annotation
+/// scale, asked only for a dimension without a block or an annotative one (which draws from its
+/// definition, whatever block it keeps). `None` for any other object; a dimension drawn from its
+/// block is measured by the block. Selection measures what these draw, and a viewport does not
+/// cull them by their box.
+pub fn dimension_past_its_box(d: &Drawing, e: &Entity, shown: impl FnOnce() -> EntityKind) -> Option<cadcraft_doc::Dimension> {
+    let from_block = |dm: &cadcraft_doc::Dimension| dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
+    let EntityKind::Dimension(stored) = &e.kind else { return None };
+    if from_block(stored) && !cadcraft_doc::is_annotative(e) {
+        return None;
+    }
+    let EntityKind::Dimension(dm) = shown() else { return None };
+    if from_block(&dm) {
+        return None;
+    }
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+    let straight = matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned);
+    let moves = straight && !dm.user_text_pos && style.text_move != 0;
+    if !moves && d.text_style(&style.text_style).is_none_or(|t| t.height <= 0.0) {
+        return None;
+    }
+    Some(dm)
+}
+
+/// The room the dimensions of block definitions take past the boxes the document gives them
+/// ([`dimension_room`]), measured so far: by nesting depth and space (a negative DIMLFAC scales
+/// the text in paper space only), the box in block coordinates of each block. Use one only while
+/// the drawing it measured is unchanged.
+#[derive(Default)]
+pub struct DimensionRoom {
+    blocks: std::collections::HashMap<(usize, bool), std::collections::HashMap<String, cadcraft_geom::Bounds2>>,
+}
+
+/// The box of what the dimensions in the block of reference `ins`, and in the blocks nested in it,
+/// draw where the document's box can miss it, in the coordinates `ins` is placed in: those
+/// [`dimension_past_its_box`] names, a dimension drawn from its definition whose text can stand
+/// past the room beside its definition points, which is all the box of a block holds of it
+/// ([`cadcraft_doc::entity_bounds`]). The text of a short dimension at the height its text style
+/// fixes stands past that room. Each copy of an array is placed as the document's box places it
+/// (its four corner copies). What a reference's clip keeps is inside its boundary, which its box
+/// holds, so a clipped reference adds nothing; neither does a dimension that is hidden itself or
+/// on a layer of its own that is off or frozen. `paper`: whether the reference is in paper space.
+/// `room` keeps the box of each block measured, so each is measured once.
+pub fn dimension_room(d: &Drawing, ins: &cadcraft_doc::Insert, paper: bool, room: &mut DimensionRoom) -> cadcraft_geom::Bounds2 {
+    reference_room(d, ins, 0, paper, room)
+}
+
+/// [`dimension_room`] of `ins` at nesting depth `depth`.
+fn reference_room(d: &Drawing, ins: &cadcraft_doc::Insert, depth: usize, paper: bool, room: &mut DimensionRoom) -> cadcraft_geom::Bounds2 {
+    use cadcraft_geom::Bounds2;
+    if depth >= cadcraft_doc::MAX_BLOCK_DEPTH || ins.clip.as_ref().is_some_and(|c| c.active() && !c.inverted) {
+        return Bounds2::EMPTY;
+    }
+    let Some(blk) = d.block(&ins.block) else { return Bounds2::EMPTY };
+    let inner = block_room(d, blk, depth, paper, room);
+    if inner.is_empty() {
+        return Bounds2::EMPTY;
+    }
+    let m = ins.transform(blk.base.xy());
+    let one = Bounds2::from_points(inner.corners().map(|c| m.apply(c)));
+    let (rows, cols) = ins.array_size();
+    let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
+    [(0, 0), (0, last_col), (last_row, 0), (last_row, last_col)].into_iter().fold(Bounds2::EMPTY, |b, (r, c)| {
+        let off = ins.copy_offset(r, c);
+        b.union(&Bounds2 { min: one.min + off, max: one.max + off })
+    })
+}
+
+/// The room of the dimensions of block `blk` (drawn `depth` blocks down) and of the references
+/// nested in it, in block coordinates ([`dimension_room`]).
+fn block_room(d: &Drawing, blk: &cadcraft_doc::Block, depth: usize, paper: bool, room: &mut DimensionRoom) -> cadcraft_geom::Bounds2 {
+    use cadcraft_geom::Bounds2;
+    if let Some(b) = room.blocks.get(&(depth, paper)).and_then(|m| m.get(blk.name.as_str())) {
+        return *b;
+    }
+    // A block that leads back to itself is measured again one level down, until the depth runs
+    // out: once per depth, however many references lead there.
+    let mut b = Bounds2::EMPTY;
+    for be in blk.entities.iter() {
+        match &be.kind {
+            EntityKind::Dimension(_) => {
+                let hidden = !be.common.visible || (be.common.layer != "0" && d.layer(&be.common.layer).is_some_and(|l| !l.visible()));
+                // In a block a dimension draws as it is stored: only a top-level one is scaled
+                // for annotation.
+                if let Some(dm) = (!hidden).then(|| dimension_past_its_box(d, be, || be.kind.clone())).flatten() {
+                    let g = dimension_in_space(d, &dm, paper);
+                    let drawn = g.lines.iter().chain(&g.text).chain(g.text_glyphs.iter().flatten()).flatten();
+                    b = b.union(&Bounds2::from_points(drawn.copied().filter(|p| p.is_finite())));
+                }
+            }
+            EntityKind::Insert(nested) => b = b.union(&reference_room(d, nested, depth + 1, paper, room)),
+            _ => {}
+        }
+    }
+    room.blocks.entry((depth, paper)).or_default().insert(blk.name.clone(), b);
+    b
 }
 
 /// Whether the object `ctx` draws (or the block reference it is part of) is in paper space.
@@ -54,8 +167,12 @@ pub(crate) fn dimension(
     ltscale: f64,
 ) {
     let d = ctx.d;
-    let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let g = dimension_in_space(d, dm, in_paper(ctx));
+    let mut style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
+    // With fills disabled the builder draws neither glyph interiors nor the DIMTFILL mask.
+    if !b.opts.fill {
+        style.text_fill = 0;
+    }
+    let g = styled_dimension(d, dm, style.clone(), in_paper(ctx), b.opts.fill && d.header.i64("TEXTFILL", 1) != 0);
     // DIMCLRD / DIMCLRE / DIMCLRT: ByBlock = the dimension's own colour.
     let layer_name = if e.common.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { e.common.layer.as_str() };
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
@@ -112,8 +229,11 @@ pub(crate) fn dimension(
         stroke_with(b, ctx, rgb, w, t, ltscale, l);
     }
     if b.opts.text {
-        let sh = cadcraft_fonts::Shaped { strokes: g.text.clone(), glyphs: g.text_glyphs.clone(), width: 0.0, text: g.text_runs.clone() };
-        b.shaped(ctx, txt_rgb, lw, &sh);
+        // Colours typed in the text show as in the MTEXT of its saved `*D` block (#4970).
+        let by_layer = ink(Color::ByLayer, layer_color, ctx.block_color);
+        for run in &g.text_colors {
+            b.shaped(ctx, crate::text_entity::mtext_color(run.color, txt_rgb, by_layer), lw, &g.shaped_run(run));
+        }
     }
 }
 
@@ -139,17 +259,21 @@ pub(crate) fn dim_text_fill(b: &mut Builder, ctx: &Ctx, e: &Entity, style: &cadc
     }
 }
 
-/// A dimension block's text, or a line that is a segment of one of the text's marks in `g`
-/// (as the `*D` block writer splits them): where the background goes.
+/// A dimension block's text, or one of the text's marks in `g` as the `*D` block writer makes
+/// them: where the background goes. A mark is a line or, of several pieces, one open polyline;
+/// blocks of earlier versions have a line for each piece.
 pub(crate) fn starts_text_marks(be: &Entity, g: &DimGeometry) -> bool {
+    let near = |p: Vec2, q: Vec2| p.dist(q) < 1e-6;
+    let mut marks = g.text_marks.iter().filter_map(|i| g.lines.get(*i));
     match &be.kind {
         EntityKind::MText(_) | EntityKind::Text(_) => true,
         EntityKind::Line(l) => {
             let (a, b) = (l.a.xy(), l.b.xy());
-            g.text_marks
-                .iter()
-                .filter_map(|i| g.lines.get(*i))
-                .any(|m| m.windows(2).any(|w| matches!(w, [p, q] if p.dist(a) < 1e-6 && q.dist(b) < 1e-6)))
+            marks.any(|m| m.windows(2).any(|w| matches!(w, [p, q] if near(*p, a) && near(*q, b))))
+        }
+        // The whole of a mark, point by point: a dimension line that is an arc is a polyline too.
+        EntityKind::LwPolyline(l) if !l.closed => {
+            marks.any(|m| m.len() == l.vertices.len() && m.iter().zip(&l.vertices).all(|(p, v)| v.bulge == 0.0 && near(*p, v.p)))
         }
         _ => false,
     }

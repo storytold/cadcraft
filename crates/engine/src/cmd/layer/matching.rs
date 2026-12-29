@@ -74,7 +74,7 @@ impl Interactive for LayerMatch {
             Stage::Target => Prompt::new("Select object on target layer", Accept::SELECT).kw(&["Name"]),
             // It also takes a click on an object, whose layer it then uses.
             Stage::TargetName => {
-                let mut p = Prompt::new("Enter target layer name", Accept { point: true, ..NAME });
+                let mut p = Prompt::new("Enter target layer name", Accept { point: true, ..NAME }).quoted_names();
                 p.picks_one = true;
                 p
             }
