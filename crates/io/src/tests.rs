@@ -4299,6 +4299,34 @@ fn mirrored_hatch_mirrors_its_pattern_lines() {
     assert_eq!(dashes, vec![0.5, -0.25]);
 }
 
+/// A mirrored gradient HATCH (extrusion (0,0,-1)) mirrors its gradient angle along with its
+/// boundary, both on read and after saving back to a +Z DXF.
+#[test]
+fn mirrored_hatch_mirrors_its_gradient_angle() {
+    for (ocs_deg, want_deg) in [(45.0_f64, 135.0_f64), (315.0_f64, 225.0_f64)] {
+        let ocs_rad = ocs_deg.to_radians();
+        let text = format!(
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n-1\n\
+             2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n2\n72\n0\n73\n1\n93\n4\n\
+             10\n10\n20\n0\n10\n20\n20\n0\n10\n20\n20\n10\n10\n10\n20\n10\n97\n0\n75\n0\n76\n1\n\
+             450\n1\n451\n0\n452\n0\n453\n2\n460\n{ocs_rad}\n461\n0\n463\n0\n63\n5\n463\n1\n63\n7\n470\nLINEAR\n\
+             0\nENDSEC\n0\nEOF\n"
+        );
+        let d = read(text.as_bytes(), "g.dxf").unwrap();
+        let b = d.extents(&Space::Model);
+        assert!(b.min.x < 0.0 && b.max.x < 0.0, "boundary mirrored into -X: {b:?}");
+        let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
+        let g = h.gradient.expect("gradient");
+        let want_rad = want_deg.to_radians();
+        assert!((g.angle - want_rad).abs() < 1e-9, "on read: got {} deg, want {want_deg} deg", g.angle.to_degrees());
+
+        let back = roundtrip(&d);
+        let h2 = first(&back, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
+        let g2 = h2.gradient.expect("gradient after roundtrip");
+        assert!((g2.angle - want_rad).abs() < 1e-9, "after save: got {} deg, want {want_deg} deg", g2.angle.to_degrees());
+    }
+}
+
 /// A TEXT in a tilted Z-up plane keeps its insertion point, alignment point and rotation in that
 /// plane's OCS, so read as WCS ones it lands millions of units away in a drawing near UTM
 /// coordinates and runs the wrong way — the read-side counterpart of #1886, which #2584 fixed for

@@ -487,7 +487,8 @@ pub(super) fn entity_with_table_budget(
             } else if c.extrusion.z < 0.0
                 && let EntityKind::Hatch(h) = &mut k
             {
-                // Boundary in the mirrored OCS, like LWPOLYLINE; the pattern direction mirrors too.
+                // Boundary in the mirrored OCS, like LWPOLYLINE; the pattern and gradient
+                // directions mirror too.
                 for v in h.loops.iter_mut().flat_map(|l| l.vertices.iter_mut()) {
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
@@ -496,6 +497,9 @@ pub(super) fn entity_with_table_budget(
                     let ocs_angle = h.angle;
                     h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
                     super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                }
+                if let Some(g) = h.gradient.as_mut() {
+                    g.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - g.angle);
                 }
             }
             k
