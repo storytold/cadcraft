@@ -280,6 +280,22 @@ fn saved_records(s: &Session) -> Vec<(String, bool, bool)> {
         .collect()
 }
 
+/// The names, as written, of the BLOCKs of `s`'s drawing as saved that carry `ACME_BEGIN` xdata.
+fn saved_blocks(s: &Session) -> Vec<String> {
+    let text = cadcraft_io::write_dxf(s.doc().unwrap());
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let (mut found, mut name) = (Vec::new(), None);
+    for group in lines.as_chunks::<2>().0 {
+        match (group[0], group[1]) {
+            ("0", kind) => name = (kind == "BLOCK").then(String::new),
+            ("2", value) => name = name.map(|_| value.to_string()),
+            ("1001", "ACME_BEGIN") => found.extend(name.clone()),
+            _ => {}
+        }
+    }
+    found
+}
+
 /// The names of the block records the saved note's two references name.
 fn referenced(s: &Session) -> Vec<String> {
     let text = cadcraft_io::write_dxf(s.doc().unwrap());
@@ -337,6 +353,13 @@ fn a_renamed_block_takes_its_retained_records_from_a_block_that_differs_only_in_
 }
 
 #[test]
+fn a_block_renamed_to_its_own_name_keeps_its_retained_records_to_itself() {
+    let mut s = two_spellings("", "");
+    s.execute("rename", &json!({ "table": "block", "from": "Tag", "to": "Tag" })).unwrap();
+    assert_eq!(saved_records(&s), [("Tag".to_string(), true, true)]);
+}
+
+#[test]
 fn renaming_the_other_spelling_leaves_the_retained_records() {
     let mut s = two_spellings("", "");
     s.execute("rename", &json!({ "table": "block", "from": "TAG", "to": "Plain" })).unwrap();
@@ -368,11 +391,13 @@ fn block_xdata(d: &Drawing, name: &str) -> Option<Vec<String>> {
 #[test]
 fn each_block_record_and_block_keeps_its_own_spellings_data() {
     let mut s = two_spellings("1001 ACME_BEGIN\n1000 first\n", "");
+    assert_eq!(saved_blocks(&s), ["TAG"]);
     let first = Some(vec!["ACME_BEGIN".to_string(), "first".to_string()]);
     s.execute("rename", &json!({ "table": "block", "from": "Tag", "to": "Gate" })).unwrap();
     let d = saved_and_read(&s);
     assert_eq!(note_and_xdata(&d, "Gate"), kept());
     assert_eq!(block_xdata(&d, "TAG"), first, "what came with TAG stays with TAG");
+    assert_eq!(saved_blocks(&s), ["TAG"]);
     assert_eq!(block_xdata(&d, "Gate"), None);
 }
 
@@ -411,11 +436,16 @@ fn a_dictionary_stays_when_the_block_it_was_read_with_is_renamed() {
              0 XRECORD\n5 E1\n330 E0\n100 AcDbXrecord\n280 1\n1 T-02 note\n0 ENDSEC\n0 EOF\n",
         1,
     );
+    // Another program's group may name a block ahead of the dictionary's owner.
+    let grouped = src.replacen("5 E0\n330 A0\n", "5 E0\n102 {ACME\n330 A0\n2 marker\n102 }\n330 A0\n", 1);
+    assert_ne!(src, grouped);
     let note = |s: &Session| note_and_xdata(&saved_and_read(s), "Tag").0;
-    let mut s = open_two_spellings(&src);
-    assert_eq!(note(&s).as_deref(), Some("T-02 note"));
-    s.execute("rename", &json!({ "table": "block", "from": "TAG", "to": "Plain" })).unwrap();
-    assert_eq!(note(&s).as_deref(), Some("T-02 note"), "it stays with the shared name");
-    s.execute("rename", &json!({ "table": "block", "from": "Plain", "to": "Other" })).unwrap();
-    assert_eq!(note(&s).as_deref(), Some("T-02 note"), "also after a further rename");
+    for src in [src, grouped] {
+        let mut s = open_two_spellings(&src);
+        assert_eq!(note(&s).as_deref(), Some("T-02 note"));
+        s.execute("rename", &json!({ "table": "block", "from": "TAG", "to": "Plain" })).unwrap();
+        assert_eq!(note(&s).as_deref(), Some("T-02 note"), "it stays with the shared name");
+        s.execute("rename", &json!({ "table": "block", "from": "Plain", "to": "Other" })).unwrap();
+        assert_eq!(note(&s).as_deref(), Some("T-02 note"), "also after a further rename");
+    }
 }

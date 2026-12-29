@@ -2224,7 +2224,7 @@ impl Map<'_> {
         out.push(Tag::s(0, o.kind.clone()));
         let dict = is_dictionary(&o.kind);
         let list = assoc_action_list(&o.tags);
-        let mut adopter = self.adopted.get(&o.handle);
+        let adopter = self.adopted.get(&o.handle).and_then(|owner| Some((owner_at(&o.tags)?, owner)));
         let mut i = 0;
         while let Some(r) = o.tags.get(i) {
             i += 1;
@@ -2284,17 +2284,23 @@ impl Map<'_> {
                 out.push(Tag::s(5, self.get(&r.value).unwrap_or_else(|| "0".into())));
                 continue;
             }
-            out.push(self.owner_or_group(r, &mut adopter));
+            out.push(match adopter {
+                Some((at, owner)) if at == i - 1 => Tag::s(330, owner.clone()),
+                _ => self.group(r),
+            });
         }
     }
+}
 
-    /// [`Map::group`], with `adopter` in place of the owner (the first group 330).
-    fn owner_or_group(&self, r: &RawTag, adopter: &mut Option<&String>) -> Tag {
-        match (r.code == 330).then(|| adopter.take()).flatten() {
-            Some(owner) => Tag::s(330, owner.clone()),
-            None => self.group(r),
+/// Where a kept object names its owner: its first group 330 outside a `102 {NAME` group.
+fn owner_at(tags: &[RawTag]) -> Option<usize> {
+    let mut in_group = false;
+    tags.iter().position(|t| {
+        if t.code == 102 {
+            in_group = t.value.trim().starts_with('{');
         }
-    }
+        t.code == 330 && !in_group
+    })
 }
 
 /// A kept dictionary goes on every block record of the key it is kept under, and where blocks shared

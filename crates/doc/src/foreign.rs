@@ -329,6 +329,9 @@ impl Foreign {
     /// data that came with `from` ([`Foreign::record_spellings`]) and the file handles that named
     /// it ([`Foreign::target_spellings`]) move.
     pub fn rename_block(this: &mut std::sync::Arc<Foreign>, from: &str, to: &str, twin: bool) {
+        if from == to {
+            return;
+        }
         const KINDS: [&str; 3] = ["BLOCK_RECORD", "BLOCK", "ENDBLK"];
         let key = |kind: &str, name: &str| (kind.to_string(), name.trim().to_ascii_uppercase());
         if !twin {
