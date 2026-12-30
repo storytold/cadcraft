@@ -1818,3 +1818,26 @@ fn refclose_save_follows_a_renamed_layout_and_keeps_viewports_whole() {
     s.execute("refclose", &json!({ "save": false })).unwrap();
     assert!(!there(&s, made["viewport"].as_str().unwrap()) && !there(&s, made["boundary"].as_str().unwrap()));
 }
+
+#[test]
+fn a_viewport_clipped_by_an_edited_object_keeps_its_boundary_on_save() {
+    let (mut s, _, _) = setup();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let ins = h(&s.execute("insert", &json!({ "name": "B", "at": [50, 50] })).unwrap());
+    let edit = s.execute("refedit", &json!({ "handle": ins })).unwrap();
+    let kind = |s: &Session, h: &str| s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).map(|e| e.kind.clone());
+    let circle = handles(&edit).into_iter().find(|h| matches!(kind(&s, h), Some(EntityKind::Circle(_)))).unwrap();
+    let vp = s.execute("mview", &json!({ "option": "object", "object": circle })).unwrap()["viewport"].as_str().unwrap().to_string();
+
+    // An object that clips a viewport can't be added to the block.
+    let own = s.execute("mview", &json!({ "option": "polygonal", "points": [[10, 10], [60, 10], [60, 50], [10, 60]] })).unwrap();
+    s.execute("refset", &json!({ "remove": [own["boundary"]] })).unwrap();
+    assert!(s.execute("refset", &json!({ "add": [own["boundary"]] })).is_err());
+
+    let shown = kind(&s, &circle);
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let Some(EntityKind::Viewport(v)) = kind(&s, &vp) else { panic!("the viewport stays") };
+    assert_eq!(kind(&s, &v.clip.unwrap().hex()), shown, "clipped by a circle on the layout");
+    let b = s.doc().unwrap().block("B").unwrap().clone();
+    assert!(b.entities.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))), "the block keeps its circle");
+}

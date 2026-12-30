@@ -611,6 +611,12 @@ fn run_refset(s: &mut Session, p: &Value) -> Result<Value> {
     apply_refset(s, &add, &remove)
 }
 
+/// The objects of `space` that clip a viewport, each with its viewport.
+fn clip_boundaries(d: &Drawing, space: &cadcraft_doc::Space) -> BTreeMap<Handle, Handle> {
+    let viewports = d.space(space).into_iter().flat_map(EntityStore::iter);
+    viewports.filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some((v.clip?, e.handle)) } else { None }).collect()
+}
+
 fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Value> {
     let mut r = active(s, "refset")?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refset", "the reference can't be inverted"))?;
@@ -628,6 +634,7 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
     // back to their own source object and a working object is already in the set: neither moves
     // a picture into the definition.
     let mut locked: Vec<Handle> = Vec::new();
+    let clips = clip_boundaries(d, &r.space);
     for h in add {
         if *h == r.insert || r.is_working(*h) || r.ghosts.iter().any(|(g, _)| g == h) {
             continue;
@@ -637,6 +644,9 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
         }
         if matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Viewport(_))) {
             return Err(bad("refset", "viewports can't be added to a block"));
+        }
+        if clips.contains_key(h) {
+            return Err(bad("refset", format!("object {} clips a viewport, so it can't be added to a block", h.hex())));
         }
         if d.entity(*h).is_some_and(|e| d.layer(&e.common.layer).is_some_and(|l| l.locked)) {
             return Err(bad("refset", format!("object {} is on a locked layer", h.hex())));
@@ -944,14 +954,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     let mut added = HashSet::new();
     let mut links = sources(r);
     // Viewports stay on their layout, and so do the objects that clip them.
-    let clips: HashSet<Handle> = nd
-        .space(&r.space)
-        .into_iter()
-        .flat_map(EntityStore::iter)
-        .filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { v.clip } else { None })
-        .collect();
+    let clips = clip_boundaries(nd, &r.space);
     for i in r.items.iter().filter(|i| i.source.is_none()) {
-        if clips.contains(&i.copy)
+        if clips.contains_key(&i.copy)
             || nd.space_of(i.copy).as_ref() != Some(&r.space)
             || matches!(nd.entity(i.copy).map(|e| &e.kind), Some(EntityKind::Viewport(_)))
         {
@@ -993,6 +998,20 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     nd.blocks.insert(key, Arc::new(nb));
     for h in moved {
         nd.remove_entity(h);
+    }
+    // A viewport clipped by one of the block's own objects keeps a copy of it on the layout: the
+    // working copy goes when the edit ends.
+    for i in r.items.iter().filter(|i| i.source.is_some()) {
+        if let Some(vp) = clips.get(&i.copy)
+            && let Some(c) = nd.entity(i.copy).map(|c| (**c).clone())
+        {
+            let clip = nd.add(&r.space, c.common, c.kind)?;
+            nd.modify_entity(*vp, |e| {
+                if let EntityKind::Viewport(v) = &mut e.kind {
+                    v.clip = Some(clip);
+                }
+            })?;
+        }
     }
     Ok(Committed { objects: n, added, attached })
 }
