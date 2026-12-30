@@ -212,10 +212,12 @@ pub(crate) fn array_objects(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
     // An array reference out of plan leaves every height alone, so its items' own Z isn't added.
     let in_plan = crate::snap::plan_z(&e.common, ins, (0.0, 1.0)).is_some();
     // An item that would turn or mirror a table stays a reference: the table has no direction.
-    let fits = |m: &Mat3, b: &Block| cadcraft_doc::ole_frame_accepts(m) || !b.entities.iter().any(|e| matches!(e.kind, EntityKind::Table(_)));
+    // Every item has the same source block, so it is searched once, not for each item.
+    let has_table = d.block(&p.source).is_some_and(|b| b.entities.iter().any(|e| matches!(e.kind, EntityKind::Table(_))));
+    let fits = |m: &Mat3| !has_table || cadcraft_doc::ole_frame_accepts(m);
     let source = |item: &Entity| match &item.kind {
         EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => {
-            d.block(&i.block).map(|b| (i.transform(b.base.xy()), b)).filter(|(m, b)| fits(m, b))
+            d.block(&i.block).map(|b| (i.transform(b.base.xy()), b)).filter(|(m, _)| fits(m))
         }
         _ => None,
     };
