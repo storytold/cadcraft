@@ -513,7 +513,9 @@ fn finish_font_stack(
         if language == "ja"
             && let Some(face) = japanese_font()
         {
-            let data = egui::FontData::from_blob(face.bytes.clone(), face.index);
+            let mut data = egui::FontData::from_blob(face.bytes.clone(), face.index);
+            // Like the Chinese face: kanji and kana sit on the Latin baseline.
+            data.tweak.set_baseline_fallback(true);
             for family in [&proportional, &monospace] {
                 stack.insert(family, usize::MAX, "system-japanese", data.clone());
             }
