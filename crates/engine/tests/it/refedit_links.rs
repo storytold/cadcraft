@@ -289,12 +289,11 @@ fn a_recolored_boundary_does_not_let_its_faded_hatch_go() {
         let reference = block(&mut s, &[outline, hatch], 1.0, degrees);
         let linked = |s: &Session| part(s).entities.iter().any(|e| matches!(&e.kind, EntityKind::Hatch(h) if h.associative));
         assert!(linked(&s));
-        let work = refedit(&mut s, &reference);
-        let is_hatch = |h: &Handle| matches!(s.doc().unwrap().entity(*h).unwrap().kind, EntityKind::Hatch(_));
-        let (hatch, line) = if is_hatch(&work[0]) { (work[0], work[1]) } else { (work[1], work[0]) };
-        s.execute("refset", &json!({ "remove": [hatch.hex()] })).unwrap();
-        s.execute("properties.set", &json!({ "handles": [line.hex()], "color": "red" })).unwrap();
+        let line = part(&s).entities.iter().find(|e| !matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+        let r = s.execute("refedit", &json!({ "handle": reference, "objects": [line.hex()] })).unwrap();
+        s.execute("properties.set", &json!({ "handles": r["working"], "color": "red" })).unwrap();
         save(&mut s);
+        assert!(part(&s).entities.get(line).unwrap().common.color != Common::default().color, "at {degrees}");
         assert!(linked(&s), "at {degrees}");
     }
 }
