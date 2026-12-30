@@ -66,15 +66,15 @@ impl Stage {
     pub(super) fn prompt(&self) -> Prompt {
         match self {
             Stage::Option => Prompt::new("Enter an option", KW).kw(OPTIONS),
-            Stage::SaveName | Stage::RenameTo(_) => Prompt::new("Enter new layer state name", NAME),
-            Stage::Pick(p) => Prompt::new(format!("Enter name of layer state to {}", p.verb()), NAME).kw(&["?"]),
+            Stage::SaveName | Stage::RenameTo(_) => Prompt::new("Enter new layer state name", NAME).quoted_names(),
+            Stage::Pick(p) => Prompt::new(format!("Enter name of layer state to {}", p.verb()), NAME).quoted_names().kw(&["?"]),
             Stage::Toggles { .. } => Prompt::new("Enter states to change", KW).kw(&TOGGLES.map(|t| t.0)),
         }
     }
 
     /// One input. `Ok(false)`: back to -LAYER's options. An invalid input leaves the stage as it
-    /// is, so the prompt is asked again.
-    pub(super) fn input(&mut self, s: &mut Session, i: &Input) -> Result<bool> {
+    /// is, so the prompt is asked again. `kept`: see [`super::prev_push_once`].
+    pub(super) fn input(&mut self, s: &mut Session, i: &Input, kept: &mut bool) -> Result<bool> {
         let text = match i {
             Input::Text(t) | Input::Keyword(t) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
             _ => None,
@@ -95,7 +95,7 @@ impl Stage {
                     Stage::Pick(p)
                 }
                 (_, None) => Stage::Option,
-                (_, Some(n)) => pick(s, p, &n),
+                (_, Some(n)) => pick(s, p, &n, kept),
             },
             Stage::RenameTo(from) => {
                 if let Some(to) = text {
@@ -166,7 +166,7 @@ fn save_name(s: &mut Session, n: String) -> Stage {
     Stage::Toggles { name: n, mask, edit: false }
 }
 
-fn pick(s: &mut Session, p: Pick, n: &str) -> Stage {
+fn pick(s: &mut Session, p: Pick, n: &str, kept: &mut bool) -> Stage {
     let found = s.try_doc().and_then(|d| state_index(d, n).and_then(|i| d.layer_states.get(i)).map(|st| (st.name.clone(), st.mask)));
     let Some((name, mask)) = found else {
         s.echo("Unknown layer state name.");
@@ -174,7 +174,9 @@ fn pick(s: &mut Session, p: Pick, n: &str) -> Stage {
     };
     match p {
         Pick::Restore => {
-            run(s, "layerstate.restore", &json!({ "name": name }));
+            if let Err(e) = super::state_restore(s, &json!({ "name": name }), kept) {
+                s.echo(message(&e));
+            }
             Stage::Option
         }
         Pick::Delete => {
