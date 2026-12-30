@@ -2748,7 +2748,7 @@ mod plot_dialog_tests {
         apply_page_change(&mut st.page, "plotStyleTable", &json!("None"));
         assert_eq!(plot_params(&st, None)["plotStyleTable"], json!("None"));
         st.target = "Layout1".into();
-        assert!(plot_params(&st, None).get("plotStyleTable").is_none());
+        assert_eq!(plot_params(&st, None)["plotStyleTable"], json!("None"), "on a layout too");
         // Another program's device and paper names (read from its drawing) are not sent: the
         // page's own sheet is plotted.
         st.page.device = "DWG To PDF.pc3".into();
