@@ -10,8 +10,8 @@
 /// The limit of this: winit's touch events don't say which device they are from, so the app asks here
 /// once a frame, about the events the frame brings. A pen that comes into range, taps and leaves
 /// again between two frames is unknown by then and counts as a finger, so that tap acts at the
-/// crosshair instead of at the pen's tip. A pen seen hovering in an earlier frame is remembered
-/// ([`cadcraft_ui_egui::touch::TouchMouse::classify`]).
+/// crosshair instead of at the pen's tip. A pen seen hovering in an earlier frame is remembered until
+/// it lifts ([`cadcraft_ui_egui::touch::TouchMouse::classify`]), then has to be seen again.
 #[cfg(target_os = "windows")]
 pub fn is_pen(id: u64) -> Option<bool> {
     use windows::Devices::Input::{PointerDevice, PointerDeviceType};
