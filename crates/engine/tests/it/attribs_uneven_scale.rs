@@ -347,3 +347,46 @@ fn properties_scales_a_baseline_turned_over_by_mirror_about_its_grip() {
         assert!(b.near(at + (a - at) * 2.0, 1e-6));
     }
 }
+
+#[test]
+fn scale_after_a_grip_move_removes_the_mirrored_references_stretch() {
+    for scale in [[3, -1], [1, -3]] {
+        let mut s = tagged_reference(&json!(scale), 0.0, false);
+        let h = last(&s);
+        let base = Vec2::new(5.0, 5.0);
+        let moved = Vec2::new(8.0, 13.0);
+        s.execute("grip.stretch", &json!({"handle":h, "index":1, "to":[moved.x,moved.y]})).unwrap();
+        s.execute("properties.set", &json!({"handles":[h],"scale":2})).unwrap();
+        let text = |s: &Session| {
+            let EntityKind::Insert(i) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("insert") };
+            i.attribs[0].text.clone()
+        };
+        let got = text(&s);
+        let fresh = text(&tagged_reference(&json!([2, 2]), 0.0, false));
+        assert!((got.height - fresh.height).abs() < 1e-7 && (got.width_factor - fresh.width_factor).abs() < 1e-7);
+        let local = moved - base;
+        let expected = base + Vec2::new(local.x / f64::from(scale[0]), local.y / f64::from(scale[1])) * 2.0;
+        assert!(got.justify_point().near(expected, 1e-7));
+    }
+}
+
+#[test]
+fn scale_from_a_negative_x_restores_the_multiline_direction_and_attachment() {
+    for mirror in [false, true] {
+        let scale = if mirror { [1, 1] } else { [-1, -1] };
+        let mut s = tagged_reference(&json!(scale), 0.0, true);
+        if mirror {
+            s.execute("mirror", &json!({"handles":[last(&s)],"p1":[5,5],"p2":[6,5],"erase":true})).unwrap();
+        }
+        let multiline = |s: &Session| {
+            let EntityKind::Insert(i) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("insert") };
+            i.attribs[0].multiline.as_ref().unwrap().mtext.clone()
+        };
+        s.execute("properties.set", &json!({"handles":[last(&s)],"scale":2})).unwrap();
+        let fresh = tagged_reference(&json!([2, 2]), if mirror { 180.0 } else { 0.0 }, true);
+        let (got, want) = (multiline(&s), multiline(&fresh));
+        assert!(got.insert.xy().near(want.insert.xy(), 1e-7));
+        assert_eq!(got.attach, want.attach);
+        assert!(Vec2::from_angle(got.rotation).near(Vec2::from_angle(want.rotation), 1e-7));
+    }
+}

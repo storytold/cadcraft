@@ -130,9 +130,8 @@ struct Prepared {
     /// Multileaders with block content: the block's attachment anchor X (its extents centre or
     /// its insertion point, whichever is nearer a landing end), used to pick the dogleg side.
     mleader_block_x: HashMap<Handle, f64>,
-    /// Block references with a negative Y scale given a new scale: the rotation of each attribute's
-    /// definition, `None` for an attribute the block doesn't define.
-    attdef_rotations: HashMap<Handle, Vec<Option<f64>>>,
+    /// Mirrored references: how each matching definition places readable text.
+    attdef_poses: HashMap<Handle, Vec<Option<AttributePose>>>,
 }
 
 impl Prepared {
@@ -180,7 +179,7 @@ impl Prepared {
                     }
                 }
                 EntityKind::Insert(i) if scales && (i.scale.y < 0.0 || i.scale.x < 0.0) && !i.attribs.is_empty() => {
-                    out.attdef_rotations.insert(*h, attdef_rotations(d, i));
+                    out.attdef_poses.insert(*h, attdef_poses(d, i));
                 }
                 _ => {}
             }
@@ -192,26 +191,35 @@ impl Prepared {
     }
 }
 
+#[derive(Clone, Copy)]
+struct AttributePose {
+    rotation: f64,
+    multiline: Option<(f64, u8)>,
+}
+
 /// The rotation of the definition of each of `i`'s attributes: of attributes with one tag, the
 /// first is of the block's first definition with it, and so on. MIRROR can swap left and
 /// right or shift the baseline across the letters. Keep that placement in either case.
-fn attdef_rotations(d: &Drawing, i: &Insert) -> Vec<Option<f64>> {
-    let mut defs: HashMap<String, std::collections::VecDeque<&Text>> = HashMap::new();
+fn attdef_poses(d: &Drawing, i: &Insert) -> Vec<Option<AttributePose>> {
+    let mut defs: HashMap<String, std::collections::VecDeque<&Attrib>> = HashMap::new();
     let Some(block) = d.block(&i.block) else { return Vec::new() };
     let placement = i.transform(block.base.xy());
     for e in block.entities.iter() {
         if let EntityKind::AttDef(a) = &e.kind
             && !a.constant
         {
-            defs.entry(a.tag.to_ascii_uppercase()).or_default().push_back(&a.text);
+            defs.entry(a.tag.to_ascii_uppercase()).or_default().push_back(a);
         }
     }
     i.attribs
         .iter()
         .map(|a| {
             let def = defs.get_mut(&a.tag.to_ascii_uppercase())?.pop_front()?;
-            let placed = placement.apply(def.justify_point());
-            (def.halign == a.text.halign && placed.near(a.text.justify_point(), 1e-7)).then_some(def.rotation)
+            let placed = placement.apply(def.text.justify_point());
+            if def.text.halign != a.text.halign || crate::cmd::modify::has_mirror_shift(d, a, placed) {
+                return None;
+            }
+            Some(AttributePose { rotation: def.text.rotation, multiline: def.multiline.as_ref().map(|ml| (ml.mtext.rotation, ml.mtext.attach)) })
         })
         .collect()
 }
@@ -1146,15 +1154,15 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
                 Some(back) if !even => new.then_before(back),
                 _ => by_x,
             };
-            let defined = c.prep.attdef_rotations.get(&h);
+            let defined = c.prep.attdef_poses.get(&h);
             for (n, a) in i.attribs.iter_mut().enumerate() {
                 let mut k = EntityKind::Text(a.text.clone());
-                let rotation = defined.and_then(|r| r.get(n).copied().flatten());
-                if let (EntityKind::Text(t), Some(rotation)) = (&mut k, rotation) {
+                let pose = defined.and_then(|r| r.get(n).copied().flatten());
+                if let (EntityKind::Text(t), Some(pose)) = (&mut k, pose) {
                     // INSERT leaves the text of a mirrored reference facing as its definition does,
                     // and turning the reference later turns it. The reference has one angle for both,
                     // so the definition says how the text faced before it was turned.
-                    let mut placed = EntityKind::Text(Text { rotation, ..t.clone() });
+                    let mut placed = EntityKind::Text(Text { rotation: pose.rotation, ..t.clone() });
                     placed.transform(&old);
                     if let EntityKind::Text(placed) = placed {
                         t.rotation = placed.rotation;
@@ -1162,7 +1170,7 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
                 }
                 // Out of the old scales and into the new ones: the text of a mirrored reference
                 // keeps reading forward, so its stretch isn't undone by one matrix for both.
-                let keep_side = (i.scale.x < 0.0 || i.scale.y < 0.0) && rotation.is_none();
+                let keep_side = (i.scale.x < 0.0 || i.scale.y < 0.0) && pose.is_none();
                 let change = if keep_side { &by_x } else { &m };
                 if !even && !keep_side && k.transform_back(&old) {
                     k.transform(&new);
@@ -1172,11 +1180,17 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
                 if let EntityKind::Text(t) = k {
                     a.text = t;
                 }
-                // An MTEXT can't be stretched: it takes the mean size, at the angle it has.
+                // A multiline attribute keeps its mean size. When the mirror is
+                // removed, its direction and attachment follow the definition too.
                 let turned = a.multiline.as_ref().map(|ml| ml.mtext.rotation);
                 a.transform_multiline(change);
                 if let (Some(ml), Some(rotation)) = (&mut a.multiline, turned) {
-                    ml.mtext.rotation = rotation;
+                    if let Some((angle, attach)) = pose.and_then(|p| p.multiline) {
+                        ml.mtext.rotation = cadcraft_geom::norm_angle(angle + i.rotation);
+                        ml.mtext.attach = attach;
+                    } else {
+                        ml.mtext.rotation = rotation;
+                    }
                 }
             }
         }
