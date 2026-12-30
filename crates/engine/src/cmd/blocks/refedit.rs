@@ -745,14 +745,27 @@ fn keeps_new(s: &Session, r: &RefEdit, d: &Drawing) -> Option<&'static str> {
 /// unless [`keeps_new`] says why not.
 fn close(s: &mut Session, save: bool) -> Result<Value> {
     let mut r = active(s, "refclose")?;
+    // Neither Save nor Discard can remove working copies or unhide the reference while it sits in
+    // the parked model space or inside another named block definition.
+    if s.doc()?.entity(r.insert).is_none() {
+        if s.doc()?.blocks.get(crate::blockedit::OUTSIDE).is_some_and(|b| b.entities.contains(r.insert)) {
+            return Err(bad("refclose", "Close the Block Editor with BCLOSE before saving or discarding this drawing's reference edit."));
+        }
+        if let Some(holder) = s.doc()?.blocks.values().find(|b| b.entities.contains(r.insert)) {
+            return Err(bad(
+                "refclose",
+                format!(
+                    "The objects of this edit are in block \"{}\": open it with BEDIT before saving or discarding the reference edit.",
+                    holder.name
+                ),
+            ));
+        }
+    }
     // Work on a copy: the drawing changes only when everything went through.
     let mut nd: Drawing = s.doc()?.clone();
     let mut objects = 0;
     let mut written = None;
     if save {
-        if let Some(place) = crate::blockedit::edit_is_elsewhere(&nd, r.insert) {
-            return Err(bad("refclose", format!("The objects of this edit {place}; the edit stays open (REFCLOSE Discard ends it)")));
-        }
         // Purged with the block that held them, the edit's objects would pass for erased ones and leave the block empty.
         if nd.entity(r.insert).is_none() {
             return Err(bad(
@@ -1276,18 +1289,10 @@ fn same_definition(h: &Block, s: &Block, prefix: &str, uses: &mut Vec<(Sym, Stri
         })
 }
 
-/// Whether linetype `name` is defined by both the host and `src` with different dash patterns (a
-/// built-in name, an empty one and one only either defines are not).
-fn linetype_differs(host: &Drawing, src: &Drawing, name: &str) -> bool {
-    let builtin = ["ByLayer", "ByBlock", "Continuous"].iter().any(|n| n.eq_ignore_ascii_case(name));
-    !builtin && matches!((host.linetype(name), src.linetype(name)), (Some(h), Some(s)) if h.pattern != s.pattern)
-}
-
 /// Copy host symbol `name` of kind `sym` into `src` when `src` lacks it, queueing what it uses.
 /// Refused when `src` defines a block `name` differently from the host: the objects written would
-/// show the file's block, not the one they showed in the host. The same goes for a linetype a
-/// copied dimension style names (a style bound with XBIND names one of this drawing's by a name
-/// of its own).
+/// show the file's block, not the one they showed in the host. A linetype name `src` already
+/// defines keeps `src`'s dashes.
 fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name: &str, wanted: &mut Vec<(Sym, String)>) -> Result<()> {
     let name = name.to_string();
     {
@@ -1331,16 +1336,6 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                         if load::has_prefix(l, prefix) {
                             l.drain(..prefix.len());
                         } else {
-                            // The `Linetype` branch keeps a record the file has under that name:
-                            // the style would be drawn with the file's linetype, not this one's.
-                            if linetype_differs(host, src, l) {
-                                return Err(bad(
-                                    "refclose",
-                                    format!(
-                                        "dimension style \"{name}\" uses linetype \"{l}\" of this drawing, and the xref's drawing defines a different linetype of that name; rename it here (RENAME) or use REFCLOSE Discard"
-                                    ),
-                                ));
-                            }
                             wanted.push((Sym::Linetype, l.clone()));
                         }
                     }

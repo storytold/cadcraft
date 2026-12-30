@@ -458,7 +458,7 @@ pub(super) fn add_leader_with(s: &mut Session, pts: &[Vec2], spline: bool, head:
             Some(s.add_entity(EntityKind::Tolerance(t))?)
         }
         Annotation::Block { name, at, scale, rotation } => {
-            match crate::cmd::blocks::insert_with(s, &name, at, scale, rotation, None, &serde_json::Map::new()) {
+            match crate::cmd::blocks::insert_with(s, &name, at.to3(0.0), scale, rotation, None, &serde_json::Map::new()) {
                 Ok(h) => Some(h),
                 Err(e) => {
                     s.doc_mut()?.remove_entity(leader);

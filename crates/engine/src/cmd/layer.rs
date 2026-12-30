@@ -8,10 +8,13 @@ mod setbylayer;
 mod state_prompts;
 pub(crate) mod walk;
 
+use std::collections::BTreeMap;
+
 use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Layer, Lineweight};
 use serde_json::{Value, json};
 
+use super::blocks::xref::load::{Sym, rename_refs};
 use super::machines::SelectRun;
 use super::{CommandSpec, bad, bool_or, ok, str_param, targets};
 
@@ -84,11 +87,14 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(SelectRun::single("layulk", "LAYULK", "Select an object on the layer to be unlocked")))),
         CommandSpec::new("layon", "Turn All Layers On", |s, _| all_layers(s, |l| l.on = true)),
         CommandSpec::new("laythw", "Thaw All Layers", |s, _| all_layers(s, |l| l.frozen = false)),
-        CommandSpec::new("layerp", "Previous Layer", run_layerp).menu(&["Format", "Layer Tools", "Previous Layer"]),
+        CommandSpec::new("layerp", "Previous Layer", run_layerp)
+            .menu(&["Format", "Layer Tools", "Previous Layer"])
+            .params("{} → {message, linetypesKept?: {count, layers (the first few)}: layers whose saved linetype the drawing no longer has}"),
         CommandSpec::new("layerstate.save", "Save Layer State", run_state_save)
             .menu(&["Format", "Layer States Manager..."])
             .params("{name, mask? (properties restoring sets: 1 on, 2 frozen, 4 locked, 8 plot, 16 new viewport freeze, 32 color, 64 linetype, 128 lineweight, 256 plot style, 1024 transparency; default all)}"),
-        CommandSpec::new("layerstate.restore", "Restore Layer State", run_state_restore).params("{name}"),
+        CommandSpec::new("layerstate.restore", "Restore Layer State", run_state_restore)
+            .params("{name} → {message, linetypesKept: {count, layers (the first few)}} when the drawing no longer has a saved linetype, else null"),
         CommandSpec::new("layerstate.list", "List Layer States", run_state_list).params("{} → states").noundo(),
         CommandSpec::new("layerstate.delete", "Delete Layer State", run_state_delete).params("{name}"),
         CommandSpec::new("layerstate.rename", "Rename Layer State", run_state_rename).params("{from, to}"),
@@ -98,7 +104,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(merge::LayerRemove::merge()))),
         CommandSpec::new("laydel", "Layer Delete", merge::run_laydel)
             .menu(&["Format", "Layer Tools", "Layer Delete"])
-            .params("{names: [...]} (deletes the layers and every object on them)")
+            .params("{names: [...]} (deletes the layers, every object on them and the block attributes on them) → {deleted, erased, erasedAttributes, message}")
             .interactive(|_| Ok(Box::new(merge::LayerRemove::delete()))),
     ]
 }
@@ -320,9 +326,13 @@ pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> 
             repoint(&mut layout.entities, &old, &nn);
         }
         for block in d.blocks.values_mut() {
-            if block.entities.iter().any(|e| e.common.layer.eq_ignore_ascii_case(&old)) {
+            if block.entities.iter().any(|e| on_layer(e, &old)) {
                 repoint(&mut std::sync::Arc::make_mut(block).entities, &old, &nn);
             }
+        }
+        // The objects REFSET took out of an open REFEDIT go back into the block as they are kept there.
+        if let Some(r) = &mut d.refedit {
+            r.released.iter_mut().filter(|e| on_layer(e, &old)).for_each(|e| repoint_one(e, &old, &nn));
         }
         merge::rename_in_viewports(d, &old, &nn);
         let renames = std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]);
@@ -340,11 +350,24 @@ pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> 
     ok()
 }
 
+/// Whether `e`, or an attribute it carries, is on layer `name`: an attribute can sit on a layer of
+/// its own.
+fn on_layer(e: &cadcraft_doc::Entity, name: &str) -> bool {
+    e.common.layer.eq_ignore_ascii_case(name)
+        || super::blocks::object_attribs(e).iter().any(|a| a.props.layer.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(name)))
+}
+
+/// Point the objects and attributes on layer `old` at `new`.
 fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
-    let hs: Vec<_> = store.iter().filter(|e| e.common.layer.eq_ignore_ascii_case(old)).map(|e| e.handle).collect();
+    let hs: Vec<_> = store.iter().filter(|e| on_layer(e, old)).map(|e| e.handle).collect();
     for h in hs {
-        store.modify(h, |e| e.common.layer = new.to_string());
+        store.modify(h, |e| repoint_one(e, old, new));
     }
+}
+
+/// [`repoint`] for one object.
+fn repoint_one(e: &mut cadcraft_doc::Entity, old: &str, new: &str) {
+    rename_refs(e, &|sym, n| (sym == Sym::Layer && n.eq_ignore_ascii_case(old)).then(|| new.to_string()));
 }
 
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
@@ -429,12 +452,15 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     // The settings of the layers the drawing has, not the table as it was: a layer keeps the name it
     // was given since, one added since stays and one deleted since doesn't come back.
-    restore_layers(d, layers);
+    let kept = restore_layers(d, layers);
+    let mut message = "Restored previous layer states.".to_string();
     if stays && let Some(l) = d.layer_mut(&now) {
         l.on = true;
-        return Ok(json!({ "message": format!("Restored previous layer states. {now} is the current layer and stays on.") }));
+        message += &format!(" {now} is the current layer and stays on.");
     }
-    Ok(json!({"message": "Restored previous layer states."}))
+    let mut out = json!({ "message": message });
+    report_kept_linetypes(&mut out, &kept);
+    Ok(out)
 }
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -628,7 +654,7 @@ fn state_restore(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
     let d = s.doc_mut()?;
     let st = state_index(d, name).and_then(|i| d.layer_states.get(i)).cloned().ok_or_else(|| bad("layerstate.restore", "no such layer state"))?;
     let before = (d.layers.clone(), d.header.str("CLAYER", "0"));
-    restore_state(d, &st);
+    let linetypes_kept = restore_state(d, &st);
     if d.layers != before.0 {
         // LAYERP goes back to the layers and to the current layer from before the state.
         let restored = (std::mem::replace(&mut d.layers, before.0), d.header.str("CLAYER", "0"));
@@ -638,14 +664,17 @@ fn state_restore(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> {
         d.header.set_str("CLAYER", &restored.1);
     }
     s.state_mut()?.restored_layer_state = Some(st.name);
-    ok()
+    let mut out = Value::Null;
+    report_kept_linetypes(&mut out, &linetypes_kept);
+    Ok(out)
 }
 
 /// Restore a saved layer state as AutoCAD 2024 does (measured): first the current layer it
 /// names, when the drawing has it and the restore doesn't leave it frozen, then on each drawing
 /// layer the state names (without regard to case) the properties its mask covers. The current
 /// layer is never frozen; other properties (descriptions, names) stay as they are.
-pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::LayerState) {
+/// Returns the layers that kept their linetype because the drawing no longer has the saved one.
+pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::LayerState) -> Vec<String> {
     use cadcraft_doc::LayerState as S;
     // A frozen layer only thaws with Frozen in the mask and an entry of its own: without one
     // AutoCAD 2024 keeps the current layer (measured).
@@ -657,8 +686,9 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
     let current = d.header.str("CLAYER", "0");
     let index = layer_index(d);
     let has = |bit: u32| st.mask & bit != 0;
-    for saved in &st.layers {
-        let Some(l) = index.get(&saved.name.to_ascii_lowercase()).and_then(|&i| d.layers.get_mut(i)) else { continue };
+    let mut kept = Vec::new();
+    for (i, saved) in last_entries(&index, &st.layers) {
+        let Some(l) = d.layers.get_mut(i) else { continue };
         if has(S::ON) {
             l.on = saved.on;
         }
@@ -678,7 +708,11 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
             l.color = saved.color;
         }
         if has(S::LINETYPE) {
-            l.linetype.clone_from(&saved.linetype);
+            if has_linetype(&d.linetypes, &saved.linetype) {
+                l.linetype.clone_from(&saved.linetype);
+            } else {
+                kept.push(l.name.clone());
+            }
         }
         if has(S::LINEWEIGHT) {
             l.lineweight = saved.lineweight;
@@ -690,6 +724,7 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
             l.transparency = saved.transparency;
         }
     }
+    kept
 }
 
 /// Whether the drawing already looks as [`restore_state`] would leave it: each layer the state
@@ -724,7 +759,7 @@ pub fn state_is_applied(d: &cadcraft_doc::Drawing, st: &cadcraft_doc::LayerState
             && (!has(S::PLOT) || l.plot == (saved.plot && !Layer::never_plots(&l.name)))
             && (!has(S::VP_FREEZE_NEW) || l.vp_freeze_new == saved.vp_freeze_new)
             && (!has(S::COLOR) || l.color == saved.color)
-            && (!has(S::LINETYPE) || l.linetype == saved.linetype)
+            && (!has(S::LINETYPE) || l.linetype == restored_linetype(&d.linetypes, &saved.linetype, &l.linetype))
             && (!has(S::LINEWEIGHT) || l.lineweight == saved.lineweight)
             && (!has(S::PLOT_STYLE) || l.plot_style == saved.plot_style)
             && (!has(S::TRANSPARENCY) || l.transparency == saved.transparency);
@@ -811,20 +846,75 @@ pub(crate) fn rename_linetypes_in_copies(d: &mut cadcraft_doc::Drawing, renamed:
     }
 }
 
+/// The linetype restoring gives a layer that has `now`: the saved one, unless the drawing lost it
+/// since (PURGE, or an xref detached).
+fn restored_linetype<'a>(table: &cadcraft_doc::NamedList<cadcraft_doc::Linetype>, saved: &'a str, now: &'a str) -> &'a str {
+    if has_linetype(table, saved) { saved } else { now }
+}
+
+/// Whether the drawing still has the linetype `name`.
+fn has_linetype(table: &cadcraft_doc::NamedList<cadcraft_doc::Linetype>, name: &str) -> bool {
+    name.eq_ignore_ascii_case("Continuous") || table.by_name(name).is_some()
+}
+
+/// The saved entry that decides for each of the drawing's layers, by its position in the table
+/// (`index`, see [`layer_index`]): of several entries for one layer the last.
+fn last_entries<'a>(index: &std::collections::HashMap<String, usize>, saved: &'a [Layer]) -> BTreeMap<usize, &'a Layer> {
+    saved.iter().filter_map(|l| Some((*index.get(&l.name.to_ascii_lowercase())?, l))).collect()
+}
+
+/// Say in a restore's result which layers (`kept`) kept their linetype: how many, and the first
+/// few by name, so the line stays short in a drawing with many layers. Nothing when there are none.
+pub(crate) fn report_kept_linetypes(out: &mut Value, kept: &[String]) {
+    const SHOWN: usize = 5;
+    if kept.is_empty() {
+        return;
+    }
+    let shown = kept.get(..SHOWN).unwrap_or(kept);
+    let more = if kept.len() > SHOWN { format!(" (and {} more)", kept.len() - SHOWN) } else { String::new() };
+    let layers = if kept.len() == 1 { "1 layer".to_string() } else { format!("{} layers", kept.len()) };
+    let note = format!("The drawing no longer has the saved linetype of {layers}, so the current one was kept: {}{more}.", shown.join(", "));
+    let message = match out["message"].as_str() {
+        Some(before) => format!("{before} {note}"),
+        None => note,
+    };
+    out["message"] = json!(message);
+    out["linetypesKept"] = json!({ "count": kept.len(), "layers": shown });
+}
+
+/// Linetypes kept in the copy from which LAYERP restores layers, for the layers the drawing still
+/// has. LAYISO's copy does not count: LAYUNISO only turns its layers back on and gives them no
+/// linetype, so that copy cannot bring one back.
+pub(crate) fn linetypes_in_copies(d: &cadcraft_doc::Drawing) -> impl Iterator<Item = String> + '_ {
+    serde_json::from_str::<Vec<Layer>>(&d.header.str(LAYERP, ""))
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter(move |layer| d.layer(&layer.name).is_some())
+        .map(|layer| layer.linetype)
+}
+
 /// Put the saved layers back over the drawing's layers of the same name (without regard to case);
-/// saved layers the drawing no longer has are skipped, and the current layer is never frozen. Both
+/// saved layers the drawing no longer has are skipped, the current layer is never frozen, and a
+/// layer keeps its linetype when the drawing no longer has the saved one. Both
 /// lists can come from a file, so the drawing's layers are looked up in an index rather than
-/// scanned per saved layer.
-pub(crate) fn restore_layers(d: &mut cadcraft_doc::Drawing, saved: Vec<Layer>) {
+/// scanned per saved layer. Returns the layers that kept their linetype that way.
+pub(crate) fn restore_layers(d: &mut cadcraft_doc::Drawing, saved: Vec<Layer>) -> Vec<String> {
     let current = d.header.str("CLAYER", "0");
     let index = layer_index(d);
-    for mut layer in saved {
-        if let Some(l) = index.get(&layer.name.to_ascii_lowercase()).and_then(|&i| d.layers.get_mut(i)) {
-            layer.frozen &= !l.name.eq_ignore_ascii_case(&current);
-            *l = layer;
-            l.plot &= !Layer::never_plots(&l.name);
+    let mut kept = Vec::new();
+    for (i, layer) in last_entries(&index, &saved) {
+        let Some(l) = d.layers.get_mut(i) else { continue };
+        let mut layer = layer.clone();
+        layer.frozen &= !l.name.eq_ignore_ascii_case(&current);
+        if !has_linetype(&d.linetypes, &layer.linetype) {
+            layer.linetype.clone_from(&l.linetype);
+            kept.push(layer.name.clone());
         }
+        *l = layer;
+        l.plot &= !Layer::never_plots(&l.name);
     }
+    kept
 }
 
 /// The drawing's layers by lower-case name: the first of names that differ only in case, as
