@@ -21,13 +21,38 @@ pub fn build_version() -> &'static str {
     BUILD_VERSION.get().map_or(env!("CARGO_PKG_VERSION"), String::as_str)
 }
 
+/// A request to close the open dialog from outside it (⌘W).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Close {
+    #[default]
+    No,
+    /// Take the keyboard from the dialog's field first, as a click on × does: a field keeps what
+    /// was typed in it when it loses the keyboard, which takes one more pass of the dialog.
+    Asked,
+    Now,
+}
+
+/// Draw the open dialog (`app.ui.dialog`), the MTEXT editor and Quick Properties for this frame; a
+/// dialog closed by its own button is cleared.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::mtext_editor::show(app, ctx);
     crate::attentry::show(app, ctx);
+    crate::qleaderdlg::show(app, ctx);
     crate::line_editor::show(app, ctx);
     crate::quick::quick_properties(app, ctx);
+    crate::laywalkdlg::end_without_window(app);
+    let close = std::mem::take(&mut app.close_dialog);
+    if close == Close::Asked {
+        app.close_dialog = Close::Now;
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        ctx.request_repaint();
+    }
     let Some(d) = app.ui.dialog.clone() else { return };
-    let mut open = true;
+    let mut open = close != Close::Now;
     match d.as_str() {
         "spacemouse" => crate::spacemouse::dialog(app, ctx, &mut open),
         "language" => language(app, ctx, &mut open),
@@ -36,18 +61,28 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "parameters" => crate::parametric::parameters_dialog(app, ctx, &mut open),
         "dsettings" => dsettings(app, ctx, &mut open),
         "units" => units(app, ctx, &mut open),
+        "saveas" => crate::saveas::dialog(app, ctx, &mut open),
         "hatch" => crate::hatchdlg::dialog(app, ctx, &mut open),
+        "imageadjust" => crate::imagedlg::dialog(app, ctx, &mut open),
         "rename" => crate::renamedlg::dialog(app, ctx, &mut open),
-        "array" => crate::arraydlg::dialog(app, ctx, &mut open),
+        "array" => {
+            crate::arraydlg::dialog(app, ctx, &mut open);
+            // Hidden while a transparent command runs, it stays for when the array goes on.
+            open |= app.array_dlg.is_some();
+        }
+        crate::laywalkdlg::DIALOG => crate::laywalkdlg::dialog(app, ctx, &mut open),
         "aliasedit" => crate::aliasdlg::dialog(app, ctx, &mut open),
         "find" => crate::finddlg::dialog(app, ctx, &mut open),
         crate::keys::DIALOG => crate::keys::dialog(app, ctx, &mut open),
         "about" => about(ctx, &mut open),
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
+        "publish" => crate::exchange::publish_dialog(app, ctx, &mut open),
         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
+        "exportsvg" => crate::exchange::svg_dialog(app, ctx, &mut open),
         "commands" => commands(app, ctx, &mut open),
         "attedit" => crate::attedit::dialog(app, ctx, &mut open),
         "bedit" => crate::bedit::dialog(app, ctx, &mut open),
+        "attdef" => crate::attdefdlg::dialog(app, ctx, &mut open),
         "authoring" => crate::bedit::authoring_dialog(app, ctx, &mut open),
         "wblock" => crate::wblock::dialog(app, ctx, &mut open),
         o if o == "stylesmanager" || o.starts_with("stylesmanager:") => crate::plotstyles::dialog(app, ctx, o, &mut open),
@@ -284,7 +319,10 @@ fn length_precisions(lunits: i64) -> Vec<(i64, String)> {
 fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     use cadcraft_engine::units::{format_angle, format_distance};
     let id = egui::Id::unique("units_dialog_values");
-    let mut v = ctx.data_mut(|d| d.get_temp::<[i64; 5]>(id)).unwrap_or_else(|| {
+    // The copy is of one drawing: with another in front, the dialog starts from that one's units.
+    let drawing = crate::palettes::drawing_id(app);
+    let kept = ctx.data_mut(|d| d.get_temp::<(egui::Id, [i64; 5])>(id)).filter(|(of, _)| *of == drawing);
+    let mut v = kept.map(|(_, v)| v).unwrap_or_else(|| {
         app.session
             .doc()
             .map(|d| {
@@ -341,10 +379,10 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         let _ = app.run("units", json!({ "lunits": lu, "luprec": lp, "aunits": au, "auprec": ap, "insunits": ins }));
     }
     if apply || cancel || !*open {
-        ctx.data_mut(|d| d.remove::<[i64; 5]>(id));
+        ctx.data_mut(|d| d.remove::<(egui::Id, [i64; 5])>(id));
         *open = false;
     } else {
-        ctx.data_mut(|d| d.insert_temp(id, v));
+        ctx.data_mut(|d| d.insert_temp(id, (drawing, v)));
     }
 }
 

@@ -232,6 +232,62 @@ fn cell_styles_rows_and_formulas_roundtrip() {
     assert!(std.cell_styles.is_empty());
 }
 
+/// A Data style with its own height says nothing about the heights of the title and the header.
+#[test]
+fn a_data_style_of_its_own_height_leaves_the_style_height_alone() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let mut st = TableStyle { name: "Doors".into(), text_height: 4.0, margin: 1.5, ..TableStyle::default() };
+    let mut data = st.cell_style(CellStyle::DATA);
+    data.text_height = 3.0;
+    st.set_cell_style(data);
+    d.table_styles.push(st.clone());
+    let mut files = vec![("t.dxf", Version::R2000), ("t.dxf", Version::R2018)];
+    // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526).
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        files.push(("t.dwg", Version::R2018));
+    }
+    for (file, version) in files {
+        let options = SaveOptions { version: Some(version), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, file, &options).unwrap(), file).unwrap();
+        let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+        assert_eq!((read.text_height, read.margin), (st.text_height, st.margin), "{file} {version:?}");
+        for kind in [CellStyle::TITLE, CellStyle::HEADER, CellStyle::DATA] {
+            assert_eq!(read.cell_style(kind).text_height, st.cell_style(kind).text_height, "{file} {version:?} {kind}");
+        }
+    }
+}
+
+/// Another program changed the height and the margins in the groups but kept our xdata.
+#[test]
+fn a_height_and_margin_changed_since_come_from_the_groups() {
+    // The style lists its own Header or Data, with a fill and the style's height.
+    for (listed, unlisted) in [(CellStyle::HEADER, CellStyle::DATA), (CellStyle::DATA, CellStyle::HEADER)] {
+        let mut d = Drawing::new_metric();
+        let mut st = TableStyle { name: "Doors".into(), text_height: 4.0, margin: 1.5, ..TableStyle::default() };
+        let filled = CellStyle { fill: Some(Color::Index(2)), ..st.cell_style(listed) };
+        st.set_cell_style(filled);
+        d.table_styles.push(st.clone());
+        let text = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let (mut own, mut edited) = (false, String::new());
+        for [code, value] in lines.as_chunks::<2>().0 {
+            if code.trim() == "0" {
+                own = *value == "TABLESTYLE";
+            }
+            let value = match code.trim() {
+                "140" if own => "5.0",
+                "40" | "41" if own => "2.0",
+                _ => *value,
+            };
+            edited += &format!("{code}\r\n{value}\r\n");
+        }
+        let back = cadcraft_io::read(edited.as_bytes(), "t.dxf").unwrap();
+        let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+        assert_eq!((read.text_height, read.margin, read.cell_style(unlisted).text_height), (5.0, 2.0, 5.0), "{listed} listed");
+    }
+}
+
 #[test]
 fn documented_groups_carry_the_builtin_styles() {
     let (d, _) = sample();
@@ -294,4 +350,168 @@ fn breaks_and_data_links_roundtrip_and_the_block_draws_the_parts() {
     let start = pairs.iter().position(|pair| *pair == ("2", "BLOCKS")).unwrap();
     let end = start + pairs[start..].iter().position(|pair| *pair == ("0", "ENDSEC")).unwrap();
     assert_eq!(pairs[start..end].iter().filter(|pair| **pair == ("1", "Item")).count(), 2, "one header per table part in the block");
+}
+
+/// A DWG before 2007 holds 255 bytes in an extended-data string, and a character outside the
+/// drawing's code page takes seven of them. Text like the format's own escapes stays as typed.
+#[test]
+fn names_outside_the_code_page_keep_a_tables_styles_and_formulas() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    for name in ["Doors", "Uși și ferestre", "门窗表", r"\U+00E9", r"a\b \\U+00E9 \M+5BCFE", "2^3^ 4^J"] {
+        let mut d = Drawing::new_metric();
+        let mut st = TableStyle { name: "Schedule".into(), ..TableStyle::default() };
+        for n in 0..4 {
+            st.set_cell_style(CellStyle { name: format!("{name} {n}"), fill: Some(Color::Index(2)), ..st.cell_style(CellStyle::DATA) });
+        }
+        d.table_styles.push(st.clone());
+        let cell = |n: usize| TableCell {
+            text: "3".into(),
+            style: format!("{name} {n}"),
+            formula: Some(format!("=CONCAT(\"{name}\", 1)")),
+            ..Default::default()
+        };
+        let cells: Vec<_> = (0..16).map(|r| vec![cell(r % 4), cell((r + 1) % 4)]).collect();
+        let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; 16], cells, style: st.name.clone(), title: false, ..Table::default() };
+        d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+        let mut files = vec![("t.dxf", Version::R2000), ("t.dxf", Version::R2004)];
+        // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526).
+        if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+            files.extend([("t.dwg", Version::R2004), ("t.dwg", Version::R2018)]);
+        }
+        for (file, version) in files {
+            let options = SaveOptions { version: Some(version), binary: false };
+            let back = cadcraft_io::read(&cadcraft_io::write_with(&d, file, &options).unwrap(), file).unwrap();
+            let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+            assert_eq!(read.cell_styles, st.cell_styles, "{file} {version:?} {name}");
+            assert_eq!(first_table(&back).cells, table.cells, "{file} {version:?} {name}");
+        }
+    }
+}
+
+/// One object of a DWG holds a limited amount of CADCraft's data, so a large table can lose its
+/// formulas there: the save then names that table, and only then.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_note_names_the_table_whose_formulas_are_not_kept() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let formulas = |t: &Table| t.cells.iter().flatten().filter(|c| c.formula.is_some()).count();
+    for version in [Version::R2000, Version::R2004, Version::R2007, Version::R2018] {
+        // Down to the last row that still fits: the note must agree with the file on both sides.
+        let (mut kept, mut lost) = (0, 2000);
+        while lost - kept > 1 {
+            let rows = usize::midpoint(kept, lost);
+            let row =
+                |r: usize| vec![TableCell::default(), TableCell { formula: Some(format!("=3.14*(A{}/2)^2&\"Ø门\"", r + 1)), ..Default::default() }];
+            let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; rows], cells: (0..rows).map(row).collect(), ..Table::default() };
+            let small = Table { row_heights: vec![8.0; 3], cells: (0..3).map(row).collect(), ..table.clone() };
+            let mut d = Drawing::new_metric();
+            d.add(&Space::Model, Common::default(), EntityKind::Table(small)).unwrap();
+            let large = d.add(&Space::Model, Common::default(), EntityKind::Table(table)).unwrap();
+            let bytes = cadcraft_io::write_with(&d, "t.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();
+            let back = cadcraft_io::read(&bytes, "t.dwg").unwrap();
+            let read: Vec<usize> =
+                back.model.iter().filter_map(|e| if let EntityKind::Table(t) = &e.kind { Some(formulas(t)) } else { None }).collect();
+            let notes = cadcraft_io::dwg_notes(&d, version);
+            if read == [3, rows] {
+                assert_eq!(notes, Vec::<String>::new(), "{version:?} {rows}");
+                kept = rows;
+            } else {
+                assert_eq!(read, [3, 0], "{version:?} {rows}");
+                assert!(matches!(notes.as_slice(), [n] if n.contains(&format!(": {}.", large.hex()))), "{version:?} {rows}: {notes:?}");
+                lost = rows;
+            }
+        }
+        assert!(kept > 3 && lost < 2000, "{version:?}: {kept}");
+    }
+}
+
+/// A power is one character of a DWG, not the six of its JSON escape, and a backslash two, as in
+/// JSON, so a schedule of 500 rows of powers or 150 of file paths keeps its formulas (review of
+/// #5162).
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn powers_take_no_more_of_a_dwg_than_they_need() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let power = |r: usize| format!("=3.14*(B{}/2)^2", r + 3);
+    let path = |r: usize| format!(r#"=CONCAT("\\srv\a\b\c\d\e\f\g\h\i\j\k\", A{})"#, r + 1);
+    let schedules: [(usize, &dyn Fn(usize) -> String); 2] = [(500, &power), (150, &path)];
+    for (rows, formula) in schedules {
+        let row = |r: usize| vec![TableCell::default(), TableCell { formula: Some(formula(r)), ..Default::default() }];
+        let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; rows], cells: (0..rows).map(row).collect(), ..Table::default() };
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+        for version in [Version::R2000, Version::R2004, Version::R2010, Version::R2018] {
+            let options = SaveOptions { version: Some(version), binary: false };
+            let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
+            assert!(first_table(&back).cells == table.cells, "{version:?} {rows}");
+            assert_eq!(cadcraft_io::dwg_notes(&d, version), Vec::<String>::new(), "{version:?} {rows}");
+        }
+    }
+}
+
+/// The table's data is read back for its carets, not the name of its style before it: a DWG names
+/// the style and the table's use of it alike.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_table_finds_its_style_with_a_caret_in_a_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let cells = vec![vec![TableCell { formula: Some("=2^3".into()), style: "C^D".into(), ..Default::default() }]];
+    let mut d = Drawing::new_metric();
+    let mut style = TableStyle { name: "A^B".into(), ..TableStyle::default() };
+    d.text_styles.push(TextStyle { name: "T^1".into(), ..TextStyle::default() });
+    let own = CellStyle { name: "C^D".into(), text_style: "T^1".into(), ..style.base_cell_style(CellStyle::DATA).unwrap().clone() };
+    style.cell_styles.push(own);
+    d.table_styles.push(style);
+    let table = Table { col_widths: vec![20.0], row_heights: vec![8.0], cells, style: "A^B".into(), ..Table::default() };
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+    // A DWG 2000 has no table styles.
+    for version in [Version::R2004, Version::R2010, Version::R2018] {
+        let options = SaveOptions { version: Some(version), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
+        let read = first_table(&back);
+        let style = back.table_styles.iter().find(|s| s.name == read.style);
+        let cell_style =
+            style.and_then(|s| s.cell_styles.iter().find(|c| c.name == "C^D")).unwrap_or_else(|| panic!("{version:?}: {:?}", read.style));
+        assert!(back.text_style(&cell_style.text_style).is_some(), "{version:?}: {:?}", cell_style.text_style);
+        assert_eq!(read.cells, table.cells, "{version:?}");
+    }
+}
+
+/// Splitting the table's data for a DWG adds nothing to its size, so 690 rows of plain formulas fill
+/// a DWG 2018 to its last bytes (review of #5162).
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_table_that_just_fits_a_dwg_keeps_its_formulas() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let row =
+        |r: usize| vec![TableCell::default(), TableCell::default(), TableCell { formula: Some(format!("=A{0}*B{0}", r + 1)), ..Default::default() }];
+    let table = Table { col_widths: vec![20.0; 3], row_heights: vec![8.0; 690], cells: (0..690).map(row).collect(), ..Table::default() };
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+    let options = SaveOptions { version: Some(Version::R2018), binary: false };
+    let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
+    assert!(first_table(&back).cells == table.cells);
+    assert_eq!(cadcraft_io::dwg_notes(&d, Version::R2018), Vec::<String>::new());
+}
+
+/// The note counts a table's size in the code page the DWG is written in, also when the drawing
+/// names one that the DWG writer doesn't know (review of #5162).
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_note_counts_in_the_code_page_of_the_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let row = |r: usize| {
+        let formula = Some(format!("=A{}*2", r + 1));
+        vec![TableCell::default(), TableCell { formula, style: "门窗明细表".into(), ..Default::default() }]
+    };
+    let table = Table { col_widths: vec![20.0; 2], row_heights: vec![8.0; 600], cells: (0..600).map(row).collect(), ..Table::default() };
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table.clone())).unwrap();
+    for (page, kept) in [("GBK", false), ("ANSI_936", true)] {
+        d.header.set_str("DWGCODEPAGE", page);
+        let options = SaveOptions { version: Some(Version::R2004), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
+        assert_eq!(first_table(&back).cells == table.cells, kept, "{page}");
+        assert_eq!(cadcraft_io::dwg_notes(&d, Version::R2004).is_empty(), kept, "{page}");
+    }
 }

@@ -1,9 +1,10 @@
 //! WBLOCK (its JSON form) and -WBLOCK at the command line: objects, a block or the whole drawing
 //! written to a drawing file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use cadcraft_doc::{Drawing, Entity, Handle};
+use cadcraft_doc::foreign::ForeignKey;
+use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -93,27 +94,52 @@ fn run_dash_wblock(s: &mut Session, p: &Value) -> Result<Value> {
 /// save does. The written drawing keeps the source's settings and styles, as AutoCAD's -WBLOCK
 /// does: its units ($INSUNITS, $MEASUREMENT), so a block from a metric drawing is not declared in
 /// inches and scaled on insert, and its defaults (text size, current styles, annotation scales).
+/// A block that declares units of its own (1 to 24, the codes of $INSUNITS) is written in those
+/// (#4422); an unknown code keeps the source's units.
 fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usize, BTreeMap<String, usize>, Version, Vec<String>)> {
     let src = s.doc()?;
-    // The base point becomes the written drawing's origin: by default 0,0 for objects and the
-    // block's base point for a block.
+    // The base point becomes the written drawing's origin in X and Y: by default 0,0 for objects
+    // and the block's base point for a block.
     let d = match what {
         Source::Whole => {
-            // The written drawing is a drawing of its own.
+            // The written drawing is a drawing of its own, and opens on Model: from a layout too,
+            // and whatever $TILEMODE the drawing was read with.
             let mut d = src.clone();
             d.detach_floor();
+            d.header.set_i64("TILEMODE", 1);
+            d.blocks.remove(crate::blockedit::OUTSIDE);
             d
         }
         Source::Block(name, base) => {
-            let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
+            let b = src.block(name).filter(|b| b.name != crate::blockedit::OUTSIDE).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));
-            with_objects(src, b.entities.iter().map(|e| moved(e, &m)))
+            let mut d = with_objects(src, b.entities.iter().map(|e| moved(e, &m)));
+            // `moved` works in X and Y only, and some kinds hold no Z it could shift: the objects
+            // keep their heights and $INSBASE the base point's, so INSERT puts them back at the
+            // same height (#4423). `base` is a 2D point and says nothing about Z.
+            d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::new(0.0, 0.0, b.base.z)));
+            // The block's coordinates are in its own units; a unitless block, or one with a code
+            // outside $INSUNITS' 1 to 24 (a malformed file's), keeps the source's.
+            if (1..=24).contains(&b.units) {
+                d.header.set_i64("INSUNITS", i64::from(b.units));
+            }
+            d
         }
         Source::Objects(hs, base) => {
             let m = Mat3::translate(-base);
+            // The written drawing has the dynamic blocks without the blocks they came from.
+            super::roomtag::check_copy(src, cmd, hs.iter().filter_map(|h| src.entity(*h)).map(AsRef::as_ref))?;
             with_objects(src, hs.iter().filter_map(|h| src.entity(*h)).map(|e| moved(e, &m)))
         }
     };
+    let mut d = std::sync::Arc::new(d);
+    // The whole drawing keeps the editor's model and the definition. Other sources already get new handles.
+    if matches!(what, Source::Whole)
+        && let Some(name) = s.state()?.edited_key()
+    {
+        crate::blockedit::copies::for_export(&mut d, name);
+    }
+    super::roomtag::refresh(&mut d);
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
     // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.
@@ -121,10 +147,13 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
     #[cfg(not(target_arch = "wasm32"))]
     crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), &bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+    // The web build has no file system: hand the file to the browser as a download, as EXPORT and SAVE do.
+    #[cfg(target_arch = "wasm32")]
+    super::super::exchange::deliver_file(cmd, path, &bytes, super::super::file::deliver())?;
     // The written drawing's own version: the writer is given no other.
     let version = own_version(&d, path);
     let lost = lost_writing(&d, path, version);
-    let notes = if drops_unknown(path) { dwg_notes(&d) } else { Vec::new() };
+    let notes = if drops_unknown(path) { dwg_notes(&d, version) } else { Vec::new() };
     Ok((d.model.len(), bytes.len(), lost, version, notes))
 }
 
@@ -145,6 +174,8 @@ fn echo_not_saved(s: &mut Session, path: &str, version: Version, lost: &BTreeMap
 fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
+    // Its objects are all in model space: it opens there, whatever tab the drawing was saved on.
+    d.header.set_i64("TILEMODE", 1);
     d.layers = src.layers.clone();
     d.linetypes = src.linetypes.clone();
     d.text_styles = src.text_styles.clone();
@@ -154,18 +185,113 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     d.mline_styles = src.mline_styles.clone();
     d.scales = src.scales.clone();
     d.blocks = src.blocks.clone();
+    d.blocks.remove(crate::blockedit::OUTSIDE);
     d.header.set("INSBASE", cadcraft_doc::HVal::Point(Vec3::ZERO));
+    // No new handle is one of the source's: a link to an object that is not written names nothing.
+    d.handseed = d.handseed.max(src.handseed);
     // The copied blocks keep their objects' handles, so the new ones start above them.
     let kept: Vec<Handle> = d.blocks.values().flat_map(|b| b.entities.iter().map(|e| e.handle)).collect();
     for h in kept {
         d.bump_handseed(h);
     }
+    // Those the source's seed is not above are skipped one by one: its objects in the reserved band,
+    // and the layers, styles and other records of its file. The copies' own data replaces this list.
+    for e in src.model.iter().chain(src.layouts.iter().flat_map(|l| l.entities.iter())) {
+        d.reserve_handle(e.handle);
+    }
+    let mut taken = src.foreign.handles.clone();
+    taken.extend(src.foreign.targets.iter().map(|(h, k)| (*h, k.clone())));
+    taken.extend(src.foreign.objects.iter().map(|o| (o.handle, Default::default())));
+    std::sync::Arc::make_mut(&mut d.foreign).handles = taken;
+    let mut ents: Vec<Entity> = ents.collect();
+    let copies = renumber(&mut d, &mut ents);
     for mut e in ents {
-        e.handle = d.new_handle();
+        super::roomtag::cut(&mut e);
         d.model.push(e);
     }
+    super::roomtag::relink(&mut d, &copies);
+    // What CADCraft doesn't model goes along too: -WBLOCK erases the objects it writes. The map gains
+    // the copies of their dictionaries, of the records in these and of attributes.
+    let mut copies: BTreeMap<Handle, Handle> = copies.into_iter().collect();
+    let kept = src.foreign.for_copies_elsewhere(&mut copies, || d.new_handle());
+    d.foreign = std::sync::Arc::new(kept);
     super::purge::purge_unused(&mut d);
+    // The objects in the blocks keep their handles, and can name a written object too. The objects of
+    // a block written by its name can be here twice, in the block too: each names those it is with.
+    let in_blocks: BTreeMap<Handle, Handle> = d.blocks.values().flat_map(|b| b.entities.iter().map(|e| (e.handle, e.handle))).collect();
+    let mut links = in_blocks.clone();
+    links.extend(copies);
+    // A layer or another record saving writes itself is still named by its handle in the source: it
+    // gives it the new one. A handle of anything else becomes 0: here it can be another object's.
+    let records = records(&d, &in_blocks);
+    let record = |links: &BTreeMap<Handle, Handle>, h: Handle| records.contains(&h) && !links.contains_key(&h);
+    crate::cmd::xdata_links::follow(&mut d.model, &links, |h| record(&links, h));
+    links.extend(in_blocks);
+    let blocks: Vec<String> = d.blocks.keys().cloned().collect();
+    crate::cmd::xdata_links::follow_in_blocks(&mut d, &blocks, &links, |h| record(&links, h));
     d
+}
+
+/// The handles in the source of the records that the written drawing `d` can still have: saving gives
+/// each its new one, or clears it when it is a layer's or another table record's and that was purged.
+/// A group, a style or a layout that `d` is without, and an attribute of a reference not `in_blocks`,
+/// are not among them: saving would keep their handles as read.
+fn records(d: &Drawing, in_blocks: &BTreeMap<Handle, Handle>) -> BTreeSet<Handle> {
+    let mut here: HashSet<ForeignKey> = HashSet::from([("NOD/ACAD_LAYOUT".into(), "MODEL".into())]);
+    let mut add = |kind: &str, name: &str| here.insert((kind.into(), name.trim().to_ascii_uppercase()));
+    d.groups.iter().for_each(|g| _ = add("NOD/ACAD_GROUP", &g.name));
+    d.table_styles.iter().for_each(|t| _ = add("NOD/ACAD_TABLESTYLE", &t.name));
+    d.mleader_styles.iter().for_each(|t| _ = add("NOD/ACAD_MLEADERSTYLE", &t.name));
+    d.mline_styles.iter().for_each(|t| _ = add("NOD/ACAD_MLINESTYLE", &t.name));
+    d.layouts.iter().for_each(|l| _ = add("NOD/ACAD_LAYOUT", &l.name));
+    let kept = |key: &ForeignKey| match key.0.as_str() {
+        "ATTRIB" => key.1.split_once('/').and_then(|(h, _)| Handle::parse_hex(h)).is_some_and(|h| in_blocks.contains_key(&h)),
+        "NOD/ACAD_GROUP" | "NOD/ACAD_TABLESTYLE" | "NOD/ACAD_MLEADERSTYLE" | "NOD/ACAD_MLINESTYLE" | "NOD/ACAD_LAYOUT" => here.contains(key),
+        _ => true,
+    };
+    d.foreign.targets.iter().filter(|(_, key)| kept(key)).map(|(h, _)| *h).collect()
+}
+
+/// Give `ents` new handles of `d`, their links to each other following ([`relink`]). Returns the
+/// old and the new handle of each.
+pub(crate) fn renumber(d: &mut Drawing, ents: &mut [Entity]) -> Vec<(Handle, Handle)> {
+    let copies: Vec<(Handle, Handle)> = ents.iter_mut().map(|e| (std::mem::replace(&mut e.handle, d.new_handle()), e.handle)).collect();
+    // Once every object has its new handle: a link can name an object that comes later.
+    relink(ents, &copies.iter().copied().collect());
+    copies
+}
+
+/// Point the links of the associative dimensions and hatches among `ents` at the `copies` (old
+/// handle to new) of the objects they follow. A dimension point whose object has no copy is no
+/// longer attached, and a hatch that misses any of its boundary objects is no longer associative.
+pub(in crate::cmd) fn relink(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
+    ents.iter_mut().for_each(|e| relink_kind(&mut e.kind, copies));
+}
+
+fn relink_kind(kind: &mut EntityKind, copies: &BTreeMap<Handle, Handle>) {
+    match kind {
+        EntityKind::Dimension(dm) => dm.assoc.retain_mut(|a| {
+            let Some(&to) = copies.get(&a.handle) else { return false };
+            a.handle = to;
+            if let AssocSnap::Intersection { other } = &mut a.snap {
+                let Some(&to) = copies.get(other) else { return false };
+                *other = to;
+            }
+            true
+        }),
+        EntityKind::Hatch(h) => {
+            if h.loops.iter().flat_map(|l| &l.sources).any(|src| !copies.contains_key(src)) {
+                h.associative = false;
+                h.loops.iter_mut().for_each(|l| l.sources.clear());
+            }
+            for src in h.loops.iter_mut().flat_map(|l| &mut l.sources) {
+                if let Some(&to) = copies.get(src) {
+                    *src = to;
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn moved(e: &Entity, m: &Mat3) -> Entity {

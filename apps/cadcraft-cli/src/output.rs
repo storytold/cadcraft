@@ -3,6 +3,8 @@ use super::error::Result;
 use cadcraft_engine::doc::Space;
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::{Session, View};
+use cadcraft_io::Format;
+use cadcraft_io::svg::SvgBackground;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -139,13 +141,22 @@ pub(crate) fn report_new_folder(folder: Option<std::path::PathBuf>, io: &mut Str
     }
 }
 
-pub(crate) fn export(s: &Session, out: &Path, io: &mut Streams) -> Result {
-    export_framed(s, out, None, io)
+pub(crate) fn export(s: &Session, out: &Path, background: SvgBackground, io: &mut Streams) -> Result {
+    export_framed(s, out, None, background, io)
 }
 
-pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, io: &mut Streams) -> Result {
-    let d = s.doc()?;
-    let (bytes, notes) = cadcraft_io::write_framed_noted(d, out, window)?;
+pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, background: SvgBackground, io: &mut Streams) -> Result {
+    let state = s.state()?;
+    // Both flags accept drawings and images. Only images show the Block Editor's work in progress.
+    let is_drawing = Format::from_path(out).is_some_and(Format::is_drawing);
+    let (drawing, label_notes) = if is_drawing {
+        // As SAVE does, the room labels first: a BSAVE leaves them for BCLOSE to bring up to date.
+        cadcraft_engine::cmd::file::drawing_for_output(s)?
+    } else {
+        (state.shown_drawing(), Vec::new())
+    };
+    let d = drawing.as_ref();
+    let (bytes, notes) = cadcraft_io::write_framed_noted_with_background(d, out, window, background)?;
     let folder = write_atomic(out, &bytes)?;
     report_new_folder(folder, io);
     io.errln(format_args!("wrote {} ({} bytes)", out.display(), bytes.len()));
@@ -153,14 +164,21 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, io
     for note in notes {
         io.errln(format_args!("{}: {note}", out.display()));
     }
+    if let Some(m) = cadcraft_engine::cmd::file::left_out_message(d, &out.to_string_lossy()) {
+        io.errln(format_args!("{m}"));
+    }
     if cadcraft_engine::cmd::file::drops_unknown(out) {
-        let lost = cadcraft_engine::cmd::file::not_saved(d);
-        if let Some(m) = cadcraft_engine::cmd::file::not_saved_message(&lost) {
-            io.errln(format_args!("{m}"));
-        }
-        for note in cadcraft_engine::cmd::file::dwg_notes(d) {
+        let version = cadcraft_engine::cmd::file::own_version(d, &out.to_string_lossy());
+        for note in cadcraft_engine::cmd::file::dwg_notes(d, version) {
             io.errln(format_args!("{note}"));
         }
+    }
+    for note in label_notes {
+        io.errln(format_args!("{note}"));
+    }
+    // The run ends with the session, so changes the file leaves out would be lost.
+    if is_drawing && state.block_unsaved() {
+        io.errln(format_args!("The Block Editor has changes that are not in this file; run BSAVE first to include them."));
     }
     Ok(())
 }
@@ -175,7 +193,10 @@ pub(crate) fn undrawn_message(d: &cadcraft_engine::doc::Drawing, path: &str) -> 
         // not, which gets a note of its own.
         if let cadcraft_engine::doc::EntityKind::Unknown(u) = &e.kind {
             if u.is_ole_frame() && cadcraft_engine::doc::ole_frame(&u.tags).is_some() {
-                ole = ole.saturating_add(1);
+                // A bitmap is drawn inside the frame: nothing is left out.
+                if cadcraft_engine::doc::ole_key(&u.tags).and_then(|k| d.rasters.get_ole(k)).is_none() {
+                    ole = ole.saturating_add(1);
+                }
                 continue;
             }
             // One with proxy graphics draws them (#2697, #3438).

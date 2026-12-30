@@ -1,7 +1,7 @@
-use super::common::{T, common, ocs, off_axis, plan_frame, plan_of_tilted, run_points, tilted};
+use super::common::{T, common, entity_groups, first_outside_app, ocs, off_axis, outside_app, plan_frame, plan_of_tilted, run_points, tilted};
 use super::hatch::{CurvePoints, hatch};
 use super::mtext_dxf;
-use super::text::{attdef, attrib_modes, attrib_props, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
+use super::text::{attdef, attrib_modes, attrib_props, attrib_text_groups, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
 use super::{
     Arc, Attrib, AttribModes, Circle, Common, DimKind, Dimension, Ellipse, EntityKind, Face3d, Handle, HashMap, Helix, HelixConstrain, Insert,
     Leader, Line, LwPolyline, MAX_FRAME_CHARS, Point, PolyVertex, Polyline3d, RawTag, RayLine, Rx, Solid, Spline, Table, TableCell, Tag, Tolerance,
@@ -473,7 +473,9 @@ pub(super) fn entity_with_table_budget(
                     let dir = m.apply(Vec3::new(a.cos(), a.sin(), 0.0)).xy();
                     if dir.len() > 1e-9 { cadcraft_geom::norm_angle(dir.y.atan2(dir.x)) } else { a }
                 };
-                h.angle = plan_angle(h.angle);
+                if !h.solid {
+                    h.angle = plan_angle(h.angle);
+                }
                 if let Some(g) = h.gradient.as_mut() {
                     g.angle = plan_angle(g.angle);
                 }
@@ -490,9 +492,11 @@ pub(super) fn entity_with_table_budget(
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
                 }
-                let ocs_angle = h.angle;
-                h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
-                super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                if !h.solid {
+                    let ocs_angle = h.angle;
+                    h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
+                    super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                }
             }
             k
         }
@@ -500,12 +504,19 @@ pub(super) fn entity_with_table_budget(
         "VIEWPORT" => EntityKind::Viewport({
             // View twist (group 51, degrees).
             let twist = t.f(51).map_or(0.0, |a| cadcraft_geom::norm_angle(a.to_radians()));
+            // View direction: (0,0,-1) is a view from below; any other is shown as a plan view.
+            let dir = t.p(16);
+            let from_below = dir.z < 0.0 && dir.xy().len() <= -dir.z * 1e-6;
             Viewport {
                 center: t.p(10),
                 width: t.fd(40, 1.0),
                 height: t.fd(41, 1.0),
                 // 12/22 is in display coordinates, whose origin is the view target 17/27/37.
-                view_center: t.view_center(12, 17, twist),
+                view_center: if from_below {
+                    crate::dxf_ext::below_center_to_model(t.p(12).xy(), twist, t.p(17).xy())
+                } else {
+                    t.view_center(12, 17, twist)
+                },
                 view_height: t.fd(45, 1.0),
                 // ZWCAD writes -1 (unknown): 0 here, numbered in order by the reader (#1463).
                 // Group 69 is 16-bit: other out-of-range values are unknown too, never truncated.
@@ -517,6 +528,7 @@ pub(super) fn entity_with_table_budget(
                 clip: t.s(340).and_then(|h| Handle::parse_hex(&h)).filter(|h| h.0 != 0 && t.i(90).unwrap_or(0) & 65536 != 0),
                 on: t.i(90).unwrap_or(0) & 131072 == 0,
                 twist,
+                from_below,
                 ucs: viewport_ucs(tags),
                 ucs_per_viewport: t.i(71) == Some(1),
                 extra: viewport_extra(tags, from_dwg),
@@ -531,7 +543,7 @@ pub(super) fn entity_with_table_budget(
             // A rectangular boundary (type 1) is stored as two opposite corners: the rectangle
             // between them, in pixel space, so that it turns with the image's vectors.
             // The boundary type outside application groups, whose codes are the application's.
-            let kind = super::common::outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
+            let kind = outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
             if kind == Some(1)
                 && let [a, c] = clip[..]
             {
@@ -559,6 +571,23 @@ pub(super) fn entity_with_table_budget(
         }),
     };
     Some((c, k))
+}
+
+/// The groups of another program's table from its `AcDbTable` subclass on, without extended data,
+/// when they can be written back as they are: none holds a handle or names an object other than
+/// the table style (342) and the block record (343), which the writer points at its own. A table
+/// with a field or a block in a cell names one (a pointer group), and is written from the model
+/// instead.
+fn keepable_table_groups(tags: &[Tag]) -> Option<Vec<RawTag>> {
+    let start = tags.iter().position(|x| x.code == 100 && x.str() == "AcDbTable")? + 1;
+    let tail = tags.get(start..).unwrap_or(&[]);
+    let end = tail.iter().position(|x| x.code >= 1000).unwrap_or(tail.len());
+    let groups = tail.get(..end).unwrap_or(&[]);
+    // Subclass markers inside the range mean a layout this does not know.
+    // Handles (5, 105), pointers (the file's own classification, but for 342/343) and anything
+    // negative are not written back as read.
+    let pointer = |c: i32| c < 0 || matches!(c, 5 | 105) || (crate::dxf_raw::is_pointer(c) && c != 342 && c != 343);
+    (!groups.iter().any(|x| x.code == 100 || pointer(x.code))).then(|| groups.iter().map(|x| RawTag { code: x.code, value: x.str() }).collect())
 }
 
 /// An ACAD_TABLE entity: sizes, cell texts and merges (DXF Reference), plus CADCraft's
@@ -699,7 +728,7 @@ pub(super) fn plot_style_names(secs: &[craft_dxf::SectionRef<'_>]) -> HashMap<St
 pub(super) fn entity_plot_style(tags: &[Tag], rx: &Rx) -> Option<String> {
     let mut in_entity = false;
     let mut by_block = false;
-    for t in tags {
+    for (_, t) in outside_app(&entity_groups(tags)) {
         if t.code == 100 {
             if in_entity {
                 break;
@@ -727,6 +756,12 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         }
         ("DIMENSION", EntityKind::Dimension(dm)) => {
             dm.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
+            crate::dxf_ext::restore_true_colors(tags, &mut dm.overrides);
+            if dm.overrides.get("textInside") == Some(&serde_json::Value::Bool(true))
+                && let Some(before) = crate::dxf_ext::read_text_inside_before(tags)
+            {
+                dm.overrides.insert(cadcraft_doc::Dimension::TEXT_INSIDE_BEFORE.into(), before);
+            }
             dm.assoc = crate::dxf_ext::read_assoc(tags);
             if let Some(center) = crate::dxf_ext::read_arclen(tags) {
                 dm.kind = DimKind::ArcLength;
@@ -746,15 +781,23 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         // A leader carries the same `ACAD` DSTYLE overrides as a dimension (#3721).
         ("LEADER", EntityKind::Leader(l)) => {
             l.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
+            crate::dxf_ext::restore_true_colors(tags, &mut l.overrides);
         }
         ("ACAD_TABLE", EntityKind::Table(_)) => {
             let t = T(tags);
             if let Some(b) = t.s(2) {
                 rx.table_blocks.insert(b.to_ascii_uppercase());
+                *rx.table_block_claims.entry(b.to_ascii_uppercase()).or_default() += 1;
             }
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {
-                rx.table_style_fix.push((h, t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default()));
+                let style = t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default();
+                rx.table_style_fix.push((h, style, crate::dxf_table::rows_off(tags), crate::dxf_table::own_row_text_heights(tags)));
+                if let (Some(b), Some(groups)) = (t.s(2), keepable_table_groups(tags)) {
+                    let b = b.to_ascii_uppercase();
+                    *rx.table_keep_blocks.entry(b.clone()).or_default() += 1;
+                    rx.table_keep.push((h, b, groups));
+                }
             }
         }
         // Keyed by the handle the entity was given, so an IMAGE whose repeated handle was
@@ -769,6 +812,12 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         }
         ("MULTILEADER" | "MLEADER", EntityKind::MLeader(m)) => {
             let pending = crate::dxf_mleader::resolve(tags, m, &rx.styles, &rx.brs);
+            // Groups the model lacks are not kept beside it: the entity is written from the model.
+            if pending.cut
+                && let Some(records) = rx.records_of.as_mut()
+            {
+                records.remove(&h);
+            }
             if let Some(b) = &m.block {
                 rx.inserted.insert(b.block.to_ascii_uppercase());
             }
@@ -926,8 +975,9 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
             // A multiline attribute has its text as embedded MTEXT after its own groups.
             let (own, embedded) = split_embedded(t2);
             let multiline = multiline_attrib(embedded, &common(&tt));
+            let text_groups = attrib_text_groups(own, multiline.is_some());
             let own = T(own);
-            let mut text = text_from(&own, true);
+            let mut text = text_from(&T(&text_groups), true);
             // An ATTRIB keeps no plane of its own: one in a tilted plane is drawn as seen from above,
             // unless its reference is left in its own tilted plane.
             if !left_tilted {
@@ -945,7 +995,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
                 props: attrib_props(&tt),
                 multiline,
                 // Hidden (group 60) with its definition by a visibility state.
-                modes: AttribModes { hidden: own.i(60).unwrap_or(0) & 1 != 0, ..attrib_modes(own.0) },
+                modes: AttribModes { hidden: first_outside_app(own.0, 60).map_or(0, Tag::i64) & 1 != 0, ..attrib_modes(own.0) },
             });
             *i += 1;
         } else {

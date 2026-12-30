@@ -45,7 +45,7 @@ pub(crate) enum RoundtripError {
 /// folder it could be taken for. This is for a folder that is created (`--out`), and for the
 /// containment check; the file a baseline is written to is `write_target`, which the file system
 /// itself resolves.
-fn resolved(p: &std::path::Path) -> Result<std::path::PathBuf, &'static str> {
+pub(crate) fn resolved(p: &std::path::Path) -> Result<std::path::PathBuf, &'static str> {
     let mut hops_left = LINK_HOPS;
     resolved_through(p, &mut hops_left)
 }
@@ -95,7 +95,8 @@ fn resolved_through(p: &std::path::Path, hops_left: &mut u32) -> Result<std::pat
 /// text, so the next run reads back what was written. Nothing of the text is read by hand but its
 /// last name: everything before it (`..` after a link, after a name that is not there or after a
 /// file, a link that goes nowhere, a name that is a file where a folder is needed) is `canonicalize`
-/// of the folder as written, which is the file system's own answer and an error where it has none.
+/// of the folder as written, which is the file system's own answer and an error where it has none,
+/// and must also open as a folder as written (macOS `realpath` alone lets `file/..` through).
 /// The last name must be a plain name: an empty one (a trailing separator), `.` and `..` (which
 /// `components` drops, so `blocker/.` would read as `blocker`) mean a folder, and on Windows so do
 /// the names Win32 changes before it looks (trailing dots or spaces, device names such as `NUL`,
@@ -136,13 +137,17 @@ fn write_target_through(path: &std::path::Path, hops_left: &mut u32) -> std::io:
             format!("{} does not end in a plain file name: a trailing separator, `.` or `..` names a folder", path.display()),
         ));
     };
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).canonicalize()?;
-    if !dir.is_dir() {
-        return Err(Error::new(ErrorKind::NotADirectory, format!("{} is not a folder", dir.display())));
+    // macOS `realpath` does not check that a name before `.` or `..` is a folder (`blocker/..` comes
+    // back as its folder); `metadata` on the text as written does, as the kernel will (#4400).
+    let written = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let dir = written.canonicalize()?;
+    if !dir.is_dir() || !std::fs::metadata(written).is_ok_and(|m| m.is_dir()) {
+        return Err(Error::new(ErrorKind::NotADirectory, format!("{} is not a folder", written.display())));
     }
     let at = dir.join(name);
     match at.symlink_metadata() {
-        Ok(m) if m.file_type().is_symlink() => match at.canonicalize() {
+        // A link is taken as resolved only when its target opens as written (`blocker/.`), as above.
+        Ok(m) if m.file_type().is_symlink() => match at.canonicalize().and_then(|real| at.metadata().map(|_| real)) {
             Ok(real) if real.is_dir() => {
                 Err(Error::new(ErrorKind::IsADirectory, format!("{} is a link to the folder {}", at.display(), real.display())))
             }
@@ -425,6 +430,12 @@ mod tests {
         // A file where a folder is needed, and a folder that is not there, are the file system's errors.
         assert!(super::write_target(&s.join("file/x.json")).is_err());
         assert!(super::write_target(&s.join("missing/x.json")).is_err());
+        // `..` after a file: refused on Unix, where macOS `realpath` alone reads it as the folder the
+        // file is in (#4400). Windows cuts `file/..` out of the path before it opens it.
+        #[cfg(unix)]
+        assert!(super::write_target(&s.join("file/../x.json")).is_err());
+        #[cfg(windows)]
+        assert_eq!(ok(s.join("file/../x.json")), dir.join("x.json"));
         let _ = std::fs::remove_dir_all(&s);
     }
 
