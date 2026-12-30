@@ -40,6 +40,7 @@ pub mod docking;
 mod drawing_fonts;
 pub mod fault;
 pub mod framework;
+pub mod qleaderdlg;
 // The Find and Replace window behind the FIND command.
 pub mod arraydlg;
 pub mod finddlg;
@@ -49,6 +50,7 @@ mod mtext_editor;
 mod panel_state;
 mod renamedlg;
 pub mod spacemouse;
+mod stand_in;
 pub mod switch;
 mod tab_wheel;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
@@ -70,6 +72,7 @@ pub mod keys;
 pub mod layers;
 pub mod layout_mode;
 pub mod layout_template;
+pub mod laywalkdlg;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -144,6 +147,8 @@ pub struct UiState {
     pub start_tab: bool,
     pub dialog: Option<String>,
     pub history_lines: usize,
+    /// The width of the floating command line in points; `None`: it follows the drawing area's.
+    pub cmdline_width: Option<f32>,
     /// The user's keyboard shortcuts ([`keys`]).
     pub shortcuts: keys::UserKeys,
     /// Interface theme: "system" (follow the OS light/dark appearance), "light" or "dark".
@@ -240,6 +245,7 @@ impl Default for UiState {
             start_tab: false,
             dialog: None,
             history_lines: 3,
+            cmdline_width: None,
             shortcuts: keys::UserKeys::new(),
             theme: theme::ThemePref::default(),
             animations: animation::AnimationPref::default(),
@@ -275,6 +281,9 @@ pub struct Services {
     /// `None` where there is no native file dialog: the desktop without one asks for the name,
     /// and the web (no file system) says to drop the file (`no_file_system`).
     pub pick_lisp: Option<Box<dyn Fn(&str) -> Option<String>>>,
+    /// Pick a raster image file for IMAGEATTACH ([`Pick::Image`]). `None` where there is no
+    /// native file dialog: IMAGEATTACH then asks for the file name at the command line.
+    pub pick_image: Option<Box<dyn Fn() -> Option<String>>>,
     /// The host has no file system to read a path from (the browser): a dropped file's contents
     /// are what it loads, and APPLOAD says so instead of asking for a name it cannot read.
     pub no_file_system: bool,
@@ -294,7 +303,7 @@ pub type AtExitFn = Box<dyn FnOnce()>;
 
 /// The file dialog to show: Open, PDFIMPORT's PDF picker, Save with the suggested file name,
 /// APPLOAD's `.lsp` picker or ALIASEDIT's `.pgp` picker, starting in the given folder (empty
-/// for the default one).
+/// for the default one), or IMAGEATTACH's raster image picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Open,
@@ -304,6 +313,7 @@ pub enum Pick {
     PlotStyleSave(String),
     Lisp(String),
     Pgp(String),
+    Image,
 }
 
 /// Shows a file dialog without waiting for it and calls the callback (from any thread) with the
@@ -369,12 +379,18 @@ pub struct CadApp {
     /// Why the last drawing could not be opened, until [`CadApp::take_open_error`] reads it or a
     /// later drawing opens.
     open_error: Option<String>,
+    /// Bumped each time PLOT opens its dialog, so it starts again from the page setup.
+    pub(crate) plot_generation: u32,
+    /// Bumped each time a preview starts, so the window renders the drawing as it is now.
+    pub(crate) preview_generation: u32,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     /// The Save As dialog's choices while it is open ([`saveas`]).
     pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
     launch_lisp: LaunchLisp,
+    /// The blank drawing standing in for files being read at launch ([`Self::mark_stand_in`]).
+    stand_in: Option<stand_in::StandIn>,
     pub integrated_titlebar: bool,
     /// Both frames of Use system title bar, where it applies ([`title_bar::TitleBar`]).
     title_bar: Option<title_bar::TitleBar>,
@@ -469,6 +485,8 @@ pub struct CadApp {
     pub fault: fault::UiFault,
     /// The notice shown while autosave fails (see [`autosave::failure_notice`]).
     pub autosave_notice: Option<autosave::AutosaveNotice>,
+    /// The Leader Settings dialog's draft while QLEADER waits on it ([`qleaderdlg`]).
+    pub qleader_dlg: Option<qleaderdlg::QLeaderDlgState>,
     /// The Command Aliases dialog while open ([`aliasdlg`]).
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
@@ -480,6 +498,8 @@ pub struct CadApp {
     pub image_dlg: bool,
     /// Which command (`Session::last_command_number`) last asked for that window.
     pub image_dlg_started: Option<u64>,
+    /// The Browse Layers window while open ([`laywalkdlg`]).
+    pub lay_walk: Option<laywalkdlg::State>,
     /// The Edit Attributes dialog ([`attedit`]).
     pub attedit: attedit::State,
     /// The Edit Block Definition dialog ([`bedit`]).
@@ -556,9 +576,12 @@ impl CadApp {
             cmd: cmdline::CmdLine::default(),
             status: None,
             open_error: None,
+            plot_generation: 0,
+            preview_generation: 0,
             opening: opening::Opening::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
+            stand_in: None,
             integrated_titlebar: false,
             title_bar: None,
             control_rx: None,
@@ -605,12 +628,14 @@ impl CadApp {
             gpu_notice: None,
             fault: fault::UiFault::default(),
             autosave_notice: None,
+            qleader_dlg: None,
             alias_dlg: None,
             hatch_dlg: None,
             rename_dlg: None,
             array_dlg: None,
             image_dlg: false,
             image_dlg_started: None,
+            lay_walk: None,
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
@@ -659,6 +684,7 @@ impl CadApp {
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
             Pick::Pgp(_) => self.services.pick_pgp.is_some(),
+            Pick::Image => self.services.pick_image.is_some(),
         };
         if !available {
             return None;
@@ -694,7 +720,10 @@ impl CadApp {
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
             Pick::Pgp(dir) => self.services.pick_pgp.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),
+            Pick::Image => self.services.pick_image.as_ref().and_then(|f| f()),
         };
+        // The person at the window answered the dialog, whoever asked for it.
+        self.opening.unattended = false;
         Some(match path {
             Some(path) => then(self, path),
             None => Ok(Value::Null),
@@ -734,7 +763,7 @@ impl CadApp {
             }
             Ok(Some(path)) => {
                 if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
-                    && let Err(e) = self.make_active(doc, &path).and_then(|()| then(self, path))
+                    && let Err(e) = i18n::with_language(self.language(), || self.make_active(doc, &path).and_then(|()| then(self, path)))
                 {
                     self.set_status(e);
                 }
@@ -801,6 +830,10 @@ impl CadApp {
             _ => error.to_string(),
         });
         self.sync_bars();
+        if self.ui.start_tab && r.is_ok() && cadcraft_engine::cmd::find_command(id).is_some_and(|c| matches!(c.id, "open" | "recover")) {
+            // Control opens do not go through the file picker or its completion handler.
+            self.ui.start_tab = false;
+        }
         if let Ok(v) = &r
             && let Some(m) = v.get("message").and_then(Value::as_str)
         {
@@ -812,6 +845,24 @@ impl CadApp {
             self.session.echo(e.clone());
         }
         r
+    }
+
+    /// Change interface state fields by name (`ui.set` and the Options dialog's All settings tab):
+    /// `patch` is merged into [`UiState`]'s JSON and the result must still be a valid state, or
+    /// nothing changes.
+    pub fn set_ui_state(&mut self, patch: &serde_json::Map<String, Value>) -> Result<(), String> {
+        let mut cur = serde_json::to_value(&self.ui).map_err(|e| e.to_string())?;
+        if let Some(o) = cur.as_object_mut() {
+            for (k, v) in patch {
+                o.insert(k.clone(), v.clone());
+            }
+        }
+        let mut u: UiState = serde_json::from_value(cur).map_err(|e| e.to_string())?;
+        // Shortcuts are checked as the preferences check them.
+        u.shortcuts = keys::from_prefs(&serde_json::json!(u.shortcuts));
+        docking::validate(&u.docking).map_err(|e| e.to_string())?;
+        self.ui = u;
+        Ok(())
     }
 
     /// Start a command as if typed (interactive when it has prompts).
@@ -904,7 +955,7 @@ impl CadApp {
             && !self.session.prompting()
             && self.session.repeat_routine().is_none()
             && let Some(name) = self.session.repeat_command().map(str::to_string)
-            && (arraydlg::owns_repeat(&name) || (name == "imageadjust" && imagedlg::owns_repeat(self)))
+            && (arraydlg::owns_repeat(&name) || name == laywalkdlg::DIALOG || (name == "imageadjust" && imagedlg::owns_repeat(self)))
         {
             return self.start_or_error(&name);
         }
@@ -1078,7 +1129,7 @@ impl CadApp {
     }
 
     /// Whether the window may answer a request for the system clipboard (Edit > Paste) later than
-    /// the next frame, as native Wayland does; elsewhere it never does ([`clipboard::Paste::set_late_answers`]).
+    /// a couple of frames, as native Wayland does; elsewhere it never does ([`clipboard::Paste::set_late_answers`]).
     pub fn set_clipboard_late_answers(&mut self, late: bool) {
         self.paste.set_late_answers(late);
     }
@@ -1122,9 +1173,9 @@ impl CadApp {
         // PDFIMPORT takes its path as text: a name that is not Unicode is refused as opening it is.
         let Some(text) = path.to_str() else { return self.open_path(path) };
         // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
-        // INSERT's Edit Attributes, or the options of a PDF dropped just before, stays.
+        // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
         let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some();
-        if busy || self.session.attribute_entry().is_some() {
+        if busy || canvas::command_dialog_up(self) {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
         }
@@ -1181,7 +1232,7 @@ impl CadApp {
     /// A file leaves the queue when it is tried; while a routine runs (one of the files may wait
     /// for input) the rest stay queued, and the next [`Self::finish_opening`] goes on. They also
     /// stay queued while another drawing than their target is active with a command running, since
-    /// switching back would end it.
+    /// switching back would end it, and while a running command puts off the target's startup files.
     fn load_pending_lisp(&mut self) {
         if self.opening.busy() || self.launch_lisp.files.is_empty() || self.session.lisp_running() {
             return;
@@ -1198,17 +1249,25 @@ impl CadApp {
                     return;
                 }
             }
+            // The drawing selected is the target from here on: its startup files may make another.
+            self.launch_lisp.target = self.session.state().ok().map(|s| s.uid);
         }
         // The drawing's startup files come first, as they do before a routine of the first frame.
         self.session.lisp_tick();
-        if !started {
+        // With no launch drawing, the files go into the one the startup files leave active.
+        if self.launch_lisp.target.is_none() {
             self.launch_lisp.target = self.session.state().ok().map(|s| s.uid);
         }
-        let mut first = !started;
+        // Startup files put off by a running command still come first: the queue waits with them.
+        if self.launch_lisp.target.is_some_and(|uid| self.session.lisp_startup_pending(uid)) {
+            return;
+        }
+        let mut first = !started && self.launch_lisp.drawings.is_empty();
         while !self.session.lisp_running() && !self.launch_lisp.files.is_empty() {
             // The startup files above, or a file as it loaded, may have switched or closed drawings:
-            // every file but the launch's very first (whose target was just taken) goes into the
-            // target again, waits while a command runs elsewhere, or is not loaded once it is closed.
+            // every file but the very first of a launch without a drawing (whose target was just
+            // taken) goes into the target again, waits while a command runs elsewhere, or is not
+            // loaded once it is closed.
             if !first {
                 match self.select_launch_drawing() {
                     Some(true) => {}
@@ -1242,7 +1301,7 @@ impl CadApp {
     /// tried in, and before that the first drawing the launch named that is open. False when it is
     /// not open (it failed, was cancelled, or was closed since): `None`. `Some(false)` when another
     /// drawing is active and a command is running there, since the switch would end that command:
-    /// the caller waits and tries again. A command left running in the target itself does not wait.
+    /// the caller waits and tries again. A command left running in the target itself does not stop the switch.
     fn select_launch_drawing(&mut self) -> Option<bool> {
         let docs = &self.session.docs;
         let target = match self.launch_lisp.target {
@@ -1279,9 +1338,16 @@ impl CadApp {
     /// OPEN is reported. Called every frame. Once no read is left, it loads the LISP files that
     /// waited for them ([`Self::open_lisp_files_after_reads`]).
     pub fn finish_opening(&mut self) {
+        let unattended = self.opening.unattended_paths();
         for (path, outcome) in self.opening.poll() {
+            self.opening.unattended = unattended.contains(&path);
+            // Asked before anything below changes what is active.
+            let spare = self.unused_stand_in(&path);
             // A drawing may have been opened or saved at this path while the read was pending.
             if self.select_open_drawing(&path) {
+                if let Some(uid) = spare {
+                    self.close_stand_in(uid);
+                }
                 continue;
             }
             // A recent file that is gone can never be opened again: drop it from the list. A path
@@ -1297,8 +1363,15 @@ impl CadApp {
             if let Err(e) = &r {
                 self.session.echo(e.clone());
             }
+            let read = r.is_ok();
             self.opened(r);
+            // After `opened`, which finds the new drawing by its index.
+            if let Some(uid) = spare.filter(|_| read) {
+                self.close_stand_in(uid);
+            }
         }
+        self.opening.unattended = false;
+        self.forget_stand_in_once_read();
         self.load_pending_lisp();
     }
 
@@ -1308,6 +1381,7 @@ impl CadApp {
     pub fn cancel_opening(&mut self) -> bool {
         let cancelled = self.opening.cancel_all();
         let Some(first) = cancelled.first() else { return false };
+        self.forget_stand_in_once_read();
         let name = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().to_string();
         for p in &cancelled {
             self.session.echo(crate::tf!("Open cancelled: {file}", file = name(p)));
@@ -1403,11 +1477,19 @@ impl CadApp {
     }
 
     /// Report a file that could not be opened before OPEN ran (unreadable, too large) as a failed
-    /// OPEN is reported: on the command line and in the status bar.
+    /// OPEN is reported: on the command line and as [`Self::open_error()`] does.
     pub fn open_failed(&mut self, e: impl Into<String>) {
         let e = e.into();
-        self.open_error = Some(e.clone());
         self.session.echo(e.clone());
+        self.open_error(e);
+    }
+
+    /// A drawing that could not be opened: logged, in the status bar, and in an alert that stays
+    /// until dismissed ([`opening::failed_alert`], #2458).
+    fn open_error(&mut self, e: String) {
+        log::warn!("{e}");
+        self.open_error = Some(e.clone());
+        self.opening.note_failure(&e);
         self.set_status(e);
     }
 
@@ -1422,18 +1504,11 @@ impl CadApp {
 
     fn opened(&mut self, r: Result<Value, String>) {
         match r {
-            Err(e) => {
-                self.open_error = Some(e.clone());
-                self.set_status(e);
-            }
+            Err(e) => self.open_error(e),
             Ok(v) => {
                 // The latest open succeeded: an earlier failure nobody read yet is not its result.
                 self.open_error = None;
                 self.ui.start_tab = false;
-                // A drawing that opened on the view it was saved at keeps it (#1626); one too large
-                // for a view keeps the view OPEN left, which already said so (#3812).
-                let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-                self.canvas.zoom_pending = !flag("saved_view") && !flag("view_refused");
                 let doc = v.get("index").and_then(Value::as_u64).and_then(|i| self.session.docs.get(usize::try_from(i).ok()?));
                 if let Some(path) = doc.and_then(|d| d.path.clone()) {
                     self.remember_recent(path);
@@ -1530,7 +1605,9 @@ impl CadApp {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question, Layout from Template or Drawing Recovery. The
+    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the
+    /// changed-file question, Layout from Template, Drawing Recovery or the alert for files that
+    /// could not be opened. The
     /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
     /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
     pub fn shows_modal(&self) -> bool {
@@ -1539,6 +1616,7 @@ impl CadApp {
             || self.save_changed.is_some()
             || self.layout_template.is_some()
             || !self.recovery.items.is_empty()
+            || self.opening.has_failures()
     }
 
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'
@@ -1711,6 +1789,7 @@ impl CadApp {
         let t0 = now_ms();
         if ui.ctx().current_pass_index() == 0 {
             self.esc_owned = self.had_keyboard || cmdline::esc_owned(self, ui.ctx());
+            opening::read_escape(self, ui.ctx());
         }
         self.sync_bars();
         control::begin_frame(ui.ctx());
@@ -1742,6 +1821,7 @@ impl CadApp {
                 chrome::start_page(self, ui);
             }
         });
+        chrome::options_button(self, ui.ctx());
         if !has_doc {
             cmdline::start_page_escape(self, ui.ctx());
         }
@@ -1760,6 +1840,7 @@ impl CadApp {
         save_loss::prompt(self, ui.ctx());
         save_changed::prompt(self, ui.ctx());
         layout_template::prompt(self, ui.ctx());
+        opening::failed_alert(self, ui.ctx());
         autosave::show(self, ui.ctx());
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());

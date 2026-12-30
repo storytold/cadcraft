@@ -22,7 +22,7 @@ fn open_bytes_opens_the_named_drawing_and_reports_failures() {
     app.open_bytes("Bracket.dwg", b"0\nSECTION\n2\nHEADER\n");
     assert_eq!(app.session.docs.len(), 1);
     assert_eq!(app.session.state().map(|s| s.title.clone()).ok().as_deref(), Some("Bracket.dwg"));
-    assert!(!app.ui.start_tab && app.canvas.zoom_pending, "shown and zoomed like a drawing opened from a path");
+    assert!(!app.ui.start_tab && app.session.state().unwrap().first_frame_fit_pending(), "shown and zoomed like a drawing opened from a path");
 
     // A file the reader rejects: nothing opens; the error reaches the command line and status bar.
     app.open_bytes("junk.dxf", b"junk");

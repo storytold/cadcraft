@@ -11,7 +11,7 @@ use cadcraft_doc::{Block, Drawing, EntityKind, Handle, STANDARD_MLINE_STYLE};
 use serde_json::{Map, Value, json};
 
 use super::super::qselect::wildcard;
-use super::super::{bad, find_command, str_param};
+use super::super::{bad, find_command, layer, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// The named objects PURGE can remove. `USAGE` runs the same scan.
@@ -118,7 +118,7 @@ fn json_key(kind: Kind) -> &'static str {
 /// Most objects PURGE's scan reads, as the scan of used layers does.
 const MAX_SCAN: usize = 5_000_000;
 
-fn all_entities(d: &Drawing) -> impl Iterator<Item = &std::sync::Arc<cadcraft_doc::Entity>> {
+pub(in crate::cmd) fn all_entities(d: &Drawing) -> impl Iterator<Item = &std::sync::Arc<cadcraft_doc::Entity>> {
     d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()))
 }
 
@@ -169,57 +169,49 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
     d.blocks.iter().filter(|(_, b)| used.contains(&std::ptr::from_ref(*b))).map(|(key, _)| key.to_ascii_uppercase()).collect()
 }
 
+/// The arrowhead block names a dimension style sets.
+pub(in crate::cmd) fn style_arrows(st: &cadcraft_doc::DimStyle) -> impl Iterator<Item = String> + use<> {
+    let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
+    arrows.map(|n| n.trim().to_string()).into_iter().filter(|n| !n.is_empty())
+}
+
+/// The blocks object `e` names itself: the one it draws, and the arrowheads its overrides set.
+pub(in crate::cmd) fn object_blocks(e: &cadcraft_doc::Entity) -> Vec<String> {
+    let mut out: Vec<String> = super::referenced_block(e).into_iter().collect();
+    match &e.kind {
+        EntityKind::Dimension(dm) => out.extend(override_arrows(dm)),
+        EntityKind::Leader(l) => out.extend(leader_override_arrows(l)),
+        // A dimension kept as read draws, and is saved with, the block it names (#3438).
+        EntityKind::Unknown(u) => out.extend(u.dimension_block().map(str::to_string)),
+        _ => {}
+    }
+    out
+}
+
+/// The source and replacement blocks the parameters of the associative array `b` name. No item
+/// needs to draw them: a replacement outside a shrunk array's item grid comes back when the array
+/// grows, and the source when a replacement is reset.
+pub(in crate::cmd) fn array_blocks(b: &Block) -> impl Iterator<Item = String> + '_ {
+    b.array.iter().flat_map(|a| std::iter::once(&a.source).chain(a.replaced.iter().map(|r| &r.block))).cloned()
+}
+
 /// The definitions of blocks reachable from model space, the layouts and dimensions, the
 /// arrowhead blocks dimension styles and dimension or leader overrides name, and the source and
 /// replacement blocks an associative array's parameters name.
 pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>> {
     let mut used = HashSet::new();
     let mut frontier: Vec<String> = crate::blockedit::needed(d);
-    for st in &d.dim_styles {
-        frontier.extend(
-            [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block]
-                .into_iter()
-                .map(|n| n.trim().to_string())
-                .filter(|n| !n.is_empty()),
-        );
-    }
+    frontier.extend(d.dim_styles.iter().flat_map(style_arrows));
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())) {
-        match &e.kind {
-            EntityKind::Insert(i) => frontier.push(i.block.clone()),
-            EntityKind::Dimension(dm) => {
-                frontier.extend(dm.block.clone());
-                frontier.extend(override_arrows(dm));
-            }
-            EntityKind::Leader(l) => frontier.extend(leader_override_arrows(l)),
-            EntityKind::MLeader(m) => frontier.extend(m.block.as_ref().map(|b| b.block.clone())),
-            // A dimension kept as read draws, and is saved with, the block it names (#3438).
-            EntityKind::Unknown(u) => frontier.extend(u.dimension_block().map(str::to_string)),
-            _ => {}
-        }
+        frontier.extend(object_blocks(e));
     }
     // Each block is walked once, so this ends, cycles included.
     while let Some(n) = frontier.pop() {
         if let Some(b) = d.block(&n)
             && used.insert(std::ptr::from_ref(b))
         {
-            for e in b.entities.iter() {
-                match &e.kind {
-                    EntityKind::Insert(i) => frontier.push(i.block.clone()),
-                    EntityKind::Dimension(dm) => {
-                        frontier.extend(dm.block.clone());
-                        frontier.extend(override_arrows(dm));
-                    }
-                    EntityKind::Leader(l) => frontier.extend(leader_override_arrows(l)),
-                    EntityKind::MLeader(m) => frontier.extend(m.block.as_ref().map(|b| b.block.clone())),
-                    EntityKind::Unknown(u) => frontier.extend(u.dimension_block().map(str::to_string)),
-                    _ => {}
-                }
-            }
-            // A replacement outside a shrunk array's item grid comes back when the array grows.
-            if let Some(a) = &b.array {
-                frontier.push(a.source.clone());
-                frontier.extend(a.replaced.iter().map(|r| r.block.clone()));
-            }
+            frontier.extend(b.entities.iter().flat_map(|e| object_blocks(e)));
+            frontier.extend(array_blocks(b));
         }
     }
     used
@@ -229,24 +221,33 @@ fn is(name: &str, list: &[&str]) -> bool {
     list.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
+/// The header's variables that name a linetype for new dimensions.
+pub(in crate::cmd) const DIM_LINETYPE_VARS: [&str; 3] = ["DIMLTYPE", "DIMLTEX1", "DIMLTEX2"];
+
+/// Whether a dimension override is one of the linetypes (DIMLTYPE, DIMLTEX1, DIMLTEX2).
+pub(in crate::cmd) fn is_linetype_override(key: &str) -> bool {
+    cadcraft_doc::DimStyle::field_name(key).is_some_and(|f| matches!(f, "dimLinetype" | "extLinetype1" | "extLinetype2"))
+}
+
 /// The linetypes an object names besides its own: its attributes' overrides, its dimension
-/// overrides, and the copy of its style a multiline keeps.
+/// overrides (a leader has them too), and the copy of its style a multiline keeps.
 pub(in crate::cmd) fn linetypes_inside(e: &cadcraft_doc::Entity) -> Vec<String> {
+    let in_overrides = |o: &serde_json::Map<String, Value>| -> Vec<String> {
+        o.iter().filter(|(k, _)| is_linetype_override(k)).filter_map(|(_, v)| override_name(v)).collect()
+    };
     let mut out: Vec<String> = super::object_attribs(e).iter().filter_map(|a| a.props.linetype.clone()).collect();
     match &e.kind {
-        EntityKind::Dimension(dm) => out.extend(
-            dm.overrides
-                .iter()
-                .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k).is_some_and(|f| matches!(f, "dimLinetype" | "extLinetype1" | "extLinetype2")))
-                .filter_map(|(_, v)| override_name(v)),
-        ),
-        EntityKind::MLine(m) => out.extend(m.def.elements.iter().map(|e| e.linetype.clone())),
+        EntityKind::Dimension(dm) => out.extend(in_overrides(&dm.overrides)),
+        EntityKind::Leader(l) => out.extend(in_overrides(&l.overrides)),
+        // The multiline renderer trims these names before looking them up.
+        EntityKind::MLine(m) => out.extend(m.def.elements.iter().map(|e| e.linetype.trim().to_string())),
         _ => {}
     }
     out
 }
 
-/// The linetypes named by objects, layers, dimension styles and multiline styles, and the ones
+/// The linetypes named by objects, layers, dimension styles, the header's dimension variables
+/// (new dimensions take those on) and multiline styles, and the ones
 /// proxy graphics draw with (as for layers: saving names them by their index in the table).
 fn linetypes_in_use(d: &Drawing) -> impl Iterator<Item = String> + '_ {
     let objects = entities(d).map(|e| e.common.linetype.clone());
@@ -256,9 +257,16 @@ fn linetypes_in_use(d: &Drawing) -> impl Iterator<Item = String> + '_ {
     });
     let inside = entities(d).flat_map(|e| linetypes_inside(e));
     let layers = d.layers.iter().map(|l| l.linetype.clone());
-    let dims = d.dim_styles.iter().flat_map(|t| [t.dim_linetype.clone(), t.ext_linetype1.clone(), t.ext_linetype2.clone()]);
-    let mlines = d.mline_styles.iter().flat_map(|t| t.elements.iter().map(|e| e.linetype.clone()));
-    objects.chain(graphics).chain(inside).chain(layers).chain(dims).chain(mlines)
+    // The dimension renderer trims these names before looking them up.
+    let dims = d.dim_styles.iter().flat_map(|t| [&t.dim_linetype, &t.ext_linetype1, &t.ext_linetype2].map(|name| name.trim().to_string()));
+    let mlines = d.mline_styles.iter().flat_map(|t| t.elements.iter().map(|e| e.linetype.trim().to_string()));
+    // Orphaned snapshots do not protect a linetype: PURGE All can free a layer and then
+    // its linetype. Removing the definition retires those saved references too.
+    let saved_layers = d.layer_states.iter().flat_map(|s| s.layers.iter()).filter(|l| d.layer(&l.name).is_some()).map(|l| l.linetype.clone());
+    let copies = super::super::layer::linetypes_in_copies(d);
+    let dim_vars = DIM_LINETYPE_VARS.into_iter().map(|key| d.header.str(key, "").trim().to_string());
+    let plot_styles = d.plot_style_tables.iter().flat_map(|t| t.styles.iter()).filter_map(|style| style.linetype.clone());
+    objects.chain(graphics).chain(inside).chain(layers).chain(saved_layers).chain(copies).chain(dims).chain(mlines).chain(dim_vars).chain(plot_styles)
 }
 
 /// Names of the unused objects of a named kind, in table order. This is PURGE's scan; `USAGE`
@@ -271,7 +279,7 @@ pub(in crate::cmd) fn candidates(d: &Drawing, kind: Kind) -> Vec<String> {
             d.blocks.keys().filter(|k| !used.contains(&k.to_ascii_uppercase())).cloned().collect()
         }
         Kind::Layers => {
-            let used = super::super::layer::used_layers(d);
+            let used = layer::used_layers(d);
             let cur = d.header.str("CLAYER", "0");
             d.layers
                 .iter()
@@ -280,6 +288,10 @@ pub(in crate::cmd) fn candidates(d: &Drawing, kind: Kind) -> Vec<String> {
                 .collect()
         }
         Kind::Linetypes => {
+            // If the bounded entity scan is incomplete, no definition can be proved unused.
+            if !scan_reads_everything(d) {
+                return Vec::new();
+            }
             let used = lower(&mut linetypes_in_use(d));
             let cur = d.header.str("CELTYPE", "ByLayer");
             d.linetypes
@@ -355,6 +367,17 @@ fn call(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     (spec.run)(s, p)
 }
 
+/// Remove exactly one unused linetype, checking before starting an undoable edit.
+pub(in crate::cmd) fn delete_linetype(s: &mut Session, name: &str) -> Result<Value> {
+    if !candidates(s.doc()?, Kind::Linetypes).iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        return Err(bad("linetype", "the linetype is current, reserved, in use or does not exist"));
+    }
+    if !purge_one(s, Kind::Linetypes, name)? {
+        return Err(bad("linetype", "linetype no longer exists"));
+    }
+    Ok(json!({"name":name}))
+}
+
 /// Purge one named object. `false` when it is in use after all (or gone).
 fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
     let d = s.doc_mut()?;
@@ -363,7 +386,7 @@ fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
         Kind::Layers => return Ok(call(s, "layer.delete", &json!({ "name": n })).is_ok()),
         Kind::TextStyles => return Ok(call(s, "style.delete", &json!({ "name": n })).is_ok()),
         Kind::Blocks => d.blocks.remove(name).is_some(),
-        Kind::Linetypes => retain(&mut d.linetypes, |t| &t.name, name),
+        Kind::Linetypes => remove_linetype(d, name),
         Kind::Dimstyles => retain(&mut d.dim_styles, |t| &t.name, name),
         Kind::MleaderStyles => retain(&mut d.mleader_styles, |t| &t.name, name),
         Kind::MlineStyles => retain(&mut d.mline_styles, |t| &t.name, name),
@@ -372,6 +395,22 @@ fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
         Kind::ZeroLength | Kind::EmptyText | Kind::Absent | Kind::All => false,
     };
     Ok(gone)
+}
+
+/// A deleted layer can later be recreated under the same name. Retire references to the
+/// purged definition in its saved settings so restoring them cannot revive a missing linetype.
+/// Keep the other layer properties, and make this part of the same undoable purge.
+fn remove_linetype(d: &mut Drawing, name: &str) -> bool {
+    if !retain(&mut d.linetypes, |t| &t.name, name) {
+        return false;
+    }
+    for layer in d.layer_states.iter_mut().flat_map(|state| state.layers.iter_mut()) {
+        if layer.linetype.eq_ignore_ascii_case(name) {
+            layer.linetype = "Continuous".into();
+        }
+    }
+    super::super::layer::rename_linetype_in_copies(d, name, "Continuous");
+    true
 }
 
 fn retain<T>(v: &mut Vec<T>, name: impl Fn(&T) -> &String, n: &str) -> bool {
@@ -396,7 +435,7 @@ pub(in crate::cmd) fn purge_unused(d: &mut Drawing) {
                     Kind::Blocks => d.blocks.remove(&name).is_some(),
                     Kind::Layers => retain(&mut d.layers, |l| &l.name, &name),
                     Kind::TextStyles => retain(&mut d.text_styles, |t| &t.name, &name),
-                    Kind::Linetypes => retain(&mut d.linetypes, |t| &t.name, &name),
+                    Kind::Linetypes => remove_linetype(d, &name),
                     Kind::Dimstyles => retain(&mut d.dim_styles, |t| &t.name, &name),
                     Kind::MleaderStyles => retain(&mut d.mleader_styles, |t| &t.name, &name),
                     Kind::MlineStyles => retain(&mut d.mline_styles, |t| &t.name, &name),
@@ -490,6 +529,18 @@ fn purge_kind(s: &mut Session, kind: Kind, names: &str, r: &mut Report) -> Resul
                 if d.remove_entity(h).is_some() {
                     r.add(kind, &h.hex());
                 }
+            }
+        }
+        Kind::Layers => {
+            let mut gone = HashSet::new();
+            for n in matching(s.doc()?, kind, names) {
+                if layer::delete(s, &n).is_ok() {
+                    r.add(kind, &n);
+                    gone.insert(n.to_ascii_lowercase());
+                }
+            }
+            if !gone.is_empty() {
+                layer::forget_in_copies(s.doc_mut()?, |l| gone.contains(&l.to_ascii_lowercase()));
             }
         }
         _ => {

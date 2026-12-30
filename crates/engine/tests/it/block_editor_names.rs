@@ -159,6 +159,27 @@ fn a_layer_deleted_in_the_editor_takes_the_objects_of_the_drawing_along() {
     assert!(picture(d).iter().all(|lines| lines.iter().map(|(length, _)| *length).eq([9.0, 7.0])), "{:?}", picture(d));
 }
 
+/// The edited block's objects are in the editor's model space and in the block table: LAYDEL and
+/// LAYMRG reach both copies and count the object once, beside those of the rest of the drawing.
+#[test]
+fn an_object_of_the_edited_block_is_counted_once_when_its_layer_goes() {
+    for (cmd, params, count) in [("laydel", json!({ "name": "WOOD" }), "erased"), ("laymrg", json!({ "from": "WOOD", "to": "GLASS" }), "moved")] {
+        for elsewhere in [false, true] {
+            let mut s = editing_door();
+            if elsewhere {
+                run(&mut s, "bclose", json!({ "save": false }));
+                line(&mut s, 4.0, "WOOD");
+                run(&mut s, "bedit", json!({ "name": "DOOR" }));
+            }
+            let r = run(&mut s, cmd, params.clone());
+            assert_eq!(r[count].as_u64(), Some(1 + u64::from(elsewhere)), "elsewhere: {elsewhere}, {r}");
+            let d = s.doc().unwrap();
+            let mut left = d.model.iter().chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+            assert!(left.all(|e| e.common.layer != "WOOD"), "{cmd}: a copy is still on the layer");
+        }
+    }
+}
+
 /// The group and the constraint go with their objects when the editor closes, and stay when an Undo after BSAVE
 /// brings the objects back.
 #[test]
