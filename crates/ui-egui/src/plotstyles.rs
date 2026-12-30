@@ -91,13 +91,15 @@ enum Pop {
     Replace {
         name: String,
         text: String,
-        drawing: u64,
+        /// The drawing the window was opened in ([`crate::palettes::drawing_id`]).
+        drawing: egui::Id,
         /// The drawing's table of that name when the question was asked: replacing a table that
         /// has changed since is not what was confirmed.
         existing: Option<cadcraft_doc::PlotStyleTable>,
     },
     Delete {
-        drawing: u64,
+        /// The drawing the window was opened in ([`crate::palettes::drawing_id`]).
+        drawing: egui::Id,
         name: String,
         folder: bool,
     },
@@ -192,7 +194,7 @@ fn finish(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool, mu
                             Pop::Replace {
                                 name: name.to_owned(),
                                 text: text.to_owned(),
-                                drawing: app.session.state().map_err(|e| e.to_string())?.uid,
+                                drawing: crate::palettes::drawing_id(app),
                                 existing: drawing_table(app, name),
                             },
                         );
@@ -285,16 +287,18 @@ fn drawing_table(app: &CadApp, name: &str) -> Option<cadcraft_doc::PlotStyleTabl
     app.session.doc().ok()?.plot_style_tables.iter().find(|t| t.name.eq_ignore_ascii_case(name)).cloned()
 }
 
-/// The New, Rename or Delete window over the manager; returns the command its button runs.
+/// The form or confirmation over the manager, returning the command its button runs.
 fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
     let pop = temp::<Pop>(ctx, POP).unwrap_or_default();
-    // New and Rename act on the drawing in front, so they close when that is no longer theirs; Replace and Delete check below.
+    // Every confirmation or form acts on the drawing (and Block Editor) in front, so it closes when that changes.
     let here = crate::palettes::drawing_id(app);
-    let elsewhere = matches!(&pop, Pop::New(NewForm { drawing, .. }) | Pop::Rename { drawing, .. } if *drawing != Some(here));
+    let elsewhere = match &pop {
+        Pop::None => return None,
+        Pop::New(NewForm { drawing, .. }) | Pop::Rename { drawing, .. } => *drawing != Some(here),
+        Pop::Replace { drawing, .. } | Pop::Delete { drawing, .. } => *drawing != here,
+    };
     if elsewhere {
         set_temp(ctx, POP, Pop::None);
-    }
-    if elsewhere || matches!(pop, Pop::None) {
         return None;
     }
     let t = Tokens::get();
@@ -444,8 +448,8 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                     }
                 });
             }
-            Pop::Replace { name, text, drawing, existing } => {
-                if app.session.state().ok().map(|state| state.uid) != Some(*drawing) || drawing_table(app, name) != *existing {
+            Pop::Replace { name, text, existing, .. } => {
+                if drawing_table(app, name) != *existing {
                     close = true;
                     return;
                 }
@@ -457,11 +461,7 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                     close = true;
                 }
             }
-            Pop::Delete { name, folder, drawing } => {
-                if app.session.state().map(|state| state.uid).ok() != Some(*drawing) {
-                    close = true;
-                    return;
-                }
+            Pop::Delete { name, folder, .. } => {
                 ui.label(RichText::new(crate::tf!("Delete {name}?", name = name.as_str())).strong());
                 ui.add_space(4.0);
                 let what = if *folder {
@@ -601,8 +601,8 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
             if ui.add_enabled(!busy && (in_folder || in_drawing), egui::Button::new(crate::tl!("Rename..."))).clicked() {
                 set_temp(ctx, POP, Pop::Rename { drawing: Some(drawing), from: sel.clone(), to: sel.clone(), folder: in_folder, error: String::new() });
             }
-            if ui.add_enabled(!busy && (in_folder || in_drawing), egui::Button::new(crate::tl!("Delete..."))).clicked() && let Ok(state) = app.session.state() {
-                    set_temp(ctx, POP, Pop::Delete { drawing: state.uid, name: sel.clone(), folder: in_folder });
+            if ui.add_enabled(!busy && (in_folder || in_drawing), egui::Button::new(crate::tl!("Delete..."))).clicked() {
+                set_temp(ctx, POP, Pop::Delete { drawing, name: sel.clone(), folder: in_folder });
             }
         });
         let where_text = if in_folder {
@@ -671,7 +671,11 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
         // The same editor in the dialog and in the dock: it also lists the exact colours the
         // drawing uses that the table has no entry for yet.
         if let Ok(doc) = app.session.state() {
-            edits = grid::show(ui, table, &linetypes, d, (doc.uid, doc.revision), shown_place, grid_height);
+            // A colour draft belongs to this drawing or block and this table source.
+            // The grid adds the table and style names to each row's ID.
+            edits = ui
+                .push_id((drawing, shown_place), |ui| grid::show(ui, table, &linetypes, d, (doc.uid, doc.revision), shown_place, grid_height))
+                .inner;
         }
         if named {
             ui.separator();
