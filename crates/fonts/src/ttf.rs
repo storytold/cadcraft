@@ -1737,7 +1737,8 @@ pub(crate) fn shape_dir_with(
     // outline, and a short repeated string copies it per occurrence, so cap the total geometry
     // kept in the Shaped result (CWE-400). Advances still accumulate so the width stays sensible.
     let mut points_left: usize = MAX_SHAPED_POINTS;
-    // The span of the last character that took width, which a combining mark is drawn on.
+    // The span of the last character that took width and isn't itself a mark, which a combining
+    // mark is drawn on.
     let mut base: Option<(f64, f64)> = None;
     for (c, under, over) in crate::decode_controls(s) {
         if crate::bidi::is_format_control(c) {
@@ -1767,7 +1768,9 @@ pub(crate) fn shape_dir_with(
         }
         let adv = advance(&g, c, h, wf);
         spans.push((x, x + adv, under, over));
-        base = Some((x, x + adv));
+        if !crate::bidi::is_mark(c) {
+            base = Some((x, x + adv));
+        }
         x += adv;
     }
     out.strokes.extend(crate::decorations(&spans, h));
@@ -2236,6 +2239,23 @@ mod geometry_budget_tests {
         assert!(mid > 0.0 && mid < letter.width, "the mark ({accent:?}) is over the letter (0 to {})", letter.width);
         assert!((marked.width - letter.width).abs() < 1e-9, "the mark adds no width");
         assert!((width_with(&primary, "l\u{301}", 10.0, 1.0, &fb).expect("measures") - marked.width).abs() < 1e-9);
+    }
+
+    /// A combining mark from a fallback font after one the text's font draws with no width is
+    /// still drawn on the letter, not on that mark (#5377).
+    #[test]
+    fn a_fallback_mark_after_a_native_mark_sits_on_the_letter() {
+        let primary = synthetic_face(&[('l', 500), ('\u{323}', 0)]);
+        let mark = synthetic_face(&[('\u{301}', 1000)]);
+        let fb = |c: char| (c == '\u{301}').then(|| mark.clone());
+        let accent = |s: &str| {
+            let sh = shape_dir_with(&primary, s, 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+            sh.glyphs.last().map(|g| Bounds2::from_points(g.iter().flatten().copied())).unwrap_or_default()
+        };
+        let (alone, after) = (accent("l\u{301}"), accent("l\u{323}\u{301}"));
+        assert!(!alone.is_empty() && !after.is_empty(), "the mark is drawn");
+        let mid = |b: Bounds2| (b.min.x + b.max.x) / 2.0;
+        assert!((mid(after) - mid(alone)).abs() < 1e-9, "the mark ({after:?}) moved from where it sits on the letter alone ({alone:?})");
     }
 
     #[test]

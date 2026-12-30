@@ -255,6 +255,11 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
             },
             None => {}
         }
+        // A mark drawn on its letter leaves the pen, and any underline or overline, where the
+        // letter left them.
+        if on_base.is_some() {
+            continue;
+        }
         // Decorations.
         match (under, under_start) {
             (true, None) => under_start = Some(pen_x),
@@ -272,9 +277,7 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
             }
             _ => {}
         }
-        if on_base.is_none() {
-            base = Some((pen_x, pen_x + adv - gap));
-        }
+        base = Some((pen_x, pen_x + adv - gap));
         pen_x += adv;
     }
     // The stroke font's gap after the last character isn't part of the line; a fallback glyph
@@ -989,6 +992,20 @@ mod tests {
         assert!(mid > 0.0 && mid < letter.width, "the mark ({accent:?}) is over the letter (0 to {})", letter.width);
         assert!((marked.width - letter.width).abs() < 1e-9, "the mark adds no width");
         assert!((measured - marked.width).abs() < 1e-9);
+    }
+
+    /// An underline or overline toggled on or off at a combining mark drawn on its letter stays
+    /// inside the line, which the mark adds no width to (#5377).
+    #[test]
+    fn a_rule_at_a_fallback_mark_stays_in_the_line() {
+        let mark = ttf::synthetic_face(&[('\u{301}', 1000)]);
+        for s in ["l%%u\u{301}", "l%%o\u{301}", "%%ul%%u\u{301}", "%%ol%%o\u{301}"] {
+            let shaped = ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || shape_stroke(s, 1.0, 1.0, 0.0));
+            let rules = shaped.strokes.iter().flatten().filter(|p| (p.y + 0.2).abs() < 1e-9 || (p.y - 1.2).abs() < 1e-9);
+            for p in rules {
+                assert!(p.x > -1e-9 && p.x < shaped.width + 1e-9, "{s:?}: a rule reaches {} outside 0 to {}", p.x, shaped.width);
+            }
+        }
     }
 
     #[test]

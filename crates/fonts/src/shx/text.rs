@@ -154,7 +154,8 @@ pub(crate) fn shape(t: &ShxText, s: &str, height: f64, width_factor: f64, obliqu
     let mut spans: Vec<(f64, f64, bool, bool)> = Vec::new();
     let mut pen = Vec2::ZERO;
     let mut max_x: f64 = 0.0;
-    // The span of the last character drawn left to right, which a combining mark is drawn on.
+    // The span of the last character drawn left to right that isn't itself a mark, which a
+    // combining mark is drawn on.
     let mut base: Option<(f64, f64)> = None;
     let runs = if t.vertical { vec![(0..logical.len(), false)] } else { bidi::visual_runs(&logical, None) };
     for (run, rtl) in runs {
@@ -205,7 +206,9 @@ pub(crate) fn shape(t: &ShxText, s: &str, height: f64, width_factor: f64, obliqu
             }
             if !t.vertical {
                 spans.push((x0, pen.x, under, over));
-                base = (!rtl).then_some((x0, pen.x));
+                if !bidi::is_mark(c) {
+                    base = (!rtl).then_some((x0, pen.x));
+                }
             }
         }
     }
@@ -216,7 +219,8 @@ pub(crate) fn shape(t: &ShxText, s: &str, height: f64, width_factor: f64, obliqu
 
 /// The width of one line: the sum of the advances.
 pub(crate) fn width(t: &ShxText, s: &str, height: f64, width_factor: f64) -> f64 {
-    if t.vertical || bidi::has_rtl(s) {
+    // `shape` lays out the decoded text, so an escaped right-to-left character takes its path too.
+    if t.vertical || crate::decode_controls(s).iter().any(|(c, _, _)| bidi::is_rtl(*c)) {
         return shape(t, s, height, width_factor, 0.0).width;
     }
     let h = if height.is_finite() && height > 0.0 { height } else { 1.0 };

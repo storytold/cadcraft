@@ -708,3 +708,16 @@ fn a_fallback_mark_sits_on_its_shx_letter() {
     assert!(mid > 0.0 && mid < letter, "the mark ({accent:?}) is over the letter (0 to {letter})");
     assert!((marked.width - letter).abs() < 1e-9, "the mark adds no width");
 }
+
+/// A line made right to left by an escaped control is measured as it is drawn, combining mark
+/// from a fallback font included (#5377).
+#[test]
+fn an_escaped_right_to_left_line_is_measured_as_drawn() {
+    let t = advancing_font(&[(0x6C, 4)]);
+    let mark = crate::ttf::synthetic_face(&[('\u{301}', 1000)]);
+    let s = "\\U+202El\\U+0301\\U+202C";
+    let (w, shaped) = crate::ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || {
+        (super::text::width(&t, s, 6.0, 1.0), super::text::shape(&t, s, 6.0, 1.0, 0.0).width)
+    });
+    assert!((w - shaped).abs() < 1e-9, "width {w}, shaped {shaped}");
+}
