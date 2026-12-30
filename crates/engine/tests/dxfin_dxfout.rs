@@ -201,14 +201,13 @@ fn dxfout_treats_a_read_only_target_as_export_does() {
     let mut outcome = Vec::new();
     for cmd in ["export", "dxfout"] {
         std::fs::write(&target, "keep").unwrap();
-        let mut perms = std::fs::metadata(&target).unwrap().permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(&target, perms.clone()).unwrap();
+        let original = std::fs::metadata(&target).unwrap().permissions();
+        let mut locked = original.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&target, locked).unwrap();
         let r = s.execute(cmd, &json!({"path": target.to_string_lossy()}));
         outcome.push((r.is_ok(), std::fs::read_to_string(&target).unwrap() == "keep"));
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        std::fs::set_permissions(&target, perms).unwrap();
+        std::fs::set_permissions(&target, original).unwrap();
     }
     assert_eq!(outcome[0], outcome[1], "(succeeded, kept the file)");
     let _ = std::fs::remove_dir_all(&dir);
@@ -393,5 +392,95 @@ fn typed_dxfout_asks_before_it_replaces_a_file() {
     std::fs::write(&next, b"mine").unwrap();
     s.execute("dxfout", &json!({"path": next.display().to_string()})).unwrap();
     assert!(is_dxf(&std::fs::read(&next).unwrap()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A name with spaces typed on the line that starts the command is one name, quoted or not, for
+/// DXFOUT and DXFIN alike: the rest of the line, not its first word.
+#[test]
+fn a_name_with_spaces_typed_on_one_line_is_the_whole_name() {
+    install_io();
+    let dir = folder("spaces");
+    let out = dir.join("site plan.dxf");
+    let mut s = drawing();
+    s.cmdline(&format!("DXFOUT \"{}\"", out.display())).unwrap();
+    assert!(s.running.is_none());
+    assert!(is_dxf(&std::fs::read(&out).unwrap()), "written under the whole name");
+    assert!(!dir.join("site.dxf").exists(), "not under its first word");
+    let second = dir.join("second plan.dxf");
+    s.cmdline(&format!("DXFOUT {}", second.display())).unwrap();
+    assert!(s.running.is_none());
+    assert!(is_dxf(&std::fs::read(&second).unwrap()), "unquoted, the rest of the line");
+
+    let mut t = drawing();
+    t.cmdline(&format!("DXFIN \"{}\"", out.display())).unwrap();
+    assert_eq!((t.docs.len(), t.docs[1].title.as_str()), (2, "site plan.dxf"));
+    t.cmdline(&format!("DXFIN {}", second.display())).unwrap();
+    assert!(t.running.is_none());
+    assert_eq!((t.docs.len(), t.docs[2].title.as_str()), (3, "second plan.dxf"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// DXFOUT writes the name it checked: a folder or an empty name is refused, and an existing
+/// hidden destination is left alone unless the replacement is confirmed.
+#[test]
+fn dxfout_writes_the_name_it_checked_and_refuses_a_folder_or_an_empty_name() {
+    install_io();
+    let dir = folder("names");
+    let plans = dir.join("plans");
+    std::fs::create_dir_all(&plans).unwrap();
+    let mut s = drawing();
+    s.cmdline(&format!("DXFOUT {}/", plans.display())).unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(std::fs::read_dir(&plans).unwrap().count(), 0, "nothing written in the folder");
+    assert!(s.execute("dxfout", &json!({"path": ""})).is_err(), "an empty name is refused");
+
+    let hidden = dir.join(".site.dxf");
+    std::fs::write(&hidden, "keep").unwrap();
+    s.cmdline(&format!("DXFOUT {}", dir.join(".site").display())).unwrap();
+    assert!(s.current_prompt().is_some_and(|p| p.message.contains(".site.dxf already exists")), "{:?}", s.log);
+    s.cmdline("No").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(std::fs::read_to_string(&hidden).unwrap(), "keep");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A DXFOUT that must not replace (a new name, typed or from a dialog that appended .dxf) refuses
+/// a file made after the check; a confirmed replacement and an explicit JSON export still replace.
+#[test]
+fn dxfout_does_not_replace_a_file_it_did_not_ask_about() {
+    install_io();
+    let dir = folder("noreplace");
+    let out = dir.join("plan.dxf");
+    std::fs::write(&out, "made after the check").unwrap();
+    let mut s = drawing();
+    let e = s.execute("dxfout", &json!({"path": out.to_string_lossy(), "replace": false})).unwrap_err().to_string();
+    assert!(e.contains("already exists"), "{e}");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "made after the check");
+    assert!(s.execute("dxfout", &json!({"path": out.to_string_lossy(), "replace": "no"})).is_err(), "replace is true or false");
+    s.execute("dxfout", &json!({"path": out.to_string_lossy()})).unwrap();
+    assert!(is_dxf(&std::fs::read(&out).unwrap()), "an explicit JSON export replaces");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A DXFOUT that fails ends its command, so the next line of a script or of a LISP routine is a
+/// command, not another file name.
+#[test]
+fn a_failed_dxfout_ends_its_command_so_the_next_line_runs() {
+    install_io();
+    let dir = folder("failed");
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, "a file, not a folder").unwrap();
+    let mut s = drawing();
+    let before = count(&s);
+    let target = blocker.join("sub").join("out.dxf");
+    s.script(&format!("DXFOUT {}\nLINE 0,0 1,1 \n", target.display())).unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(count(&s), before + 1, "the LINE after the failed DXFOUT ran: {:?}", s.log);
+
+    let slash = |p: &Path| p.display().to_string().replace('\\', "/");
+    s.cmdline(&format!(r#"(progn (command "DXFOUT" "{}") (command "LINE" "0,0" "2,2" ""))"#, slash(&target))).unwrap();
+    assert_eq!(count(&s), before + 2, "the LISP LINE ran: {:?}", s.log);
+    assert!(s.running.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

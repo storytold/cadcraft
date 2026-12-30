@@ -138,6 +138,11 @@ pub struct Prompt {
     /// followed by text other than a comma is not read so: it is taken as typed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quoted_names: bool,
+    /// A free-text answer that may hold spaces, such as a file name: a line typed at the command
+    /// line that starts the command takes the rest of the line as the answer, as a script line
+    /// does ([`crate::Session::cmdline`]). A prompt with keywords still splits the line.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rest_of_line: bool,
     /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
     /// (the Displacement option of MOVE, COPY and STRETCH). A typed point is read as that vector
     /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
@@ -215,6 +220,12 @@ impl Prompt {
     /// Asks for names that may be typed in double quotes (the `quoted_names` field).
     pub fn quoted_names(mut self) -> Self {
         self.quoted_names = true;
+        self
+    }
+    /// The answer is free text that may hold spaces, which a typed line takes whole (the
+    /// `rest_of_line` field).
+    pub fn rest_of_line(mut self) -> Self {
+        self.rest_of_line = true;
         self
     }
     /// Takes a block's name besides its keywords (the `takes_block` field).

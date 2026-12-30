@@ -86,6 +86,53 @@ pub fn write_atomic_making_folders(path: &Path, bytes: &[u8]) -> io::Result<()> 
     write_atomic(path, bytes)
 }
 
+/// [`write_atomic_making_folders`] for a file that must not replace one: the new file is published
+/// only when nothing is at `path` at that moment, so a file made after the caller looked is never
+/// overwritten. Fails with [`io::ErrorKind::AlreadyExists`] when something is there (a symlink
+/// included), and leaves it as it is. The destination's lock is held from the check through the
+/// publish, like the replacing writers.
+pub fn write_atomic_new_making_folders(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(folder) = missing_folder(path) {
+        let dir = path.parent().unwrap_or(&folder);
+        std::fs::create_dir_all(dir).map_err(|e| io::Error::new(e.kind(), format!("the folder {} could not be created: {e}", dir.display())))?;
+    }
+    let lock = path_lock(path);
+    let _guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let (mut file, tmp) = create_temp(&dir, None)?;
+    let written = (|| {
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.sync_all()
+    })();
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    let published = publish_new(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    published?;
+    sync_dir(&dir);
+    Ok(())
+}
+
+/// Give `path` the file at `tmp` as a second name, which fails for an entry already at `path`: the
+/// check and the publish are one step where the folder has hard links. Where it has none, the check
+/// and a rename are two steps, so a file made between them could be replaced.
+fn publish_new(tmp: &Path, path: &Path) -> io::Result<()> {
+    match std::fs::hard_link(tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => {
+            if std::fs::symlink_metadata(path).is_ok() {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "a file is already there"));
+            }
+            std::fs::rename(tmp, path)
+        }
+    }
+}
+
 /// [`write_atomic`] filling the temporary file through `fill` (streamed rather than one buffer),
 /// with `permissions` given to it from its creation (`None`: the usual creation mode). A symlink
 /// at `path` is replaced by the new file, never written through.
@@ -273,6 +320,36 @@ mod tests {
         let leftovers: Vec<_> =
             std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(".cadcraft-tmp")).collect();
         assert!(leftovers.is_empty(), "left temp files: {leftovers:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A new file is published only where nothing is: an existing file, or a symlink, stays as it
+    /// was, and the refused write leaves no temporary file behind.
+    #[test]
+    fn a_new_file_never_replaces_one_made_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-aw-new-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("plan.dxf");
+        std::fs::write(&dest, b"made after the check").unwrap();
+        let e = write_atomic_new_making_folders(&dest, b"new").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"made after the check");
+        let leftovers: Vec<_> =
+            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(".cadcraft-tmp")).collect();
+        assert!(leftovers.is_empty(), "left temp files: {leftovers:?}");
+        let fresh = dir.join("new_folder").join("plan.dxf");
+        write_atomic_new_making_folders(&fresh, b"new").unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let victim = dir.join("victim.dxf");
+            std::fs::write(&victim, b"precious").unwrap();
+            let link = dir.join("link.dxf");
+            symlink(&victim, &link).unwrap();
+            assert_eq!(write_atomic_new_making_folders(&link, b"new").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

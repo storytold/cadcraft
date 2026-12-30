@@ -79,7 +79,10 @@ impl Session {
                     }
                     return Ok(());
                 }
-            } else if script && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty()) {
+            } else if self
+                .current_prompt()
+                .is_some_and(|p| (script || p.rest_of_line) && p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty())
+            {
                 return self.typed(rest);
             }
             first = false;
