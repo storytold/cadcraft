@@ -835,6 +835,32 @@ fn pasting_case_variants_leaves_current_arrowheads_missing() {
     }
 }
 
+#[test]
+fn a_pasted_block_takes_no_name_that_is_only_referenced() {
+    // Pastes beside a reference to the missing block `name`, and returns the pasted block's name.
+    let paste = |incoming: bool, name: &str| {
+        let (mut src, mut host) = (library(), Drawing::new_metric());
+        let d = if incoming { &mut src } else { &mut host };
+        let mut waiting = reference(name);
+        waiting.handle = d.new_handle();
+        d.model.push(waiting);
+        let mut s = Session::new();
+        s.open_drawing(src, "library", None);
+        let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        s.execute("copyclip", &json!({"handles":handles})).unwrap();
+        s.open_drawing(host, "host", None);
+        s.execute("pasteblock", &json!({"at":[0,0]})).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.block(name).is_none(), "incoming={incoming}: {name} was supplied");
+        d.blocks.keys().find(|n| n.starts_with("A$C")).unwrap().clone()
+    };
+    for incoming in [false, true] {
+        // The same paste with the reference naming what the pasted block would be called.
+        let usual = paste(incoming, "MISSING");
+        assert_ne!(paste(incoming, &usual.to_ascii_lowercase()), usual);
+    }
+}
+
 /// A dimension kept as it was read names its picture too, whose name can be another spelling of a block that
 /// comes along.
 #[test]
