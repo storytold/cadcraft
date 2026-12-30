@@ -970,7 +970,8 @@ mod tests {
             let picked = dir.file(name, head);
             let services =
                 Services { pick_dxf: Some(Box::new(move || Some(picked.clone()))), pick_open: Some(Box::new(|| None)), ..Services::default() };
-            let mut app = CadApp::new(Session::new(), services);
+            // The Start tab (no drawing open), where DXFIN is usually run; OPEN reads the same way.
+            let mut app = CadApp::new(Session::empty(), services);
             let r = super::route(&mut app, "dxfin");
             assert!(r.is_ok(), "{name}: {r:?}");
             assert!(app.opening.busy(), "{name}: read in the background, as OPEN reads");
@@ -1020,7 +1021,7 @@ mod tests {
             })),
             ..Services::default()
         };
-        let mut app = CadApp::new(Session::new(), services);
+        let mut app = CadApp::new(Session::empty(), services);
         assert!(app.session.state().is_err(), "no drawing is open");
         assert!(super::wants_dialog(&app, "dxfin"), "the dedicated picker is enough");
         let _ = app.run("dxfout", json!(null));
