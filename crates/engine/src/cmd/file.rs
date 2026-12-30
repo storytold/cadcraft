@@ -7,6 +7,7 @@ mod template;
 
 use std::sync::OnceLock;
 
+use cadcraft_doc::foreign::{from_xref, xref_names};
 use cadcraft_doc::read_control::{ReadControl, ReadStage};
 use cadcraft_doc::{Drawing, Format};
 pub use craft_dxf::Version;
@@ -1707,11 +1708,12 @@ fn lock_position_attribs(d: &Drawing) -> usize {
         cadcraft_doc::EntityKind::AttDef(a) => usize::from(a.modes.lock_position),
         _ => 0,
     };
+    let xrefs = xref_names(d);
     d.model.iter().map(|e| count(e)).sum::<usize>()
         + d.layouts.iter().map(|l| l.entities.iter().map(|e| count(e)).sum::<usize>()).sum::<usize>()
         + d.blocks
             .values()
-            .filter(|b| b.xref_path.is_none() && !b.name.contains('|'))
+            .filter(|b| b.xref_path.is_none() && !from_xref(&xrefs, &b.name))
             .map(|b| b.entities.iter().map(|e| count(e)).sum::<usize>())
             .sum::<usize>()
 }
@@ -1871,15 +1873,16 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
 
 /// Name the text styles whose font in the saved file AutoCAD on Windows doesn't have: in the
 /// result, and at the command line when the list changed since the last save. Styles from an xref
-/// (`XREF|name`) aren't saved: AutoCAD takes them from the xref.
+/// of the drawing (`XREF|name`) aren't saved: AutoCAD takes them from the xref.
 fn report_fonts(s: &mut Session, r: &mut Value) {
     use cadcraft_fonts::windows::{missing_on_windows, windows_font, written_font};
     let portable = r.get("portableFonts").and_then(Value::as_bool).unwrap_or(false);
     let Some(d) = s.try_state().map(|st| st.drawing()) else { return };
+    let xrefs = xref_names(d);
     let fonts: Vec<(String, String)> = d
         .text_styles
         .iter()
-        .filter(|t| !t.name.contains('|') && missing_on_windows(written_font(&t.font, portable)))
+        .filter(|t| !from_xref(&xrefs, &t.name) && missing_on_windows(written_font(&t.font, portable)))
         .map(|t| (t.name.clone(), t.font.clone()))
         .collect();
     let list = fonts.iter().map(|(style, font)| format!("{style} ({font})")).collect::<Vec<_>>().join(", ");

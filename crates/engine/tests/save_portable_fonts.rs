@@ -1,7 +1,9 @@
 //! Text styles with Linux fonts AutoCAD on Windows doesn't have: a save names them, and SAVEAS
 //! with portableFonts writes Windows fonts in that file while the drawing keeps its own.
 
-use cadcraft_doc::{Drawing, TextStyle};
+use std::sync::Arc;
+
+use cadcraft_doc::{Block, Drawing, TextStyle};
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use serde_json::json;
@@ -50,5 +52,26 @@ fn portable_fonts_writes_windows_fonts_in_that_file() {
     assert!(s.log.iter().skip(lines).all(|l| !l.starts_with("Fonts AutoCAD")), "{:?}", s.log);
 
     assert!(s.execute("saveas", &json!({ "path": path("bad.dxf"), "portableFonts": "yes" })).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #5528: a `|` style is left to its xref only when the drawing has that xref; without it the file
+/// holds the style, so its font is named.
+#[test]
+fn a_pipe_style_is_named_unless_the_drawing_has_its_xref() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    let mut site = Block::new("SITE");
+    site.xref_path = Some("site.dxf".into());
+    d.blocks.insert("SITE".into(), Arc::new(site));
+    d.text_styles.retain(|t| t.name == "Plain");
+    for name in ["SITE|Notes", "GONE|Notes"] {
+        d.text_styles.push(TextStyle { name: name.into(), font: "DejaVuSans.ttf".into(), ..TextStyle::default() });
+    }
+    let dir = std::env::temp_dir().join(format!("cadcraft-orphan-fonts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.dxf").to_string_lossy().to_string();
+    let r = s.execute("saveas", &json!({ "path": path })).unwrap();
+    assert_eq!(r["nonPortableFonts"], json!([{ "style": "GONE|Notes", "font": "DejaVuSans.ttf" }]), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
