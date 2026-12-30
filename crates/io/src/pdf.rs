@@ -882,7 +882,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         let (from, to) = placement(by, &b, fit, &sheet, o);
         Map { from, s, to, k }
     } else {
-        Map { from: Vec2::ZERO, s, to: paper::layout_offset(&page, unit_mm), k }
+        Map { from: Vec2::ZERO, s, to: paper::layout_origin(&page, &sheet), k }
     };
     // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     let mut list = list;
@@ -2958,14 +2958,14 @@ mod extents_placement_tests {
             p.plot_offset = [12.0, 7.0];
         });
         let m = map(&d, json!({"fit": false}));
-        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "fit: false without a scale is the plain plot");
+        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, printable_min()), "fit: false without a scale is the plain plot");
         let layout = drawing(|p| {
             p.plot_area = "layout".into();
             p.center = true;
             p.plot_offset = [12.0, 7.0];
         });
         let m = map(&layout, json!({}));
-        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::new(7.0, 12.0)));
+        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, printable_min() + Vec2::new(7.0, 12.0)));
         for area in ["display", "limits", "view"] {
             let d = drawing(|p| {
                 p.plot_area = area.into();
@@ -2973,7 +2973,7 @@ mod extents_placement_tests {
                 p.plot_offset = [12.0, 7.0];
             });
             let m = map(&d, json!({}));
-            assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "plot area {area}");
+            assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, printable_min()), "plot area {area}");
         }
     }
 }

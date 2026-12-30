@@ -590,6 +590,21 @@ fn a_raster_image_turns_with_the_sheet_on_portrait_media() {
     assert!(tb[0] >= m[0] && tb[1] >= m[1] && tb[2] <= m[2] && tb[3] <= m[3], "{tb:?} outside {m:?}");
 }
 
+/// Paper-space 0,0 is the printable area's corner, not the sheet's: the default limits AutoCAD
+/// saves for a layout start at minus its margins.
+#[test]
+fn a_layouts_origin_plots_at_the_printable_corner() {
+    let space = Space::Paper("Layout1".into());
+    let mut d = Drawing::new_metric();
+    add_line(&mut d, &space, "0", (0.0, 0.0), (50.0, 0.0));
+    let page = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+    page.margins_mm = [20.0, 7.0, 5.0, 5.0];
+    let doc = read(&plot(&d, &space, &raw(json!({}))).unwrap());
+    let mark = pdf_read::drawn(&doc.pages[0].content).into_iter().find(|op| op.op == "m").unwrap().nums;
+    let mm = Vec2::new(mark[0], mark[1]) * (25.4 / 72.0);
+    assert!(mm.dist(Vec2::new(20.0, 7.0)) < 0.01, "{mm:?}");
+}
+
 #[test]
 fn layout_offsets_follow_the_device_axes_in_the_finished_pdf() {
     let space = Space::Paper("Layout1".into());
@@ -604,6 +619,7 @@ fn layout_offsets_follow_the_device_axes_in_the_finished_pdf() {
                 page.landscape = quarter != (w > h);
                 page.file_paper = Some((w, h, rotation));
                 page.plot_offset = [x, y];
+                page.margins_mm = [0.0; 4];
                 let doc = read(&plot(&d, &space, &raw(json!({}))).unwrap());
                 let mark = pdf_read::drawn(&doc.pages[0].content).into_iter().find(|op| op.op == "m").unwrap().nums;
                 let (mut a, mut b) = if quarter { (32.0 + y, 41.0 + x) } else { (32.0 + x, 41.0 + y) };
@@ -630,6 +646,7 @@ fn layout_offsets_stay_in_mm_and_move_links_on_each_page() {
         page.paper_mm = Some(metric);
         page.scale = scale;
         page.plot_offset = [7.0, 13.0];
+        page.margins_mm = [0.0; 4];
         add_line(&mut d, &space, "0", (2.0, 3.0), (4.0, 3.0));
         let text = cadcraft_doc::Text {
             insert: Vec3::new(2.0, 3.0, 0.0),
@@ -671,6 +688,7 @@ fn a_layout_prints_at_the_same_offset_after_each_dxf_or_dwg_save() {
     page.paper = "A4".into();
     (page.width_mm, page.height_mm) = (210.0, 297.0);
     page.plot_offset = [7.0, 13.0];
+    page.margins_mm = [0.0; 4];
     let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
     for name in ["plan.dxf", "plan.dwg"].into_iter().take(if dwg { 2 } else { 1 }) {
         let mut d = original.clone();

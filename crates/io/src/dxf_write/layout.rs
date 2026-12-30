@@ -47,9 +47,9 @@ fn sheet_scale(l: &Layout) -> f64 {
 /// leaves it implicit again.
 pub(super) fn paper_view(w: &mut W, d: &Drawing, e: &Entity, owner: &str, cx: &Ctx) {
     let Some(l) = cx.paper_views.get(&e.handle).and_then(|i| d.layouts.get(*i)) else { return };
-    let paper = cadcraft_render::paper::sheet(d, &l.name).map(|s| s.size).unwrap_or(Vec2::new(12.0, 9.0));
-    let size = paper / sheet_scale(l);
-    let center = size * 0.5;
+    let paper = cadcraft_render::paper::sheet(d, &l.name).map_or(Bounds2::new(Vec2::ZERO, Vec2::new(12.0, 9.0)), |s| s.bounds());
+    let size = (paper.max - paper.min) / sheet_scale(l);
+    let center = paper.center() / sheet_scale(l);
     let h = w.h();
     w.s(0, "VIEWPORT");
     w.s(5, h);

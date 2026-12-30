@@ -129,7 +129,7 @@ enum Scale {
 enum Offset {
     /// Centred on the printable area.
     Center,
-    /// From the sheet corner for Layout, otherwise the printable corner, in the answered paper units.
+    /// From the printable corner, in the answered paper units.
     At(f64, f64),
 }
 

@@ -161,8 +161,9 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     bounded to ±100,000 mm. PDF, PNG and JPEG support these controls. SVG plots keep their extents view;
     an active offset is rejected rather than ignored. A layout's saved plot window or extents sit by its
     page setup's centring and plot offset, or by the call's `center` and `offset` (an `offset` without
-    `center` places the plot there). For the Layout area, PDF, PNG, JPEG and preview use the saved offset
-    from the sheet corner, ignoring margins, centring and the call's offset. The move stays in
+    `center` places the plot there). For the Layout area, PDF, PNG, JPEG and preview put paper-space
+    0,0 on the printable area's lower-left corner, moved by the saved offset, ignoring centring and the
+    call's offset. The move stays in
     millimetres at any scale. Quarter turns exchange the axes. The paper edge clips the result.
     Explicit `fit: true` still centres the fitted drawing. SVG places a saved window as above
     and shows the unshifted sheet for Layout and saved extents. `previewOf: "svg"` with `output: "png"`
