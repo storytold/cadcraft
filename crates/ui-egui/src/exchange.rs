@@ -128,7 +128,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 }
                 let edit = page.show(ui).edit;
                 edit.response.labelled_by(label.id);
-                if let Some(value) = edit.events.value() {
+                if let Some(value) = edit.events.landed() {
                     state.page = *value as u32;
                 }
             });

@@ -528,6 +528,11 @@ pub(crate) fn show_palette_select<T: craft::behavior::Value + 'static>(
             state.was_open = false;
             state.last_frame = frame;
             ctx.request_repaint();
+        } else if !list_was_open && !shown_open_this_pass && (out.escaped || field_escaped(ctx, out.response.id)) {
+            release_focus_if_focused(ctx, out.response.id);
+            state.was_open = false;
+            state.last_frame = frame;
+            ctx.request_repaint();
         } else {
             state.was_open = shown_open_this_pass;
             state.last_frame = frame;

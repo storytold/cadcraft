@@ -650,12 +650,11 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
                     ("White", 7),
                 ]
                 .map(|(name, aci)| Entry::new(cadcraft_color::Color::from_aci(aci), crate::i18n::t(name)));
-                let mut picked = c;
-                crate::framework::select(crate::i18n::t(p.label), Bind::bound(&mut picked), &colors)
+                let pick = crate::framework::select(crate::i18n::t(p.label), Bind::given(c), &colors)
                     .id(egui::Id::unique(id))
                     .unlisted_label(crate::i18n::t(&c.name()).to_string())
                     .show(ui);
-                if picked == c { None } else { serde_json::to_value(picked).ok() }
+                pick.events.committed().filter(|&&v| v != c).and_then(|v| serde_json::to_value(v).ok())
             }
             DimPropKind::TextStyle => {
                 combo(ui, egui::Id::unique(id), p.label, &cur, d.text_styles.iter().map(|s| (json!(s.name), s.name.clone())).collect())
@@ -694,10 +693,10 @@ fn fields(ui: &mut egui::Ui, d: &Drawing, st: &mut State) {
 /// A drop-down of `options` (value, label) showing `cur`'s label; the value picked.
 fn combo(ui: &mut egui::Ui, id: egui::Id, label: &str, cur: &Value, options: Vec<(Value, String)>) -> Option<Value> {
     let entries = options.into_iter().map(|(v, text)| Entry::new(v, text)).collect::<Vec<_>>();
-    let mut value = cur.clone();
     let fallback = cur.as_str().map_or_else(|| cur.to_string(), str::to_owned);
-    crate::framework::select(crate::i18n::t(label).to_string(), Bind::bound(&mut value), &entries).id(id).unlisted_label(fallback).show(ui);
-    (value != *cur).then_some(value)
+    let pick =
+        crate::framework::select(crate::i18n::t(label).to_string(), Bind::given(cur.clone()), &entries).id(id).unlisted_label(fallback).show(ui);
+    pick.events.committed().filter(|v| *v != cur).cloned()
 }
 
 fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, overrides: &Map<String, Value>) {

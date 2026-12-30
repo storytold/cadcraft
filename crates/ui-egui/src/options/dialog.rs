@@ -338,7 +338,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
                 .show(ui)
                 .edit;
             edit.response.labelled_by(crosshair_caption.id);
-            if edit.events.value().is_some() {
+            if edit.events.landed().is_some() {
                 changes.insert("CURSORSIZE".into(), json!(size));
             }
         });
@@ -353,7 +353,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
             .show(ui)
             .edit;
         edit.response.labelled_by(history_caption.id);
-        if let Some(value) = edit.events.value() {
+        if let Some(value) = edit.events.landed() {
             changes.insert("historyLines".into(), json!(*value as usize));
         }
         ui.end_row();
@@ -379,7 +379,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
                 .show(ui)
                 .edit;
             edit.response.labelled_by(width_caption.id);
-            if let Some(value) = edit.events.value()
+            if let Some(value) = edit.events.landed()
                 && !docked
                 && !follows
             {
@@ -533,7 +533,7 @@ fn autosave_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         .show(ui)
         .edit;
     edit.response.labelled_by(minutes_caption.id);
-    if let Some(value) = edit.events.value() {
+    if let Some(value) = edit.events.landed() {
         changes.insert("SAVETIME".into(), json!(*value as u32));
     }
 }
@@ -597,7 +597,7 @@ fn drafting(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>, s
                 .show(ui)
                 .edit;
             edit.response.labelled_by(marker_caption.id);
-            if edit.events.value().is_some() {
+            if edit.events.landed().is_some() {
                 changes.insert("snapMarkerSize".into(), json!(size));
             }
             preview_square(ui, size as f32, t.snap);
@@ -616,7 +616,7 @@ fn drafting(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>, s
                 .show(ui)
                 .edit;
             edit.response.labelled_by(aperture_caption.id);
-            if edit.events.value().is_some() {
+            if edit.events.landed().is_some() {
                 changes.insert("APERTURE".into(), json!(aperture));
             }
             preview_square(ui, aperture as f32, t.crosshair);
@@ -653,7 +653,7 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
                 .show(ui)
                 .edit;
             edit.response.labelled_by(pickbox_caption.id);
-            if edit.events.value().is_some() {
+            if edit.events.landed().is_some() {
                 changes.insert("PICKBOX".into(), json!(pickbox));
             }
             preview_square(ui, (pickbox * 3.0) as f32, t.crosshair);
@@ -720,7 +720,7 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
                 .show(ui)
                 .edit;
             edit.response.labelled_by(grip_caption.id);
-            if edit.events.value().is_some() {
+            if edit.events.landed().is_some() {
                 changes.insert("GRIPSIZE".into(), json!(grip));
             }
             preview_square(ui, (grip * 2.0) as f32, t.grip);
@@ -742,7 +742,7 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
                 .edit;
             let caption = Text::new(crate::tl!("Object selection limit for display of grips")).show(ui);
             field.response.labelled_by(caption.id);
-            if let Some(value) = field.events.value() {
+            if let Some(value) = field.events.landed() {
                 changes.insert("GRIPOBJLIMIT".into(), json!(*value as u32));
             }
         });
@@ -840,7 +840,7 @@ fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mu
                             .show(ui)
                             .edit;
                         edit.response.labelled_by(opacity_caption.id);
-                        if edit.events.value().is_some() {
+                        if edit.events.landed().is_some() {
                             changes.insert("SELECTIONAREAOPACITY".into(), json!(opacity as u8));
                         }
                     });
@@ -892,7 +892,7 @@ fn aci_row(ui: &mut egui::Ui, current: u8, key: &str, changes: &mut Map<String, 
             .show(ui)
             .edit;
         edit.response.labelled_by(label);
-        if let Some(v) = edit.events.value() {
+        if let Some(v) = edit.events.landed() {
             changes.insert(key.into(), json!(*v as u8));
         }
     });
@@ -918,12 +918,14 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
             .whole_only(true)
             .max_decimals(0)
             .sizing(Sizing::Content)
+            .step(1000.0)
             .scrub_step(1000.0)
+            .step_keeps_decimals()
             .unit(crate::tl!("objects"))
             .show(ui)
             .edit;
         edit.response.labelled_by(array_caption.id);
-        if let Some(value) = edit.events.value() {
+        if let Some(value) = edit.events.landed() {
             changes.insert("MAXARRAY".into(), json!(*value as u64));
         }
         ui.end_row();
@@ -942,7 +944,7 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
             .show(ui)
             .edit;
         edit.response.labelled_by(speed_caption.id);
-        if edit.events.value().is_some() {
+        if edit.events.landed().is_some() {
             changes.insert("ZOOMFACTOR".into(), json!(factor.round() as u32));
         }
     });
@@ -1009,11 +1011,13 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
                         .whole_only(true)
                         .max_decimals(0)
                         .sizing(Sizing::Content)
+                        .step(10.0)
                         .scrub_step(10.0)
+                        .step_keeps_decimals()
                         .show(ui)
                         .edit;
                     edit.response.labelled_by(caption.id);
-                    if let Some(value) = edit.events.value() {
+                    if let Some(value) = edit.events.landed() {
                         changes.insert("rightClickDuration".into(), json!(*value as u32));
                     }
                     Text::new(crate::tl!("milliseconds")).show(ui);

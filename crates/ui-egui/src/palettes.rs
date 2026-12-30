@@ -1154,11 +1154,19 @@ fn closed_menu(ui: &mut egui::Ui, closed: &str, ids: &[String], set: &mut Option
 
 /// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
 /// label — the Deg/Min/Sec precision samples do — so the label alone does not say which of
-/// them was picked (#3691).
-fn pick_menu_index(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<usize> {
+/// them was picked (#3691). `current_index` is the bound position for uniform selections, or `None`
+/// for mixed selections (`*VARIES*`).
+fn pick_menu_index(
+    ui: &mut egui::Ui,
+    label: &str,
+    current_index: Option<usize>,
+    current: &str,
+    items: impl IntoIterator<Item = String>,
+) -> Option<usize> {
     let entries = items.into_iter().enumerate().map(|(index, label)| Entry::new(index, label)).collect::<Vec<_>>();
+    let selected = current_index.filter(|&index| index < entries.len()).unwrap_or(usize::MAX);
     let pick = crate::framework::show_palette_select(ui, ("pick_menu_index", label), |ui, epoch| {
-        crate::framework::select(label.to_owned(), Bind::given(usize::MAX), &entries)
+        crate::framework::select(label.to_owned(), Bind::given(selected), &entries)
             .id_salt(("pick_menu_index", label, epoch))
             .size(craft::theme::ControlSize::Sm)
             .sizing(Sizing::FillWidth)
@@ -1447,13 +1455,21 @@ fn plot_style_table_row(
 }
 
 /// Compare the precision values before formatting: different DMS precisions can have the same sample.
-fn shared_precision_sample(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension], angular: bool, labels: &[String]) -> String {
+fn shared_precision(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension], angular: bool, labels: &[String]) -> (Option<usize>, String) {
     let mut precisions = dims.iter().map(|dm| {
         let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
         usize::from(if angular { st.angular_decimals } else { st.decimals })
     });
-    let Some(n) = precisions.next().filter(|n| precisions.all(|value| value == *n)) else { return VARIES.into() };
-    labels.get(n).cloned().unwrap_or_else(|| n.to_string())
+    let Some(n) = precisions.next().filter(|n| precisions.all(|value| value == *n)) else {
+        return (None, VARIES.into());
+    };
+    let shown = labels.get(n).cloned().unwrap_or_else(|| n.to_string());
+    (Some(n), shown)
+}
+
+#[cfg(test)]
+fn shared_precision_sample(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension], angular: bool, labels: &[String]) -> String {
+    shared_precision(d, dims, angular, labels).1
 }
 
 /// The precision labels of several selected dimensions when every one of them shows its
@@ -2091,11 +2107,11 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
         // a selection that mixes angular and linear dimensions keeps the plain decimal labels.
         let angular = dims.iter().all(|dm| matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P));
         let labels = selected_precision_labels(d, &dims).unwrap_or_else(|| (0..=8u8).map(|n| n.to_string()).collect());
-        let precision = memo.get("dim.precision", || shared_precision_sample(d, &dims, angular, &labels));
+        let (precision_index, precision) = memo.get("dim.precision", || shared_precision(d, &dims, angular, &labels));
         prop_row(ui, "Precision", |ui| {
             // The picked position, not the first label that matches it: samples repeat.
             let label = if angular { crate::tl!("Angle precision") } else { crate::tl!("Precision") };
-            if let Some(n) = pick_menu_index(ui, label, &precision, labels.iter().cloned()) {
+            if let Some(n) = pick_menu_index(ui, label, precision_index, &precision, labels.iter().cloned()) {
                 let key = if angular { "angularDecimals" } else { "precision" };
                 set = Some(json!({ "handles": ids, key: n }));
             }

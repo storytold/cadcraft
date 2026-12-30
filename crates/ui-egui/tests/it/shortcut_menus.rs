@@ -497,3 +497,64 @@ fn shift_f10_opens_drawing_menu_when_right_click_repeats_last_command() {
     h.run_steps(3);
     assert!(h.query_by_role_and_label(Role::MenuItem, "Clipboard").is_some(), "Shift+F10 shortcut menu stays open on subsequent frames");
 }
+
+#[test]
+fn right_clicking_another_layer_replaces_open_menu_immediately() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("ui.sample", json!({})).unwrap();
+    app.ui.show_layer_list = true;
+    let mut h = shortcut_harness(app);
+    h.run_steps(8);
+    let current = |app: &CadApp| app.session.doc().unwrap().header.str("CLAYER", "0").to_owned();
+
+    // Right-click Dimensions, then while its menu is open right-click Center (earlier in row order).
+    h.get_by_role_and_label(Role::Button, "Dimensions").click_secondary();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Set Current").is_some(), "Dimensions menu opens");
+    h.get_by_role_and_label(Role::Button, "Center").click_secondary();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Set Current").is_some(), "Center menu replaces Dimensions menu without an extra click");
+    h.get_by_role_and_label(Role::MenuItem, "Set Current").click();
+    h.run_steps(4);
+    assert_eq!(current(h.state()), "Center");
+
+    // Reverse order: right-click Center, then while its menu is open right-click Dimensions.
+    h.get_by_role_and_label(Role::Button, "Center").click_secondary();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Set Current").is_some(), "Center menu opens");
+    h.get_by_role_and_label(Role::Button, "Dimensions").click_secondary();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Set Current").is_some(), "Dimensions menu replaces Center menu without an extra click");
+    h.get_by_role_and_label(Role::MenuItem, "Set Current").click();
+    h.run_steps(4);
+    assert_eq!(current(h.state()), "Dimensions");
+}
+
+#[test]
+fn right_clicking_another_layout_tab_replaces_open_menu_immediately() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = shortcut_harness(CadApp::new(Session::new(), Services::default()));
+    h.run_steps(6);
+
+    // Right-click Layout2, then while its menu is open right-click Layout1 (earlier in tab order).
+    h.get_by_role_and_label(Role::Tab, "Layout2").click_secondary();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Rename Layout").is_some(), "Layout2 menu opens");
+    h.get_by_role_and_label(Role::Tab, "Layout1").click_secondary();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Delete Layout").is_some(), "Layout1 menu replaces Layout2 menu directly");
+
+    // Reverse order: while Layout1's menu is open, right-click Layout2 and delete it.
+    h.get_by_role_and_label(Role::Tab, "Layout2").click_secondary();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Delete Layout").is_some(), "Layout2 menu replaces Layout1 menu directly");
+    h.get_by_role_and_label(Role::MenuItem, "Delete Layout").click();
+    h.run_steps(4);
+    let names = layout_names(h.state());
+    assert!(names.contains(&"Layout1".to_string()) && !names.contains(&"Layout2".to_string()), "Delete Layout acted on Layout2: {names:?}");
+}

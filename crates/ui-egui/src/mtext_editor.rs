@@ -276,13 +276,12 @@ fn set_flag(c: &mut CharFmt, f: Flag, on: bool) {
     }
 }
 
-/// Cached filtered MTEXT font families and picker entries, rebuilt only when installed fonts change.
+/// Cached filtered MTEXT font families, rebuilt only when installed fonts change.
 /// Names with a leading dot (hidden macOS system fonts) or MTEXT formatting delimiters are omitted.
-fn mtext_font_entries(ctx: &egui::Context) -> std::sync::Arc<(Vec<String>, Vec<craft::ui::pickers::TreeEntry<String>>)> {
-    use craft::ui::pickers::TreeEntry;
+fn mtext_font_families(ctx: &egui::Context) -> std::sync::Arc<Vec<String>> {
     let id = egui::Id::unique("mtext_font_entries");
     let generation = cadcraft_fonts::ttf::generation();
-    if let Some((g, cached)) = ctx.data(|m| m.get_temp::<(u64, std::sync::Arc<(Vec<String>, Vec<TreeEntry<String>>)>)>(id))
+    if let Some((g, cached)) = ctx.data(|m| m.get_temp::<(u64, std::sync::Arc<Vec<String>>)>(id))
         && g == generation
     {
         return cached;
@@ -295,46 +294,283 @@ fn mtext_font_entries(ctx: &egui::Context) -> std::sync::Arc<(Vec<String>, Vec<c
         families.extend(FAMILIES);
     }
     let names: Vec<String> = families.iter().map(|f| (*f).to_string()).collect();
-    let entries: Vec<TreeEntry<String>> = names.iter().map(|f| TreeEntry::new(f.clone(), f.clone())).collect();
-    let cached = std::sync::Arc::new((names, entries));
+    let cached = std::sync::Arc::new(names);
     ctx.data_mut(|m| m.insert_temp(id, (generation, cached.clone())));
     cached
 }
 
-/// The font list: the installed families, with a search field; the picked one, if any. `font` is
-/// the selection's inline font, `base` the one shown without it.
-fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String> {
-    use craft::ui::pickers::{TreeEntry, TreePicker};
-    let cached = mtext_font_entries(ui.ctx());
-    let (families, base_entries) = &*cached;
+#[derive(Clone, Default)]
+struct FontPickerState {
+    open: bool,
+    query: String,
+    focused_search: bool,
+    navigated: bool,
+    just_opened: bool,
+    generation: u64,
+    last_frame: u64,
+}
+
+impl FontPickerState {
+    fn reset(&mut self) {
+        self.open = false;
+        self.query.clear();
+        self.focused_search = false;
+        self.navigated = false;
+        self.just_opened = false;
+        self.generation = self.generation.wrapping_add(1);
+    }
+}
+
+enum FontListAction {
+    None,
+    Closed,
+    Picked(String),
+}
+
+struct FontRows<'a> {
+    items: &'a [(String, String)],
+    filtered: &'a [usize],
+}
+
+impl craft::behavior::DisplayOrder<usize> for FontRows<'_> {
+    fn len(&self) -> usize {
+        self.filtered.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        self.filtered[at]
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        self.filtered.iter().position(|entry| entry == key)
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        self.items.get(self.filtered[at]).map(|(_, label)| std::borrow::Cow::Borrowed(label.as_str()))
+    }
+}
+
+impl craft::behavior::ItemSource<usize> for FontRows<'_> {}
+
+/// Ranks font entries against `query`, listing names that start with or contain the whole typed
+/// text (case-insensitively) ahead of multi-word matches.
+fn filter_fonts(items: &[(String, String)], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return (0..items.len()).collect();
+    }
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let mut starts = Vec::new();
+    let mut contains = Vec::new();
+    let mut all_words = Vec::new();
+    for (i, (family, label)) in items.iter().enumerate() {
+        let lf = family.to_lowercase();
+        let ll = label.to_lowercase();
+        if lf.starts_with(&q) || ll.starts_with(&q) {
+            starts.push(i);
+        } else if lf.contains(&q) || ll.contains(&q) {
+            contains.push(i);
+        } else if words.len() > 1 && words.iter().all(|w| lf.contains(w) || ll.contains(w)) {
+            all_words.push(i);
+        }
+    }
+    starts.extend(contains);
+    starts.extend(all_words);
+    starts
+}
+
+fn font_query_stamp(query: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let mut hasher = DefaultHasher::new();
+    query.trim().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The font list: the installed families, with a search field; returns whether a family was picked
+/// or the list closed by keyboard without a change. `font` is the selection's inline font, `base`
+/// the one shown without it.
+fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> FontListAction {
+    use craft::behavior::{Selection, overlay::MinWidth};
+    use craft::ui::buttons::ButtonFrame;
+    use craft::ui::contract::{CollectionEvent, LeadOnOpen, LeadSource, PopupKind, ShowCollection as _};
+    use craft::ui::controls::disclosure::DisclosureGlyph;
+    use craft::ui::list::{List, ListRow};
+    use craft::ui::popover::PopupList;
+    use craft::ui::runtime::focus::{self, FocusTarget};
+    use craft::ui::text::TextField;
+
+    let families = mtext_font_families(ui.ctx());
     let raw = font.unwrap_or(base);
-    let matched = families.iter().find(|f| f.eq_ignore_ascii_case(raw));
+    let matched = families.iter().position(|f| f.eq_ignore_ascii_case(raw));
     let shown =
         if matched.is_some() || cadcraft_fonts::ttf::available(raw) { raw.to_string() } else { crate::tf!("{font} (not installed)", font = raw) };
-    // A flat list of families. TreePicker starts a search on its first match,
-    // so Enter applies that family without an extra Down keystroke.
-    let mut with_missing: Vec<TreeEntry<String>>;
-    let (current, entries): (Option<String>, &[TreeEntry<String>]) = match matched {
-        Some(found) => (Some(found.clone()), base_entries),
-        None if !raw.is_empty() => {
-            with_missing = Vec::with_capacity(base_entries.len() + 1);
-            with_missing.push(TreeEntry::new(raw.to_string(), shown.clone()));
-            with_missing.extend(base_entries.iter().cloned());
-            (Some(raw.to_string()), &with_missing)
+    let mut items: Vec<(String, String)> = Vec::with_capacity(families.len() + usize::from(matched.is_none() && !raw.is_empty()));
+    let current_idx = match matched {
+        Some(idx) => {
+            items.extend(families.iter().map(|f| (f.clone(), f.clone())));
+            Some(idx)
         }
-        None => (None, base_entries),
+        None if !raw.is_empty() => {
+            items.push((raw.to_string(), shown.clone()));
+            items.extend(families.iter().map(|f| (f.clone(), f.clone())));
+            Some(0)
+        }
+        None => {
+            items.extend(families.iter().map(|f| (f.clone(), f.clone())));
+            None
+        }
     };
-    // A searchable popup can keep its hidden text field mounted as it closes.
-    // Retire that field when an answer or Escape returns the keyboard to MTEXT.
-    let generation_id = ui.scope_id().with("font_generation");
-    let generation = ui.data(|d| d.get_temp::<u64>(generation_id)).unwrap_or_default();
-    let list = TreePicker::new(crate::tl!("Font"), Bind::given(current), entries).id_salt(("font", generation)).placeholder(shown).show(ui);
-    let chosen = list.events.committed().cloned().flatten();
-    if chosen.is_some() || (!crate::keys::recording(ui.ctx()) && !craft::ui::runtime::keys::escape_places(ui.ctx()).is_empty()) {
-        let pass = ui.ctx().cumulative_pass_nr();
-        ui.data_mut(|d| d.insert_temp(generation_id, pass));
+    let state_id = ui.scope_id().with("mtext_font_picker");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let mut state = ui.data(|d| d.get_temp::<FontPickerState>(state_id)).unwrap_or_default();
+    if state.open && state.last_frame.saturating_add(1) < frame {
+        state.reset();
     }
-    chosen
+    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
+    let mut action = FontListAction::None;
+
+    let opener = Button::new(crate::tl!("Font"))
+        .id_salt("mtext_font")
+        .painted(shown.clone())
+        .frame(ButtonFrame::Dropdown)
+        .trailing_icon(DisclosureGlyph::dropdown())
+        .popup(PopupKind::Listbox)
+        .expanded(state.open)
+        .show(ui);
+    ui.ctx().accesskit_node_builder(opener.response.id, |node| {
+        node.set_role(egui::accesskit::Role::ComboBox);
+        node.set_value(shown.clone());
+    });
+
+    if real {
+        let alt_down = !state.open && opener.response.has_focus() && ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowDown));
+        if opener.clicked() || alt_down {
+            if state.open {
+                state.reset();
+                action = FontListAction::Closed;
+            } else {
+                state.open = true;
+                state.query.clear();
+                state.focused_search = false;
+                state.navigated = false;
+                state.just_opened = true;
+            }
+        }
+    }
+
+    let was_open = state.open;
+    let mut open = state.open;
+    let mut close_popup = false;
+    let list_id = opener.response.id.with(("mtext_font_list", state.generation));
+    let popup = PopupList::new(crate::tl!("Font"), Bind::bound(&mut open))
+        .id_salt(("mtext_font_popup", state.generation))
+        .opened_by(&opener.response)
+        .list(list_id)
+        .overlay(|o| o.min_width(MinWidth::Points(220.0)))
+        .show(ui, |ui, _| {
+            if !was_open {
+                return;
+            }
+            let before_query = state.query.clone();
+            let search = TextField::search(crate::tl!("Search fonts"), Bind::bound(&mut state.query))
+                .id_salt(("mtext_font_search", state.generation))
+                .placeholder(crate::tl!("Search fonts"))
+                .drives(list_id)
+                .sizing(Sizing::FillWidth)
+                .show(ui);
+            if real {
+                if search.response.has_focus() {
+                    state.focused_search = true;
+                } else if !state.focused_search && !state.just_opened {
+                    focus::request(ui.ctx(), FocusTarget::Id(search.response.id));
+                }
+                if search.escaped {
+                    close_popup = true;
+                    action = FontListAction::Closed;
+                }
+                if state.query != before_query && state.query.trim().is_empty() {
+                    state.navigated = false;
+                }
+            }
+            let filtered = filter_fonts(&items, &state.query);
+            let searching = !state.query.trim().is_empty();
+            let source = FontRows { items: &items, filtered: &filtered };
+            let selection = if searching { Selection::default() } else { current_idx.map_or_else(Selection::default, Selection::single) };
+            let mut list = List::<usize>::options(crate::tl!("Font"))
+                .id(list_id)
+                .empty(crate::tl!("Nothing found"))
+                .selection(Bind::given(selection))
+                .lead_on_open(LeadOnOpen::First)
+                .rows_stamp(font_query_stamp(&state.query));
+            if !searching
+                && state.just_opened
+                && let Some(cur) = current_idx
+            {
+                list = list.reveal(cur);
+            }
+            let out = list.show_items(ui, &source, &mut |key, _| {
+                let (_, label) = &items[*key];
+                ListRow::new(label.clone()).option().check(current_idx == Some(*key))
+            });
+            if real {
+                let arrow_pressed = ui.input(|i| {
+                    i.key_pressed(egui::Key::ArrowDown)
+                        || i.key_pressed(egui::Key::ArrowUp)
+                        || i.key_pressed(egui::Key::PageDown)
+                        || i.key_pressed(egui::Key::PageUp)
+                });
+                if arrow_pressed {
+                    state.navigated = true;
+                }
+                let mut activated = None;
+                for event in out.events {
+                    match event {
+                        CollectionEvent::LeadMoved { by: LeadSource::Keys, .. } => {
+                            state.navigated = true;
+                        }
+                        CollectionEvent::Activate(key) => {
+                            activated = Some(key);
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(key) = activated {
+                    let by_click = out.activation_clicks > 0;
+                    close_popup = true;
+                    if by_click || searching || state.navigated {
+                        if let Some((family, _)) = items.get(key) {
+                            action = FontListAction::Picked(family.clone());
+                        }
+                    } else {
+                        action = FontListAction::Closed;
+                    }
+                }
+            }
+        });
+
+    if real {
+        if close_popup {
+            open = false;
+            craft::ui::runtime::overlay::close_popups(ui.ctx());
+        }
+        let escaped_close = popup.output.closed == Some(craft::ui::runtime::overlay::CloseReason::Escape);
+        if was_open && (!open || popup.output.closed.is_some()) {
+            state.reset();
+            if escaped_close && matches!(action, FontListAction::None) {
+                action = FontListAction::Closed;
+            }
+            ui.ctx().request_repaint();
+        } else {
+            state.open = open;
+            if state.just_opened {
+                state.just_opened = false;
+                ui.ctx().request_repaint();
+            }
+        }
+        state.last_frame = frame;
+        ui.data_mut(|d| d.insert_temp(state_id, state));
+    }
+    action
 }
 
 /// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/object/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
@@ -345,9 +581,15 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
     ui.horizontal_wrapped(|ui| {
         ui.add_space(4.0);
         // Font
-        if let Some(fam) = font_list(ui, cur.font.as_deref(), &st.fmt.base_font) {
-            change(st, |c| c.font = Some(fam.clone()));
-            refocus = true;
+        match font_list(ui, cur.font.as_deref(), &st.fmt.base_font) {
+            FontListAction::Picked(fam) => {
+                change(st, |c| c.font = Some(fam.clone()));
+                refocus = true;
+            }
+            FontListAction::Closed => {
+                refocus = true;
+            }
+            FontListAction::None => {}
         }
         // Height
         let mut h = cur.height.unwrap_or(base_h);
@@ -509,7 +751,9 @@ fn formatting_button(ui: &mut egui::Ui, icon: IconSpec<'_>, label: &str, selecte
 /// the meaning of its hover tooltip; a tooltip alone leaves an unnamed spin button.
 fn height_field(ui: &mut egui::Ui, height: &mut f64, base_h: f64) -> bool {
     NumberField::named(crate::tl!("Text height"), Bind::bound(height))
+        .step(base_h * 0.02)
         .scrub_step(base_h * 0.02)
+        .step_keeps_decimals()
         .range(base_h * 0.05..=base_h * 50.0)
         .max_decimals(4)
         .sizing(Sizing::Content)
@@ -964,6 +1208,25 @@ mod tests {
         let field = harness.get_by_role_and_label(Role::SpinButton, "Text height");
         assert_eq!(field.accesskit_node().label().as_deref(), Some("Text height"));
         assert!(harness.unnamed_widgets().is_empty(), "unnamed controls: {:?}", harness.unnamed_widgets());
+    }
+
+    #[test]
+    fn height_field_steps_by_two_percent_of_base_height_on_up_and_down() {
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(360.0, 80.0)).build_ui_state(
+            |ui, height: &mut f64| {
+                height_field(ui, height, 0.2);
+            },
+            0.2_f64,
+        );
+        harness.run();
+        harness.get_by_role_and_label(Role::SpinButton, "Text height").focus();
+        harness.run_steps(2);
+        harness.key_press(egui::Key::ArrowUp);
+        harness.run_steps(2);
+        assert!((*harness.state() - 0.204).abs() < 1e-6, "Up from 0.2 should step by 0.004 to 0.204, got {}", *harness.state());
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(2);
+        assert!((*harness.state() - 0.2).abs() < 1e-6, "Down from 0.204 should step back to 0.2, got {}", *harness.state());
     }
 
     #[test]

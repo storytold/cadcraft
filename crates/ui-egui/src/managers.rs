@@ -1854,7 +1854,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                             .show(ui)
                             .edit;
                         copies.response.labelled_by(label.id);
-                        if let Some(value) = copies.events.value() {
+                        if let Some(value) = copies.events.landed() {
                             st.copies = *value as u32;
                         }
                         ui.end_row();

@@ -872,3 +872,32 @@ fn close_edit_window(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
     h.run_steps(3);
     h
 }
+
+#[test]
+fn escape_in_live_array_number_field_restores_previous_count() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let (app, _) = ready(ArrayLiveKind::Rectangular);
+    let before_rows = app.session.array_live().unwrap().rows;
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+
+    h.get_by_role_and_label(Role::SpinButton, "Rows").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("7".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().session.array_live().unwrap().rows, 7, "typing updates live array rows");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().session.array_live().unwrap().rows, before_rows, "Escape restores previous live array rows");
+}

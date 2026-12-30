@@ -179,3 +179,45 @@ fn closed_properties_layer_list_steps_with_down_arrow_more_than_once() {
     assert_eq!(layer_of(&h), "Beta", "second Down arrow steps closed Layer list to Beta");
     assert!(h.get(by().role(Role::ComboBox).label("Layer").value("Beta")).is_focused(), "focus stays on closed Layer list after second Down");
 }
+
+#[test]
+fn escape_leaves_closed_properties_layer_list_and_returns_typing_to_command_line() {
+    use egui_kittest::kittest::by;
+
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layer.new", json!({ "name": "Alpha" })).unwrap();
+    app.run("layer.new", json!({ "name": "Linework" })).unwrap();
+    let line = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let handle = cadcraft_engine::doc::Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    app.run("select", json!({ "handles": [line["handles"][0].clone()] })).unwrap();
+
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    steps(&mut h, 5);
+
+    let layer_of = |h: &Harness<'_, CadApp>| h.state().session.doc().unwrap().entity(handle).unwrap().common.layer.clone();
+    h.get(by().role(Role::ComboBox).label("Layer").value("0")).focus();
+    steps(&mut h, 2);
+
+    tap(&mut h, Key::ArrowDown);
+    assert_eq!(layer_of(&h), "Alpha", "Down steps closed Layer list");
+    assert!(h.get(by().role(Role::ComboBox).label("Layer").value("Alpha")).is_focused(), "focus stays on closed Layer list across Down");
+
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+    assert!(!h.get(by().role(Role::ComboBox).label("Layer").value("Alpha")).is_focused(), "Escape leaves the closed Layer list");
+
+    h.input_mut().events.push(egui::Event::Text("L".into()));
+    steps(&mut h, 2);
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Escape reaches the command line");
+    assert_eq!(layer_of(&h), "Alpha", "typing L does not move the object to layer Linework");
+
+    tap(&mut h, Key::Enter);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "Enter starts LINE");
+    assert_eq!(layer_of(&h), "Alpha", "Enter does not change the object's layer");
+}

@@ -347,7 +347,7 @@ fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, arrowhead_epoch: &mut 
                     .sizing(Sizing::Content)
                     .show(ui)
                     .edit;
-                if let Some(value) = field.events.value()
+                if let Some(value) = field.events.landed()
                     && !no_limit
                 {
                     q.max_points = Some(*value as usize);
@@ -394,7 +394,7 @@ fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, arrowhead_epoch: &mut 
                         .sizing(Sizing::Content)
                         .show(ui)
                         .edit;
-                    if let Some(value) = field.events.value() {
+                    if let Some(value) = field.events.landed() {
                         *angle = value.to_radians();
                     }
                     if field.submitted {

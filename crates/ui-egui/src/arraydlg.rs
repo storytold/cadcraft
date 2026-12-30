@@ -158,7 +158,7 @@ fn count_field(ui: &mut egui::Ui, name: &'static str, v: &mut u32) -> egui::Resp
 /// Array geometry updates while the user types. Craft's changed flag covers a
 /// commit, while a valid partial edit can already carry the next preview value.
 fn live_number(edit: craft::ui::contract::EditResponse<f64>, value: &mut f64) -> egui::Response {
-    let next = edit.value().copied();
+    let next = edit.events.landed().copied();
     let mut response = edit.response;
     if let Some(next) = next
         && *value != next

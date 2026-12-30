@@ -617,3 +617,95 @@ fn browsing_options_and_language_lists_with_arrows_does_not_apply_until_commit()
     h.run_steps(3);
     assert_ne!(h.state().ui.interface_language, initial_lang, "Enter commits the highlighted language");
 }
+
+#[test]
+fn escape_in_live_options_number_fields_restores_previous_setting_and_arrows_use_step() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut a = app();
+    a.ui.dialog = Some("options:display".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(5);
+
+    // Command line history: typing applies live, Escape restores the previous value.
+    let history_before = h.state().ui.history_lines;
+    let typed_history = if history_before == 12 { 15 } else { 12 };
+    h.get_by_role_and_label(Role::SpinButton, "Command line history").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text(typed_history.to_string()));
+    h.run_steps(3);
+    assert_eq!(h.state().ui.history_lines, typed_history, "typing updates history lines live");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.history_lines, history_before, "Escape restores previous history lines");
+
+    // Crosshair size (SliderField): dragging the slider applies live, Escape while dragging restores the previous value.
+    let crosshair_before = h.state().session.settings.cursorsize;
+    let slider_rect = h.get_by_role_and_label(Role::Slider, "Crosshair size").rect();
+    let mid = slider_rect.center();
+    let dragged = egui::pos2((mid.x + 20.0).min(slider_rect.right() - 2.0), mid.y);
+    h.event(egui::Event::PointerMoved(mid));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: mid, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(dragged));
+    h.run_steps(2);
+    assert_ne!(h.state().session.settings.cursorsize, crosshair_before, "dragging Crosshair size slider updates CURSORSIZE live");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: dragged, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.cursorsize, crosshair_before, "Escape during slider drag restores previous CURSORSIZE");
+
+    // Preferences tab: Largest array steps by 1000 on Up and restores on Escape.
+    h.state_mut().ui.dialog = Some("options:preferences".into());
+    h.run_steps(5);
+    let max_before = h.state().session.settings.maxarray;
+    h.get_by_role_and_label(Role::SpinButton, "Largest array").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.maxarray, max_before + 1000, "Up steps Largest array by 1000");
+
+    let after_step = h.state().session.settings.maxarray;
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("250000".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.maxarray, 250_000, "typing updates Largest array live");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.maxarray, after_step, "Escape restores previous Largest array");
+
+    // Right-Click Customization: Longer click duration steps by 10 on Up and restores on Escape.
+    h.state_mut().run("options", json!({ "timeSensitiveRightClick": true })).unwrap();
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_right_click"), true));
+    h.run_steps(5);
+    let ms_before = h.state().options.right_click_hold_ms;
+    h.get_by_role_and_label(Role::SpinButton, "Longer click duration:").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(h.state().options.right_click_hold_ms, ms_before + 10, "Up steps Longer click duration by 10 ms");
+
+    let ms_after_step = h.state().options.right_click_hold_ms;
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("400".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().options.right_click_hold_ms, 400, "typing updates Longer click duration live");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().options.right_click_hold_ms, ms_after_step, "Escape restores previous Longer click duration");
+}

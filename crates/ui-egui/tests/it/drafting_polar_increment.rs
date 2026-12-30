@@ -170,18 +170,31 @@ fn invalid_additional_angles_keep_typed_text_and_report_error() {
         h.run_steps(3);
     };
 
-    // An invalid entry keeps the typed text and reports which token is not a number.
+    // An invalid entry keeps the typed text, marks the field invalid with the message for screen
+    // readers, and shows the visible explanation below the row.
     replace_and_enter(&mut h, "10;2x");
     assert_eq!(h.state().session.settings.polaraddang, initial, "invalid list does not overwrite POLARADDANG");
-    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Additional angles").value().as_deref(), Some("10;2x"), "typed text is kept");
-    assert!(h.query_by_label("2x is not a number.").is_some(), "error names the invalid entry");
+    let field = h.get_by_role_and_label(Role::TextInput, "Additional angles");
+    assert_eq!(field.value().as_deref(), Some("10;2x"), "typed text is kept");
+    assert_eq!(field.accesskit_node().data().invalid(), Some(egui::accesskit::Invalid::True), "invalid field is marked for screen readers");
+    assert!(
+        field.accesskit_node().description().as_deref().is_some_and(|d| d.contains("2x is not a number.")),
+        "invalid field attaches the error message: {:?}",
+        field.accesskit_node().description()
+    );
+    assert!(h.query_by_role_and_label(Role::Label, "2x is not a number.").is_some(), "error names the invalid entry");
 
-    // Fixing the entry clears the error and updates POLARADDANG.
+    // Fixing the entry clears the error, clears invalid state, and updates POLARADDANG.
     replace_and_enter(&mut h, "10;20");
     let degs: Vec<f64> = h.state().session.settings.polaraddang.iter().map(|a| a.to_degrees()).collect();
     assert_eq!(degs.len(), 2);
     assert!((degs[0] - 10.0).abs() < 1e-6 && (degs[1] - 20.0).abs() < 1e-6, "fixed list updates POLARADDANG: {degs:?}");
-    assert!(h.query_by_label("2x is not a number.").is_none(), "error clears after valid edit");
+    assert!(h.query_by_role_and_label(Role::Label, "2x is not a number.").is_none(), "error clears after valid edit");
+    assert_eq!(
+        h.get_by_role_and_label(Role::TextInput, "Additional angles").accesskit_node().data().invalid(),
+        None,
+        "valid list clears invalid state"
+    );
 
     // More than ten angles keeps the typed text and reports the ten-angle limit.
     let too_many = "1;2;3;4;5;6;7;8;9;10;11";
@@ -189,10 +202,48 @@ fn invalid_additional_angles_keep_typed_text_and_report_error() {
     replace_and_enter(&mut h, too_many);
     assert_eq!(h.state().session.settings.polaraddang, before_too_many, "over-limit list does not overwrite POLARADDANG");
     assert_eq!(h.get_by_role_and_label(Role::TextInput, "Additional angles").value().as_deref(), Some(too_many), "over-limit text is kept");
-    assert!(h.query_by_label("Enter at most 10 angles.").is_some(), "error explains the ten-angle limit");
+    assert!(h.query_by_role_and_label(Role::Label, "Enter at most 10 angles.").is_some(), "error explains the ten-angle limit");
 
     // Clearing the field clears the error and empties POLARADDANG.
     replace_and_enter(&mut h, "");
     assert!(h.state().session.settings.polaraddang.is_empty(), "clearing empties POLARADDANG");
-    assert!(h.query_by_label("Enter at most 10 angles.").is_none(), "error clears after clearing input");
+    assert!(h.query_by_role_and_label(Role::Label, "Enter at most 10 angles.").is_none(), "error clears after clearing input");
+}
+
+#[test]
+fn rejected_additional_angles_clear_when_another_dialog_replaces_drafting_settings() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("setvar", json!({"name": "POLARADDANG", "value": "15"})).unwrap();
+    app.session.settings.polar_flags |= cadcraft_engine::snap::tracking::polarmode::ADDITIONAL;
+    app.ui.dialog = Some("dsettings".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1200.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+
+    h.get_by_role_and_label(Role::TextInput, "Additional angles").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("10;2x".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Label, "2x is not a number.").is_some(), "rejected text shows error");
+
+    // Replacing Drafting Settings with Drawing Units discards the rejected angle text.
+    h.state_mut().ui.dialog = Some("units".into());
+    h.run_steps(4);
+    h.state_mut().ui.dialog = Some("dsettings".into());
+    h.run_steps(5);
+
+    let field = h.get_by_role_and_label(Role::TextInput, "Additional angles");
+    assert_eq!(field.value().as_deref(), Some("15"), "reopening shows saved angles instead of stale rejected text");
+    assert_eq!(field.accesskit_node().data().invalid(), None, "reopened field is no longer marked invalid");
+    assert!(h.query_by_role_and_label(Role::Label, "2x is not a number.").is_none(), "stale error message is cleared");
 }

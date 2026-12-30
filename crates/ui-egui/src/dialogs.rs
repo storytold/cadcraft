@@ -226,6 +226,9 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         });
         ctx.request_repaint();
     }
+    if app.ui.dialog.as_deref() != Some("dsettings") {
+        ctx.data_mut(|d| d.remove::<BadAngleList>(egui::Id::unique("dsettings_polaraddang_bad")));
+    }
     let Some(d) = app.ui.dialog.clone() else { return };
     let mut open = close != Close::Now;
     match d.as_str() {
@@ -361,7 +364,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     .show(ui)
                     .edit;
                 major.response.labelled_by(major_label.id);
-                if let Some(value) = major.events.value() {
+                if let Some(value) = major.events.landed() {
                     s.gridmajor = *value as u32;
                 }
             });
@@ -470,6 +473,15 @@ fn parse_additional_angles(text: &str) -> Result<Vec<f64>, String> {
     Ok(angles)
 }
 
+/// Checks an Additional angles list for [`Bind::check`], exposing any validation error through
+/// the field's invalid state and accessibility description while still letting commit run.
+fn check_additional_angles(text: &str) -> craft::ui::contract::Validity<String> {
+    match parse_additional_angles(text) {
+        Ok(_) => craft::ui::contract::Validity::Ok,
+        Err(error) => craft::ui::contract::Validity::Error(craft::ui::runtime::env::Message::new(error)),
+    }
+}
+
 /// The polar and object snap tracking options of Drafting Settings: additional angles
 /// (POLARMODE bit 4, POLARADDANG), tracking on every polar angle (bit 2) and angles relative to
 /// the last segment (bit 1).
@@ -497,8 +509,12 @@ fn tracking_options(ui: &mut egui::Ui, s: &mut cadcraft_engine::Settings) {
         }
         // The list as typed (degrees separated by `;`), stored only when the edit is committed.
         let value = bad.as_ref().map_or_else(|| shown.clone(), |b| b.text.clone());
-        let resp =
-            TextField::new(crate::tl!("Additional angles"), Bind::given(value)).limit(None).width_chars(15).submits().enabled(additional).show(ui);
+        let resp = TextField::new(crate::tl!("Additional angles"), Bind::given(value).check(|text| check_additional_angles(text)))
+            .limit(None)
+            .width_chars(15)
+            .submits()
+            .enabled(additional)
+            .show(ui);
         let resp_id = resp.response.id;
         resp.response.labelled_by(additional_label.id);
         if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {

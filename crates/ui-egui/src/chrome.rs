@@ -222,8 +222,9 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                             Divider::horizontal().show(ui);
                         }
                         for (_, command, label, _) in *group {
-                            let item = MenuItem::new(crate::i18n::t(label)).id_salt(*command).show(ui);
-                            crate::control::record_widget(ui, &item.response, label, "button", None);
+                            let translated = crate::i18n::t(label);
+                            let item = MenuItem::new(translated).id_salt(*command).show(ui);
+                            crate::control::record_widget(ui, &item.response, translated, "button", None);
                             if item.ran {
                                 clicked = Some(*command);
                             }
@@ -665,13 +666,14 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             let model = app.session.state().is_ok_and(|st| st.active_viewport().is_some());
             let label = if model { "MODEL" } else { "PAPER" };
             let br = Rect::from_min_max(pos2(rx - 60.0, r.center().y - 9.0), pos2(rx - 6.0, r.center().y + 9.0));
-            let out = Button::new(crate::i18n::t(label))
+            let translated = crate::i18n::t(label);
+            let out = Button::new(translated)
                 .id_salt("mspace_toggle")
                 .size(ControlSize::Sm)
                 .tight()
                 .tooltip(crate::tl!("Switch between model space in a viewport and paper space"))
                 .show_at(ui, br);
-            crate::control::record_widget(ui, &out.response, label, "button", None);
+            crate::control::record_widget(ui, &out.response, translated, "button", None);
             if out.clicked() {
                 let _ = app.run(if model { "pspace" } else { "mspace" }, json!({}));
                 app.canvas.list = None;
@@ -701,7 +703,9 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             .enumerate()
             .map(|(i, name)| Tab::new(shown_name(i, name)).id_salt(("lt", i)).kind(TabKind::Panel).position(SetPosition::new(i).of(tabs.len())))
             .collect();
-        let widths: Vec<f32> = faces.iter_mut().map(|tab| tab.measure_in(ui, Proposal::Ideal).x.min(LAYOUT_TAB_TEXT) + 2.0).collect();
+        let tab_pad = Tab::new("").kind(TabKind::Panel).measure_in(ui, Proposal::Ideal).x;
+        let tab_max = LAYOUT_TAB_TEXT + tab_pad;
+        let widths: Vec<f32> = faces.iter_mut().map(|tab| tab.measure_in(ui, Proposal::Ideal).x.min(tab_max) + 2.0).collect();
         let active_tab = tabs.iter().position(|n| cur.as_deref().is_ok_and(|c| c == n));
         // Model and "+" stay; the layouts share what is left.
         let layouts = widths.get(1..).unwrap_or_default();
@@ -726,7 +730,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             let active = active_tab == Some(i);
             let resp = face.selected(active).show_at(ui, tr).response;
-            crate::control::record_widget(ui, &resp, name, "tab", Some(active));
+            crate::control::record_widget(ui, &resp, &shown_name(i, name), "tab", Some(active));
             if clicked(&resp) {
                 switch = Some(name.clone());
             }
@@ -809,8 +813,9 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut action = None;
     for (label, cmd) in [("Open...", "open"), ("New", "new"), ("New (metric)", "new.metric"), ("Open sample drawing", "sample")] {
         let br = Rect::from_min_size(pos2(left.left() + 34.0, y), vec2(220.0, 34.0));
-        let out = Button::new(crate::i18n::t(label)).id_salt(("start", cmd)).align(HAlign::Start).show_at(ui, br);
-        crate::control::record_widget(ui, &out.response, label, "button", None);
+        let translated = crate::i18n::t(label);
+        let out = Button::new(translated).id_salt(("start", cmd)).align(HAlign::Start).show_at(ui, br);
+        crate::control::record_widget(ui, &out.response, translated, "button", None);
         if out.clicked() {
             action = Some(cmd);
         }
@@ -984,5 +989,85 @@ mod tests {
         assert!(file_tab_plan(30, Some(0), room, 20, true).shown.contains(&0));
         // One drawing fewer than before: the offset is clamped to what is left.
         assert_eq!(file_tab_plan(k + 2, None, room, 5, false).shown, 2..k + 2);
+    }
+
+    #[test]
+    fn layout_tab_width_limits_only_the_text_not_the_padding() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        // Name whose text fits inside LAYOUT_TAB_TEXT (150 pt) while text + tab padding exceeds 150 pt.
+        let fits_text = "Layout_Name_Under_Limit_20";
+        let overflows_text = "Layout_Name_Much_Wider_Than_One_Hundred_Fifty_Points_Total";
+        app.run("layout.new", json!({ "name": fits_text })).unwrap();
+        app.run("layout.new", json!({ "name": overflows_text })).unwrap();
+        app.run("layout.set", json!({ "name": "Model" })).unwrap();
+
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1600.0, 200.0))
+            .build_ui_state(|ui, app: &mut CadApp| status_bar(app, ui), app);
+        h.run_steps(4);
+
+        let fits_rect = h.get_by_role_and_label(Role::Tab, fits_text).rect();
+        let overflows_rect = h.get_by_role_and_label(Role::Tab, overflows_text).rect();
+        assert!(
+            fits_rect.width() > LAYOUT_TAB_TEXT,
+            "a tab whose text fits under LAYOUT_TAB_TEXT keeps room for its padding: width={}",
+            fits_rect.width()
+        );
+        assert!(
+            overflows_rect.width() > LAYOUT_TAB_TEXT,
+            "a capped long tab adds padding on top of LAYOUT_TAB_TEXT: width={}",
+            overflows_rect.width()
+        );
+        assert!(
+            overflows_rect.width() >= fits_rect.width(),
+            "capped tab ({}) is at least as wide as a shorter tab ({})",
+            overflows_rect.width(),
+            fits_rect.width()
+        );
+    }
+
+    #[test]
+    fn status_bar_records_translated_paper_model_and_model_tab_labels() {
+        use egui_kittest::Harness;
+
+        let lang = "uk";
+        let expected_paper = crate::i18n::tr(lang, "PAPER");
+        let expected_model = crate::i18n::tr(lang, "Model");
+        assert_ne!(expected_paper, "PAPER", "Ukrainian translates PAPER");
+        assert_ne!(expected_model, "Model", "Ukrainian translates Model");
+
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, lang);
+            })
+            .with_size(vec2(1600.0, 200.0))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    crate::control::begin_frame(ui.ctx());
+                    crate::i18n::with_language(lang, || status_bar(app, ui));
+                },
+                app,
+            );
+        h.run_steps(3);
+
+        let ctx = h.ctx.clone();
+        let (req, _reply) = crate::control::ControlRequest::new("ui.elements", json!({}));
+        let outcome = crate::control::handle(h.state_mut(), &ctx, &req);
+        let crate::control::Outcome::Done(reply) = outcome else {
+            panic!("expected synchronous ui.elements response");
+        };
+        let elements = reply["result"].as_array().expect("elements array");
+        let has_widget = |label: &str, role: &str| elements.iter().any(|e| e["label"] == label && e["role"] == role);
+        assert!(has_widget(expected_paper, "button"), "PAPER button recorded translated as {expected_paper:?}: {elements:?}");
+        assert!(!has_widget("PAPER", "button"), "PAPER button must not record untranslated English label");
+        assert!(has_widget(expected_model, "tab"), "Model tab recorded translated as {expected_model:?}: {elements:?}");
     }
 }

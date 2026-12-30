@@ -278,16 +278,53 @@ pub fn palette(app: &mut CadApp, ui: &mut egui::Ui, content: fn(&mut CadApp, &mu
     attach_region(app, ui, &background, groups);
 }
 
+#[derive(Clone, Copy)]
+struct RegionMenu {
+    id: egui::Id,
+    frame: u64,
+}
+
+/// Whether a dialog or another popup (other than an [`attach_region`] menu opened on an earlier
+/// frame) blocks opening a new region shortcut menu.
+fn region_blocked(app: &CadApp, ctx: &egui::Context, frame: u64) -> bool {
+    if crate::docking::native_input_blocked(app, ctx)
+        || craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Modal)
+        || !craft::ui::runtime::overlay::open_popups(ctx).is_empty()
+    {
+        return true;
+    }
+    if !egui::Popup::is_any_open(ctx) {
+        return false;
+    }
+    let open = ctx.data(|d| d.get_temp::<RegionMenu>(egui::Id::unique("cc_shortcut_region_menu")));
+    !open.is_some_and(|menu| egui::Popup::is_id_open(ctx, menu.id) && menu.frame < frame)
+}
+
 /// A Craft control can handle the press inside its bounds before its outer response sees it.
-/// Give menus on its children priority over the menu for the whole region.
+/// Give menus on its children priority over the menu for the whole region, while letting a
+/// right-click on another row or tab replace an open region menu directly.
 pub fn attach_region(app: &mut CadApp, ui: &egui::Ui, background: &egui::Response, groups: impl FnOnce(&CadApp) -> Vec<Vec<Entry>>) {
-    let mut menu = egui::Popup::context_menu(background);
-    if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(background.rect) && !crate::framework::overlay_open(app, ui.ctx()) {
+    let ctx = ui.ctx();
+    let frame = ctx.cumulative_frame_nr();
+    let region_id = egui::Id::unique("cc_shortcut_region_menu");
+    let mut menu = egui::Popup::context_menu(background).gap(2.0);
+    let popup_id = menu.get_id();
+    let blocked = region_blocked(app, ctx, frame);
+    let mut opened_here = false;
+    if blocked {
+        menu = menu.open_memory(None);
+    } else if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(background.rect) {
         menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+        opened_here = true;
+    } else if background.secondary_clicked() {
+        opened_here = true;
     }
     let mut clicked = None;
-    menu.show(|ui| crate::context_menu::groups_ui(ui, &groups(app), &mut clicked));
+    let shown = menu.show(|ui| crate::context_menu::groups_ui(ui, &groups(app), &mut clicked)).is_some();
+    if shown && egui::Popup::is_id_open(ctx, popup_id) && opened_here {
+        ctx.data_mut(|d| d.insert_temp(region_id, RegionMenu { id: popup_id, frame }));
+    }
     if let Some(id) = clicked {
-        choose(app, ui.ctx(), &id);
+        choose(app, ctx, &id);
     }
 }

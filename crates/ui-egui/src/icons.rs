@@ -1231,11 +1231,12 @@ fn palette_button(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selec
     let button = command_button(&glyph);
     let button = if show_tip { button } else { button.tooltip("") };
     let (id, rect) = ui.allocate_space(egui::Vec2::splat(size));
-    let out = button.id(id).label(crate::i18n::t(tooltip).to_owned()).selected(selected).show_at(ui, rect);
+    let translated = crate::i18n::t(tooltip);
+    let out = button.id(id).label(translated.to_owned()).selected(selected).show_at(ui, rect);
     if out.clicked() && !craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.id) {
         crate::framework::return_focus_to_drawing(ui.ctx());
     }
-    crate::control::record_widget(ui, &out.response, tooltip, "button", Some(selected));
+    crate::control::record_widget(ui, &out.response, translated, "button", Some(selected));
     out.response
 }
 

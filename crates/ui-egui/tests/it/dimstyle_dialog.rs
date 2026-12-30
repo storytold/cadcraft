@@ -370,6 +370,32 @@ fn compare_lists_do_not_change_table_while_browsing_with_arrows() {
     h.get_by_label("All properties of Detail");
 }
 
+#[test]
+fn escape_in_arrow_list_keeps_empty_inherited_dimblk1() {
+    use egui::accesskit::Role;
+
+    let mut h = manager(|app| {
+        app.run("dimstyle", json!({ "name": "Dotted", "DIMBLK": "_DOT", "DIMBLK1": "", "DIMBLK2": "", "current": false })).unwrap();
+    });
+    assert!(h.state().session.doc().unwrap().dim_style("Dotted").unwrap().arrow_block1.is_empty());
+
+    click(&mut h, "Dotted");
+    click(&mut h, "Modify...");
+    click(&mut h, "Symbols and Arrows");
+    h.get_by_role_and_label(Role::ComboBox, "Arrow 1").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    click(&mut h, "OK");
+
+    let style = h.state().session.doc().unwrap().dim_style("Dotted").unwrap();
+    assert_eq!(style.arrow_block, "_DOT");
+    assert!(style.arrow_block1.is_empty(), "Escape in Arrow 1 must leave DIMBLK1 empty (inheriting DIMBLK), got {:?}", style.arrow_block1);
+    assert!(style.arrow_block2.is_empty(), "DIMBLK2 stays empty, got {:?}", style.arrow_block2);
+}
+
 /// Opens the shortcut menu of list entry `label`.
 fn right_click(h: &mut Harness<'static, CadApp>, label: &str) {
     h.get(by().label(label).role(egui::accesskit::Role::Button)).click_secondary();
