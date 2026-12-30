@@ -73,7 +73,8 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(
                 "{model: [[x,y]] or [[x,y],[x,y]] (points in model space), paper: as many points of the sheet, where those go (one: the view is panned; \
                  two: also scaled and turned), handle?: viewport (default: selected, active or only one), layout?} \
-                 → {handle, viewCenter, viewHeight, twist (degrees), scale, scaleName, changed, …}",
+                 → {handle, viewCenter, viewHeight, twist (degrees), scale, scaleName, changed, …}. \
+                 Gives an error if coordinate precision prevents the points from lining up.",
             )
             .interactive(|_| Ok(Box::new(align_view::AlignSpaceM::default()))),
         CommandSpec::new("vports", "New Viewports...", run_mview)

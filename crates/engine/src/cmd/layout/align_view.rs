@@ -29,7 +29,7 @@ fn apart(a: Vec2, b: Vec2) -> bool {
 }
 
 /// `v` with its view moved so that `model[i]` is seen at `paper[i]`: panned for one pair, also
-/// scaled and turned for two.
+/// scaled and turned for two. Refuses a view that cannot place the points at the requested sheet positions.
 fn aligned(v: &Viewport, model: &[Vec2], paper: &[Vec2]) -> Result<Viewport> {
     let mut v = v.clone();
     let (first, to) = match (model, paper) {
@@ -61,6 +61,17 @@ fn aligned(v: &Viewport, model: &[Vec2], paper: &[Vec2]) -> Result<Viewport> {
     let usable = v.view_height.is_finite() && v.view_height > MIN_VIEW && v.scale().is_finite() && v.scale() > 0.0;
     if !usable || !v.view_center.is_finite() || !v.twist.is_finite() {
         return Err(other("The view these points give is too small or too large."));
+    }
+    // Storing the centre can round away the pan. Judge the error in paper units, where the
+    // size of the viewport and the requested offset matter and large model coordinates cannot hide it.
+    for (&m, &p) in model.iter().zip(paper) {
+        let offset = p - v.center.xy();
+        let error = v.model_to_paper(m) - p;
+        let tolerance = 1e-10;
+        if !error.is_finite() || error.x.abs() > v.height.max(offset.x.abs()) * tolerance || error.y.abs() > v.height.max(offset.y.abs()) * tolerance
+        {
+            return Err(other("The viewport cannot align these points at the current coordinate precision."));
+        }
     }
     Ok(v)
 }

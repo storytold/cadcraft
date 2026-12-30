@@ -120,6 +120,49 @@ fn a_small_pan_at_large_model_coordinates_still_aligns_the_points() {
     }
 }
 
+#[test]
+fn a_pan_lost_to_rounding_is_refused_before_changing_the_view() {
+    let (mut s, [h, _]) = session();
+    let x = 2.0_f64.powi(53);
+    change(&mut s, h, |v| {
+        v.view_center = p(x, 0.0);
+        v.view_height = v.height;
+    });
+    let (was, revision) = (viewport(&s, h), s.state().unwrap().revision);
+    let center = was.center.xy();
+    let target = center - p(0.25, 0.0);
+    for (model, paper) in [
+        // The quarter-unit pan rounds back to the existing model centre.
+        (json!([[x, 0]]), json!([[target.x, target.y]])),
+        // Even when two points change the scale, the pan they require can be lost.
+        (json!([[x, 0], [x + 16_384.0, 0]]), json!([[target.x, target.y], [target.x + 8192.0, target.y]])),
+        // The first point lands correctly, but the second loses its offset from the sheet centre.
+        (json!([[0, 0], [x, 0]]), json!([[center.x - x, center.y], [target.x, target.y]])),
+    ] {
+        let err = s.execute("alignspace", &json!({ "handle": h.hex(), "model": model, "paper": paper })).unwrap_err();
+        assert!(err.to_string().contains("precision"), "{err}");
+        assert_eq!(viewport(&s, h), was);
+        assert_eq!(s.state().unwrap().revision, revision);
+    }
+
+    starts(&mut s);
+    point(&mut s, center.x, center.y);
+    point(&mut s, x, 0.0);
+    s.input(Input::Enter).unwrap();
+    let revision = s.state().unwrap().revision;
+    let mark = s.log_mark();
+    point(&mut s, target.x, target.y);
+    assert!(s.log_since(mark).iter().any(|m| m.contains("precision")), "{:?}", s.log_since(mark));
+    assert!(asked(&s).contains("where the first point goes"), "{}", asked(&s));
+    assert_eq!(viewport(&s, h), was);
+    assert_eq!(s.state().unwrap().revision, revision);
+
+    let retry = center - p(2.0, 0.0);
+    point(&mut s, retry.x, retry.y);
+    assert!(s.running.is_none());
+    assert!(viewport(&s, h).model_to_paper(p(x, 0.0)).near(retry, 1e-9));
+}
+
 /// The scale the viewport had says nothing about the one it gets, however small or large it was.
 #[test]
 fn points_meet_from_any_scale() {
