@@ -436,6 +436,20 @@ fn arc_ttr_fills_the_gap_of_a_slot() {
     s.execute("arc.ttr", &json!({"h1": inner, "p1": [25, 0], "h2": outer, "p2": [-25, 0], "radius": 5})).unwrap();
     let arc = as_arc(&last(&s));
     assert!(arc.center.near(Vec2::new(25.0, 0.0), 1e-9), "{arc:?}");
+    // A center that an edit left off by rounding is still the common center.
+    let off = h(&s.execute("circle", &json!({"center": [0, 1e-14], "radius": 30})).unwrap());
+    let p = json!({"h1": inner, "p1": [0, 20], "h2": off, "p2": [0, 30], "radius": 5});
+    for request in [p.clone(), with(&p, "side", json!([50, 25]))] {
+        s.execute("arc.ttr", &request).unwrap();
+        let arc = as_arc(&last(&s));
+        assert!(arc.center.near(Vec2::new(0.0, 25.0), 1e-9), "{arc:?}");
+    }
+    // So is one that far from the origin, where rounding also moves the point midway.
+    let mut ring = |x: f64, r: f64| h(&s.execute("circle", &json!({"center": [x, 0], "radius": r})).unwrap());
+    let (inner, outer) = (ring(0.0, 2e8), ring(0.0, 3e8));
+    s.execute("arc.ttr", &json!({"h1": inner, "p1": [2.5e8, 0], "h2": outer, "p2": [-2.5e8, 1e-7], "radius": 5e7})).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(2.5e8, 0.0), 1.0), "{arc:?}");
 }
 
 #[test]
@@ -487,6 +501,31 @@ fn arc_ttr_through_a_point_is_independent_of_line_length() {
             assert_arc(&last(&s), Vec2::new(1.0, 1.0), 1.0, Vec2::X, Vec2::Y);
         }
         assert!(s.execute("arc.ttr", &with(&p, "through", json!([0, 0]))).is_err());
+    }
+}
+
+/// A point just off one of the objects, far from their crossing: there is still an arc through it.
+#[test]
+fn arc_ttr_runs_through_a_point_next_to_an_object() {
+    let mut s = Session::new();
+    let (a, b) = corner(&mut s);
+    let ring = h(&s.execute("circle", &json!({"center": [0, -10], "radius": 10})).unwrap());
+    let lines = json!({"h1": a, "p1": [1, 0], "h2": b, "p2": [0, 1]});
+    let line_and_circle = json!({"h1": ring, "p1": [0, 0], "h2": b, "p2": [0, 1]});
+    let off_circle = Vec2::new(0.0, -10.0) + Vec2::from_angle(0.3) * (10.0 + 2e-9);
+    for (p, q) in [(&lines, Vec2::new(1000.0, 2e-9)), (&line_and_circle, off_circle)] {
+        s.execute("arc.ttr", &with(p, "through", json!([q.x, q.y]))).unwrap();
+        let arc = as_arc(&last(&s));
+        assert!(arc.closest(q).dist(q) < 1e-6, "{arc:?}");
+        // Tangent to the line x = 0, and to the other object.
+        assert!((arc.center.x.abs() - arc.radius).abs() < 1e-6, "{arc:?}");
+        let other = if p == &lines {
+            arc.center.y.abs() - arc.radius
+        } else {
+            let apart = arc.center.dist(Vec2::new(0.0, -10.0));
+            (apart - (arc.radius + 10.0)).abs().min((apart - (arc.radius - 10.0).abs()).abs())
+        };
+        assert!(other.abs() < 1e-6, "{arc:?}");
     }
 }
 
@@ -666,6 +705,9 @@ fn arc_ttr_requires_fresh_picks_after_an_independent_edit() {
         assert_arc(&last(&s), Vec2::new(3.0, y + 3.0), 3.0, Vec2::new(3.0, y), Vec2::new(0.0, y + 3.0));
         s.undo().unwrap();
         assert_eq!(kinds(&s), ["Line", "Line"]);
+        // Only the arc is undone: a moved line stays moved.
+        let moved = s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.y == -2.0 && l.b.y == -2.0));
+        assert_eq!(moved, !erase);
     }
 }
 

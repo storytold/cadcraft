@@ -10,7 +10,7 @@ use super::{
     point_value, raised, size_param,
 };
 use cadcraft_doc::Entity;
-use cadcraft_geom::EPS;
+use cadcraft_geom::{EPS, Vec3};
 
 /// An object and the point it was picked at.
 type Pick = (TanObj, Vec2);
@@ -93,41 +93,43 @@ fn circles_through(a: &TanObj, b: &TanObj, q: Vec2) -> Vec<Circle> {
             return keep_tangent(a, b, touching_at(q, normal, to), smallest);
         }
     }
-    // The image of an object, as a circle relative to `q` in units of `s`.
-    let image = |o: &TanObj| -> (Vec2, f64) {
+    // Inversion about `q` turns a circle sought into a line n·x = k, |n| = 1, in units of `s`, and
+    // each object asks that n·v - p·k = ±c. For a line, v is its normal, p twice its signed distance
+    // from `q` and c one; for a circle, v is its centre, p the power of `q` and c its radius.
+    // Nothing is divided by p, so a point close to an object loses no precision.
+    let equation = |o: &TanObj| -> (Vec3, f64) {
         match o {
             TanObj::Line(l) => {
                 let n = (l.b - l.a).normalized().perp();
-                let h = n.dot(l.a - q) / s;
-                (n / (2.0 * h), 1.0 / (2.0 * h.abs()))
+                (n.to3(-2.0 * n.dot(l.a - q) / s), 1.0)
             }
             TanObj::Circle(k) => {
                 let v = (k.center - q) / s;
                 let (d, r) = (v.len(), k.radius / s);
-                let power = (d - r) * (d + r);
-                (v / power, r / power.abs())
+                (v.to3((r - d) * (d + r)), r)
             }
         }
     };
-    let ((c1, r1), (c2, r2)) = (image(a), image(b));
-    let v = c1 - c2;
-    let apart = v.len();
-    if !(apart.is_finite() && apart > 0.0) {
+    let ((e1, r1), (e2, r2)) = (equation(a), equation(b));
+    // The (n, k) that meet both equations are x + along·t.
+    let along = e1.cross(e2);
+    let len2 = along.xy().len2();
+    if !(len2.is_finite() && len2 > 0.0) {
         return Vec::new();
     }
-    let u = v / apart;
     let mut found = Vec::new();
-    // Lines n·x = k at signed distance r1 from c1 and ±r2 from c2.
     for side in [1.0, -1.0] {
-        let cos = (r1 - side * r2) / apart;
-        if cos.is_nan() || cos.abs() > 1.0 + 1e-12 {
+        let x = (e2.cross(along) * r1 + along.cross(e1) * (side * r2)) * (1.0 / along.dot(along));
+        // |n| = 1 is a quadratic in t; this is a quarter of its discriminant.
+        let disc = len2 - x.xy().cross(along.xy()).powi(2);
+        if disc.is_nan() || disc < -2e-12 * len2 {
             continue;
         }
-        let cos = cos.clamp(-1.0, 1.0);
-        let sin = (1.0 - cos * cos).sqrt();
+        let root = disc.max(0.0).sqrt();
         for turn in [1.0, -1.0] {
-            let n = u * cos + u.perp() * (sin * turn);
-            let k = n.dot(c1) - r1;
+            let t = (root * turn - x.xy().dot(along.xy())) / len2;
+            let n = x.xy() + along.xy() * t;
+            let k = x.z + along.z * t;
             // A line through the origin inverts to a straight line, not a circle.
             if k.abs() < 1e-12 {
                 continue;
@@ -216,9 +218,17 @@ fn between(a: Pick, b: Pick, r: f64) -> Option<Vec<Circle>> {
             let center = l.project(m).lerp(k.project(m), 0.5);
             Some(tangent_at(center).into_iter().collect())
         }
-        (TanObj::Circle(x), TanObj::Circle(y)) if x.center.near(y.center, rounding(&[x.center, y.center])) => {
+        (TanObj::Circle(x), TanObj::Circle(y)) => {
+            // An edit leaves a center off by rounding at the size of the figure, which near the
+            // origin is far more than rounding at the center's own coordinates.
+            let size = [x.center.x, x.center.y, y.center.x, y.center.y, x.radius, y.radius].into_iter().fold(0.0, |s: f64, v| s.max(v.abs()));
+            let off = 64.0 * f64::EPSILON * size;
+            if !x.center.near(y.center, off) {
+                return None;
+            }
+            // A vector no longer than rounding points nowhere.
             let direction =
-                |toward: Vec2, fallback: Vec2| [toward, fallback].into_iter().map(Vec2::normalized).find(|d| d.len() > 0.5).unwrap_or(Vec2::X);
+                |toward: Vec2, fallback: Vec2| [toward, fallback].into_iter().find(|v| v.len() > off.max(EPS)).map_or(Vec2::X, Vec2::normalized);
             // Across the gap, the tangencies are on the same side of the common center. The
             // enclosing arc touches the inner circle opposite the outer one.
             let (inner, outer) = if x.radius <= y.radius { (a.1, b.1) } else { (b.1, a.1) };
