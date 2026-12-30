@@ -80,7 +80,9 @@ impl FileDialogs {
 /// suggested file name, starting folder, and translated labels.
 pub(crate) fn file_dialog(pick: &Pick) -> FileDialog {
     let mut dialog = match pick {
-        Pick::Save(name) | Pick::PlotStyleSave(name) => FileDialog::save().file_name(name).format_label(i18n::t(craft_dialogs::FORMAT_LABEL)),
+        Pick::Save(name) | Pick::SaveAs(name) | Pick::PlotStyleSave(name) => {
+            FileDialog::save().file_name(name).format_label(i18n::t(craft_dialogs::FORMAT_LABEL))
+        }
         Pick::Lisp(dir) | Pick::Pgp(dir) => {
             let dialog = FileDialog::open();
             if dir.is_empty() { dialog } else { dialog.directory(dir) }
@@ -183,6 +185,24 @@ mod tests {
         let image = file_dialog(&Pick::Image);
         assert_eq!(image.kind, Kind::Open { multiple: false });
         assert_eq!(image.filters.last().map(|f| f.extensions.as_slice()), Some(&["*".to_string()][..]));
+    }
+
+    #[test]
+    fn save_as_offers_only_the_chosen_format_while_other_saves_keep_their_choices() {
+        let dialogs = FileDialogs::new(egui::Context::default());
+        let mut services = crate::services(&dialogs);
+        let filters = Rc::new(RefCell::new(Vec::new()));
+        let seen = filters.clone();
+        services.start_pick = Some(Box::new(move |pick, done| {
+            *seen.borrow_mut() = file_dialog(&pick).filters;
+            done(None);
+        }));
+        let mut app = CadApp::new(Session::new(), services);
+        cadcraft_ui_egui::saveas::open(&mut app);
+        app.saveas.as_mut().unwrap().file_type = cadcraft_ui_egui::saveas::FileType::Dwg;
+        assert_eq!(cadcraft_ui_egui::saveas::save(&mut app), Some(true));
+        assert_eq!(*filters.borrow(), [Filter::new("Drawing (DWG)", &["dwg"])]);
+        assert!(file_dialog(&Pick::Save("plan.dwg".into())).filters.len() > 1);
     }
 
     #[test]

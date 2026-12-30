@@ -294,6 +294,11 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("All files"), vec!["*"]),
         ],
         Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
+        // Save As already chose the writer and its options. Other saves still offer all types.
+        Pick::SaveAs(name) => {
+            let (label, exts) = filters_for_save(name)[0];
+            vec![(i18n::t(label), exts.to_vec())]
+        }
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, exts)| (i18n::t(label), exts.to_vec())).collect(),
         Pick::PlotStyleOpen | Pick::PlotStyleSave(_) => {
             vec![(i18n::t("CADCraft plot styles (JSON)"), vec!["json"]), (i18n::t("All files"), vec!["*"])]
@@ -320,7 +325,8 @@ fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
         let filters = filters(&pick);
         let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
             let dialog = file_dialog_with(&pick, &filters);
-            let picked = if matches!(pick, Pick::Save(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
+            let picked =
+                if matches!(pick, Pick::Save(_) | Pick::SaveAs(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
             done(picked.map(|p| p.to_string_lossy().to_string()));
             ui.request_repaint();
         });
@@ -340,7 +346,7 @@ fn file_dialog(pick: &Pick) -> rfd::FileDialog {
 fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) -> rfd::FileDialog {
     let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
-        Pick::Save(name) | Pick::PlotStyleSave(name) => dialog.set_file_name(name),
+        Pick::Save(name) | Pick::SaveAs(name) | Pick::PlotStyleSave(name) => dialog.set_file_name(name),
         Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
         _ => dialog,
     }
