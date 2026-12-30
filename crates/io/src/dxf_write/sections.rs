@@ -1753,7 +1753,7 @@ pub(super) fn tags_kept_for(
             renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
         },
     );
-    crate::dxf_field::fix_list(&mut w.t);
+    crate::dxf_field::fix_list(&mut w.t, fields.foreign.is_some());
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The
     // bridge's R2000 text is read as the version its kept groups came from when that is newer
     // (craft-dwg's `encode_kept_noted` declares it), so there they stay as read.

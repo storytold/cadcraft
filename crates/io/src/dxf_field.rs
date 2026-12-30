@@ -699,8 +699,11 @@ fn ensure_list(f: &mut Foreign, ids: &mut Alloc) {
     }
 }
 
-/// Make the written FIELDLIST list exactly the FIELD objects written.
-pub(crate) fn fix_list(tags: &mut Vec<Tag>) {
+/// Make the written FIELDLIST list exactly the FIELD objects written. `planned` says whether this
+/// file's fields went through [`plan`]: a FIELDLIST kept from foreign data in a drawing whose
+/// fields were not planned stays as it is, while a field-managed file gets no FIELDLIST without
+/// FIELD objects.
+pub(crate) fn fix_list(tags: &mut Vec<Tag>, planned: bool) {
     let fields: Vec<String> = tags
         .iter()
         .enumerate()
@@ -708,7 +711,9 @@ pub(crate) fn fix_list(tags: &mut Vec<Tag>) {
         .filter_map(|(i, _)| tags.get(i + 1..)?.iter().take_while(|t| t.code != 0).find(|t| t.code == 5).map(|t| t.str()))
         .collect();
     if fields.is_empty() {
-        drop_list(tags);
+        if planned {
+            drop_list(tags);
+        }
         return;
     }
     let mut i = 0;
