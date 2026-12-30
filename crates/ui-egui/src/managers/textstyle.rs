@@ -17,7 +17,7 @@ use cadcraft_fonts::BUILTIN_FONT;
 use cadcraft_fonts::ttf::FontEntry;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, TooltipSpec};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text as UiText};
 use craft::ui::menu::{Menu, MenuItem};
@@ -1220,9 +1220,8 @@ fn size_group(ui: &mut egui::Ui, d: &Drawing, v: &mut TextStyle, st: &mut State)
     Checkbox::new(Bind::bound(&mut false))
         .label(crate::tl!("Match text orientation to layout"))
         .enabled(false)
-        .show(ui)
-        .response
-        .on_disabled_hover_text(crate::tl!("Not available yet: CADCraft doesn't keep this setting."));
+        .tooltip(TooltipSpec::new("").disabled_text(crate::tl!("Not available yet: CADCraft doesn't keep this setting.")))
+        .show(ui);
     let (lu, lp) = (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4));
     ui.horizontal(|ui| {
         let label = UiText::new((if v.annotative { crate::tl!("Paper Text Height") } else { crate::tl!("Height") }).to_string()).show(ui);
@@ -1287,9 +1286,8 @@ fn effects_group(ui: &mut egui::Ui, v: &mut TextStyle, st: &mut State) {
         Checkbox::new(Bind::bound(&mut vertical))
             .label(crate::tl!("Vertical"))
             .enabled(false)
-            .show(ui)
-            .response
-            .on_disabled_hover_text(crate::tl!("Vertical text isn't available yet."));
+            .tooltip(TooltipSpec::new("").disabled_text(crate::tl!("Vertical text isn't available yet.")))
+            .show(ui);
     });
 }
 

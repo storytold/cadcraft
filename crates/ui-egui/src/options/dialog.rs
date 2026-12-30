@@ -361,28 +361,37 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
 
         // Docked, the command line is as wide as the drawing.
         let docked = app.options.dock_command_line;
-        let width_caption = ui.add_enabled(!docked, egui::Label::new(crate::tl!("Command line width")));
-        ui.add_enabled_ui(!docked, |ui| {
-            ui.horizontal(|ui| {
-                let mut follows = app.ui.cmdline_width.is_none();
-                let automatic = || app.cmd.area.map_or(*crate::cmdline::BAR_WIDTHS.start(), crate::cmdline::automatic_width).round();
-                let mut width = app.ui.cmdline_width.unwrap_or_else(automatic);
-                if ui.checkbox(&mut follows, crate::tl!("Automatic")).changed() {
-                    let set = crate::cmdline::valid_width(width.into()).filter(|_| !follows);
-                    changes.insert("commandLineWidth".into(), json!(set));
-                }
-                let field = egui::DragValue::new(&mut width).range(crate::cmdline::BAR_WIDTHS).max_decimals(0);
-                // A field also reports a change when it brings its value into range, even disabled.
-                if ui.add_enabled(!follows, field).labelled_by(width_caption.id).changed() && !docked && !follows {
-                    changes.insert("commandLineWidth".into(), json!(width));
-                }
-            });
+        let width_caption = Text::new(crate::tl!("Command line width")).enabled(!docked).show(ui);
+        ui.horizontal(|ui| {
+            let mut follows = app.ui.cmdline_width.is_none();
+            let automatic = || app.cmd.area.map_or(*crate::cmdline::BAR_WIDTHS.start(), crate::cmdline::automatic_width).round();
+            let width = app.ui.cmdline_width.unwrap_or_else(automatic);
+            if Checkbox::new(Bind::bound(&mut follows)).label(crate::tl!("Automatic")).enabled(!docked).show(ui).response.changed() {
+                let set = crate::cmdline::valid_width(width.into()).filter(|_| !follows);
+                changes.insert("commandLineWidth".into(), json!(set));
+            }
+            let range = f64::from(*crate::cmdline::BAR_WIDTHS.start())..=f64::from(*crate::cmdline::BAR_WIDTHS.end());
+            let edit = NumberField::named(crate::tl!("Command line width"), Bind::given(f64::from(width)))
+                .range(range)
+                .whole_only(true)
+                .max_decimals(0)
+                .sizing(Sizing::Content)
+                .enabled(!docked && !follows)
+                .show(ui)
+                .edit;
+            edit.response.labelled_by(width_caption.id);
+            if let Some(value) = edit.events.value()
+                && !docked
+                && !follows
+            {
+                changes.insert("commandLineWidth".into(), json!(*value as f32));
+            }
         });
         ui.end_row();
     });
     ui.add_space(6.0);
     let mut dock = app.options.dock_command_line;
-    if ui.checkbox(&mut dock, crate::tl!("Dock the command line below the drawing")).changed() {
+    if Checkbox::new(Bind::bound(&mut dock)).label(crate::tl!("Dock the command line below the drawing")).show(ui).response.changed() {
         changes.insert("dockCommandLine".into(), json!(dock));
     }
     hint(ui, crate::tl!("Turned off, it floats over the drawing. Drag its top edge to show more or fewer lines."));
@@ -429,9 +438,9 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.end_row();
         savefile_row(ui, changes);
         ui.end_row();
-        ui.label(crate::tl!("Model space"));
+        Text::new(crate::tl!("Model space")).show(ui);
         let mut fit = app.session.settings.zoom_on_open;
-        if ui.checkbox(&mut fit, crate::tl!("Zoom to model extents on open")).changed() {
+        if Checkbox::new(Bind::bound(&mut fit)).label(crate::tl!("Zoom to model extents on open")).show(ui).response.changed() {
             changes.insert("ZOOMONOPEN".into(), json!(i32::from(fit)));
         }
         ui.end_row();
@@ -924,18 +933,24 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
     hint(ui, crate::tl!("An array that would create more objects than this is refused."));
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        let speed_caption = ui.label(crate::tl!("Mouse wheel zoom speed"));
-        let mut factor = app.session.settings.zoomfactor;
-        // As on the crosshair row, the slider and its value box are both named by the caption.
-        let slider = ui.add(egui::Slider::new(&mut factor, 3..=100).show_value(false)).labelled_by(speed_caption.id);
-        let field = ui.add(egui::DragValue::new(&mut factor).range(3..=100).suffix(" %")).labelled_by(speed_caption.id);
-        if slider.changed() || field.changed() {
-            changes.insert("ZOOMFACTOR".into(), json!(factor));
+        let speed_caption = Text::new(crate::tl!("Mouse wheel zoom speed")).show(ui);
+        let mut factor = f64::from(app.session.settings.zoomfactor);
+        let edit = SliderField::new(crate::tl!("Mouse wheel zoom speed"), Bind::bound(&mut factor), 3.0..=100.0)
+            .layout(SliderFieldLayout::Inline)
+            .step(1.0)
+            .short(true)
+            .field_sizing(Sizing::Content)
+            .unit("%")
+            .show(ui)
+            .edit;
+        edit.response.labelled_by(speed_caption.id);
+        if edit.events.value().is_some() {
+            changes.insert("ZOOMFACTOR".into(), json!(factor.round() as u32));
         }
     });
     hint(ui, crate::tl!("How much one notch of the mouse wheel zooms."));
     let mut reverse = app.session.settings.zoomwheel;
-    if ui.checkbox(&mut reverse, crate::tl!("Reverse wheel zoom direction")).changed() {
+    if Checkbox::new(Bind::bound(&mut reverse)).label(crate::tl!("Reverse wheel zoom direction")).show(ui).response.changed() {
         changes.insert("ZOOMWHEEL".into(), json!(i32::from(reverse)));
     }
     ui.add_space(6.0);

@@ -9,7 +9,7 @@ use cadcraft_engine::cmd::file::compare::Comparison;
 use cadcraft_engine::doc::{Drawing, Handle};
 use cadcraft_render::DisplayList;
 use craft::ui::buttons::Button;
-use craft::ui::contract::Show as _;
+use craft::ui::contract::{Props as _, Show as _};
 use egui::{Rect, Stroke, vec2};
 use serde_json::json;
 
@@ -102,16 +102,16 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
                     let shown = at.map_or_else(|| "–".to_string(), |i| (i + 1).to_string());
                     Text::new(format!("{shown}/{areas}")).shade(Shade::Muted).show(ui);
                 }
-                if Button::new("◀").show(ui).response.on_hover_text(crate::tl!("Previous Change")).clicked() {
+                if Button::new("◀").tooltip(crate::tl!("Previous Change")).show(ui).clicked() {
                     action = Some("compare.previous");
                 }
-                if Button::new("▶").show(ui).response.on_hover_text(crate::tl!("Next Change")).clicked() {
+                if Button::new("▶").tooltip(crate::tl!("Next Change")).show(ui).clicked() {
                     action = Some("compare.next");
                 }
-                if Button::new(crate::tl!("Export")).show(ui).response.on_hover_text(crate::tl!("Export Comparison")).clicked() {
+                if Button::new(crate::tl!("Export")).tooltip(crate::tl!("Export Comparison")).show(ui).clicked() {
                     action = Some("compareexport");
                 }
-                if Button::new("×").show(ui).response.on_hover_text(crate::tl!("Close Comparison")).clicked() {
+                if Button::new("×").tooltip(crate::tl!("Close Comparison")).show(ui).clicked() {
                     action = Some("compareclose");
                 }
             });

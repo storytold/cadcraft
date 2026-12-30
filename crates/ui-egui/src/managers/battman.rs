@@ -144,7 +144,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                 });
             });
             UiRow::new().show(ui, |ui, _| {
-                if Button::new("Sync").show(ui).response.on_hover_text("Bring every reference in line with these definitions").clicked() {
+                if Button::new("Sync").tooltip("Bring every reference in line with these definitions").show(ui).clicked() {
                     action = act(json!({ "name": block, "action": "sync" }), true);
                 }
                 let picked = sel.clone().unwrap_or_default();

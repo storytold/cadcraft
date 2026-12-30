@@ -3,7 +3,7 @@
 //! build.rs from contributors/contributors.json; nothing is
 //! read at run time.
 
-use craft::ui::contract::{Bind, Entry, Show, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::layout_components::Row;
 use std::cmp::Ordering;
@@ -234,8 +234,7 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
         if before != v.key {
             v.ascending = v.key.default_ascending();
         }
-        if Button::new((if v.ascending { "▲" } else { "▼" }).to_string()).show(ui).response.on_hover_text(crate::tl!("Reverse the order")).clicked()
-        {
+        if Button::new((if v.ascending { "▲" } else { "▼" }).to_string()).tooltip(crate::tl!("Reverse the order")).show(ui).clicked() {
             v.ascending = !v.ascending;
         }
         Divider::vertical().show(ui);
@@ -271,9 +270,8 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
                     }
                     craft::ui::buttons::Link::new(c.name(v.names).to_string())
                         .url(format!("https://github.com/{}", c.login))
-                        .show(ui)
-                        .response
-                        .on_hover_text(c.summary());
+                        .tooltip(c.summary())
+                        .show(ui);
                 }
             });
         });
@@ -417,10 +415,10 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
                         aligned(ui, false, |ui| {
                             craft::ui::buttons::Link::new(c.name(v.names).to_string())
                                 .url(format!("https://github.com/{}", c.login))
+                                .tooltip(c.summary())
                                 .show(ui)
                                 .response
-                        })
-                        .on_hover_text(c.summary());
+                        });
                     });
                     for text in cells {
                         row.col(|ui| {

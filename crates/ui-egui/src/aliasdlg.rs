@@ -6,7 +6,7 @@
 
 use craft::behavior::ColumnWidth;
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Props as _, Show, ShowContainer as _};
+use craft::ui::contract::{Bind, Props as _, Show, ShowContainer as _, TooltipSpec};
 use craft::ui::layout::GridFit;
 use craft::ui::layout_components::{Grid, Row};
 use std::collections::{BTreeMap, BTreeSet};
@@ -373,9 +373,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             let import = Button::new(crate::tl!("Import…"))
                 .size(craft::theme::ControlSize::Sm)
                 .enabled(can_pick)
-                .show(ui)
-                .response
-                .on_disabled_hover_text(crate::tl!("Run ALIASEDIT with the file's contents using its text parameter."));
+                .tooltip(TooltipSpec::new("").disabled_text(crate::tl!("Run ALIASEDIT with the file's contents using its text parameter.")))
+                .show(ui);
             if import.clicked() {
                 if import_replaces_something(st) {
                     st.confirm_import = true;

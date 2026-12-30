@@ -224,7 +224,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
                     let status = Text::new(crate::i18n::t(&r.status).to_owned());
                     if bad { status.tone(craft::theme::variant::Tone::Warn) } else { status }.show(ui);
                     Text::new(crate::i18n::t(if r.overlay { "Overlay" } else { "Attach" }).to_string()).show(ui);
-                    Text::new(r.path.to_string()).show(ui).on_hover_text(crate::tf!("References: {n}", n = r.references));
+                    Text::new(r.path.to_string()).tooltip(crate::tf!("References: {n}", n = r.references)).show(ui);
                     ui.end_row();
                 }
             });
@@ -282,18 +282,16 @@ fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>)
         }
         if Button::new(crate::tl!("Bind"))
             .enabled(loaded)
+            .tooltip(crate::tl!("Make it a block of this drawing; its layers become NAME$0$LAYER"))
             .show(ui)
-            .response
-            .on_hover_text(crate::tl!("Make it a block of this drawing; its layers become NAME$0$LAYER"))
             .clicked()
         {
             *act = Some(Act::Run("-xref", op("bind")));
         }
         if Button::new(crate::tl!("Insert"))
             .enabled(loaded)
+            .tooltip(crate::tl!("Make it a block of this drawing, keeping its layer names"))
             .show(ui)
-            .response
-            .on_hover_text(crate::tl!("Make it a block of this drawing, keeping its layer names"))
             .clicked()
         {
             *act = Some(Act::Run("-xref", json!({ "option": "bind", "names": name, "exact": true, "insert": true })));

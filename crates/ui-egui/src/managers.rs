@@ -13,13 +13,13 @@ use craft::ui::layout_components::{Grid, Row};
 
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, Sizing, Trigger};
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, Sizing, TooltipSpec, Trigger};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
-use egui::{RichText, Sense, Stroke, vec2};
+use egui::{Sense, Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::parametric::expr_field;
@@ -248,13 +248,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     }
                 });
                 let is_current = sel.eq_ignore_ascii_case(&current);
-                if Button::new("Current")
-                    .enabled(!is_current)
-                    .show(ui)
-                    .response
-                    .on_hover_text("Draw new objects with the selected linetype")
-                    .clicked()
-                {
+                if Button::new("Current").enabled(!is_current).tooltip("Draw new objects with the selected linetype").show(ui).clicked() {
                     action = Some(("linetype", json!({ "current": sel })));
                 }
             });
@@ -540,9 +534,8 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                         .limit(None)
                         .placeholder(crate::tl!("New style name"))
                         .width_chars(13)
-                        .show(ui)
-                        .response
-                        .on_hover_text("New style name");
+                        .tooltip("New style name")
+                        .show(ui);
                     let name = new_name.trim().to_string();
                     let ok = !name.is_empty() && !styles.iter().any(|s| s.name.eq_ignore_ascii_case(&name));
                     if Button::new("New").enabled(ok).show(ui).clicked() {
@@ -1151,8 +1144,8 @@ fn page_rows(
         change = Some(("scale", json!(v)));
     }
     if rows.svg_at_one {
-        ui.label("");
-        let note = ui.label(RichText::new(svg_at_one_note()).color(Tokens::get().text_dim));
+        Text::new("").show(ui);
+        let note = Text::new(svg_at_one_note()).shade(Shade::Muted).show(ui);
         // It comes and goes with a change made elsewhere, so it is announced.
         ui.ctx().accesskit_node_builder(note.id, |node| node.set_live(egui::accesskit::Live::Polite));
         ui.end_row();
@@ -1175,9 +1168,9 @@ fn page_rows(
     let mut transparency = page.plot_transparency;
     if Checkbox::new(Bind::bound(&mut transparency))
         .label(crate::tl!("Plot transparency"))
+        .tooltip(crate::tl!("Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)"))
         .show(ui)
         .response
-        .on_hover_text(crate::tl!("Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)"))
         .changed()
     {
         change = Some(("plotTransparency", json!(transparency)));
@@ -1212,9 +1205,8 @@ fn page_rows(
         }
         let edit = Button::new(crate::tl!("Edit..."))
             .enabled(style_label(page) != "None")
-            .show(ui)
-            .response
-            .on_hover_text(crate::tl!("Edit this plot style table in the Plot Style Manager"));
+            .tooltip(crate::tl!("Edit this plot style table in the Plot Style Manager"))
+            .show(ui);
         if edit.clicked() {
             change = Some((EDIT_TABLE, json!(page.plot_style_table)));
         }
@@ -1745,18 +1737,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             // Several sheets have no single setup to save. Export to PDF may offer
             // different paper sizes than the layout's printer.
             if single.get() && !export {
-                apply |= Button::new(crate::tl!("Apply to Layout")).enabled(sized).show(ui).response.on_hover_text(hover).clicked();
+                apply |= Button::new(crate::tl!("Apply to Layout")).enabled(sized).tooltip(hover).show(ui).clicked();
             }
-            preview |= Button::new(crate::tl!("Preview"))
-                .enabled(sized)
-                .show(ui)
-                .response
-                .on_hover_text(crate::tl!("The sheet as these settings plot it"))
-                .clicked();
+            preview |=
+                Button::new(crate::tl!("Preview")).enabled(sized).tooltip(crate::tl!("The sheet as these settings plot it")).show(ui).clicked();
         });
-        let plot = Button::new(crate::tl!("OK")).enabled(!unresolved && sized).show(ui).response;
         let why = if unresolved { crate::tl!("Looking for the system printers") } else { crate::tl!("Type a paper size first") };
-        clicked |= plot.on_disabled_hover_text(why).clicked();
+        clicked |= Button::new(crate::tl!("OK")).enabled(!unresolved && sized).tooltip(TooltipSpec::new("").disabled_text(why)).show(ui).clicked();
         cancel |= Button::new(crate::tl!("Cancel")).show(ui).clicked();
     });
     crate::dialogs::placed_tool(ctx, egui::Id::unique("Plot"), dialog, |ui| {
@@ -1779,12 +1766,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
         let (mut expanded, previous_count) = ui.data(|d| d.get_temp(sheets_id)).unwrap_or((st.sheets.len() > 1, 1_usize));
         craft::ui::sections::Section::new(crate::tl!("Plot several sheets")).id(sheets_id).open(Bind::bound(&mut expanded)).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
-                if Button::new(crate::tl!("All layouts"))
-                    .show(ui)
-                    .response
-                    .on_hover_text(crate::tl!("Every layout, in tab order (not the Model tab)"))
-                    .clicked()
-                {
+                if Button::new(crate::tl!("All layouts")).tooltip(crate::tl!("Every layout, in tab order (not the Model tab)")).show(ui).clicked() {
                     st.sheets = targets.iter().filter(|n| *n != "Model").cloned().collect();
                     if let Some(first) = st.sheets.first().cloned() {
                         st.page = start_page(d, &first, export);
@@ -1890,11 +1872,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                             ui.end_row();
                         }
                         Text::new("").show(ui);
-                        pick = Button::new(crate::tl!("Window <"))
-                            .show(ui)
-                            .response
-                            .on_hover_text(crate::tl!("Pick the window's corners in the drawing"))
-                            .clicked();
+                        pick = Button::new(crate::tl!("Window <")).tooltip(crate::tl!("Pick the window's corners in the drawing")).show(ui).clicked();
                         ui.end_row();
                     }
                 });

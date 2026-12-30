@@ -1042,14 +1042,13 @@ fn short(path: &str) -> &str {
 fn libraries_bar(ui: &mut egui::Ui, st: &mut State, act: &mut Option<Act>) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        if Button::new(crate::tl!("Open Library...")).show(ui).response.on_hover_text(crate::tl!("Add a drawing file as a block library")).clicked() {
+        if Button::new(crate::tl!("Open Library...")).tooltip(crate::tl!("Add a drawing file as a block library")).show(ui).clicked() {
             *act = Some(Act::PickLibrary);
         }
         if Button::new(crate::tl!("Refresh"))
             .enabled(st.library.is_some() && !st.reading)
+            .tooltip(crate::tl!("Read the library again"))
             .show(ui)
-            .response
-            .on_hover_text(crate::tl!("Read the library again"))
             .clicked()
         {
             // The files are parsed again, even one whose size and time look the same.
@@ -1093,7 +1092,7 @@ fn libraries_bar(ui: &mut egui::Ui, st: &mut State, act: &mut Option<Act>) {
                     st.library = Some(path.clone());
                     st.selected = None;
                 }
-                let remove = Button::new("×").size(craft::theme::ControlSize::Sm).show(ui).response.on_hover_text(crate::tl!("Remove from the list"));
+                let remove = Button::new("×").size(craft::theme::ControlSize::Sm).tooltip(crate::tl!("Remove from the list")).show(ui).response;
                 remove.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", crate::tl!("Remove"), short(path))));
                 if remove.clicked() {
                     *act = Some(Act::RemoveLibrary(path.clone()));
