@@ -266,9 +266,17 @@ pub fn from_prefs(v: &Value) -> UserKeys {
     from_prefs_reporting(v, |_, _| {})
 }
 
-/// Check shortcuts from preferences or a UI state patch and report bindings lost to Restore Interface.
+/// Check shortcuts from preferences or a UI state patch and report the first binding lost per reserved chord.
 pub(crate) fn load(app: &mut CadApp, v: &Value) -> UserKeys {
     from_prefs_reporting(v, |id, s| {
+        if let Some((_, command)) = app.last_restore_shortcut_notices.iter_mut().find(|(previous, _)| same(previous, &s)) {
+            if command == id {
+                return;
+            }
+            id.clone_into(command);
+        } else {
+            app.last_restore_shortcut_notices.push((s, id.to_owned()));
+        }
         // Keep the stored modifiers on the web, where the compile target cannot tell us the host OS.
         let modifiers = if cfg!(any(target_os = "macos", target_arch = "wasm32")) { s.modifiers } else { Modifiers::CTRL | Modifiers::SHIFT };
         let shortcut = format(modifiers, s.logical_key);
@@ -279,10 +287,7 @@ pub(crate) fn load(app: &mut CadApp, v: &Value) -> UserKeys {
                 command = id.to_ascii_uppercase()
             )
         });
-        // A retry can supply the old preferences again before the host saves the cleaned shortcuts.
-        if !app.session.log.contains(&message) {
-            app.session.echo(message);
-        }
+        app.session.echo(message);
     })
 }
 
@@ -304,16 +309,16 @@ fn from_prefs_reporting(v: &Value, mut removed: impl FnMut(&str, KeyboardShortcu
             }
         } else {
             let Some(s) = parse(k) else { continue };
-            if !allowed_on(&s, mac) {
-                if reserved_for_restore(&s, mac) {
-                    removed(id, s);
-                }
+            let allowed = allowed_on(&s, mac);
+            if (!allowed && !reserved_for_restore(&s, mac)) || taken.iter().any(|o| same(o, &s)) {
                 continue;
             }
-            if taken.iter().any(|o| same(o, &s)) {
-                continue;
-            }
+            // A reserved chord can displace only the first command that would have kept it.
             taken.push(s);
+            if !allowed {
+                removed(id, s);
+                continue;
+            }
         }
         out.insert(id.clone(), k.to_string());
     }

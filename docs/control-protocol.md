@@ -98,8 +98,9 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `control.methods` | | Every method this server answers: `{method, params, description}`. Headless (`cadcraft-cli mcp`) lists only the methods it serves. |
 | `ping` | | Replies `"pong"`. A cheap health check. |
 
-A shortcut discarded by `ui.set` because it is reserved for Restore Interface is reported in the
-command history. Loading a saved shortcut uses the same notice.
+When `ui.set` discards a shortcut reserved for Restore Interface, the command history names the first
+command that would have kept that chord. Loading preferences uses the same notice. Retries of the
+last reported binding for that chord are silent in the same window.
 
 To run a command listed by `engine.commands`, put its id in `params.command` and its arguments
 in the nested `params.params` object, using `engine.execute` as the top-level method. This

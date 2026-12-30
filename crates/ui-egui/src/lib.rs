@@ -363,6 +363,8 @@ pub struct CadApp {
     pub(crate) alt_tap: menus::AltTap,
     pub session: Session,
     pub ui: UiState,
+    /// The last command reported for each reserved Restore Interface chord, kept across history trimming.
+    last_restore_shortcut_notices: Vec<(egui::KeyboardShortcut, String)>,
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
     pub services: Services,
@@ -563,6 +565,7 @@ impl CadApp {
             alt_tap: menus::AltTap::default(),
             session,
             ui: UiState::default(),
+            last_restore_shortcut_notices: Vec::new(),
             options: options::UiOptions::default(),
             services,
             file_providers: file_providers::Host::default(),
@@ -840,8 +843,8 @@ impl CadApp {
 
     /// Change interface state fields by name (`ui.set` and the Options dialog's All settings tab):
     /// `patch` is merged into [`UiState`]'s JSON and the result must still be a valid state, or
-    /// nothing changes. Shortcuts reserved for Restore Interface are dropped and reported in the
-    /// command history, as when loading preferences.
+    /// nothing changes. Shortcuts reserved for Restore Interface are dropped, with the same
+    /// command history notice as when loading preferences.
     pub fn set_ui_state(&mut self, patch: &serde_json::Map<String, Value>) -> Result<(), String> {
         let mut cur = serde_json::to_value(&self.ui).map_err(|e| e.to_string())?;
         if let Some(o) = cur.as_object_mut() {
@@ -1073,7 +1076,8 @@ impl CadApp {
     }
 
     /// Restore preferences saved by [`Self::prefs_json`]. Unknown or malformed values are ignored.
-    /// A shortcut removed for Restore Interface is reported in the command history.
+    /// For each reserved Restore Interface chord, the command history names the first command
+    /// that would have kept it. Retries of the last reported binding for that chord are silent.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
         if let Some(patterns) = v["hatchPatterns"].as_object() {
