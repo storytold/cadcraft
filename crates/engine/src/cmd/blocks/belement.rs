@@ -210,7 +210,17 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
+        self.running = Some(Running {
+            id: "grip".into(),
+            machine,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing_id,
+            points_in: None,
+            mods_in: None,
+        });
         self.pending_window = None;
         self.point_mods.clear();
         self.echo("** STRETCH **");

@@ -71,8 +71,11 @@ pub(super) fn template_of(d: &Drawing, layouts: &[String]) -> Result<Drawing> {
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut t = d.clone();
     t.detach_floor();
+    t.blocks.remove(crate::blockedit::OUTSIDE);
     t.layouts.retain(|l| layouts.contains(&l.name));
     t.active_layout = layouts.first().cloned();
+    // As before $TILEMODE was written, the template opens on Model, not on the tab the drawing was saved on.
+    t.header.set_i64("TILEMODE", 1);
     t.model = EntityStore::new();
     t.hidden_objects.clear();
     let gone: Vec<u32> = t.constraints.iter().filter(|c| c.refs.iter().any(|r| t.entity(r.handle).is_none())).map(|c| c.id).collect();
@@ -132,7 +135,7 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let version = own_version(&t, &path);
     report_lost(s, &mut r, &path, version, &lost_writing(&t, &path, version));
     if drops_unknown(&path) {
-        report_dwg_notes(s, &mut r, dwg_notes(&t));
+        report_dwg_notes(s, &mut r, dwg_notes(&t, version));
     }
     Ok(r)
 }

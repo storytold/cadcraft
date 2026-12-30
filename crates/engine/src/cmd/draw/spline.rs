@@ -48,6 +48,9 @@ impl SplineM {
 }
 
 impl Interactive for SplineM {
+    fn holds_point(&self) -> bool {
+        self.cv.as_ref().map_or(!self.pts.is_empty(), |cv| cv.holds_point())
+    }
     fn name(&self) -> &'static str {
         "SPLINE"
     }

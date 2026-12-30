@@ -417,7 +417,7 @@ pub fn transfer(
     blocks: &std::collections::BTreeMap<String, String>,
     handles: HashMap<Handle, Handle>,
 ) -> Result<usize, String> {
-    transfer_impl(src, dst, blocks, handles, false)
+    transfer_impl(src, dst, blocks, handles, false, true).map(|(cleared, _)| cleared)
 }
 
 /// Transfer dictionaries when the engine has already relinked hatch associations.
@@ -428,7 +428,19 @@ pub fn transfer_relinked(
     blocks: &std::collections::BTreeMap<String, String>,
     handles: HashMap<Handle, Handle>,
 ) -> Result<usize, String> {
-    transfer_impl(src, dst, blocks, handles, true)
+    transfer_impl(src, dst, blocks, handles, true, true).map(|(cleared, _)| cleared)
+}
+
+/// Transfer clipboard dictionaries, returning the complete handle map. The engine relinks
+/// entity associations and XDATA itself so same-drawing references are retained and foreign
+/// references without a destination are cleared, without remapping a handle twice.
+pub fn transfer_for_clipboard(
+    src: &Drawing,
+    dst: &mut Drawing,
+    blocks: &std::collections::BTreeMap<String, String>,
+    handles: HashMap<Handle, Handle>,
+) -> Result<HashMap<Handle, Handle>, String> {
+    transfer_impl(src, dst, blocks, handles, true, false).map(|(_, handles)| handles)
 }
 
 fn transfer_impl(
@@ -437,7 +449,8 @@ fn transfer_impl(
     blocks: &std::collections::BTreeMap<String, String>,
     mut handles: HashMap<Handle, Handle>,
     relinked: bool,
-) -> Result<usize, String> {
+    remap_xdata: bool,
+) -> Result<(usize, HashMap<Handle, Handle>), String> {
     let owners = transfer_record_owners(src, blocks);
     let owns = |from: &str| owners.get(&from.to_ascii_uppercase()).is_none_or(|owner| *owner == from);
     let targets: HashSet<Handle> = handles.values().copied().collect();
@@ -464,8 +477,10 @@ fn transfer_impl(
         }
     }
     if records.is_empty() && inserts.is_empty() {
-        remap_transferred_links(dst, &targets, &handles, relinked);
-        return Ok(0);
+        if remap_xdata {
+            remap_transferred_links(dst, &targets, &handles, relinked);
+        }
+        return Ok((0, handles));
     }
     let owned: HashSet<Handle> = owned_subtrees(src, roots)?.into_iter().collect();
     // Resolve named records using the same allow-list as the engine's drawing merge.
@@ -573,8 +588,10 @@ fn transfer_impl(
             f.classes.push(class.clone());
         }
     }
-    remap_transferred_links(dst, &targets, &handles, relinked);
-    Ok(cleared)
+    if remap_xdata {
+        remap_transferred_links(dst, &targets, &handles, relinked);
+    }
+    Ok((cleared, handles))
 }
 
 #[cfg(test)]
@@ -795,6 +812,24 @@ mod copy_integrity_tests {
         assert_eq!(imported.loops[0].sources, [boundary]);
         let EntityKind::Hatch(existing) = &dst.entity(untouched).unwrap().kind else { panic!("expected hatch") };
         assert_eq!(existing.loops[0].sources, [old_boundary]);
+    }
+
+    #[test]
+    fn clipboard_transfer_returns_handles_without_retargeting_entity_xdata() {
+        let src = Drawing::new_metric();
+        let mut dst = Drawing::new_metric();
+        let old_a = Handle(0x1000);
+        let new_a = dst.new_handle();
+        let new_b = dst.new_handle();
+        let old_b = new_a;
+        let mut e = line(new_a);
+        e.common.xdata = vec![tag(1001, ETAG), tag(1071, 42), tag(1005, old_a.hex()), tag(1005, old_b.hex())];
+        let original = e.common.xdata.clone();
+        dst.model.push(e);
+        dst.model.push(line(new_b));
+        let map = transfer_for_clipboard(&src, &mut dst, &BTreeMap::new(), HashMap::from([(old_a, new_a), (old_b, new_b)])).unwrap();
+        assert_eq!((map[&old_a], map[&old_b]), (new_a, new_b));
+        assert_eq!(dst.entity(new_a).unwrap().common.xdata, original);
     }
 
     #[test]

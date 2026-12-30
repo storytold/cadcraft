@@ -15,8 +15,9 @@
 //!   (`rightClickCommand`: the menu, Enter, or the menu only when the prompt has options).
 //!   With it off, `rightClickDefault` and `rightClickEdit` can make a right-click with no command
 //!   running repeat the last command instead of opening the menu.
-//! - **Shift/Ctrl+right-click** ([`snap_entries`]): the object snap menu. Its items type the point
-//!   modifiers and snap overrides (`_from`, `_endp`, `_non`…) at the current point prompt.
+//! - **Shift/Ctrl+right-click** ([`snap_entries`]), or a middle click with MBUTTONPAN 0
+//!   ([`middle_snap_menu`]): the object snap menu. Its items type the point modifiers and snap
+//!   overrides (`_from`, `_endp`, `_non`…) at the current point prompt.
 //!
 //! An item for a command appears only when that command is registered, so the menus pick up
 //! commands as they land. Choosing an item ([`choose`]) starts its command like the menu bar, or
@@ -102,20 +103,17 @@ fn push(groups: &mut Vec<Vec<Entry>>, group: Vec<Entry>) {
 pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
     let mut groups = Vec::new();
     let mut first = Vec::new();
-    let repeat = app.session.repeat_command();
-    if let Some(last) = repeat.and_then(find_command) {
-        let label = crate::tf!("Repeat {command}", command = last.id.to_ascii_uppercase());
-        first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: crate::clipboard::offered(&app.session, last) });
-    } else if let Some(last) = repeat
-        && app.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(last))
-    {
-        // A command the drawing's LISP defines (also one named like an alias, which runs it first).
+    if let Some(last) = app.session.repeat_routine() {
+        // A command the drawing's LISP defines, also one named like an alias or a built-in command.
         first.push(Entry::Item {
             label: crate::tf!("Repeat {command}", command = last.to_uppercase()),
             id: format!("{REPEAT_LISP}{last}"),
             shortcut: None,
             enabled: true,
         });
+    } else if let Some(last) = app.session.repeat_command().and_then(find_command) {
+        let label = crate::tf!("Repeat {command}", command = last.id.to_ascii_uppercase());
+        first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: crate::clipboard::offered(&app.session, last) });
     }
     let recent: Vec<Entry> = app
         .session
@@ -227,7 +225,7 @@ fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
         EntityKind::Dimension(_) => vec![("dimtedit", None)],
         EntityKind::MLeader(_) => vec![("mleaderedit", None)],
         EntityKind::Viewport(_) => vec![("vpclip", None)],
-        EntityKind::Image(_) => vec![("imageclip", None)],
+        EntityKind::Image(_) => vec![("imageadjust", Some("Adjust Image...")), ("imageclip", None)],
         _ => Vec::new(),
     }
 }
@@ -421,7 +419,7 @@ const FILTERS: &[&str] = &[".X", ".Y", ".Z", ".XY", ".XZ", ".YZ"];
 /// The id of the Osnap Settings item (the Drafting Settings dialog).
 const OSNAP_SETTINGS: &str = "dsettings";
 
-/// The object snap menu (Shift/Ctrl+right-click): Temporary track point, From, Mid Between 2
+/// The object snap menu (Shift/Ctrl+right-click, or a middle click with MBUTTONPAN 0): Temporary track point, From, Mid Between 2
 /// Points, Point Filters, the snap modes, None and Osnap Settings. An item's id is the text it
 /// types; the modifiers are only available at a point prompt.
 pub fn snap_entries(app: &CadApp) -> Vec<Vec<Entry>> {
@@ -504,6 +502,21 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
         Some(id) if snap => choose_snap(app, &id),
         Some(id) => choose(app, &id),
         None => {}
+    }
+}
+
+/// The object snap menu on the middle button (MBUTTONPAN 0), at the pointer. Call it every frame
+/// with whether a middle click on the canvas opens it; it also shows the menu while it is open.
+pub fn middle_snap_menu(app: &mut CadApp, ui: &egui::Ui, open: bool) {
+    let mut clicked = None;
+    egui::Popup::new(egui::Id::unique("cc_middle_snap_menu"), ui.ctx().clone(), egui::PopupAnchor::PointerFixed, ui.layer_id())
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
+        .show(|ui| groups_ui(ui, &snap_entries(app), &mut clicked));
+    if let Some(id) = clicked {
+        choose_snap(app, &id);
     }
 }
 
