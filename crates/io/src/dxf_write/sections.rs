@@ -562,11 +562,14 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
     w.s(4, page.paper.replace(' ', "_"));
     w.s(6, "");
     let (paper_w, paper_h, rotation) = cadcraft_render::paper::plot_paper(page);
+    // The page has the margins on the sheet as it lies, the file on the unturned media.
+    let mut margins = page.margins_mm;
+    margins.rotate_left(rotation.clamp(0, 3) as usize);
     for (c, v) in [
-        (40, page.margins_mm[0]),
-        (41, page.margins_mm[1]),
-        (42, page.margins_mm[2]),
-        (43, page.margins_mm[3]),
+        (40, margins[0]),
+        (41, margins[1]),
+        (42, margins[2]),
+        (43, margins[3]),
         (44, paper_w),
         (45, paper_h),
         (46, page.plot_offset[0]),

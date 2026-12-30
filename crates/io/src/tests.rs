@@ -1511,6 +1511,23 @@ fn dxf_roundtrips_page_setup() {
     assert_eq!(p.paper, a3.name);
 }
 
+/// The file has a turned sheet's margins on the unturned media: a layout of a landscape plot has
+/// its lower-left limits at minus the top and left margins (groups 43 and 40).
+#[test]
+fn dxf_turns_the_margins_with_the_sheet() {
+    let mut d = sample();
+    let p = &mut d.layouts[0].page;
+    (p.width_mm, p.height_mm, p.landscape) = (297.0, 420.0, true);
+    p.margins_mm = [20.0, 6.0, 7.0, 8.0];
+    let text = write_dxf(&d);
+    let layout = text.split("AcDbPlotSettings").find(|s| s.contains("AcDbLayout") && s.contains("Layout1")).unwrap();
+    let lines: Vec<&str> = layout.lines().map(str::trim).skip(1).collect();
+    let group = |code: &str| lines.chunks(2).find(|t| t[0] == code).unwrap()[1].parse::<f64>().unwrap();
+    assert_eq!((group("73"), group("43"), group("40")), (1.0, 20.0, 6.0), "the sheet's left and bottom");
+    let back = read_dxf(text.as_bytes()).unwrap();
+    assert_eq!(back.layout("Layout1").unwrap().page.margins_mm, [20.0, 6.0, 7.0, 8.0]);
+}
+
 /// Groups 44, 45 and 73 of a layout's AcDbPlotSettings in DXF text.
 fn plot_paper_groups(dxf: &str, layout: &str) -> (f64, f64, i64) {
     let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
