@@ -984,12 +984,24 @@ pub(crate) fn boundary_objects_kept(d: &Drawing, hs: &[Handle]) -> Result<Vec<Ha
     Ok(if same { kept } else { all })
 }
 
-pub(crate) fn loops_from_handles(s: &Session, hs: &[Handle]) -> Result<Vec<HatchLoop>> {
-    let (loops, _) = boundary_loops(s.doc()?, hs)?;
+/// The loops of HATCH's and GRADIENT's `handles`. Open curves that can't be traced together (too
+/// many, or in more than one space) are left out when closed objects came with them, which hatch
+/// on their own; the second value says why. Without a closed object that is the error.
+fn loops_from_handles(d: &Drawing, hs: &[Handle]) -> Result<(Vec<HatchLoop>, Option<String>)> {
+    let (loops, left_out) = match boundary_loops(d, hs) {
+        Ok((loops, _)) => (loops, None),
+        Err(e) => {
+            let closed: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| !counts_as_open(d, e))).collect();
+            if closed.is_empty() {
+                return Err(e);
+            }
+            (boundary_loops(d, &closed)?.0, Some(format!("Only the closed objects are hatched. {e}")))
+        }
+    };
     if loops.is_empty() {
         return Err(EngineError::Other("No closed boundary objects selected.".into()));
     }
-    Ok(loops)
+    Ok((loops, left_out))
 }
 
 /// Gradient fills by name: the shapes the renderer draws (`render/src/hatch.rs`); the INV forms
@@ -1121,12 +1133,15 @@ fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result
     for q in pts.into_iter().flatten() {
         groups.push(loops_at(s, q)?);
     }
+    let mut left_out = None;
     if objects {
         let hs = targets(s, p)?;
+        let (loops, why) = loops_from_handles(s.doc()?, &hs)?;
+        left_out = why;
         if st.separate {
-            groups.extend(loops_from_handles(s, &hs)?.into_iter().map(|l| vec![HatchLoop { outer: true, ..l }]));
+            groups.extend(loops.into_iter().map(|l| vec![HatchLoop { outer: true, ..l }]));
         } else {
-            groups.push(loops_from_handles(s, &hs)?);
+            groups.push(loops);
         }
     }
     if groups.iter().all(Vec::is_empty) {
@@ -1134,7 +1149,14 @@ fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result
     }
     let hs = add_hatches(s, &st, groups)?;
     let hex: Vec<String> = hs.iter().map(|h| h.hex()).collect();
-    Ok(json!({ "handle": hex.first(), "handles": hex }))
+    let mut r = json!({ "handle": hex.first(), "handles": hex });
+    if let Some(why) = left_out {
+        if let Some(o) = r.as_object_mut() {
+            o.insert("note".into(), json!(why));
+        }
+        s.echo(why);
+    }
+    Ok(r)
 }
 
 /// How closely two boundary loops must match to be the same loop.
@@ -3239,6 +3261,38 @@ mod tests {
         s.cmdline("S").unwrap();
         s.input(Input::Pick(lines)).unwrap();
         assert!(s.log.iter().any(|l| l.contains("more are left out")), "{:?}", s.log);
+    }
+
+    /// Review of #3916: open curves that can't be traced together don't keep a closed object given
+    /// with them from being hatched, and the result says they are left out.
+    #[test]
+    fn a_closed_object_is_hatched_beside_open_curves_that_cannot_be_traced() {
+        let hatch = |s: &mut Session| {
+            s.execute("rectang", &json!({ "p1": [0, 10], "p2": [5, 15] })).unwrap();
+            let r = s.doc().unwrap().model.handles().last().copied().unwrap();
+            let mut hs = s.doc().unwrap().model.handles();
+            hs.extend(s.doc().unwrap().layouts.iter().flat_map(|l| l.entities.handles()));
+            let hex: Vec<String> = hs.iter().map(|h| h.hex()).collect();
+            let v = s.execute("hatch", &json!({ "handles": hex })).unwrap();
+            assert!(v["note"].as_str().is_some_and(|n| n.contains("closed objects")), "{v}");
+            let h = Handle::parse_hex(v["handle"].as_str().unwrap()).unwrap();
+            let EntityKind::Hatch(h) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
+            assert_eq!(h.loops.len(), 1);
+            assert_eq!(h.loops[0].sources, [r]);
+        };
+        // More than the limit.
+        let mut s = Session::new();
+        let pts: Vec<[f64; 2]> = (0..=MAX_OPEN_CURVES + 1).map(|i| [i as f64, (i % 2) as f64]).collect();
+        s.execute("line", &json!({ "points": pts })).unwrap();
+        hatch(&mut s);
+        // In two spaces.
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [1, 0]] })).unwrap();
+        let line = s.doc().unwrap().model.iter().next().cloned().unwrap();
+        let d = s.doc_mut().unwrap();
+        let h = d.new_handle();
+        d.layouts[0].entities.push(Entity { handle: h, ..(*line).clone() });
+        hatch(&mut s);
     }
 
     /// Review of #3916: closed objects don't count toward the open-curve limit at Select objects:
