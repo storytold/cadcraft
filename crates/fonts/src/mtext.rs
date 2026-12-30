@@ -200,7 +200,7 @@ fn num(a: &str) -> Option<f64> {
 }
 
 /// `\fArial|b1|i0|c0|p34;` → the font, trying a bold/italic face first.
-fn font_switch(a: &str) -> Option<TextFont> {
+fn font_switch(a: &str, base: &TextFont) -> Option<TextFont> {
     let mut parts = a.split('|');
     let name = parts.next().unwrap_or("").trim();
     if name.is_empty() {
@@ -227,7 +227,8 @@ fn font_switch(a: &str) -> Option<TextFont> {
             }
         }
     }
-    Some(TextFont::resolve(name))
+    // Autodesk's "About Substitute Fonts": the style's font replaces a missing one before FONTALT.
+    Some(if crate::ttf::available(name) { TextFont::resolve(name) } else { base.clone() })
 }
 
 /// Parse MTEXT contents into words, spaces and paragraph breaks with their formats.
@@ -306,7 +307,7 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
                 word.push((Seg::Stack(top, bottom, sep.unwrap_or('/')), cur));
             }
             Token::Argument('f' | 'F', a) => {
-                if let Some(font) = font_switch(a) {
+                if let Some(font) = font_switch(a, &fmts[0].font) {
                     derive(&mut fmts, &mut cur, &|f| f.font = font.clone());
                 }
             }
