@@ -999,11 +999,12 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     for h in moved {
         nd.remove_entity(h);
     }
-    // A viewport clipped by one of the block's own objects keeps a copy of it on the layout: the
-    // working copy goes when the edit ends.
-    for i in r.items.iter().filter(|i| i.source.is_some()) {
-        if let Some(vp) = clips.get(&i.copy)
-            && let Some(c) = nd.entity(i.copy).map(|c| (**c).clone())
+    // Both working and faded copies disappear when the edit ends. Keep any boundary
+    // a viewport uses on the layout.
+    let working = r.items.iter().filter(|i| i.source.is_some()).map(|i| i.copy);
+    for copy in working.chain(r.ghosts.iter().map(|g| g.0)) {
+        if let Some(vp) = clips.get(&copy)
+            && let Some(c) = nd.entity(copy).map(|c| (**c).clone())
         {
             let clip = nd.add(&r.space, c.common, c.kind)?;
             nd.modify_entity(*vp, |e| {

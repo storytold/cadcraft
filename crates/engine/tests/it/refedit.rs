@@ -1841,3 +1841,26 @@ fn a_viewport_clipped_by_an_edited_object_keeps_its_boundary_on_save() {
     let b = s.doc().unwrap().block("B").unwrap().clone();
     assert!(b.entities.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))), "the block keeps its circle");
 }
+
+#[test]
+fn a_viewport_clipped_by_a_faded_circle_keeps_its_boundary_on_save() {
+    let (mut s, _, _) = setup();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let ins = h(&s.execute("insert", &json!({ "name": "B", "at": [50, 50] })).unwrap());
+    let block = s.doc().unwrap().block("B").unwrap();
+    let line = block.entities.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle;
+    s.execute("refedit", &json!({ "handle": ins, "objects": [line.hex()] })).unwrap();
+    let ghost = s.doc().unwrap().refedit.as_ref().unwrap().ghosts[0].0;
+    let shown = s.doc().unwrap().entity(ghost).unwrap().kind.clone();
+    assert!(matches!(shown, EntityKind::Circle(_)));
+    let made = s.execute("mview", &json!({ "option": "object", "object": ghost.hex() })).unwrap();
+    let vp = Handle::parse_hex(made["viewport"].as_str().unwrap()).unwrap();
+
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(ghost).is_none());
+    let EntityKind::Viewport(v) = &d.entity(vp).unwrap().kind else { panic!("the viewport stays") };
+    let clip = v.clip.unwrap();
+    assert_eq!(d.space_of(clip), d.space_of(vp));
+    assert_eq!(d.entity(clip).unwrap().kind, shown);
+}
