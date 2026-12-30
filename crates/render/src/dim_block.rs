@@ -1,8 +1,9 @@
 //! The contents of a dimension's anonymous `*D` block: the dimension's graphics as plain objects.
 
-use cadcraft_doc::{Common, Dimension, Line, MText, Solid};
+use cadcraft_doc::{Common, Dimension, Line, Lineweight, LwPolyline, MText, Solid};
+use cadcraft_geom::PolyVertex;
 
-use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dimension_in_space};
+use super::{Color, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dim_draw::styled_dimension};
 
 /// Anonymous dimension blocks (`*D1`…) with the rendered geometry, as consumers expect.
 ///
@@ -12,7 +13,8 @@ use super::{Color, DimGeometry, Drawing, Entity, EntityKind, Handle, LineRole, V
 pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool) -> Vec<Entity> {
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let g = dimension_in_space(d, dm, paper);
+    // DXF and DWG reopen with filled glyphs even when this view has TEXTFILL off.
+    let g = styled_dimension(d, dm, style.clone(), paper, true);
     let mut out = Vec::new();
     // Each part in its style colour (DIMCLRD, DIMCLRE, DIMCLRT), ByBlock when the style says so,
     // as AutoCAD writes them: readers that draw the block drew every part ByBlock, i.e. in the
@@ -20,16 +22,33 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool)
     let in_color = |color: Color| Common { layer: layer.into(), color, ..Common::default() };
     let (dim_c, ext_c, text_c) = (in_color(style.dim_line_color), in_color(style.ext_line_color), in_color(style.text_color));
     let line_entities = |i: usize, l: &[Vec2]| -> Vec<Entity> {
-        let c = match g.line_roles.get(i) {
-            Some(LineRole::Ext) => &ext_c,
-            _ => &dim_c,
+        let mut c = match g.line_roles.get(i) {
+            Some(LineRole::Ext) => ext_c.clone(),
+            _ => dim_c.clone(),
         };
-        l.windows(2)
-            .filter_map(|seg| match seg {
-                [a, b] => Some(Entity { handle: Handle(0), common: c.clone(), kind: EntityKind::Line(Line { a: a.to3(0.0), b: b.to3(0.0) }) }),
-                _ => None,
-            })
-            .collect()
+        // Lineweight and linetype ByBlock stay ByBlock, as the colours do.
+        (c.lineweight, c.linetype) = g.line_pen(d, &style, i, (Lineweight::ByBlock, "ByBlock"));
+        let entity = |kind: EntityKind| Entity { handle: Handle(0), common: c.clone(), kind };
+        match l {
+            // A run of several pieces (an arc, an open arrowhead) is one polyline whose linetype
+            // runs along the whole of it, as it is drawn: a LINE for each piece would start the
+            // pattern anew. Drawing the block finds where the text's background goes by the
+            // text's marks among them (`starts_text_marks`).
+            [_, _, _, ..] => vec![entity(EntityKind::LwPolyline(LwPolyline {
+                vertices: l.iter().map(|p| PolyVertex::new(*p)).collect(),
+                closed: false,
+                const_width: 0.0,
+                elevation: 0.0,
+                plinegen: true,
+            }))],
+            _ => l
+                .windows(2)
+                .filter_map(|seg| match seg {
+                    [a, b] => Some(entity(EntityKind::Line(Line { a: a.to3(0.0), b: b.to3(0.0) }))),
+                    _ => None,
+                })
+                .collect(),
+        }
     };
     // The text's marks (arc length symbol, DIMINSPECT frame) go after the text background.
     for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| !g.text_marks.contains(i)) {
@@ -60,8 +79,9 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool)
     }
     // The text, and the part after `\X` below the dimension line as a second MTEXT, as AutoCAD
     // writes it (#1055).
-    let texts = std::iter::once((g.value.clone(), g.text_pos)).chain(g.below.clone());
-    for (contents, at) in texts.filter(|(t, _)| !t.is_empty()) {
+    // Both keep their formatting codes (#2854), so each looks as the dimension draws it.
+    let above = (!g.value.is_empty()).then(|| (g.mtext_contents(), g.text_pos));
+    for (contents, at) in above.into_iter().chain(g.below_contents()) {
         out.push(Entity {
             handle: Handle(0),
             common: text_c.clone(),
@@ -72,7 +92,7 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool)
                 attach: 5,
                 rotation: g.text_angle,
                 style: style.text_style.clone(),
-                contents: DimGeometry::mtext_code(&contents),
+                contents,
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,

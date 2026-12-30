@@ -848,6 +848,22 @@ fn the_current_scale_is_autocad_s_and_saving_keeps_it_current() {
     assert_eq!(get(&var.1, 1), Some("1:1"));
 }
 
+/// One record that the current table style and another variable both name belongs to neither of
+/// them alone: saving leaves its value as it was, and the annotation scale's own record is still
+/// brought up to date.
+#[test]
+fn a_record_shared_with_the_table_style_is_left_as_it_was() {
+    let src = with_current_scale()
+        .replace("3\nCANNOSCALE\n350\n61\n", "3\nCANNOSCALE\n350\n61\n3\nCTABLESTYLE\n350\n62\n3\nCMLEADERSTYLE\n350\n62\n")
+        .replace("0\nENDSEC\n0\nEOF\n", "0\nDICTIONARYVAR\n5\n62\n330\n60\n100\nDictionaryVariables\n280\n0\n1\nCallout\n0\nENDSEC\n0\nEOF\n");
+    let mut d = cadcraft_io::read_dxf(src.as_bytes()).unwrap();
+    d.header.set_str("CANNOSCALE", "1:2");
+    let recs = records(&save(&d));
+    let vars: Vec<&str> = recs.iter().filter(|(k, _)| k == "DICTIONARYVAR").filter_map(|(_, t)| get(t, 1)).collect();
+    assert_eq!(vars.len(), 2, "{vars:?}");
+    assert!(vars.contains(&"1:2") && vars.contains(&"Callout"), "{vars:?}");
+}
+
 /// A DWG opens at the annotation scale it was saved at, in AutoCAD too: its variable dictionary
 /// names it, whether the drawing had one, one from before annotation scales, or none.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1337,6 +1353,97 @@ fn an_offset_stays_with_its_scale_when_another_has_its_ratio() {
             let c = &back.entity(*h).unwrap().common;
             assert!(c.supports_scale("Alt") && c.moved_at("Alt").len() < 1e-6, "{h:?}: {:?}", c.anno_moves);
             assert!(c.moved_at("1:1").dist(cadcraft_geom::Vec2::new(3.0, 4.0)) < 1e-6, "{h:?}: {:?}", c.anno_moves);
+        }
+    }
+}
+
+#[test]
+fn manual_dimension_context_at_the_automatic_anchor_stays_manual() {
+    for default_manual in [false, true] {
+        let mut d = made();
+        d.dim_styles.iter_mut().for_each(|s| s.text_above = 1);
+        let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+        let EntityKind::Dimension(dm) = cadcraft_doc::anno_scaled(d.entity(h).unwrap(), 50.0).kind else { unreachable!() };
+        let at = cadcraft_render::dimension_in(&d, &dm).text_pos;
+        let by = at - dm.text_mid.xy();
+        d.modify_entity(h, |e| {
+            e.common.anno_scales.push(AnnoScale::new("1:10", 1.0, 10.0));
+            e.common.move_at("1:10", by);
+            if default_manual {
+                e.common.move_at("1:50", by);
+            }
+        })
+        .unwrap();
+        let mut back = cadcraft_io::read_dxf(save(&d).as_bytes()).unwrap();
+        for _ in 0..2 {
+            let e = back.entity(h).unwrap();
+            for f in [10.0, 50.0] {
+                let EntityKind::Dimension(shown) = back.anno_placed(e, f, e.common.moved_at_factor(f)).kind else { unreachable!() };
+                assert_eq!(shown.user_text_pos, f == 10.0 || default_manual);
+                if shown.user_text_pos {
+                    assert!(shown.text_mid.xy().dist(at) < 1e-6);
+                }
+            }
+            let EntityKind::Dimension(other) = back.anno_placed(e, 1.0, e.common.moved_at_factor(1.0)).kind else { unreachable!() };
+            assert!(!other.user_text_pos);
+            back = cadcraft_io::read_dxf(save(&back).as_bytes()).unwrap();
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn native_contexts_keep_shared_placement_for_new_scales() {
+    let mut d = made();
+    for h in d.model.handles() {
+        d.modify_entity(h, |e| {
+            let by = cadcraft_geom::Vec2::new(3.0, 4.0);
+            e.common.move_at("1:50", by);
+            if matches!(e.kind, EntityKind::Dimension(_)) {
+                e.common.move_at("1:1", by);
+            }
+        })
+        .unwrap();
+    }
+    let back = cadcraft_io::read(&save_dwg(&d, cadcraft_io::Version::R2018), "x.dwg").unwrap();
+    for h in d.model.handles() {
+        let e = back.entity(h).unwrap();
+        match &e.kind {
+            EntityKind::Text(t) => assert!(t.insert.xy().len() < 1e-6),
+            EntityKind::Dimension(dm) => assert!(!dm.user_text_pos),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn same_ratio_scales_keep_distinct_zero_offset_manual_placement() {
+    let mut d = made();
+    d.dim_styles.iter_mut().for_each(|s| s.text_above = 1);
+    let s10 = AnnoScale::new("1:10", 1.0, 10.0);
+    let alt = AnnoScale::new("Alt10", 1.0, 10.0);
+    d.scales.push(s10.clone());
+    d.scales.push(alt.clone());
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    let EntityKind::Dimension(dm) = cadcraft_doc::anno_scaled(d.entity(h).unwrap(), 50.0).kind else { unreachable!() };
+    let at = cadcraft_render::dimension_in(&d, &dm).text_pos;
+    let by = at - dm.text_mid.xy();
+    d.modify_entity(h, |e| {
+        e.common.anno_scales.push(s10.clone());
+        e.common.anno_scales.push(alt.clone());
+        e.common.move_at("Alt10", by);
+    })
+    .unwrap();
+    for mut back in saved_and_read(&d) {
+        for (name, expect_manual) in [("1:10", false), ("Alt10", true)] {
+            back.header.set_str("CANNOSCALE", name);
+            let e = back.entity(h).unwrap();
+            let cadcraft_doc::AnnoDraw::Scaled { factor, by } = back.anno_draw(e) else { unreachable!() };
+            let EntityKind::Dimension(shown) = back.anno_placed(e, factor, by).kind else { unreachable!() };
+            assert_eq!(shown.user_text_pos, expect_manual, "scale {name}: {:?}", e.common.anno_moves);
+            if expect_manual {
+                assert!(shown.text_mid.xy().dist(at) < 1e-6);
+            }
         }
     }
 }

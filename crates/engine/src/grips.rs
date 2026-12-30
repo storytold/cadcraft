@@ -168,10 +168,12 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
                 return Some(translated(kind, delta));
             }
             let d = (to - r.base.xy()).normalized();
-            if d == Vec2::ZERO {
+            let run = r.dir.xy().len();
+            if d == Vec2::ZERO || run == 0.0 {
                 return None;
             }
-            r.dir = d.to3(0.0);
+            // A direction grip turns the ray in plan, keeping its rise and run.
+            r.dir = (d * run).to3(r.dir.z);
         }
         EntityKind::Insert(i) => {
             if index == 0 {
@@ -607,7 +609,7 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
         return with(stretch_grip(&e.kind, index, to)?);
     };
-    let shown = d.anno_placed(e, factor, by).kind;
+    let shown = d.anno_placed_in(e, view, factor, by).kind;
     let from = *shown.grips().get(index)?;
     let delta = to - from;
     if !delta.is_finite() {

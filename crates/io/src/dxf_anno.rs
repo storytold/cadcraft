@@ -99,9 +99,14 @@ fn by_alignment(t: &Text) -> bool {
 /// [`cadcraft_doc::anno_scaled`]) and justified text's start point moved with its size about its
 /// alignment point. A dimension's definition gets that scale (DIMSCALE). `by` moves it there: its
 /// offset at that scale, by the scale's name, as two scales can have one ratio.
-pub(crate) fn at_scale(e: &Entity, f: f64, by: cadcraft_geom::Vec2) -> Entity {
+pub(crate) fn at_scale(e: &Entity, f: f64, by: Option<cadcraft_geom::Vec2>) -> Entity {
     let mut out = shared_at_scale(e, f);
-    cadcraft_doc::shift_position(&mut out.kind, by);
+    if let Some(by) = by {
+        cadcraft_doc::shift_position(&mut out.kind, by);
+        if let EntityKind::Dimension(dm) = &mut out.kind {
+            dm.user_text_pos = true;
+        }
+    }
     out
 }
 
@@ -139,6 +144,27 @@ fn anchor(e: &Entity) -> Option<cadcraft_geom::Vec2> {
         _ => return None,
     };
     p.is_finite().then_some(p)
+}
+
+pub(crate) type SharedPlaces = std::collections::BTreeMap<String, SharedPlace>;
+
+/// A local move at the default scale, with the position it was saved at so a
+/// later native edit of that context takes precedence over this record.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SharedPlace {
+    scale: String,
+    shown: cadcraft_geom::Vec2,
+    by: cadcraft_geom::Vec2,
+    automatic: bool,
+}
+
+pub(crate) fn shared_place(d: &Drawing, e: &Entity) -> Option<SharedPlace> {
+    let (list, i) = scales(d, e);
+    let s = list.get(i)?;
+    let by = e.common.placement_at(&s.name)?;
+    let shown = anchor(e)? + by;
+    let automatic = matches!(&e.kind, EntityKind::Dimension(dm) if !dm.user_text_pos);
+    shown.is_finite().then(|| SharedPlace { scale: s.name.clone(), shown, by, automatic })
 }
 
 /// The same point as a context of `e` holds it (`g`: the context's groups after its SCALE
@@ -196,7 +222,7 @@ pub(crate) struct Context {
     scale: String,
     factor: f64,
     /// The object's offset at the scale.
-    by: cadcraft_geom::Vec2,
+    by: Option<cadcraft_geom::Vec2>,
     default: bool,
     /// A dimension's `*D` block at this scale.
     block: Option<String>,
@@ -265,7 +291,7 @@ pub(crate) fn plan_one(
     for (i, s) in scales.iter().enumerate() {
         let Some(scale) = scale_handle(&s.name) else { continue };
         let block = blocks.and_then(|b| b.get(i)).cloned();
-        contexts.push(Context { handle: String::new(), scale, factor: s.factor(), by: e.common.moved_at(&s.name), default: i == default, block });
+        contexts.push(Context { handle: String::new(), scale, factor: s.factor(), by: e.common.placement_at(&s.name), default: i == default, block });
     }
     if contexts.is_empty() {
         return None;
@@ -291,7 +317,7 @@ pub(crate) fn default_factor(o: &Obj) -> f64 {
 
 /// `e` as its own groups are written: at the scale of its default context.
 pub(crate) fn at_default(e: &Entity, o: &Obj) -> Entity {
-    let by = o.contexts.iter().find(|c| c.default).map_or(cadcraft_geom::Vec2::ZERO, |c| c.by);
+    let by = o.contexts.iter().find(|c| c.default).and_then(|c| c.by);
     at_scale(e, default_factor(o), by)
 }
 
@@ -514,7 +540,7 @@ fn all_entries(tags: &[Tag]) -> Vec<Handle> {
 /// layouts: each becomes annotative with the scales of its contexts (in their order), and
 /// its sizes are taken back to paper size from the default scale. Contexts of other objects, and
 /// contexts whose scale is unknown, are passed over.
-pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
+pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing, shared: &SharedPlaces) {
     let Some(objects) = secs.iter().find(|s| s.name == "OBJECTS") else { return };
     let mut objs: HashMap<Handle, (String, &[Tag])> = HashMap::new();
     each_record(objects.tags, |kind, tags| {
@@ -523,6 +549,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     });
     current_scale(&objs, d);
+    current_table_style(secs, &objs, d);
     if !objs.values().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) {
         return;
     }
@@ -576,18 +603,36 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             continue;
         }
         // The object's groups were written at the default context's scale.
-        let f = list.iter().find(|(_, default)| *default).or(list.first()).map_or(1.0, |(s, _)| s.factor());
+        let Some((default, _)) = list.iter().find(|(_, default)| *default).or(list.first()) else { continue };
+        let f = default.factor();
+        let saved = shared.get(&h.hex()).filter(|p| {
+            p.scale.eq_ignore_ascii_case(&default.name)
+                && p.by.is_finite()
+                && (p.shown - p.by).is_finite()
+                && placed.iter().any(|(name, _, at)| name.eq_ignore_ascii_case(&p.scale) && at.dist(p.shown) < 1e-6)
+                && anchor(e).is_some_and(|at| at.dist(p.shown) < 1e-6)
+        });
         let list: Vec<AnnoScale> = list.into_iter().map(|(s, _)| s).collect();
         let _ = d.modify_entity(h, |e| {
             e.common.anno_scales = list;
+            e.common.anno_moves.clear();
             to_paper(e, f);
+            if let Some(p) = saved {
+                cadcraft_doc::shift_position(&mut e.kind, -p.by);
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.user_text_pos = !p.automatic;
+                }
+            }
         });
         let Some(mut e) = d.entity(h).map(|e| (**e).clone()) else { continue };
         if !placed.is_empty() && matches!(e.kind, EntityKind::Dimension(_)) {
-            share_text_place(d, &mut e, f, automatic);
+            if saved.is_none() || (automatic && !saved.is_some_and(|p| p.automatic)) {
+                share_text_place(d, &mut e, f, automatic);
+            }
             let _ = d.modify_entity(h, |x| x.kind = e.kind.clone());
         }
         // A context placing the object elsewhere than its scale would: its offset there.
+        let manual = matches!(&e.kind, EntityKind::Dimension(dm) if !dm.user_text_pos);
         let moves: Vec<(String, cadcraft_geom::Vec2)> = placed
             .iter()
             .filter_map(|(name, f, at)| {
@@ -595,13 +640,17 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
                 // Rounding only: of the coordinates far from the origin (survey coordinates), grown
                 // by the scale where the place is worked out from the paper size.
                 let tol = 1e-6 + 16.0 * f64::EPSILON * at.len() * f.max(1.0);
-                (by.is_finite() && by.len() > tol).then(|| (name.clone(), by))
+                (by.is_finite() && (manual || by.len() > tol)).then(|| (name.clone(), by))
             })
             .collect();
         if !moves.is_empty() {
             let _ = d.modify_entity(h, |e| {
                 for (name, by) in &moves {
-                    e.common.move_at(name, *by);
+                    if manual && e.common.anno_moves.len() < cadcraft_doc::MAX_SCALES {
+                        e.common.anno_moves.push(cadcraft_doc::AnnoMove { scale: name.clone(), by: *by });
+                    } else {
+                        e.common.move_at(name, *by);
+                    }
                 }
             });
         }
@@ -613,14 +662,35 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
 /// newer than CADCraft's own record when AutoCAD saved the file last (AutoCAD keeps that record as
 /// it was), and CADCraft writes the two alike. A name the scale list lacks is passed over.
 fn current_scale(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
-    let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
-    let Some((_, (_, root))) = root.min_by_key(|(h, _)| h.0) else { return };
-    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, "CANNOSCALE")).and_then(|c| objs.get(&c));
-    let Some(name) = var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str)) else { return };
+    let Some(name) = drawing_variable(objs, "CANNOSCALE") else { return };
     let name = name.trim();
     if d.anno_scale(name).is_some_and(AnnoScale::is_valid) {
         d.header.set_str("CANNOSCALE", name);
     }
+}
+
+/// The current table style, which AutoCAD keeps beside `CANNOSCALE`. A DWG has it nowhere else;
+/// `$CTABLESTYLE` in a DXF's header, which CADCraft writes, comes before it. In both places a name
+/// that is no table style's is passed over.
+fn current_table_style(secs: &[SectionRef<'_>], objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
+    let in_header =
+        secs.iter().any(|s| s.name == "HEADER" && s.tags.iter().any(|t| t.code == 9 && t.str().trim().eq_ignore_ascii_case("$CTABLESTYLE")));
+    let current = d.header.str("CTABLESTYLE", "");
+    if in_header && d.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(current.trim())) {
+        return;
+    }
+    let Some(name) = drawing_variable(objs, "CTABLESTYLE") else { return };
+    if let Some(style) = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim())) {
+        d.header.set_str("CTABLESTYLE", &style.name);
+    }
+}
+
+/// The value (group 1) of `name` in the named object dictionary's `AcDbVariableDictionary`.
+fn drawing_variable(objs: &HashMap<Handle, (String, &[Tag])>, name: &str) -> Option<String> {
+    let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
+    let (_, (_, root)) = root.min_by_key(|(h, _)| h.0)?;
+    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, name)).and_then(|c| objs.get(&c));
+    var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str))
 }
 
 /// Take an object written at annotation scale `f` back to paper size (the inverse of

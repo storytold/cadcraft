@@ -49,12 +49,13 @@ fn install_io() {
     // The same writers, with what an image draws short of the drawing (dashed lines past the
     // dash limit), so EXPORT, SAVEAS and PLOT can say so.
     cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
-        write: |d, name, background| {
-            let background = match background {
+        write: |d, name, options| {
+            let background = match options.background {
                 cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
                 cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
             };
-            cadcraft_io::write_framed_noted_with_background(d, name, None, background).map_err(|e| e.to_string())
+            cadcraft_io::write_framed_noted_with_svg(d, name, None, cadcraft_io::svg::SvgOptions { background, true_size: options.true_size })
+                .map_err(|e| e.to_string())
         },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
     });
@@ -279,6 +280,37 @@ mod tests {
         let b = s.execute("line", &json!({"points": [[0, 0], [2, 0]]})).unwrap();
         let (ha, hb) = (returned_handle(&s, &a).unwrap(), returned_handle(&s, &b).unwrap());
         assert_eq!(returned_handle(&s, &json!({"handles": [ha.hex(), hb.hex()]})), Some(hb));
+    }
+
+    /// The references a sync reports as conflicts are a diagnosis, not what the command returned to
+    /// act on: `{last}` stays with the handle before it (#4403).
+    #[test]
+    fn attribute_conflicts_are_not_returned_handles() {
+        let mut s = Session::empty();
+        s.new_drawing(false);
+        let def = s.execute("attdef", &json!({"tag": "A", "default": "a", "at": [0, 0], "height": 1.0})).unwrap();
+        let def = returned_handle(&s, &def).expect("ATTDEF returns its handle");
+        s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [def.hex()], "keep": "delete"})).unwrap();
+        let r = s.execute("insert", &json!({"name": "B", "at": [0, 0], "attribs": {"A": "one"}})).unwrap();
+        let h = returned_handle(&s, &r).expect("INSERT returns its handle");
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let cadcraft_engine::doc::EntityKind::Insert(i) = &mut e.kind else { panic!("not an insert") };
+                let mut a = i.attribs[0].clone();
+                a.text.value = "other".into();
+                i.attribs.push(a);
+            })
+            .unwrap();
+        for (id, p) in [
+            ("attsync", json!({"name": "B", "check": true})),
+            ("battman", json!({"name": "B", "action": "sync", "check": true})),
+            ("attsync", json!({"name": "B"})),
+        ] {
+            let r = s.execute(id, &p).unwrap();
+            assert!(r["conflicts"].to_string().contains(&h.hex()), "{id} names the reference: {r}");
+            assert_eq!(returned_handle(&s, &r), None, "{id}: {r}");
+        }
     }
 
     #[test]

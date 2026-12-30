@@ -86,3 +86,76 @@ fn model_space_uses_cannoscale() {
     let b = build(&d, &Space::Model, &Options::default()).bounds;
     assert!(b.height() > 150.0 && b.height() < 350.0, "{}", b.height());
 }
+
+#[test]
+fn same_name_different_ratio_cannoscale_requires_matching_factor() {
+    let mut d = Drawing::new_metric();
+    d.scales.push(AnnoScale::new("Custom", 1.0, 100.0));
+    d.header.set_str("CANNOSCALE", "Custom");
+    d.header.set_i64("ANNOALLVISIBLE", 0);
+    let anno = Common { anno_scales: vec![AnnoScale::new("Custom", 1.0, 20.0)], ..Default::default() };
+    let text = Text {
+        insert: Vec3::ZERO,
+        align_pt: None,
+        height: 2.5,
+        value: "ROOM".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    let h = d.add(&Space::Model, anno, EntityKind::Text(text)).unwrap();
+    let e = d.entity(h).unwrap();
+    assert_eq!(d.anno_draw(e), cadcraft_doc::AnnoDraw::Hidden);
+    assert!(d.anno_shown_scale(e).is_none());
+
+    // With ANNOALLVISIBLE=1 it falls back to the object's own 1:20 scale rather than growing 5x.
+    d.header.set_i64("ANNOALLVISIBLE", 1);
+    let e = d.entity(h).unwrap();
+    assert_eq!(d.anno_draw(e), cadcraft_doc::AnnoDraw::Scaled { factor: 20.0, by: cadcraft_geom::Vec2::ZERO });
+    assert_eq!(d.anno_shown_scale(e).map(|s| s.factor()), Some(20.0));
+}
+
+#[test]
+fn viewport_rendering_ignores_cannoscale_zero_offset_manual_flag() {
+    let mut d = Drawing::new_metric();
+    d.dim_styles.iter_mut().for_each(|s| s.text_above = 1);
+    let s10 = AnnoScale::new("1:10", 1.0, 10.0);
+    let alt = AnnoScale::new("Alt10", 1.0, 10.0);
+    d.scales.push(s10.clone());
+    d.scales.push(alt.clone());
+    let dim: cadcraft_doc::Dimension = serde_json::from_value(serde_json::json!({
+        "kind": { "linear": { "rotation": 0.0 } },
+        "defpt": [100.0, 20.0, 0.0],
+        "p13": [0.0, 0.0, 0.0],
+        "p14": [100.0, 0.0, 0.0],
+        "textMid": [50.0, -200.0, 0.0],
+        "style": "Standard",
+        "userTextPos": false,
+    }))
+    .unwrap();
+    let mut common = Common { anno_scales: vec![s10, alt], ..Default::default() };
+    common.anno_moves.push(cadcraft_doc::AnnoMove { scale: "Alt10".into(), by: cadcraft_geom::Vec2::ZERO });
+    let h = d.add(&Space::Model, common, EntityKind::Dimension(dim)).unwrap();
+    d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(viewport(50.0, 10.0))).unwrap();
+
+    // At CANNOSCALE = "1:10", the viewport draws the automatic placement.
+    d.header.set_str("CANNOSCALE", "1:10");
+    let at_auto = content(&d);
+
+    // Switching CANNOSCALE to "Alt10" (manual zero offset at the same 1:10 ratio) must not
+    // change how the 1:10 viewport renders or measures the dimension.
+    d.header.set_str("CANNOSCALE", "Alt10");
+    let at_alt = content(&d);
+    let e = d.entity(h).unwrap();
+    let EntityKind::Dimension(shown) = d.anno_shown_in(e, Some(10.0)) else { unreachable!() };
+    assert!(!shown.user_text_pos);
+    assert!(
+        !at_auto.is_empty() && (at_auto.min.y - at_alt.min.y).abs() < 1e-6 && (at_auto.max.y - at_alt.max.y).abs() < 1e-6,
+        "viewport render disagreed with automatic scale: {at_auto:?} vs {at_alt:?}"
+    );
+}

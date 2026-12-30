@@ -60,8 +60,15 @@ The server waits up to 60 s for the app to answer a request. After that it repli
 - `{"id": …, "ok": false, "error": "timeout", "state": "not-run"}`: the app had not started the request.
   It is cancelled and will never run, so sending it again is safe.
 - `{"id": …, "ok": false, "error": "timeout", "state": "may-have-run"}`: the app had already started it.
-  It may still finish and change the drawing, and its late result is discarded. Inspect the drawing
-  (`drawing.inspect`) before sending it again.
+  It may still change the drawing. The server discards the late reply. Wait for the operation
+  to finish and check the affected state in the same drawing and space before retrying.
+  A `drawing.inspect` summary alone cannot tell you whether a MOVE ran. Pass
+  `{"entities": true}` to `drawing.inspect` and compare the affected handles' geometry with
+  the original positions. To search beyond the first page, call `engine.execute` with
+  `{"command": "entities", "params": {"offset": 0, "limit": 200}}`. Increase `offset` by
+  `returned` until you find the handles or reach `count`. Stop on an empty page.
+  For a layer change, pass `{"layers": true}` to `drawing.inspect`.
+  If you cannot establish that the edit did not run, do not repeat it.
 
 The table below describes top-level control-protocol methods: names for the request's `method`
 field. `engine.commands` returns a separate command catalog, not a list of additional methods.
@@ -74,7 +81,7 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `cmdline.state` | | Current prompt, keywords, accepted input kinds, history tail. |
 | `engine.execute` | `{command, params}` | Run any command with JSON parameters. Never opens a dialog. `command` is an alias of this method, with the same parameters and result. |
 | `engine.commands` | | Every command: id, label, menu path, shortcut, aliases, params doc, enabled. |
-| `drawing.inspect` | `{entities?, limit?}` | Drawing summary (counts, extents, layers, styles, blocks, layouts, selection, undo, and what reading the file left out: `skipped` records by section, `readNotes` in words) and entities with handles and geometry. |
+| `drawing.inspect` | `{entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}` | Drawing summary (counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo, and what reading the file left out: `skipped` records by section, `readNotes` in words). `entities: true` adds up to `limit` entities (default 200) with handles and geometry; `layers: true`, `linetypes: true`, `textStyles: true`, `dimStyles: true`, `blocks: true`, `layouts: true` each add that full list. |
 | `ui.inspect` | | UI state, canvas rect, view, cursor and snap, performance counters (`uiFrames`, `passIndex` included); `closePrompt`: the drawing a "Save changes?" prompt is asking about (null when none); and actual egui keyboard focus (`focus.id`, `focus.label`, `focus.role`). |
 | `ui.elements` | `{label?, role?, focused?}` | Observed toolbar, tab, drafting and layer-palette controls from the latest UI frame. Filters match exactly. Each entry has its real egui `id`, label, role, rectangle `[x,y,width,height]`, enabled/visible/selected state and current focus. |
 | `ui.menu.list` / `ui.menu.invoke` | `{command}` | The menu tree; invoke an item like a click (interactive). |
@@ -90,6 +97,21 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `app.open` / `app.save` / `app.quit` | `{path}` | File operations. |
 | `control.methods` | | Every method this server answers: `{method, params, description}`. Headless (`cadcraft-cli mcp`) lists only the methods it serves. |
 | `ping` | | Replies `"pong"`. A cheap health check. |
+
+To fit the entire model when opening drawings, call `engine.execute` with
+`{"command":"options","params":{"ZOOMONOPEN":1}}` before opening the file.
+Use `0` (the default) to restore the saved model view when available. With either value,
+a layout keeps its saved sheet view. When the file has no view for that sheet, OPEN
+reports `saved_view: false`. The desktop fits the visible content again when it knows
+the canvas size, unless you already changed the view.
+
+With the option on, the desktop fits Model at its actual canvas size the
+first time it is shown. If no model geometry has bounds after loading references or
+repairing the drawing, a usable saved view is kept. Saving writes the current view, so
+saving immediately after a fit replaces the previous saved view with the fitted one.
+Changing this setting leaves open drawings at their current zoom. NEW uses the template's
+starting view. Without one, it fits the model on the first frame. An empty template
+still opens on its drawing limits.
 
 To run a command listed by `engine.commands`, put its id in `params.command` and its arguments
 in the nested `params.params` object, using `engine.execute` as the top-level method. This
@@ -196,8 +218,9 @@ Shift-Tab to traverse controls and Enter/Space to activate them. The observed re
 the operating system's accessibility tree and does not establish physical input or screen-reader
 acceptance. Unregistered controls still report their actual focus ID, with a null label/role.
 
-The native host restores layout choices from `workspace-v3.json` and saves changes atomically.
-On first use it can read the earlier `workspace.json` without replacing it. The web host likewise
+The native host restores layout choices from `workspace-v5.json` and saves changes atomically.
+On first use it can read the newest earlier file (`workspace-v4.json` down to `workspace.json`)
+without replacing it. The web host likewise
 reads the previous panel layout record if its versioned record is absent. Older builds keep
 their own saved arrangement, so downgrading and upgrading does not destroy the new layout.
 It stores palette/toolset visibility, selected toolset, collapsed groups, command-line history
@@ -213,7 +236,7 @@ file before restarting to resume saving workspace choices.
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. The document/session view is protected. Layouts, active tabs, panel visibility, and floating rectangles are saved with the app's existing UI preferences. These operations do not edit document contents.
 
-Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`. The protected center is `canvas`.
+Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`, `linetypes`. The protected center is `canvas`.
 
 `ui.dock` accepts `operation`; basic per-panel operations also require `panel`. The advanced `resizeSplit` operation below uses a split `path` instead of a panel. Basic operations are `open`, `close`, `activate`, `float` (with finite positive `rect: [x, y, width, height]`), or `move` (with `target` and `zone: center|tab|left|right|top|bottom|above|below`, default `center`). Center and tab group with the target; side zones split beside it; above and below add a group in a floating window. `open` and `activate` show a hidden panel at its last place and select it. `ui.dock.reset` restores the default arrangement. Invalid moves return an error without changing the layout.
 
@@ -230,6 +253,18 @@ either. Typed `XREF`/`XR` opens and activates it. **Window > Reference Manager**
 `ui.menu.invoke` with `xref`) opens it too, but closes it when it is present, as Window >
 QuickCalc does; closing leaves the running command and command-line input alone. `xref` with
 JSON parameters lists the references and never opens or closes the palette.
+
+The Linetype Manager (`linetypes`) opens with `LINETYPE`, `LT`, `LTYPE`, **Format > Linetype...**,
+**Window > Linetype Manager**, or `ui.panel.linetypes` in an active drawing workspace.
+It searches loaded definitions, previews simple and complex patterns independently of zoom,
+loads standard and .lin file patterns, and sets the current linetype and both linetype scales.
+JSON `linetype` calls remain engine calls: `{"define":{"name":"CUSTOM","description":"Custom","pattern":[10,-5,0]}}`
+creates a dash-gap-dot pattern in drawing units. Use `replace:true` to edit a definition; omit
+`pattern` for description-only edits (including complex patterns). Use
+`{"rename":{"from":"CUSTOM","to":"NEW"}}` or `{"delete":"CUSTOM"}` for unused definitions,
+with exact names rather than wildcards. Reserved and referenced definitions cannot be
+renamed or deleted through the manager. The panel's placement is stored with the workspace;
+version 3 layouts are imported without changing their saved files.
 
 The Text Style Manager (`textStyles`) is an on-demand palette. Typed `STYLE`/`ST`,
 **Window > Text Style Manager**, and `ui.panel.textstyles` raise the same panel in an active drawing.

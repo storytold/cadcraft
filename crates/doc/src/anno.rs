@@ -94,6 +94,7 @@ pub fn imperial_scales() -> Vec<AnnoScale> {
 }
 
 /// How far an annotative object sits from its shared position at the scale named `scale`.
+/// A dimension can explicitly place its text at the shared point (a zero offset).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnnoMove {
     pub scale: String,
@@ -147,7 +148,11 @@ impl Common {
     }
     /// How far the object sits from its shared position at the scale named `name`.
     pub fn moved_at(&self, name: &str) -> Vec2 {
-        self.anno_moves.iter().find(|m| m.scale.eq_ignore_ascii_case(name)).map(|m| m.by).filter(|v| v.is_finite()).unwrap_or(Vec2::ZERO)
+        self.placement_at(name).unwrap_or(Vec2::ZERO)
+    }
+    /// An explicit placement, including a dimension placed at its shared anchor.
+    pub fn placement_at(&self, name: &str) -> Option<Vec2> {
+        self.anno_moves.iter().find(|m| m.scale.eq_ignore_ascii_case(name)).map(|m| m.by).filter(|v| v.is_finite())
     }
     /// How far the object sits from its shared position at its scale with the ratio `factor`.
     pub fn moved_at_factor(&self, factor: f64) -> Vec2 {
@@ -258,7 +263,8 @@ pub fn anno_others(e: &Entity, view: f64, all_visible: bool, budget: &mut usize)
         }
         seen.push(f);
         *budget -= 1;
-        let mut other = anno_placed(e, f, e.common.moved_at(&s.name));
+        let mut other = anno_scaled(e, f);
+        place_at_scale(&mut other, f, e.common.moved_at(&s.name), Some(&s.name));
         other.common.anno_scales.clear();
         other.common.anno_moves.clear();
         out.push(other);
@@ -270,8 +276,21 @@ pub fn anno_others(e: &Entity, view: f64, all_visible: bool, budget: &mut usize)
 /// then [`shift_position`].
 pub fn anno_placed(e: &Entity, f: f64, by: Vec2) -> Entity {
     let mut out = anno_scaled(e, f);
-    shift_position(&mut out.kind, by);
+    place_at_scale(&mut out, f, by, None);
     out
+}
+
+fn place_at_scale(out: &mut Entity, f: f64, by: Vec2, preferred: Option<&str>) {
+    shift_position(&mut out.kind, by);
+    if by == Vec2::ZERO
+        && let EntityKind::Dimension(dm) = &mut out.kind
+        && let Some(name) = preferred
+            .filter(|n| out.common.anno_scales.iter().any(|s| s.name.eq_ignore_ascii_case(n) && s.has_factor(f)))
+            .or_else(|| out.common.anno_scales.iter().find(|s| s.has_factor(f)).map(|s| s.name.as_str()))
+        && out.common.placement_at(name) == Some(Vec2::ZERO)
+    {
+        dm.user_text_pos = true;
+    }
 }
 
 /// `e` as it draws at annotation scale `f`: its paper sizes (text height and width, dimension
@@ -384,10 +403,18 @@ impl Drawing {
         };
         anno_scaled(e, f)
     }
+    fn is_in_paper(&self, e: &Entity) -> bool {
+        !self.model.contains(e.handle) && self.layouts.iter().any(|l| l.entities.contains(e.handle))
+    }
     /// [`anno_placed`] for drawing and measuring: [`Drawing::anno_scaled`], then [`shift_position`].
     pub fn anno_placed(&self, e: &Entity, f: f64, by: Vec2) -> Entity {
+        self.anno_placed_in(e, None, f, by)
+    }
+    /// [`Drawing::anno_placed`] in view `view` (`Some(factor)` inside a viewport, `None` outside).
+    pub fn anno_placed_in(&self, e: &Entity, view: Option<f64>, f: f64, by: Vec2) -> Entity {
         let mut out = self.anno_scaled(e, f);
-        shift_position(&mut out.kind, by);
+        let cur = (view.is_none() && !self.is_in_paper(e)).then(|| self.current_anno_scale()).filter(|s| s.has_factor(f));
+        place_at_scale(&mut out, f, by, cur.as_ref().map(|s| s.name.as_str()));
         out
     }
     /// The scale named `name` in the drawing's scale list (case-insensitive).
@@ -417,11 +444,17 @@ impl Drawing {
         if !is_annotative(e) {
             return AnnoDraw::Plain;
         }
-        if !self.model.contains(e.handle) && self.layouts.iter().any(|l| l.entities.contains(e.handle)) {
+        if self.is_in_paper(e) {
             return AnnoDraw::Scaled { factor: 1.0, by: e.common.moved_at_factor(1.0) };
         }
-        let view = view.filter(|f| f.is_finite() && *f > 0.0).unwrap_or_else(|| self.current_anno_scale().factor());
-        anno_draw(e, view, self.anno_all_visible())
+        if let Some(view) = view.filter(|f| f.is_finite() && *f > 0.0) {
+            return anno_draw(e, view, self.anno_all_visible());
+        }
+        let cur = self.current_anno_scale();
+        if let Some(s) = e.common.anno_scales.iter().find(|s| s.name.eq_ignore_ascii_case(&cur.name) && s.has_factor(cur.factor())) {
+            return AnnoDraw::Scaled { factor: cur.factor(), by: e.common.moved_at(&s.name) };
+        }
+        anno_draw(e, cur.factor(), self.anno_all_visible())
     }
     /// The scale `e` shows at outside a viewport (see [`Drawing::anno_draw`]): its name and
     /// factor, `None` when `e` isn't annotative or doesn't show.
@@ -430,6 +463,12 @@ impl Drawing {
     }
     /// The scale `e` shows at in view `view` (see [`Drawing::anno_draw_in`]).
     pub fn anno_shown_scale_in(&self, e: &Entity, view: Option<f64>) -> Option<AnnoScale> {
+        if view.is_none() && is_annotative(e) && !self.is_in_paper(e) {
+            let cur = self.current_anno_scale();
+            if let Some(s) = e.common.anno_scales.iter().find(|s| s.name.eq_ignore_ascii_case(&cur.name) && s.has_factor(cur.factor())) {
+                return Some(s.clone());
+            }
+        }
         match self.anno_draw_in(e, view) {
             AnnoDraw::Scaled { factor, .. } => e.common.anno_scales.iter().find(|s| s.has_factor(factor)).cloned(),
             _ => None,
@@ -438,7 +477,7 @@ impl Drawing {
     /// `e` at its other scales outside a viewport (see [`anno_others`], which takes from
     /// `budget`); none in a layout's paper space, which shows annotative objects at 1:1 only.
     pub fn anno_others(&self, e: &Entity, budget: &mut usize) -> Vec<Entity> {
-        if !is_annotative(e) || (!self.model.contains(e.handle) && self.layouts.iter().any(|l| l.entities.contains(e.handle))) {
+        if !is_annotative(e) || self.is_in_paper(e) {
             return Vec::new();
         }
         anno_others(e, self.current_anno_scale().factor(), self.anno_all_visible(), budget)
@@ -451,7 +490,12 @@ impl Drawing {
     /// `e` as it draws in view `view` (see [`Drawing::anno_draw_in`]).
     pub fn anno_shown_in(&self, e: &Entity, view: Option<f64>) -> EntityKind {
         match self.anno_draw_in(e, view) {
-            AnnoDraw::Scaled { factor, by } => anno_placed(e, factor, by).kind,
+            AnnoDraw::Scaled { factor, by } => {
+                let mut out = anno_scaled(e, factor);
+                let cur = (view.is_none() && !self.is_in_paper(e)).then(|| self.current_anno_scale()).filter(|s| s.has_factor(factor));
+                place_at_scale(&mut out, factor, by, cur.as_ref().map(|s| s.name.as_str()));
+                out.kind
+            }
             _ => e.kind.clone(),
         }
     }

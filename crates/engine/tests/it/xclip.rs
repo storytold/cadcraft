@@ -254,6 +254,46 @@ fn typed_xclip_follows_the_prompts() {
     assert_eq!(s.execute("getvar", &json!({ "name": "XCLIPFRAME" })).unwrap()["value"], 1);
 }
 
+/// #4647: with one of the references on a locked layer, every option that changes a clip leaves them all as they were, given
+/// as JSON or typed. Reading the clip still works, and so does drawing its outline, which changes no reference.
+#[test]
+fn a_reference_on_a_locked_layer_keeps_its_clip() {
+    let (mut s, r1, r2) = setup();
+    s.execute("layer.new", &json!({ "name": "Fixed" })).unwrap();
+    s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&r2).unwrap(), |e| e.common.layer = "Fixed".into()).unwrap();
+    for r in [&r1, &r2] {
+        s.execute("xclip", &json!({ "handle": r, "rectangle": [[-200, -10], [1200, 10]] })).unwrap();
+    }
+    s.execute("layer.set", &json!({ "name": "Fixed", "locked": true })).unwrap();
+    let before = (clip(&s, &r1), clip(&s, &r2));
+    let options = ["on", "off", "invert", "delete"].map(|o| json!({ "option": o }));
+    for change in options.into_iter().chain([json!({ "rectangle": [[0, 0], [1100, 50]] })]) {
+        for hs in [vec![&r2], vec![&r1, &r2]] {
+            let mut p = change.clone();
+            p["handles"] = json!(hs);
+            let e = s.execute("xclip", &p).unwrap_err().to_string();
+            assert!(e.contains("locked layer"), "{p}: {e}");
+            assert_eq!((clip(&s, &r1), clip(&s, &r2)), before, "{p}");
+        }
+    }
+    let locked = Handle::parse_hex(&r2).unwrap();
+    for option in ["new", "off", "delete"] {
+        s.log.clear();
+        s.start("xclip").unwrap();
+        s.input(Input::Pick(vec![locked])).unwrap();
+        s.input(Input::Enter).unwrap();
+        s.cmdline(option).unwrap();
+        assert!(s.running.is_none(), "{option}: no boundary is asked for: {}", s.prompt_text());
+        assert!(s.log.iter().any(|l| l == "the reference is on a locked layer"), "{option}: {:?}", s.log);
+        assert_eq!(clip(&s, &r2), before.1, "{option}");
+    }
+    assert_eq!(s.execute("xclip", &json!({ "handle": r2, "option": "query" })).unwrap()["clips"][0]["enabled"], true);
+    s.execute("xclip", &json!({ "handle": r2, "option": "polyline" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "Fixed", "locked": false })).unwrap();
+    s.execute("xclip", &json!({ "handle": r2, "option": "delete" })).unwrap();
+    assert!(clip(&s, &r2).is_none(), "unlocked, it changes again");
+}
+
 #[test]
 fn the_frame_shows_and_plots_as_xclipframe_says() {
     let (mut s, r1, _) = setup();
