@@ -222,7 +222,9 @@ fn assert_like_a_new_reference(s: &Session, scale: &Value, rotation: f64, case: 
 
 #[test]
 fn scale_in_properties_evens_out_the_attributes() {
-    for (scale, rotation, multiline) in [([3, 1], 25.0, false), ([3, 1], 25.0, true), ([3, -1], 90.0, false), ([3, -1], 30.0, false)] {
+    for (scale, rotation, multiline) in
+        [([-3, 1], 30.0, false), ([3, 1], 25.0, false), ([3, 1], 25.0, true), ([3, -1], 90.0, false), ([3, -1], 30.0, false)]
+    {
         let mut s = tagged_reference(&json!(scale), rotation, multiline);
         let angle = |s: &Session| match &s.doc().unwrap().model.iter().last().unwrap().kind {
             EntityKind::Insert(i) => i.attribs[0].multiline.as_ref().map(|m| m.mtext.rotation),
@@ -300,4 +302,48 @@ fn scale_after_two_mirrors_keeps_the_reversed_attribute_on_its_side() {
 #[test]
 fn scale_after_a_mirror_with_negative_x_keeps_the_reversed_attribute_on_its_side() {
     scale_reversed_attribute(1, &[[5, 6]]);
+}
+
+#[test]
+fn a_mirrored_multiline_attribute_and_its_grip_stay_together_without_a_definition() {
+    let mut s = tagged_reference(&json!([1, -1]), 0.0, true);
+    let h = last(&s);
+    s.execute("battman", &json!({"name":"B","action":"remove","tag":"T","sync":false})).unwrap();
+    s.execute("properties.set", &json!({"handles":[h],"scale":2})).unwrap();
+    let EntityKind::Insert(i) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("insert") };
+    let a = &i.attribs[0];
+    assert!(a.text.justify_point().near(a.multiline.as_ref().unwrap().mtext.insert.xy(), 1e-7));
+}
+
+#[test]
+fn properties_keeps_a_missing_attribute_height_visible() {
+    let mut s = tagged_reference(&json!([3, 1]), 0.0, false);
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { panic!("insert") };
+            i.attribs[0].text.height = 1e-9;
+        })
+        .unwrap();
+    let before = size(&drawn(&s));
+    s.execute("properties.set", &json!({"handles":[h.hex()],"scale":2})).unwrap();
+    assert!(size(&drawn(&s)).y > before.y * 0.1);
+}
+
+#[test]
+fn properties_scales_a_baseline_turned_over_by_mirror_about_its_grip() {
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag":"T","default":"HELP","at":[0,0],"height":2})).unwrap();
+    s.execute("block", &json!({"name":"B","base":[0,0],"handles":[last(&s)],"keep":"delete"})).unwrap();
+    s.execute("insert", &json!({"name":"B","at":[5,5],"scale":[-1,-1]})).unwrap();
+    s.execute("mirror", &json!({"handles":[last(&s)],"p1":[5,5],"p2":[6,5],"erase":true})).unwrap();
+    let before = drawn(&s);
+    s.execute("properties.set", &json!({"handles":[last(&s)],"scale":2})).unwrap();
+    let after = drawn(&s);
+    assert!(!before.is_empty() && before.len() == after.len());
+    for (a, b) in before.into_iter().zip(after) {
+        let at = Vec2::new(5.0, 5.0);
+        assert!(b.near(at + (a - at) * 2.0, 1e-6));
+    }
 }

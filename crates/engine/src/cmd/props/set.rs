@@ -179,7 +179,7 @@ impl Prepared {
                         out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
                     }
                 }
-                EntityKind::Insert(i) if scales && i.scale.y < 0.0 && !i.attribs.is_empty() => {
+                EntityKind::Insert(i) if scales && (i.scale.y < 0.0 || i.scale.x < 0.0) && !i.attribs.is_empty() => {
                     out.attdef_rotations.insert(*h, attdef_rotations(d, i));
                 }
                 _ => {}
@@ -194,10 +194,12 @@ impl Prepared {
 
 /// The rotation of the definition of each of `i`'s attributes: of attributes with one tag, the
 /// first is of the block's first definition with it, and so on. MIRROR can swap left and
-/// right and turn the text to match. Keep that angle when the justification differs.
+/// right or shift the baseline across the letters. Keep that placement in either case.
 fn attdef_rotations(d: &Drawing, i: &Insert) -> Vec<Option<f64>> {
     let mut defs: HashMap<String, std::collections::VecDeque<&Text>> = HashMap::new();
-    for e in d.block(&i.block).iter().flat_map(|b| b.entities.iter()) {
+    let Some(block) = d.block(&i.block) else { return Vec::new() };
+    let placement = i.transform(block.base.xy());
+    for e in block.entities.iter() {
         if let EntityKind::AttDef(a) = &e.kind
             && !a.constant
         {
@@ -208,7 +210,8 @@ fn attdef_rotations(d: &Drawing, i: &Insert) -> Vec<Option<f64>> {
         .iter()
         .map(|a| {
             let def = defs.get_mut(&a.tag.to_ascii_uppercase())?.pop_front()?;
-            (def.halign == a.text.halign).then_some(def.rotation)
+            let placed = placement.apply(def.justify_point());
+            (def.halign == a.text.halign && placed.near(a.text.justify_point(), 1e-7)).then_some(def.rotation)
         })
         .collect()
 }
@@ -1133,12 +1136,12 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
     }
     if let Some(x) = c.num("scale").filter(|x| *x != 0.0) {
         // A new positive scale carries the attached attribute text with it, each axis by its own change.
-        if x > 0.0 && i.scale.x > 0.0 && i.scale.y != 0.0 {
+        if x > 0.0 && i.scale.x != 0.0 && i.scale.y != 0.0 {
             use cadcraft_geom::Mat3;
-            let (at, even) = (i.insert.xy(), i.scale.x == i.scale.y);
+            let (at, even) = (i.insert.xy(), i.scale.x == i.scale.y && i.scale.x > 0.0);
             let placed = |sx, sy| Mat3::translate(at).then_before(Mat3::rotate(i.rotation)).then_before(Mat3::scale(sx, sy));
             let (old, new) = (placed(i.scale.x, i.scale.y), placed(x, x));
-            let by_x = Mat3::scale_about(at, x / i.scale.x);
+            let by_x = Mat3::scale_about(at, x / i.scale.x.abs());
             let m = match old.inverse() {
                 Some(back) if !even => new.then_before(back),
                 _ => by_x,
@@ -1159,17 +1162,19 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
                 }
                 // Out of the old scales and into the new ones: the text of a mirrored reference
                 // keeps reading forward, so its stretch isn't undone by one matrix for both.
-                if !even && (i.scale.y > 0.0 || rotation.is_some()) && k.transform_back(&old) {
+                let keep_side = (i.scale.x < 0.0 || i.scale.y < 0.0) && rotation.is_none();
+                let change = if keep_side { &by_x } else { &m };
+                if !even && !keep_side && k.transform_back(&old) {
                     k.transform(&new);
                 } else {
-                    k.transform(if i.scale.y < 0.0 { &by_x } else { &m });
+                    k.transform(change);
                 }
                 if let EntityKind::Text(t) = k {
                     a.text = t;
                 }
                 // An MTEXT can't be stretched: it takes the mean size, at the angle it has.
                 let turned = a.multiline.as_ref().map(|ml| ml.mtext.rotation);
-                a.transform_multiline(&m);
+                a.transform_multiline(change);
                 if let (Some(ml), Some(rotation)) = (&mut a.multiline, turned) {
                     ml.mtext.rotation = rotation;
                 }

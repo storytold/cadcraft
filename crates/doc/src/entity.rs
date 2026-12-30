@@ -521,6 +521,7 @@ impl EntityKind {
                 EntityKind::Text(t) => vec![back(t, true)],
                 EntityKind::AttDef(a) => vec![back(&a.text, true)],
                 EntityKind::Insert(i) => i.attribs.iter().map(|a| back(&a.text, false)).collect(),
+                EntityKind::MLeader(ml) => ml.block.iter().flat_map(|b| &b.attribs).map(|a| back(&a.text, false)).collect(),
                 _ => Vec::new(),
             }
         } else {
@@ -531,6 +532,7 @@ impl EntityKind {
             EntityKind::Text(t) => vec![t],
             EntityKind::AttDef(a) => vec![&mut a.text],
             EntityKind::Insert(i) => i.attribs.iter_mut().map(|a| &mut a.text).collect(),
+            EntityKind::MLeader(ml) => ml.block.iter_mut().flat_map(|b| &mut b.attribs).map(|a| &mut a.text).collect(),
             _ => Vec::new(),
         };
         for (t, shape) in texts.into_iter().zip(shapes) {
@@ -760,7 +762,10 @@ fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
     if m.similarity_scale().is_none() && stretch_text(t, &text_stretch(m, mirror)) {
         return;
     }
-    t.height *= s;
+    // A missing height still comes from the style after scaling.
+    if t.height > 1e-9 {
+        t.height *= s;
+    }
     t.rotation = readable_rotation(t.rotation, rot, mirror);
 }
 
