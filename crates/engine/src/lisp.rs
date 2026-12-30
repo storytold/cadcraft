@@ -196,6 +196,9 @@ struct RoutineSteps {
     /// The steps of the drawing behind the Block Editor, kept while the editor is on screen
     /// ([`Session::lisp_follow_drawing`]).
     behind: Option<Box<RoutineSteps>>,
+    /// The drawing as it was when it last came on screen: what a command that began in the other
+    /// one, and ends in this one, takes U back to.
+    arrived: Option<(Arc<Drawing>, Vec<Handle>)>,
 }
 
 /// The running routine's U and REDO steps, as [`Session::checkpoint`] keeps them.
@@ -447,7 +450,7 @@ impl Session {
         let uid = st.uid;
         self.lisp.active = true;
         let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
-        self.lisp.steps = RoutineSteps { uid, ..RoutineSteps::default() };
+        self.lisp.steps = RoutineSteps { uid, base: before.clone(), ..RoutineSteps::default() };
         self.lisp.hosts = hosts;
         // What an earlier routine left when it ended in a later frame or at a later input, where
         // no call was waiting for it, is not this one's.
@@ -854,14 +857,36 @@ impl Session {
         let Some(uid) = self.routine_steps() else { return };
         let Some(st) = self.docs.iter().find(|d| d.uid == uid) else { return };
         let mut left = std::mem::take(&mut self.lisp.steps);
+        let here = Some((st.doc.clone(), st.selection.clone()));
         let mut next = match left.behind.take() {
             Some(behind) => *behind,
-            None => RoutineSteps { uid, base: Some((st.doc.clone(), st.selection.clone())), ..RoutineSteps::default() },
+            None => RoutineSteps { uid, base: here.clone(), ..RoutineSteps::default() },
         };
+        next.arrived = here;
         if st.block_edit.is_some() {
             next.behind = Some(Box::new(left));
         }
         self.lisp.steps = next;
+    }
+
+    /// A save wrote a block into the drawing behind the Block Editor. What the routine did there
+    /// before is a step under the save's, and its own steps there from before the save are gone:
+    /// U or REDO of one would take the save back with it.
+    pub(crate) fn lisp_after_save(&mut self) {
+        let Some(uid) = self.routine_steps() else { return };
+        let Some(be) = self.docs.iter_mut().find(|d| d.uid == uid).and_then(|d| d.block_edit.as_mut()) else { return };
+        let Some(behind) = self.lisp.steps.behind.as_mut() else { return };
+        let host = &mut be.host;
+        let Some(save) = host.undo.pop() else { return };
+        if let Some((doc, selection)) = behind.base.replace((host.doc.clone(), host.selection.clone()))
+            && doc != save.doc
+        {
+            // (the drawing before the save holds what the routine did there)
+            host.push_undo(crate::Snapshot { label: "AutoLISP".into(), doc, selection });
+        }
+        host.push_undo(save);
+        behind.undo.clear();
+        behind.redo.clear();
     }
 
     /// Stop the routine (Esc while it waits, its drawing closed) with `msg` as its error.
@@ -1017,14 +1042,14 @@ impl Session {
 
     /// A command ended inside the running routine, begun in the drawing `drawing`. One that began
     /// before the Block Editor opened or closed has a `snap` of another drawing than the one on
-    /// screen: here its step starts where the routine's own does.
+    /// screen: here its step starts from this drawing as it last came on screen.
     pub(crate) fn lisp_record_command(&mut self, drawing: u64, snap: crate::Snapshot) {
         let Ok(st) = self.state() else { return };
         let snap = if st.shown_drawing_id == drawing {
             Some(snap)
         } else {
-            let base = self.lisp.steps.base.as_ref().filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc));
-            base.map(|(doc, selection)| crate::Snapshot { doc: doc.clone(), selection: selection.clone(), ..snap })
+            let arrived = self.lisp.steps.arrived.as_ref().filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc));
+            arrived.map(|(doc, selection)| crate::Snapshot { doc: doc.clone(), selection: selection.clone(), ..snap })
         };
         if let Some(snap) = snap {
             self.lisp_record_step(snap);

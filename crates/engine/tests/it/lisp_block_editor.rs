@@ -236,3 +236,115 @@ fn a_routine_that_stays_on_its_drawing_is_one_step() {
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(shown(&s), before);
 }
+
+const HOST_LINE_THEN_EDITOR: &str = r#"(command "_.LINE" "0,40" "5,40" "") (command "_.BEDIT" "Door") (command "_.LINE" "0,1" "1,1" "")"#;
+
+fn door_lines(s: &Session) -> usize {
+    s.doc().unwrap().block("Door").unwrap().entities.len()
+}
+
+/// Undo takes back the save first, then what the routine drew before it.
+fn assert_save_then_line(s: &mut Session, before: &Drawing, undo: usize) {
+    assert!(!in_editor(s) && !s.lisp_running());
+    assert_eq!((lines(&shown(s)), door_lines(s)), (lines(before) + 1, 2));
+    assert_eq!(steps(s), (undo + 2, 0));
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!((lines(&shown(s)), door_lines(s)), (lines(before) + 1, 1));
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(shown(s), *before);
+}
+
+#[test]
+fn a_save_in_the_editor_comes_after_what_the_routine_drew_before_it() {
+    let mut s = host();
+    let (before, undo) = (shown(&s), steps(&s).0);
+    s.cmdline(&format!(r#"(progn {HOST_LINE_THEN_EDITOR} (command "_.BSAVE"))"#)).unwrap();
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_save_then_line(&mut s, &before, undo);
+}
+
+#[test]
+fn a_save_on_bclose_comes_after_what_the_routine_drew_before_it() {
+    let mut s = host();
+    let (before, undo) = (shown(&s), steps(&s).0);
+    s.cmdline(&format!(r#"(progn {HOST_LINE_THEN_EDITOR} (command "_.BCLOSE" "_Y"))"#)).unwrap();
+    assert_save_then_line(&mut s, &before, undo);
+}
+
+#[test]
+fn u_after_a_save_takes_back_the_save_first() {
+    let mut s = host();
+    let before = shown(&s);
+    s.cmdline(&format!(r#"(progn {HOST_LINE_THEN_EDITOR} (command "_.BCLOSE" "_Y") (command "_.U"))"#)).unwrap();
+    assert_eq!((lines(&shown(&s)), door_lines(&s)), (lines(&before) + 1, 1));
+}
+
+#[test]
+fn redo_after_a_save_does_not_bring_back_the_drawing_from_before_it() {
+    let mut s = host();
+    let before = shown(&s);
+    s.cmdline(concat!(
+        r#"(progn (command "_.LINE" "0,40" "5,40" "") (command "_.U") (command "_.BEDIT" "Door")"#,
+        r#" (command "_.LINE" "0,1" "1,1" "") (command "_.BCLOSE" "_Y") (command "_.REDO"))"#,
+    ))
+    .unwrap();
+    assert_eq!((lines(&shown(&s)), door_lines(&s)), (lines(&before), 2));
+}
+
+#[test]
+fn redo_after_closing_without_saving_still_brings_back_the_routines_line() {
+    let mut s = host();
+    let before = shown(&s);
+    s.cmdline(concat!(
+        r#"(progn (command "_.LINE" "0,40" "5,40" "") (command "_.U") (command "_.BEDIT" "Door")"#,
+        r#" (command "_.BCLOSE") (command "_.REDO"))"#,
+    ))
+    .unwrap();
+    assert_eq!(lines(&shown(&s)), lines(&before) + 1);
+}
+
+/// A LINE paused in the editor the routine opened, ended on the drawing: U takes back that LINE
+/// alone.
+#[test]
+fn u_takes_back_only_the_command_that_went_on_after_the_routines_bedit() {
+    let mut s = host();
+    let before = shown(&s);
+    s.cmdline(concat!(
+        r#"(progn (command "_.LINE" "0,40" "5,40" "") (command "_.BEDIT" "Door")"#,
+        r#" (command "_.LINE" pause pause "") (command "_.U"))"#,
+    ))
+    .unwrap();
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    s.cmdline("0,50").unwrap();
+    s.cmdline("5,50").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(lines(&shown(&s)), lines(&before) + 1);
+}
+
+#[test]
+fn u_takes_back_only_that_command_after_a_second_bedit() {
+    let mut s = host();
+    let before = shown(&s);
+    paused_in_editor(
+        &mut s,
+        concat!(
+            r#"(progn (command "_.BCLOSE") (command "_.LINE" "0,40" "5,40" "") (command "_.BEDIT" "Door")"#,
+            r#" (command "_.LINE" pause pause "") (command "_.U"))"#,
+        ),
+    );
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    s.cmdline("0,50").unwrap();
+    s.cmdline("5,50").unwrap();
+    assert!(!s.lisp_running());
+    assert_eq!(lines(&shown(&s)), lines(&before) + 1);
+}
+
+#[test]
+fn a_save_with_nothing_drawn_before_it_is_the_only_step() {
+    let mut s = host();
+    let (before, undo) = (shown(&s), steps(&s).0);
+    s.cmdline(r#"(progn (command "_.BEDIT" "Door") (command "_.LINE" "0,1" "1,1" "") (command "_.BCLOSE" "_Y"))"#).unwrap();
+    assert_eq!(steps(&s), (undo + 1, 0));
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(shown(&s), before);
+}
