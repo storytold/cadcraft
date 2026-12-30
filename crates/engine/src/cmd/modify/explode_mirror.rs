@@ -32,8 +32,9 @@ fn attrib(was: &Attrib, now: &mut Attrib, m: &Mat3) {
 /// Where `m` takes the direction `rotation` of a line of text, and whether that turns it round.
 fn turned(rotation: f64, m: &Mat3) -> (Vec2, bool) {
     let dir = Vec2::from_angle(rotation);
-    let to = m.apply_vec(dir).normalized();
-    (to, to.dot(dir) < -1e-9)
+    // As long as the reference scales it, which can be next to nothing: only its direction is read.
+    let to = m.apply_vec(dir);
+    (to, to.dot(dir) < -1e-9 * to.len())
 }
 
 fn text(was: &Text, now: &mut Text, m: &Mat3) {

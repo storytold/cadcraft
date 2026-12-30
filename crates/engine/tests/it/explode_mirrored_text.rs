@@ -149,6 +149,56 @@ fn an_unevenly_mirrored_slanted_mtext_runs_along_the_blocks_line() {
     }
 }
 
+/// The direction text runs in after EXPLODE does not depend on how small the reference is.
+#[test]
+fn a_tiny_mirrored_reference_turns_text_as_a_full_size_one_does() {
+    let turns = |scale: (f64, f64), rotation: f64, turn: f64| {
+        let mut s = Session::new();
+        let inner = Insert {
+            attribs: vec![Attrib { text: text(HAlign::Left, VAlign::Baseline, rotation), ..attrib("A", false, false) }],
+            ..reference("INNER", (1.0, 1.0), 0.0)
+        };
+        let mut many = attrib("B", false, true);
+        many.multiline.as_mut().unwrap().mtext.rotation = rotation;
+        block(&mut s, "INNER", vec![]);
+        block(
+            &mut s,
+            "B",
+            vec![
+                EntityKind::Text(text(HAlign::Left, VAlign::Baseline, rotation)),
+                EntityKind::MText(mtext(1, rotation)),
+                EntityKind::AttDef(many),
+                EntityKind::Insert(inner),
+            ],
+        );
+        let (_, pieces) = explode(&mut s, reference("B", scale, turn), "explode");
+        let [EntityKind::Text(t), EntityKind::MText(m), EntityKind::AttDef(a), EntityKind::Insert(i)] = &pieces[..] else { panic!("{pieces:?}") };
+        let text_turn = |t: &Text| (Vec2::from_angle(t.rotation), t.backwards, t.upside_down);
+        let mtext_turn = |m: &MText| (Vec2::from_angle(m.rotation), m.attach);
+        (text_turn(t), mtext_turn(m), mtext_turn(&a.multiline.as_ref().unwrap().mtext), text_turn(&i.attribs[0].text))
+    };
+    for (x, y) in [(-1.0, 1.0), (1.0, -1.0)] {
+        // Across the mirror line and along it, the latter exactly 90 degrees from the former.
+        for rotation in [0.0, 0.4, std::f64::consts::FRAC_PI_2, 3.6] {
+            let full = turns((x, y), rotation, 0.0);
+            let tiny = turns((x * 1e-10, y * 1e-10), rotation, 0.0);
+            let same = |a: Vec2, b: Vec2| a.dist(b) < 1e-9;
+            assert!(same(full.0.0, tiny.0.0) && same(full.1.0, tiny.1.0), "{rotation}: {full:?} {tiny:?}");
+            assert!(same(full.2.0, tiny.2.0) && same(full.3.0, tiny.3.0), "{rotation}: {full:?} {tiny:?}");
+            assert_eq!(
+                (full.0.1, full.0.2, full.1.1, full.2.1, full.3.1, full.3.2),
+                (tiny.0.1, tiny.0.2, tiny.1.1, tiny.2.1, tiny.3.1, tiny.3.2),
+                "{rotation}"
+            );
+        }
+    }
+    // A line the mirror turns exactly 90 degrees is not turned round: it takes Upside down.
+    for scale in [1.0, 1e-10] {
+        let text = turns((-scale, scale), 0.0, std::f64::consts::FRAC_PI_2).0;
+        assert!(!text.1 && text.2, "{scale}: {text:?}");
+    }
+}
+
 #[test]
 fn a_reference_that_is_not_mirrored_explodes_as_before() {
     for scale in [(1.0, 1.0), (-1.0, -1.0)] {
