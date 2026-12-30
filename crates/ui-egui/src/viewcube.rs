@@ -11,7 +11,7 @@
 //! drawing's named UCSs.
 
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Props as _, Show, ShowContainer, Trigger};
+use craft::ui::contract::{Bind, Props as _, Show, ShowContainer, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuItem};
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, pos2, vec2};
@@ -250,17 +250,36 @@ fn ucs_label(app: &CadApp) -> String {
     }
 }
 
-/// Make the UCS icon clickable: hovering highlights it, a click (either button) opens the
-/// coordinate-system menu.
+/// State for the UCS icon's coordinate-system menu, opened on left-click, secondary click
+/// (never a right-button drag ending over an arm), or keyboard request.
+#[derive(Clone, Copy, Default)]
+struct UcsIconMenuState {
+    shown: bool,
+    epoch: u64,
+    at_pointer: bool,
+    last_frame: u64,
+}
+
+/// Make the UCS icon clickable: hovering highlights it, a click (either button) or keyboard
+/// activation opens the coordinate-system menu.
 pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconPlace) {
     let t = Tokens::get();
     // The arms' boxes, but only a pointer near an arm takes clicks (a turned arm's box is mostly
     // drawing). The widget stays every frame so its menu, once open, keeps its anchor.
+    let rx_id = ui.scope_id().with("ucs_x");
+    let ry_id = ui.scope_id().with("ucs_y");
     let near = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| place.hit(p));
-    let sense = if near { Sense::click_and_drag() } else { Sense::hover() };
+    let had_focus = ui.ctx().memory(|m| m.has_focus(rx_id) || m.has_focus(ry_id));
+    let sense = if near {
+        Sense::click_and_drag()
+    } else if had_focus {
+        Sense::focusable_noninteractive()
+    } else {
+        Sense::hover()
+    };
     let [x, y] = place.arms().map(|[a, b]| Rect::from_two_pos(a, b).expand(HIT));
-    let rx = ui.interact(x, ui.scope_id().with("ucs_x"), sense);
-    let ry = ui.interact(y, ui.scope_id().with("ucs_y"), sense);
+    let rx = ui.interact(x, rx_id, sense);
+    let ry = ui.interact(y, ry_id, sense);
     let mut resp = rx | ry;
     if near {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("UCS icon: {}", ucs_label(app)));
@@ -272,18 +291,78 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
         p.line_segment([o, o + place.x * ARM], st);
         p.line_segment([o, o + place.y * ARM], st);
     }
-    // The arms bound a rectangle of drawing as well. Only a hit on an arm opens the menu.
-    let trigger = if near { Trigger::Press } else { Trigger::Manual };
-    ucs_menu(app, ui, Menu::new("Coordinate system").id_salt("ucs_icon").opened_by(&resp, trigger).anchor(Anchor::Pointer));
+    let ctx = ui.ctx().clone();
+    if resp.enabled() {
+        craft::ui::contract::overlay::offer_context_menu(&ctx, resp.id);
+        ctx.accesskit_node_builder(resp.id, |node| node.add_action(egui::accesskit::Action::ShowContextMenu));
+    }
+    let state_id = ui.scope_id().with("ucs_icon_menu_state");
+    let frame = ctx.cumulative_frame_nr();
+    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx);
+    let mut state = ui.data(|d| d.get_temp::<UcsIconMenuState>(state_id)).unwrap_or_default();
+    if state.shown && state.last_frame.saturating_add(1) < frame {
+        state.shown = false;
+    }
+    if real {
+        // The arms bound a rectangle of drawing as well: pointer clicks count only on an arm, and
+        // the right button requires a genuine secondary click rather than a drag ending there.
+        let by_left = near && resp.clicked() && resp.interact_pointer_pos().is_some();
+        let by_right = near && resp.secondary_clicked();
+        let by_key_click = resp.clicked() && resp.interact_pointer_pos().is_none();
+        let by_key_activate = resp.has_focus()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+        let by_intent = {
+            let mut intents = craft::ui::runtime::keys::intents_of(&ctx, Some(resp.id), false);
+            let taken = intents.take(craft::ui::runtime::keys::Intent::ContextMenu);
+            if taken {
+                craft::ui::runtime::keys::settle(&ctx, Some(resp.id), &intents);
+            }
+            taken
+        };
+        let by_egui_context = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        let by_accesskit_context = ui.input(|i| i.has_accesskit_action_request(resp.id, egui::accesskit::Action::ShowContextMenu));
+        let by_key = by_key_click || by_key_activate || by_intent || by_egui_context || by_accesskit_context;
+        if by_right {
+            state.shown = true;
+            state.epoch = state.epoch.wrapping_add(1);
+            state.at_pointer = true;
+        } else if by_left || by_key {
+            state.shown = !state.shown;
+            if state.shown {
+                state.epoch = state.epoch.wrapping_add(1);
+                state.at_pointer = by_left;
+            }
+        }
+        state.last_frame = frame;
+    }
+    if state.shown {
+        let mut shown = state.shown;
+        let menu_id = egui::Id::unique((state_id, state.epoch));
+        let anchor = if state.at_pointer { Anchor::Pointer } else { Anchor::Response };
+        let closed = ucs_menu(
+            app,
+            ui,
+            Menu::new("Coordinate system").id(menu_id).opened_by(&resp, Trigger::Manual).anchor(anchor).open(Bind::bound(&mut shown)),
+        );
+        if closed.is_some() {
+            shown = false;
+        }
+        if real {
+            state.shown = shown;
+            ui.data_mut(|d| d.insert_temp(state_id, state));
+        }
+    } else if real {
+        ui.data_mut(|d| d.insert_temp(state_id, state));
+    }
 }
 
 /// The coordinate-system menu: World, the drawing's named UCSs (picking one makes it current,
 /// through the UCS command) and the icon switch.
-fn ucs_menu(app: &mut CadApp, ui: &mut egui::Ui, popup: Menu<'_>) {
+fn ucs_menu(app: &mut CadApp, ui: &mut egui::Ui, popup: Menu<'_>) -> Option<craft::ui::runtime::overlay::CloseReason> {
     let (u, current) = app.session.ucs_named();
     let names: Vec<String> = app.session.doc().map(|d| d.ucss.iter().map(|u| u.name.clone()).collect()).unwrap_or_default();
     let mut action: Option<(&str, serde_json::Value)> = None;
-    popup.show(ui, |ui, _| {
+    let out = popup.show(ui, |ui, _| {
         if MenuItem::new("World (WCS)").radio_mark(u.is_world() && current.is_empty()).show(ui).ran {
             action = Some(("ucs.world", json!({})));
         }
@@ -303,6 +382,7 @@ fn ucs_menu(app: &mut CadApp, ui: &mut egui::Ui, popup: Menu<'_>) {
     if let Some((id, params)) = action {
         menu_action(app, id, params);
     }
+    out.output.closed
 }
 
 /// Run a coordinate-system menu pick. A failure is already in the command history:
@@ -505,5 +585,101 @@ mod tests {
         click(&mut app, &ctx, l.pill.center(), egui::PointerButton::Primary);
         assert!(menu_shown(&ctx), "WCS menu");
         assert!(app.session.pending_window.is_none());
+    }
+
+    #[test]
+    fn ucs_icon_ignores_right_drag_and_opens_on_clicks_and_keyboard() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = CadApp::new(Session::empty(), crate::Services::default());
+        app.ui.in_window_menu = true;
+        app.start("ui.sample");
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(5);
+
+        let xf = h.state().canvas.xf.expect("laid out");
+        let c = canvas(h.state());
+        let place = IconPlace::of(h.state(), c, xf.twist, |p| xf.to_screen(p));
+        let arm = place.origin + place.x * 40.0;
+        let drawing = c.center() + vec2(120.0, -120.0);
+        assert!(!place.hit(drawing), "start is in the drawing, away from the icon");
+        let m = egui::Modifiers::NONE;
+        let ucs_menu_open = |h: &Harness<'_, CadApp>| h.query_by_role_and_label(Role::MenuItem, "Hide UCS Icon").is_some();
+
+        // Right-button drag starting in the drawing and ending on an arm must not open the menu.
+        h.event(egui::Event::PointerMoved(drawing));
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton { pos: drawing, button: egui::PointerButton::Secondary, pressed: true, modifiers: m });
+        h.run_steps(2);
+        h.event(egui::Event::PointerMoved(arm));
+        h.run_steps(2);
+        h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Secondary, pressed: false, modifiers: m });
+        h.run_steps(3);
+        assert!(!ucs_menu_open(&h), "right-button drag ending on UCS icon must not open its menu");
+
+        // A genuine right-click on an arm still opens the menu.
+        h.event(egui::Event::PointerMoved(arm));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Secondary, pressed, modifiers: m });
+            h.run_steps(2);
+        }
+        assert!(ucs_menu_open(&h), "right-click on UCS icon opens its menu");
+
+        // Close with Escape, then left-click still opens the menu.
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!ucs_menu_open(&h), "Escape closes UCS icon menu");
+
+        h.event(egui::Event::PointerMoved(arm));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Primary, pressed, modifiers: m });
+            h.run_steps(2);
+        }
+        assert!(ucs_menu_open(&h), "left-click on UCS icon opens its menu");
+
+        // Close with Escape (leaving focus on the UCS icon), then keyboard Enter opens it again.
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!ucs_menu_open(&h), "Escape closes left-clicked UCS icon menu");
+
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(ucs_menu_open(&h), "keyboard Enter on focused UCS icon opens its menu");
+
+        // Close with Escape and verify Shift+F10 opens it too.
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!ucs_menu_open(&h), "Escape closes Enter-opened UCS icon menu");
+
+        let ctx = h.ctx.clone();
+        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::Key {
+                key: egui::Key::F10,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            });
+        }
+        h.input_mut().events.push(egui::Event::ModifiersChanged(m));
+        for _ in 0..3 {
+            let mut raw = std::mem::take(h.input_mut());
+            h.state_mut().raw_input_hook(&ctx, &mut raw);
+            h.state_mut().before_input(&ctx);
+            *h.input_mut() = raw;
+            h.run_steps(1);
+        }
+        assert!(ucs_menu_open(&h), "Shift+F10 on focused UCS icon opens its menu");
     }
 }
