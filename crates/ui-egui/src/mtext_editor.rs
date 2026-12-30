@@ -328,7 +328,7 @@ enum FontListAction {
 }
 
 struct FontRows<'a> {
-    items: &'a [(String, String)],
+    items: &'a [(&'a str, &'a str)],
     filtered: &'a [usize],
 }
 
@@ -346,7 +346,7 @@ impl craft::behavior::DisplayOrder<usize> for FontRows<'_> {
     }
 
     fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
-        self.items.get(self.filtered[at]).map(|(_, label)| std::borrow::Cow::Borrowed(label.as_str()))
+        self.items.get(self.filtered[at]).map(|(_, label)| std::borrow::Cow::Borrowed(*label))
     }
 }
 
@@ -354,7 +354,7 @@ impl craft::behavior::ItemSource<usize> for FontRows<'_> {}
 
 /// Ranks font entries against `query`, listing names that start with or contain the whole typed
 /// text (case-insensitively) ahead of multi-word matches.
-fn filter_fonts(items: &[(String, String)], query: &str) -> Vec<usize> {
+fn filter_fonts(items: &[(&str, &str)], query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return (0..items.len()).collect();
@@ -397,6 +397,7 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> FontListActio
     use craft::ui::list::{List, ListRow};
     use craft::ui::popover::PopupList;
     use craft::ui::runtime::focus::{self, FocusTarget};
+    use craft::ui::runtime::keys::{Intent, intents_of, settle};
     use craft::ui::text::TextField;
 
     let families = mtext_font_families(ui.ctx());
@@ -404,22 +405,6 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> FontListActio
     let matched = families.iter().position(|f| f.eq_ignore_ascii_case(raw));
     let shown =
         if matched.is_some() || cadcraft_fonts::ttf::available(raw) { raw.to_string() } else { crate::tf!("{font} (not installed)", font = raw) };
-    let mut items: Vec<(String, String)> = Vec::with_capacity(families.len() + usize::from(matched.is_none() && !raw.is_empty()));
-    let current_idx = match matched {
-        Some(idx) => {
-            items.extend(families.iter().map(|f| (f.clone(), f.clone())));
-            Some(idx)
-        }
-        None if !raw.is_empty() => {
-            items.push((raw.to_string(), shown.clone()));
-            items.extend(families.iter().map(|f| (f.clone(), f.clone())));
-            Some(0)
-        }
-        None => {
-            items.extend(families.iter().map(|f| (f.clone(), f.clone())));
-            None
-        }
-    };
     let state_id = ui.scope_id().with("mtext_font_picker");
     let frame = ui.ctx().cumulative_frame_nr();
     let mut state = ui.data(|d| d.get_temp::<FontPickerState>(state_id)).unwrap_or_default();
@@ -429,21 +414,29 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> FontListActio
     let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
     let mut action = FontListAction::None;
 
-    let opener = Button::new(crate::tl!("Font"))
+    let mut button = Button::new(crate::tl!("Font"))
         .id_salt("mtext_font")
         .painted(shown.clone())
+        .tooltip(shown.clone())
         .frame(ButtonFrame::Dropdown)
         .trailing_icon(DisclosureGlyph::dropdown())
         .popup(PopupKind::Listbox)
-        .expanded(state.open)
-        .show(ui);
+        .expanded(state.open);
+    let height = button.measure_in(ui, craft::behavior::Proposal::Ideal).y;
+    let (_, rect) = ui.allocate_space(vec2(120.0, height));
+    let opener = button.show_at(ui, rect);
     ui.ctx().accesskit_node_builder(opener.response.id, |node| {
         node.set_role(egui::accesskit::Role::ComboBox);
         node.set_value(shown.clone());
     });
 
     if real {
-        let alt_down = !state.open && opener.response.has_focus() && ui.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowDown));
+        let id = Some(opener.response.id);
+        let mut intents = intents_of(ui.ctx(), id, false);
+        let alt_down = !state.open && intents.take(Intent::Open);
+        if alt_down {
+            settle(ui.ctx(), id, &intents);
+        }
         if opener.clicked() || alt_down {
             if state.open {
                 state.reset();
@@ -479,7 +472,7 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> FontListActio
                 .sizing(Sizing::FillWidth)
                 .show(ui);
             if real {
-                if search.response.has_focus() {
+                if focus::is_focused(ui.ctx(), search.response.id) {
                     state.focused_search = true;
                 } else if !state.focused_search && !state.just_opened {
                     focus::request(ui.ctx(), FocusTarget::Id(search.response.id));
@@ -492,6 +485,13 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> FontListActio
                     state.navigated = false;
                 }
             }
+            let missing = matched.is_none() && !raw.is_empty();
+            let mut items = Vec::with_capacity(families.len() + usize::from(missing));
+            if missing {
+                items.push((raw, shown.as_str()));
+            }
+            items.extend(families.iter().map(|family| (family.as_str(), family.as_str())));
+            let current_idx = matched.or(missing.then_some(0));
             let filtered = filter_fonts(&items, &state.query);
             let searching = !state.query.trim().is_empty();
             let source = FontRows { items: &items, filtered: &filtered };
@@ -510,7 +510,7 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> FontListActio
             }
             let out = list.show_items(ui, &source, &mut |key, _| {
                 let (_, label) = &items[*key];
-                ListRow::new(label.clone()).option().check(current_idx == Some(*key))
+                ListRow::new((*label).to_owned()).option().check(current_idx == Some(*key))
             });
             if real {
                 let arrow_pressed = ui.input(|i| {
@@ -539,7 +539,7 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> FontListActio
                     close_popup = true;
                     if by_click || searching || state.navigated {
                         if let Some((family, _)) = items.get(key) {
-                            action = FontListAction::Picked(family.clone());
+                            action = FontListAction::Picked((*family).to_owned());
                         }
                     } else {
                         action = FontListAction::Closed;
@@ -1194,6 +1194,33 @@ mod tests {
         let button = harness.get_by_label("Diameter");
         assert_eq!(button.accesskit_node().role(), Role::Button);
         assert!(harness.unnamed_widgets().is_empty(), "unnamed controls: {:?}", harness.unnamed_widgets());
+    }
+
+    #[test]
+    fn font_button_keeps_its_width_and_alt_down_opens_search() {
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(600.0, 450.0)).build_ui_state(
+            |ui, family: &mut String| {
+                ui.horizontal(|ui| font_list(ui, Some(family.as_str()), "Arial"));
+            },
+            String::from("Arial"),
+        );
+        h.run_steps(3);
+        let width = h.get_by_role_and_label(Role::ComboBox, "Font").rect().width();
+        *h.state_mut() = "A family name much longer than the available space".into();
+        h.run_steps(2);
+        let opener = h.get_by_role_and_label(Role::ComboBox, "Font");
+        assert_eq!(opener.rect().width(), width);
+        assert_eq!(width, 120.0);
+        opener.focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+        h.run_steps(5);
+        assert!(h.get_by_label("Search fonts").rect().is_positive());
+        let search_focus = h.ctx.memory(|m| m.focused());
+        assert!(search_focus.is_some());
+        h.key_press(egui::Key::Tab);
+        h.run_steps(4);
+        assert_ne!(h.ctx.memory(|m| m.focused()), search_focus);
     }
 
     /// The height DragValue has no visible caption, so its AccessKit label must be set explicitly.

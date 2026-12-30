@@ -438,6 +438,40 @@ fn ok_with_a_refusal_blocks_until_the_field_loses_focus() {
 }
 
 #[test]
+fn leaving_a_refused_polar_angle_allows_ok_without_another_edit() {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let (app, _) = ready(ArrayLiveKind::Polar);
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::SpinButton, "Fill angle").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    for digit in ["4", "0", "0"] {
+        h.event(egui::Event::Text(digit.into()));
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().session.array_live().unwrap().fill, 40.0);
+    assert!(h.state().array_dlg.as_ref().unwrap().error.is_some());
+    h.get_by_role_and_label(Role::SpinButton, "Rows").focus();
+    h.run_steps(2);
+    assert!(h.state().array_dlg.as_ref().unwrap().error.is_none());
+    assert_eq!(h.state().session.array_live().unwrap().fill, 40.0);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(3);
+    assert!(h.state().array_dlg.is_none());
+    assert!(h.state().session.array_live().is_none());
+}
+
+#[test]
 fn ok_commits_once_a_successful_edit_clears_the_error() {
     let (mut app, _) = ready(ArrayLiveKind::Rectangular);
     let mut bad = app.session.array_live().unwrap();

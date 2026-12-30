@@ -141,7 +141,7 @@ enum Action {
 }
 
 /// The live array stores whole counts. Opening a drawing must leave them unchanged.
-fn count_field(ui: &mut egui::Ui, name: &'static str, v: &mut u32) -> egui::Response {
+fn count_field(ui: &mut egui::Ui, name: &'static str, v: &mut u32, label: egui::Id) -> (bool, bool) {
     let edit = NumberField::named(name, Bind::given(f64::from(*v)))
         .range(1.0..=1_000_000.0)
         .whole_only(true)
@@ -150,14 +150,14 @@ fn count_field(ui: &mut egui::Ui, name: &'static str, v: &mut u32) -> egui::Resp
         .show(ui)
         .edit;
     let mut value = f64::from(*v);
-    let response = live_number(edit, &mut value);
+    let response = live_number(edit, &mut value, label);
     *v = value as u32;
     response
 }
 
 /// Array geometry updates while the user types. Craft's changed flag covers a
 /// commit, while a valid partial edit can already carry the next preview value.
-fn live_number(edit: craft::ui::contract::EditResponse<f64>, value: &mut f64) -> egui::Response {
+fn live_number(edit: craft::ui::contract::EditResponse<f64>, value: &mut f64, label: egui::Id) -> (bool, bool) {
     let next = edit.events.landed().copied();
     let mut response = edit.response;
     if let Some(next) = next
@@ -166,7 +166,7 @@ fn live_number(edit: craft::ui::contract::EditResponse<f64>, value: &mut f64) ->
         *value = next;
         response.mark_changed();
     }
-    response
+    (response.labelled_by(label).changed(), edit.text_lost_focus)
 }
 
 /// The fields both kinds have; the counts come back through the caller's locals.
@@ -175,14 +175,14 @@ fn common_fields(ui: &mut egui::Ui, rows: &mut u32, levels: &mut u32, live: &mut
     let mut lost_focus = false;
     Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("array_common").show(ui, |ui, _| {
         let label = Text::new(crate::tl!("Rows")).show(ui);
-        let r = count_field(ui, crate::tl!("Rows"), rows).labelled_by(label.id);
-        changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = count_field(ui, crate::tl!("Rows"), rows, label.id);
+        changed |= edited;
+        lost_focus |= blurred;
 
         let label = Text::new(crate::tl!("Levels")).show(ui);
-        let r = count_field(ui, crate::tl!("Levels"), levels).labelled_by(label.id);
-        changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = count_field(ui, crate::tl!("Levels"), levels, label.id);
+        changed |= edited;
+        lost_focus |= blurred;
 
         let label = Text::new(crate::tl!("Row spacing")).show(ui);
         let edit = NumberField::named(crate::tl!("Row spacing"), Bind::given(live.row_spacing))
@@ -191,9 +191,9 @@ fn common_fields(ui: &mut egui::Ui, rows: &mut u32, levels: &mut u32, live: &mut
             .step(0.1)
             .show(ui)
             .edit;
-        let r = live_number(edit, &mut live.row_spacing).labelled_by(label.id);
-        changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = live_number(edit, &mut live.row_spacing, label.id);
+        changed |= edited;
+        lost_focus |= blurred;
 
         let label = Text::new(crate::tl!("Level spacing")).show(ui);
         let edit = NumberField::named(crate::tl!("Level spacing"), Bind::given(live.level_spacing))
@@ -202,9 +202,9 @@ fn common_fields(ui: &mut egui::Ui, rows: &mut u32, levels: &mut u32, live: &mut
             .step(0.1)
             .show(ui)
             .edit;
-        let r = live_number(edit, &mut live.level_spacing).labelled_by(label.id);
-        changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = live_number(edit, &mut live.level_spacing, label.id);
+        changed |= edited;
+        lost_focus |= blurred;
 
         let label = Text::new(crate::tl!("Row elevation")).show(ui);
         let edit = NumberField::named(crate::tl!("Row elevation"), Bind::given(live.row_elevation))
@@ -213,9 +213,9 @@ fn common_fields(ui: &mut egui::Ui, rows: &mut u32, levels: &mut u32, live: &mut
             .step(0.1)
             .show(ui)
             .edit;
-        let r = live_number(edit, &mut live.row_elevation).labelled_by(label.id);
-        changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = live_number(edit, &mut live.row_elevation, label.id);
+        changed |= edited;
+        lost_focus |= blurred;
     });
     if associative {
         let r = Checkbox::new(Bind::bound(&mut live.associative)).label(crate::tl!("Associative")).show(ui).response;
@@ -231,9 +231,9 @@ fn rect_fields(ui: &mut egui::Ui, cols: &mut u32, live: &mut ArrayLive) -> (bool
     let mut lost_focus = false;
     Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("array_rect").show(ui, |ui, _| {
         let label = Text::new(crate::tl!("Columns")).show(ui);
-        let r = count_field(ui, crate::tl!("Columns"), cols).labelled_by(label.id);
-        changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = count_field(ui, crate::tl!("Columns"), cols, label.id);
+        changed |= edited;
+        lost_focus |= blurred;
 
         let label = Text::new(crate::tl!("Column spacing")).show(ui);
         let edit = NumberField::named(crate::tl!("Column spacing"), Bind::given(live.col_spacing))
@@ -242,9 +242,9 @@ fn rect_fields(ui: &mut egui::Ui, cols: &mut u32, live: &mut ArrayLive) -> (bool
             .step(0.1)
             .show(ui)
             .edit;
-        let r = live_number(edit, &mut live.col_spacing).labelled_by(label.id);
-        changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = live_number(edit, &mut live.col_spacing, label.id);
+        changed |= edited;
+        lost_focus |= blurred;
     });
     (changed, lost_focus)
 }
@@ -257,17 +257,17 @@ fn polar_fields(ui: &mut egui::Ui, center: &mut Vec2, items: &mut u32, live: &mu
     Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("array_polar").show(ui, |ui, _| {
         let label = Text::new(crate::tl!("Center X")).show(ui);
         let edit = NumberField::named(crate::tl!("Center X"), Bind::given(center.x)).step_keeps_decimals().max_decimals(9).step(0.1).show(ui).edit;
-        let r = live_number(edit, &mut center.x).labelled_by(label.id);
-        changed |= r.changed();
-        center_changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = live_number(edit, &mut center.x, label.id);
+        changed |= edited;
+        center_changed |= edited;
+        lost_focus |= blurred;
 
         let label = Text::new(crate::tl!("Center Y")).show(ui);
         let edit = NumberField::named(crate::tl!("Center Y"), Bind::given(center.y)).step_keeps_decimals().max_decimals(9).step(0.1).show(ui).edit;
-        let r = live_number(edit, &mut center.y).labelled_by(label.id);
-        changed |= r.changed();
-        center_changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = live_number(edit, &mut center.y, label.id);
+        changed |= edited;
+        center_changed |= edited;
+        lost_focus |= blurred;
 
         if pick {
             Text::new("").show(ui);
@@ -278,9 +278,9 @@ fn polar_fields(ui: &mut egui::Ui, center: &mut Vec2, items: &mut u32, live: &mu
             }
         }
         let label = Text::new(crate::tl!("Items")).show(ui);
-        let r = count_field(ui, crate::tl!("Items"), items).labelled_by(label.id);
-        changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = count_field(ui, crate::tl!("Items"), items, label.id);
+        changed |= edited;
+        lost_focus |= blurred;
 
         let mut between = live.between.unwrap_or(0.0);
         let label = Text::new(crate::tl!("Angle between")).show(ui);
@@ -291,18 +291,18 @@ fn polar_fields(ui: &mut egui::Ui, center: &mut Vec2, items: &mut u32, live: &mu
             .unit("°")
             .show(ui)
             .edit;
-        let r = live_number(edit, &mut between).labelled_by(label.id);
-        if r.changed() {
+        let (edited, blurred) = live_number(edit, &mut between, label.id);
+        if edited {
             live.between = Some(between);
             changed = true;
         }
-        lost_focus |= r.lost_focus();
+        lost_focus |= blurred;
 
         let label = Text::new(crate::tl!("Fill angle")).show(ui);
         let edit = NumberField::named(crate::tl!("Fill angle"), Bind::given(live.fill)).step_keeps_decimals().max_decimals(9).unit("°").show(ui).edit;
-        let r = live_number(edit, &mut live.fill).labelled_by(label.id);
-        changed |= r.changed();
-        lost_focus |= r.lost_focus();
+        let (edited, blurred) = live_number(edit, &mut live.fill, label.id);
+        changed |= edited;
+        lost_focus |= blurred;
 
         Text::new("").show(ui);
         let r = Checkbox::new(Bind::bound(&mut live.rotate)).label(crate::tl!("Rotate items")).show(ui).response;
@@ -334,9 +334,11 @@ fn apply_live(app: &mut CadApp, edited: &ArrayLive, changed: bool) {
         }
         Err(e) => {
             if let Some(s) = app.array_dlg.as_mut() {
-                s.error = Some(e.to_string());
+                let error = e.to_string();
+                // Leaving the field can submit the same refused value again.
+                s.error_seen &= s.error.as_ref() == Some(&error);
+                s.error = Some(error);
                 s.error_new = true;
-                s.error_seen = false;
             }
         }
     }
@@ -452,6 +454,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if changed {
         ctx.request_repaint();
     }
+    if let Some(s) = app.array_dlg.as_mut() {
+        s.end_frame(lost_focus);
+    }
     match action {
         Action::Ok => {
             if ok(app) {
@@ -480,10 +485,6 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             app.array_dlg = None;
         }
         Action::None => {}
-    }
-    // End-of-frame error lifecycle: a blur clears an error the user has already seen.
-    if let Some(s) = app.array_dlg.as_mut() {
-        s.end_frame(lost_focus);
     }
 }
 
