@@ -253,11 +253,10 @@ fn drawing_now(app: &CadApp) -> Option<DrawingNow> {
 fn num_row(ui: &mut egui::Ui, label: &str, id: egui::Id, v: f64, set: &mut Option<(String, Value)>, key: &str) {
     let label = Text::new(crate::i18n::t(label).to_string()).shade(Shade::Muted).show(ui);
     let s = format!("{v:.4}");
-    if let Some(n) = crate::parametric::expr_field(ui, id, &s, Some(label.id)) {
-        crate::framework::release_focus_if_focused(ui.ctx(), id.with("te"));
-        if let Some(f) = cadcraft_engine::units::parse_distance(&n).or_else(|| n.parse::<f64>().ok()).filter(|f| f.is_finite()) {
-            *set = Some((key.to_string(), json!(f)));
-        }
+    if let Some(n) = crate::parametric::quick_expr_field(ui, id, &s, Some(label.id))
+        && let Some(f) = cadcraft_engine::units::parse_distance(&n).or_else(|| n.parse::<f64>().ok()).filter(|f| f.is_finite())
+    {
+        *set = Some((key.to_string(), json!(f)));
     }
     ui.end_row();
 }
@@ -428,12 +427,10 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     Some(EntityKind::Text(tx)) => {
                         let label = Text::new(crate::tl!("Contents")).shade(Shade::Muted).show(ui);
                         // Blank, the text would be left in the drawing with nothing to see or pick.
-                        let txt_id = id("txt");
-                        if let Some(v) = crate::parametric::text_commit(ui, txt_id, &tx.value, Some(label.id)) {
-                            crate::framework::release_focus_if_focused(ui.ctx(), txt_id.with("te"));
-                            if !v.trim().is_empty() {
-                                set = Some(("text".into(), json!(v)));
-                            }
+                        if let Some(v) = crate::parametric::text_commit(ui, id("txt"), &tx.value, Some(label.id))
+                            && !v.trim().is_empty()
+                        {
+                            set = Some(("text".into(), json!(v)));
                         }
                         ui.end_row();
                         num_row(ui, "Height", id("h"), tx.height, &mut set, "height");
@@ -441,12 +438,10 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     }
                     Some(EntityKind::MText(tx)) => {
                         let label = Text::new(crate::tl!("Contents")).shade(Shade::Muted).show(ui);
-                        let mtxt_id = id("mtxt");
-                        if let Some(v) = crate::parametric::text_commit(ui, mtxt_id, &tx.contents, Some(label.id)) {
-                            crate::framework::release_focus_if_focused(ui.ctx(), mtxt_id.with("te"));
-                            if !v.trim().is_empty() {
-                                set = Some(("text".into(), json!(v)));
-                            }
+                        if let Some(v) = crate::parametric::text_commit(ui, id("mtxt"), &tx.contents, Some(label.id))
+                            && !v.trim().is_empty()
+                        {
+                            set = Some(("text".into(), json!(v)));
                         }
                         ui.end_row();
                         num_row(ui, "Text height", id("h"), tx.height, &mut set, "height");
@@ -459,9 +454,7 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     Some(EntityKind::Dimension(dm)) => {
                         let label = Text::new(crate::tl!("Text override")).shade(Shade::Muted).show(ui);
                         // Emptied, the dimension shows its measurement again.
-                        let dt_id = id("dt");
-                        if let Some(v) = crate::parametric::text_commit(ui, dt_id, &dm.text, Some(label.id)) {
-                            crate::framework::release_focus_if_focused(ui.ctx(), dt_id.with("te"));
+                        if let Some(v) = crate::parametric::text_commit(ui, id("dt"), &dm.text, Some(label.id)) {
                             set = Some(("textOverride".into(), json!(v)));
                         }
                         ui.end_row();

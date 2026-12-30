@@ -906,9 +906,24 @@ fn named_expression(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, la
     edit_field(ui, id, value, name, label).events.committed().map(|text| text.trim()).filter(|text| *text != value).map(str::to_owned)
 }
 
-/// Quick Properties preserves spaces in drawing text and allows an empty dimension override.
+/// Quick Properties expression field: commits non-empty changed text and returns focus to the
+/// drawing on every Enter, including unchanged or emptied input.
+pub(crate) fn quick_expr_field(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
+    let resp = edit_field(ui, id, value, crate::tl!("Value"), label);
+    if resp.submitted {
+        crate::framework::return_focus_to_drawing(ui.ctx());
+    }
+    resp.events.committed().map(|text| text.trim()).filter(|text| !text.is_empty() && *text != value).map(str::to_owned)
+}
+
+/// Quick Properties preserves spaces in drawing text and allows an empty dimension override,
+/// returning focus to the drawing on every Enter.
 pub(crate) fn text_commit(ui: &mut egui::Ui, id: egui::Id, value: &str, label: Option<egui::Id>) -> Option<String> {
-    edit_field(ui, id, value, crate::tl!("Value"), label).events.committed().filter(|text| *text != value).cloned()
+    let resp = edit_field(ui, id, value, crate::tl!("Value"), label);
+    if resp.submitted {
+        crate::framework::return_focus_to_drawing(ui.ctx());
+    }
+    resp.events.committed().filter(|text| *text != value).cloned()
 }
 
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: &str, name: &str, label: Option<egui::Id>) -> craft::ui::contract::EditResponse<String> {

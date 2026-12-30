@@ -290,3 +290,60 @@ fn layer_and_linetype_down_then_escape_leave_mixed_drawing_unchanged() {
     let layers: Vec<String> = state.doc.model.iter().map(|e| e.common.layer.clone()).collect();
     assert_eq!(layers, vec!["0".to_string(), "Walls".to_string()]);
 }
+
+#[test]
+fn enter_in_quick_properties_returns_focus_even_when_unchanged_or_emptied() {
+    // 1. Unchanged and emptied numeric field (Radius).
+    let (mut h, circle, _) = circle_and_line();
+    h.get_by_role_and_label(Role::TextInput, "Radius").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Radius").is_focused());
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(radius(&h, &circle), 2.0);
+    h.event(Event::Text("LINE".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "unchanged Radius Enter returns focus to drawing");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // Emptied Radius field: Enter returns focus to drawing without mutating the circle.
+    select(&mut h, &[&circle]);
+    h.get_by_role_and_label(Role::TextInput, "Radius").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(radius(&h, &circle), 2.0);
+    h.event(Event::Text("CIRCLE".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("circle"), "emptied Radius Enter returns focus to drawing");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // 2. Unchanged text field (Contents of a Text object).
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.in_window_menu = false;
+    app.ui.start_tab = false;
+    app.ui.show_palettes = false;
+    app.run("qpmode", json!({ "on": true })).unwrap();
+    let t = app.run("text", json!({ "at": [0, 0], "text": "Label", "height": 1 })).unwrap()["handle"].as_str().unwrap().to_string();
+    app.run("select", json!({ "handles": [t] })).unwrap();
+    let mut h = window(app);
+    h.get_by_role_and_label(Role::TextInput, "Contents").focus();
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(texts(h.state()), [(t, "Label".to_string())]);
+    h.event(Event::Text("LINE".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "unchanged Contents Enter returns focus to drawing");
+}
