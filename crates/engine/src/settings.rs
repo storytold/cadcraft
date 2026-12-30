@@ -35,6 +35,9 @@ pub struct Settings {
     /// QNEWTEMPLATE: the template file NEW and QNEW start from when no template is named
     /// ("" = none, a blank drawing). A profile setting: it is kept across restarts.
     pub qnewtemplate: String,
+    /// TEMPLATEPATH: the folder whose templates are listed ("" = `templates` in the settings
+    /// folder). A profile setting.
+    pub templatepath: String,
     /// DIMLAYER: the layer new dimensions go on ("" = the current layer). A profile setting; a
     /// layer the drawing lacks is made when the first dimension needs it.
     pub dimlayer: String,
@@ -195,6 +198,7 @@ impl Default for Settings {
             zoom_on_open: false,
             measureinit: false,
             qnewtemplate: String::new(),
+            templatepath: String::new(),
             dimlayer: String::new(),
             view_layer_snapshot: true,
             layer_state_mask: cadcraft_doc::LayerState::ALL,

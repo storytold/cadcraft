@@ -64,6 +64,8 @@ pub const FILES: &[&str] = &[
     "share",
     "stylesmanager",
     "tableexport",
+    "template.default",
+    "template.list",
     "wblock",
     "whohas",
     "xattach",

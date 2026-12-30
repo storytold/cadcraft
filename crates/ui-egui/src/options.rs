@@ -33,6 +33,8 @@
 //! | `dimStyle` | `{"DIMDEC": 2, "DIMDSEP": ","}`: dimension variables ([`DIM_OPTION_VARS`]) set on the current dimension style of the open drawing and kept for the drawings made from now on; reported as the current style's values |
 //! | `dimDefaults` | the same kind of object, kept for new drawings only (`null` or `{}` forgets them) |
 //! | `QNEWTEMPLATE` | the template file new drawings are made from (`""`: none) |
+//! | `TEMPLATEPATH` | the folder of the templates the start page lists (`""`: `templates` in the settings folder) |
+//! | `openToStart` | start on the Start page instead of in a drawing from the default template |
 //! | `FONTALT` | the font that replaces a text style font that can't be found (`""`: the built-in one) |
 //! | `FONTFALLBACK` | fonts searched for characters a text's font lacks, separated by commas |
 //!
@@ -201,6 +203,8 @@ pub struct UiOptions {
     /// Look for a newer release when the app starts and offer to install it (desktop). Off,
     /// only Help ▸ Check for Updates… looks.
     pub check_updates_at_start: bool,
+    /// Start on the Start page (desktop). Off, the app starts in a drawing from the default template.
+    pub open_to_start: bool,
     /// When the cursor rests on an object with no command running, show a card beside it with
     /// the object's main measurements and its layer.
     pub hover_details: bool,
@@ -222,6 +226,7 @@ impl Default for UiOptions {
             right_click_command: CommandClick::Menu,
             interface_scale: 1.0,
             check_updates_at_start: true,
+            open_to_start: false,
             hover_details: true,
             dock_command_line: false,
         }
@@ -304,6 +309,7 @@ struct UiChanges {
     font_alt: Option<String>,
     font_fallback: Option<String>,
     check_updates_at_start: Option<bool>,
+    open_to_start: Option<bool>,
 }
 
 /// A colour setting of the JSON form: `"#rrggbb"`, or null for the theme's own.
@@ -376,6 +382,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
         "rightClickCommand" => {
             c.right_click_command = Some(CommandClick::parse(text()?).ok_or("rightClickCommand must be menu, enter or menuWithOptions")?)
         }
+        "openToStart" => c.open_to_start = Some(v.as_bool().ok_or("openToStart must be true or false")?),
         "checkUpdatesAtStart" => c.check_updates_at_start = Some(v.as_bool().ok_or("checkUpdatesAtStart must be true or false")?),
         k if k.eq_ignore_ascii_case("SAVETIME") => {
             let max = cadcraft_engine::autosave::MAX_SAVETIME;
@@ -387,7 +394,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
         }
         // The engine's own setting (OPTIONS keeps it in the profile); checked here as the other
         // file settings are, then passed on.
-        k if k.eq_ignore_ascii_case("QNEWTEMPLATE") => {
+        k if k.eq_ignore_ascii_case("QNEWTEMPLATE") || k.eq_ignore_ascii_case("TEMPLATEPATH") => {
             setting_text(key, v)?;
             return Ok(false);
         }
@@ -447,6 +454,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("rightClickDefault".into(), json!(o.right_click_default.as_str()));
     m.insert("rightClickEdit".into(), json!(o.right_click_edit.as_str()));
     m.insert("rightClickCommand".into(), json!(o.right_click_command.as_str()));
+    m.insert("openToStart".into(), json!(o.open_to_start));
     m.insert("checkUpdatesAtStart".into(), json!(o.check_updates_at_start));
     m
 }
@@ -582,6 +590,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if let Some(b) = ui.check_updates_at_start {
         app.options.check_updates_at_start = b;
     }
+    if let Some(b) = ui.open_to_start {
+        app.options.open_to_start = b;
+    }
     // `dimDefaults` replaces the defaults for new drawings, then `dimStyle` is merged in.
     if let Some(defaults) = ui.dim_defaults {
         app.session.set_dim_defaults(defaults);
@@ -690,6 +701,7 @@ impl CadApp {
             "FONTALT": cadcraft_fonts::ttf::font_alt(),
             "FONTFALLBACK": cadcraft_fonts::ttf::fallback_fonts(),
             "checkUpdatesAtStart": self.options.check_updates_at_start,
+            "openToStart": self.options.open_to_start,
         })
         .to_string()
     }
@@ -733,6 +745,7 @@ impl CadApp {
             "FONTALT",
             "FONTFALLBACK",
             "checkUpdatesAtStart",
+            "openToStart",
         ] {
             if let Some(value) = v.get(key) {
                 let _ = parse_ui(key, value, &mut c);
@@ -769,6 +782,9 @@ impl CadApp {
         }
         if let Some(b) = c.check_updates_at_start {
             self.options.check_updates_at_start = b;
+        }
+        if let Some(b) = c.open_to_start {
+            self.options.open_to_start = b;
         }
         self.apply_file_settings(&c);
         if let Some(defaults) = c.dim_defaults {

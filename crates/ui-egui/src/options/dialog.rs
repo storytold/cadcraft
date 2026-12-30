@@ -380,6 +380,8 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         if !cfg!(target_arch = "wasm32") {
             template_row(app, ui, changes);
             ui.end_row();
+            template_folder_row(app, ui, changes);
+            ui.end_row();
         }
     });
     if cfg!(target_arch = "wasm32") {
@@ -478,11 +480,19 @@ fn backup_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
 
 /// QNEWTEMPLATE: the drawing template New and the first drawing at startup start from.
 fn template_row(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
-    let label = ui.label(crate::tl!("Default template"));
+    path_row(ui, changes, crate::tl!("Default template"), "QNEWTEMPLATE", &app.session.settings.qnewtemplate);
+}
+
+/// TEMPLATEPATH: the folder of the templates the start page lists.
+fn template_folder_row(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+    path_row(ui, changes, crate::tl!("Templates folder"), "TEMPLATEPATH", &app.session.settings.templatepath);
+}
+
+fn path_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>, caption: &str, var: &str, current: &str) {
+    let label = ui.label(caption);
     // Edited as text; the setting changes when the field loses focus, like the autosave folder.
-    let id = egui::Id::unique("cc_options_qnewtemplate");
-    let current = app.session.settings.qnewtemplate.clone();
-    let mut path = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
+    let id = egui::Id::unique(("cc_options_path", var));
+    let mut path = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.to_string());
     let r = ui.add(egui::TextEdit::singleline(&mut path).desired_width(330.0)).labelled_by(label.id);
     if r.changed() {
         ui.data_mut(|d| d.insert_temp(id, path.clone()));
@@ -490,7 +500,7 @@ fn template_row(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value
     if r.lost_focus() {
         ui.data_mut(|d| d.remove::<String>(id));
         if path.trim() != current {
-            changes.insert("QNEWTEMPLATE".into(), json!(path.trim()));
+            changes.insert(var.into(), json!(path.trim()));
         }
     }
 }
@@ -825,8 +835,14 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
     if right_click {
         right_click_window(&app.options, ui.ctx(), &mut right_click, changes);
     }
-    // The web build is always the latest: there is nothing to check for there.
+    // The web build always starts on the Start page and is always the latest version.
     if !cfg!(target_arch = "wasm32") {
+        ui.add_space(6.0);
+        let mut start = app.options.open_to_start;
+        if ui.checkbox(&mut start, crate::tl!("Always open to Start")).changed() {
+            changes.insert("openToStart".into(), json!(start));
+        }
+        hint(ui, crate::tl!("Off, CADCraft opens in a new drawing from the default template"));
         ui.add_space(6.0);
         let mut check = app.options.check_updates_at_start;
         if ui.checkbox(&mut check, crate::tl!("Check for updates when CADCraft starts")).changed() {

@@ -51,6 +51,7 @@ mod panel_state;
 mod renamedlg;
 pub mod spacemouse;
 mod stand_in;
+mod start_templates;
 pub mod switch;
 mod tab_wheel;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.

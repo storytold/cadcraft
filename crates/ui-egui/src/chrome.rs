@@ -847,7 +847,7 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.interact(version_rect, ui.scope_id().with("start_version"), Sense::hover()).on_hover_text(version);
     let mut y = left.top() + 140.0;
     let mut action = None;
-    for (label, cmd) in [("Open...", "open"), ("New", "new"), ("New (metric)", "new.metric"), ("Open sample drawing", "sample")] {
+    for (label, cmd) in [("Open...", "open"), ("New", "new"), ("Open sample drawing", "sample")] {
         let br = Rect::from_min_size(pos2(left.left() + 34.0, y), vec2(220.0, 34.0));
         let resp = ui.interact(br, ui.scope_id().with(("start", cmd)), Sense::click());
         p.rect_stroke(br, 2.0, Stroke::new(1.0, if resp.hovered() { t.text } else { t.text_dim }), egui::StrokeKind::Inside);
@@ -856,6 +856,11 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
             action = Some(cmd);
         }
         y += 44.0;
+    }
+    // The web build starts on this page anyway.
+    if !cfg!(target_arch = "wasm32") {
+        let below = Rect::from_min_max(pos2(left.left() + 34.0, y + 6.0), left.max);
+        crate::start_templates::open_to_start(app, &mut ui.new_child(egui::UiBuilder::new().max_rect(below)));
     }
     let main = Rect::from_min_max(pos2(left.right() + 36.0, r.top() + 40.0), r.max);
     let mut local_top = main.top();
@@ -872,6 +877,10 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
             let _ = app.run(crate::menus::PROVIDER_RECENT_OPEN, serde_json::json!({"resource":resource}));
         }
     }
+    let below = Rect::from_min_max(pos2(main.left(), local_top), main.max);
+    let mut templates = ui.new_child(egui::UiBuilder::new().max_rect(below).layout(egui::Layout::top_down(egui::Align::Min)));
+    crate::start_templates::show(app, &mut templates);
+    local_top += templates.min_rect().height() + 24.0;
     p.text(pos2(main.left(), local_top), egui::Align2::LEFT_TOP, crate::tl!("Recent"), egui::FontId::proportional(22.0), t.text);
     let mut recent = None;
     let mut y = local_top + 44.0;
@@ -893,15 +902,17 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
     if let Some(path) = recent {
         app.open_path(std::path::Path::new(&path));
     } else if app.ui.recent_files.is_empty() {
+        // In the middle of the page, or under the heading in a low window.
+        let middle = main.center().y.max(local_top + 60.0);
         p.text(
-            pos2(main.center().x, main.center().y),
+            pos2(main.center().x, middle),
             egui::Align2::CENTER_CENTER,
             crate::tl!("There is nothing here yet."),
             egui::FontId::proportional(18.0),
             t.text,
         );
         p.text(
-            pos2(main.center().x, main.center().y + 26.0),
+            pos2(main.center().x, middle + 26.0),
             egui::Align2::CENTER_CENTER,
             crate::tl!("To get started, create or open a drawing."),
             crate::theme::body(),
@@ -912,10 +923,6 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
         Some("open") => app.start("ui.open"),
         Some("new") => {
             app.start("new");
-            app.ui.start_tab = false;
-        }
-        Some("new.metric") => {
-            let _ = app.run("new", json!({ "metric": true }));
             app.ui.start_tab = false;
         }
         Some("sample") => {

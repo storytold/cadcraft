@@ -97,6 +97,7 @@ mod snap_tab_cycling;
 mod software_gpu;
 mod space_at_options;
 mod spacemouse_questions;
+mod start_templates;
 mod status_bar_toggles;
 mod style_dialogs;
 mod system_cursor;

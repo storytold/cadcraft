@@ -50,6 +50,7 @@ mod break_trim_polyline_rules;
 mod breakatpoint_command_line;
 mod bsaveas_handles;
 mod bsaveas_source;
+mod built_in_templates;
 mod burst;
 mod change_command;
 mod chprop_command;

@@ -32,6 +32,7 @@ const SESSION_VARS: &[&str] = &[
     "SNAPTYPE",
     "AUTOSNAP",
     "QNEWTEMPLATE",
+    "TEMPLATEPATH",
     "DIMLAYER",
     "GRIDMODE",
     "SNAPMODE",
@@ -288,6 +289,8 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "BLOCKEDITOR" => json!(i32::from(s.state().is_ok_and(|d| d.block_edit.is_some()))),
         // The template NEW/QNEW start from (a profile setting, like FONTALT; "" = none).
         "QNEWTEMPLATE" => json!(s.settings.qnewtemplate),
+        // The templates folder (a profile setting; "" = the one in the settings folder).
+        "TEMPLATEPATH" => json!(s.settings.templatepath),
         // The layer new dimensions go on (a profile setting; "" = the current layer).
         "DIMLAYER" => json!(s.settings.dimlayer),
         "CTAB" => json!(s.state().map(|d| d.space.tab_name().to_string()).unwrap_or_default()),
@@ -506,6 +509,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             st.otrack = bits & 16 != 0;
         }
         "QNEWTEMPLATE" => st.qnewtemplate = crate::cmd::file::clean_template(v.as_str().ok_or_else(bad)?),
+        "TEMPLATEPATH" => st.templatepath = crate::cmd::file::clean_template(v.as_str().ok_or_else(bad)?),
         "DIMLAYER" => st.dimlayer = dim_layer_name(v.as_str().ok_or_else(bad)?).ok_or_else(bad)?,
         "POLARANG" => st.polarang = as_f64(v).filter(|a| *a > 0.0).ok_or_else(bad)?.to_radians(),
         "GRIDMODE" => st.gridmode = as_bool(v).ok_or_else(bad)?,
