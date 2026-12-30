@@ -180,6 +180,8 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
 /// [`open`] with the Block Editor closed.
 fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
+    // (a refused open changes nothing: asked before the routine's erased boundaries are let go)
+    s.state()?.block_editor_target(name, create)?;
     s.lisp_before_editor();
     s.state_mut()?.open_block_editor(name, create)?;
     s.lisp_follow_drawing();

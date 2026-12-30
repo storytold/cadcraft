@@ -1,8 +1,10 @@
 //! An AutoLISP routine whose drawing on screen changes under it, as the Block Editor opens or
 //! closes: an undo step goes only on the drawing it was taken from (#5376, #5378).
 
+use std::sync::Arc;
+
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
+use cadcraft_engine::doc::{Block, Drawing, EntityKind, Handle};
 use serde_json::json;
 
 fn lines(d: &Drawing) -> usize {
@@ -392,4 +394,25 @@ fn a_boundary_deleted_before_bsave_leaves_its_hatch_when_the_routine_ends_in_the
 #[test]
 fn a_boundary_deleted_before_a_save_on_bclose_leaves_its_hatch() {
     assert_unlinked_under_the_save(r#"(command "_.BCLOSE" "_Y")"#);
+}
+
+/// A BEDIT that is refused opens no editor, so a hatch keeps the boundary the routine has deleted
+/// and may still bring back.
+#[test]
+fn a_refused_bedit_leaves_a_deleted_boundary_with_its_hatch() {
+    for refused in ["Nope", "Outside", "*U1"] {
+        let (mut s, boundary, hatch) = hatched();
+        let d = s.doc_mut().unwrap();
+        let mut xref = Block::new("Outside");
+        xref.xref_path = Some("outside.dxf".into());
+        d.blocks.insert("Outside".into(), Arc::new(xref));
+        d.blocks.insert("*U1".into(), Arc::new(Block::new("*U1")));
+        s.cmdline(&format!(r#"(progn (setq e (handent "{boundary}")) (entdel e) (getpoint) (entdel e))"#)).unwrap();
+        assert!(s.lisp_running());
+        assert!(s.execute("bedit", &json!({ "name": refused })).is_err(), "{refused}");
+        assert!(linked(&s, &hatch), "{refused}: after the refused BEDIT");
+        s.cmdline("0,0").unwrap();
+        assert!(!s.lisp_running() && !in_editor(&s));
+        assert!(linked(&s, &hatch), "{refused}: with the boundary back");
+    }
 }
