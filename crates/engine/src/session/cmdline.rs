@@ -198,6 +198,9 @@ impl Session {
         }
         if prompt.accept.point {
             self.note_tilted_ucs();
+            // `x,y` names no Z. A relative point has the last point's and `*x,y` is on the world's
+            // plane, also when that Z is 0.
+            let has_z = tt.trim_start().starts_with(['@', '*']) || tt.split(',').count() == 3;
             // A displacement is typed as the vector, not as a place the UCS origin is added to.
             if prompt.displacement
                 && self.point_mods.is_empty()
@@ -205,7 +208,7 @@ impl Session {
             {
                 let at = self.parse_typed_point3(tt, self.last_point3());
                 self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
-                self.point_z = at.map(|p| p.z);
+                self.point_z = at.map(|p| p.z).filter(|z| has_z || *z != 0.0);
                 let r = self.input(Input::Point(v));
                 self.point_z = None;
                 self.point_typed = None;
@@ -220,10 +223,7 @@ impl Session {
             }
             if let Some(p) = self.parse_typed_point3(tt, last) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                // `x,y` names no Z. A relative point has the last point's and `*x,y` is on the world's
-                // plane, also when that Z is 0.
-                let has_z = tt.trim_start().starts_with(['@', '*']);
-                self.point_z = (has_z || p.z != 0.0 || tt.split(',').count() == 3).then_some(p.z);
+                self.point_z = (has_z || p.z != 0.0).then_some(p.z);
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
                 self.point_z = None;

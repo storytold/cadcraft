@@ -235,6 +235,19 @@ fn a_default_corner_is_level_with_a_typed_one() {
     }
 }
 
+/// A displacement a routine gives without a Z leaves LASTPOINT on the UCS plane, as a point without
+/// one does: a line from `@` to such a point is level.
+#[test]
+fn a_line_from_a_displacement_without_a_z_is_level() {
+    for (given, z) in [("5,0", 5.0), ("5,0,2", 7.0)] {
+        let mut s = Session::new();
+        s.execute("ucs", &serde_json::json!({ "option": "origin", "origin": [0, 0, 5] })).unwrap();
+        s.execute("circle", &serde_json::json!({ "center": [50, 50], "radius": 1 })).unwrap();
+        s.cmdline(&format!(r#"(progn (command "_.MOVE" "_L" "" "_D" "{given}") (command "_.LINE" "@" '(9 0) ""))"#)).unwrap();
+        assert_eq!(lines(&s), vec![(Vec3::new(5.0, 0.0, z), Vec3::new(9.0, 0.0, 5.0))], "{given}");
+    }
+}
+
 /// DIST leaves its first point as LASTPOINT with the Z it was given with, so a line from `@` starts
 /// there: on the UCS plane in a routine, at the typed Z (or 0) by hand.
 #[test]
