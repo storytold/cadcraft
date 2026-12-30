@@ -56,20 +56,25 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         });
         return None;
     };
+    // BEDIT keeps the current definitions in model space until BCLOSE. None of the
+    // displayed fields depends on their translation back to block coordinates.
+    let edited = app.session.state().ok().and_then(|state| state.edited_key());
+    let definitions = |name: &str| d.blocks.get(name).map(|b| if edited == Some(name) { &d.model } else { &b.entities });
     let mut blocks: Vec<String> = d
         .blocks
-        .values()
-        .filter(|b| !b.anonymous && b.entities.iter().any(|e| matches!(e.kind, EntityKind::AttDef(_))))
-        .map(|b| b.name.clone())
+        .iter()
+        .filter(|(name, b)| {
+            !b.anonymous && definitions(name).is_some_and(|entities| entities.iter().any(|e| matches!(e.kind, EntityKind::AttDef(_))))
+        })
+        .map(|(name, _)| name.clone())
         .collect();
     blocks.sort_by_key(|n| n.to_ascii_uppercase());
     let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
     layers.sort_by_key(|name| crate::layers::natural_lower(name));
     let mut block = temp::<String>(ctx, "battman_block").filter(|b| blocks.contains(b)).or_else(|| blocks.first().cloned()).unwrap_or_default();
-    let rows: Vec<Row> = d
-        .block(&block)
-        .map(|b| {
-            b.entities
+    let rows: Vec<Row> = definitions(&block)
+        .map(|entities| {
+            entities
                 .iter()
                 .filter_map(|e| match &e.kind {
                     EntityKind::AttDef(a) => Some(Row {
@@ -103,15 +108,20 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
             return;
         }
         ui.horizontal(|ui| {
-            ui.label("Block:");
-            egui::ComboBox::from_id_salt("battman_blocks").selected_text(block.as_str()).width(180.0).show_ui(ui, |ui| {
-                for b in &blocks {
-                    if ui.selectable_label(*b == block, b).clicked() {
-                        block = b.clone();
-                        sel = None;
+            let label = ui.label("Block:");
+            egui::ComboBox::from_id_salt("battman_blocks")
+                .selected_text(block.as_str())
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for b in &blocks {
+                        if ui.selectable_label(*b == block, b).clicked() {
+                            block = b.clone();
+                            sel = None;
+                        }
                     }
-                }
-            });
+                })
+                .response
+                .labelled_by(label.id);
             ui.label(RichText::new(format!("Found in drawing: {refs}")).color(t.text_dim));
         });
         ui.separator();
@@ -189,14 +199,18 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                     action = act(edit("height", json!(h)), apply);
                 }
                 ui.end_row();
-                ui.label("Layer");
-                egui::ComboBox::from_id_salt("battman_layer").selected_text(r.layer.as_str()).show_ui(ui, |ui| {
-                    for l in &layers {
-                        if ui.selectable_label(*l == r.layer, l).clicked() && *l != r.layer {
-                            action = act(edit("layer", json!(l)), apply);
+                let label = ui.label("Layer");
+                egui::ComboBox::from_id_salt("battman_layer")
+                    .selected_text(r.layer.as_str())
+                    .show_ui(ui, |ui| {
+                        for l in &layers {
+                            if ui.selectable_label(*l == r.layer, l).clicked() && *l != r.layer {
+                                action = act(edit("layer", json!(l)), apply);
+                            }
                         }
-                    }
-                });
+                    })
+                    .response
+                    .labelled_by(label.id);
                 ui.end_row();
             });
         }
