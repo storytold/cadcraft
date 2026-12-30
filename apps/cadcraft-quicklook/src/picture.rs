@@ -162,7 +162,7 @@ impl Preview {
         let mut spaces = vec![Space::Model];
         for l in layouts {
             // A malformed file can repeat a name, which stands for the first layout that has it.
-            if !spaces.iter().any(|s| s.layout().is_some_and(|n| n.eq_ignore_ascii_case(&l.name))) {
+            if !spaces.iter().any(|s| s.layout() == Some(l.name.as_str())) {
                 spaces.push(Space::Paper(l.name.clone()));
             }
         }
@@ -293,7 +293,7 @@ mod tests {
     fn a_repeated_layout_name_is_listed_once() {
         let mut d = line(200.0, 100.0);
         let layout = d.layouts.first().unwrap().clone();
-        for (name, order) in [("A", 1), ("A", 2), ("B", 3)] {
+        for (name, order) in [("A", 1), ("A", 2), ("a", 3)] {
             d.layouts.push(cadcraft_doc::Layout { name: name.into(), tab_order: order, entities: line(10.0, 10.0).model, ..layout.clone() });
         }
         let file = TestFile::with("repeated.dxf", &d);
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(read.layouts.iter().filter(|l| l.name == "A").count(), 2, "the file repeats a name");
         let preview = Preview::open(&file.0).unwrap();
         assert_eq!(preview.names().filter(|n| *n == "A").count(), 1);
-        assert!(preview.names().any(|n| n == "B"));
+        assert!(preview.names().any(|n| n == "a"), "a name in another case is another layout");
     }
 
     #[test]
