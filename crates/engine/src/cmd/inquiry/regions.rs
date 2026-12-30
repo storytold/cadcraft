@@ -207,12 +207,18 @@ impl Interactive for SubtractM {
                     Ok(Step::Continue)
                 }
                 Some(from) => {
-                    // All of the first regions can be erased while the second ones are picked: no
-                    // second selection would do then, so ask for the first one again.
-                    if regions(s, &from)?.is_empty() {
+                    // While the second regions are picked, a first one's layer can be locked, or all
+                    // of the first ones erased. No second selection would do then, so ask for the
+                    // first one again. With a locked region it is still selected, to take that out.
+                    let first = regions_to_combine(s, &from);
+                    if !matches!(&first, Ok(rs) if !rs.is_empty()) {
                         self.from = None;
                         self.sel = SelectPhase::default();
-                        s.set_selection(Vec::new());
+                        if let Err(e) = first {
+                            self.sel.picked = from;
+                            s.refuse(e.to_string());
+                        }
+                        s.set_selection(self.sel.picked.clone());
                         s.echo("Select regions to subtract from ..");
                         return Ok(Step::Continue);
                     }

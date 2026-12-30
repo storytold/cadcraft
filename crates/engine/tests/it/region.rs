@@ -365,6 +365,33 @@ fn subtract_asks_again_after_a_locked_region() {
     assert!(s.doc().unwrap().entity(c).is_none() && s.doc().unwrap().entity(locked).is_some());
 }
 
+/// A region of the first selection locked while the second one is picked sends SUBTRACT back to the
+/// first selection, which is kept to take that region out of it.
+#[test]
+fn subtract_goes_back_when_a_first_region_gets_locked() {
+    let mut s = Session::new();
+    let a = rect_region(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let b = rect_region(&mut s, [20.0, 0.0], [22.0, 2.0]);
+    let c = circle_region(&mut s, [5.0, 5.0], 2.0);
+    s.set_selection(Vec::new());
+    s.cmdline("subtract").unwrap();
+    s.input(Input::Pick(vec![a, b])).unwrap();
+    s.input(Input::Enter).unwrap();
+    lock(&mut s, b);
+    s.input(Input::Pick(vec![c])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("A region is on a locked layer.")), "{:?}", s.log);
+    assert!(s.doc().unwrap().model.len() == 3);
+    s.input(Input::Text("r".into())).unwrap();
+    s.input(Input::Pick(vec![b])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Pick(vec![c])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(region(&s, a).loops.len(), 2);
+    assert!(s.doc().unwrap().entity(c).is_none() && s.doc().unwrap().entity(b).is_some());
+}
+
 /// SUBTRACT does not go on to the second selection without a region to subtract from: not with a
 /// first selection that holds none, and not once the regions of the first one are erased.
 #[test]
