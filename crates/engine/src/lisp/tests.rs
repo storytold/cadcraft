@@ -1716,6 +1716,8 @@ fn a_file_with_lines_in_windows_1252_and_in_utf8_keeps_both() {
     let decode = |bytes| crate::cmd::file::decode_script(bytes).into_owned();
     assert_eq!(decode(b"; f\xf6r\n(setq a \"Gr\xc3\xb6\xc3\x9fe\")\n".as_slice()), "; för\n(setq a \"Größe\")\n");
     assert_eq!(decode(b"Gr\xc3\xb6\xc3\x9fe\n\xff\xfe".as_slice()), "Größe\nÿþ");
+    // A byte order mark changes nothing for the lines after it, nor for its own line.
+    assert_eq!(decode(b"\xef\xbb\xbf; f\xf6r\nGr\xc3\xb6\xc3\x9fe\ncaf\xe9\n".as_slice()), "\u{feff}; för\nGröße\ncafé\n");
     std::fs::remove_file(path).unwrap();
 }
 
