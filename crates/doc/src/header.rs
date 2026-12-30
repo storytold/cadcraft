@@ -52,6 +52,10 @@ impl HVal {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Header {
     pub vars: BTreeMap<String, HVal>,
+    /// The drawing's custom properties (name and value), in file order. Title block fields read
+    /// them by name (`CustomDP.<name>`). The standard ones (TITLE, SUBJECT, AUTHOR…) are in `vars`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_properties: Vec<(String, String)>,
 }
 
 impl Header {

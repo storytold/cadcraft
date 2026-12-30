@@ -1,4 +1,5 @@
 use super::common::T;
+use super::mtext_dxf::decode_contents;
 use super::objects::MAX_OBJECTS;
 use super::{
     BlockProps, Color, DashElement, DimStyle, Drawing, HVal, HashMap, Layer, Linetype, Lineweight, NamedView, Rgb, Rx, Tag, TextStyle, Ucs, Vec2,
@@ -11,6 +12,7 @@ use craft_dxf::lin_pat::MAX_LINETYPE_ELEMENTS;
 
 pub(super) fn header(tags: &[Tag], d: &mut Drawing) {
     let mut i = 0;
+    let mut custom_open = false;
     while let Some(t) = tags.get(i) {
         if t.code == 9 {
             let name = t.str().trim_start_matches('$').to_ascii_uppercase();
@@ -22,6 +24,19 @@ pub(super) fn header(tags: &[Tag], d: &mut Drawing) {
                 }
                 vals.push(v);
                 i += 1;
+            }
+            // One pair of variables for each custom property: its name, then its value.
+            if name == "CUSTOMPROPERTYTAG" {
+                d.header.custom_properties.push((vals.first().map(|t| decode_contents(&t.str())).unwrap_or_default(), String::new()));
+                custom_open = true;
+                continue;
+            }
+            if name == "CUSTOMPROPERTY" {
+                if let (true, Some((_, value)), Some(t)) = (custom_open, d.header.custom_properties.last_mut(), vals.first()) {
+                    *value = decode_contents(&t.str());
+                }
+                custom_open = false;
+                continue;
             }
             // Legacy files keep spacing in HEADER; modern *ACTIVE VPORT entries override it.
             if matches!(name.as_str(), "SNAPUNIT" | "GRIDUNIT") {
@@ -54,6 +69,7 @@ pub(super) fn header(tags: &[Tag], d: &mut Drawing) {
                 // $ANGBASE is in degrees (a drawing measured from north has 90.0); the variable
                 // holds radians.
                 HVal::Real(r) if name == "ANGBASE" => HVal::Real(r.to_radians()),
+                HVal::Str(s) if PROPERTY_VARS.contains(&name.as_str()) => HVal::Str(decode_contents(&s)),
                 hv => hv,
             };
             d.header.set(&name, hv);
@@ -61,6 +77,24 @@ pub(super) fn header(tags: &[Tag], d: &mut Drawing) {
             i += 1;
         }
     }
+}
+
+/// The header variables that hold the drawing's properties, text a program shows as typed.
+pub(crate) const PROPERTY_VARS: &[&str] = &["TITLE", "SUBJECT", "AUTHOR", "KEYWORDS", "COMMENTS", "REVISIONNUMBER", "HYPERLINKBASE", "LASTSAVEDBY"];
+
+/// Comments read from a DWG: its DXF rendition has `\P` for a line break. The start of a folder's
+/// name in a path (`C:\Plans`) looks the same and is left alone, so a line that ends in a path keeps the `\P` after it.
+pub(super) fn dwg_comments(d: &mut Drawing) {
+    let Some(s) = d.header.get("COMMENTS").and_then(HVal::as_str).filter(|s| s.contains("\\P")) else { return };
+    let mut parts = s.split("\\P");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let word = out.rsplit(char::is_whitespace).next().unwrap_or_default();
+        let path = word.ends_with(':') && word.len() == 2 || word.contains(":\\") || word.starts_with("\\\\");
+        out.push_str(if path { "\\P" } else { "\n" });
+        out.push_str(part);
+    }
+    d.header.set("COMMENTS", HVal::Str(out));
 }
 
 /// True when a style record carries `AcadAnnotative` xdata with the annotative flag set.
