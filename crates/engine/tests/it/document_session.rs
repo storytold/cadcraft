@@ -53,6 +53,69 @@ fn a_replacement_window_cannot_reuse_a_listed_drawing_identity() {
     assert!(second.state().unwrap().is_dirty());
 }
 
+fn close_on_cancel(s: &mut Session) {
+    s.cmdline(r#"(defun *error* (msg) (command "_.CLOSE") (princ))"#).unwrap();
+    s.cmdline(r#"(command "LINE" "0,0" pause)"#).unwrap();
+    assert!(s.running.is_some());
+}
+
+#[test]
+fn switching_rechecks_the_target_when_cancellation_closes_a_tab() {
+    for (active, target) in [(0, 1_usize), (2, 2)] {
+        let mut s = Session::new();
+        s.execute("new", &json!({})).unwrap();
+        s.execute("new", &json!({})).unwrap();
+        s.execute("document.switch", &json!({"index": active})).unwrap();
+        let list = s.execute("document.list", &json!({})).unwrap();
+        let choice = json!({"index": target, "uid": list["documents"][target]["uid"]});
+        close_on_cancel(&mut s);
+        let result = s.execute("document.switch", &choice);
+        assert_eq!(s.docs.len(), 2, "the handler closed a tab");
+        assert!(result.is_err(), "a shifted or closed drawing must be selected again");
+        assert_eq!(s.active, if active == 0 { 0 } else { 1 });
+        assert!(s.state().is_ok());
+    }
+}
+
+#[test]
+fn duplicate_open_reports_only_a_copy_still_present_after_cancellation() {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("open-after-close");
+    let path = dxf(&dir, "Plan.dxf");
+    for active in [0, 1] {
+        let mut s = Session::new();
+        s.execute("open", &json!({"path": path})).unwrap();
+        s.execute("document.switch", &json!({"index": active})).unwrap();
+        close_on_cancel(&mut s);
+        let result = s.execute("open", &json!({"path": path})).unwrap();
+        assert_eq!(result["index"], 1, "the handler closed a tab");
+        let warnings = result["warnings"].as_array().unwrap().iter().filter_map(|v| v.as_str());
+        let copies: Vec<_> = warnings.filter(|w| w.contains("already open as index")).collect();
+        if active == 0 {
+            assert_eq!(copies.len(), 1);
+            assert!(copies[0].contains("already open as index 0"), "{result}");
+        } else {
+            assert!(copies.is_empty(), "{result}");
+        }
+    }
+}
+
+#[test]
+fn sessions_without_file_locks_have_independent_drawing_identities() {
+    let mut first = Session::new();
+    let mut second = Session::new();
+    // Independently loaded web apps both start their tab counters at one.
+    second.docs[0].uid = first.docs[0].uid;
+    let item = &first.execute("document.list", &json!({})).unwrap()["documents"][0];
+    let choice = json!({"index": item["index"], "uid": item["uid"]});
+    for cmd in ["document.switch", "close"] {
+        assert!(second.execute(cmd, &choice).is_err(), "{cmd}");
+    }
+    assert!(second.state().is_ok());
+    first.lock_instance = Some("autosaver".into());
+    first.execute("document.switch", &choice).unwrap();
+}
+
 #[test]
 fn close_reports_what_is_still_unsaved_after_cancelling_a_routine() {
     crate::refedit_xref::hooks();

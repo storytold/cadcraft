@@ -155,6 +155,75 @@ fn saving_through_a_dangling_link_checks_the_missing_drawings_lock() {
     assert!(alias.is_symlink() && std::path::Path::new(&to).is_file());
 }
 
+#[cfg(any(unix, windows))]
+#[test]
+fn an_export_name_cannot_bypass_a_lock_on_the_target_drawing() {
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+
+    let dir = temp_dir::TempDir::new("export-alias");
+    let bytes = cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap();
+    let from = dir.file("From.dxf", &bytes);
+    let to = dir.file("Locked.dxf", &bytes);
+    let alias = dir.join("Preview.svg");
+    if !make_link(&to, &alias) {
+        return;
+    }
+    let mut owner = Locks::default();
+    owner.sync(&session_with(&to), "first");
+    let mut s = session_with(&from);
+    s.execute("line", &json!({"points": [[0, 0], [3, 1]]})).unwrap();
+    let roots = AutomationRoots::new(Some(&dir), Some(&dir)).unwrap();
+    confine(roots.as_ref(), || {
+        LOCK_DURING_WRITE.set(true);
+        let err = s.execute("saveas", &json!({"path": alias})).unwrap_err();
+        assert!(err.to_string().contains("open in CADCraft by"), "{err}");
+        assert!(LOCK_DURING_WRITE.get(), "a locked target must be refused before encoding");
+        owner.release_all("first");
+        let err = s.execute("saveas", &json!({"path": alias})).unwrap_err();
+        assert!(err.to_string().contains("test on other"), "{err}");
+        assert!(!LOCK_DURING_WRITE.get(), "the writer published a lock on the target");
+        assert_eq!(std::fs::read(&to).unwrap(), bytes);
+        s.execute("saveas", &json!({"path": dir.join("Other.svg")})).unwrap();
+    });
+    assert!(s.state().unwrap().is_dirty());
+    assert_eq!(s.state().unwrap().path.as_deref(), Some(from.as_str()));
+}
+
+#[test]
+fn fresh_unreadable_locks_require_consent_and_are_not_claimed_or_refreshed() {
+    let dir = temp_dir::TempDir::new("unreadable-lock");
+    let bytes = cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap();
+    let path = dir.file("Plan.dxf", &bytes);
+    let lock = lock_path(path.as_ref());
+    let mut s = session_with(&path);
+    s.execute("line", &json!({"points": [[0, 0], [3, 1]]})).unwrap();
+    let mut locks = Locks::with_heartbeat(Duration::ZERO);
+    locks.sync(&s, "ours");
+    let mut oversized = br#"{"user":"private","host":"other","instance":"another","opened":1}"#.to_vec();
+    oversized.resize(8192, b' ');
+    for broken in [Vec::new(), br#"{"user":"private","#.to_vec(), oversized] {
+        std::fs::write(&lock, &broken).unwrap();
+        let recent = SystemTime::now() - Duration::from_secs(15);
+        std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(recent).unwrap();
+        let modified = std::fs::metadata(&lock).unwrap().modified().unwrap();
+        let who = s.execute("whohas", &json!({})).unwrap();
+        assert_eq!(who["unavailable"], true, "{who}");
+        let err = s.execute("qsave", &json!({})).unwrap_err().to_string();
+        assert!(err.contains("could not be checked") && !err.contains("private"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        locks.sync(&s, "ours");
+        assert_eq!(std::fs::read(&lock).unwrap(), broken);
+        assert_eq!(std::fs::metadata(&lock).unwrap().modified().unwrap(), modified);
+    }
+    s.execute("qsave", &json!({"overwrite": true})).unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), bytes);
+    let stale = SystemTime::now() - Duration::from_secs(cadcraft_engine::drawlock::STALE_SECS + 60);
+    std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(stale).unwrap();
+    locks.sync(&s, "ours");
+    assert_eq!(holder(path.as_ref()).unwrap().instance, "ours");
+    locks.release_all("ours");
+}
+
 #[test]
 fn a_closed_tab_waiting_for_lock_cleanup_gets_no_more_heartbeats() {
     use cadcraft_engine::file_access::{AutomationRoots, confine};
@@ -228,10 +297,21 @@ fn a_lock_published_while_preparing_the_drawing_stops_save_as() {
     assert!(s.state().unwrap().is_dirty());
 }
 
+// Only the exporting thread can request a lock to appear during serialization.
+thread_local! {
+    static LOCK_DURING_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn session_with(path: &str) -> Session {
     set_io(IoHooks {
         read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),
-        write: |d, n| cadcraft_io::write(d, n).map_err(|e| e.to_string()),
+        write: |d, n| {
+            if LOCK_DURING_WRITE.take() {
+                let target = std::fs::canonicalize(n).unwrap();
+                std::fs::write(lock_path(&target), br#"{"user":"test","host":"other","instance":"second","opened":1}"#).unwrap();
+            }
+            cadcraft_io::write(d, n).map_err(|e| e.to_string())
+        },
         plot: None,
     });
     let mut s = Session::new();

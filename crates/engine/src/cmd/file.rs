@@ -906,18 +906,31 @@ fn opened(s: &Session, i: usize, entities: bool) -> Value {
 /// The index of a drawing this session already has open from `path`: the same text or the same
 /// file once resolved, case-sensitive where the platform is (#4588).
 #[cfg(not(target_arch = "wasm32"))]
-fn already_open(s: &Session, path: &str) -> Option<usize> {
-    s.docs.iter().position(|st| st.path.as_deref().is_some_and(|p| same_file(p, path)))
+fn already_open(s: &Session, path: &str, new_index: usize) -> Option<usize> {
+    s.docs.iter().take(new_index).position(|st| st.path.as_deref().is_some_and(|p| same_file(p, path)))
+}
+
+/// An image-named link can replace a drawing. Check the same target as the atomic
+/// writer without changing the encoder or making an export the active file.
+#[cfg(not(target_arch = "wasm32"))]
+fn destination_lock(path: &std::path::Path, own: Option<&str>) -> std::io::Result<Option<crate::drawlock::Holder>> {
+    if is_drawing_file(path) {
+        return crate::drawlock::holder_seen_by(path, own);
+    }
+    crate::file_access::check_read(path).map_err(std::io::Error::other)?;
+    if let Some(target) = crate::atomic_write::resolve_symlink(path)?
+        && is_drawing_file(&target)
+    {
+        return crate::drawlock::holder_seen_by(&target, own);
+    }
+    Ok(None)
 }
 
 /// Name the other instance holding the drawing (#4583). Opening adds this to the warnings.
 /// An automated save includes it in the refusal unless the caller asked to overwrite.
 #[cfg(not(target_arch = "wasm32"))]
 fn lock_note(s: &Session, path: &str) -> Option<String> {
-    if !is_drawing_file(path) {
-        return None;
-    }
-    let Ok(holder) = crate::drawlock::holder_seen_by(std::path::Path::new(path), s.lock_instance.as_deref()) else {
+    let Ok(holder) = destination_lock(std::path::Path::new(path), s.lock_instance.as_deref()) else {
         return Some(format!("{path}: the drawing lock could not be checked."));
     };
     let h = holder?;
@@ -940,9 +953,6 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             crate::file_access::check_read(path).map_err(|e| bad("open", e))?;
-            // #4588: a path this session already has open opens a second copy; name the index
-            // that holds the first, so a later edit or save can't go to the wrong one unnoticed.
-            let already = already_open(s, path);
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
@@ -953,7 +963,9 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
             {
                 w.push(json!(note));
             }
-            if let (Some(j), Some(w)) = (already, r["warnings"].as_array_mut()) {
+            // Opening cancels a paused routine. Its handler may have closed a tab,
+            // so look for other copies only after the new one has been appended.
+            if let (Some(j), Some(w)) = (already_open(s, path, i), r["warnings"].as_array_mut()) {
                 w.push(json!(format!("{path} is already open as index {j}; this is a second copy")));
             }
             return Ok(r);
@@ -1002,16 +1014,25 @@ fn run_whohas(s: &mut Session, p: &Value) -> Result<Value> {
     }
 }
 
-/// A live client may reach a different process on its next request. The internal tab
-/// counter starts over in each process, so expose an opaque identity scoped to this host.
+/// A live client can reach a different session on its next request. The tab
+/// counter starts over when a process or web page is loaded.
+#[cfg(not(target_arch = "wasm32"))]
+fn document_session() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static HOST: std::sync::LazyLock<String> = std::sync::LazyLock::new(crate::autosave::instance_id);
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!("{}:{}", *HOST, NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// A web session has no process id or file locks. This opaque marker only
+/// distinguishes selections between pages and reloads. It grants no authority.
+#[cfg(target_arch = "wasm32")]
+fn document_session() -> String {
+    format!("web-{:016x}{:016x}", js_sys::Math::random().to_bits(), js_sys::Math::random().to_bits())
+}
+
 fn document_uid(s: &Session, uid: u64) -> String {
-    #[cfg(not(target_arch = "wasm32"))]
-    let instance = {
-        static PROCESS: std::sync::LazyLock<String> = std::sync::LazyLock::new(crate::autosave::instance_id);
-        s.lock_instance.as_deref().unwrap_or_else(|| PROCESS.as_str())
-    };
-    #[cfg(target_arch = "wasm32")]
-    let instance = s.lock_instance.as_deref().unwrap_or("web");
+    let instance = s.document_session.get_or_init(document_session);
     format!("{instance}:{uid}")
 }
 
@@ -1137,9 +1158,6 @@ pub fn on_disk(s: &Session, path: &str) -> crate::disk_stamp::OnDisk {
 /// file. A fresh lock also protects a Save As destination this session has never opened.
 /// An interactive save returns the lock note, while automation needs explicit consent.
 fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<Option<String>> {
-    if !is_drawing_file(path) {
-        return Ok(None);
-    }
     #[cfg(not(target_arch = "wasm32"))]
     crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
     let lock = lock_note(s, path);
@@ -1651,7 +1669,11 @@ fn acadver(d: &Drawing) -> Option<Version> {
 /// `document.switch index`: require the index, cancel the running command, activate that drawing and bump the epoch even if it was already active (screenshot identity).
 fn run_switch(s: &mut Session, p: &Value) -> Result<Value> {
     let i = document_index(s, "document.switch", p, None)?;
+    let uid = s.docs[i].uid;
     s.cancel();
+    if s.docs.get(i).is_none_or(|st| st.uid != uid) {
+        return Err(bad("document.switch", "The drawing moved or closed during cancellation. Check document.list again."));
+    }
     s.active = i;
     // Bump even when `i` is already active. This is intentionally conservative: the command
     // cancels the active command, and a screenshot client can only see observed state, not

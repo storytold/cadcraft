@@ -860,6 +860,7 @@ dependencies = [
  "craft-docpath",
  "craft-dxf",
  "craft-mime",
+ "js-sys",
  "libc",
  "log",
  "rstar",

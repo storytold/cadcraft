@@ -134,10 +134,19 @@ fn bad_tool_calls_are_invalid_params() {
         json!({"name": "query_entities", "arguments": {"selected": 1}}),
         json!({"name": "query_entities", "arguments": {"brief": "true"}}),
         json!({"name": "inspect_drawing", "arguments": {"layers": "yes"}}),
+        json!({"name": "save", "arguments": {"version": true}}),
+        json!({"name": "save", "arguments": {"version": 2000.5}}),
+        json!({"name": "save", "arguments": {"version": 2001}}),
+        json!({"name": "save", "arguments": {"version": "2001"}}),
+        // A union without an enum exercises type validation separately from allowed years.
+        json!({"name": "query_entities", "arguments": {"xdata": 3}}),
     ];
     for (i, params) in bad.into_iter().enumerate() {
         let r = call(&mut s, i as u64, "tools/call", params.clone());
         assert_eq!(r["error"]["code"], -32602, "{params} -> {r}");
+    }
+    for xdata in [json!(true), json!("APP"), json!(["APP"])] {
+        tool(&mut s, "query_entities", json!({"xdata": xdata}));
     }
     // Nothing was typed: the circle is still the only object and no command is running.
     let d = tool(&mut s, "inspect_drawing", json!({"entities": false}));
@@ -704,6 +713,9 @@ fn save_takes_a_version_with_a_path() {
     let save = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "save").unwrap();
     assert!(save["inputSchema"]["properties"].get("version").is_some(), "{save}");
     tool(&mut s, "open", json!({"path": file.to_string_lossy()}));
+    let text_year = dir.join("TextYear.dxf");
+    let r = tool(&mut s, "save", json!({"path": text_year.to_string_lossy(), "version": "2013"}));
+    assert_eq!(r["version"], "2013", "{r}");
     let out = dir.join("V2000.dxf");
     let r = tool(&mut s, "save", json!({"path": out.to_string_lossy(), "version": 2000}));
     assert_eq!(r["version"], "2000", "{r}");

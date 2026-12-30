@@ -60,21 +60,27 @@ fn err_text(e: &str) -> Value {
     json!({"content": [{"type": "text", "text": e}], "isError": true})
 }
 
-/// Whether `v` fits the subset of JSON Schema the tool definitions use: `type`, `items`,
-/// `minItems`, `maxItems` and `minimum`.
+/// Whether `v` fits the subset of JSON Schema the tool definitions use: a type or union,
+/// `enum`, `items`, `minItems`, `maxItems` and `minimum`.
 fn fits(v: &Value, schema: &Value) -> bool {
-    let typed = match schema["type"].as_str() {
-        Some("string") => v.is_string(),
+    let matches_type = |kind: &str| match kind {
+        "string" => v.is_string(),
         // JSON Schema integers include numbers such as 2.0.
-        Some("integer") => v.as_f64().is_some_and(|f| f.fract() == 0.0),
-        Some("number") => v.is_number(),
-        Some("boolean") => v.is_boolean(),
-        Some("array") => v.is_array(),
-        Some("object") => v.is_object(),
+        "integer" => v.as_f64().is_some_and(|f| f.fract() == 0.0),
+        "number" => v.is_number(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        _ => false,
+    };
+    let typed = match &schema["type"] {
+        Value::String(kind) => matches_type(kind),
+        Value::Array(types) => types.iter().filter_map(Value::as_str).any(matches_type),
         _ => true,
     };
     let len = v.as_array().map(Vec::len);
     typed
+        && schema["enum"].as_array().is_none_or(|allowed| allowed.contains(v))
         && schema["minimum"].as_f64().is_none_or(|m| v.as_f64().is_none_or(|f| f >= m))
         && schema["minItems"].as_u64().is_none_or(|m| len.is_none_or(|n| n as u64 >= m))
         && schema["maxItems"].as_u64().is_none_or(|m| len.is_none_or(|n| n as u64 <= m))

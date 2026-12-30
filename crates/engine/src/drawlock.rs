@@ -165,22 +165,27 @@ mod native {
             Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(None),
             other => other?,
         };
-        if !meta.is_file() || meta.len() > MAX_LOCK_BYTES {
-            return Ok(None);
-        }
         // A time in the future (clock changes, another computer's clock) counts as fresh.
         let age = SystemTime::now().duration_since(meta.modified()?).unwrap_or_default();
         if age >= Duration::from_secs(STALE_SECS) {
             return Ok(None);
         }
-        read_record(&std::fs::File::open(lock)?)
+        // A fresh file can still be in the middle of publication. Neither a reader
+        // nor another window's lock maintenance can treat it as a free drawing.
+        if !meta.is_file() || meta.len() > MAX_LOCK_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        read_record(&std::fs::File::open(lock)?).map(Some)
     }
 
-    fn read_record(file: &std::fs::File) -> std::io::Result<Option<Holder>> {
+    fn read_record(file: &std::fs::File) -> std::io::Result<Holder> {
         use std::io::Read;
         let mut bytes = Vec::new();
         file.take(MAX_LOCK_BYTES + 1).read_to_end(&mut bytes)?;
-        Ok(serde_json::from_slice(&bytes).ok())
+        if bytes.len() as u64 > MAX_LOCK_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        serde_json::from_slice(&bytes).map_err(|_| std::io::ErrorKind::InvalidData.into())
     }
 
     /// This instance's lock contents for `drawing`, staged next to its lock file.
@@ -250,19 +255,24 @@ mod native {
                 }
             }
         }
-        let back = std::fs::read(&lock).ok().and_then(|b| serde_json::from_slice::<Holder>(&b).ok());
-        Ok(back.is_some_and(|b| b.instance == h.instance))
+        Ok(read_record(&std::fs::File::open(lock)?)?.instance == h.instance)
     }
 
-    /// Touch a held lock (its modification time is the heartbeat).
-    fn touch(drawing: &Path) -> std::io::Result<()> {
-        std::fs::OpenOptions::new().write(true).open(lock_path(drawing))?.set_modified(SystemTime::now())
+    /// Verify ownership and touch the same open file. If another window replaces it
+    /// in between, its new lock is left alone. Never renew an undecodable record.
+    fn touch(drawing: &Path, instance: &str) -> bool {
+        let lock = lock_path(drawing);
+        if crate::file_access::check_write(&lock).is_err() || !std::fs::symlink_metadata(&lock).is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+        let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(lock) else { return false };
+        read_record(&file).is_ok_and(|h| h.instance == instance) && file.set_modified(SystemTime::now()).is_ok()
     }
 
     /// Delete the lock on `drawing` if it is still `instance`'s.
     fn release(drawing: &Path, instance: &str) {
         let lock = lock_path(drawing);
-        let ours = std::fs::read(&lock).ok().and_then(|b| serde_json::from_slice::<Holder>(&b).ok()).is_some_and(|h| h.instance == instance);
+        let ours = std::fs::File::open(&lock).and_then(|file| read_record(&file)).is_ok_and(|h| h.instance == instance);
         if ours {
             let _ = std::fs::remove_file(lock);
         }
@@ -286,14 +296,20 @@ mod native {
         open: bool,
     }
 
+    struct Pending {
+        checked: Instant,
+        /// A failed lookup must not suppress the warning when the lock becomes readable.
+        foreign: bool,
+    }
+
     /// The drawing locks of one running app.
     pub struct Locks {
         /// How often held locks are touched and others' locks looked at again.
         beat: Duration,
         /// Drawings this app holds the lock of, with when it was last touched.
         held: HashMap<PathBuf, Held>,
-        /// Drawings open here that someone else holds, with when that was last checked.
-        others: HashMap<PathBuf, Instant>,
+        /// Drawings to check again: held elsewhere or temporarily unavailable.
+        pending: HashMap<PathBuf, Pending>,
         /// What to tell the user (someone else has a drawing open), taken by [`Locks::take_notes`].
         notes: Vec<String>,
     }
@@ -307,7 +323,7 @@ mod native {
     impl Locks {
         /// Locks touched (and others' looked at again) every `beat` instead of [`HEARTBEAT_SECS`].
         pub fn with_heartbeat(beat: Duration) -> Self {
-            Locks { beat, held: HashMap::new(), others: HashMap::new(), notes: Vec::new() }
+            Locks { beat, held: HashMap::new(), pending: HashMap::new(), notes: Vec::new() }
         }
 
         /// Bring the locks in line with the drawings open in `s`: take the lock of a drawing just
@@ -336,7 +352,7 @@ mod native {
                 }
                 keep
             });
-            self.others.retain(|p, _| open.contains_key(p.as_path()));
+            self.pending.retain(|p, _| open.contains_key(p.as_path()));
             let beat = self.beat;
             for (path, aliases) in open {
                 if confined && crate::file_access::check_write(lock_path(path)).is_err() {
@@ -346,48 +362,38 @@ mod native {
                     if held.touched.elapsed() < beat {
                         continue;
                     }
-                    // Still ours? Another app may have taken it over (this one was asleep past
-                    // STALE_SECS): then it is theirs, and noted below.
-                    if holder_at(path).is_none_or(|h| h.instance == instance) {
-                        // A lock removed meanwhile (by hand, a sync tool) is written again.
-                        if touch(path).is_err() {
-                            let _ = write(path, &me(instance));
-                        }
+                    if touch(path, instance) {
                         held.touched = Instant::now();
                         continue;
                     }
+                    // Removed, unreadable or taken over. Only claim again after a
+                    // successful lookup: never touch an unidentified record.
                     self.held.remove(path);
                 }
-                if let Some(at) = self.others.get(path)
-                    && at.elapsed() < beat
-                {
+                if self.pending.get(path).is_some_and(|p| p.checked.elapsed() < beat) {
                     continue;
                 }
                 let Some(&original) = aliases.first() else { continue };
-                match holder_for(path, aliases.iter().map(Path::new), Some(instance)) {
-                    Err(_) => continue,
-                    Ok(Some(h)) if h.instance != instance => {
-                        if !self.others.contains_key(path) {
-                            self.notes.push(also_open(Path::new(original), original, &h));
-                        }
-                        self.others.insert(path.to_owned(), Instant::now());
-                    }
+                let foreign = match holder_for(path, aliases.iter().map(Path::new), Some(instance)) {
+                    Err(_) => None,
+                    Ok(Some(h)) if h.instance != instance => Some(h),
                     _ => match claim(path, &me(instance)) {
-                        // Another app took it first: tell the user as for a lock found.
-                        Ok(false) => {
-                            if let Some(h) = holder_at(path).filter(|h| h.instance != instance) {
-                                self.notes.push(also_open(Path::new(original), original, &h));
-                            }
-                            self.others.insert(path.to_owned(), Instant::now());
-                        }
-                        // No lock, a stale one or our own: now ours (a folder we can't write
-                        // to just gets no lock).
-                        _ => {
-                            self.others.remove(path);
+                        Ok(true) => {
+                            self.pending.remove(path);
                             self.held.insert(path.to_owned(), Held { touched: Instant::now(), open: true });
+                            continue;
                         }
+                        // Another app may have taken it between lookup and claim.
+                        Ok(false) => holder_at(path).filter(|h| h.instance != instance),
+                        Err(_) => None,
                     },
+                };
+                if let Some(h) = &foreign
+                    && self.pending.get(path).is_none_or(|p| !p.foreign)
+                {
+                    self.notes.push(also_open(Path::new(original), original, h));
                 }
+                self.pending.insert(path.to_owned(), Pending { checked: Instant::now(), foreign: foreign.is_some() });
             }
         }
 
@@ -395,18 +401,7 @@ mod native {
         /// re-create a missing file or touch another owner's lock on behalf of the routine.
         pub(crate) fn refresh_held(&mut self, instance: &str) {
             for (path, held) in &mut self.held {
-                if !held.open || held.touched.elapsed() < self.beat {
-                    continue;
-                }
-                let lock = lock_path(path);
-                // Check ownership and change the timestamp on the same open file. If
-                // another window replaces it in between, its new lock is left alone.
-                if crate::file_access::check_write(&lock).is_ok()
-                    && std::fs::symlink_metadata(&lock).is_ok_and(|m| m.is_file())
-                    && let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&lock)
-                    && read_record(&file).is_ok_and(|record| record.is_some_and(|h| h.instance == instance))
-                    && file.set_modified(SystemTime::now()).is_ok()
-                {
+                if held.open && held.touched.elapsed() >= self.beat && touch(path, instance) {
                     held.touched = Instant::now();
                 }
             }
@@ -420,7 +415,7 @@ mod native {
                 .iter()
                 .filter(|(_, held)| held.open)
                 .map(|(path, held)| (path, &held.touched))
-                .chain(&self.others)
+                .chain(self.pending.iter().map(|(path, pending)| (path, &pending.checked)))
                 .filter_map(|(path, at)| {
                     let wait = self.beat.saturating_sub(at.elapsed());
                     // A normal frame will retry a denied path. A zero deadline here would
@@ -440,13 +435,46 @@ mod native {
             for (p, _) in self.held.drain() {
                 release(&p, instance);
             }
-            self.others.clear();
+            self.pending.clear();
         }
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn an_unavailable_lock_is_retried_without_spinning_or_losing_the_next_notification() {
+            let dir = crate::temp_dir::TempDir::new("retry-lock");
+            let path = dir.file("Other.dxf", b"");
+            let lock = lock_path(path.as_ref());
+            let mut s = Session::new();
+            s.docs[0].path = Some(path);
+            let mut locks = Locks::default();
+            let foreign = serde_json::to_vec(&me("foreign")).unwrap();
+
+            std::fs::write(&lock, b"").unwrap();
+            locks.sync(&s, "ours");
+            assert!(locks.next_beat().is_some_and(|delay| !delay.is_zero()));
+            assert!(locks.take_notes().is_empty());
+            assert!(std::fs::read(&lock).unwrap().is_empty());
+
+            // Force a retry without sleeping. A failed lookup isn't a confirmed holder.
+            locks.beat = Duration::ZERO;
+            std::fs::write(&lock, &foreign).unwrap();
+            locks.sync(&s, "ours");
+            assert_eq!(locks.take_notes().len(), 1);
+            locks.sync(&s, "ours");
+            assert!(locks.take_notes().is_empty());
+            locks.beat = Duration::from_secs(HEARTBEAT_SECS);
+            locks.pending.values_mut().next().unwrap().checked -= locks.beat;
+            std::fs::write(&lock, b"{").unwrap();
+            locks.sync(&s, "ours");
+            assert!(locks.next_beat().is_some_and(|delay| !delay.is_zero()));
+            assert_eq!(std::fs::read(&lock).unwrap(), b"{");
+            locks.release_all("ours");
+            assert_eq!(locks.next_beat(), None);
+        }
 
         /// Of two apps claiming a drawing that has no lock, only the first gets it: the second
         /// finds it taken and leaves it. A stale lock is taken over.
