@@ -332,20 +332,25 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
 }
 
 /// Stretch the grips `hot` by `delta` (see [`stretched`]). With `copy` the stretched objects are
-/// added as copies and the originals stay. Returns the edited (or new) objects.
+/// added as copies and the originals stay. Copying is refused if the whole groups among the
+/// copies would exceed the drawing's group limit. Returns the edited (or new) objects.
 pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2, copy: bool) -> Result<Vec<Handle>> {
     let edits = stretched(s, hot, others, delta, copy);
     crate::image_lock::refuse_entities(s, edits.iter().map(|(h, _)| *h), copy)?;
     // A copy is added to the drawing the command goes on in, so it is checked first, as in
     // `edit_entities`: a copy with infinite or undefined numbers is refused, the drawing untouched.
-    if copy {
+    let groups = if copy {
         let d = s.doc()?;
         let mut cache = cadcraft_doc::BlockBoundsCache::default();
         if let Some((h, _)) = edits.iter().find(|(_, ne)| !crate::finite::entity_is_finite(d, ne, &mut cache)) {
             return Err(crate::EngineError::Other(crate::finite::too_large(*h)));
         }
-    }
+        super::groups::prepare_group_copies(d, edits.iter().map(|(h, _)| *h), "grip.stretch")?
+    } else {
+        Vec::new()
+    };
     let d = s.doc_mut()?;
+    let had = d.groups.len();
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for (h, mut ne) in edits {
@@ -368,6 +373,10 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
         }
     }
     super::blocks::roomtag::relink(d, &copies);
+    if copy {
+        super::groups::replicate_groups_from(d, &groups, &copies);
+        super::groups::tell_added(s, had);
+    }
     Ok(out)
 }
 

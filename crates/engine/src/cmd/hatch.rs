@@ -1547,16 +1547,21 @@ fn run_boundary(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handles": out, "message": format!("BOUNDARY created {} polyline(s)", out.len()) }))
 }
 
-/// REGION: each closed object becomes a region bounded by it (and replaces it).
+/// REGION: each closed object becomes a region bounded by it (and replaces it). One on a locked
+/// layer is left as it is, and the message says so.
 fn run_region(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let mut n = 0;
+    let (mut n, mut locked) = (0, 0);
     for h in hs {
         let vs = {
             let d = s.doc()?;
             d.entity(h).and_then(|e| closed_loop(d, e).map(|v| (v, e.common.clone())))
         };
         if let Some((vs, common)) = vs {
+            if crate::cmd::curves::on_locked_layer(s, h) {
+                locked += 1;
+                continue;
+            }
             let d = s.doc_mut()?;
             d.modify_entity(h, |e| {
                 e.kind = EntityKind::Region(cadcraft_doc::Region::from_loop(vs));
@@ -1565,7 +1570,12 @@ fn run_region(s: &mut Session, p: &Value) -> Result<Value> {
             n += 1;
         }
     }
-    Ok(json!({ "message": format!("{n} Region(s) created.") }))
+    let left = match locked {
+        0 => String::new(),
+        1 => " 1 object was on a locked layer.".into(),
+        k => format!(" {k} objects were on a locked layer."),
+    };
+    Ok(json!({ "message": format!("{n} Region(s) created.{left}") }))
 }
 
 /// Whether the upper-case `name` is a pattern: a standard one or a loaded one.
