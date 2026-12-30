@@ -500,15 +500,16 @@ fn a_missing_inline_mtext_font_keeps_the_styles_font() {
 fn an_inline_mtext_font_pair_switches_both_fonts() {
     reg("cadcraft-test-pair.shx", UNI_FONT);
     reg("cadcraft-test-pair-big.shx", BIG_FONT);
-    let width = |font: TextFont, contents: &str| {
+    let strokes = |font: TextFont, contents: &str| {
         let p = crate::MTextParams { font, ..crate::MTextParams::new(Vec2::ZERO, 6.0) };
-        crate::layout_mtext_with(contents, &p).bounds.width()
+        crate::layout_mtext_with(contents, &p).strokes
     };
     let text = "AA\u{3042}";
     let pair = TextFont::resolve_style("cadcraft-test-pair.shx", "cadcraft-test-pair-big.shx", false);
-    let inline = width(TextFont::Stroke, &format!("\\Fcadcraft-test-pair,cadcraft-test-pair-big;{text}"));
-    assert!((inline - width(TextFont::Stroke, text)).abs() > 0.1, "the switch changes the width");
-    assert!((inline - width(pair, text)).abs() < 1e-9);
+    let inline = strokes(TextFont::Stroke, &format!("\\Fcadcraft-test-pair,cadcraft-test-pair-big;{text}"));
+    assert_ne!(inline, strokes(TextFont::Stroke, text));
+    // The strokes, not the width: a fallback font can draw \u{3042} as wide as the big font does.
+    assert_eq!(inline, strokes(pair, text));
 }
 
 #[test]
