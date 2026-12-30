@@ -268,17 +268,22 @@ fn check_of(t: &Tally) -> SelfCheck {
     check
 }
 
-/// The lines a tally's message ends with when a limit stopped the count short, so its numbers are
-/// too low; empty when it covered everything.
-fn partial_lines(t: &Tally) -> String {
-    let mut lines = String::new();
+/// What to say of a tally that a limit stopped short, so its numbers are too low; nothing when it
+/// covered everything.
+fn partial_notes(t: &Tally) -> Vec<String> {
+    let mut notes = Vec::new();
     if t.truncated {
-        lines.push_str("\n  (nesting too large: counts are partial)");
+        notes.push("(nesting too large: counts are partial)".to_string());
     }
     if t.depth_capped {
-        lines.push_str(&format!("\n  (nesting deeper than {MAX_BLOCK_DEPTH} levels: counts are partial)"));
+        notes.push(format!("(nesting deeper than {MAX_BLOCK_DEPTH} levels: counts are partial)"));
     }
-    lines
+    notes
+}
+
+/// The lines a tally's message ends with for [`partial_notes`].
+fn partial_lines(t: &Tally) -> String {
+    partial_notes(t).iter().map(|n| format!("\n  {n}")).collect()
 }
 
 /// A translation-free signature of an object's geometry: objects with equal keys are copies of
@@ -374,7 +379,8 @@ fn count_like(d: &Drawing, scope: &Scope, nested: bool, h: Handle) -> Result<Val
     let key = shape_key(&e.kind).ok_or_else(|| bad("count", format!("a {ty} can't be counted by shape")))?;
     let mut check = SelfCheck::new();
     let mut hs: Vec<Handle> = Vec::new();
-    let mut capped = false;
+    // Counted apart from the listed handles, which stop at their limit.
+    let mut n: u64 = 0;
     for (_, o) in scope.objects(d) {
         check.found(1);
         if o.kind.type_name() != ty {
@@ -383,17 +389,16 @@ fn count_like(d: &Drawing, scope: &Scope, nested: bool, h: Handle) -> Result<Val
         }
         check.analyzed(1);
         if shape_key(&o.kind).as_deref() == Some(key.as_str()) {
+            n += 1;
             if hs.len() < MAX_HANDLES {
                 hs.push(o.handle);
-            } else {
-                capped = true;
             }
         }
     }
-    if capped {
-        check.cap("handles", u64::try_from(MAX_HANDLES).unwrap_or(u64::MAX));
+    let listed = u64::try_from(hs.len()).unwrap_or(u64::MAX);
+    if n > listed {
+        check.cap("handles", listed);
     }
-    let n = hs.len();
     let message = format!("{ty}: {n} like the selected one in {}.", scope.label());
     Ok(json!({ "object": ty, "count": n, "handles": hex(&hs), "selfCheck": check.to_json(), "message": message }))
 }
@@ -450,7 +455,9 @@ pub(super) fn run_counttable(s: &mut Session, p: &Value) -> Result<Value> {
     let scope = Scope::parse(s, CMD, p, false)?;
     let t = tally(s.doc()?, &scope, bool_or(p, "nested", true), None);
     if t.blocks.is_empty() {
-        return Err(bad(CMD, format!("No block references in {}.{}", scope.label(), partial_lines(&t))));
+        // On one line: an error is one entry of the command history, which shows one line each.
+        let notes: String = partial_notes(&t).iter().map(|n| format!(" {n}")).collect();
+        return Err(bad(CMD, format!("No block references in {}.{notes}", scope.label())));
     }
     let cells: Vec<Vec<String>> = t.blocks.iter().map(|(name, n)| vec![name.clone(), n.to_string()]).collect();
     let header = Some(vec!["Name".to_string(), "Count".to_string()]);

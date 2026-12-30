@@ -306,6 +306,25 @@ fn an_empty_count_cut_off_by_a_limit_says_it_is_partial() {
     }
     let e = s.execute("counttable", &json!({"at": [0, 0]})).unwrap_err().to_string();
     assert!(e.contains("counts are partial"), "{e}");
+    // An error is one entry of the command history, which shows one line for each.
+    assert!(!e.contains('\n'), "{e:?}");
+}
+
+#[test]
+fn a_count_by_shape_goes_on_past_the_handles_it_lists() {
+    let mut s = Session::new();
+    let many = 100_300;
+    let first = put(&mut s, &Space::Model, circle(0.0, 1.0));
+    for i in 1..many {
+        put(&mut s, &Space::Model, circle(f64::from(i), 1.0));
+    }
+    let r = s.execute("count", &json!({"object": first.hex()})).unwrap();
+    assert_eq!(r["count"], many, "{}", r["message"]);
+    assert!(r["message"].as_str().unwrap().contains(&many.to_string()), "{}", r["message"]);
+    // The list of handles is cut, and the result says at how many.
+    let listed = r["handles"].as_array().unwrap().len();
+    assert!(listed < usize::try_from(many).unwrap(), "{listed}");
+    assert_eq!(r["selfCheck"]["caps"]["handles"], listed, "{}", r["selfCheck"]);
 }
 
 #[test]
