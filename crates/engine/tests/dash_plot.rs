@@ -1221,3 +1221,37 @@ fn a_tiny_stored_window_is_kept_by_enter() {
     assert_ne!(asked(&s), second, "the window is taken");
     s.input(Input::Cancel).unwrap();
 }
+
+/// Corners given as LISP points, by a routine's `command` or an expression typed at the prompt, are
+/// the sheet's as typed ones are, whatever the UCS of the Model tab.
+#[test]
+fn lisp_points_for_a_sheet_off_screen_ignore_the_ucs() {
+    let mut s = session();
+    s.execute("ucs", &json!({ "origin": [100, 30] })).unwrap();
+    s.execute("ucs", &json!({ "option": "z", "angle": 30 })).unwrap();
+    let routine = r#"(command "_.-PAGESETUP" "Layout1" "" "" "M" "P" "N" "W" '(5 5) '(70 50) "1=1" "C" "Y" "." "Y" "N" "N" "N")"#;
+    for by_command in [true, false] {
+        store_plot_area(&mut s, "Layout1", "layout", [0.0; 4]);
+        if by_command {
+            s.cmdline(routine).unwrap();
+        } else {
+            s.script("-PAGESETUP\nLayout1\n\n\nM P N\nW\n").unwrap();
+            s.cmdline("(list 5 5)").unwrap();
+            s.cmdline("(list 70 50)").unwrap();
+            s.script("1=1 C Y\n.\nY N N N\n").unwrap();
+        }
+        assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+        let p = page(&mut s, "Layout1");
+        assert_eq!((&p["plotArea"], &p["plotWindow"]), (&json!("window"), &json!([5.0, 5.0, 70.0, 50.0])), "by `command`: {by_command}");
+    }
+}
+
+/// A relative second corner starts from the stored first corner that Enter took.
+#[test]
+fn a_relative_corner_starts_from_the_corner_enter_took() {
+    let mut s = session();
+    store_plot_area(&mut s, "Layout1", "window", [5.0, 5.0, 70.0, 50.0]);
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\nW\n\n@60,40 1=1 C Y\n.\nY N N N\n").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert_eq!(page(&mut s, "Layout1")["plotWindow"], json!([5.0, 5.0, 65.0, 45.0]));
+}

@@ -1097,7 +1097,12 @@ impl Interactive for PlotM {
                 }
             },
             Ask::WindowFirst => {
-                self.ask = Ask::WindowSecond(Self::corner(&i, self.default_corners(s)[0])?);
+                let a = Self::corner(&i, self.default_corners(s)[0])?;
+                if matches!(i, Input::Enter) {
+                    // A relative second corner starts from the one Enter took, as from a typed one.
+                    s.set_last_point(a);
+                }
+                self.ask = Ask::WindowSecond(a);
                 return Ok(Step::Continue);
             }
             Ask::WindowSecond(a) if self.on_layout(s) => {

@@ -125,8 +125,9 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             Value::PickSet(p) => feed(ctx.s, Input::Pick(items(p))),
             Value::Cons(_) => {
                 if let Some(p) = arg.as_point() {
-                    // A routine's points are in the current UCS, as typed ones are.
-                    let w = ctx.s.input_ucs().to_wcs(Vec2::new(p[0], p[1]));
+                    // A routine's points are read as typed ones are: in the current UCS, or as the
+                    // sheet's when the prompt asks for a point of a sheet off screen.
+                    let w = ctx.s.typing_ucs().0.to_wcs(Vec2::new(p[0], p[1]));
                     feed(ctx.s, Input::Point(w));
                 } else if let Value::Ename(h) = arg.car() {
                     // An `entsel` result: (ename point).
