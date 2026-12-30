@@ -2,6 +2,7 @@ use super::{
     Accept, EntityKind, Input, Interactive, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, added, bad, bool_or, curves, f64_or, lwpoly,
     number, other, point_param, point_req, rect_corners_fit, rect_with_corners, size_param,
 };
+use crate::cmd::inquiry::fmt_d;
 use crate::last_used::RectangModes;
 
 // =====================================================================================
@@ -277,7 +278,7 @@ impl Interactive for RectM2 {
     /// Asks for the pending option's value, or for the first and second points; in centre mode
     /// the first prompt asks for the centre instead of a corner.
     fn prompt(&self, s: &Session) -> Prompt {
-        let num = |m: &str, d: f64| Prompt::new(m, Accept::NUMBER).default(format!("{d:.4}"));
+        let num = |m: &str, d: f64| Prompt::new(m, Accept::NUMBER).default(fmt_d(s, d));
         if let Some(a) = self.asking {
             return match a {
                 RAsk::Chamfer1 => num("Specify first chamfer distance for rectangles", self.chamfer.0),
@@ -286,7 +287,11 @@ impl Interactive for RectM2 {
                 RAsk::Width => num("Specify line width for rectangles", self.width),
                 RAsk::Elevation => num("Specify the elevation for rectangles", self.elevation),
                 RAsk::Thickness => num("Specify thickness for rectangles", self.thickness),
-                RAsk::Area => num("Enter area of rectangle in current units", if self.area > 0.0 { self.area } else { 100.0 }),
+                // An area, not a length: a plain number in any units.
+                RAsk::Area => {
+                    let area = if self.area > 0.0 { self.area } else { 100.0 };
+                    Prompt::new("Enter area of rectangle in current units", Accept::NUMBER).default(format!("{area:.4}"))
+                }
                 RAsk::AreaBasis => Prompt::new("Calculate rectangle dimensions based on", curves::KW).kw(&["Length", "Width"]).default("Length"),
                 RAsk::AreaLength => num("Enter rectangle length", 10.0),
                 RAsk::AreaWidth => num("Enter rectangle width", 10.0),
