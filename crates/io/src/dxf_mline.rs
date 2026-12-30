@@ -289,7 +289,8 @@ fn read_style(tags: &[Tag]) -> Option<MLineStyle> {
             // Trimmed, as the writer writes it and as multilines look it up: a padded name kept
             // as read was missed by its multilines' lookup, so a save wrote a second style of it.
             2 => st.name = t.str().trim().to_string(),
-            3 => st.description = t.str(),
+            // Capped as MLSTYLE caps it: every multiline drawn in the style carries a copy.
+            3 => st.description = t.str().chars().take(255).collect(),
             70 => flags = t.i64(),
             51 => st.start_caps.angle = t.f64().to_radians(),
             52 => st.end_caps.angle = t.f64().to_radians(),

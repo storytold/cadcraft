@@ -1,7 +1,7 @@
 //! Multilines (#510): the MLINE entity with its style's elements, MLSTYLE, MLEDIT, and the
 //! edits, grips, snaps, selection and rendering every object gets.
 
-use cadcraft_doc::{EntityKind, Handle, MLine, Space};
+use cadcraft_doc::{Common, EntityKind, Handle, MLine, MLineJust, MLineStyle, Space};
 use cadcraft_engine::Session;
 use cadcraft_engine::snap::{self, mode};
 use cadcraft_geom::Vec2;
@@ -187,6 +187,28 @@ fn mledit_tees_and_corner() {
     s.execute("mledit", &json!({"tool": "cj", "first": a.hex(), "p1": [2, 0], "second": b.hex(), "p2": [12, 8]})).unwrap();
     assert_eq!(s.doc().unwrap().model.len(), 1);
     assert_eq!(mline(&s, a).points(), vec![Vec2::new(0.0, 0.0), Vec2::new(12.0, 0.0), Vec2::new(12.0, 10.0)]);
+}
+
+/// A multiline read from DXF carries its style without the description (the table keeps it) and
+/// may name the style with surrounding spaces; one drawn in the session carries the full style.
+/// The corner joint still makes one multiline of the two.
+#[test]
+fn mledit_corner_joins_a_read_multiline_with_a_drawn_one() {
+    let mut s = Session::new();
+    let elements = json!([{"offset": 0.5}, {"offset": -0.5}]);
+    s.execute("mlstyle", &json!({"name": "Wall", "description": "Exterior wall", "elements": elements})).unwrap();
+    let read = {
+        let d = s.doc_mut().unwrap();
+        let def = MLineStyle { description: String::new(), ..d.mline_style("Wall").unwrap().clone() };
+        let mut m = MLine::new(&def, &[Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)], false, MLineJust::Zero, 1.0);
+        m.style = " Wall ".into();
+        d.add(&Space::Model, Common::default(), EntityKind::MLine(m)).unwrap()
+    };
+    let drawn = h(&s.execute("mline", &json!({"points": [[12, 2], [12, 10]], "style": "Wall", "justification": "zero", "scale": 1})).unwrap());
+    assert_eq!(mline(&s, drawn).def.description, "Exterior wall");
+    s.execute("mledit", &json!({"tool": "cj", "first": read.hex(), "p1": [2, 0], "second": drawn.hex(), "p2": [12, 8]})).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    assert_eq!(mline(&s, read).points(), vec![Vec2::new(0.0, 0.0), Vec2::new(12.0, 0.0), Vec2::new(12.0, 10.0)]);
 }
 
 #[test]
