@@ -14,6 +14,44 @@ mod fill;
 mod hatch;
 mod linetype;
 mod linetype_text;
+
+/// A normalized sample of a linetype, including dots, text outlines and shape strokes,
+/// using the same dash placement and glyph shaping as the drawing renderer.
+/// The returned coordinates are in sample units, not the drawing's global scale.
+pub fn linetype_preview(d: &cadcraft_doc::Drawing, lt: &cadcraft_doc::Linetype) -> Vec<Vec<cadcraft_geom::Vec2>> {
+    use cadcraft_geom::Vec2;
+    if lt.pattern.len() > 128 || lt.pattern.iter().any(|e| e.text.as_ref().is_some_and(|t| t.len() > 128)) {
+        return Vec::new();
+    }
+    let period = lt.pattern_length();
+    if lt.pattern.is_empty() {
+        return vec![vec![Vec2::ZERO, Vec2::new(120.0, 0.0)]];
+    }
+    if !period.is_finite() || period <= 1e-12 {
+        return Vec::new();
+    }
+    let scale = 40.0 / period;
+    let pts = [Vec2::ZERO, Vec2::new(120.0, 0.0)];
+    struct PreviewBudget(usize);
+    impl linetype::Budget for PreviewBudget {
+        fn take(&mut self, visits: usize) -> bool {
+            if let Some(left) = self.0.checked_sub(visits) {
+                self.0 = left;
+                true
+            } else {
+                false
+            }
+        }
+        fn refused(&mut self) {}
+    }
+    let mut strokes = linetype::apply(&pts, lt, scale, 0.0, &mut PreviewBudget(1024));
+    for glyph in linetype_text::texts(d, &pts, lt, scale, 0.0, linetype::Layout::Open) {
+        strokes.extend(glyph.strokes);
+        strokes.extend(glyph.glyphs.into_iter().flatten());
+    }
+    strokes
+}
+
 mod loops;
 mod mline;
 mod outline;
@@ -1110,3 +1148,22 @@ pub use viewports::{clip_list, viewport_clip, viewport_content};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod linetype_preview_tests {
+    use super::*;
+
+    #[test]
+    fn linetype_preview_uses_dash_gaps_dots_and_complex_elements() {
+        let d = cadcraft_doc::Drawing::new_imperial();
+        let plain = cadcraft_doc::Linetype::simple("PLAIN", "", &[10.0, -5.0]);
+        let dotted = cadcraft_doc::Linetype::simple("DOTTED", "", &[10.0, -5.0, 0.0, -5.0]);
+        let sample = linetype_preview(&d, &plain);
+        assert!(sample.len() > 1);
+        assert!(sample.windows(2).any(|w| w[0].last().unwrap().x < w[1][0].x));
+        assert!(linetype_preview(&d, &dotted).iter().any(|s| s.len() == 1));
+        let fence = cadcraft_doc::library::standard_linetypes().into_iter().find(|lt| lt.name == "FENCELINE1").unwrap();
+        let complex = linetype_preview(&d, &fence);
+        assert!(complex.iter().flatten().any(|p| p.y.abs() > 1e-6));
+    }
+}

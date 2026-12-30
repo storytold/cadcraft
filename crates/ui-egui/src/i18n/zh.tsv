@@ -415,6 +415,7 @@
 	Lines added	添加的行数
 	Lines deleted	删除的行数
 	Linetype	线型
+	Linetype Manager	线型管理器
 	Linetype Scale	线型比例
 	Linetype scale	线型比例
 	Ltscale	Ltscale
@@ -1578,3 +1579,4 @@ menu	View	视图
 
 # QLEADER's Settings command.
 	Leader Settings	引线设置
+	Exit	退出

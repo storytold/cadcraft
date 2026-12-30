@@ -8,6 +8,8 @@ mod annotative_roundtrip;
 mod annotative_text_contexts;
 mod assoc_array_roundtrip;
 mod assoc_dependency_prune;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod assoc_param_marker;
 mod attdef_insert_dwg;
 mod attrib_modes;
 mod attrib_props;
@@ -72,6 +74,7 @@ mod hatch_loop_flags;
 mod hatch_pattern_def;
 mod helix_roundtrip;
 mod imageframe;
+mod kept_data_all_modelled;
 mod large_radial_dimension;
 mod layer_states_acad;
 mod layout_flags;

@@ -1945,3 +1945,4 @@ menu	Modify	Hiệu chỉnh
 	{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):	{n} tờ trong một PDF, mỗi tờ có thiết lập trang riêng (thay đổi trong Trình quản lý thiết lập trang):
 	{sheet} (prints only this sheet)	{sheet} (chỉ in tờ này)
 	{style} (annotative)	{style} (chú thích)
+	Exit	Thoát
