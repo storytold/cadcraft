@@ -416,10 +416,19 @@ fn moving_proxy_graphics_again_keeps_their_size() {
 }
 
 /// EXPLODE of a block turned or stretched keeps an OLE frame upright and fits it; its graphics
-/// stay in the frame, the line from corner to corner.
+/// stay in the frame, the line from corner to corner, and the text is stretched as the frame is:
+/// taller as the frame is taller, wider as it is wider, and not slanted.
 #[test]
 fn proxy_graphics_stay_in_a_frame_that_is_turned_or_stretched() {
     use cadcraft_engine::geom::{Mat3, Vec2};
+    let parts = |d: &Drawing| {
+        let Some(EntityKind::Unknown(u)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no object") };
+        let f = cadcraft_engine::doc::ole_frame(&u.tags).unwrap();
+        let text = u.graphics.iter().find_map(|g| if let EntityKind::Text(t) = &g.kind { Some(t.clone()) } else { None }).expect("a text");
+        let span = |c: fn(&Vec2) -> f64| f.iter().map(c).fold(f64::MIN, f64::max) - f.iter().map(c).fold(f64::MAX, f64::min);
+        (u.graphics[0].kind.clone(), f, (span(|p| p.x), span(|p| p.y)), text)
+    };
+    let (_, _, (w0, h0), t0) = parts(&cadcraft_io::read_dxf(&drawn_by_graphics()).unwrap());
     for m in [Mat3::rotate(std::f64::consts::FRAC_PI_2), Mat3::rotate(0.7), Mat3::scale(2.0, 3.0), Mat3::mirror(Vec2::ZERO, Vec2::Y)] {
         let mut d = cadcraft_io::read_dxf(&drawn_by_graphics()).unwrap();
         for h in d.model.handles() {
@@ -427,10 +436,13 @@ fn proxy_graphics_stay_in_a_frame_that_is_turned_or_stretched() {
         }
         let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
         for d in [&d, &back] {
-            let Some(EntityKind::Unknown(u)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no object") };
-            let f = cadcraft_engine::doc::ole_frame(&u.tags).unwrap();
-            let EntityKind::Line(l) = &u.graphics[0].kind else { panic!("{:?}", u.graphics[0]) };
+            let (first, f, (w, h), t) = parts(d);
+            let EntityKind::Line(l) = &first else { panic!("{first:?}") };
             assert!(l.a.xy().near(f[3], 1e-9) && l.b.xy().near(f[1], 1e-9), "{m:?}: {l:?} in {f:?}");
+            let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+            assert!(near(t.height / t0.height, h / h0), "{m:?}: the text's height {t:?}");
+            assert!(near(t.height * t.width_factor / (t0.height * t0.width_factor), w / w0), "{m:?}: the text's width {t:?}");
+            assert!(near(t.oblique, t0.oblique) && near(t.rotation, t0.rotation), "{m:?}: the text's slant and turn {t:?}");
         }
     }
 }

@@ -418,10 +418,12 @@ impl Unknown {
         }
     }
 
-    /// Put the stored proxy graphics under the model transform `m`: a PUSH_MATRIX chunk before the first chunk and a
-    /// POP_MATRIX after the last, so chunks CADCraft doesn't decode follow too. Graphics that already are under one
-    /// such matrix (moved before) get `m` applied to it, so moving again adds nothing. `None`, with nothing changed,
-    /// when there are no readable graphics.
+    /// Put the stored proxy graphics under the model transform `m`, as the decoder reads them: `m` goes into each
+    /// matrix pushed while none is open, and each run of chunks drawn while none is open gets a PUSH_MATRIX of `m`
+    /// before it and a POP_MATRIX after it, so chunks CADCraft doesn't decode follow too. The matrices the graphics
+    /// push stay as they were otherwise, so none is turned away for depth and none of their POP_MATRIX chunks ends a
+    /// new one; graphics moved before are under such matrices already, so moving again adds nothing. `None`, with
+    /// nothing changed, when there are no readable graphics.
     fn transform_graphics_bytes(&mut self, m: &Mat3) -> Option<()> {
         let (at, _) = self.graphics_size_group()?;
         // The size as given, not cut at `MAX_BYTES`: graphics CADCraft reads only in part are kept whole.
@@ -436,63 +438,78 @@ impl Unknown {
         }
         // Bytes past the size are no graphics: they stay behind them, as they were.
         let past = bytes.split_off(size.min(bytes.len()));
-        let (mut chunk, mut depth) = (8usize, 0usize);
-        // Whether the first chunk is a matrix whose end is the last chunk.
-        let mut wrapped = false;
-        let mut removed = 0u32;
+        // Row-major, as the decoder reads it: x and y through `m`, z as it is.
+        let through = |matrix: &mut [f64]| {
+            let (xs, ys) = matrix.split_at_mut(4);
+            for (i, (x, y)) in xs.iter_mut().zip(ys).enumerate() {
+                let moved = if i == 3 { (m.e, m.f) } else { (0.0, 0.0) };
+                (*x, *y) = (m.a * *x + m.c * *y + moved.0, m.b * *x + m.d * *y + moved.1);
+            }
+        };
+        let mut wrapper: [f64; 16] = std::array::from_fn(|i| f64::from(u8::from(i % 5 == 0)));
+        through(&mut wrapper[..8]);
+        if wrapper.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let words = |v: &[u32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let push: Vec<u8> = words(&[136, PUSH_MATRIX_CHUNK]).into_iter().chain(wrapper.iter().flat_map(|v| v.to_le_bytes())).collect();
+        let pop = words(&[8, POP_MATRIX_CHUNK]);
+        // Written in one pass. `depth` counts the matrices the decoder holds: it takes a pushed one only with twelve
+        // finite numbers and room under `MAX_MATRICES`, and a POP_MATRIX takes off the last it took, if any.
+        let mut out = Vec::with_capacity(bytes.len() + push.len() + pop.len());
+        out.extend_from_slice(bytes.get(..8)?);
+        let (mut chunk, mut depth, mut runs, mut open) = (8usize, 0usize, 0u32, false);
         while let (Some(len), Some(kind)) = (u32_at(&bytes, chunk), u32_at(&bytes, chunk + 4)) {
             let len = len as usize;
-            if len < 8 || chunk.saturating_add(len) > bytes.len() {
-                break;
+            let Some(c) = bytes.get(chunk..chunk.saturating_add(len)).filter(|_| len >= 8) else { break };
+            let matrix = matches!(kind, PUSH_MATRIX_CHUNK | 30 | POP_MATRIX_CHUNK);
+            if open && matrix {
+                out.extend_from_slice(&pop);
+                open = false;
             }
             match kind {
                 PUSH_MATRIX_CHUNK | 30 => {
-                    wrapped = (chunk == 8 && kind == PUSH_MATRIX_CHUNK && len >= 8 + 128) || (wrapped && depth > 0);
-                    depth += 1;
+                    let values: Vec<f64> = c[8..].as_chunks::<8>().0.iter().take(12).map(|b| f64::from_le_bytes(*b)).collect();
+                    let taken = values.len() == 12 && values.iter().all(|v| v.is_finite()) && depth < MAX_MATRICES;
+                    if taken && depth == 0 {
+                        let mut values = values;
+                        through(&mut values[..8]);
+                        if values.iter().any(|v| !v.is_finite()) {
+                            return None;
+                        }
+                        out.extend_from_slice(&c[..8]);
+                        out.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+                        out.extend_from_slice(&c[8 + 96..]);
+                    } else {
+                        out.extend_from_slice(c);
+                    }
+                    depth += usize::from(taken);
                 }
-                // One that ends no matrix does nothing, but would end the new one: it goes.
-                POP_MATRIX_CHUNK if depth == 0 => {
-                    bytes.drain(chunk..chunk + len);
-                    removed += 1;
-                    continue;
+                POP_MATRIX_CHUNK => {
+                    depth = depth.saturating_sub(1);
+                    out.extend_from_slice(c);
                 }
-                POP_MATRIX_CHUNK => depth -= 1,
-                // Drawn outside the first matrix.
-                _ => wrapped &= depth > 0,
+                _ => {
+                    if depth == 0 && !open {
+                        out.extend_from_slice(&push);
+                        (open, runs) = (true, runs + 1);
+                    }
+                    out.extend_from_slice(c);
+                }
             }
             chunk += len;
         }
         if chunk == 8 {
             return None;
         }
-        // Row-major, as the decoder reads it: x and y through `m`, z as it is.
-        let read = |i: usize| bytes.get(16 + 8 * i..24 + 8 * i).and_then(|b| b.try_into().ok()).map(f64::from_le_bytes).filter(|v| v.is_finite());
-        let first: Vec<f64> = if wrapped && depth == 0 { (0..16).map_while(read).collect() } else { Vec::new() };
-        // The matrix there is, when the decoder takes it (it passes over one that isn't finite).
-        let held: Option<[f64; 16]> = <[f64; 16]>::try_from(first).ok();
-        let mut new = held.unwrap_or_else(|| std::array::from_fn(|i| f64::from(u8::from(i % 5 == 0))));
-        let (top, _) = new.split_at_mut(8);
-        let (xs, ys) = top.split_at_mut(4);
-        for (i, (x, y)) in xs.iter_mut().zip(ys).enumerate() {
-            let moved = if i == 3 { (m.e, m.f) } else { (0.0, 0.0) };
-            (*x, *y) = (m.a * *x + m.c * *y + moved.0, m.b * *x + m.d * *y + moved.1);
+        if open {
+            out.extend_from_slice(&pop);
         }
-        if new.iter().any(|v| !v.is_finite()) {
-            return None;
-        }
-        let matrix: Vec<u8> = new.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let mut added = 0u32;
-        if held.is_some() {
-            bytes.splice(16..16 + 128, matrix);
-        } else {
-            // Matrices the graphics leave open end here too, so the last POP_MATRIX ends the new one.
-            let ends = depth + 1;
-            bytes.splice(chunk..chunk, [8, POP_MATRIX_CHUNK].iter().flat_map(|v: &u32| v.to_le_bytes()).collect::<Vec<u8>>().repeat(ends));
-            bytes.splice(8..8, [136, PUSH_MATRIX_CHUNK].iter().flat_map(|v: &u32| v.to_le_bytes()).chain(matrix));
-            added = u32::try_from(ends + 1).ok()?;
-        }
+        // What follows the last readable chunk stays after it, as it was.
+        out.extend_from_slice(&bytes[chunk..]);
+        let (mut bytes, added) = (out, runs.checked_mul(2)?);
         // The header: the size of the graphics and how many chunks they are.
-        let count = u32_at(&bytes, 4)?.saturating_add(added).saturating_sub(removed);
+        let count = u32_at(&bytes, 4)?.saturating_add(added);
         let total = u32::try_from(bytes.len()).ok()?;
         bytes.splice(0..8, [total, count].iter().flat_map(|v| v.to_le_bytes()));
         self.tags.get_mut(at)?.value = bytes.len().to_string();
@@ -818,11 +835,6 @@ impl Decoder<'_> {
         p.xy()
     }
 
-    /// How much the pushed matrices scale lengths (1 without any).
-    fn scale(&self) -> f64 {
-        self.matrices.iter().map(|m| (m[0] * m[5] - m[1] * m[4]).abs().sqrt()).product()
-    }
-
     /// Where the pushed matrices take `c` and the unit vectors `e1`, `e2` of a circle's plane: the
     /// circle of radius 1 around `c` is drawn as `c' + u·cos a + v·sin a`. The vectors go through
     /// the matrices' linear parts only, so a small scale isn't lost against a large translation.
@@ -1017,16 +1029,28 @@ impl Decoder<'_> {
     fn text(&mut self, t: TextChunk) {
         let TextChunk { p, dir, height, width, oblique, value, font } = t;
         let font = font.as_str();
-        let height = height * self.scale();
-        if !(height.is_finite() && height > 0.0) || value.is_empty() {
-            return;
-        }
         let at = self.xy(p);
-        if !at.is_finite() {
+        if value.is_empty() || !at.is_finite() {
             return;
         }
-        let towards = self.xy(p + dir) - at;
-        let rotation = if towards.len() > 1e-12 { towards.y.atan2(towards.x) } else { 0.0 };
+        // The text's baseline and up directions through the matrices: lengths along the baseline scale the width,
+        // across it the height, and what the up direction leans along it the slant. A matrix that scales unevenly
+        // changes the width factor and the oblique angle, not only the height.
+        let d = if dir.xy().len() > 1e-12 { dir.xy().normalized() } else { Vec2::new(1.0, 0.0) };
+        let (along, up) = (self.linear(d.to3(0.0)), self.linear(Vec2::new(-d.y, d.x).to3(0.0)));
+        let run = along.len();
+        if !run.is_finite() || run <= 1e-12 {
+            return;
+        }
+        let across = along.cross(up).abs() / run;
+        let height = height * across;
+        if !(height.is_finite() && height > 0.0) {
+            return;
+        }
+        let rotation = along.y.atan2(along.x);
+        let width = (if width.is_finite() && width > 0.0 { width } else { 1.0 }) * run / across;
+        let lean = along.dot(up) / run + (if oblique.is_finite() { oblique.tan() } else { 0.0 }) * run;
+        let oblique = (lean / across).atan();
         let stem = |f: &str| f.trim().rsplit(['/', '\\']).next().unwrap_or_default().split('.').next().unwrap_or_default().to_ascii_lowercase();
         let style = self
             .tables
@@ -1527,8 +1551,9 @@ mod tests {
         assert!(matches!(&es[1].kind, EntityKind::Circle(c) if c.center == Vec3::new(1.0, 1.0, 0.0) && c.radius == 1.0));
     }
 
-    /// A POP_MATRIX without a matrix, or a matrix never ended, in an OLE object's graphics doesn't take a part of them
-    /// out of a move (#5282): each circle goes along, now and once the bytes are read again.
+    /// A POP_MATRIX without a matrix, a matrix never ended, one the decoder turns away (too short, not finite, or past
+    /// `MAX_MATRICES`) or graphics as deep as the decoder goes, in an OLE object's graphics don't take a part of them out
+    /// of a move (#5282): each circle goes along, now and once the bytes are read again.
     #[test]
     fn unbalanced_matrices_move_with_an_ole_object() {
         let mut circle = pt(1.0, 1.0);
@@ -1538,6 +1563,8 @@ mod tests {
         (m[0], m[5], m[10], m[15], m[3]) = (1.0, 1.0, 1.0, 1.0, 5.0);
         let push = chunk(29, &m.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
         let (circle, pop) = (chunk(2, &circle), chunk(31, &[]));
+        let not_finite = chunk(29, &[f64::NAN; 16].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        let deep = |n: usize| [vec![push.clone(); n], vec![circle.clone()], vec![pop.clone(); n], vec![circle.clone()]].concat();
         let centers = |es: &[Entity]| -> Vec<Vec2> {
             es.iter().map(|e| if let EntityKind::Circle(c) = &e.kind { c.center.xy() } else { panic!("{e:?}") }).collect()
         };
@@ -1545,6 +1572,10 @@ mod tests {
             vec![circle.clone(), pop.clone(), circle.clone()],
             vec![circle.clone(), push.clone(), circle.clone()],
             vec![push.clone(), circle.clone(), pop.clone(), circle.clone()],
+            vec![circle.clone(), chunk(29, &[]), pop.clone(), circle.clone()],
+            vec![push.clone(), circle.clone(), not_finite, circle.clone(), pop.clone(), circle.clone()],
+            [vec![chunk(16, &0u32.to_le_bytes())], deep(MAX_MATRICES)].concat(),
+            deep(MAX_MATRICES + 1),
             vec![push.clone(), circle.clone(), pop.clone(), push, circle, pop],
         ] {
             let bytes = graphics(&chunks);
