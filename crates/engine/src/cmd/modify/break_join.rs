@@ -679,9 +679,26 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     Ok(Some(src_h))
 }
 
+/// Leave only the objects of the current editing space in the selection set `hs`: it can cover the
+/// whole drawing, and JOIN has no source yet that would tell the space. True when some were left out.
+pub(super) fn retain_current_space(s: &Session, hs: &mut Vec<Handle>) -> Result<bool> {
+    let store = s.doc()?.space(&s.space());
+    let before = hs.len();
+    hs.retain(|h| store.is_some_and(|st| st.contains(*h)));
+    Ok(hs.len() < before)
+}
+
 pub(super) fn run_join(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
-    if p.get("close").and_then(Value::as_bool) == Some(true) {
+    let mut hs = targets(s, p)?;
+    let close = p.get("close").and_then(Value::as_bool) == Some(true);
+    let from_selection = p.get("handles").is_none_or(Value::is_null) && p.get("handle").is_none_or(Value::is_null);
+    if from_selection && retain_current_space(s, &mut hs)? {
+        s.set_selection(hs.clone());
+        if !close && hs.len() < 2 {
+            return Err(EngineError::Other("Select at least two objects to join.".into()));
+        }
+    }
+    if close {
         let h = crate::cmd::modify2::join_close(s, &hs)?;
         return Ok(json!({ "handle": h.hex() }));
     }
