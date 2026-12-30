@@ -237,7 +237,9 @@ fn dxf_data_start(body: &[Tag], own: &[Tag], grouped: &[bool]) -> Option<usize> 
         return None;
     }
     let start = own.iter().zip(grouped).position(|(t, g)| !g && t.code == 70)?.saturating_add(1);
-    let binary = own.get(start).is_some_and(|t| t.code == 310 || field(t.code).is_some());
+    // An application's group between the 70 and the sizes doesn't hide them.
+    let next = own.iter().zip(grouped).skip(start).find(|(t, g)| !**g && t.code != 102);
+    let binary = next.is_some_and(|(t, _)| t.code == 310 || field(t.code).is_some());
     (!binary).then_some(start)
 }
 
@@ -406,6 +408,17 @@ mod tests {
         let mut t = record(&[&head[..], &[(160, "0"), (161, "0"), (94, "0")]].concat());
         proxy_layout(&mut t, Version::R2000);
         assert_eq!(codes(&t).split_off(5), [s(92, "0"), s(93, "0"), s(94, "0")]);
+        // Also after an application's group, which stays as it is, like the DXF data after one.
+        let app = [(102, "{ACME"), (160, "1"), (102, "}")];
+        let sizes = [(92, "0"), (93, "0"), (94, "0")];
+        for (groups, written) in
+            [(&[(160, "0"), (161, "0"), (94, "0")], &sizes), (&[(100, "AcDbX"), (93, "7"), (160, "3")], &[(100, "AcDbX"), (93, "7"), (160, "3")])]
+        {
+            let mut t = record(&[&head[..], &app, groups].concat());
+            proxy_layout(&mut t, Version::R2000);
+            let expected: Vec<_> = app.iter().chain(written).map(|(c, v)| s(*c, v)).collect();
+            assert_eq!(codes(&t).split_off(5), expected);
+        }
     }
 
     #[test]
