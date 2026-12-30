@@ -247,10 +247,18 @@ fn relink_working(doc: &mut Drawing, r: &RefEdit, from: Handle, to: Handle) -> R
 /// End the link of the faded hatches of `ents`, the block's objects as they are saved, that aren't
 /// where their boundary is: one out of the working set doesn't follow it. Only those the edit may
 /// have parted are traced: `blk` has the objects as they were.
-fn detach_parted_hatches(nd: &Drawing, r: &RefEdit, blk: &Block, ents: &mut [Entity]) {
+fn detach_parted_hatches(nd: &Drawing, r: &RefEdit, blk: &Block, inv: &Mat3, ents: &mut [Entity]) {
     let working: HashSet<Handle> = r.items.iter().filter_map(|i| i.source).collect();
-    // One left alone went back as the block's own object ([`saved_object`]).
-    let edited: HashSet<Handle> = ents.iter().filter(|e| blk.entities.get(e.handle).is_none_or(|was| e.kind != was.kind)).map(|e| e.handle).collect();
+    // One left alone went back as the block's own object ([`saved_object`]). One of which the edit
+    // changed another property (its color) can have lost its last digits on the way.
+    let unmoved = |was: &Entity| {
+        let shown = to_host(&r.to_world, r.heights, was, was.handle);
+        let mut back = to_block(inv, r.heights, &shown, was.handle);
+        keep_unedited_heights(&mut back, was, &shown, &shown);
+        back.kind
+    };
+    let changed = |e: &Entity| blk.entities.get(e.handle).is_none_or(|was| e.kind != was.kind && e.kind != unmoved(was));
+    let edited: HashSet<Handle> = ents.iter().filter(|e| changed(e)).map(|e| e.handle).collect();
     let parted = |e: &Entity| match &e.kind {
         EntityKind::Hatch(h) if h.associative && blk.entities.get(e.handle).is_some() && !working.contains(&e.handle) => {
             edited.contains(&e.handle) || h.loops.iter().flat_map(|l| &l.sources).any(|s| edited.contains(s))
@@ -1048,7 +1056,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     links.extend(kept);
     super::wblock::relink(&mut ents, &links);
     crate::assoc::resnap(nd, &mut ents);
-    detach_parted_hatches(nd, r, &blk, &mut ents);
+    detach_parted_hatches(nd, r, &blk, &inv, &mut ents);
     if references_block(nd, &ents, &r.block) {
         return Err(bad("refclose", format!("Block \"{}\" would reference itself; remove that reference or use REFCLOSE Discard.", r.block)));
     }

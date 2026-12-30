@@ -275,3 +275,26 @@ fn a_faded_hatch_is_let_go_only_when_its_boundary_left_it() {
         }
     }
 }
+
+/// Recoloring a boundary doesn't part it from a hatch out of the working set: a hatch that was
+/// already away from its boundary keeps its link, though the turn rounds the boundary's points.
+#[test]
+fn a_recolored_boundary_does_not_let_its_faded_hatch_go() {
+    for degrees in [0.0, 30.0] {
+        let mut s = session();
+        let outline = made(&s.execute("rectang", &json!({ "p1": [0.1, 0.2], "p2": [10.3, 10.7] })).unwrap());
+        let hatch = made(&s.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap());
+        let away = Handle::parse_hex(outline.as_str().unwrap()).unwrap();
+        s.doc_mut().unwrap().modify_entity(away, |e| e.kind.transform(&cadcraft_engine::geom::Mat3::translate(Vec2::new(0.0, 5.0)))).unwrap();
+        let reference = block(&mut s, &[outline, hatch], 1.0, degrees);
+        let linked = |s: &Session| part(s).entities.iter().any(|e| matches!(&e.kind, EntityKind::Hatch(h) if h.associative));
+        assert!(linked(&s));
+        let work = refedit(&mut s, &reference);
+        let is_hatch = |h: &Handle| matches!(s.doc().unwrap().entity(*h).unwrap().kind, EntityKind::Hatch(_));
+        let (hatch, line) = if is_hatch(&work[0]) { (work[0], work[1]) } else { (work[1], work[0]) };
+        s.execute("refset", &json!({ "remove": [hatch.hex()] })).unwrap();
+        s.execute("properties.set", &json!({ "handles": [line.hex()], "color": "red" })).unwrap();
+        save(&mut s);
+        assert!(linked(&s), "at {degrees}");
+    }
+}
