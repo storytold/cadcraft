@@ -190,6 +190,31 @@ fn an_unrelated_line_does_not_flatten_a_sloped_join() {
     assert_eq!(objects(&s), before);
 }
 
+/// #4780: an arc or a polyline picked with the lines, also one that meets them, is left
+/// alone as an unrelated line is.
+#[test]
+fn an_arc_or_a_polyline_does_not_flatten_a_sloped_join() {
+    let far: fn(&mut Session) -> Handle = |s| arc(s, [50.0, 150.0], 5.0, 0.0, 90.0);
+    let meets: fn(&mut Session) -> Handle = |s| arc(s, [-5.0, 100.0], 5.0, 0.0, 90.0);
+    let open: fn(&mut Session) -> Handle = |s| pline(s, &[(6.0, 100.0, 0.0, 0.0, 0.0), (20.0, 100.0, 0.0, 0.0, 0.0)]);
+    for (name, other) in [("far", far), ("meets the start", meets), ("polyline", open)] {
+        let mut s = Session::new();
+        let a = line3(&mut s, [0.0, 100.0, 0.0], [3.0, 100.0, 4.0]);
+        let o = other(&mut s);
+        let b = line3(&mut s, [3.0, 100.0, 4.0], [6.0, 100.0, 8.0]);
+        let kept = s.doc().unwrap().entity(o).unwrap().kind.clone();
+        let mark = s.log_mark();
+        assert_eq!(join(&mut s, &[a, o, b]), a, "{name}");
+        assert!(s.log_since(mark).iter().any(|m| m == "JOIN: 1 joined to source; 1 left unchanged."), "{name}");
+        let after = objects(&s);
+        assert_eq!(after.len(), 2, "{name}: {after:?}");
+        let d = s.doc().unwrap();
+        assert_eq!(d.entity(o).unwrap().kind, kept, "{name}");
+        let EntityKind::Line(l) = &d.entity(a).unwrap().kind else { panic!("{name}: flattened: {after:?}") };
+        assert!(near(l.a.z, 0.0) && near(l.b.x, 6.0) && near(l.b.z, 8.0), "{name}: {l:?}");
+    }
+}
+
 #[test]
 fn a_level_line_source_with_an_unrelated_line_still_uses_the_polyline_fallback() {
     let mut s = Session::new();
@@ -577,6 +602,155 @@ fn join_asks_about_a_circle_only_when_it_would_make_one() {
     s.script("JOIN\n").unwrap();
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert!(s.log.iter().any(|l| l == "An object is on a locked layer."), "{:?}", s.log);
+}
+
+#[test]
+fn join_uses_only_the_current_space_of_a_drawing_wide_set() {
+    for current in ["Model", "Layout1"] {
+        let mut s = Session::new();
+        let mut pairs = Vec::new();
+        for tab in ["Model", "Layout1"] {
+            s.execute("layout.set", &json!({"name":tab})).unwrap();
+            pairs.push([line(&mut s, [0.0, 0.0], [2.0, 0.0]), line(&mut s, [2.0, 0.0], [4.0, 0.0])]);
+        }
+        s.execute("layout.set", &json!({"name":current})).unwrap();
+        let before = s.doc().unwrap().clone();
+        let [local, other] = if current == "Model" { [pairs[0], pairs[1]] } else { [pairs[1], pairs[0]] };
+        let handles: Vec<_> = pairs.iter().flatten().map(|h| h.hex()).collect();
+        assert!(s.execute("join", &json!({"handles":handles})).is_err());
+        s.cmdline(r#"(command "JOIN" (ssget "_X") "")"#).unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert_ne!(s.doc().unwrap().entity(local[0]), before.entity(local[0]), "{current}: {:?}", s.log);
+        assert!(s.doc().unwrap().entity(local[1]).is_none());
+        for h in other {
+            assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+        }
+        s.execute("undo", &json!({})).unwrap();
+        for h in pairs.iter().flatten() {
+            assert_eq!(s.doc().unwrap().entity(*h), before.entity(*h));
+        }
+        // Without explicit handles the JSON command also uses the selection.
+        s.set_selection(pairs.into_iter().flatten().collect());
+        s.execute("join", &json!({})).unwrap();
+        assert!(s.doc().unwrap().entity(local[1]).is_none());
+        for h in other {
+            assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+        }
+    }
+}
+
+#[test]
+fn join_filters_the_selection_before_asking_about_a_circle() {
+    let mut s = Session::new();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    let b = arc(&mut s, [0.0, 0.0], 5.0, 180.0, 0.0);
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let foreign = line(&mut s, [5.0, 0.0], [7.0, 0.0]);
+    s.execute("layout.set", &json!({"name":"Model"})).unwrap();
+    let before = s.doc().unwrap().clone();
+    s.set_selection(vec![foreign, a, b]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.prompt_text().contains("Convert to circle"), "{:?}", s.log);
+    s.cmdline("Y").unwrap();
+    assert!(matches!(objects(&s).as_slice(), [(_, EntityKind::Circle(_))]));
+    assert_eq!(s.doc().unwrap().entity(foreign), before.entity(foreign));
+}
+
+#[test]
+fn join_refuses_a_saved_set_entirely_on_another_sheet() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [2.0, 0.0]);
+    let b = line(&mut s, [2.0, 0.0], [4.0, 0.0]);
+    let before = objects(&s);
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    s.set_selection(vec![a, b]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(objects(&s), before);
+    assert!(s.selection().is_empty(), "the next command would get the other sheet's lines");
+}
+
+/// A refused JOIN leaves only the objects of the current space selected, and a set with one arc
+/// here neither offers cLose nor closes it.
+#[test]
+fn join_of_a_mixed_set_with_one_arc_here_drops_the_other_sheets_objects() {
+    let mut s = Session::new();
+    let foreign = line(&mut s, [5.0, 0.0], [7.0, 0.0]);
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    let before = s.doc().unwrap().clone();
+    s.set_selection(vec![foreign, a]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(s.selection(), [a]);
+    for h in [foreign, a] {
+        assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+    }
+    // In JSON, `close` asks for just that.
+    s.set_selection(vec![foreign, a]);
+    s.execute("join", &json!({"close":true})).unwrap();
+    assert!(matches!(s.doc().unwrap().entity(a).unwrap().kind, EntityKind::Circle(_)));
+}
+
+/// Refused JSON `join {}` on a mixed selection set must drop the other sheet's objects from the
+/// selection (so a following `erase {}` cannot touch them) and report the minimum-count message
+/// even when the single remaining object is a multi-segment polyline.
+#[test]
+fn refused_json_join_of_mixed_selection_drops_foreign_objects_before_erase() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let foreign = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    s.set_selection(vec![foreign, a]);
+    let err = s.execute("join", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("Select at least two objects to join."), "{err}");
+    assert_eq!(s.selection(), [a]);
+    s.execute("erase", &json!({})).unwrap();
+    assert!(s.doc().unwrap().entity(a).is_none());
+    assert!(s.doc().unwrap().entity(foreign).is_some(), "foreign layout line must not be erased");
+
+    // A lone multi-segment polyline left by filtering must also report the minimum-count message.
+    let pline = Handle::parse_hex(s.execute("pline", &json!({"points": [[0, 0], [5, 0], [5, 5]]})).unwrap()["handle"].as_str().unwrap()).unwrap();
+    s.set_selection(vec![foreign, pline]);
+    let err = s.execute("join", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("Select at least two objects to join."), "{err}");
+    assert_eq!(s.selection(), [pline]);
+    s.execute("erase", &json!({})).unwrap();
+    assert!(s.doc().unwrap().entity(pline).is_none());
+    assert!(s.doc().unwrap().entity(foreign).is_some(), "foreign layout line must stay intact");
+}
+
+/// A selection set can include a line on another sheet. Even across a gap, JOIN would
+/// extend the sloped source and erase that line when an unrelated arc was picked too.
+#[test]
+fn join_leaves_lines_in_different_spaces_alone() {
+    let mut s = Session::new();
+    let a = line3(&mut s, [0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+    let extra = arc(&mut s, [50.0, 100.0], 5.0, 0.0, 90.0);
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let b = line3(&mut s, [12.0, 0.0, 16.0], [9.0, 0.0, 12.0]);
+    let before = s.doc().unwrap().clone();
+    for picks in [[a, extra, b], [b, a, extra]] {
+        let result = s.execute("join", &json!({"handles": picks.map(|h| h.hex())}));
+        for h in picks {
+            assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+        }
+        assert!(result.is_err());
+    }
+}
+
+#[test]
+fn join_does_not_offer_a_circle_across_layouts() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+    let b = arc(&mut s, [0.0, 0.0], 5.0, 180.0, 0.0);
+    s.set_selection(vec![a, b]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().entity(a).is_some() && s.doc().unwrap().entity(b).is_some());
 }
 
 #[test]

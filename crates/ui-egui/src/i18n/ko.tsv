@@ -254,6 +254,7 @@
 	Drawing Template (DWT)	도면 템플릿(DWT)
 	Drawing Utilities	도면 유틸리티
 	Drawings (DWG, DXF)	도면(DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	래스터 이미지(PNG, JPEG, BMP, TIFF)
 	SVG drawings (SVG, SVGZ)	SVG 도면(SVG, SVGZ)
 	Dynamic	동적
 	Dynamic Dimensions	동적 치수
@@ -1245,6 +1246,8 @@ menu	Modify	수정
 	Check for Updates…	업데이트 확인…
 	CADCraft is up to date.	CADCraft가 최신 버전입니다.
 	Could not check for updates.	업데이트를 확인하지 못했습니다.
+	Check for Updates	업데이트 확인
+	Release updates are disabled for this development build.	이 개발 빌드에서는 릴리스 업데이트가 비활성화되어 있습니다.
 	Add a drawing file as a block library	도면 파일을 블록 라이브러리로 추가
 	Add a folder of drawings or a drawing file to use its blocks.	블록을 사용하려면 도면이 들어 있는 폴더나 도면 파일을 추가하세요.
 	Block Libraries	블록 라이브러리
@@ -1295,3 +1298,4 @@ menu	Modify	수정
 	Drawing list	도면 목록
 	Scroll tabs left	탭을 왼쪽으로 스크롤
 	Scroll tabs right	탭을 오른쪽으로 스크롤
+	Exit	종료

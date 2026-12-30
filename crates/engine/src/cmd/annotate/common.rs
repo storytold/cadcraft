@@ -61,17 +61,26 @@ fn add_dim_with_auto_assoc(s: &mut Session, k: EntityKind, auto_assoc: bool) -> 
     {
         dm.assoc = crate::assoc::reassociate(s.doc()?, &s.space(), dm);
     }
+    add_measured(s, k)
+}
+
+/// Add a dimension whose associations are already set, with its own measurement and automatic text
+/// position, and make it the one DIMCONTINUE and DIMBASELINE go on from.
+pub(super) fn add_measured(s: &mut Session, mut k: EntityKind) -> Result<Handle> {
     // The measurement is what the DXF/DWG writer computes from the geometry (group 42); filling it
     // in now means queries show it before the drawing is saved and reopened (#2421).
+    // So is the text position the writer puts in group 11 when the user has not placed the text.
     if let EntityKind::Dimension(dm) = &mut k
         && let Ok(d) = s.doc()
     {
-        let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
-        let g = cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0));
-        dm.measurement = g.measurement;
-        // The text position the writer puts in group 11 when the user has not placed the text.
-        if !dm.user_text_pos {
-            dm.text_mid = g.text_pos.to3(0.0);
+        crate::assoc::remeasure(dm, d, s.space().is_paper());
+        // DIMLFAC can carry a finite length out of range. Refuse before the dimension is added,
+        // so the drawing and the dimension DIMCONTINUE and DIMBASELINE go on from stay as they were.
+        if !dm.measurement.is_finite() {
+            return Err(super::bad(
+                "dimension",
+                "the result is too large: the dimension would get an infinite or undefined measurement. Nothing was changed",
+            ));
         }
     }
     let h = s.add_dimension(k)?;
@@ -109,18 +118,25 @@ fn usable_radial_geometry((c, r): &(Vec2, f64)) -> bool {
     c.is_finite() && r.is_finite() && *r > 0.0
 }
 
-/// Radial geometry plus whether the source was a polyline arc, rather than a circle or arc entity.
+/// Radial geometry and the object it was taken from: a circle or arc, or a polyline with the
+/// index of its arc segment. A circle or arc inside a block reference has no source to attach to.
 #[derive(Clone, Copy)]
 pub(super) struct RadialTarget {
     pub(super) geometry: (Vec2, f64),
-    from_polyline: bool,
+    source: Option<(Handle, Option<usize>)>,
 }
 
 impl RadialTarget {
-    pub(super) fn add_dim(self, s: &mut Session, k: EntityKind) -> Result<Handle> {
-        // The radial association cannot represent a polyline segment yet. Do not let its geometry
-        // match an unrelated circle or arc with the same centre and radius (#3744).
-        add_dim_with_auto_assoc(s, k, !self.from_polyline)
+    /// Add the dimension attached to its source, never to another curve that has the same centre
+    /// and radius (#3744).
+    pub(super) fn add_dim(self, s: &mut Session, mut k: EntityKind) -> Result<Handle> {
+        if let EntityKind::Dimension(dm) = &mut k
+            && let Some((h, segment)) = self.source
+            && assoc_enabled(s)
+        {
+            dm.assoc = crate::assoc::radial_assoc(s.doc()?, h, segment, dm.kind == DimKind::Diameter, dm.defpt.xy(), dm.p15.xy());
+        }
+        add_dim_with_auto_assoc(s, k, false)
     }
 }
 
@@ -128,19 +144,21 @@ impl RadialTarget {
 /// segment at `pick`, or a polyline's sole arc segment when `pick` is omitted.
 pub(super) fn radial_of(s: &Session, h: Handle, pick: Option<Vec2>) -> Option<RadialTarget> {
     if let Some(geometry) = circle_of(s, h) {
-        return Some(RadialTarget { geometry, from_polyline: false });
+        return Some(RadialTarget { geometry, source: Some((h, None)) });
     }
     let EntityKind::LwPolyline(pl) = &s.doc().ok()?.entity(h)?.kind else { return None };
-    if let Some(p) = pick {
-        let Segment::Arc { arc, .. } = segment_at(s, h, p)? else { return None };
-        return Some((arc.center, arc.radius)).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, from_polyline: true });
-    }
-    let mut arcs = cadcraft_geom::Polyline { vertices: pl.vertices.clone(), closed: pl.closed }.segments().into_iter().filter_map(|seg| match seg {
-        Segment::Arc { arc, .. } => Some((arc.center, arc.radius)),
-        Segment::Line(_) => None,
-    });
-    let first = arcs.next()?;
-    arcs.next().is_none().then_some(first).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, from_polyline: true })
+    let mut arcs = crate::assoc::arc_segments(pl);
+    let (i, arc) = if let Some(p) = pick {
+        let Segment::Arc { arc: picked, .. } = segment_at(s, h, p)? else { return None };
+        arcs.find(|(_, arc)| *arc == picked)?
+    } else {
+        let only = arcs.next()?;
+        if arcs.next().is_some() {
+            return None;
+        }
+        only
+    };
+    Some((arc.center, arc.radius)).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, source: Some((h, Some(i))) })
 }
 
 /// The dimension line location of a radius/diameter dimension puts the text there, inside or
@@ -177,14 +195,15 @@ pub(super) fn circle_at(s: &Session, p: Vec2) -> Option<RadialTarget> {
         return usable_radial_geometry(&target.geometry).then_some(target);
     }
     let d = s.doc().ok()?;
-    let EntityKind::Insert(ins) = &d.entity(h)?.kind else { return None };
+    let e = d.entity(h)?;
+    let (EntityKind::Insert(ins), layer) = (&e.kind, &e.common.layer) else { return None };
     let ap = crate::cmd::curves::pick_aperture(s);
     let mut nearest: Option<(f64, Option<(Vec2, f64)>)> = None;
-    let mut budget = MAX_NESTED_PICK;
+    let mut budget = crate::snap::Budget::new(MAX_NESTED_PICK);
     // Inside a layout viewport, what its frozen layers hold isn't drawn there.
     let frozen = s.state().ok().and_then(|st| st.active_viewport().map(|(_, vp)| vp.frozen_layers)).unwrap_or_default();
     let inside = crate::snap::Inside::drawn(&frozen);
-    crate::snap::block_leaves(d, ins, &cadcraft_geom::Mat3::IDENTITY, None, 0, &mut budget, inside, &mut |entity, m, _| {
+    crate::snap::block_leaves(d, ins, layer, &cadcraft_geom::Mat3::IDENTITY, None, 0, &mut budget, inside, &mut |entity, m, _| {
         let k = &entity.kind;
         // Measured on what is drawn, as any pick measures (text inside its box, a SOLID inside
         // its fill, a ray only ahead of its start), on the object placed by the reference. A curve
@@ -214,7 +233,7 @@ pub(super) fn circle_at(s: &Session, p: Vec2) -> Option<RadialTarget> {
             nearest = Some((dist, circle));
         }
     });
-    nearest.and_then(|(_, c)| c).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, from_polyline: false })
+    nearest.and_then(|(_, c)| c).filter(usable_radial_geometry).map(|geometry| RadialTarget { geometry, source: None })
 }
 
 /// The straight or curved piece of `h` picked at `p`: a line, an arc, or the polyline segment nearest `p`.

@@ -146,7 +146,7 @@ fn draw_preview(ui: &mut egui::Ui, list: Option<&DisplayList>, note: &str) {
             let (w, h) = (b.width().max(1e-9), b.height().max(1e-9));
             let scale = (f64::from(inner.width()) / w).min(f64::from(inner.height()) / h);
             let xf = Xf { rect, center: Vec2::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0), scale, twist: 0.0 };
-            crate::canvas::draw_list(&p, &xf, l, Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), false);
+            crate::canvas::draw_list(&p, &xf, l, Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), crate::gpu::Weights::Off);
         }
         None => {
             p.text(rect.center(), egui::Align2::CENTER_CENTER, note, crate::theme::small(), t.canvas_ink);
@@ -270,6 +270,11 @@ fn save_question(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 }
             });
         });
+    // Closing the question (⌘W) is its Cancel: back to the list.
+    if !*open {
+        *open = true;
+        answer = Some(None);
+    }
     let Some(answer) = answer else { return };
     app.bedit.ask_save = false;
     if let Some(save) = answer

@@ -132,6 +132,8 @@ fn bad_tool_calls_are_invalid_params() {
         json!({"name": "query_entities", "arguments": {"offset": -1}}),
         json!({"name": "query_entities", "arguments": {"selected": "true"}}),
         json!({"name": "query_entities", "arguments": {"selected": 1}}),
+        json!({"name": "query_entities", "arguments": {"brief": "true"}}),
+        json!({"name": "inspect_drawing", "arguments": {"layers": "yes"}}),
     ];
     for (i, params) in bad.into_iter().enumerate() {
         let r = call(&mut s, i as u64, "tools/call", params.clone());
@@ -260,8 +262,23 @@ fn find_text_filters_by_query() {
     let r = tool(&mut s, "find_text", json!({"query": "cocina"}));
     assert_eq!((r["count"].as_u64(), r["texts"][0]["text"].as_str()), (Some(1), Some("COCINA")), "{r}");
     assert_eq!(tool(&mut s, "find_text", json!({"query": "nada"}))["count"], 0);
-    // `contains` still works and wins when both are given.
-    assert_eq!(tool(&mut s, "find_text", json!({"contains": "recamara", "query": "cocina"}))["texts"][0]["text"], "RECAMARA 1");
+    // `contains` and `query` that disagree are an error, not a silent choice; equal ones are fine.
+    assert!(
+        call(&mut s, 9, "tools/call", json!({"name": "find_text", "arguments": {"contains": "recamara", "query": "cocina"}}))["result"]["isError"]
+            == true
+    );
+    assert_eq!(tool(&mut s, "find_text", json!({"contains": "recamara", "query": "RECAMARA"}))["count"], 1);
+}
+
+/// `find_text` declares `tag`, `block` and `layout`, so a client that goes by the schema can send them.
+#[test]
+fn find_text_schema_declares_the_attribute_and_layout_filters() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    let tools = call(&mut s, 1, "tools/list", json!({}));
+    let find = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "find_text").unwrap();
+    for k in ["tag", "block", "layout"] {
+        assert_eq!(find["inputSchema"]["properties"][k]["type"], "string", "{k}");
+    }
 }
 
 /// Guards a lazy Remote bridge: it serves tools without the app, reports how to start it
@@ -560,4 +577,41 @@ fn headless_output_survives_the_history_trim() {
     ys(&mut h, "cmdline.input", json!({"text": "ys"}));
     fill(&mut h);
     assert_eq!(ys(&mut h, "cmdline.key", json!({"key": "enter"})), 20);
+}
+
+/// A line that is not valid UTF-8 gets a parse error and the session keeps serving.
+#[test]
+fn serve_survives_non_utf8_line() {
+    let mut server = Server::new(Box::new(Headless::default()));
+    // Blank lines stay silent and CRLF terminators are tolerated, as before.
+    let mut input = b"\n\xff\xfe\r\n\r\n".to_vec();
+    input.extend_from_slice(br#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#);
+    input.extend_from_slice(b"\r\n");
+    let mut out = Vec::new();
+    let res = server.serve(&input[..], &mut out);
+    assert!(res.is_ok(), "serve stopped: {res:?}");
+    let text = String::from_utf8_lossy(&out).into_owned();
+    // Every output line must be a reply: no empty lines for blank input.
+    assert!(text.ends_with('\n') && text.lines().all(|l| !l.is_empty()), "empty output line: {text:?}");
+    let replies: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("reply is JSON")).collect();
+    assert_eq!(replies.len(), 2, "output: {text}");
+    assert_eq!(replies[0]["error"]["code"], -32700);
+    assert_eq!(replies[1]["id"], 7);
+    assert!(replies[1].get("result").is_some() && replies[1].get("error").is_none(), "reply: {}", replies[1]);
+
+    // A bad byte inside an otherwise valid JSON string is still a parse error: the request is
+    // never run with altered text, and the session keeps serving.
+    let mut input = b"{\"jsonrpc\":\"2.0\",\"id\":\"a\xe9b\",\"method\":\"ping\"}\n".to_vec();
+    input.extend_from_slice(br#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#);
+    input.push(b'\n');
+    let mut out = Vec::new();
+    let res = server.serve(&input[..], &mut out);
+    assert!(res.is_ok(), "serve stopped: {res:?}");
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let replies: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("reply is JSON")).collect();
+    assert_eq!(replies.len(), 2, "output: {text}");
+    assert_eq!(replies[0]["error"]["code"], -32700);
+    assert!(replies[0]["id"].is_null());
+    assert_eq!(replies[1]["id"], 8);
+    assert!(replies[1].get("result").is_some() && replies[1].get("error").is_none());
 }

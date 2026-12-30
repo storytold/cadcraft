@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject, is_handle_group};
 use cadcraft_engine::doc::geom::Vec3;
 use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Line, RawTag, Unknown};
@@ -20,11 +19,7 @@ use serde_json::json;
 use crate::temp_dir::TempDir;
 
 fn session() -> Session {
-    set_io(IoHooks {
-        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
-        write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    crate::refedit_xref::hooks();
     Session::new()
 }
 
@@ -473,6 +468,49 @@ fn copied_proxies_keep_their_classes() {
                 assert_eq!(classes(d, "CCCC"), ["BETA", "BETA"], "{command} {own} {when}");
                 assert_eq!(classes(d, "AAAA"), vec!["ALPHA"; if own { 2 } else { 0 }], "{command} {own} {when}");
             }
+        }
+    }
+}
+
+/// The class numbers of an xref's proxies are places in the CLASSES of its own file, and the host
+/// can lack them. INSERT and IMPORT of a file with classes leave those numbers alone, in the xref's
+/// block and in an open REFEDIT, so that REFCLOSE Save writes the proxy back (#4295).
+#[test]
+fn an_xrefs_proxy_stays_in_its_file_after_an_insert_or_import() {
+    let dir = TempDir::new("xref-proxy-class");
+    let parts = with_proxies("SYM", &["GAMMA"], &[("BBBB", "500")]);
+    let parts = dir.file("parts.dxf", cadcraft_io::write(&parts, "parts.dxf").unwrap());
+    let mut site = with_proxies("OWN", &["ALPHA", "BETA"], &[("AAAA", "501")]);
+    let mut proxy = site.block("OWN").and_then(|b| b.entities.iter().last()).map(|e| (**e).clone()).unwrap();
+    proxy.handle = Handle(0x7300);
+    site.model.push(proxy);
+    let site = cadcraft_io::write(&site, "site.dxf").unwrap();
+    let host = dir.file("host.dxf", cadcraft_io::write(&Drawing::new_metric(), "host.dxf").unwrap());
+    for (command, params) in [("import", json!({ "path": parts })), ("insert", json!({ "name": "PARTS", "file": parts, "at": [0, 0] }))] {
+        for during in [false, true] {
+            let file = dir.file("site.dxf", &site);
+            let mut s = session();
+            s.execute("open", &json!({ "path": host })).unwrap();
+            let xref = s.execute("xattach", &json!({ "path": file, "at": [100, 0] })).unwrap();
+            if !during {
+                s.execute(command, &params).unwrap();
+            }
+            s.execute("refedit", &json!({ "handle": xref["handle"] })).unwrap();
+            if during {
+                s.execute(command, &params).unwrap();
+            }
+            s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap();
+            let out = s.execute("refclose", &json!({ "option": "save" })).unwrap();
+            let saved = cadcraft_io::read(&std::fs::read(&file).unwrap(), "site.dxf").unwrap();
+            let classes: Vec<Option<&str>> = saved
+                .model
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntityKind::Unknown(u) if u.tags.iter().any(|t| t.code == 310 && t.value == "AAAA") => Some(saved.foreign.proxy_class(&u.tags)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(classes, [Some("BETA")], "{command}, during the edit: {during}: {out}");
         }
     }
 }

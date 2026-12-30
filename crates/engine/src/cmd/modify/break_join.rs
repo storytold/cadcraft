@@ -102,9 +102,137 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                 v
             }
         }
+        // An open spline is cut by knot insertion, so each piece follows the original exactly; the
+        // pieces are control-point splines, without fit data (as TRIM leaves them). A closed
+        // spline, or one that is invalid or has weights that aren't positive, is left alone.
+        EntityKind::Spline(sp) if !sp.closed && sp.is_valid() && weights_positive(sp) => match break_spline(sp, p1, p2) {
+            Some(v) => v.into_iter().map(EntityKind::Spline).collect(),
+            None => return Err(EngineError::Other("Cannot break that object.".into())),
+        },
         _ => return Err(EngineError::Other("Cannot break that object.".into())),
     };
     replace_with_pieces(s, h, pieces)
+}
+
+/// A finite positive weight for every control point (or no weights: a plain B-spline).
+fn weights_positive(sp: &cadcraft_geom::Spline) -> bool {
+    (sp.weights.is_empty() || sp.weights.len() == sp.control.len()) && sp.weights_positive()
+}
+
+/// The pieces of an open spline left by a break from `p1` to `p2`: what lies before the first
+/// point and after the second, each cut exactly where the point is ([`cut_between`]). The two
+/// may be one point, which splits the spline there. `None` when the break can't be made: a cut
+/// the spline can't take, or one point at or beyond an end, where nothing is split off.
+///
+/// Nothing is decided by how far apart two parameters are: a knot span can be as short as
+/// wanted in parameter and long on the drawing. A piece is left out only when it is one place
+/// on the drawing, with all its control points there.
+fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<cadcraft_geom::Spline>> {
+    let (lo, hi) = sp.domain();
+    if !(lo.is_finite() && hi.is_finite() && hi > lo) {
+        return None;
+    }
+    // Cut the clamped form of the curve, the same curve and domain. An unclamped spline's cut
+    // makes no cut at the range end, so a piece from there would keep control points far from
+    // the curve, and neither `is_point` nor `on_knot` could measure what the piece is. It is
+    // clamped exactly: `Spline::clamped` takes knots within 1e-12 for one, and nothing has
+    // scaled them apart here as `cut_between` does.
+    let sp = &sp.clamped_exactly()?;
+    // One place on the drawing is measured by the size of the curve, wherever it lies, with
+    // room for the rounding of coordinates that far from the origin.
+    let frame = cadcraft_geom::Bounds2::from_points(sp.control.iter().copied());
+    let reach = frame.corners().iter().fold(0.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
+    let same_place = 1e-9 * frame.width().max(frame.height()) + 8.0 * f64::EPSILON * reach;
+    // The curve lies within its control points (the weights are positive).
+    let is_point = |piece: &cadcraft_geom::Spline| {
+        let frame = cadcraft_geom::Bounds2::from_points(piece.control.iter().copied());
+        frame.width().max(frame.height()) <= same_place
+    };
+    // A point that is one place with a knot beside it is cut on the knot, so no piece gets a
+    // sliver of a knot span at its end. What counts is the stretch of the curve from the point
+    // to the knot on the drawing, never how close the two are in parameter.
+    let on_knot = |t: f64| {
+        let after = sp.knots.partition_point(|k| *k < t);
+        let beside = [after.checked_sub(1).and_then(|i| sp.knots.get(i)), sp.knots.get(after)];
+        if beside.contains(&Some(&t)) {
+            return t;
+        }
+        let one_place = |k: &f64| cut_between(sp, k.min(t), k.max(t)).is_some_and(|stretch| is_point(&stretch));
+        beside.into_iter().flatten().copied().find(one_place).unwrap_or(t)
+    };
+    let (mut t1, mut t2) = (on_knot(crate::cmd::curves::spline_param_of(sp, p1)), on_knot(crate::cmd::curves::spline_param_of(sp, p2)));
+    if t1 > t2 {
+        std::mem::swap(&mut t1, &mut t2);
+    }
+    let mut v = Vec::new();
+    for (from, to) in [(lo, t1), (t2, hi)] {
+        if to <= from {
+            continue;
+        }
+        let piece = cut_between(sp, from, to)?;
+        if !is_point(&piece) {
+            v.push(piece);
+        }
+    }
+    if v.len() == 2 {
+        return Some(v);
+    }
+    // With nothing taken away between the two points and nothing split off, the point is an end
+    // of the curve. A stretch between them that can't be cut out can't be measured either: the
+    // break is then refused, not taken for one that removes something.
+    if t2 <= t1 {
+        return None;
+    }
+    (!is_point(&cut_between(sp, t1, t2)?)).then_some(v)
+}
+
+/// The stretch of `sp` from parameter `from` to `to`, cut exactly there; `None` when it can't be.
+///
+/// [`cadcraft_geom::Spline::sub_between`] takes parameters closer than 1e-12 for one: it then
+/// leaves a cut out, can't make it, or takes a knot close by for the cut and leaves the curve.
+/// So the knots are scaled up for the cut by a power of two, which is exact and leaves the curve
+/// as it is, until each cut is well clear of the other and of every knot it is not on, and the
+/// piece gets its knots scaled back. A cut that can't be brought clear is refused, and so is a
+/// piece that still does not start and end where asked.
+fn cut_between(sp: &cadcraft_geom::Spline, from: f64, to: f64) -> Option<cadcraft_geom::Spline> {
+    let (lo, hi) = sp.domain();
+    let largest = sp.knots.iter().fold(0.0_f64, |m, k| m.max(k.abs()));
+    if !(hi > lo && largest.is_finite()) {
+        return None;
+    }
+    // How near a cut comes to the other cut or to a knot it is not on. Near zero that can be far
+    // less than the 1e-12 above while the whole range is long. A range end is no cut:
+    // `sub_between` makes none there, so it needs no room from the knots.
+    let cuts: Vec<f64> = [(from, lo), (to, hi)].into_iter().filter(|(c, end)| c != end).map(|(c, _)| c).collect();
+    let nearest =
+        sp.knots.iter().chain(&cuts).flat_map(|k| cuts.iter().map(move |c| (k - c).abs())).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+    // That gets at least 1 long, as far as the knots stay well inside f64 (under 2^900). It can
+    // need a factor past what one f64 holds (2^1030 for a range of 2^-970), so the doublings are
+    // counted and applied as two factors, each well inside f64.
+    let (clear, too_large) = (1.0, 2.0_f64.powi(900));
+    let (mut nearest, mut top, mut doublings) = (nearest, largest, 0_i32);
+    while nearest < clear && top < too_large {
+        nearest *= 2.0;
+        top *= 2.0;
+        doublings += 1;
+    }
+    if nearest < clear {
+        return None;
+    }
+    let (first, second) = (2.0_f64.powi(doublings / 2), 2.0_f64.powi(doublings - doublings / 2));
+    let (up, down) = (|k: f64| k * first * second, |k: f64| k / first / second);
+    let mut scaled = sp.clone();
+    for k in &mut scaled.knots {
+        *k = up(*k);
+    }
+    let mut piece = scaled.sub_between(up(from), up(to))?;
+    if piece.domain() != (up(from), up(to)) {
+        return None;
+    }
+    for k in &mut piece.knots {
+        *k = down(*k);
+    }
+    Some(piece)
 }
 
 pub(super) fn run_break(s: &mut Session, p: &Value) -> Result<Value> {
@@ -122,8 +250,18 @@ pub(super) fn run_breakat(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
+/// A saved selection can span layouts. JOIN can work in a space other than the current
+/// one, but must never erase objects in one space to extend a source in another.
+fn spans_spaces(d: &cadcraft_doc::Drawing, hs: &[Handle]) -> bool {
+    let mut spaces = hs.iter().filter_map(|h| d.space_of(*h));
+    spaces.next().is_some_and(|first| spaces.any(|space| space != first))
+}
+
 /// Join lines/arcs/polylines that share endpoints into one polyline (or merge collinear lines).
 pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
+    if spans_spaces(s.doc()?, hs) {
+        return Err(EngineError::Other("The objects are not in the same space.".into()));
+    }
     if let Some(h) = crate::cmd::modify2::join_curves(s, hs)? {
         return Ok(Some(h));
     }
@@ -206,6 +344,8 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     }
     // A new polyline goes in the source's space, whichever space is current.
     let space = first.and_then(|h| d.space_of(h)).unwrap_or_else(|| s.space());
+    // The dimensions on the arcs of the polylines go along to the joined one.
+    let was = crate::cmd::modify2::polylines(s, &hs.iter().copied().filter(|h| used(h)).collect::<Vec<_>>());
     let doc = s.doc_mut()?;
     // A polyline source takes the other pieces and keeps its handle (AutoCAD 2024: "1 segments
     // added to polyline").
@@ -217,6 +357,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
             doc.remove_entity(*h);
         }
         doc.modify_entity(src, |e| e.kind = EntityKind::LwPolyline(onto))?;
+        crate::assoc::follow_join(doc, &was, src);
         s.set_selection(Vec::new());
         return Ok(Some(src));
     }
@@ -237,6 +378,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     if let Some(st) = doc.space_mut(&space) {
         st.push(Entity { handle: nh, common, kind });
     }
+    crate::assoc::follow_join(doc, &was, nh);
     s.set_selection(Vec::new());
     Ok(Some(nh))
 }
@@ -263,7 +405,7 @@ pub(crate) fn join_makes_circle(s: &Session, hs: &[Handle]) -> bool {
     let Ok(d) = s.doc() else { return false };
     // Elliptical arcs and splines join another way, and a locked object stops the join.
     let other_way = |h: &Handle| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Ellipse(_) | EntityKind::Spline(_)));
-    if hs.iter().any(|h| other_way(h) || crate::cmd::curves::is_locked(s, *h)) {
+    if spans_spaces(d, hs) || hs.iter().any(|h| other_way(h) || crate::cmd::curves::is_locked(s, *h)) {
         return false;
     }
     let picks = joinable_picks(d, hs);
@@ -441,8 +583,8 @@ fn onto_polyline(sp: &cadcraft_doc::LwPolyline, src: Handle, links: &[Piece], cl
 /// - Arcs on the source's circle join counterclockwise from the source's start to the farthest
 ///   end; arcs that reach all the way round make a circle, a new object in their place.
 ///
-/// With a sloped line source and only lines picked, leave off-axis lines alone if at least one
-/// other line lies on the source. Otherwise return `None` if the picks do not fit this join.
+/// With a sloped line source, leave everything picked that isn't a line on it alone if at least
+/// one other line is. Otherwise return `None` if the picks do not fit this join.
 fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     let d = s.doc()?;
     let ents: Vec<std::sync::Arc<Entity>> = hs.iter().filter_map(|h| d.entity(*h).cloned()).collect();
@@ -470,7 +612,7 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
                     _ => None,
                 })
                 .collect();
-            if lines.len() != rest.len() || len <= 0.0 || !len.is_finite() {
+            if len <= 0.0 || !len.is_finite() {
                 return Ok(None);
             }
             let u = run * (1.0 / len);
@@ -478,8 +620,8 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
                 let off = (p - l.a).cross(u);
                 if level { off.z.abs() < tol && (p.z - l.a.z).abs() < tol } else { off.len() < tol }
             };
-            // An unrelated line must not force a sloped source and its collinear lines through
-            // the polyline fallback, which would flatten them. Keep the existing level-line path.
+            // Nothing else picked may force a sloped source and its collinear lines through the
+            // polyline fallback, which would flatten them. Keep the existing level-line path.
             lines.retain(|(_, o)| on_line(o.a) && on_line(o.b));
             if lines.is_empty() || (level && lines.len() != rest.len()) {
                 return Ok(None);
@@ -537,9 +679,26 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     Ok(Some(src_h))
 }
 
+/// Leave only the objects of the current editing space in the selection set `hs`: it can cover the
+/// whole drawing, and JOIN has no source yet that would tell the space. True when some were left out.
+pub(super) fn retain_current_space(s: &Session, hs: &mut Vec<Handle>) -> Result<bool> {
+    let store = s.doc()?.space(&s.space());
+    let before = hs.len();
+    hs.retain(|h| store.is_some_and(|st| st.contains(*h)));
+    Ok(hs.len() < before)
+}
+
 pub(super) fn run_join(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
-    if p.get("close").and_then(Value::as_bool) == Some(true) {
+    let mut hs = targets(s, p)?;
+    let close = p.get("close").and_then(Value::as_bool) == Some(true);
+    let from_selection = p.get("handles").is_none_or(Value::is_null) && p.get("handle").is_none_or(Value::is_null);
+    if from_selection && retain_current_space(s, &mut hs)? {
+        s.set_selection(hs.clone());
+        if !close && hs.len() < 2 {
+            return Err(EngineError::Other("Select at least two objects to join.".into()));
+        }
+    }
+    if close {
         let h = crate::cmd::modify2::join_close(s, &hs)?;
         return Ok(json!({ "handle": h.hex() }));
     }
@@ -590,6 +749,9 @@ pub(super) struct BreakM {
 }
 
 impl Interactive for BreakM {
+    fn holds_point(&self) -> bool {
+        self.obj.is_some()
+    }
     fn name(&self) -> &'static str {
         "BREAK"
     }
@@ -642,6 +804,9 @@ pub(super) struct BreakAtPointM {
 }
 
 impl Interactive for BreakAtPointM {
+    fn holds_point(&self) -> bool {
+        self.obj.is_some()
+    }
     fn name(&self) -> &'static str {
         "BREAKATPOINT"
     }

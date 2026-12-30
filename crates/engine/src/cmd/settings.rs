@@ -100,7 +100,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("setvar", "Set Variable", run_setvar)
             .menu(&["Tools", "Inquiry", "Set Variable"])
             .alias(&["set"])
-            .params("{name, value}")
+            .params("{name, value} → {name, value, warnings?: a value that is kept but has no effect}")
             .transparent()
             .interactive(|_| Ok(Box::new(SetvarM::default()))),
         CommandSpec::new("getvar", "Get Variable", run_getvar)
@@ -178,7 +178,11 @@ fn run_setvar(s: &mut Session, p: &Value) -> Result<Value> {
     let v = p.get("value").ok_or_else(|| bad("setvar", "`value` is required"))?;
     crate::sysvars::set(s, name, v)?;
     s.touch();
-    Ok(json!({ "name": name.to_ascii_uppercase(), "value": crate::sysvars::get(s, name) }))
+    let mut result = json!({ "name": name.to_ascii_uppercase(), "value": crate::sysvars::get(s, name) });
+    if let Some(warning) = crate::sysvars::warning(name) {
+        result["warnings"] = json!([warning]);
+    }
+    Ok(result)
 }
 
 /// A system variable value as the command line shows it.
@@ -207,6 +211,8 @@ impl Interactive for SetvarM {
             None => Prompt::new("Enter variable name", accept).kw(&["?"]),
             Some(n) => {
                 let p = Prompt::new(format!("Enter new value for {n}"), accept);
+                // Only a layer's name: a quote is a value of its own elsewhere (`"` for inches in DIMPOST).
+                let p = if n == "CLAYER" { p.quoted_names() } else { p };
                 match crate::sysvars::get(s, n) {
                     Some(v) => p.default(show_value(&v)),
                     None => p,
@@ -242,9 +248,18 @@ impl Interactive for SetvarM {
                     }
                 }
             }
+            // Quotes that hold no name (`""`) arrive as typed. The variable would take them as the
+            // current layer's name.
+            (Some(n), Input::Text(t)) if n == "CLAYER" && t.contains('"') => {
+                s.echo("A layer name cannot contain a quotation mark.");
+                Ok(Step::Continue)
+            }
             (Some(n), Input::Text(t)) => match crate::sysvars::set(s, &n, &crate::sysvars::typed_value(&n, t)) {
                 Ok(()) => {
                     s.touch();
+                    if let Some(warning) = crate::sysvars::warning(&n) {
+                        s.echo(warning);
+                    }
                     Ok(Step::Done)
                 }
                 Err(e) => {

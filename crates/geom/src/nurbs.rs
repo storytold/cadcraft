@@ -183,7 +183,7 @@ impl Spline {
     /// O(knots) validity scan each time would make measuring a valid spline quadratic (CWE-407).
     /// Up to degree [`MAX_STACK_DEGREE`] both bases come from one stack-only sweep; higher degrees
     /// compute them on the heap.
-    fn derivative_unchecked(&self, t: f64) -> Vec2 {
+    pub(crate) fn derivative_unchecked(&self, t: f64) -> Vec2 {
         let d = self.velocity(t);
         if d.is_finite() { d } else { Vec2::ZERO }
     }
@@ -325,7 +325,21 @@ impl Spline {
         (l.is_valid() && r.is_valid()).then_some((l, r))
     }
 
+    /// Whether every weight is finite and positive (a spline without weights has none that
+    /// isn't). The curve over a knot span then lies within the control points that shape the
+    /// span, and so does every piece cut from it.
+    pub fn weights_positive(&self) -> bool {
+        self.weights.iter().all(|w| w.is_finite() && *w > 0.0)
+    }
+
     /// The open piece between parameters `a < b`.
+    ///
+    /// A cut within 1e-12 of an end of the range is left out, two cuts that close give `None`,
+    /// and a knot that close to a cut is taken for it (`split_raw`). That 1e-12 is a distance in
+    /// parameter, whatever the length of the range. BREAK on a spline (`cut_between` in the
+    /// engine) counts on that: it scales the knots up until its cuts are clear of each other and
+    /// of the knots by more than it. A tolerance relative to the range would scale along with
+    /// the knots and undo that.
     pub fn sub_between(&self, a: f64, b: f64) -> Option<Spline> {
         let (lo, hi) = self.domain();
         let mut s = self.clone();
@@ -360,6 +374,37 @@ impl Spline {
         }
         s.closed = self.closed;
         s.is_valid().then_some(s)
+    }
+
+    /// [`Spline::clamped`] with no tolerance in parameter: only a knot equal to an end of the
+    /// range counts as one at that end, so a knot close by, however close, is left what it is.
+    /// The result is open, without fit data. `None` on an invalid spline, one too large to take
+    /// another knot, or one whose new control points aren't finite.
+    pub fn clamped_exactly(&self) -> Option<Spline> {
+        if !self.is_valid() {
+            return None;
+        }
+        let p = self.degree;
+        let (lo, hi) = self.domain();
+        let mut s = self.clone();
+        for end in [lo, hi] {
+            // With `degree` knots at an end the curve there is on a control point.
+            for _ in s.knots.iter().filter(|k| **k == end).count()..p {
+                s = s.insert_knot(end)?;
+            }
+        }
+        // What shapes the range: the control points from the one the curve starts on to the one
+        // it ends on, and the knots between the two ends.
+        let after_lo = s.knots.partition_point(|k| *k <= lo);
+        let before_hi = s.knots.partition_point(|k| *k < hi);
+        let shaping = after_lo.checked_sub(p + 1)?..before_hi;
+        let mut knots = vec![lo; p + 1];
+        knots.extend_from_slice(s.knots.get(after_lo..before_hi)?);
+        knots.extend(std::iter::repeat_n(hi, p + 1));
+        let control = s.control.get(shaping.clone())?.to_vec();
+        let weights = if s.weights.is_empty() { Vec::new() } else { s.weights.get(shaping)?.to_vec() };
+        let s = Spline { degree: p, knots, control, weights, ..Spline::default() };
+        (s.is_valid() && s.control.iter().all(|c| c.is_finite())).then_some(s)
     }
 
     /// Reversed direction: control points, weights, fit points and knots (and the fit end
@@ -929,6 +974,95 @@ mod tests {
         }
         // Clamped end: the derivative points along the last control leg.
         assert!(s.unit_tangent(hi).near((Vec2::new(12.0, 2.0) - Vec2::new(9.0, 0.0)).normalized(), 1e-9));
+    }
+
+    /// Past a knot where the curve turns back, the distance to a point on that knot has two dips
+    /// before the next sample. The refinement between the samples must not end in the far one.
+    #[test]
+    fn closest_param_is_no_further_off_than_the_sample_on_the_point() {
+        let x = [-0.5, -0.250_000_5, -0.000_001, -0.000_000_5, 0.0, -1500.0, 997_000.0];
+        let y = [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 1.0];
+        let s = Spline {
+            degree: 2,
+            knots: vec![0.0, 0.0, 0.0, 0.499_999, 0.499_999, 0.5, 0.5, 1.0, 1.0, 1.0],
+            control: x.iter().zip(y).map(|(x, y)| Vec2::new(*x, y)).collect(),
+            ..Spline::default()
+        };
+        let on_knot = s.eval(0.5);
+        let found = s.eval(s.closest_param(on_knot).unwrap().0);
+        assert!(found.dist(on_knot) < 1e-9, "{found:?} for {on_knot:?}");
+    }
+
+    /// A point a little past a corner, on a knot span much shorter in parameter than the one
+    /// before it. The span before the corner also comes nearer to the point than the corner
+    /// does, and the search must not end there: the point is on the curve.
+    #[test]
+    fn closest_param_finds_a_point_just_past_a_corner_on_a_much_shorter_span() {
+        let (corner, next) = (Vec2::new(20.0, 0.0), Vec2::new(60.0, 25.0));
+        let s = Spline {
+            degree: 1,
+            knots: vec![0.0, 0.0, 0.5, 0.500_001, 1.0, 1.0],
+            control: vec![Vec2::new(0.0, 40.0), corner, next, Vec2::new(100.0, 25.0)],
+            ..Spline::default()
+        };
+        // Near the corner, where the corner is the best sample, and further on, where a sample
+        // of the span before it is.
+        for past in [0.6, 3.0] {
+            let on_curve = corner + (next - corner).normalized() * past;
+            let found = s.eval(s.closest_param(on_curve).unwrap().0);
+            assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}, {past} past the corner");
+        }
+    }
+
+    /// A zigzag of many knot spans that each pass a few units from a point, then a last span
+    /// that runs through it between two samples. The control points of every span lie around
+    /// the point, so none can be left out for the number of spans before it.
+    #[test]
+    fn closest_param_searches_every_span_that_can_hold_the_point() {
+        let zigzag = (0..66).map(|i| if i % 2 == 0 { Vec2::new(-100.0, 100.0) } else { Vec2::new(100.0, -90.0) });
+        let s = Spline {
+            degree: 1,
+            knots: [0.0].into_iter().chain((0..=66).map(f64::from)).chain([66.0]).collect(),
+            control: zigzag.chain([Vec2::new(-900.0, 810.0)]).collect(),
+            ..Spline::default()
+        };
+        let on_curve = Vec2::new(0.0, 0.0);
+        let found = s.eval(s.closest_param(on_curve).unwrap().0);
+        assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}");
+    }
+
+    /// A weighted span that comes near the point twice: it runs through the point early on,
+    /// fast, between its first two samples, and passes 23 units from it later, slowly, where
+    /// the nearest sample falls. The point it runs through is found.
+    #[test]
+    fn closest_param_finds_the_nearer_of_two_dips_on_one_span() {
+        let control = [(-88.8, -70.4), (-78.1, -29.6), (-58.1, 65.9), (-26.5, -82.1), (-13.5, 50.0), (-0.5, -54.2), (23.4, -15.6)];
+        let s = Spline {
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 5.9e-13, 1.177e-6, 2.354e-6, 1.0, 1.0, 1.0, 1.0],
+            weights: vec![0.88, 0.30, 2.80, 2.49, 1.82, 0.52, 2.47],
+            control: control.iter().map(|(x, y)| Vec2::new(*x, *y)).collect(),
+            ..Spline::default()
+        };
+        let on_curve = s.eval(2.8e-8);
+        let found = s.eval(s.closest_param(on_curve).unwrap().0);
+        assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}");
+    }
+
+    /// A spline of very many knot spans. Every span is still looked at, so a
+    /// point on a span near the end of the curve is found there, between two samples.
+    #[test]
+    fn closest_param_finds_a_point_on_a_late_span_of_a_spline_of_very_many_spans() {
+        let spans = 5000_u32;
+        let s = Spline {
+            degree: 1,
+            knots: [0.0].into_iter().chain((0..=spans).map(f64::from)).chain([f64::from(spans)]).collect(),
+            control: (0..=spans).map(|i| Vec2::new(f64::from(i), f64::from(i % 2))).collect(),
+            ..Spline::default()
+        };
+        let on_curve = s.eval(f64::from(spans) - 200.3);
+        let found = s.eval(s.closest_param(on_curve).unwrap().0);
+        assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}");
     }
 
     #[test]
