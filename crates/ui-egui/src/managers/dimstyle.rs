@@ -298,7 +298,12 @@ fn list_page(
                 });
             });
             let filters = [Entry::new(false, crate::tl!("All styles")), Entry::new(true, crate::tl!("Styles in use"))];
-            crate::framework::select(crate::tl!("List"), Bind::bound(&mut st.in_use_only), &filters).show(ui);
+            let pick = crate::framework::select(crate::tl!("List"), Bind::given(st.in_use_only), &filters).show(ui);
+            if let Some(&in_use_only) = pick.events.committed()
+                && in_use_only != st.in_use_only
+            {
+                st.in_use_only = in_use_only;
+            }
             if let Some((from, to)) = &mut st.renaming {
                 let from = from.clone();
                 let mut done = false;

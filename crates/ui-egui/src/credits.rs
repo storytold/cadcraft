@@ -229,9 +229,11 @@ pub fn contributors_ui(ui: &mut egui::Ui) {
         Divider::vertical().show(ui);
         Text::new(crate::tl!("Sort")).show(ui);
         let choices = SortKey::ALL.map(|k| Entry::new(k, crate::i18n::t(k.label().0)));
-        let before = v.key;
-        crate::framework::select(crate::tl!("Sort"), Bind::bound(&mut v.key), &choices).show(ui);
-        if before != v.key {
+        let pick = crate::framework::select(crate::tl!("Sort"), Bind::given(v.key), &choices).show(ui);
+        if let Some(&key) = pick.events.committed()
+            && key != v.key
+        {
+            v.key = key;
             v.ascending = v.key.default_ascending();
         }
         if Button::new((if v.ascending { "▲" } else { "▼" }).to_string()).tooltip(crate::tl!("Reverse the order")).show(ui).clicked() {
@@ -684,5 +686,50 @@ mod tests {
             let scrolled = scrolled_frame(&ctx, WINDOW, &NATURAL, offset, Vec::new());
             assert!((scrolled[0].width() - dragged[0].width()).abs() < 1.0, "scrolled {offset}: {scrolled:?}");
         }
+    }
+
+    #[test]
+    fn sort_list_down_then_escape_preserves_reversed_order() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(egui::vec2(900.0, 600.0))
+            .build_ui(|ui| {
+                contributors_ui(ui);
+            });
+        h.run_steps(4);
+
+        let before_sort = h.get_by_role_and_label(Role::ComboBox, "Sort").value();
+        // Reverse the default ascending order (`▲` -> `▼`).
+        h.get_by_role_and_label(Role::Button, "▲").click();
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::Button, "▼").is_some(), "order is reversed");
+
+        // Open Sort, press Down (moves highlight without changing order), then Escape.
+        h.get_by_role_and_label(Role::ComboBox, "Sort").click();
+        h.run_steps(3);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        assert_ne!(h.get_by_role_and_label(Role::ComboBox, "Sort").value(), before_sort, "Down arrow moves highlighted sort key");
+        assert!(h.query_by_role_and_label(Role::Button, "▼").is_some(), "Down arrow does not reset reversed order before commit");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Sort").value(), before_sort, "Escape restores original sort key");
+        assert!(h.query_by_role_and_label(Role::Button, "▼").is_some(), "Escape preserves reversed order");
+
+        // Committing a different sort key with Enter updates the key and applies its default direction.
+        h.get_by_role_and_label(Role::ComboBox, "Sort").click();
+        h.run_steps(3);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_ne!(h.get_by_role_and_label(Role::ComboBox, "Sort").value(), before_sort, "Enter commits the new sort key");
     }
 }

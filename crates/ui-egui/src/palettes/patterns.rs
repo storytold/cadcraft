@@ -107,7 +107,15 @@ pub(crate) fn manager(ui: &mut egui::Ui, current: &str, choices: &[PatternChoice
     Row::new().show(ui, |ui, _| {
         let label = Text::new(crate::tl!("View")).show(ui);
         let modes = View::ALL.map(|v| Entry::new(v, v.label()));
-        crate::framework::select(crate::tl!("View"), Bind::bound(&mut view), &modes).show(ui).response.labelled_by(label.id);
+        let pick = crate::framework::select(crate::tl!("View"), Bind::given(view), &modes).show(ui);
+        if let Some(&picked) = pick.events.committed()
+            && picked != view
+        {
+            view = picked;
+        }
+        if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+            pick.response.labelled_by(label.id);
+        }
         ToggleButton::new(crate::tl!("Filter"), Bind::bound(&mut filtering)).show(ui);
     });
     if filtering {

@@ -884,11 +884,13 @@ fn main_page(
             let styles = UiText::new(crate::tl!("Styles")).role(TypeRole::BodyStrong).show(ui);
             let focus_target = style_list(ui, d, st, current, used, actions, &mut pending);
             let filters = [Entry::new(false, crate::tl!("All styles")), Entry::new(true, crate::tl!("Styles in use"))];
-            let filter = Select::new(crate::tl!("Styles"), Bind::bound(&mut st.in_use_only), &filters)
-                .no_wheel_when_focused()
-                .show(ui)
-                .response
-                .labelled_by(styles.id);
+            let pick = Select::new(crate::tl!("Styles"), Bind::given(st.in_use_only), &filters).no_wheel_when_focused().show(ui);
+            if let Some(&in_use_only) = pick.events.committed()
+                && in_use_only != st.in_use_only
+            {
+                st.in_use_only = in_use_only;
+            }
+            let filter = pick.response.labelled_by(styles.id);
             // The dialog opens on the chosen style, so a keyboard user starts there rather than in
             // the document behind it; the filter takes the focus when it hides every style.
             if st.take_focus {

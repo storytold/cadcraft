@@ -535,37 +535,85 @@ fn browsing_options_and_language_lists_with_arrows_does_not_apply_until_commit()
         );
     h.run_steps(5);
 
-    // Open Interface scale, step with Down arrow, verify scale did NOT apply before commit, then Escape.
+    // Open Interface scale, step with Down arrow, verify highlight moved without applying before commit, then Escape.
+    let initial_scale_text = h.get_by_role_and_label(Role::ComboBox, "Interface scale").value();
     h.get_by_role_and_label(Role::ComboBox, "Interface scale").click();
     h.run_steps(3);
     h.key_press(egui::Key::ArrowDown);
     h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface scale").value(),
+        initial_scale_text,
+        "Down arrow in open scale list moves the highlighted entry"
+    );
     assert_eq!(h.state().options.interface_scale, initial_scale, "Down arrow in open scale list must not apply yet");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().options.interface_scale, initial_scale, "Escape keeps original scale");
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Interface scale").value(), initial_scale_text, "Escape restores shown scale");
 
-    // Open Interface theme (default Dark, last of [System, Light, Dark]), step Up, verify theme
-    // did NOT apply before commit, then commit with Enter.
+    // Reopen Interface scale, step Down and commit with Enter.
+    h.get_by_role_and_label(Role::ComboBox, "Interface scale").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface scale").value(),
+        initial_scale_text,
+        "Down arrow moves highlighted scale before Enter"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_ne!(h.state().options.interface_scale, initial_scale, "Enter commits the highlighted scale");
+
+    // Open Interface theme (default Dark, last of [System, Light, Dark]), step Up, verify highlight
+    // moved without applying before commit, then commit with Enter.
+    let initial_theme_text = h.get_by_role_and_label(Role::ComboBox, "Interface theme").value();
     h.get_by_role_and_label(Role::ComboBox, "Interface theme").click();
     h.run_steps(3);
     h.key_press(egui::Key::ArrowUp);
     h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface theme").value(),
+        initial_theme_text,
+        "Up arrow in open theme list moves the highlighted entry"
+    );
     assert_eq!(h.state().ui.theme, initial_theme, "Up arrow in open theme list must not apply yet");
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_ne!(h.state().ui.theme, initial_theme, "Enter commits the highlighted theme");
 
-    // Standalone Interface Language window: Down arrow while open must not switch language before commit.
+    // Standalone Interface Language window: Down arrow moves highlight without switching language before commit.
     let initial_lang = h.state().ui.interface_language;
     h.state_mut().ui.dialog = Some("language".into());
     h.run_steps(5);
+    let initial_lang_text = h.get_by_role_and_label(Role::ComboBox, "Interface language").value();
     h.get_by_role_and_label(Role::ComboBox, "Interface language").click();
     h.run_steps(3);
     h.key_press(egui::Key::ArrowDown);
     h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface language").value(),
+        initial_lang_text,
+        "Down arrow in Interface Language window moves the highlighted entry"
+    );
     assert_eq!(h.state().ui.interface_language, initial_lang, "Down arrow in Interface Language window must not apply yet");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert_eq!(h.state().ui.interface_language, initial_lang, "Escape keeps original language");
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Interface language").value(), initial_lang_text, "Escape restores shown language");
+
+    // Reopen Interface language, step Down and commit with Enter.
+    h.get_by_role_and_label(Role::ComboBox, "Interface language").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface language").value(),
+        initial_lang_text,
+        "Down arrow moves highlighted language before Enter"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_ne!(h.state().ui.interface_language, initial_lang, "Enter commits the highlighted language");
 }

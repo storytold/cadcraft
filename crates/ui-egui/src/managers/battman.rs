@@ -116,9 +116,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         UiRow::new().show(ui, |ui, _| {
             Text::new("Block:").show(ui);
             let choices = blocks.iter().map(|b| Entry::new(b.clone(), b.clone())).collect::<Vec<_>>();
-            let before = block.clone();
-            crate::framework::select(crate::tl!("Block"), Bind::bound(&mut block), &choices).show(ui);
-            if before != block {
+            let pick = crate::framework::select(crate::tl!("Block"), Bind::given(block.clone()), &choices).show(ui);
+            if let Some(picked) = pick.events.committed()
+                && *picked != block
+            {
+                block.clone_from(picked);
                 sel = None;
             }
             Text::new(format!("Found in drawing: {refs}")).shade(Shade::Muted).show(ui);
@@ -222,4 +224,65 @@ fn count_references(d: &cadcraft_doc::Drawing, name: &str) -> usize {
     let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
     let blocks = d.blocks.iter().filter(|(k, _)| !k.eq_ignore_ascii_case(name)).map(|(_, b)| &b.entities);
     spaces.chain(blocks).map(|st| st.iter().filter(|e| is_ref(e)).count()).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use cadcraft_engine::Session;
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use serde_json::json;
+
+    use crate::{CadApp, Services};
+
+    #[test]
+    fn block_list_down_then_escape_preserves_selected_attribute() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let a1 = app.run("attdef", json!({ "tag": "FIRST", "prompt": "First", "default": "1", "at": [0, 0] })).unwrap()["handle"].clone();
+        let a2 = app.run("attdef", json!({ "tag": "SECOND", "prompt": "Second", "default": "2", "at": [0, 2] })).unwrap()["handle"].clone();
+        app.run("block", json!({ "name": "Alpha", "base": [0, 0], "handles": [a1, a2] })).unwrap();
+        let b1 = app.run("attdef", json!({ "tag": "OTHER", "prompt": "Other", "default": "3", "at": [0, 0] })).unwrap()["handle"].clone();
+        app.run("block", json!({ "name": "Beta", "base": [0, 0], "handles": [b1] })).unwrap();
+        app.ui.dialog = Some("battman".into());
+
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1000.0, 800.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(5);
+
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Block").value().as_deref(), Some("Alpha"));
+        // Select SECOND so Move Up is enabled and the editor shows SECOND.
+        h.get_by_label("SECOND").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Edit attribute SECOND").is_some(), "SECOND is selected");
+        assert!(!h.get_by_role_and_label(Role::Button, "Move Up").accesskit_node().is_disabled());
+
+        // Open Block list, step Down to Beta (without committing), then press Escape.
+        h.get_by_role_and_label(Role::ComboBox, "Block").click();
+        h.run_steps(3);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Block").value().as_deref(), Some("Beta"), "Down moves highlight to Beta");
+        assert!(h.query_by_label("Edit attribute SECOND").is_some(), "Down must not switch blocks or drop attribute selection before commit");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Block").value().as_deref(), Some("Alpha"), "Escape restores Alpha");
+        assert!(h.query_by_label("Edit attribute SECOND").is_some(), "Escape preserves selected attribute SECOND");
+        assert!(!h.get_by_role_and_label(Role::Button, "Move Up").accesskit_node().is_disabled(), "Move Up still acts on SECOND");
+
+        // Enter commits switching to Beta.
+        h.get_by_role_and_label(Role::ComboBox, "Block").click();
+        h.run_steps(3);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Block").value().as_deref(), Some("Beta"));
+        assert!(h.query_by_label("Edit attribute OTHER").is_some(), "Enter commits switching to Beta");
+    }
 }

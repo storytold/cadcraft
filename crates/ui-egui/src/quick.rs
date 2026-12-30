@@ -90,7 +90,12 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         egui::Grid::new("qs_grid").num_columns(2).min_col_width(94.0).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
             Text::new(crate::tl!("Apply to:")).show(ui);
             let scopes = [Entry::new(false, crate::tl!("Entire drawing")), Entry::new(true, crate::tl!("Current selection")).enabled(has_sel)];
-            crate::framework::select(crate::tl!("Apply to:"), Bind::bound(&mut st.apply_selection), &scopes).show(ui);
+            let pick = crate::framework::select(crate::tl!("Apply to:"), Bind::given(st.apply_selection), &scopes).show(ui);
+            if let Some(&apply) = pick.events.committed()
+                && apply != st.apply_selection
+            {
+                st.apply_selection = apply;
+            }
             ui.end_row();
             Text::new(crate::tl!("Object type:")).show(ui);
             let types: Vec<(String, u64)> = st
@@ -106,7 +111,12 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             let mut choices = vec![Entry::new("Multiple".to_string(), crate::tl!("Multiple"))];
             choices.extend(types.iter().map(|(n, c)| Entry::new(n.clone(), format!("{} ({c})", crate::i18n::t(n)))));
             let shown = crate::i18n::t(&st.ty).to_string();
-            crate::framework::select(crate::tl!("Object type:"), Bind::bound(&mut st.ty), &choices).unlisted_label(shown).show(ui);
+            let pick = crate::framework::select(crate::tl!("Object type:"), Bind::given(st.ty.clone()), &choices).unlisted_label(shown).show(ui);
+            if let Some(ty) = pick.events.committed()
+                && *ty != st.ty
+            {
+                st.ty.clone_from(ty);
+            }
             ui.end_row();
             Text::new(crate::tl!("Properties:")).show(ui);
             let props: Vec<String> = st
