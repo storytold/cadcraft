@@ -333,6 +333,7 @@ mod table_formulas;
 mod table_malformed_handle;
 mod table_row_heights;
 mod table_styles;
+mod table_turn;
 mod temp_tracking;
 mod text_commands;
 mod text_generation_flags;

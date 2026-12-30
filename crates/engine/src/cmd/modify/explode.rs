@@ -152,10 +152,15 @@ fn referred_names(d: &cadcraft_doc::Drawing) -> HashSet<String> {
     names
 }
 
-/// Whether `m` skews block object `be`, a nested block reference: it stretches it at an angle to its
-/// axes, which no block reference can hold.
+/// Whether block object `be` can't be a piece of its own under `m`: a nested block reference that
+/// `m` stretches at an angle to its axes, which no block reference can hold, or a table that `m`
+/// turns, mirrors or stretches, which has no direction to hold that.
 fn is_skewed(be: &Entity, m: &Mat3) -> bool {
-    matches!(&be.kind, EntityKind::Insert(i) if m.similarity_scale().is_none() && i.stretched(m).is_none())
+    match &be.kind {
+        EntityKind::Insert(i) => m.similarity_scale().is_none() && i.stretched(m).is_none(),
+        EntityKind::Table(_) => !cadcraft_doc::ole_frame_accepts(m),
+        _ => false,
+    }
 }
 
 /// What EXPLODE takes from the block `blk` of reference `e`, in the block's coordinates: its
@@ -172,7 +177,7 @@ fn only_skewed(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
     let EntityKind::Insert(ins) = &e.kind else { return false };
     let Some(blk) = d.block(&ins.block) else { return false };
     let m = ins.transform(blk.base.xy());
-    if minserted(ins) || m.similarity_scale().is_some() {
+    if minserted(ins) || cadcraft_doc::ole_frame_accepts(&m) {
         return false;
     }
     let objects = block_objects(d, e, blk);
@@ -604,7 +609,7 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
         s.echo("A multileader with leader points off its landing's plane can't be exploded.");
     }
     for _ in 0..whole {
-        s.echo("A block reference holding only references that its uneven scale skews can't be exploded.");
+        s.echo("A block reference holding only tables it turns or references it skews can't be exploded.");
     }
     for _ in 0..splined {
         s.echo("A spline leader was exploded into a polyline that approximates its curve.");
@@ -673,7 +678,7 @@ fn explode_in(
         }
     }
     for _ in 0..kept {
-        s.echo("Nested block references that the uneven scale skews were kept together in unnamed blocks.");
+        s.echo("Turned tables and skewed nested block references were kept together in unnamed blocks.");
     }
     s.set_selection(Vec::new());
     Ok(out)
