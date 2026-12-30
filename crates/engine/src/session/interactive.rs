@@ -1029,7 +1029,9 @@ impl Session {
             && same_except_seed(&st.doc, &run.before)
         {
             if !Arc::ptr_eq(&st.doc, &st.saved) {
-                st.restore_drawing(run.before.clone());
+                // Only the allocation seeds differ, so existing INSERT record names still hold.
+                st.doc = run.before.clone();
+                st.follow_block_copies();
             }
             if host {
                 self.lisp_rebase();
