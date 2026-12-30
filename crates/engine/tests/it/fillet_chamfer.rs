@@ -327,13 +327,19 @@ fn untrimmed_chamfer_of_a_polyline_and_a_sloping_line_meets_both() {
 fn a_line_at_another_height_does_not_join_a_polyline() {
     for (heights, joins) in [([7.0, 17.0], false), ([0.0, 0.0], false), ([7.0, 7.0], true), ([7.000_000_5, 7.000_000_5], true)] {
         for polyline_first in [true, false] {
-            for (command, size) in [("fillet", json!({ "radius": 2 })), ("fillet", json!({ "radius": 0 })), ("chamfer", json!({ "d1": 2, "d2": 2 }))]
-            {
+            for (command, size, cut) in [
+                ("fillet", json!({ "radius": 2 }), &[(8.0, 0.0), (10.0, 2.0)][..]),
+                ("fillet", json!({ "radius": 0 }), &[(10.0, 0.0)][..]),
+                ("chamfer", json!({ "d1": 2, "d2": 2 }), &[(8.0, 0.0), (10.0, 2.0)][..]),
+            ] {
                 let (mut s, params) = raised_polyline_and_line(heights, polyline_first);
                 let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
                 let joined = s.execute(command, &with(params, &size)).is_ok();
                 let after: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
                 assert_eq!((joined, after == before), (joins, !joins), "{command} {heights:?}: {after:?}");
+                if joins {
+                    check_joined(&s, cut);
+                }
             }
         }
     }
@@ -356,8 +362,20 @@ fn polylines_at_different_heights_do_not_join() {
             let joined = s.execute(command, &with(params, &size)).is_ok();
             let after: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
             assert_eq!((joined, after == before), (joins, !joins), "{command} {height}: {after:?}");
+            if joins {
+                check_joined(&s, &[(8.0, 0.0), (10.0, 2.0)]);
+            }
         }
     }
+}
+
+/// Checks that one polyline is left, at height 7, running from 0,0 through `cut` to 10,10.
+fn check_joined(s: &Session, cut: &[(f64, f64)]) {
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    let pl = only_polyline(s);
+    let points: Vec<_> = pl.vertices.iter().map(|v| (r(v.p.x), r(v.p.y))).collect();
+    assert_eq!(points, [&[(0.0, 0.0)], cut, &[(10.0, 10.0)]].concat());
+    assert_eq!(pl.elevation, 7.0);
 }
 
 /// A polyline 0,0 to 10,0 at height 7 and a line 10,0 to 10,10 between two heights, with the
@@ -386,8 +404,9 @@ fn tilted_normal_keeps_polyline_height() {
     let h = s.doc().unwrap().model.iter().next().unwrap().handle;
     s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion = Vec3::new(0., 2e-9, 1.)).unwrap();
     s.execute("chamfer", &with(p, &json!({"d1":2,"d2":2,"trim":false}))).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 3);
     let EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!() };
-    assert_eq!(l.a.z, l.b.z);
+    assert_eq!((l.a.z, l.b.z), (7., 7.));
 }
 
 #[test]
@@ -404,6 +423,7 @@ fn short_projection_chamfer_meets_line_endpoint() {
         })
         .unwrap();
     s.execute("chamfer", &with(p, &json!({"d1":2,"d2":2,"trim":false}))).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 3);
     let EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!() };
     assert_eq!(l.b.z, 7.);
 }
@@ -413,7 +433,7 @@ fn tiny_fillet_stays_planar() {
     let (mut s, p) = raised_polyline_and_line([17., 17.], true);
     s.execute("fillet", &with(p, &json!({"radius":1e-10,"trim":false}))).unwrap();
     let EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!() };
-    assert_eq!(l.a.z, l.b.z);
+    assert_eq!((l.a.z, l.b.z), (7., 7.));
 }
 
 #[test]
