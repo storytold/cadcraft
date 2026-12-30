@@ -545,7 +545,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 Text::new(info.to_string()).show(ui);
                 let size = tex.size_vec2();
                 // Leave room for the title, paper description and print actions.
-                let height = (crate::dialogs::tool_height(ctx) - 104.0).clamp(1.0, 540.0);
+                let section_gap = craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.gap.section;
+                let height = (crate::dialogs::tool_height(ctx) - 100.0 - section_gap).clamp(1.0, 540.0);
                 let k = (760.0 / size.x).min(height / size.y).min(1.0);
                 crate::framework::preview(ui, tex, size * k);
             }
