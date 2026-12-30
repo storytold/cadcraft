@@ -434,3 +434,138 @@ fn untrimmed_corner_of_a_raised_polyline_is_at_its_elevation() {
         }
     }
 }
+
+/// A polyline at height 7 and a line rising from its end: the chamfer line, drawn on its own,
+/// meets each at its height.
+#[test]
+fn untrimmed_chamfer_of_a_polyline_and_a_sloping_line_meets_both() {
+    for polyline_first in [true, false] {
+        let (mut s, params) = raised_polyline_and_line([7.0, 17.0], polyline_first);
+        s.execute("chamfer", &with(params, &json!({ "d1": 2, "d2": 2, "trim": false }))).unwrap();
+        let made = s.doc().unwrap().model.iter().last().unwrap().kind.clone();
+        let EntityKind::Line(l) = made else { panic!("{made:?}") };
+        let near = |p: Vec3, x: f64, y: f64, z: f64| (p - Vec3::new(x, y, z)).len() < 1e-9;
+        assert!(near(l.a, 8.0, 0.0, 7.0) && near(l.b, 10.0, 2.0, 9.0), "{polyline_first}: {l:?}");
+    }
+}
+
+/// A line that is not at the polyline's height cannot join it without losing its own: both stay.
+/// One at its height joins it, also when a difference is as small as PEDIT's Join allows.
+#[test]
+fn a_line_at_another_height_does_not_join_a_polyline() {
+    for (heights, joins) in [([7.0, 17.0], false), ([0.0, 0.0], false), ([7.0, 7.0], true), ([7.000_000_5, 7.000_000_5], true)] {
+        for polyline_first in [true, false] {
+            for (command, size, cut) in [
+                ("fillet", json!({ "radius": 2 }), &[(8.0, 0.0), (10.0, 2.0)][..]),
+                ("fillet", json!({ "radius": 0 }), &[(10.0, 0.0)][..]),
+                ("chamfer", json!({ "d1": 2, "d2": 2 }), &[(8.0, 0.0), (10.0, 2.0)][..]),
+            ] {
+                let (mut s, params) = raised_polyline_and_line(heights, polyline_first);
+                let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+                let joined = s.execute(command, &with(params, &size)).is_ok();
+                let after: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+                assert_eq!((joined, after == before), (joins, !joins), "{command} {heights:?}: {after:?}");
+                if joins {
+                    check_joined(&s, cut);
+                }
+            }
+        }
+    }
+}
+
+/// Two polylines at different heights stay as they are too; at the same height they join.
+#[test]
+fn polylines_at_different_heights_do_not_join() {
+    for (height, joins) in [(0.0, false), (7.0, true)] {
+        for (command, size) in [("fillet", json!({ "radius": 2 })), ("chamfer", json!({ "d1": 2, "d2": 2 }))] {
+            let mut s = Session::new();
+            let mut add = |points: [(f64, f64); 2], elevation: f64| {
+                let vertices = points.map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+                let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation, plinegen: false };
+                s.add_entity(EntityKind::LwPolyline(pl)).unwrap().hex()
+            };
+            let (a, b) = (add([(0.0, 0.0), (10.0, 0.0)], 7.0), add([(10.0, 0.0), (10.0, 10.0)], height));
+            let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+            let params = json!({ "h1": a, "p1": [5, 0], "h2": b, "p2": [10, 5] });
+            let joined = s.execute(command, &with(params, &size)).is_ok();
+            let after: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+            assert_eq!((joined, after == before), (joins, !joins), "{command} {height}: {after:?}");
+            if joins {
+                check_joined(&s, &[(8.0, 0.0), (10.0, 2.0)]);
+            }
+        }
+    }
+}
+
+/// Checks that one polyline is left, at height 7, running from 0,0 through `cut` to 10,10.
+fn check_joined(s: &Session, cut: &[(f64, f64)]) {
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    let pl = only_polyline(s);
+    let points: Vec<_> = pl.vertices.iter().map(|v| (r(v.p.x), r(v.p.y))).collect();
+    assert_eq!(points, [&[(0.0, 0.0)], cut, &[(10.0, 10.0)]].concat());
+    assert_eq!(pl.elevation, 7.0);
+}
+
+/// A polyline 0,0 to 10,0 at height 7 and a line 10,0 to 10,10 between two heights, with the
+/// parameters to pick them in either order.
+fn raised_polyline_and_line([z0, z1]: [f64; 2], polyline_first: bool) -> (Session, serde_json::Value) {
+    let mut s = Session::new();
+    let vertices = [(0.0, 0.0), (10.0, 0.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+    let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 7.0, plinegen: false };
+    let pl = s.add_entity(EntityKind::LwPolyline(pl)).unwrap().hex();
+    let l = s.execute("line", &json!({ "points": [[10, 0, z0], [10, 10, z1]] })).unwrap()["handles"][0].clone();
+    let (a, b) = if polyline_first { ("1", "2") } else { ("2", "1") };
+    let params = json!({ (format!("h{a}")): pl, (format!("p{a}")): [5, 0], (format!("h{b}")): l, (format!("p{b}")): [10, 5] });
+    (s, params)
+}
+
+fn with(mut params: serde_json::Value, more: &serde_json::Value) -> serde_json::Value {
+    for (k, v) in more.as_object().unwrap() {
+        params[k] = v.clone();
+    }
+    params
+}
+
+#[test]
+fn tilted_normal_keeps_polyline_height() {
+    let (mut s, p) = raised_polyline_and_line([7., 7.], true);
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion = Vec3::new(0., 2e-9, 1.)).unwrap();
+    s.execute("chamfer", &with(p, &json!({"d1":2,"d2":2,"trim":false}))).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 3);
+    let EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!() };
+    assert_eq!((l.a.z, l.b.z), (7., 7.));
+}
+
+#[test]
+fn short_projection_chamfer_meets_line_endpoint() {
+    let (mut s, p) = raised_polyline_and_line([17., 7.], true);
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Line(l) = &mut e.kind {
+                l.a.y = 2.0000000005;
+                l.b.y = 2.;
+            }
+        })
+        .unwrap();
+    s.execute("chamfer", &with(p, &json!({"d1":2,"d2":2,"trim":false}))).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 3);
+    let EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!() };
+    assert_eq!(l.b.z, 7.);
+}
+
+#[test]
+fn tiny_fillet_stays_planar() {
+    let (mut s, p) = raised_polyline_and_line([17., 17.], true);
+    s.execute("fillet", &with(p, &json!({"radius":1e-10,"trim":false}))).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().model.last().unwrap().kind else { panic!() };
+    assert_eq!((l.a.z, l.b.z), (7., 7.));
+}
+
+#[test]
+fn join_checks_total_rise() {
+    let (mut s, p) = raised_polyline_and_line([7. - 7.5e-7, 7. + 7.5e-7], true);
+    assert!(s.execute("fillet", &with(p, &json!({"radius":2}))).is_err());
+}
