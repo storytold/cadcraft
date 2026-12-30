@@ -771,15 +771,15 @@ pub(crate) fn turned_bounds(b: Bounds2, twist: Option<(f64, Vec2)>) -> Bounds2 {
 /// less, drawn much larger, and small letters lose their shape. `needed` is the tolerance for the
 /// bounds of what plots; when that is much finer, the plot is built once more with it for the text.
 /// Curves keep the first one: with more points each, they could reach the point limit and objects
-/// the first list had would be left out.
+/// the first list had would be left out. `opts` keeps the tolerance the text got.
 pub(crate) fn build_to_scale(
     d: &Drawing,
     space: &Space,
-    mut opts: cadcraft_render::Options,
+    opts: &mut cadcraft_render::Options,
     needed: impl Fn(&Bounds2) -> f64,
 ) -> cadcraft_render::DisplayList {
     opts.thin_text = Some(opts.tolerance);
-    let list = cadcraft_render::build_plot(d, space, &opts);
+    let list = cadcraft_render::build_plot(d, space, opts);
     let fine = needed(&list.bounds);
     if !(list.thinned && fine > 0.0 && opts.tolerance > 2.0 * fine) {
         return list;
@@ -787,7 +787,7 @@ pub(crate) fn build_to_scale(
     // Two lists of a large drawing may not fit in memory.
     drop(list);
     opts.thin_text = Some(fine);
-    cadcraft_render::build_plot(d, space, &opts)
+    cadcraft_render::build_plot(d, space, opts)
 }
 
 /// Plot one space.
@@ -869,12 +869,12 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     // Fitted to the extents, the scale is only known once the list is built: see `fitted_pens`.
     let fitted = fit && window.is_none();
-    let opts = cadcraft_render::Options { tolerance, view_height, plot_scale: if fitted { 1.0 } else { est }, ..ropts };
+    let mut opts = cadcraft_render::Options { tolerance, view_height, plot_scale: if fitted { 1.0 } else { est }, ..ropts };
     let scale_of = |plotted: &Bounds2| plot_scale(&window_bounds.unwrap_or(*plotted), &sheet, fit, o.scale);
-    let list = build_to_scale(d, space, opts.clone(), |plotted| tolerance_at(scale_of(plotted)));
+    let list = build_to_scale(d, space, &mut opts, |plotted| tolerance_at(scale_of(plotted)));
     let b = window_bounds.unwrap_or(list.bounds);
     let s = scale_of(&list.bounds);
-    let list = if fitted { fitted_pens(d, space, &opts, list, s, tolerance_at(s)) } else { list };
+    let list = if fitted { fitted_pens(d, space, &opts, list, s) } else { list };
     // A layout plotted over a window is placed like model space: the window on the printable area.
     // So is a layout's extents (a saved "extents" plot area), centred or at the plot offset (#3821).
     let placed = fit || window.is_some() || o.extents || matches!(space, Space::Model);
@@ -994,7 +994,7 @@ impl SheetPage {
 /// `list`, a layout fitted to its extents, with its plot style pens drawn for the fitted scale
 /// `s`. A layout's pens become outlines during the build, before its bounds give the scale, so
 /// the layout is built again; the caller keeps the first build's bounds, scale and placement.
-/// `needed` is the chord tolerance at that scale: text keeps it, as in [`build_to_scale`].
+/// `opts` are the ones [`build_to_scale`] left, so the text keeps its tolerance.
 /// Nothing is rebuilt for model space, at 1:1, or when no style of the table shapes a pen.
 pub(crate) fn fitted_pens(
     d: &Drawing,
@@ -1002,7 +1002,6 @@ pub(crate) fn fitted_pens(
     opts: &cadcraft_render::Options,
     list: cadcraft_render::DisplayList,
     s: f64,
-    needed: f64,
 ) -> cadcraft_render::DisplayList {
     let shaped = opts.plot_style_table.as_ref().is_some_and(|t| t.styles.iter().any(|p| !cadcraft_render::pen::Pen::of(p).is_object()));
     if !space.is_paper() || !shaped || (s - 1.0).abs() <= 1e-9 {
@@ -1010,7 +1009,7 @@ pub(crate) fn fitted_pens(
     }
     // Two lists of a large layout need not fit in memory together.
     drop(list);
-    cadcraft_render::build_plot(d, space, &cadcraft_render::Options { plot_scale: s, thin_text: Some(opts.tolerance.min(needed)), ..opts.clone() })
+    cadcraft_render::build_plot(d, space, &cadcraft_render::Options { plot_scale: s, ..opts.clone() })
 }
 
 /// Source and destination origins for the shared model-space PDF/PNG placement behavior.

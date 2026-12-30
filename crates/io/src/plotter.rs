@@ -183,12 +183,12 @@ fn png(d: &Drawing, space: &Space, opts: &Value, of_svg: bool) -> Result<(Vec<u8
         ropts.view_center = c;
     }
     let scale_of = |plotted: &Bounds2| if fit { fit_scale(&window_bounds.unwrap_or(*plotted), &sheet, &o) } else { est };
-    let mut list = pdf::build_to_scale(d, space, ropts.clone(), |plotted| tolerance_at(scale_of(plotted)));
+    let mut list = pdf::build_to_scale(d, space, &mut ropts, |plotted| tolerance_at(scale_of(plotted)));
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
     let b = window_bounds.unwrap_or(list.bounds);
     let s = scale_of(&list.bounds);
     if fit && window.is_none() {
-        list = pdf::fitted_pens(d, space, &ropts, list, s, tolerance_at(s));
+        list = pdf::fitted_pens(d, space, &ropts, list, s);
     }
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
@@ -398,14 +398,22 @@ mod tests {
     /// fine, as the plot without those pens has it (#3943, #5170).
     #[test]
     fn a_fitted_layouts_pens_leave_its_text_as_it_was() {
+        // How far off the plot an object that doesn't plot is: much too coarse for the text at first,
+        // or so little too coarse that `build_to_scale` leaves it.
+        for far in [1.0e6, 160.0] {
+            pens_leave_the_text(far);
+        }
+    }
+
+    fn pens_leave_the_text(far: f64) {
         let mut d = lettered();
         let sp = Space::Paper("L1".into());
         let mut l = cadcraft_doc::Layout::new("L1", 3);
         l.page = cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, lineweights: true, ..Default::default() };
         d.layouts.push(l);
         d.layers.push(cadcraft_doc::Layer { name: "FAR".into(), on: false, ..Default::default() });
-        let far = Line { a: Vec3::new(1.0e6, 0.0, 0.0), b: Vec3::new(1.0e6, 1.0, 0.0) };
-        d.add(&sp, Common { layer: "FAR".into(), ..Default::default() }, EntityKind::Line(far)).unwrap();
+        let line = Line { a: Vec3::new(far, 0.0, 0.0), b: Vec3::new(far, 1.0, 0.0) };
+        d.add(&sp, Common { layer: "FAR".into(), ..Default::default() }, EntityKind::Line(line)).unwrap();
         for e in d.model.iter().cloned().collect::<Vec<_>>() {
             d.add(&sp, e.common.clone(), e.kind.clone()).unwrap();
         }
@@ -415,7 +423,7 @@ mod tests {
         d.plot_style_tables.push(cadcraft_doc::PlotStyleTable::color_dependent("plain.ctb", "", |_| None));
         for device in ["pdf", "png"] {
             let with = |table: &str| plot(&d, &sp, &json!({ "output": device, "resolution": 100, "plotStyleTable": table })).unwrap();
-            assert!(with("pens.ctb") == with("plain.ctb"), "{device}: the pens changed the text");
+            assert!(with("pens.ctb") == with("plain.ctb"), "{device}, {far}: the pens changed the text");
         }
     }
 
@@ -431,7 +439,7 @@ mod tests {
         let points = |l: &cadcraft_render::DisplayList| l.prims.iter().map(|p| l.points(p).len()).collect::<Vec<_>>();
         let once = |d: &Drawing, tolerance| points(&cadcraft_render::build_plot(d, &Space::Model, &opts(tolerance)));
         let (coarse, fine) = (0.5, 0.005);
-        let twice = points(&pdf::build_to_scale(&both, &Space::Model, opts(coarse), |_| fine));
+        let twice = points(&pdf::build_to_scale(&both, &Space::Model, &mut opts(coarse), |_| fine));
         let (circle, letters) = twice.split_last().unwrap();
         assert_eq!(Some(circle), once(&both, coarse).last(), "the circle took other points than in the first build");
         assert_eq!(letters, once(&text, fine), "the letters are not drawn at the finer tolerance");
