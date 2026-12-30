@@ -105,6 +105,7 @@ mod esc_select_objects;
 mod execute_point_z;
 mod explode_keeps_z;
 mod explode_links;
+mod explode_mirrored_text;
 mod explode_mtext_rows;
 mod explode_stretched;
 mod explode_stretched_nested;
