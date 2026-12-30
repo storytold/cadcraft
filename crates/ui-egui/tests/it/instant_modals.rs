@@ -61,7 +61,7 @@ fn close_action_is_centred_between_the_prompt_edge_and_its_divider() {
         .shapes
         .iter()
         .map(|s| s.shape.visual_bounding_rect())
-        .filter(|r| r.width() > frame.width() * 0.8 && r.height() <= 2.0 && frame.contains(r.center()) && r.center().y > close.center().y)
+        .filter(|r| r.width() > frame.width() * 0.8 && r.height() <= 2.0 && frame.contains_rect(*r) && r.center().y > close.center().y)
         .map(|r| r.center().y)
         .min_by(f32::total_cmp)
         .expect("title divider");
