@@ -3,7 +3,10 @@
 //! whether it is done, and says so in the status bar. What has to wait for the file goes on once it
 //! is there: closing the drawing, quitting, and a second save of what was edited since.
 
+use std::sync::Arc;
+
 use cadcraft_engine::cmd::file::Finished;
+use cadcraft_engine::file_access::{self, AutomationRoots};
 use egui::Context;
 use serde_json::{Value, json};
 
@@ -16,14 +19,26 @@ pub(crate) enum Then {
     Quit,
 }
 
+/// A drawing to be saved once more.
+#[derive(Debug)]
+struct Again {
+    /// The drawing ([`cadcraft_engine::DocState::uid`]).
+    uid: u64,
+    /// The folders whoever asked is held to: an agent's save stays within them when it runs later.
+    roots: Option<Arc<AutomationRoots>>,
+}
+
 /// What waits for the save under way.
 #[derive(Debug, Default)]
 pub(crate) struct After {
-    /// Drawings (by [`cadcraft_engine::DocState::uid`]) to be saved once more: they were edited
-    /// after the file being written was started. Each is saved when it is the active one, as its
-    /// save can have something to ask.
-    saves: Vec<u64>,
+    /// Drawings to be saved once more: they were edited after the file being written was started.
+    /// Each is saved when it is the active one, as its save can have something to ask.
+    saves: Vec<Again>,
     then: Option<Then>,
+    /// Whether the last save that ended failed, until [`CadApp::save_tick`] has gone on with `then`.
+    failed: bool,
+    /// How many saves were asked for, those that only wait included.
+    asked: u64,
 }
 
 /// Whether `name`, as typed or as a menu has it, is QSAVE.
@@ -39,6 +54,7 @@ impl CadApp {
     /// Run the save `id` as a user's: a large drawing is still being written when this returns.
     /// An error is returned only, as [`cadcraft_engine::Session::execute`] does.
     pub(crate) fn start_user_save(&mut self, id: &str, params: &Value) -> Result<Value, String> {
+        self.after_save.asked += 1;
         self.sync_bars();
         let r = self.session.save_behind(id, params).map_err(|e| e.to_string());
         self.sync_bars();
@@ -63,11 +79,19 @@ impl CadApp {
         if self.session.saving().is_none() {
             return false;
         }
+        self.after_save.asked += 1;
         if !self.session.saving_has_all()
             && let Ok(uid) = self.session.state().map(|st| st.uid)
-            && !self.after_save.saves.contains(&uid)
         {
-            self.after_save.saves.push(uid);
+            let (roots, saves) = (file_access::current(), &mut self.after_save.saves);
+            if roots.is_none() {
+                // The user's own save does what an agent's would.
+                saves.retain(|a| a.uid != uid);
+            }
+            let same = |a: &Again| a.roots.as_ref().is_none_or(|r| roots.as_ref().is_some_and(|new| Arc::ptr_eq(r, new)));
+            if !saves.iter().any(|a| a.uid == uid && same(a)) {
+                saves.push(Again { uid, roots });
+            }
         }
         self.say_saving();
         true
@@ -84,12 +108,12 @@ impl CadApp {
         match (&mut after.then, then) {
             (Some(Then::Quit), _) => {}
             (Some(Then::Close(all)), Then::Close(uids)) => {
-                after.saves.retain(|uid| !uids.contains(uid));
+                after.saves.retain(|a| !uids.contains(&a.uid));
                 all.extend(uids.into_iter().filter(|uid| !all.contains(uid)).collect::<Vec<_>>());
             }
             (_, then) => {
                 match &then {
-                    Then::Close(uids) => after.saves.retain(|uid| !uids.contains(uid)),
+                    Then::Close(uids) => after.saves.retain(|a| !uids.contains(&a.uid)),
                     Then::Quit => after.saves.clear(),
                 }
                 after.then = Some(then);
@@ -112,20 +136,19 @@ impl CadApp {
     /// along: the drawing still belongs to the file it had, and that is not where the user wanted
     /// the later changes.
     fn over(&mut self, f: &Finished) {
+        self.after_save.failed = f.result.is_err();
         self.set_status(match &f.result {
             Ok(_) => crate::tf!("Saved {name}", name = file_name(&f.path)),
             Err(e) => e.to_string(),
         });
         if f.result.is_err() && self.session.docs.iter().any(|d| d.uid == f.uid && d.path.as_deref() != Some(f.path.as_str())) {
-            self.after_save.saves.retain(|uid| *uid != f.uid);
+            self.after_save.saves.retain(|a| a.uid != f.uid);
         }
     }
 
     /// Take in a save that has finished, and go on with what waited for it. Every frame.
     pub(crate) fn save_tick(&mut self, ctx: &Context) {
-        let mut saved = true;
         if let Some(f) = self.session.take_finished_save() {
-            saved = f.result.is_ok();
             self.over(&f);
             self.say_saves_waiting();
         }
@@ -136,6 +159,8 @@ impl CadApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
+        // The save may have been taken in by whatever waited for it.
+        let saved = !std::mem::take(&mut self.after_save.failed);
         match self.after_save.then.take() {
             None => {
                 let _ = self.save_waiting();
@@ -157,21 +182,23 @@ impl CadApp {
             return None;
         }
         let open: Vec<u64> = self.session.docs.iter().map(|d| d.uid).collect();
-        self.after_save.saves.retain(|uid| open.contains(uid));
+        self.after_save.saves.retain(|a| open.contains(&a.uid));
         let uid = self.session.state().ok()?.uid;
-        let at = self.after_save.saves.iter().position(|u| *u == uid)?;
-        self.after_save.saves.remove(at);
+        let at = self.after_save.saves.iter().position(|a| a.uid == uid)?;
+        let Again { roots, .. } = self.after_save.saves.remove(at);
         // Undone, or saved by another route, meanwhile.
         if !self.session.state().is_ok_and(|st| st.is_dirty()) {
             return None;
         }
-        Some(if self.session.state().is_ok_and(|st| st.path.is_some()) { self.save_checked() } else { self.run("qsave", Value::Null) })
+        Some(file_access::confine(roots.as_ref(), || {
+            if self.session.state().is_ok_and(|st| st.path.is_some()) { self.save_checked() } else { self.run("qsave", Value::Null) }
+        }))
     }
 
     /// Say which drawings are saved later, being not the active one now.
     fn say_saves_waiting(&mut self) {
         let active = self.session.state().ok().map(|st| st.uid);
-        let waiting = |d: &&cadcraft_engine::DocState| Some(d.uid) != active && self.after_save.saves.contains(&d.uid);
+        let waiting = |d: &&cadcraft_engine::DocState| Some(d.uid) != active && self.after_save.saves.iter().any(|a| a.uid == d.uid);
         let names: Vec<String> = self.session.docs.iter().filter(waiting).map(|d| d.title.clone()).collect();
         for name in names {
             self.session.echo(crate::tf!("{name} has changes made after it was saved. They are saved when you go back to it.", name = name));
@@ -200,15 +227,15 @@ impl CadApp {
         self.user_save_now(false)
     }
 
-    /// The saves under way and waiting, to tell afterwards whether a typed line started one.
-    pub(crate) fn save_mark(&self) -> (Option<(u64, String)>, Vec<u64>) {
-        (self.session.saving().map(|(uid, path)| (uid, path.to_string())), self.after_save.saves.clone())
+    /// How many saves were asked for, to tell afterwards whether a typed line asked for one.
+    pub(crate) fn saves_asked(&self) -> u64 {
+        self.after_save.asked
     }
 
-    /// Wait until the file a typed line had written since `before` is there, for a caller that
-    /// reads it next. The error of a save that failed.
-    pub(crate) fn finish_typed_save(&mut self, before: &(Option<(u64, String)>, Vec<u64>)) -> Option<String> {
-        if self.save_mark() == *before {
+    /// If a typed line asked for a save since `before` ([`Self::saves_asked`]), wait until the file
+    /// is there, for a caller that reads it next. The error of a save that failed.
+    pub(crate) fn finish_typed_save(&mut self, before: u64) -> Option<String> {
+        if self.saves_asked() == before {
             return None;
         }
         let mut error = None;
