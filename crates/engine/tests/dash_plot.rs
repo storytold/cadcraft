@@ -1196,7 +1196,11 @@ fn corners_typed_for_a_sheet_off_screen_ignore_the_ucs() {
     s.execute("ucs", &json!({ "origin": [100, 30] })).unwrap();
     s.execute("ucs", &json!({ "option": "z", "angle": 30 })).unwrap();
     let want = (json!("window"), json!([5.0, 5.0, 70.0, 50.0]));
-    for (i, corners) in ["5,5 70,50", "*5,5 *70,50", "5,5 @65,45", "*5,5 @*65,45", "70,50 @-65,-45"].iter().enumerate() {
+    let typed = ["5,5 70,50", "*5,5 *70,50", "5,5 @65,45", "*5,5 @*65,45", "70,50 @-65,-45"];
+    // The points of a point modifier are the sheet's too, and so are the axes it works along.
+    let modified =
+        ["M2P 0,0 10,10 70,50", "FROM 1,1 @4,4 70,50", ".X 5,99 99,5 70,50", "5,5 .Y 1,50 70,1", "TK 5,1 5.5,5  70,50", "TK 1,5 <0 4  70,50"];
+    for (i, corners) in typed.iter().chain(&modified).enumerate() {
         let path = out(&dir, &format!("{i}.pdf"));
         let plot = format!("-PLOT Y\nLayout1\nCADCraft PDF\n\nM P N\nW {corners}\nF 0,0 Y\n.\nY N N N\n{path}\nY Y\n");
         for script in [plot, format!("-PAGESETUP\nLayout1\n\n\nM P N\nW {corners} 1=1 C Y\n.\nY N N N\n")] {
