@@ -794,7 +794,6 @@ fn cjk_candidates(traditional: bool) -> &'static [&'static str] {
 /// normalised (lowercase, spaces/hyphens/underscores removed), so raw and pre-normalised
 /// records both work. `None` when no face names the script (a plain font file, or a collection
 /// of one script), leaving the first face.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn cjk_face_index(names: &[Vec<String>], traditional: bool) -> Option<usize> {
     let markers: &[&str] = if traditional {
         &["cjktc", "sanstc", "cns", "jhenghei", "mingliu", "pingfangtc", "heititc", "微軟正黑體", "細明體"]
@@ -806,7 +805,6 @@ fn cjk_face_index(names: &[Vec<String>], traditional: bool) -> Option<usize> {
 }
 
 /// The face of a CJK font file for the interface script ([`cjk_face_index`]), else its first.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn cjk_face(bytes: std::sync::Arc<Vec<u8>>, traditional: bool) -> Option<cadcraft_fonts::ttf::Face> {
     let faces = cadcraft_fonts::ttf::faces(&bytes);
     let names: Vec<Vec<String>> = faces.iter().map(|f| f.family_names()).collect();
@@ -884,7 +882,6 @@ pub fn arabic_font() -> Option<&'static std::path::Path> {
 }
 
 /// The Hebrew letters the עברית interface shows: its catalog and its own name.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn hebrew_letters() -> &'static std::collections::BTreeSet<char> {
     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
     LETTERS.get_or_init(|| {
@@ -901,13 +898,11 @@ fn hebrew_letters() -> &'static std::collections::BTreeSet<char> {
 
 /// Whether `face` has every Hebrew letter the עברית interface shows (rejects malformed fonts and
 /// Latin-only faces).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn covers_hebrew(face: &cadcraft_fonts::ttf::Face) -> bool {
     hebrew_letters().iter().all(|c| face.has_glyph(*c))
 }
 
 /// The first face of a font file (the one egui uses) when it covers the עברית interface.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn hebrew_face(bytes: std::sync::Arc<Vec<u8>>) -> Option<cadcraft_fonts::ttf::Face> {
     cadcraft_fonts::ttf::faces(&bytes).into_iter().find(covers_hebrew)
 }
@@ -961,7 +956,6 @@ pub fn hebrew_font() -> Option<&'static cadcraft_fonts::ttf::Face> {
 }
 
 /// The Tamil letters the Tamil interface shows: its catalog and its own name.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn tamil_letters() -> &'static std::collections::BTreeSet<char> {
     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
     LETTERS.get_or_init(|| {
@@ -978,7 +972,6 @@ fn tamil_letters() -> &'static std::collections::BTreeSet<char> {
 
 /// Whether `face` has every Tamil letter the Tamil interface shows (rejects malformed fonts and
 /// faces without Tamil).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn covers_tamil(face: &cadcraft_fonts::ttf::Face) -> bool {
     tamil_letters().iter().all(|c| face.has_glyph(*c))
 }
@@ -1064,7 +1057,6 @@ pub fn shows_tamil(language: &str) -> bool {
 
 /// The Bangla letters the Bangla interface shows: its catalog, its own name and the danda (।),
 /// which Unicode keeps in the Devanagari block.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn bangla_letters() -> &'static std::collections::BTreeSet<char> {
     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
     LETTERS.get_or_init(|| {
@@ -1081,7 +1073,6 @@ fn bangla_letters() -> &'static std::collections::BTreeSet<char> {
 
 /// Whether `face` has every Bangla letter the Bangla interface shows (rejects malformed fonts and
 /// faces without Bangla).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn covers_bangla(face: &cadcraft_fonts::ttf::Face) -> bool {
     bangla_letters().iter().all(|c| face.has_glyph(*c))
 }
@@ -1133,7 +1124,6 @@ pub fn shows_bangla(language: &str) -> bool {
 }
 
 /// The Thai letters, vowels and tone marks the Thai interface shows: its catalog and its own name.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn thai_letters() -> &'static std::collections::BTreeSet<char> {
     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
     LETTERS.get_or_init(|| {
@@ -1150,7 +1140,6 @@ fn thai_letters() -> &'static std::collections::BTreeSet<char> {
 
 /// Whether `face` has every Thai character the Thai interface shows (rejects malformed fonts and
 /// faces without Thai, such as a Latin-only file at a Thai font's usual path).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn covers_thai(face: &cadcraft_fonts::ttf::Face) -> bool {
     thai_letters().iter().all(|c| face.has_glyph(*c))
 }
@@ -1202,7 +1191,6 @@ pub fn shows_thai(language: &str) -> bool {
 
 /// The Japanese characters the Japanese interface shows: its catalog and its own name (kana,
 /// kanji and Japanese punctuation).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn japanese_letters() -> &'static std::collections::BTreeSet<char> {
     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
     LETTERS.get_or_init(|| {
@@ -1222,7 +1210,6 @@ fn japanese_letters() -> &'static std::collections::BTreeSet<char> {
 
 /// Whether `face` has every Japanese character the Japanese interface shows (rejects malformed
 /// fonts and faces without Japanese, such as a Latin-only file at a Japanese font's usual path).
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn covers_japanese(face: &cadcraft_fonts::ttf::Face) -> bool {
     japanese_letters().iter().all(|c| face.has_glyph(*c))
 }
