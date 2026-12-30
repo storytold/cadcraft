@@ -155,3 +155,36 @@ fn explode_of_a_polar_array_keeps_its_turned_tables_in_references() {
     // Only the unturned item comes out as a table; the other three stay as references.
     assert_eq!(tables_placed(&s), (1, 3));
 }
+
+/// The turned second item of a polar array takes a block named as the source, but for its case, and only
+/// that block holds a table. The table stays in a reference.
+#[test]
+fn explode_of_a_polar_array_finds_a_table_in_a_block_that_differs_by_case() {
+    let (mut s, t, l) = drawing();
+    let a = run(&mut s, "arraypolar", json!({ "handles": [l], "center": [40, 0], "count": 2, "associative": true }))["handle"].clone();
+    run(&mut s, "block", json!({ "name": "Tabled", "handles": [t], "base": [0, 0] }));
+    let array = Handle::parse_hex(a.as_str().unwrap()).unwrap();
+    let d = s.doc_mut().unwrap();
+    let source = d.array_params(d.model.get(array).unwrap()).unwrap().source;
+    let twin = source.to_lowercase();
+    assert_ne!(twin, source);
+    let mut blk = (*d.blocks.remove("Tabled").unwrap()).clone();
+    blk.name.clone_from(&twin);
+    d.blocks.insert(twin.clone(), blk.into());
+    let EntityKind::Insert(i) = &d.model.get(array).unwrap().kind else { panic!("the array is a reference") };
+    let mut items = (*d.blocks.remove(&i.block.clone()).unwrap()).clone();
+    let second = items.entities.iter().nth(1).unwrap().handle;
+    items.entities.modify(second, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.block.clone_from(&twin);
+        }
+    });
+    d.blocks.insert(items.name.clone(), items.into());
+    // Only the array, and not what BLOCK left of the table.
+    let others: Vec<String> = d.model.iter().filter(|e| e.handle != array).map(|e| e.handle.hex()).collect();
+    if !others.is_empty() {
+        run(&mut s, "erase", json!({ "handles": others }));
+    }
+    run(&mut s, "explode", json!({ "handles": [a] }));
+    assert_eq!(tables_placed(&s), (0, 1));
+}
