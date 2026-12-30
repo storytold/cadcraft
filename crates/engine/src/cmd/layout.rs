@@ -19,6 +19,7 @@ pub(super) mod areas;
 mod plot_prompts;
 mod plotstyle;
 pub(crate) use plotstyle::keep_used_folder_copies;
+mod new_viewport;
 mod prompts;
 mod viewports;
 
@@ -55,7 +56,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("mview", "Viewports", run_mview)
             .alias(&["mv"])
             .params(
-                "{option?: fit|polygonal|object|on|off|lock|restore, p1?, p2? (default: printable area), count?: 1-4, arrangement?: vertical|horizontal|left|right|above|below, points?: [[x,y]…] + bulges? (polygonal), object? (closed object to clip by), handles? + locked? (on/off/lock), name? (restore: a model space viewport configuration, default *Active; its viewports fill p1-p2 or the printable area), layout?}",
+                "{option?: fit|polygonal|object|on|off|lock|new|restore, p1?, p2? (default: printable area), count?: 1-4, arrangement?: vertical|horizontal|left|right|above|below, points?: [[x,y]…] + bulges? (polygonal), object? (closed object to clip by), handles? + locked? (on/off/lock), name? (restore: a model space viewport configuration, default *Active; its viewports fill p1-p2 or the printable area), layout?} | {option: new, window: [[x1,y1],[x2,y2]] (the model area to show), scale?: paper units per model unit | \"1:50\" | a name from the scale list (default: the largest listed at which the area fits in the printable area, or 1:200, 1:500… when none does), at?: [x,y] the viewport's center (default: the middle of the printable area), locked?: bool (default true), layout?} → {viewports, scale, scaleName, width, height, locked, onSheet (all of it is in the printable area)}",
             )
             .interactive(|_| Ok(Box::new(MviewM::new(1, true)))),
         CommandSpec::new("mview.polygonal", "Polygonal Viewport", |s, p| run_mview(s, &viewports::with(p.clone(), "option", json!("polygonal"))))
@@ -95,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pagesetup", "Page Setup Manager...", run_pagesetup)
             .menu(&["File", "Page Setup Manager..."])
             .params(
-                "{layout?: current | layouts?: [names] | \"all\" (the same changes to each, in one step), device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|\"B4 (JIS)\"|\"Japanese Postcard\"|…, width?, height? (mm), landscape?, paperUnits?: \"mm\"|\"inches\" (one paper-space unit on the layout), margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotOffset?: [x,y] mm (from the printable corner when center is false; each within the plot offset limit), plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}; layout \"Model\" keeps only plotStyleTable",
+                "{layout?: current | layouts?: [names] | \"all\" (the same changes to each, in one step), device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|\"B4 (JIS)\"|\"Japanese Postcard\"|…, width?, height? (mm), landscape?, paperUnits?: \"mm\"|\"inches\" (one paper-space unit on the layout), margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotOffset?: [x,y] mm (Layout: from the sheet corner regardless of center in PDF/PNG/JPEG and preview; Window or Extents: from the printable corner when center is false; each within the plot offset limit), plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}; layout \"Model\" keeps only plotStyleTable",
             ),
         // PLOT and EXPORTPDF are undoable for what a plot keeps in the drawing (a folder table's
         // copy, Model's table); a plot that changes nothing leaves no undo step.
@@ -103,7 +104,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["File", "Print..."])
             .key("Cmd+P")
             .alias(&["print"])
-            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | a system printer (named here and with no `path`: then printed, `copies`?: 1..999, one sheet, and the reply is the `job`; a layout's printer, or a `path`, writes the PDF) | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), width?, height?: a sheet of that size in mm instead of a paper (both, up to 5080), margins?: [left, bottom, right, top] mm on the sheet as it lies, landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (default true on Model; a layout's saved window or extents take its saved centring), offset?: [x,y] mm (each within ±100000; used when center is false, and on a layout's saved window or extents also when center is not given; ignored by whole-sheet plots of a layout, SVG plots of saved extents included; on Model give center:false with it), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]], twist?: degrees (with window, as PLOTWINDOW returns the two: the twist of the view the window was picked in; the window is square to that view and the plot is turned with it alone, whatever view is current; plotArea may then be left out; default: the corners as given, turned with the current view), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white)} (typed or from the menu: the Plot dialog)"),
+            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft JPEG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | a system printer (named here and with no `path`: then printed, `copies`?: 1..999, one sheet, and the reply is the `job`; a layout's printer, or a `path`, writes the PDF) | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), width?, height?: a sheet of that size in mm instead of a paper (both, up to 5080), margins?: [left, bottom, right, top] mm on the sheet as it lies, landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (default true on Model; a layout's saved window or extents take its saved centring), offset?: [x,y] mm (each within ±100000; used when center is false, and on a layout's saved window or extents also when center is not given; ignored for whole sheets (Layout uses saved plotOffset in PDF/PNG/JPEG only), including SVG plots of saved extents; on Model give center:false with it), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]], twist?: degrees (with window, as PLOTWINDOW returns the two: the twist of the view the window was picked in; the window is square to that view and the plot is turned with it alone, whatever view is current; plotArea may then be left out; default: the corners as given, turned with the current view), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white), previewOf?: \"svg\" (with output png, a layout only: the image shows the sheet as an SVG plot of it has it)} (typed or from the menu: the Plot dialog)"),
         CommandSpec::new("-pagesetup", "Page Setup Manager...", run_pagesetup)
             .params("as PAGESETUP (typed: asks the layout, then each page setup option in turn, and stores the answers)")
             .interactive(|_| Ok(Box::new(plot_prompts::PlotM::page_setup()))),
@@ -112,7 +113,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(plot_prompts::PlotM::plot()))),
         CommandSpec::new("exportpdf", "Export to PDF...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "exportpdf")?, "exportpdf"))
             .menu(&["File", "Export to PDF..."])
-            .params("{path? (else returns base64 `data`), layout?, device? (its papers; the output stays PDF), paper?, width?, height?, margins?, landscape?, fit?, scale?, center?: bool (default true on Model; a layout's saved window or extents take its saved centring), offset?: [x,y] mm (each within ±100000; used when center is false, and on a layout's saved window or extents also when center is not given; ignored by whole-sheet plots of a layout, SVG plots of saved extents included; on Model give center:false with it), lineweights?, plotTransparency?, plotArea?, window?, twist?} (as PLOT)"),
+            .params("{path? (else returns base64 `data`), layout?, device? (its papers; the output stays PDF), paper?, width?, height?, margins?, landscape?, fit?, scale?, center?: bool (default true on Model; a layout's saved window or extents take its saved centring), offset?: [x,y] mm (each within ±100000; used when center is false, and on a layout's saved window or extents also when center is not given; ignored for whole sheets (Layout uses saved plotOffset in PDF/PNG/JPEG only), including SVG plots of saved extents; on Model give center:false with it), lineweights?, plotTransparency?, plotArea?, window?, twist?} (as PLOT)"),
         CommandSpec::new("mspace", "Model Space (in viewport)", run_mspace)
             .alias(&["ms"])
             .params("{handle?: viewport, at?: [x,y] paper point inside a viewport} (default: the last active or first viewport)")
@@ -159,6 +160,14 @@ fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewpo
         .unwrap_or_default()
 }
 
+impl Session {
+    /// The viewport of the layout shown that MSPACE's `at` means: the topmost one under a point of
+    /// the sheet. MSPACE can still refuse it, when it shows the model from below.
+    pub fn viewport_at(&self, at: Vec2) -> Option<Handle> {
+        viewports::viewport_at(self, at)
+    }
+}
+
 fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
     let vps = layout_viewports(s)?;
     let at = p.get("at").and_then(|v| Some(Vec2::new(v.get(0)?.as_f64()?, v.get(1)?.as_f64()?)));
@@ -169,11 +178,16 @@ fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
         viewports::viewport_at(s, a).ok_or_else(|| bad("mspace", "no viewport at that point"))?
     } else {
         let last = s.state()?.mspace;
-        match last.filter(|h| vps.iter().any(|(x, _)| x == h)).or_else(|| vps.first().map(|(h, _)| *h)) {
+        // One seen from below only when there is no other, to say why it can't be entered.
+        let open = || vps.iter().filter(|(_, v)| !v.from_below);
+        match open().find(|(h, _)| Some(*h) == last).or_else(|| open().next()).or(vps.first()).map(|(h, _)| *h) {
             Some(h) => h,
             None => return Err(bad("mspace", "There are no active model space viewports.")),
         }
     };
+    if vps.iter().any(|(h, v)| *h == pick && v.from_below) {
+        return Err(crate::EngineError::Other("This viewport shows the model from below. Edit the model on the Model tab.".into()));
+    }
     let st = s.state_mut()?;
     st.mspace = Some(pick);
     st.selection.clear();
@@ -457,6 +471,7 @@ fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let gone = Space::Paper(name.clone());
     let st = s.state_mut()?;
     st.views.retain(|(sp, _)| sp != &gone);
+    st.first_frame_fits.retain(|sp| sp != &gone);
     if st.space == gone {
         st.space = Space::Model;
         st.mspace = None;
@@ -479,18 +494,20 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = d.layouts.iter_mut().find(|l| l.name == from) {
         l.name = to.clone();
     }
+    // Kept objects of other programs that link to the layout find it under its new name.
+    cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["NOD/ACAD_LAYOUT"], &from, &to);
     if d.active_layout.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(&from)) {
         d.active_layout = Some(to.clone());
     }
     let (old, new) = (Space::Paper(from.clone()), Space::Paper(to.clone()));
     let st = s.state_mut()?;
-    for (sp, _) in st.views.iter_mut() {
-        if *sp == old {
-            *sp = new.clone();
+    let uid = st.uid;
+    st.rename_layout_view(&old, new.clone());
+    // The points of a waiting command are still in this layout.
+    for run in [&mut s.running, &mut s.suspended].into_iter().flatten() {
+        for points_in in [&mut run.points_in, &mut run.mods_in].into_iter().flatten().filter(|p| p.0 == uid && p.2 == old) {
+            points_in.2 = new.clone();
         }
-    }
-    if st.space == old {
-        st.space = new;
     }
     s.touch();
     Ok(json!({ "from": from, "to": to }))
@@ -506,8 +523,10 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
             (2..=10_000).map(|i| format!("{from} ({i})")).find(|n| d.layout(n).is_none()).ok_or_else(|| bad("layout.copy", "no free name"))?
         }
     };
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     let Some(src) = d.layouts.iter().find(|l| l.name == from).cloned() else { return Err(bad("layout.copy", "no such layout")) };
+    let groups = super::groups::prepare_group_copies(d, src.entities.iter().map(|e| e.handle), "layout.copy")?;
+    let d = s.doc_mut()?;
     let order = d.layouts.iter().map(|l| l.tab_order).max().unwrap_or(0).saturating_add(1);
     let copies: std::collections::HashMap<Handle, Handle> = src.entities.iter().map(|e| (e.handle, d.new_handle())).collect();
     let mut store = EntityStore::new();
@@ -530,6 +549,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     d.layouts.push(Layout {
         name: to.clone(),
         tab_order: order,
+        tab_identity: Default::default(),
         page: src.page,
         entities: store,
         view: src.view,
@@ -539,8 +559,13 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         flags: src.flags,
         block_name: None,
     });
+    let copies: Vec<(Handle, Handle)> = copies.into_iter().collect();
     // The labels of the copy follow the copies of their outlines.
-    super::blocks::roomtag::relink(d, &copies.into_iter().collect::<Vec<_>>());
+    super::blocks::roomtag::relink(d, &copies);
+    // The sheet's groups come along, as unnamed groups of the copies.
+    let had = d.groups.len();
+    super::groups::replicate_groups_from(d, &groups, &copies);
+    super::groups::tell_added(s, had);
     Ok(json!({ "name": to }))
 }
 
@@ -613,6 +638,9 @@ fn printable(s: &Session, layout: &str) -> Result<Bounds2> {
 
 /// The layout a viewport command acts on: `layout` param or the current layout.
 fn target_layout(s: &Session, cmd: &str, p: &Value) -> Result<Space> {
+    if let Some(why) = super::blocks::bedit::refused_layout_edit_in_editor(s) {
+        return Err(crate::EngineError::Disabled(cmd.into(), why));
+    }
     if let Some(n) = str_param(p, "layout") {
         return Ok(Space::Paper(layout_name(cmd, s.doc()?, n)?));
     }
@@ -767,6 +795,7 @@ fn viewport_json(h: Handle, v: &Viewport) -> Value {
         "viewCenter": [v.view_center.x, v.view_center.y],
         "viewHeight": v.view_height,
         "twist": v.view_twist().to_degrees(),
+        "fromBelow": v.from_below,
         "scale": if v.view_height > 0.0 { v.height / v.view_height } else { 0.0 },
         "locked": v.locked,
         "on": v.on,
@@ -974,6 +1003,9 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
             "devices": super::plotters::device_names(),
         }));
     };
+    if changes && let Some(why) = super::blocks::bedit::refused_layout_edit_in_editor(s) {
+        return Err(crate::EngineError::Disabled(cmd.into(), why));
+    }
     let mut page = s.doc()?.layout(&name).map(|l| l.page.clone()).unwrap_or_default();
     // The standard size the layout had before this call, so that resubmitting it (the Plot
     // dialog's Apply to Layout always sends `paper`) keeps the layout's paper units.
@@ -1164,11 +1196,11 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     }
     // A printer always takes the PDF, whatever `output` says.
     let is_image =
-        printer.is_none() && p.get("output").and_then(Value::as_str).is_some_and(|o| o.eq_ignore_ascii_case("png") || o.eq_ignore_ascii_case("svg"));
+        printer.is_none() && p.get("output").and_then(Value::as_str).and_then(cadcraft_doc::PlotOutput::parse).is_some_and(|o| o.is_image());
     let space = match str_param(p, "layout") {
         Some(n) if n.eq_ignore_ascii_case("model") => Space::Model,
         Some(n) => Space::Paper(layout_name(cmd, s.doc()?, n)?),
-        // A PNG or SVG holds one render: a single `layouts` entry names the sheet to draw (the PDF
+        // An image (PNG, JPEG, SVG) holds one render: a single `layouts` entry names the sheet to draw (the PDF
         // path resolves `layouts` itself), not whatever space the session happens to show. A
         // `twist` comes with a Model window, so that is read as Model's when Model is plotted.
         None => match sheets.as_deref() {
@@ -1212,7 +1244,7 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         && opts.get("output").and_then(Value::as_str).is_some_and(|output| output.eq_ignore_ascii_case("svg"))
         && opts.get("center").and_then(Value::as_bool) == Some(false)
     {
-        return Err(bad(cmd, "model-space plot offsets are not supported for SVG; choose PDF/PNG or center the plot"));
+        return Err(bad(cmd, "model-space plot offsets are not supported for SVG; choose PDF, PNG or JPEG, or center the plot"));
     }
     if let Some(o) = opts.as_object_mut() {
         if let Some(v) = p.get("scale") {
@@ -1234,9 +1266,9 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             None => o.remove("plotTransparency"),
         };
     }
-    // A PNG or SVG holds one render: several sheets would report `pages: N` but write only one.
+    // An image holds one render: several sheets would report `pages: N` but write only one.
     if is_image && sheets.as_ref().is_some_and(|names| names.len() > 1) {
-        return Err(bad(cmd, "`layouts` with several sheets needs PDF output; PNG and SVG hold one sheet, so plot each layout separately"));
+        return Err(bad(cmd, "`layouts` with several sheets needs PDF output; an image holds one sheet, so plot each layout separately"));
     }
     super::file::update_room_labels(s)?;
     // The Model tab plots in its live view: on a tiled Model tab the current tile's twist and
@@ -1253,13 +1285,13 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     {
         o.insert("modelView".into(), json!({ "twist": v.twist, "center": [v.center.x, v.center.y] }));
     }
-    let (bytes, notes) = super::file::plot_noted(hook, s.doc()?, &space, &opts).map_err(|e| bad(cmd, e))?;
+    let (bytes, notes) = super::file::plot_noted(hook, &s.state()?.shown_drawing(), &space, &opts).map_err(|e| bad(cmd, e))?;
     let layout = match &sheets {
         Some(names) => names.first().cloned().unwrap_or_default(),
         None => space.tab_name().to_string(),
     };
     let pages = sheets.as_ref().map_or(1, Vec::len);
-    let format = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).unwrap_or_else(|| "pdf".into());
+    let format = opts.get("output").and_then(Value::as_str).and_then(cadcraft_doc::PlotOutput::parse).unwrap_or_default().as_str();
     let r = match (printer, str_param(p, "path")) {
         (Some(printer), _) => {
             let copies = p.get("copies").and_then(Value::as_u64).unwrap_or(1);

@@ -206,6 +206,12 @@ impl<'a> Objects<'a> {
         Some(text)
     }
 
+    /// The handles in the 340 groups of the XRECORD under `key`.
+    pub(super) fn xrecord_pointers(&self, key: &str) -> HashSet<Handle> {
+        let tags = self.names.iter().find(|(_, n)| n.as_str() == key).and_then(|(h, _)| self.xrecords.get(h).copied()).unwrap_or(&[]);
+        tags.iter().filter(|t| t.code == 340).filter_map(|t| Handle::parse_hex(t.str().trim())).collect()
+    }
+
     /// Model space's UCS name ($UCSNAME, or CADCraft's copy when the file lost it, as through
     /// DWG): kept only while the current UCS is still exactly that named UCS, else unnamed.
     fn apply_ucs_name(&self, d: &mut Drawing) {
@@ -251,13 +257,16 @@ impl<'a> Objects<'a> {
         }
     }
 
-    fn apply_table_styles(&self, d: &mut Drawing) {
+    fn apply_table_styles(&self, d: &mut Drawing, from_dwg: bool) {
         // Table styles (named by their ACAD_TABLESTYLE dictionary entries); a later style of a
         // name replaces the first.
         let mut by_name = ByName::new(&d.table_styles, |s| &s.name);
         for (h, tags) in &self.table_styles {
             let Some(name) = self.names.get(h).filter(|n| !n.is_empty()) else { continue };
-            let st = crate::dxf_table::read_table_style(name, tags);
+            let mut st = crate::dxf_table::read_table_style(name, tags);
+            if from_dwg {
+                st.cell_styles.iter_mut().for_each(|c| c.text_style = crate::dxf_table::text_style_of_bridge(&c.text_style));
+            }
             by_name.put(&mut d.table_styles, name, st);
         }
     }
@@ -267,7 +276,7 @@ impl<'a> Objects<'a> {
     fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) -> HashSet<Handle> {
         let mut from_content = HashSet::new();
         let contents = if rx.table_style_fix.is_empty() { HashMap::new() } else { self.table_contents_by_table() };
-        for (h, sh, off) in &rx.table_style_fix {
+        for (h, sh, off, heights) in &rx.table_style_fix {
             let name = self.names.get(sh).cloned();
             // A table from another writer has no scale of its own: its text height is its
             // style's, so every cell style height applies as it is.
@@ -284,6 +293,10 @@ impl<'a> Objects<'a> {
                         t.style = name;
                     }
                     t.text_height = height;
+                    // What the table says of its title goes before the guess from the merged cells.
+                    if let Some(off) = off.0 {
+                        t.title = !off;
+                    }
                     let mut inferred = (!rows.is_empty()).then(|| t.clone());
                     crate::dxf_table::set_row_kinds(t, &rows, suppressed);
                     if let Some(inferred) = &mut inferred {
@@ -292,6 +305,7 @@ impl<'a> Objects<'a> {
                             from_content.insert(*h);
                         }
                     }
+                    crate::dxf_table::set_row_text_heights(t, *heights);
                 }
             });
         }
@@ -459,7 +473,7 @@ impl<'a> Objects<'a> {
             d.header.set_str("CMLEADERSTYLE", &style);
         }
         self.apply_ucs_name(d);
-        self.apply_table_styles(d);
+        self.apply_table_styles(d, rx.from_dwg);
         let from_content = self.apply_table_style_fixes(d, rx);
         self.apply_kept_tables(d, rx, &from_content);
         // Parametric constraints and parameters.

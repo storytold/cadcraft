@@ -87,6 +87,7 @@ fn handle_field(key: &str) -> bool {
             | "line"
             | "arc"
             | "blocks"
+            | "polylines"
     )
 }
 
@@ -163,10 +164,11 @@ fn active_drawing(s: &Session) -> Option<u64> {
     s.docs.get(s.active).map(|st| st.uid)
 }
 
-/// Whether a command only reports on objects, so the handles in its result don't become `{last}`.
+/// Whether a command run with `params` only reports on objects, so the handles in its result don't
+/// become `{last}`.
 /// An `as` or `append_to` of a `--commands` entry still takes them: it asks for that entry's.
-fn only_reports(id: &str) -> bool {
-    cadcraft_engine::find_command(id).is_some_and(|c| c.report_only)
+fn only_reports(id: &str, params: &Value) -> bool {
+    cadcraft_engine::find_command(id).is_some_and(|c| (c.report_only)(params))
 }
 
 /// Commands that can mutate the open-document list (`doc_epoch`) without making a different
@@ -362,7 +364,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     bindings.clear();
                     binding_budget = Budget::default();
                 }
-                if !only_reports(&id)
+                if !only_reports(&id, &params)
                     && let Some(h) = returned_handle(&s, &r)
                 {
                     last_handle = Some(h);
@@ -427,7 +429,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                         }
                     }
                 }
-                if !only_reports(&id)
+                if !only_reports(&id, &params)
                     && let Some(h) = last
                 {
                     last_handle = Some(h);

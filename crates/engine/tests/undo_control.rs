@@ -87,6 +87,83 @@ fn begin_end_group_is_one_undo_step() {
 }
 
 #[test]
+fn back_to_a_mark_inside_an_open_group_keeps_the_group() {
+    let mut s = Session::new();
+    let base = circles(&s);
+    let depth = s.state().unwrap().undo.len();
+    s.script("CIRCLE 0,0 1\nUNDO BE\nCIRCLE 3,0 1\nUNDO M\nCIRCLE 6,0 1\nCIRCLE 9,0 1\nUNDO B\n").unwrap();
+    assert_eq!(circles(&s), base + 2, "back to the mark, not past it");
+    // The group still collects steps until End.
+    s.script("CIRCLE 12,0 1\nUNDO E\n").unwrap();
+    assert_eq!(s.state().unwrap().undo.len(), depth + 2, "the first circle and the group");
+    s.cmdline("undo 1").unwrap();
+    assert_eq!(circles(&s), base + 1);
+
+    // The mark is inside the group also with nothing drawn between BEgin and Mark.
+    s.script("UNDO BE\nUNDO M\nCIRCLE 3,0 1\nUNDO B\nCIRCLE 6,0 1\nCIRCLE 9,0 1\nUNDO E\n").unwrap();
+    assert_eq!((circles(&s), s.state().unwrap().undo.len()), (base + 3, depth + 2), "two circles, one step");
+    s.cmdline("undo 1").unwrap();
+
+    // A mark set before the group, also right before it: Back undoes the group and ends it.
+    for between in ["CIRCLE 3,0 1\n", ""] {
+        s.script(&format!("UNDO M\n{between}UNDO BE\nCIRCLE 6,0 1\nUNDO B\n")).unwrap();
+        assert_eq!(circles(&s), base + 1);
+        assert_eq!(getvar(&mut s, "UNDOCTL").as_i64().unwrap() & 8, 0, "no group left open");
+    }
+}
+
+/// A mark undone away comes back with REDO, also when a group began in between.
+#[test]
+fn a_mark_undone_before_begin_comes_back_with_redo() {
+    let mut s = Session::new();
+    circle(&mut s, 0.0);
+    s.execute("undo", &json!({ "mode": "mark" })).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    s.execute("undo", &json!({ "mode": "begin" })).unwrap();
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(getvar(&mut s, "UNDOMARKS"), json!(1));
+    circle(&mut s, 5.0);
+    s.execute("undo", &json!({ "mode": "back" })).unwrap();
+    assert_eq!(circles(&s), 1, "Back stops at the mark");
+}
+
+#[test]
+fn declining_undo_back_keeps_an_open_begin_group() {
+    // JSON form: confirm: false with no mark leaves the open group intact.
+    let mut s = Session::new();
+    let base = circles(&s);
+    s.execute("undo", &json!({ "mode": "begin" })).unwrap();
+    circle(&mut s, 0.0);
+    circle(&mut s, 2.0);
+    s.execute("undo", &json!({ "mode": "back", "confirm": false })).unwrap();
+    assert_eq!(getvar(&mut s, "UNDOCTL").as_i64().unwrap() & 8, 8, "group stays open");
+    circle(&mut s, 4.0);
+    s.execute("undo", &json!({ "mode": "end" })).unwrap();
+    assert_eq!(getvar(&mut s, "UNDOCTL").as_i64().unwrap() & 8, 0, "group ends cleanly");
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(circles(&s), base, "one U undoes every step in the group");
+
+    // Command-line form: UNDO Back -> No leaves the open group intact.
+    let mut s = Session::new();
+    let base = circles(&s);
+    s.script("UNDO BE\nCIRCLE 0,0 1\nCIRCLE 2,0 1\nUNDO B\nN\n").unwrap();
+    assert_eq!(getvar(&mut s, "UNDOCTL").as_i64().unwrap() & 8, 8, "group stays open after No");
+    s.script("CIRCLE 4,0 1\nUNDO E\nU\n").unwrap();
+    assert_eq!(circles(&s), base, "one U undoes every step in the group");
+}
+
+#[test]
+fn declining_undo_back_keeps_an_undone_mark_for_redo() {
+    let mut s = Session::new();
+    circle(&mut s, 0.0);
+    s.execute("undo", &json!({ "mode": "mark" })).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    s.execute("undo", &json!({ "mode": "back", "confirm": false })).unwrap();
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(getvar(&mut s, "UNDOMARKS"), json!(1));
+}
+
+#[test]
 fn group_from_a_script_and_nested_begin() {
     let mut s = Session::new();
     let base = circles(&s);

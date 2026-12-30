@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::super::curves;
 use super::super::machines::{SelOutcome, SelectPhase, number};
-use super::pedit::{JoinType, PPhase, PeditM, clear_widths, pedit_apply, pedit_join, spline_precision, yes_no};
+use super::pedit::{JoinType, PPhase, PeditM, clear_widths, pedit_each, pedit_join, spline_precision, yes_no};
 use super::{other, polyline_of, set_kind, set_polyline};
 use crate::{Accept, Input, Prompt, Result, Session, Step};
 
@@ -186,12 +186,12 @@ impl PeditM {
                     "undo" | "u" => match self.mundo.pop() {
                         Some((d, multi, morig)) => {
                             // The saved drawing includes its handle seed.
-                            s.state_mut()?.restore_drawing(std::sync::Arc::new(d));
+                            crate::cmd::own_undo::put_back(s, std::sync::Arc::new(d))?;
                             self.multi = multi;
                             self.morig = morig;
                             s.set_selection(self.multi.clone());
                         }
-                        None => s.echo("Nothing to undo."),
+                        None => s.echo(self.mwatch.nothing()),
                     },
                     _ => return Err(other("Invalid option keyword.")),
                 }
@@ -251,9 +251,7 @@ impl PeditM {
     fn apply_all(&mut self, s: &mut Session, opt: &str, p: &serde_json::Value) -> Result<()> {
         self.remember(s)?;
         self.multi.retain(|h| s.doc().is_ok_and(|d| d.entity(*h).is_some()));
-        for h in self.multi.clone() {
-            pedit_apply(s, h, opt, p)?;
-        }
+        pedit_each(s, &self.multi, opt, p)?;
         Ok(())
     }
 
