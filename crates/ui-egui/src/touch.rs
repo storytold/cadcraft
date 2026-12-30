@@ -277,7 +277,7 @@ struct Pen {
     id: TouchId,
     /// Touching, rather than hovering.
     down: bool,
-    /// Lifted in the frame being filtered; asked about again if it hovers on.
+    /// Lifted in the frame being filtered, with no hover after that: forgotten at its end.
     lifted: bool,
 }
 
@@ -307,7 +307,8 @@ pub struct TouchMouse {
     fingers: Vec<(TouchId, Pos2)>,
     /// The window lost focus with those fingers down, so they may never be reported to lift.
     lost: bool,
-    /// The pens touching or hovering.
+    /// The pens touching or hovering, and those that hovered and left range, which nothing reports
+    /// ([`Self::classify`]).
     pens: Vec<Pen>,
     /// The drawing and space on screen, and whether they changed since the last frame.
     drawing: Option<(u64, Space)>,
@@ -432,8 +433,9 @@ impl TouchMouse {
     ///
     /// A pen that hovers and leaves without touching reports nothing, so it stays in the list, and
     /// Windows promises an id to one pointer only for as long as that pointer is in range. A touch
-    /// that starts with an id in the list is therefore asked about again, and is a finger if `is_pen`
-    /// says so.
+    /// that starts with an id in the list is therefore asked about again: it is a finger if `is_pen`
+    /// says so, and the pen if `is_pen` knows neither any more. So a finger that has such an id and
+    /// also taps within one frame is taken for the pen and presses where it is.
     pub fn classify(&mut self, events: &[Event], is_pen: &dyn Fn(u64) -> Option<bool>) {
         const PENS_KEPT: usize = 8;
         for e in events {
@@ -566,9 +568,9 @@ impl TouchMouse {
                 self.pen(id, phase);
                 match self.backend {
                     // The browser's pointer events for the pen say all it does, so what the backend
-                    // made of its touch is dropped. The backend makes pointer events only for the
-                    // first touch down: those not at the pen's position are a finger's, whose touch
-                    // event is still to come in this frame.
+                    // made of its touch is dropped. The backend makes pointer events only at the
+                    // first touch down: those not at the pen's position are at a finger, and are left
+                    // for the finger's touch event if one follows.
                     Backend::Web if made.iter().any(|e| *e != Event::PointerGone && is_echo(e, pos)) => {}
                     Backend::Web => held = made,
                     Backend::Native => {
@@ -633,7 +635,8 @@ impl TouchMouse {
                     self.last_tap = None;
                 }
             }
-            TouchPhase::Move => {}
+            // It hovers on after a lift in the same frame.
+            TouchPhase::Move => pen.lifted = false,
             TouchPhase::End | TouchPhase::Cancel => {
                 (pen.down, pen.lifted) = (false, true);
                 if native && self.mode == Mode::Idle {
@@ -2163,6 +2166,23 @@ mod tests {
             ev.extend(pen_frame(&mut m, 1.2 + 0.016 * f64::from(i), Vec::new(), false));
         }
         assert_eq!(presses(&ev), vec![(true, tip), (false, tip)]);
+    }
+
+    #[test]
+    fn a_pen_that_hovers_on_after_a_lift_in_the_same_frame_is_still_known() {
+        let mut m = TouchMouse::native();
+        let tip = Pos2::new(600.0, 400.0);
+        pen_frame(&mut m, 1.0, native_touch(9, TouchPhase::Start, tip, true), true);
+        pen_frame(&mut m, 1.05, [native_touch(9, TouchPhase::End, tip, true), native_touch(9, TouchPhase::Move, tip, true)].concat(), true);
+        assert!(!m.passing(), "it is up");
+        // Its second tap is over, and it has left, by the next frame.
+        let tap = [native_touch(9, TouchPhase::Start, tip, true), native_touch(9, TouchPhase::End, tip, true)].concat();
+        let mut ev = pen_frame(&mut m, 1.1, tap, false);
+        for i in 0..4 {
+            ev.extend(pen_frame(&mut m, 1.2 + 0.016 * f64::from(i), Vec::new(), false));
+        }
+        assert_eq!(presses(&ev), vec![(true, tip), (false, tip)]);
+        assert!(m.pens.is_empty(), "a lift with no hover after it ends the pen");
     }
 
     #[test]

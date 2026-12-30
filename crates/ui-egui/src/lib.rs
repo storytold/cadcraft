@@ -1654,7 +1654,7 @@ impl CadApp {
             touch.classify(&raw.events, is_pen);
         }
         let drawing = self.session.state().ok().map(|st| (st.uid, st.space.clone()));
-        canvas::keep_press_on(self, drawing.clone().filter(|_| canvas.is_some()));
+        canvas::keep_press_on(self, drawing.clone().filter(|_| canvas.is_some()), ctx.input(|i| i.time));
         touch.set_drawing(drawing);
         touch.filter(&mut raw.events, now, canvas, &|p| canvas::touch_target(self, ctx, p));
         if touch.take_dismissed() {

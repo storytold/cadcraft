@@ -1496,16 +1496,16 @@ fn a_shift_double_click_on_a_grip_toggles_it_only_once() {
 fn a_shift_drag_zoom_window_ends_when_the_drawing_on_screen_changes() {
     let mut app = CadApp::new(cadcraft_engine::Session::empty(), crate::Services::default());
     let model = |id| Some((id, cadcraft_doc::Space::Model));
-    keep_press_on(&mut app, model(1));
+    keep_press_on(&mut app, model(1), 0.0);
     let drag = (Vec2::ZERO, Vec2::new(5.0, 5.0));
     for next in [model(2), None] {
         app.canvas.zoom_window = Some(drag);
         app.canvas.press = Some(press::Press::shift_click(Pos2::ZERO, egui::Modifiers::SHIFT, false));
         let shown = app.canvas.press_on.clone();
-        keep_press_on(&mut app, shown);
+        keep_press_on(&mut app, shown, 1.0);
         assert_eq!(app.canvas.zoom_window, Some(drag), "the same drawing keeps it");
         assert!(app.canvas.press.is_some());
-        keep_press_on(&mut app, next);
+        keep_press_on(&mut app, next, 1.0);
         assert!(app.canvas.zoom_window.is_none() && app.canvas.press.is_none());
     }
 }

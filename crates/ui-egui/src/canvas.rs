@@ -235,8 +235,10 @@ pub struct CanvasState {
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
     press: Option<press::Press>,
-    /// The drawing and space `press` went down in ([`keep_press_on`]).
+    /// The drawing and space on screen at the last frame, and egui's time when they last changed:
+    /// a press up to then was on another ([`keep_press_on`]).
     press_on: Option<(u64, cadcraft_doc::Space)>,
+    press_on_since: f64,
     /// A Shift+left-drag Zoom Window in progress: its two world corners (start, current). The
     /// gesture is transparent and never disturbs a running command.
     zoom_window: Option<(Vec2, Vec2)>,
@@ -452,7 +454,9 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     if shift_zoom && p.dbl_primary {
         let _ = app.run("zoom.previous", serde_json::json!({}));
     }
-    let press_origin = ui.input(|i| i.pointer.press_origin());
+    // A press from before the drawing or space on screen changed starts no Zoom Window here.
+    let pressed_since = |i: &egui::InputState| i.pointer.press_start_time().is_some_and(|at| at > app.canvas.press_on_since);
+    let press_origin = ui.input(|i| i.pointer.press_origin().filter(|_| pressed_since(i)));
     if shift_zoom
         && nav.response.drag_started_by(egui::PointerButton::Primary)
         && let Some(origin) = press_origin
@@ -557,6 +561,7 @@ fn handle_touch_navigation(app: &mut CadApp, nav: &Navigation<'_>, fingers: Opti
     }
     if (zoom - 1.0).abs() > 1e-4 {
         let _ = app.session.zoom_about(f64::from(zoom), nav.xf.to_world(fingers.center_pos));
+        app.canvas.zoomed_at = Some(nav.response.ctx.input(|i| i.time));
     }
     if pan != egui::Vec2::ZERO
         && let Ok(st) = app.session.state_mut()
@@ -1395,14 +1400,16 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
 
 /// The drawing and space now on screen (`None`: the Start page): a press that went down on another
 /// is no click or drag here, wherever it is let go, and the selection window or Shift+drag Zoom
-/// Window it opened there goes.
-pub(crate) fn keep_press_on(app: &mut CadApp, shown: Option<(u64, cadcraft_doc::Space)>) {
+/// Window it opened there goes. `now` is the time of egui's last frame, the last that can have seen
+/// such a press.
+pub(crate) fn keep_press_on(app: &mut CadApp, shown: Option<(u64, cadcraft_doc::Space)>, now: f64) {
     if app.canvas.press_on != shown {
         if app.canvas.press.take().is_some_and(|p| p.opened_window) {
             app.session.pending_window = None;
         }
         app.canvas.zoom_window = None;
         app.canvas.press_on = shown;
+        app.canvas.press_on_since = now;
     }
 }
 

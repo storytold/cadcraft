@@ -475,3 +475,32 @@ fn a_press_held_when_the_start_page_opens_leaves_no_selection_window() {
     t.wait(0.2);
     assert!(t.h.state().session.pending_window.is_none());
 }
+
+/// A Shift+drag that begins on one drawing is no Zoom Window on the next, also when the drawing
+/// changes before the pointer has moved; one that begins on the drawing is.
+#[test]
+fn a_shift_press_from_another_drawing_never_zooms_this_one() {
+    for (another, before_the_drag) in [(true, true), (true, false), (false, true)] {
+        let mut t = Touches::new(true);
+        let (a, b) = (t.screen_of(Vec2::new(30.0, 30.0)), t.screen_of(Vec2::new(60.0, 60.0)));
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+        t.frame(vec![Event::ModifiersChanged(Modifiers::SHIFT), Event::PointerMoved(a), button(a, true)]);
+        if !before_the_drag {
+            t.frame(vec![Event::PointerMoved(a + vec2(30.0, -30.0))]);
+            t.frame(Vec::new());
+        }
+        if another {
+            t.h.state_mut().session.open_drawing(Drawing::new_imperial(), "Another", None);
+        }
+        t.wait(0.1);
+        let view = t.view();
+        for i in 1..=4 {
+            t.frame(vec![Event::PointerMoved(a + (b - a) * (i as f32 / 4.0))]);
+        }
+        t.frame(vec![button(b, false)]);
+        t.wait(0.2);
+        let now = t.view();
+        let same = now.center.near(view.center, 1e-9) && (now.height - view.height).abs() < 1e-9;
+        assert_eq!(same, another, "before the drag: {before_the_drag}");
+    }
+}
