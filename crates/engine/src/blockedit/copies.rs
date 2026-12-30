@@ -85,10 +85,19 @@ fn rename_edits(d: &mut Drawing, moved: &Moved) -> bool {
         }
     };
     let mut older = false;
+    let mut originals = false;
     if let Some(r) = &mut d.refedit {
         rename(&mut r.insert);
         r.items.iter_mut().for_each(|i| rename(&mut i.copy));
         r.ghosts.iter_mut().for_each(|(copy, _)| rename(copy));
+        // REFCLOSE Discard tells by these what the edit made and what was there before it.
+        let mut created: Vec<Handle> = r.created.iter().copied().collect();
+        created.iter_mut().for_each(&mut rename);
+        r.created = created.into_iter().collect();
+        let mut outside: Vec<Handle> = r.outside_made.iter().copied().collect();
+        outside.iter_mut().for_each(&mut rename);
+        r.outside_made = outside.into_iter().collect();
+        originals = r.originals.rename_model(|model| renamed_store(model, moved));
     }
     for b in d.blocks.values_mut().filter(|b| b.array.as_ref().is_some_and(|a| a.editing.is_some())) {
         if let Some(edit) = Arc::make_mut(b).array.as_mut().and_then(|a| a.editing.as_mut()) {
@@ -101,7 +110,7 @@ fn rename_edits(d: &mut Drawing, moved: &Moved) -> bool {
             older |= edit.older.len() != before;
         }
     }
-    changed || older
+    changed || older || originals
 }
 
 /// Give the objects of `doc`, a drawing of the editor, their handles in `moved`, wherever it has or
@@ -132,6 +141,27 @@ fn rename_editor(doc: &mut Arc<Drawing>, moved: &Moved) {
     if changed {
         *doc = Arc::new(d);
     }
+}
+
+/// EXPORT writes both the block definition and the editor's model space. Give only the model
+/// objects they share new handles, without taking any from the live drawing.
+pub(crate) fn for_export(doc: &mut Arc<Drawing>, name: &str) {
+    let d = Arc::make_mut(doc);
+    let Some(block) = d.blocks.get(name).cloned() else { return };
+    d.detach_floor();
+    let mut moved = Moved::new();
+    for e in block.entities.iter() {
+        if d.model.contains(e.handle) {
+            moved.insert(e.handle, d.new_handle());
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    let mut kept = (*d.foreign).clone();
+    kept.keep_for_copies(&mut moved, || d.new_handle());
+    d.foreign = Arc::new(kept);
+    rename_editor(doc, &moved);
 }
 
 /// A BSAVEAS that made a new block.

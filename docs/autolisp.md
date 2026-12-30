@@ -49,6 +49,11 @@ Linux `~/.config/cadcraft/support`; created at first start):
 - `acaddoc.lsp` into every drawing opened or created;
 - then `S::STARTUP`, when they define it.
 
+They wait while a command is waiting for input, and LISP files named at launch wait with them. When
+CADCraft is started with a drawing, the startup files wait for it: they load into that drawing once it
+has been read, rather than into the blank drawing shown meanwhile. A drawing you make or open
+yourself before then is the first drawing, and takes `acad.lsp`.
+
 `(autoload "file" '("CMD1" "CMD2"))` in a startup file makes `CMD1` and `CMD2` commands that load
 `file` (from the support folder too) the first time they are typed. Startup files run to the end
 without asking for input. A drawing's own folder is never searched: an `acaddoc.lsp` that came
@@ -182,7 +187,13 @@ the list has, so call `entget` again before the next `entmod` of that hatch: giv
 once more, `entmod` draws the lines in it. A hatch's list doesn't hold the objects its loops
 were made from, so `entmod` keeps them while the list leaves the hatch associative (71), every
 loop with its outline and role (92) and the elevation it had; a list that changes any of those
-leaves the hatch not associative. A hatch made by `entmake` is not associative either. `(regapp "APP")` returns the name
+leaves the hatch not associative. A hatch made by `entmake` is not associative either. A
+multileader's list names no multileader style, text style or block and holds no attribute
+values, so `entmod` keeps the ones the multileader has. It returns nil if the list supplies a
+handle (340, 341, 343 or 344) that `entget` did not give, turns on block content (296), or
+supplies a block attribute value (302). The 302 that opens a leader is valid. `entmod` also
+returns nil if the list leaves a context, leader or leader line open or closes one without
+opening it (301, 303 or 305, respectively). `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.

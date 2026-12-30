@@ -986,6 +986,11 @@ pub fn plot_offset_from_tags(tags: &[craft_dxf::Tag], limit: f64) -> Option<[f64
 pub struct Layout {
     pub name: String,
     pub tab_order: u32,
+    /// Undo snapshots share this allocation. New sheets and copies have
+    /// their own, even when reusing a tab's name and order. Only pointer
+    /// identity distinguishes them, so layout equality still compares content.
+    #[serde(skip)]
+    pub tab_identity: Arc<()>,
     pub page: PageSetup,
     #[serde(skip)]
     pub entities: EntityStore,
@@ -1021,6 +1026,7 @@ impl Layout {
         Layout {
             name: name.into(),
             tab_order,
+            tab_identity: Arc::default(),
             page: PageSetup::default(),
             entities: EntityStore::new(),
             view: None,

@@ -1135,6 +1135,10 @@ fn image_export_frames_window() {
     let png_framed = write_framed(&d, "a.png", Some(win)).unwrap();
     assert_eq!(&png_framed[1..4], b"PNG");
     assert_ne!(png_framed, write(&d, "a.png").unwrap());
+    // JPEG shows what PNG does.
+    let jpeg_framed = write_framed(&d, "a.jpeg", Some(win)).unwrap();
+    assert!(jpeg_framed.starts_with(&[0xff, 0xd8, 0xff]));
+    assert_ne!(jpeg_framed, write(&d, "a.jpg").unwrap());
     // PDF: the window is fitted to the sheet instead of the extents.
     let pdf_framed = write_framed(&d, "a.pdf", Some(win)).unwrap();
     check_pdf(&pdf_framed);
@@ -6652,6 +6656,24 @@ fn duplicate_handles_keep_the_first_non_empty_xdata() {
     }
     // Both cases come up, many times over.
     assert!(own > 100 && given > 100, "{own} {given}");
+}
+
+/// `$TILEMODE` is the tab a drawing was saved on: 0 for a layout, 1 for Model. It is written and
+/// read back, in DXF and through the DWG bridge; a drawing that never had it opens on Model.
+#[test]
+fn tilemode_survives_a_dxf_and_a_dwg_round_trip() {
+    crate::dwg_worker::allow_in_process();
+    for (tilemode, expect) in [(Some(0), 0), (Some(1), 1), (None, 1)] {
+        let mut d = sample();
+        if let Some(t) = tilemode {
+            d.header.set_i64("TILEMODE", t);
+        }
+        let dxf = write_dxf(&d);
+        assert_eq!(dxf.contains("$TILEMODE"), tilemode.is_some(), "the DXF text, TILEMODE {tilemode:?}");
+        assert_eq!(read_dxf(dxf.as_bytes()).unwrap().header.i64("TILEMODE", 1), expect, "DXF, TILEMODE {tilemode:?}");
+        let dwg = write(&d, "t.dwg").unwrap();
+        assert_eq!(read(&dwg, "t.dwg").unwrap().header.i64("TILEMODE", 1), expect, "DWG, TILEMODE {tilemode:?}");
+    }
 }
 
 /// #4175: other applications' xdata on an ATTRIB is written back with the attribute: its
