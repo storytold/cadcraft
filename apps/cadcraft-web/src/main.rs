@@ -300,7 +300,7 @@ mod web {
                             // viewports stay in the layout's display list.
                             app.set_wgpu(rs, None);
                         }
-                        app.services.is_pen = Some(Box::new(move |id| gate.borrow().is_pen(id)));
+                        app.services.is_pen = Some(Box::new(move |id| Some(gate.borrow().is_pen(id))));
                         if query().contains("sample") {
                             let _ = app.run("ui.sample", serde_json::json!({}));
                         }

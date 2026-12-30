@@ -313,7 +313,7 @@ fn the_start_page_takes_taps_where_the_finger_is() {
 fn a_native_touch_screen_drives_the_crosshair_and_a_pen_points_where_it_is() {
     let mut t = Touches::new(true);
     t.h.state_mut().touch = TouchMouse::native();
-    t.h.state_mut().services.is_pen = Some(Box::new(|id| id == 9));
+    t.h.state_mut().services.is_pen = Some(Box::new(|id| Some(id == 9)));
     let tap = |t: &mut Touches, id: u64, at: Pos2| {
         t.frame(vec![touch(id, TouchPhase::Start, at), Event::PointerMoved(at), press(at, true)]);
         t.frame(vec![touch(id, TouchPhase::End, at), press(at, false), Event::PointerGone]);

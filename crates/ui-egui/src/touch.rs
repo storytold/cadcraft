@@ -92,7 +92,10 @@ pub struct NativeGate {
     /// When the last touch event was, if the mouse events that follow may be its emulation.
     last_touch: Option<f64>,
     /// The last pointer event for a finger or a pen was a pen's. A browser sends a `touchstart`
-    /// right after the pointer event it belongs to, so a touch that starts then is the pen's.
+    /// right after the pointer event it belongs to, so a touch that starts then is the pen's. This
+    /// is for browsers that don't say what a touch is ([`Contact::stylus`] is `None`): there all the
+    /// touches one `touchstart` brings are taken for the same, so of a pen and a finger that land in
+    /// one event, one is sorted wrong until it lifts.
     pen: bool,
     /// The latest touches that started as a stylus's, kept after they end: the app asks a frame
     /// later.
@@ -424,20 +427,25 @@ impl TouchMouse {
     }
 
     /// Note which touches in `events` are a pen's, before [`Self::filter`]. A pen is asked about from
-    /// its first event on, hovering included, and stays one until it lifts: `is_pen` may no longer
-    /// know it by the frame that brings its touch.
-    pub fn classify(&mut self, events: &[Event], is_pen: &dyn Fn(u64) -> bool) {
+    /// its first event on, hovering included, and stays one until it lifts, as `is_pen` may no longer
+    /// know it (`None`) by the frame that brings its touch.
+    ///
+    /// A pen that hovers and leaves without touching reports nothing, so it stays in the list, and
+    /// Windows promises an id to one pointer only for as long as that pointer is in range. A touch
+    /// that starts with an id in the list is therefore asked about again, and is a finger if `is_pen`
+    /// says so.
+    pub fn classify(&mut self, events: &[Event], is_pen: &dyn Fn(u64) -> Option<bool>) {
         const PENS_KEPT: usize = 8;
         for e in events {
             let Event::Touch { id, phase: TouchPhase::Start | TouchPhase::Move, .. } = e else { continue };
             let start = matches!(e, Event::Touch { phase: TouchPhase::Start, .. });
-            if start && self.backend == Backend::Web {
-                // Browsers use an id again, and know a stylus however late they are asked.
+            // The gate knows a web touch however late it is asked, so there its answer always stands.
+            if start && (self.backend == Backend::Web || is_pen(id.0) == Some(false)) {
                 self.pens.retain(|p| p.id != *id);
             }
             let finger = !start && self.fingers.iter().any(|f| f.0 == *id);
-            if !finger && !self.is_pen(*id) && is_pen(id.0) {
-                // One that went out of range is never reported to.
+            if !finger && !self.is_pen(*id) && is_pen(id.0) == Some(true) {
+                // The oldest has most likely left range, which nothing reports.
                 if self.pens.len() >= PENS_KEPT {
                     self.pens.remove(0);
                 }
@@ -557,8 +565,10 @@ impl TouchMouse {
             if self.is_pen(id) {
                 self.pen(id, phase);
                 match self.backend {
-                    // Its own pointer events say all it does. Those before this event are for the
-                    // event's first touch: the pen, or a finger still to come.
+                    // The browser's pointer events for the pen say all it does, so what the backend
+                    // made of its touch is dropped. The backend makes pointer events only for the
+                    // first touch down: those not at the pen's position are a finger's, whose touch
+                    // event is still to come in this frame.
                     Backend::Web if made.iter().any(|e| *e != Event::PointerGone && is_echo(e, pos)) => {}
                     Backend::Web => held = made,
                     Backend::Native => {
@@ -913,7 +923,8 @@ impl TouchMouse {
     }
 
     /// Recognise a double tap's second touch held and a finger held still past
-    /// [`LONG_PRESS_TIME`]; end a held right-click; fire a waiting tap once its window has passed, unless a touch that may continue the double tap is still down.
+    /// [`LONG_PRESS_TIME`]; end a held right-click; fire a waiting tap once its window has passed,
+    /// unless a touch that may continue the double tap is still down.
     fn expire(&mut self, now: f64) {
         self.hold_double(now);
         if let Some(mut seq) = self.seq
@@ -979,7 +990,8 @@ impl Seq {
 }
 
 /// How many of the last pointer `events` the web backend made for the touch event of `phase` right
-/// after them: none for the second and later touches of one browser event.
+/// after them: none for the second and later touches of one browser event, nor for a cancelled one,
+/// for which it makes no pointer events.
 fn made_by_touch(events: &[Event], phase: TouchPhase) -> usize {
     let button = |e: &Event, down: bool| matches!(e, Event::PointerButton { pressed, .. } if *pressed == down);
     match (phase, events) {
@@ -1865,7 +1877,7 @@ mod tests {
         let mut run = |start: bool, phase, made: Vec<Event>, t: f64| {
             assert!(g.admit(touched(start, &both), t));
             let mut ev = [made, vec![Rig::touch(5, phase, tip), Rig::touch(6, phase, finger)]].concat();
-            m.classify(&ev, &|id| g.is_pen(id));
+            m.classify(&ev, &|id| Some(g.is_pen(id)));
             m.filter(&mut ev, t, Some(CANVAS), &on_canvas);
             (ev, m.gesturing(), m.touching())
         };
@@ -2106,9 +2118,9 @@ mod tests {
         std::iter::once(Rig::touch(id, phase, at)).chain(pointer).collect()
     }
 
-    /// A frame in which the system knows touch 9 as a pen, if `known`.
+    /// A frame in which the system knows touch 9 as a pen, or knows no touch if not `known`.
     fn pen_frame(m: &mut TouchMouse, t: f64, events: Vec<Event>, known: bool) -> Vec<Event> {
-        m.classify(&events, &|id| known && id == 9);
+        m.classify(&events, &|id| known.then_some(id == 9));
         native_frame(m, t, events)
     }
 
@@ -2151,5 +2163,48 @@ mod tests {
             ev.extend(pen_frame(&mut m, 1.2 + 0.016 * f64::from(i), Vec::new(), false));
         }
         assert_eq!(presses(&ev), vec![(true, tip), (false, tip)]);
+    }
+
+    #[test]
+    fn a_finger_with_the_id_of_a_pen_that_only_hovered_is_a_finger() {
+        let mut m = TouchMouse::native();
+        let at = Pos2::new(100.0, 100.0);
+        native_tap(&mut m, 1.0, at);
+        // The pen leaves range without a touch, and the system gives its id to a finger.
+        pen_frame(&mut m, 3.0, native_touch(9, TouchPhase::Move, at, true), true);
+        let start = native_touch(9, TouchPhase::Start, at, true);
+        m.classify(&start, &|_| Some(false));
+        let mut ev = native_frame(&mut m, 4.0, start);
+        assert!(m.touching() && !m.passing(), "it drives the virtual mouse");
+        ev.extend(native_frame(&mut m, 4.05, native_touch(9, TouchPhase::End, at, true)));
+        assert!(!presses(&ev).contains(&(true, at)), "{ev:?}");
+    }
+
+    #[test]
+    fn a_pen_that_came_and_went_within_a_frame_is_taken_for_a_finger() {
+        // The known limit: nothing said what it was while it was there.
+        let mut m = TouchMouse::native();
+        let (at, tip) = (Pos2::new(100.0, 100.0), Pos2::new(600.0, 400.0));
+        native_tap(&mut m, 1.0, at);
+        let tap = [native_touch(9, TouchPhase::Start, tip, true), native_touch(9, TouchPhase::End, tip, true)].concat();
+        let mut ev = pen_frame(&mut m, 3.0, tap, false);
+        for i in 0..40 {
+            ev.extend(pen_frame(&mut m, 3.1 + 0.016 * f64::from(i), Vec::new(), false));
+        }
+        assert_eq!(presses(&ev), vec![(true, CENTRE), (false, CENTRE)], "it clicks at the crosshair");
+    }
+
+    #[test]
+    fn gate_sorts_touches_of_one_event_alike_when_the_browser_does_not_say_what_they_are() {
+        let both = [contact(1, None), contact(2, None)];
+        let mut g = NativeGate::default();
+        g.admit(DomEvent::Pen, 1.0);
+        assert!(!g.admit(touched(true, &both), 1.0));
+        assert!(g.is_pen(1) && g.is_pen(2));
+        let mut g = NativeGate::default();
+        g.admit(DomEvent::Pen, 1.0);
+        g.admit(DomEvent::Pointer { touch: true }, 1.0);
+        assert!(g.admit(touched(true, &both), 1.0));
+        assert!(!g.is_pen(1) && !g.is_pen(2));
     }
 }
