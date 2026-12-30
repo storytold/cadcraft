@@ -153,6 +153,17 @@ fn declining_undo_back_keeps_an_open_begin_group() {
 }
 
 #[test]
+fn declining_undo_back_keeps_an_undone_mark_for_redo() {
+    let mut s = Session::new();
+    circle(&mut s, 0.0);
+    s.execute("undo", &json!({ "mode": "mark" })).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    s.execute("undo", &json!({ "mode": "back", "confirm": false })).unwrap();
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(getvar(&mut s, "UNDOMARKS"), json!(1));
+}
+
+#[test]
 fn group_from_a_script_and_nested_begin() {
     let mut s = Session::new();
     let base = circles(&s);
