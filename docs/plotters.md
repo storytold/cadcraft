@@ -209,8 +209,8 @@ above with the answers and add no plot behaviour of their own.
   7. the plot area: `Display`, `Extents`, `Limits`, `View` or `Window` on the Model tab (`Window`
      then asks two corners, `View` a model space view's name); on a layout, `Layout`
      (its sheet), `Extents` or `Window`, with what its page setup stores as the default. `Window`
-     asks two corners in the sheet's coordinates, also while another tab is shown, with the stored
-     window's as the defaults; Enter at the plot area question keeps the stored window without
+     asks two corners in the sheet's coordinates, also while another tab is shown (the corners are
+     typed then, as a click is not on the sheet), with the stored window's as the defaults; Enter at the plot area question keeps the stored window without
      asking them. An SVG device plots the whole sheet for the extents, so it refuses `Extents`;
   8. the scale, as `plotted units=drawing units` (`1=50`), or `Fit`;
   9. the offset in the chosen paper units. For the Layout area, PDF, PNG and JPEG show the stored

@@ -246,6 +246,15 @@ impl Session {
         if self.current_prompt().is_some_and(|p| p.off_screen) { (UcsFrame::WORLD, angles.world()) } else { (self.input_ucs(), angles) }
     }
 
+    /// Refuse a point clicked at a prompt for a point of a sheet that is not on screen
+    /// ([`crate::prompt::Prompt::off_screen`]): the click is on what is shown instead.
+    pub fn check_click(&self) -> Result<()> {
+        if self.current_prompt().is_some_and(|p| p.off_screen) {
+            return Err(crate::EngineError::Other("The layout's sheet is not on screen: type the point, in the sheet's units.".into()));
+        }
+        Ok(())
+    }
+
     /// The point ordinate dimensions measure from when none is picked: the current UCS origin,
     /// but only while the UCS X axis is parallel to the world X axis, in either direction, else
     /// the world origin. An ordinate dimension is the unsigned distance along a world axis, so it
