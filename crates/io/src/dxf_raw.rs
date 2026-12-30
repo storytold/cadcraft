@@ -711,8 +711,16 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
         }
     }
     // The roles of the handles kept data refers to.
-    let mut refs: Vec<String> = Vec::new();
-    let mut note = |tags: &[RawTag]| refs.extend(tags.iter().filter(|r| is_pointer(r.code)).map(|r| norm(&r.value)));
+    let target = |tag: &RawTag| {
+        if !is_pointer(tag.code) {
+            return None;
+        }
+        let r = norm(&tag.value);
+        let h = handle(&r)?;
+        let key = ids.get(&r)?;
+        (!kept.contains(&r)).then(|| (h, key.clone()))
+    };
+    let mut note = |tags: &[RawTag]| f.targets.extend(tags.iter().filter_map(target));
     for o in &f.objects {
         note(&o.tags);
     }
@@ -731,18 +739,6 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
             note(&u.tags);
         }
     }
-    // A multileader's kept groups name the style, text style, linetype and block it used.
-    for k in f.kept.values() {
-        for (_, tags) in &k.parts {
-            note(tags);
-        }
-    }
-    for r in &refs {
-        if let (Some(h), Some(k), false) = (handle(r), ids.get(r), kept.contains(r)) {
-            f.targets.insert(h, k.clone());
-        }
-    }
-    f.target_spellings = target_spellings(&f, d, &twins, &tables, &blocks);
     // The data store (ACDSDATA): the ACIS geometry of solids, regions and bodies from 2013 on.
     if let Some(ds) = secs.iter().find(|s| s.name.eq_ignore_ascii_case("ACDSDATA")) {
         f.data_store = ds.tags.iter().take(MAX_DATA_STORE_GROUPS).map(raw).collect();
@@ -750,6 +746,14 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
     if !f.is_empty() {
         f.version = file_version(secs);
     }
+    // A multileader's kept groups have their own kept_version. Resolve their style, linetype
+    // and block handles only after deciding the version the DWG writer uses for other data.
+    for k in f.kept.values() {
+        for (_, tags) in &k.parts {
+            f.targets.extend(tags.iter().filter_map(target));
+        }
+    }
+    f.target_spellings = target_spellings(&f, d, &twins, &tables, &blocks);
     // Added after the version: registered applications alone are no kept objects whose groups
     // the DWG writer must read as the file's version, and nearly every file has some (ACAD).
     let appids = tables.iter().filter(|(k, _, _)| *k == "APPID").filter_map(|(_, _, t)| val(t, 2)).map(|n| n.trim().to_string());
