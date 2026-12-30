@@ -33,7 +33,17 @@ impl DimKind {
         let x = Vec2::from_angle(*rotation);
         let from_x = m.apply_vec(x);
         let y_perp = m.apply_vec(x.perp()).perp();
-        let from_y = if m.is_mirroring() { y_perp } else { -y_perp };
+        // Scale-aware reflection check: ignore determinant roundoff when a collapsed
+        // transform cancels a*d against b*c, while keeping genuine reflections at any scale.
+        let scale = m.a.abs().max(m.b.abs()).max(m.c.abs()).max(m.d.abs());
+        let mirrored = if scale > 0.0 {
+            let (a, b, c, d) = (m.a / scale, m.b / scale, m.c / scale, m.d / scale);
+            let (ad, bc) = (a * d, b * c);
+            ad - bc < -8.0 * f64::EPSILON * (ad.abs() + bc.abs())
+        } else {
+            false
+        };
+        let from_y = if mirrored { y_perp } else { -y_perp };
         let (mut transformed_x, fallback) = if *x_type { (from_x, from_y) } else { (from_y, from_x) };
         // A nested zero scale or edge-on projection can leave roundoff in both
         // the measured axis and the determinant. Recover the turn from the other
@@ -290,5 +300,34 @@ impl MLeader {
                 if self.spline && pts.len() > 2 { GSpline::from_fit_points(&pts).tessellate(1e-3) } else { pts }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapsed_ordinate_fallback_ignores_determinant_cancellation_roundoff() {
+        // Rotate -> collapse X -> rotate back: mathematically det == 0, but float roundoff can
+        // make det slightly negative at some angles. The fallback direction must stay consistent.
+        for i in 1..200 {
+            let theta = f64::from(i) * 0.015;
+            let m = Mat3::rotate(theta).then_before(Mat3::scale(0.0, 1.0)).then_before(Mat3::rotate(-theta));
+            let mut k = DimKind::Ordinate { x_type: true, rotation: theta };
+            k.transform_ordinate_axis(&m);
+            let DimKind::Ordinate { rotation, .. } = k else { panic!("expected Ordinate") };
+            let got = Vec2::from_angle(rotation);
+            let want = Vec2::from_angle(theta);
+            assert!(got.dot(want) > 0.999999, "theta={theta}: flipped to {rotation} (det={})", m.det());
+        }
+        // Small valid mirrored scales must still keep their reflection.
+        for (sx, sy) in [(1e-6, -1e-6), (1e-6, -1e6)] {
+            let m = Mat3::scale(sx, sy);
+            let mut k = DimKind::Ordinate { x_type: false, rotation: 0.0 };
+            k.transform_ordinate_axis(&m);
+            let DimKind::Ordinate { rotation, .. } = k else { panic!("expected Ordinate") };
+            assert!((Vec2::from_angle(rotation) - Vec2::new(1.0, 0.0)).len() < 1e-9, "({sx},{sy}): {rotation}");
+        }
     }
 }

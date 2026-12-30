@@ -86,3 +86,18 @@ fn tilted_ordinate_projects_the_ocs_direction_before_saving() {
         }
     }
 }
+
+#[test]
+fn reflected_ordinate_keeps_group_51_across_round_trips() {
+    let text = "0\nSECTION\n2\nENTITIES\n0\nDIMENSION\n8\n0\n10\n0\n20\n0\n70\n102\n51\n90\n210\n1\n220\n0\n230\n-6.123233995736766e-17\n13\n0\n23\n10\n33\n5\n14\n0\n24\n12\n0\nENDSEC\n0\nEOF\n";
+    let reflected = cadcraft_io::read(text.as_bytes(), "a.dxf").unwrap();
+    let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
+    cadcraft_io::dwg_worker::allow_in_process();
+    for name in ["a.dxf", "a.dwg"].into_iter().take(if dwg { 2 } else { 1 }) {
+        let bytes = cadcraft_io::write(&reflected, name).unwrap();
+        let read = cadcraft_io::read(&bytes, name).unwrap();
+        assert!(measured(&read).abs() < 1e-9, "{name}: {}", measured(&read));
+        let written = group_51(&read).expect("group 51 after round trip");
+        assert!((written.abs() - 180.0).abs() < 1e-9, "{name}: reflected group 51 {written}");
+    }
+}
