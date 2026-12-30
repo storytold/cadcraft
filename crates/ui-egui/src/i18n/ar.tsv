@@ -2000,6 +2000,7 @@ menu	View	عرض
 	Enter new text style name	أدخل اسم نمط النص الجديد
 	Enter new ucs name	أدخل اسم UCS الجديد
 	Enter new value for CONSTRAINTINFER	أدخل القيمة الجديدة لـ CONSTRAINTINFER
+	Enter new value for FRAME	أدخل القيمة الجديدة لـ FRAME
 	Enter new value for MENUBAR	أدخل القيمة الجديدة لـ MENUBAR
 	Enter new value for PICKSTYLE	أدخل القيمة الجديدة لـ PICKSTYLE
 	Enter new value for THICKNESS	أدخل القيمة الجديدة لـ THICKNESS
@@ -2284,6 +2285,7 @@ menu	View	عرض
 	Misc	متفرقات
 	Missing captured PAT definition	تعريف PAT الملتقط مفقود
 	Mode	وضع
+	Model space	فراغ النموذج
 	Model-space offset placement is not supported by SVG	لا يدعم SVG تحديد الموضع بالإزاحة في فراغ النموذج
 	Model: {table}	النموذج: {table}
 	Modify Dimension Style: {style}	تعديل نمط الأبعاد: {style}
@@ -2340,6 +2342,7 @@ menu	View	عرض
 	Number of Points	عدد النقاط
 	Number of copies	عدد النسخ
 	Number of objects to move	عدد العناصر لنقلها
+	Object Frames	إطارات العناصر
 	Object color	لون العنصر
 	Object selected is not a polyline. Do you want to turn it into one?	العنصر المحدد ليس خطاً مركباً. هل تريد تحويله إلى خط مركب؟
 	Objects	عناصر
@@ -2942,6 +2945,7 @@ menu	View	عرض
 	Xref Clip Frame	إطار اقتصاص المرجع الخارجي
 	Z	Z
 	Zero suppression	إخفاء الأصفار
+	Zoom to model extents on open	عرض الرسم كاملاً عند فتحه
 	added as {name}	⁧سيُضاف باسم {name}⁩
 	drawing	رسم
 	drawing units	وحدات الرسم
