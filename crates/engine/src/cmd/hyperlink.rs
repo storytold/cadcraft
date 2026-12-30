@@ -62,9 +62,25 @@ pub(super) struct LinkEdit {
     location_away: bool,
 }
 
+/// What a [`LinkEdit`] did to an object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Took {
+    /// There is no link, before or after.
+    Nothing,
+    /// The link is the one it was.
+    Same,
+    Changed,
+}
+
+/// `text` without the spaces around it. A line break or another control character is none: it is
+/// left for the check to refuse.
+fn trimmed(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() && !c.is_control())
+}
+
 /// `text` without the spaces around it, checked.
 fn checked(text: &str) -> std::result::Result<String, String> {
-    let text = text.trim();
+    let text = trimmed(text);
     check_hyperlink_text(text).map_err(|e| e.to_string())?;
     Ok(text.to_string())
 }
@@ -72,7 +88,7 @@ fn checked(text: &str) -> std::result::Result<String, String> {
 impl Address {
     fn parse(text: &str) -> std::result::Result<Address, String> {
         // The # is no part of the text that is stored.
-        if let Some(place) = text.trim().strip_prefix('#') {
+        if let Some(place) = trimmed(text).strip_prefix('#') {
             let place = checked(place)?;
             return if place.is_empty() {
                 Err("a place in this drawing is a # and the name of a layout or a view".into())
@@ -149,19 +165,20 @@ impl LinkEdit {
         (!link.is_empty()).then_some(link)
     }
 
-    /// Change the link in an object's extended data; whether the object has or had one, and so took
-    /// the change. More data than a file holds for an object is refused.
-    pub(super) fn apply(&self, xdata: &mut Vec<RawTag>) -> std::result::Result<bool, String> {
+    /// Change the link in an object's extended data. More data than a file holds for an object is
+    /// refused.
+    pub(super) fn apply(&self, xdata: &mut Vec<RawTag>) -> std::result::Result<Took, String> {
         let old = hyperlink_in(xdata);
         let new = self.after(old.clone());
-        if new != old {
-            let before = xdata.len();
-            set_hyperlink_in(xdata, new.as_ref());
-            if xdata.len() > before && xdata.len() > MAX_XDATA_GROUPS {
-                return Err(format!("the object's extended data would exceed {MAX_XDATA_GROUPS} groups"));
-            }
+        if new == old {
+            return Ok(if old.is_some() { Took::Same } else { Took::Nothing });
         }
-        Ok(old.is_some() || new.is_some())
+        let before = xdata.len();
+        set_hyperlink_in(xdata, new.as_ref());
+        if xdata.len() > before && xdata.len() > MAX_XDATA_GROUPS {
+            return Err(format!("the object's extended data would exceed {MAX_XDATA_GROUPS} groups"));
+        }
+        Ok(Took::Changed)
     }
 }
 
@@ -285,8 +302,6 @@ struct LinkM {
     stage: Stage,
     hs: Vec<Handle>,
     linked: bool,
-    /// Some of the links lead to a page or a file.
-    away: bool,
     address: Shared,
     location: Shared,
     description: Shared,
@@ -303,17 +318,46 @@ impl LinkM {
         if free.is_empty() {
             return Ok(Step::Done);
         }
-        let d: &Drawing = s.doc()?;
-        let links: Vec<Option<Hyperlink>> = free.iter().map(|h| d.entity(*h).and_then(|e| e.common.hyperlink())).collect();
-        self.linked = links.iter().any(Option::is_some);
-        self.away = links.iter().flatten().any(|l| !l.url.is_empty());
-        self.address = Shared::of(links.iter().map(|l| l.as_ref().map(Hyperlink::address).unwrap_or_default()));
-        // The place in the drawing itself is a part of the address.
-        self.location = Shared::of(links.iter().flatten().filter(|l| !l.url.is_empty()).map(|l| l.location.clone()));
-        self.description = Shared::of(links.iter().flatten().map(|l| l.description.clone()));
         self.hs = free;
+        let links = self.links(s)?;
+        self.linked = links.iter().any(Option::is_some);
+        self.address = Shared::of(links.iter().map(|l| l.as_ref().map(Hyperlink::address).unwrap_or_default()));
         self.stage = Stage::Address;
         Ok(Step::Continue)
+    }
+
+    /// The links the objects have with what was answered so far. Those erased are passed over.
+    fn links(&self, s: &Session) -> Result<Vec<Option<Hyperlink>>> {
+        let d: &Drawing = s.doc()?;
+        Ok(self.hs.iter().filter_map(|h| d.entity(*h)).map(|e| self.edit.after(e.common.hyperlink())).collect())
+    }
+
+    /// Take `edit` as what was answered so far, unless an object has no room for it: that is
+    /// refused here, where another answer can be given.
+    fn take(&mut self, s: &mut Session, edit: LinkEdit) -> Result<bool> {
+        let d = s.doc()?;
+        let full = self.hs.iter().filter_map(|h| d.entity(*h)).find_map(|e| {
+            let why = edit.apply(&mut e.common.xdata.clone()).err()?;
+            Some(format!("{}: {why}", e.handle.hex()))
+        });
+        if let Some(why) = full {
+            s.refuse(why);
+            return Ok(false);
+        }
+        self.edit = edit;
+        Ok(true)
+    }
+
+    /// The address is answered: what Enter keeps at the next prompts, and which one is next.
+    fn addressed(&mut self, s: &Session) -> Result<()> {
+        let links = self.links(s)?;
+        // The place in the drawing itself is a part of the address: only a page or a file has
+        // places of its own to ask for.
+        let away = || links.iter().flatten().filter(|l| !l.url.is_empty());
+        self.location = Shared::of(away().map(|l| l.location.clone()));
+        self.description = Shared::of(links.iter().flatten().map(|l| l.description.clone()));
+        self.stage = if away().next().is_some() { Stage::Place } else { Stage::Text };
+        Ok(())
     }
 
     fn finish(&self, s: &mut Session, edit: &LinkEdit) -> Result<Step> {
@@ -321,6 +365,10 @@ impl LinkM {
         let d = s.doc()?;
         let hs: Vec<Handle> = self.hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
         let r = apply(s, hs, edit)?;
+        // Those left out when they were chosen were told of then: these were locked since.
+        if let Some(note) = r["message"].as_str() {
+            s.echo(note);
+        }
         s.echo(match (r["changed"].as_u64().unwrap_or(0), edit == &LinkEdit::REMOVE) {
             (0, _) => "No hyperlinks changed.".to_string(),
             (1, false) => "1 hyperlink set.".to_string(),
@@ -332,37 +380,33 @@ impl LinkM {
         Ok(Step::Done)
     }
 
-    /// Whether the links lead to a page or a file, which may have places of its own.
-    fn leads_away(&self) -> bool {
-        match &self.edit.address {
-            Some(a) => matches!(a, Address::Url(_)),
-            None => self.away,
-        }
-    }
-
     /// One answer to the prompt of the stage: `None` is Enter.
     fn answer(&mut self, s: &mut Session, text: Option<&str>) -> Result<Step> {
         // A period clears a text, as an empty answer keeps it.
-        let clears = |t: &str| if t.trim() == "." { String::new() } else { t.to_string() };
+        let clears = |t: &str| if trimmed(t) == "." { String::new() } else { t.to_string() };
         match self.stage {
             Stage::Select => {}
             Stage::Address => {
                 match text.map(Address::parse) {
                     None if !self.linked => return self.finish(s, &LinkEdit::default()),
                     None | Some(Ok(Address::None)) => {}
-                    Some(Ok(a)) => self.edit.address = Some(a),
+                    Some(Ok(a)) => {
+                        if !self.take(s, LinkEdit { address: Some(a), ..Default::default() })? {
+                            return Ok(Step::Continue);
+                        }
+                    }
                     Some(Err(m)) => {
-                        s.echo(m);
+                        s.refuse(m);
                         return Ok(Step::Continue);
                     }
                 }
-                self.stage = if self.leads_away() { Stage::Place } else { Stage::Text };
+                self.addressed(s)?;
             }
             Stage::Place | Stage::Text => {
                 let new = match text.map(|t| checked(&clears(t))).transpose() {
                     Ok(new) => new,
                     Err(m) => {
-                        s.echo(m);
+                        s.refuse(m);
                         return Ok(Step::Continue);
                     }
                 };
@@ -370,9 +414,9 @@ impl LinkM {
                     self.edit.description = new;
                     return self.finish(s, &self.edit);
                 }
-                self.edit.location = new;
-                self.edit.location_away = true;
-                self.stage = Stage::Text;
+                if self.take(s, LinkEdit { location: new, location_away: true, ..self.edit.clone() })? {
+                    self.stage = Stage::Text;
+                }
             }
         }
         Ok(Step::Continue)
@@ -381,7 +425,10 @@ impl LinkM {
 
 impl Interactive for LinkM {
     fn holds_object(&self) -> bool {
-        !matches!(self.stage, Stage::Select)
+        !matches!(self.stage, Stage::Select) || !self.sel.picked.is_empty()
+    }
+    fn holds_point(&self) -> bool {
+        self.holds_object()
     }
     fn name(&self) -> &'static str {
         "HYPERLINK"
@@ -395,7 +442,7 @@ impl Interactive for LinkM {
             Stage::Select => self.sel.prompt(),
             Stage::Address => {
                 let p = Prompt::new("Enter link address (#name for a layout or view)", Accept::TEXT);
-                let p = if self.linked { p.kw(&["Remove"]) } else { p };
+                let p = if self.linked { p.kw(&["Remove"]).whole_line() } else { p };
                 if self.address == Shared::Unset { p } else { p.default(self.address.or("")) }
             }
             Stage::Place => Prompt::new("Enter place in the target (. for none)", Accept::TEXT).default(self.location.or("none")),

@@ -119,6 +119,10 @@ fn nothing_changed_is_no_undo_step() {
     for bad in [
         json!({ "url": 5 }),
         json!({ "url": "a\nb" }),
+        json!({ "url": "\n" }),
+        json!({ "url": "#Layout1\n" }),
+        json!({ "description": "\tDoor" }),
+        json!({ "location": "p2\r" }),
         json!({ "url": long }),
         json!({ "url": "#" }),
         json!({ "url": "#Layout1", "location": "Layout2" }),
@@ -129,10 +133,31 @@ fn nothing_changed_is_no_undo_step() {
         p["handles"] = json!([h[0], h[1]]);
         assert!(s.execute("hyperlink", &p).is_err(), "{bad}");
     }
+    assert!(s.execute("properties.set", &json!({ "handles": [h[0]], "hyperlink": "\n" })).is_err());
     assert!(s.execute("hyperlink", &json!({ "url": "https://example.com" })).is_err(), "no objects");
     assert!(s.execute("properties.set", &json!({ "handles": [h[1]], "color": 1, "hyperlink": { "href": "x" } })).is_err());
     s.undo().unwrap();
     assert_eq!(link(&s, &h[0]), None, "the one step is the link set first");
+}
+
+/// The Properties palette's call with the link an object has already is no undo step either, and
+/// keeps what can be redone; one with another key beside it is a step as before.
+#[test]
+fn the_same_link_again_keeps_redo() {
+    let (mut s, h) = lines(1);
+    let url = "https://example.com";
+    set(&mut s, json!({ "handles": h, "url": url }));
+    set(&mut s, json!({ "handles": h, "description": "A door" }));
+    s.undo().unwrap();
+    for same in [json!(url), json!({ "url": url }), json!({})] {
+        let r = s.execute("properties.set", &json!({ "handles": h, "hyperlink": same })).unwrap();
+        assert_eq!(r["ignored"], json!([]), "{same}");
+    }
+    s.redo().unwrap();
+    assert_eq!(link(&s, &h[0]), to(url, "A door", ""));
+    s.execute("properties.set", &json!({ "handles": h, "hyperlink": url, "color": 1 })).unwrap();
+    s.undo().unwrap();
+    assert_eq!(link(&s, &h[0]), to(url, "A door", ""), "the step undone is the colour");
 }
 
 #[test]
@@ -194,6 +219,109 @@ fn a_place_in_a_page_is_no_answer_for_a_place_in_the_drawing() {
         assert_eq!(link(&s, &h[2]), to("https://example.com", "", place));
         assert_eq!((link(&s, &h[0]), link(&s, &h[3])), (to("", "Sheet", "Layout1"), None));
     }
+}
+
+/// Objects picked at the prompt are for the space they are in from the first pick on.
+#[test]
+fn another_space_shown_during_the_selection_ends_it() {
+    let (mut s, h) = lines(1);
+    typed(&mut s, &["HYPERLINK", "ALL"]);
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let _ = s.cmdline("");
+    assert!(s.running.is_none());
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    // With every pick taken back there is nothing to keep.
+    typed(&mut s, &["HYPERLINK", "ALL", "U"]);
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    typed(&mut s, &["ALL", "", "https://example.com", "", ""]);
+    assert!(s.running.is_none());
+    assert_eq!(link(&s, &h[0]), to("https://example.com", "", ""));
+}
+
+/// An object locked while the command asks is left out, and the command says so.
+#[test]
+fn an_object_locked_meanwhile_is_reported() {
+    let (mut s, h) = lines(2);
+    s.doc_mut().unwrap().ensure_layer("L");
+    s.doc_mut().unwrap().modify_entity(Handle::parse_hex(&h[1]).unwrap(), |e| e.common.layer = "L".into()).unwrap();
+    typed(&mut s, &["HYPERLINK", "ALL", "", "https://example.com", ""]);
+    s.execute("layer.set", &json!({ "name": "L", "locked": true })).unwrap();
+    let before = s.log.len();
+    typed(&mut s, &[""]);
+    assert!(s.running.is_none() && link(&s, &h[0]).is_some() && link(&s, &h[1]).is_none());
+    assert!(s.log[before..].iter().any(|l| l.contains("locked")), "{:?}", &s.log[before..]);
+}
+
+/// A bad answer is an error for a client, not only a line in the history.
+#[test]
+fn a_bad_answer_is_refused() {
+    let (mut s, _) = lines(1);
+    typed(&mut s, &["HYPERLINK", "ALL", ""]);
+    for (bad, good) in [("#".to_string(), "https://example.com"), ("x".repeat(256), "p2"), ("x".repeat(256), "")] {
+        s.take_refusal();
+        typed(&mut s, &[&bad]);
+        assert!(s.running.is_some() && s.take_refusal().is_some(), "{bad}");
+        typed(&mut s, &[good]);
+        assert_eq!(s.take_refusal(), None);
+    }
+    assert!(s.running.is_none());
+}
+
+/// An answer the object has no room for is refused where it is given, so that another can follow.
+#[test]
+fn an_answer_with_no_room_is_asked_again() {
+    let max = cadcraft_engine::doc::MAX_XDATA_GROUPS;
+    for (free, answers) in [(1, vec!["https://example.com"]), (2, vec!["https://example.com", "p2"])] {
+        let (mut s, h) = lines(1);
+        let fill: Vec<Value> = (1..max - free).map(|_| json!([1000, "x"])).collect();
+        s.execute("properties.set", &json!({ "handles": h, "xdata": { "FILL": fill } })).unwrap();
+        typed(&mut s, &["HYPERLINK", "ALL", ""]);
+        let (last, before) = answers.split_last().unwrap();
+        typed(&mut s, before);
+        let asked = s.prompt_text();
+        s.take_refusal();
+        typed(&mut s, &[last]);
+        assert!(s.take_refusal().is_some());
+        assert_eq!(s.prompt_text(), asked);
+        // Enter for what is left to ask.
+        typed(&mut s, &vec![""; answers.len()]);
+        assert!(s.running.is_none());
+        assert_eq!(link(&s, &h[0]), if before.is_empty() { None } else { to("https://example.com", "", "") });
+    }
+}
+
+/// The answers shown for Enter are what every chosen object has once it has the new address.
+#[test]
+fn the_defaults_are_for_all_objects_with_the_new_address() {
+    let (mut s, h) = lines(3);
+    set(&mut s, json!({ "handles": [h[0]], "url": "https://example.com/a", "description": "Door", "location": "p2" }));
+    let default = |s: &Session| s.current_prompt().unwrap().default.unwrap();
+    // Kept links: the objects without one take no text.
+    typed(&mut s, &["HYPERLINK", "ALL", "", ""]);
+    assert_eq!(default(&s), "p2");
+    typed(&mut s, &[""]);
+    assert_eq!(default(&s), "Door");
+    typed(&mut s, &["", "HYPERLINK", "ALL", "", "https://example.com/b"]);
+    assert!(!default(&s).contains("p2"));
+    let varies = default(&s);
+    typed(&mut s, &[""]);
+    assert_eq!(default(&s), varies);
+    typed(&mut s, &[""]);
+    assert_eq!((link(&s, &h[0]), link(&s, &h[1])), (to("https://example.com/b", "Door", "p2"), to("https://example.com/b", "", "")));
+}
+
+/// A line of a script is one address, spaces included, whether or not there is a link to replace.
+#[test]
+fn a_script_gives_an_address_with_spaces_on_one_line() {
+    let (mut s, h) = lines(1);
+    for address in ["north door.pdf", "south door.pdf"] {
+        s.script(&format!("HYPERLINK\nALL\n\n{address}\npage 2\nThe door\n")).unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert_eq!(link(&s, &h[0]), to(address, "The door", "page 2"));
+    }
+    s.script("HYPERLINK\nALL\n\nRemove\n").unwrap();
+    assert_eq!(link(&s, &h[0]), None);
 }
 
 /// The address shown for the longest place there may be can be given back.

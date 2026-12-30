@@ -98,26 +98,38 @@ pub fn hyperlink_in(xdata: &[RawTag]) -> Option<Hyperlink> {
 
 /// Put `link` in an object's extended data, or take the one there away (`None`, or one that leads
 /// nowhere). Its texts are taken as given: check them with [`check_hyperlink_text`] first when they
-/// come from outside. Other data [`HYPERLINK_APP`] has on the object stays with the link.
+/// come from outside. A text that reads the same as the one there stays as it is written, spaces
+/// included, and other data [`HYPERLINK_APP`] has on the object, in the same run or another, stays
+/// with the link; with the link taken away it goes too.
 pub fn set_hyperlink_in(xdata: &mut Vec<RawTag>, link: Option<&Hyperlink>) {
     let Some(link) = link.filter(|l| !l.is_empty()) else {
         set_xdata_app(xdata, HYPERLINK_APP, None);
         return;
     };
     let tag = |code: i32, value: &str| RawTag { code, value: value.to_string() };
-    let old = xdata_of(xdata, HYPERLINK_APP).unwrap_or_default();
+    // The first run is the link's.
+    let starts = |t: &RawTag| t.code == 1001 && t.value.trim().eq_ignore_ascii_case(HYPERLINK_APP);
+    let run = xdata.iter().position(starts).map(|app| {
+        let rest = xdata.iter().skip(app + 1);
+        app + 1..app + 1 + rest.take_while(|t| t.code != 1001).count()
+    });
+    let old = run.clone().and_then(|r| xdata.get(r)).unwrap_or_default();
     let at = Places::of(old);
+    let text = |was: Option<usize>, new: &str| {
+        let was = was.and_then(|i| old.get(i)).filter(|t| t.value.trim() == new);
+        was.cloned().unwrap_or_else(|| tag(1000, new))
+    };
     let mut texts = Vec::new();
     // A text is known by its place in the list: one that is taken away leaves an empty one, or
     // what follows it would be read in its stead.
     let location = !link.location.is_empty() || at.location.is_some();
     if location || !link.description.is_empty() || at.description.is_some() {
-        texts.push(tag(1000, &link.description));
+        texts.push(text(at.description, &link.description));
     }
     if location {
-        texts.push(tag(1000, &link.location));
+        texts.push(text(at.location, &link.location));
     }
-    let mut new = vec![tag(1000, &link.url)];
+    let mut new = vec![text(at.url, &link.url)];
     let gone = [at.url, at.description, at.location];
     for (i, t) in old.iter().enumerate().filter(|(i, _)| !gone.contains(&Some(*i))) {
         new.push(t.clone());
@@ -130,7 +142,10 @@ pub fn set_hyperlink_in(xdata: &mut Vec<RawTag>, link: Option<&Hyperlink>) {
         new.append(&mut texts);
         new.push(tag(1002, "}"));
     }
-    set_xdata_app(xdata, HYPERLINK_APP, Some(&new));
+    match run {
+        Some(run) => drop(xdata.splice(run, new)),
+        None => set_xdata_app(xdata, HYPERLINK_APP, Some(&new)),
+    }
 }
 
 /// Longest address [`web_address`] accepts, in bytes.
@@ -210,6 +225,22 @@ mod tests {
             assert!(x.windows(3).any(|w| w == data(&flags)), "{x:?}");
             assert!(["third", "more"].iter().all(|v| x.iter().any(|t| t.value == *v)));
         }
+    }
+
+    /// Changing one text of a link leaves the others as written, spaces included, and leaves what
+    /// the application has in a second run; taking the link away leaves none.
+    #[test]
+    fn what_is_not_changed_of_a_link_stays_as_written() {
+        let second = [(1001, "Pe_Url"), (1000, "other"), (1071, "7")];
+        let mut tags = vec![(1001, "PE_URL"), (1000, " u "), (1002, "{"), (1000, " Door 7 "), (1000, " p "), (1002, "}")];
+        tags.extend([(1001, "ACME"), (1000, "x")]);
+        tags.extend(second);
+        let mut x = data(&tags);
+        set_hyperlink_in(&mut x, Some(&link("v", "Door 7", "p")));
+        tags[1].1 = "v";
+        assert_eq!(x, data(&tags));
+        set_hyperlink_in(&mut x, None);
+        assert_eq!((hyperlink_in(&x), x), (None, data(&[(1001, "ACME"), (1000, "x")])));
     }
 
     /// Data that is no link, or a broken one, reads as what is there and never fails.
