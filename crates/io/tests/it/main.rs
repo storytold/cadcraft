@@ -176,6 +176,7 @@ mod viewport_ucs_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;
 mod vport_circle_sides;
+mod window_plot_build;
 mod wipeout_frame;
 mod wipeout_rectangle;
 mod xclip_roundtrip;
