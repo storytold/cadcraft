@@ -181,6 +181,7 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
 fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
     s.state_mut()?.open_block_editor(name, create)?;
+    s.lisp_follow_drawing();
     let name = s.state()?.block_editor().unwrap_or(name).to_string();
     // The block's objects with room around them (and the editor's bar above them). Objects too
     // large for a view keep the editor's start view (no fit was made, as the command line
@@ -290,6 +291,8 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     }
     let st = s.state_mut()?;
     st.close_block_editor(save)?;
+    s.lisp_follow_drawing();
+    let st = s.state_mut()?;
     // The drawing is back: its room labels take the block's new sample at once.
     let notes = super::roomtag::refresh(&mut st.doc).notes();
     if saved {

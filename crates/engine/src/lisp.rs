@@ -151,8 +151,13 @@ pub struct LispState {
     /// Only handed to the routine that starts next ([`Session::lisp_start`] moves it into the
     /// [`Run`]), so it lives and dies with that run.
     pub(crate) repeat_as: Option<String>,
-    /// The running routine's own undo steps (also while its machine is out of `run`).
+    /// The running routine's own undo steps (also while its machine is out of `run`), for the
+    /// drawing on screen.
     steps: RoutineSteps,
+    /// The commands the routine was started in that still run: the one an expression was typed
+    /// at the prompt of, and the one that command interrupted when it is transparent. What they
+    /// did is their own undo step, not the routine's ([`Session::lisp_host_ends`]).
+    hosts: u8,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
     files: HashMap<String, String>,
     /// What `setenv` set under automation roots, by upper-case name: kept apart from the
@@ -188,10 +193,9 @@ struct RoutineSteps {
     /// Where the routine's undo step starts, when U or REDO inside it went on to the drawing's
     /// own steps; else where the routine started.
     base: Option<(Arc<Drawing>, Vec<Handle>)>,
-    /// The commands the routine was started in that still run: the one an expression was typed
-    /// at the prompt of, and the one that command interrupted when it is transparent. What they
-    /// did is their own undo step, not the routine's ([`Session::lisp_host_ends`]).
-    hosts: u8,
+    /// The steps of the drawing behind the Block Editor, kept while the editor is on screen
+    /// ([`Session::lisp_follow_drawing`]).
+    behind: Option<Box<RoutineSteps>>,
 }
 
 /// The running routine's U and REDO steps, as [`Session::checkpoint`] keeps them.
@@ -299,6 +303,44 @@ const BLOCKING_CAP: u64 = 500_000_000;
 /// steps of the expression too, so Esc reaches it there as well.
 const ANSWER_CAP: u64 = 20_000_000;
 
+/// The routine's undo step in the drawing `st`, from where `steps` say it started there, else
+/// from `before`, where the routine started.
+fn record_step(
+    st: &mut crate::DocState,
+    steps: RoutineSteps,
+    before: Option<(Arc<Drawing>, Vec<Handle>)>,
+    label: &str,
+    env: &Env,
+    messages: &mut Vec<String>,
+) {
+    let Some((doc, sel)) = steps.base.or(before) else { return };
+    if Arc::ptr_eq(&doc, &st.doc) {
+        return;
+    }
+    // Direct erasures do not run the command's association pass. Keep their hatch edits
+    // together with the routine's other changes in the same Undo step.
+    if !env.deleted.is_empty() {
+        messages.extend(crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle)));
+    }
+    messages.extend(crate::cmd::blocks::roomtag::refresh(&mut st.doc).notes());
+    // If the routine ran REFCLOSE Save, keep the barrier snapshot instead of folding back
+    // to the pre-REFEDIT base so UNDO cannot roll past the saved xref file.
+    let barrier = steps.undo.into_iter().rev().chain(steps.barrier).find(|s| crate::cmd::blocks::refedit::undo_barrier(&st.doc, &s.doc).is_some());
+    if let Some(barrier) = barrier {
+        st.push_undo(barrier);
+        st.revision += 1;
+    } else if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
+        // Restoring drawing settings can change the Arc without leaving an edit to undo.
+        // Keep the saved Arc if the routine saved this drawing after restoring its settings.
+        if !Arc::ptr_eq(&st.doc, &st.saved) {
+            st.doc = doc;
+        }
+    } else {
+        st.push_undo(crate::Snapshot { label: label.to_string(), doc, selection: sel });
+        st.revision += 1;
+    }
+}
+
 impl Session {
     /// The LISP environment of the active drawing.
     fn lisp_env_take(&mut self) -> Env {
@@ -405,7 +447,8 @@ impl Session {
         let uid = st.uid;
         self.lisp.active = true;
         let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
-        self.lisp.steps = RoutineSteps { uid, hosts, ..RoutineSteps::default() };
+        self.lisp.steps = RoutineSteps { uid, ..RoutineSteps::default() };
+        self.lisp.hosts = hosts;
         // What an earlier routine left when it ended in a later frame or at a later input, where
         // no call was waiting for it, is not this one's.
         self.lisp_last = None;
@@ -713,33 +756,16 @@ impl Session {
             }
         }
         let mut messages = Vec::new();
-        if let Some((doc, sel)) = steps.base.or(run.before)
-            && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
-            && !Arc::ptr_eq(&doc, &st.doc)
-        {
-            // Direct erasures do not run the command's association pass. Keep their hatch edits
-            // together with the routine's other changes in the same Undo step.
-            if !env.deleted.is_empty() {
-                messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
+        let mut steps = steps;
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid) {
+            // Each drawing gets the step from its own baseline: the one behind the Block Editor
+            // too, when the routine ends in the editor it opened.
+            if let Some(behind) = steps.behind.take()
+                && let Some(be) = &mut st.block_edit
+            {
+                record_step(&mut be.host, *behind, run.before.clone(), &run.label, &env, &mut messages);
             }
-            messages.extend(crate::cmd::blocks::roomtag::refresh(&mut st.doc).notes());
-            // If the routine ran REFCLOSE Save, keep the barrier snapshot instead of folding back
-            // to the pre-REFEDIT base so UNDO cannot roll past the saved xref file.
-            let barrier =
-                steps.undo.into_iter().rev().chain(steps.barrier).find(|s| crate::cmd::blocks::refedit::undo_barrier(&st.doc, &s.doc).is_some());
-            if let Some(barrier) = barrier {
-                st.push_undo(barrier);
-                st.revision += 1;
-            } else if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
-                // Restoring drawing settings can change the Arc without leaving an edit to undo.
-                // Keep the saved Arc if the routine saved this drawing after restoring its settings.
-                if !Arc::ptr_eq(&st.doc, &st.saved) {
-                    st.doc = doc;
-                }
-            } else {
-                st.push_undo(crate::Snapshot { label: run.label.clone(), doc, selection: sel });
-                st.revision += 1;
-            }
+            record_step(st, steps, run.before.take(), &run.label, &env, &mut messages);
         }
         self.lisp_env_put(run.uid, env);
         for message in messages {
@@ -819,6 +845,23 @@ impl Session {
         } else {
             self.echo(format!("; error: {msg}"));
         }
+    }
+
+    /// The Block Editor opened or closed in the running routine's drawing: the drawing on screen
+    /// is another one, with its own Undo and Redo. Its steps start from it as it is now, and
+    /// those of the drawing behind the editor wait for it to come back.
+    pub(crate) fn lisp_follow_drawing(&mut self) {
+        let Some(uid) = self.routine_steps() else { return };
+        let Some(st) = self.docs.iter().find(|d| d.uid == uid) else { return };
+        let mut left = std::mem::take(&mut self.lisp.steps);
+        let mut next = match left.behind.take() {
+            Some(behind) => *behind,
+            None => RoutineSteps { uid, base: Some((st.doc.clone(), st.selection.clone())), ..RoutineSteps::default() },
+        };
+        if st.block_edit.is_some() {
+            next.behind = Some(Box::new(left));
+        }
+        self.lisp.steps = next;
     }
 
     /// Stop the routine (Esc while it waits, its drawing closed) with `msg` as its error.
@@ -965,11 +1008,27 @@ impl Session {
     /// undo step is its own.
     pub(crate) fn lisp_host_ends(&mut self, nested: bool) -> bool {
         let depth = 1 + u8::from(nested);
-        if !self.lisp.active || depth > self.lisp.steps.hosts {
+        if !self.lisp.active || depth > self.lisp.hosts {
             return false;
         }
-        self.lisp.steps.hosts = depth - 1;
+        self.lisp.hosts = depth - 1;
         true
+    }
+
+    /// A command ended inside the running routine, begun in the drawing `drawing`. One that began
+    /// before the Block Editor opened or closed has a `snap` of another drawing than the one on
+    /// screen: here its step starts where the routine's own does.
+    pub(crate) fn lisp_record_command(&mut self, drawing: u64, snap: crate::Snapshot) {
+        let Ok(st) = self.state() else { return };
+        let snap = if st.shown_drawing_id == drawing {
+            Some(snap)
+        } else {
+            let base = self.lisp.steps.base.as_ref().filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc));
+            base.map(|(doc, selection)| crate::Snapshot { doc: doc.clone(), selection: selection.clone(), ..snap })
+        };
+        if let Some(snap) = snap {
+            self.lisp_record_step(snap);
+        }
     }
 
     /// A command the running routine ran changed the drawing (`snap` holds it as it was): U inside
@@ -1055,7 +1114,7 @@ impl Session {
 
     /// Whether the running routine was started inside a host command that is still running.
     pub(crate) fn lisp_has_host_command(&self) -> bool {
-        self.lisp.active && self.lisp.steps.hosts > 0
+        self.lisp.active && self.lisp.hosts > 0
     }
 
     /// Why aborting the waiting LISP routine and undoing its folded step would cross a REFCLOSE
