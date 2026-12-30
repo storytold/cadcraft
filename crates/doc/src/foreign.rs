@@ -850,8 +850,9 @@ impl Foreign {
 
     /// Give the `tags` of a proxy of `src` the class number `ours`, the groups of a proxy here, have
     /// when the two name the same class. The number alone can't tell: it is a place in each drawing's
-    /// own CLASSES.
-    pub fn match_class_number(&self, src: &Foreign, tags: &mut [RawTag], ours: &[RawTag]) {
+    /// own CLASSES. Returns whether they do, or both name none.
+    #[must_use]
+    pub fn match_class_number(&self, src: &Foreign, tags: &mut [RawTag], ours: &[RawTag]) -> bool {
         let same = match (src.class_names(tags), self.class_names(ours)) {
             (Some((name, cpp)), Some((our_name, our_cpp))) => {
                 name.eq_ignore_ascii_case(our_name) && cpp.zip(our_cpp).is_none_or(|(a, b)| a.eq_ignore_ascii_case(b))
@@ -866,6 +867,7 @@ impl Foreign {
         {
             t.value.clone_from(&number.value);
         }
+        same
     }
 
     /// The DXF name of the class a proxy with these `tags` names, and its C++ name when the table is

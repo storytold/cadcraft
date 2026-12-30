@@ -13,7 +13,7 @@ use std::sync::Arc;
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject, is_handle_group};
 use cadcraft_engine::doc::geom::Vec3;
-use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Line, RawTag, Unknown};
+use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layout, Line, RawTag, Unknown};
 use serde_json::json;
 
 use crate::temp_dir::TempDir;
@@ -610,6 +610,53 @@ fn an_xrefs_own_file_imported_during_its_edit_is_saved_back() {
     let saved = cadcraft_io::read(&std::fs::read(&file).unwrap(), "site.dxf").unwrap();
     // The one in model space, the one imported and the one in the block.
     assert_eq!(proxy_classes(&saved, "AAAA"), ["BETA", "BETA", "BETA"]);
+}
+
+/// A block brought in during the edit is another than the file's of that name when their proxies
+/// name different classes, though the numbers are the same: REFCLOSE Save refuses it.
+#[test]
+fn a_block_whose_proxy_has_another_class_is_not_the_xrefs() {
+    let dir = TempDir::new("xref-other-class");
+    let host = dir.file("host.dxf", cadcraft_io::write(&with_model_proxy("HOSTS", &["GAMMA"], ("DDDD", "500")), "host.dxf").unwrap());
+    for (class, saves) in [("GAMMA", false), ("BETA", true)] {
+        let file = dir.file("site.dxf", cadcraft_io::write(&with_model_proxy("OWN", &["BETA"], ("AAAA", "500")), "site.dxf").unwrap());
+        let other = dir.file("other.dxf", cadcraft_io::write(&with_model_proxy("OWN", &["DELTA", class], ("AAAA", "501")), "other.dxf").unwrap());
+        let mut s = session();
+        s.execute("open", &json!({ "path": host })).unwrap();
+        let xref = s.execute("xattach", &json!({ "path": file, "at": [100, 0] })).unwrap();
+        s.execute("refedit", &json!({ "handle": xref["handle"] })).unwrap();
+        s.execute("import", &json!({ "path": other })).unwrap();
+        let out = s.execute("refclose", &json!({ "option": "save" }));
+        assert_eq!(out.is_ok(), saves, "{class}: {out:?}");
+        if let Err(e) = out {
+            assert!(e.to_string().contains("a different block of that name"), "{e}");
+        }
+    }
+}
+
+/// A layout added from a template brings the classes of its proxies: a proxy of the drawing whose
+/// number names no class doesn't take one of them.
+#[test]
+fn a_proxy_without_a_class_takes_none_from_a_template() {
+    let mut office = with_model_proxy("SYM", &["GAMMA"], ("BBBB", "500"));
+    let shown: Vec<Entity> = office.model.iter().map(|e| (**e).clone()).collect();
+    let mut sheet = Layout::new("Sheet", 1);
+    for (h, mut e) in (0x7400u64..).zip(shown) {
+        e.handle = Handle(h);
+        sheet.entities.push(e);
+    }
+    office.layouts = vec![sheet].into();
+    let dir = TempDir::new("template-proxy-class");
+    let path = dir.file("office.dxf", cadcraft_io::write(&office, "office.dxf").unwrap());
+    let mut s = session();
+    s.open_drawing(with_model_proxy("OWN", &["ALPHA"], ("DDDD", "501")), "target", None);
+    s.execute("layout.template", &json!({ "path": path, "layouts": ["Sheet"] })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(proxy_classes(d, "DDDD"), ["none", "none"]);
+    let on_sheet = d.layouts.iter().flat_map(|l| l.entities.iter()).filter(|e| has_data(e, "BBBB"));
+    let classes: Vec<_> = on_sheet.filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { d.foreign.proxy_class(&u.tags) } else { None }).collect();
+    assert_eq!(classes, ["GAMMA"]);
+    assert_eq!(proxy_classes(d, "BBBB"), ["GAMMA"]);
 }
 
 /// A proxy of the drawing whose number names no class is outside the working set: INSERT and IMPORT

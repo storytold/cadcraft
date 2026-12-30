@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, ForeignObject, is_handle_group};
+use cadcraft_doc::foreign::{Foreign, ForeignObject, clear_unnamed_proxy_classes, is_handle_group};
 use cadcraft_doc::{AssocSnap, DimAssoc, Drawing, Entity, EntityKind, Group, Handle, Layout, PageSetup, RawTag, Ucs};
 use serde_json::{Value, json};
 
@@ -158,6 +158,9 @@ impl Source {
         let need = |n: &str| shown.contains(n) || !folded.contains(&n.to_ascii_uppercase());
         let renames = Renames::new(block_renames_of(&d, &src, &[], None, None, need));
         keep_xref_layers(&mut src, &self.drawing, &renames);
+        if !src.foreign.classes.is_empty() {
+            clear_unnamed_proxy_classes(&mut d);
+        }
         merge_tables(&mut d, &src);
         rename_style_arrows(&mut d, &own_dim_styles, &renames);
         let copied = copy_blocks(&mut d, &src, &renames, None);

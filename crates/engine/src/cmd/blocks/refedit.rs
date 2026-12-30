@@ -1343,8 +1343,9 @@ fn same_definition(h: &Block, s: &Block, classes: (&Foreign, &Foreign), prefix: 
             rename_into_source(&mut a, prefix, uses);
             if let (EntityKind::Unknown(u), Some(theirs)) = (&mut a.kind, proxy_tags(b))
                 && is_proxy(&u.dxf_type)
+                && !classes.1.match_class_number(classes.0, &mut u.tags, theirs)
             {
-                classes.1.match_class_number(classes.0, &mut u.tags, theirs);
+                return false;
             }
             a == **b
         })
