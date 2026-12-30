@@ -67,11 +67,20 @@ fn listing(s: &Session, name: &str) -> Result<Value> {
 }
 
 /// Replace block `name` with `f` applied to a copy of it; nothing changes when `f` fails.
+/// When `name` is open in the Block Editor, edits the live editor model space and leaves the
+/// block-table entry in block coordinates so `block_objects` and `BCLOSE Save` stay consistent.
 fn update_block(s: &mut Session, name: &str, f: impl FnOnce(&Drawing, &mut Block) -> Result<()>) -> Result<()> {
     let (key, b) = entry(s, name)?;
-    let mut b = (*b).clone();
-    f(s.doc()?, &mut b)?;
-    s.doc_mut()?.blocks.insert(key, Arc::new(b));
+    if s.state()?.edited_key().is_some_and(|k| k == key) {
+        let mut live = (*b).clone();
+        live.entities = s.doc()?.model.clone();
+        f(s.doc()?, &mut live)?;
+        s.doc_mut()?.model = live.entities;
+    } else {
+        let mut b = (*b).clone();
+        f(s.doc()?, &mut b)?;
+        s.doc_mut()?.blocks.insert(key, Arc::new(b));
+    }
     Ok(())
 }
 
@@ -384,12 +393,12 @@ impl BattmanM {
 
     /// The definition being edited (by its tag).
     fn current(&self, s: &Session) -> Option<Attrib> {
-        let b = s.doc().ok()?.block(&self.block)?.clone();
+        let (_, b) = entry(s, &self.block).ok()?;
         defs(&b).into_iter().find(|(_, a, _)| a.tag.eq_ignore_ascii_case(&self.tag)).map(|(_, a, _)| a.clone())
     }
 
     fn current_layer(&self, s: &Session) -> String {
-        let Some(b) = s.doc().ok().and_then(|d| d.block(&self.block)).cloned() else { return "0".into() };
+        let Ok((_, b)) = entry(s, &self.block) else { return "0".into() };
         defs(&b).into_iter().find(|(_, a, _)| a.tag.eq_ignore_ascii_case(&self.tag)).map(|(.., l)| l.to_string()).unwrap_or_else(|| "0".into())
     }
 

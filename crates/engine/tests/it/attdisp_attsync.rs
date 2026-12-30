@@ -144,3 +144,101 @@ fn attsync_brings_references_in_line_with_the_definitions() {
     // The JSON form, by a reference's handle.
     assert_eq!(s.execute("attsync", &json!({"handle": r1.hex()})).unwrap(), json!({"block": "B", "references": 3}));
 }
+
+#[test]
+fn battman_and_attsync_in_bedit_preserve_nonzero_base_and_refuse_xrefs_and_outside() {
+    crate::refedit_xref::hooks();
+    let setup = || {
+        let mut s = Session::new();
+        attdef(&mut s, "OLD", "default", 0.0, 2.0, false);
+        line(&mut s);
+        let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        s.execute("block", &json!({"name": "B", "base": [10, 0], "handles": hs, "keep": "delete"})).unwrap();
+        let r = insert(&mut s, 100.0, json!({"OLD": "mine"}));
+        let a = attribs(&s, r);
+        assert_eq!(a[0].tag, "OLD");
+        assert_eq!(a[0].text.value, "mine");
+        assert!((a[0].text.insert.x - 90.0).abs() < 1e-9 && a[0].text.insert.y.abs() < 1e-9, "initial pos: {:?}", a[0].text.insert);
+        (s, r)
+    };
+
+    // 1) BATTMAN rename inside BEDIT (with editor undo/redo), BCLOSE Save, host undo/redo, and outside ATTSYNC.
+    let (mut s, r) = setup();
+    s.execute("bedit", &json!({"name": "B"})).unwrap();
+    let outside = s.doc().unwrap().blocks.keys().find(|k| k.starts_with("*\u{1}")).cloned().expect("host block while editing");
+    assert!(s.execute("battman", &json!({"name": outside, "action": "list"})).is_err());
+    assert!(s.execute("attsync", &json!({"name": outside})).is_err());
+
+    s.execute("battman", &json!({"name": "b", "action": "edit", "tag": "OLD", "newTag": "NEW", "default": "next"})).unwrap();
+    let outside_attr = |s: &Session| {
+        let b = s.doc().unwrap().blocks.get(&outside).unwrap();
+        let EntityKind::Insert(i) = &b.entities.get(r).unwrap().kind else { panic!("not an insert") };
+        i.attribs[0].clone()
+    };
+    let a = outside_attr(&s);
+    assert_eq!((a.tag.as_str(), a.text.value.as_str()), ("NEW", "mine"));
+    assert!((a.text.insert.x - 90.0).abs() < 1e-9, "in BEDIT after BATTMAN: {:?}", a.text.insert);
+    // Editor undo and redo keep the tag and attribute position consistent.
+    s.undo().unwrap();
+    assert_eq!(s.execute("battman", &json!({"name": "B", "action": "list"})).unwrap()["attributes"][0]["tag"], "OLD");
+    let a = outside_attr(&s);
+    assert_eq!((a.tag.as_str(), a.text.value.as_str()), ("OLD", "mine"));
+    assert!((a.text.insert.x - 90.0).abs() < 1e-9, "in BEDIT after undo: {:?}", a.text.insert);
+    s.redo().unwrap();
+    assert_eq!(s.execute("battman", &json!({"name": "B", "action": "list"})).unwrap()["attributes"][0]["tag"], "NEW");
+    let a = outside_attr(&s);
+    assert_eq!((a.tag.as_str(), a.text.value.as_str()), ("NEW", "mine"));
+    assert!((a.text.insert.x - 90.0).abs() < 1e-9, "in BEDIT after redo: {:?}", a.text.insert);
+
+    s.execute("bclose", &json!({"save": true})).unwrap();
+    let listed = s.execute("battman", &json!({"name": "B", "action": "list"})).unwrap();
+    assert_eq!(listed["attributes"][0]["tag"], "NEW");
+    assert_eq!(listed["attributes"][0]["default"], "next");
+    let a = attribs(&s, r);
+    assert_eq!((a[0].tag.as_str(), a[0].text.value.as_str()), ("NEW", "mine"));
+    assert!((a[0].text.insert.x - 90.0).abs() < 1e-9 && a[0].text.insert.y.abs() < 1e-9, "after Save: {:?}", a[0].text.insert);
+
+    // Host undo restores OLD at x=90; redo restores NEW at x=90.
+    s.undo().unwrap();
+    let a = attribs(&s, r);
+    assert_eq!((a[0].tag.as_str(), a[0].text.value.as_str()), ("OLD", "mine"));
+    assert!((a[0].text.insert.x - 90.0).abs() < 1e-9, "after host undo: {:?}", a[0].text.insert);
+    s.redo().unwrap();
+    let a = attribs(&s, r);
+    assert_eq!((a[0].tag.as_str(), a[0].text.value.as_str()), ("NEW", "mine"));
+    assert!((a[0].text.insert.x - 90.0).abs() < 1e-9, "after host redo: {:?}", a[0].text.insert);
+
+    // Outside ATTSYNC leaves x=90 unchanged.
+    s.execute("attsync", &json!({"name": "B"})).unwrap();
+    let a = attribs(&s, r);
+    assert!((a[0].text.insert.x - 90.0).abs() < 1e-9, "after outside ATTSYNC: {:?}", a[0].text.insert);
+
+    // 2) BCLOSE Discard restores OLD at x=90.
+    let (mut s, r) = setup();
+    s.execute("bedit", &json!({"name": "B"})).unwrap();
+    s.execute("battman", &json!({"name": "b", "action": "edit", "tag": "OLD", "newTag": "NEW"})).unwrap();
+    s.execute("bclose", &json!({"save": false})).unwrap();
+    let a = attribs(&s, r);
+    assert_eq!((a[0].tag.as_str(), a[0].text.value.as_str()), ("OLD", "mine"));
+    assert!((a[0].text.insert.x - 90.0).abs() < 1e-9, "after Discard: {:?}", a[0].text.insert);
+
+    // 3) ATTSYNC alone inside BEDIT then Save keeps x=90.
+    let (mut s, r) = setup();
+    s.execute("bedit", &json!({"name": "B"})).unwrap();
+    s.execute("attsync", &json!({"name": "b"})).unwrap();
+    s.execute("bclose", &json!({"save": true})).unwrap();
+    let a = attribs(&s, r);
+    assert_eq!((a[0].tag.as_str(), a[0].text.value.as_str()), ("OLD", "mine"));
+    assert!((a[0].text.insert.x - 90.0).abs() < 1e-9, "after BEDIT ATTSYNC + Save: {:?}", a[0].text.insert);
+
+    // 4) Attached xref: BATTMAN and ATTSYNC refuse to mutate or sync it.
+    let temp = crate::temp_dir::TempDir::new("battman-xref-guard");
+    let xref_path = temp.path_str("xref_att.dxf");
+    let mut x = Session::new();
+    attdef(&mut x, "XTAG", "orig", 0.0, 2.0, false);
+    line(&mut x);
+    x.execute("saveas", &json!({"path": xref_path})).unwrap();
+    s.execute("xattach", &json!({"path": xref_path, "name": "X", "at": [50, 0]})).unwrap();
+    assert!(s.execute("battman", &json!({"name": "X", "action": "edit", "tag": "XTAG", "newTag": "HACKED"})).is_err());
+    assert!(s.execute("attsync", &json!({"name": "X"})).is_err());
+}
