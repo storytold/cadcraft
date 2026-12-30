@@ -89,10 +89,10 @@ notarize() {
       out="$(xcrun notarytool wait "$id" "${auth[@]}" --timeout "${remaining}s" --output-format json)" || true
     else
       out="$(xcrun notarytool submit "$file" "${auth[@]}" --wait --timeout "${remaining}s" --output-format json)" || true
-      id="$(printf '%s' "$out" | plutil -extract id raw -o - - 2>/dev/null || true)"
+      id="$(printf '%s' "$out" | plutil -extract id raw -o - - 2>/dev/null)" || id=''
     fi
     echo "$out"
-    status="$(printf '%s' "$out" | plutil -extract status raw -o - - 2>/dev/null || true)"
+    status="$(printf '%s' "$out" | plutil -extract status raw -o - - 2>/dev/null)" || status=''
     case "$status" in
       'In Progress'|'') ;;
       *) break ;;
