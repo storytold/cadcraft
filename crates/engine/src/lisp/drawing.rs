@@ -1322,9 +1322,9 @@ fn same_pattern_lines(listed: &[Tag], own: &[Tag]) -> bool {
 
 /// The groups of a MULTILEADER list with one of `wanted` (level, code), in order. A code means
 /// different things at each level of the record: 0 the entity, 1 `CONTEXT_DATA{`, 2 `LEADER{`,
-/// 3 `LEADER_LINE{`. None when a block is opened again while open, is closed without being open, or
-/// is still open at the end, and when the context has a 302 that opens no leader: the levels of the
-/// groups after it can't be told.
+/// 3 `LEADER_LINE{`. None when a block is opened again while open, is closed without being open or
+/// while a block inside it is open, or is still open at the end, and when the context has a 302
+/// that opens no leader: the levels of the groups after it can't be told.
 fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Option<Vec<(u8, i32, String)>>, LispError> {
     let mut level = 0;
     let mut found = Vec::new();
@@ -1338,7 +1338,7 @@ fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Option<Vec<(u8, 
             (2.., 302) if value.trim_start().starts_with("LEADER") => return Ok(None),
             (3, 304) if value.trim_start().starts_with("LEADER_LINE") => return Ok(None),
             (0, 301 | 303 | 305) => return Ok(None),
-            (1, 302 | 303 | 305) | (2, 305) => return Ok(None),
+            (1, 302 | 303 | 305) | (2, 301 | 305) | (3, 301 | 303) => return Ok(None),
             (3, 305) => 2,
             (2, 303) => 1,
             (1, 301) => 0,
