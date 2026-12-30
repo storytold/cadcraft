@@ -535,3 +535,109 @@ fn limits_and_angles_reach_the_command_only_on_accept() {
     assert_eq!(h.state().session.last_used.qleader.max_points, Some(7));
     assert_eq!(h.state().session.last_used.qleader.angles.map(degrees), [25.125, 360.0]);
 }
+
+/// Escape cancels Leader Settings even when an untouched number field has keyboard focus and the
+/// MemoView has settled onto replays.
+#[test]
+fn escape_cancels_leader_settings_with_untouched_number_field_focused() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    for field_name in ["Maximum", "First segment", "Second segment"] {
+        let mut a = app();
+        a.cmdline("qleader");
+        a.cmdline("s");
+        let mut h = app_harness(a);
+        host_steps(&mut h, 8);
+        h.get_by_label("Leader Line & Arrow").click();
+        host_steps(&mut h, 6);
+        h.state_mut().qleader_dlg.as_mut().unwrap().draft.underline = true;
+        h.get_by_role_and_label(Role::SpinButton, field_name).focus();
+        host_steps(&mut h, 8);
+        assert!(h.get_by_role_and_label(Role::SpinButton, field_name).is_focused(), "{field_name} focused");
+        h.key_press(egui::Key::Escape);
+        host_steps(&mut h, 4);
+        assert!(h.state().qleader_dlg.is_none(), "{field_name}: Escape cancels Leader Settings");
+        assert!(!h.state().session.last_used.qleader.underline, "{field_name}: draft was discarded");
+        assert_eq!(h.state().session.settings_dialog(), None, "{field_name}");
+        assert_eq!(
+            h.state().session.current_prompt().unwrap().display(),
+            "Specify first leader point, or [Settings] <Settings>:",
+            "{field_name}: QLEADER resumes at the first point"
+        );
+    }
+}
+
+/// After Enter commits a number field, or after an arrowhead is picked, focus is released so the
+/// next Enter confirms OK.
+#[test]
+fn enter_confirms_ok_after_number_commit_or_arrowhead_pick() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    // 1. Commit Maximum with Enter, then Enter confirms OK.
+    let mut a = app();
+    a.cmdline("qleader");
+    a.cmdline("s");
+    let mut h = app_harness(a);
+    host_steps(&mut h, 8);
+    h.get_by_label("Leader Line & Arrow").click();
+    host_steps(&mut h, 6);
+    h.get_by_role_and_label(Role::SpinButton, "Maximum").focus();
+    host_steps(&mut h, 3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    host_steps(&mut h, 1);
+    h.event(egui::Event::Text("6".into()));
+    host_steps(&mut h, 2);
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_some(), "first Enter commits the number without closing");
+    assert_eq!(h.state().qleader_dlg.as_ref().unwrap().draft.max_points, Some(6));
+    assert!(!h.get_by_role_and_label(Role::SpinButton, "Maximum").is_focused(), "focus released after commit");
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_none(), "second Enter confirms OK");
+    assert_eq!(h.state().session.last_used.qleader.max_points, Some(6));
+
+    // 2. Commit First segment with Enter, then Enter confirms OK.
+    let mut a = app();
+    a.cmdline("qleader");
+    a.cmdline("s");
+    let mut h = app_harness(a);
+    host_steps(&mut h, 8);
+    h.get_by_label("Leader Line & Arrow").click();
+    host_steps(&mut h, 6);
+    h.get_by_role_and_label(Role::SpinButton, "First segment").focus();
+    host_steps(&mut h, 3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    host_steps(&mut h, 1);
+    h.event(egui::Event::Text("45".into()));
+    host_steps(&mut h, 2);
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_some(), "first Enter commits First segment without closing");
+    assert!(!h.get_by_role_and_label(Role::SpinButton, "First segment").is_focused(), "focus released after commit");
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_none(), "second Enter confirms OK");
+    assert!((degrees(h.state().session.last_used.qleader.angles[0]) - 45.0).abs() < 1e-6);
+
+    // 3. Pick an arrowhead from the dropdown, then Enter confirms OK.
+    let mut a = app();
+    a.cmdline("qleader");
+    a.cmdline("s");
+    let mut h = app_harness(a);
+    host_steps(&mut h, 8);
+    h.get_by_label("Leader Line & Arrow").click();
+    host_steps(&mut h, 6);
+    h.get_by_role_and_label(Role::ComboBox, "Arrowhead").click();
+    host_steps(&mut h, 4);
+    h.get_by_label("Dot").click();
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_some(), "picking an arrowhead keeps the dialog open");
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Arrowhead").is_focused(), "focus released after arrowhead pick");
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_none(), "Enter after arrowhead pick confirms OK");
+    assert_eq!(h.state().session.last_used.qleader.arrowhead.as_deref(), Some("_DOT"));
+}

@@ -160,6 +160,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // Opening the arrowhead list gives it the next Enter or Escape, even on the frame it closes.
     let takes_keys = !modal && !recording && !crate::framework::overlay_open(app, ctx);
     let enter = takes_keys && ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !crate::framework::widget_has_keyboard(ctx);
+    let escaping = takes_keys && (crate::framework::escape_pressed(ctx) || !craft::ui::runtime::keys::escape_places(ctx).is_empty());
     let blocks: Vec<String> = app
         .session
         .doc()
@@ -176,18 +177,21 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         st,
         language,
         modal,
+        takes_keys,
+        escaping,
         blocks: &blocks,
         answers: Outbox::new(&mut answers),
     };
     let _ = MemoView::new(id, form, |form, host| {
         let dialog = Dialog::new(crate::tl!("Leader Settings")).opened(Bind::given(true)).closable(false);
-        form.placement.show(host, dialog, |ui| show_form(form, ui));
+        let window = form.placement.show(host, dialog, |ui| show_form(form, ui));
+        if form.takes_keys && window.escaped {
+            form.answers.send(Done::Cancel);
+        }
     })
     .show(&mut host);
     let mut done = answers.pop().unwrap_or(Done::No);
-    if takes_keys && crate::framework::escape_pressed(ctx) {
-        done = Done::Cancel;
-    } else if enter && matches!(done, Done::No) {
+    if enter && matches!(done, Done::No) {
         done = Done::Ok;
     }
     // No answer before the dialog has been drawn for this command.
@@ -213,6 +217,8 @@ struct SettingsForm<'a> {
     st: &'a mut QLeaderDlgState,
     language: &'static str,
     modal: bool,
+    takes_keys: bool,
+    escaping: bool,
     blocks: &'a [String],
     answers: Outbox<'a, Done>,
 }
@@ -337,6 +343,9 @@ fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, blocks: &[String]) {
                 {
                     q.max_points = Some(*value as usize);
                 }
+                if field.submitted {
+                    crate::framework::release_focus_if_focused(ui.ctx(), field.response.id);
+                }
             });
         });
         Stack::new().show(ui, |ui, _| {
@@ -351,7 +360,14 @@ fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, blocks: &[String]) {
                 entries.extend(blocks.iter().map(|b| Entry::new(Some(b.clone()), b.clone())));
             }
             let shown = arrow_label(q.arrowhead.as_deref());
-            crate::framework::select(title, Bind::bound(&mut q.arrowhead), &entries).id_salt("qleader_arrowhead").unlisted_label(shown).show(ui);
+            let arrow = crate::framework::select(title, Bind::given(q.arrowhead.clone()), &entries)
+                .id_salt("qleader_arrowhead")
+                .unlisted_label(shown)
+                .show(ui);
+            if let Some(picked) = arrow.events.committed() {
+                q.arrowhead.clone_from(picked);
+                crate::framework::release_focus_if_focused(ui.ctx(), arrow.response.id);
+            }
             Text::new(crate::tl!("Angle Constraints")).role(TypeRole::BodyStrong).show(ui);
             Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("qleader_angles").show(ui, |ui, _| {
                 for (angle, label) in q.angles.iter_mut().zip(["First segment", "Second segment"]) {
@@ -369,6 +385,9 @@ fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, blocks: &[String]) {
                         .edit;
                     if let Some(value) = field.events.value() {
                         *angle = value.to_radians();
+                    }
+                    if field.submitted {
+                        crate::framework::release_focus_if_focused(ui.ctx(), field.response.id);
                     }
                 }
             });
