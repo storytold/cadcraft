@@ -79,3 +79,61 @@ fn browsing_increment_angle_with_arrows_does_not_change_polarang_until_commit() 
     let deg = h.state().session.settings.polarang.to_degrees();
     assert!((deg - 45.0).abs() < 1e-6, "Enter commits 45°, got {deg} (shown before Enter: {shown:?})");
 }
+
+#[test]
+fn escape_in_additional_angles_does_not_keep_typed_angles() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("setvar", json!({"name": "POLARADDANG", "value": "15"})).unwrap();
+    app.session.settings.polar_flags |= cadcraft_engine::snap::tracking::polarmode::ADDITIONAL;
+    let initial = app.session.settings.polaraddang.clone();
+    assert_eq!(initial.len(), 1);
+    app.ui.dialog = Some("dsettings".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1200.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+
+    // Type a parseable new list of angles and press Escape: intermediate text must not be stored.
+    h.get_by_role_and_label(Role::TextInput, "Additional angles").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("30; 45".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.polaraddang, initial, "typing before commit must not store intermediate angles");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.polaraddang, initial, "Escape discards typed additional angles");
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Additional angles").value().as_deref(), Some("15"));
+
+    // Committing with Enter stores the new list.
+    h.get_by_role_and_label(Role::TextInput, "Additional angles").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("30; 45".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let degs: Vec<f64> = h.state().session.settings.polaraddang.iter().map(|a| a.to_degrees()).collect();
+    assert_eq!(degs.len(), 2);
+    assert!((degs[0] - 30.0).abs() < 1e-6 && (degs[1] - 45.0).abs() < 1e-6, "Enter commits additional angles: {degs:?}");
+
+    // Committing by losing focus (Tab) also stores the new list.
+    h.get_by_role_and_label(Role::TextInput, "Additional angles").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("60".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let degs: Vec<f64> = h.state().session.settings.polaraddang.iter().map(|a| a.to_degrees()).collect();
+    assert_eq!(degs.len(), 1);
+    assert!((degs[0] - 60.0).abs() < 1e-6, "Tab blur commits additional angles: {degs:?}");
+}

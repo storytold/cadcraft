@@ -464,21 +464,15 @@ fn tracking_options(ui: &mut egui::Ui, s: &mut cadcraft_engine::Settings) {
         if additional_label.changed() {
             s.polar_flags ^= polarmode::ADDITIONAL;
         }
-        // The list as typed (degrees separated by `;`), kept while it doesn't parse yet.
-        let id = ui.scope_id().with("polaraddang");
+        // The list as typed (degrees separated by `;`), stored only when the edit is committed.
         let shown = cadcraft_engine::sysvars::format_angle_list(&s.polaraddang);
-        let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.clone());
-        let resp = TextField::new(crate::tl!("Additional angles"), Bind::bound(&mut text)).limit(None).width_chars(15).enabled(additional).show(ui);
-        let response = resp.response.labelled_by(additional_label.id);
-        if resp.events.value().is_some()
-            && let Some(angles) = cadcraft_engine::sysvars::parse_angle_list(&text)
+        let resp =
+            TextField::new(crate::tl!("Additional angles"), Bind::given(shown)).limit(None).width_chars(15).submits().enabled(additional).show(ui);
+        resp.response.labelled_by(additional_label.id);
+        if let Some(committed) = resp.events.committed()
+            && let Some(angles) = cadcraft_engine::sysvars::parse_angle_list(committed)
         {
             s.polaraddang = angles;
-        }
-        if craft::ui::runtime::focus::is_focused(ui.ctx(), response.id) {
-            ui.data_mut(|d| d.insert_temp(id, text));
-        } else {
-            ui.data_mut(|d| d.remove::<String>(id));
         }
     });
     flag(

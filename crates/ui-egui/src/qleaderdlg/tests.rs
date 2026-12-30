@@ -641,3 +641,46 @@ fn enter_confirms_ok_after_number_commit_or_arrowhead_pick() {
     assert!(h.state().qleader_dlg.is_none(), "Enter after arrowhead pick confirms OK");
     assert_eq!(h.state().session.last_used.qleader.arrowhead.as_deref(), Some("_DOT"));
 }
+
+/// Clicking Arrowhead and picking with arrow keys and Enter disarms the wheel on that list so
+/// turning the wheel without moving the pointer does not step to another arrowhead.
+#[test]
+fn wheel_over_arrowhead_after_keyboard_pick_does_not_change_it() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut a = app();
+    a.cmdline("qleader");
+    a.cmdline("s");
+    let mut h = app_harness(a);
+    host_steps(&mut h, 8);
+    h.get_by_label("Leader Line & Arrow").click();
+    host_steps(&mut h, 6);
+
+    let arrow_center = h.get_by_role_and_label(Role::ComboBox, "Arrowhead").rect().center();
+    h.get_by_role_and_label(Role::ComboBox, "Arrowhead").click();
+    host_steps(&mut h, 4);
+    h.key_press(egui::Key::ArrowDown);
+    host_steps(&mut h, 3);
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+
+    let picked = h.state().qleader_dlg.as_ref().unwrap().draft.arrowhead.clone();
+    assert!(picked.is_some(), "ArrowDown + Enter picked a non-default arrowhead");
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Arrowhead").is_focused(), "focus released after pick");
+
+    // Turn the wheel down and up without moving the pointer off Arrowhead.
+    for dy in [-1.0_f32, 1.0_f32] {
+        h.event(egui::Event::PointerMoved(arrow_center));
+        host_steps(&mut h, 2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        host_steps(&mut h, 4);
+        assert_eq!(h.state().qleader_dlg.as_ref().unwrap().draft.arrowhead, picked, "wheel (dy={dy}) after keyboard pick must not step Arrowhead");
+    }
+}

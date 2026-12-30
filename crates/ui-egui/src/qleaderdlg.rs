@@ -37,6 +37,8 @@ pub struct QLeaderDlgState {
     pub shown_at: f64,
     /// The size HostStyle will report when the dialog next measures its body.
     last_body: Option<egui::Vec2>,
+    /// Incremented after an arrowhead pick so Craft's click-armed wheel state on the old id is disarmed.
+    arrowhead_epoch: u64,
 }
 
 const TABS: [&str; 3] = ["Annotation", "Leader Line & Arrow", "Attachment"];
@@ -57,8 +59,15 @@ pub fn sync(app: &mut CadApp, now: f64) -> bool {
         // Nothing queued for a dialog this one replaces (a click or key in the app's synthetic
         // input) is this one's.
         app.synthetic.clear();
-        app.qleader_dlg =
-            Some(QLeaderDlgState { draft: app.session.last_used.qleader.clone(), tab: 0, owner: who, error: None, shown_at: now, last_body: None });
+        app.qleader_dlg = Some(QLeaderDlgState {
+            draft: app.session.last_used.qleader.clone(),
+            tab: 0,
+            owner: who,
+            error: None,
+            shown_at: now,
+            last_body: None,
+            arrowhead_epoch: 0,
+        });
     }
     true
 }
@@ -173,7 +182,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     let (mut host, placement) = crate::dialogs::ToolPlacement::mount(ctx, id);
     let form = SettingsForm {
         placement,
-        shown: (st.tab, params(&st.draft).to_string(), st.error.clone(), st.last_body),
+        shown: (st.tab, params(&st.draft).to_string(), st.error.clone(), st.last_body, st.arrowhead_epoch),
         st,
         language,
         modal,
@@ -212,8 +221,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
 #[derive(MemoProps)]
 struct SettingsForm<'a> {
     placement: crate::dialogs::ToolPlacement,
-    shown: (usize, String, Option<String>, Option<egui::Vec2>),
-    #[memo_props(covered_by = "shown", reason = "the page, draft, error and last measured size cover all form inputs")]
+    shown: (usize, String, Option<String>, Option<egui::Vec2>, u64),
+    #[memo_props(covered_by = "shown", reason = "the page, draft, error, last measured size and arrowhead id epoch cover all form inputs")]
     st: &'a mut QLeaderDlgState,
     language: &'static str,
     modal: bool,
@@ -244,7 +253,7 @@ fn show_form(form: &mut SettingsForm<'_>, ui: &mut egui::Ui) {
     crate::dialogs::rule(ui);
     match st.tab {
         0 => annotation_tab(ui, &mut st.draft),
-        1 => leader_tab(ui, &mut st.draft, form.blocks),
+        1 => leader_tab(ui, &mut st.draft, &mut st.arrowhead_epoch, form.blocks),
         _ => attachment_tab(ui, &mut st.draft),
     }
     if let Some(e) = &st.error {
@@ -313,7 +322,7 @@ fn arrow_label(v: Option<&str>) -> String {
     }
 }
 
-fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, blocks: &[String]) {
+fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, arrowhead_epoch: &mut u64, blocks: &[String]) {
     Row::new().theme(crate::framework::dialog_controls()).gap(Gap::CardColumn).show(ui, |ui, _| {
         Stack::new().show(ui, |ui, _| {
             let title = crate::tl!("Leader Line");
@@ -361,12 +370,14 @@ fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, blocks: &[String]) {
             }
             let shown = arrow_label(q.arrowhead.as_deref());
             let arrow = crate::framework::select(title, Bind::given(q.arrowhead.clone()), &entries)
-                .id_salt("qleader_arrowhead")
+                .id_salt(("qleader_arrowhead", *arrowhead_epoch))
                 .unlisted_label(shown)
                 .show(ui);
             if let Some(picked) = arrow.events.committed() {
                 q.arrowhead.clone_from(picked);
                 crate::framework::release_focus_if_focused(ui.ctx(), arrow.response.id);
+                *arrowhead_epoch = arrowhead_epoch.wrapping_add(1);
+                craft::ui::runtime::frame::request_repaint(ui.ctx());
             }
             Text::new(crate::tl!("Angle Constraints")).role(TypeRole::BodyStrong).show(ui);
             Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("qleader_angles").show(ui, |ui, _| {

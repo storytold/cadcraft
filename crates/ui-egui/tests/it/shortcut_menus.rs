@@ -437,3 +437,63 @@ fn right_button_drag_over_textstyle_row_does_not_open_menu_while_keyboard_reques
     }
     assert!(h.query(by().label("Rename").role(Role::MenuItem)).is_some(), "Shift+F10 on focused style row opens its context menu");
 }
+
+#[test]
+fn shift_f10_opens_drawing_menu_when_right_click_repeats_last_command() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.options.time_sensitive_right_click = false;
+    app.options.right_click_default = cadcraft_ui_egui::options::IdleClick::Repeat;
+    app.options.right_click_edit = cadcraft_ui_egui::options::IdleClick::Repeat;
+    app.cmdline("LINE 0,0 10,0");
+    app.cmdline("");
+    let mut h = shortcut_harness(app);
+    h.run_steps(6);
+
+    // A right-click on the drawing repeats LINE instead of opening the shortcut menu.
+    let center = h.state().canvas.rect.expect("canvas rect").center();
+    h.event(egui::Event::PointerMoved(center));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: center, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "right-click repeats last command");
+    assert!(h.query_all_by_role(Role::Menu).next().is_none(), "right-click repeating command does not open menu");
+
+    // Cancel LINE, focus the drawing, and press Shift+F10: the drawing shortcut menu must open and stay open.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().session.running.is_none());
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cadcraft-drawing")));
+    h.run_steps(2);
+
+    let ctx = h.ctx.clone();
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::F10,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+    }
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    for _ in 0..3 {
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().raw_input_hook(&ctx, &mut raw);
+        h.state_mut().before_input(&ctx);
+        *h.input_mut() = raw;
+        h.run_steps(1);
+    }
+    assert!(
+        h.query_by_role_and_label(Role::MenuItem, "Clipboard").is_some(),
+        "Shift+F10 on focused drawing opens shortcut menu when right-click repeats last command"
+    );
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Clipboard").is_some(), "Shift+F10 shortcut menu stays open on subsequent frames");
+}

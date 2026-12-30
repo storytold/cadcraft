@@ -445,17 +445,14 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response) {
     let o = &app.options;
     let mode =
         if o.right_click_default == o.right_click_edit || app.session.selection().is_empty() { o.right_click_default } else { o.right_click_edit };
-    if !snap && !o.time_sensitive_right_click && mode == crate::options::IdleClick::Repeat {
-        let right_clicked = resp.secondary_clicked();
+    if !snap && !o.time_sensitive_right_click && mode == crate::options::IdleClick::Repeat && resp.secondary_clicked() {
         // Text on the command line comes first: the click enters it, as the Enter key does.
-        if right_clicked && !app.cmd.buffer.trim().is_empty() {
+        if !app.cmd.buffer.trim().is_empty() {
             crate::cmdline::submit(app);
             return;
         }
         if let Some(last) = app.session.repeat_command().map(str::to_string) {
-            if right_clicked {
-                app.repeat(&last);
-            }
+            app.repeat(&last);
             return;
         }
     }
