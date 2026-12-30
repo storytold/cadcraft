@@ -279,7 +279,7 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
                 .color(Tokens::get().text_dim),
         );
     }
-    ui.separator();
+    crate::dialogs::rule(ui);
     let mut typed: Typed = None;
     ui.add_enabled_ui(!e.in_use, |ui| {
         ui.horizontal_top(|ui| {
@@ -293,7 +293,7 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
             });
         });
     });
-    ui.separator();
+    crate::dialogs::rule(ui);
     // A click on OK also leaves the field being typed in: a value refused then keeps the page open.
     let refused = matches!(typed, Some(Err(_))) || st.refused_on_press;
     st.refused_on_press = refused && ui.input(|i| i.pointer.primary_down());

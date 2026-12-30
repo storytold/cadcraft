@@ -386,7 +386,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
                 }
             }
         });
-        ui.separator();
+        crate::dialogs::rule(ui);
         let lt = drawing.linetype(&state.selected);
         ui.label(RichText::new(&state.selected).strong());
         if let Some(lt) = lt.filter(|lt| !["ByLayer", "ByBlock"].iter().any(|n| lt.name.eq_ignore_ascii_case(n))) {
@@ -424,7 +424,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
         });
         let editor_current = state.editor_is_current(&doc.doc);
         if let Some(edit) = &mut state.editor {
-            ui.separator();
+            crate::dialogs::rule(ui);
             let (next, cancel) = editor(ui, edit, drawing, editor_current);
             if let Some(next) = next {
                 actions.push(next);
@@ -439,7 +439,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
             let response = ui.label(message);
             ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
         if let Some(v) = scale_field(ui, ("global_linetype_scale", scope), global, crate::tl!("Global scale factor"), &mut state.global_draft) {
             match v {
                 Ok(v) => actions.push(Action::new("ltscale", json!({"scale":v}))),
