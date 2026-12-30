@@ -34,6 +34,8 @@ fn template_for(s: &Session, p: &Value) -> Result<Option<String>> {
 /// NEW from a template, or `None` when the call names none (a blank drawing then).
 pub(super) fn run_new(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     let Some(path) = template_for(s, p)? else { return Ok(None) };
+    // The template may be the file being written.
+    s.finish_save();
     let d = read_template(&path)?;
     s.untitled_counter = s.untitled_counter.saturating_add(1);
     let title = format!("Drawing{}", s.untitled_counter);
