@@ -1012,10 +1012,11 @@ fn known_linetype(ctx: &Ctx<'_>, name: &str) -> bool {
     ["ByLayer", "ByBlock"].iter().any(|n| name.eq_ignore_ascii_case(n)) || ctx.s.doc().is_ok_and(|d| d.linetype(name).is_some())
 }
 
-/// `entmod` refuses shadow mode (284), a plot style handle (390) or a colour book name (430)
-/// anywhere in the list. This includes group 284 in a hand-written table list.
+/// `entmod` refuses shadow mode (284), a material handle (347), a plot style handle (390) or a
+/// colour book name (430) anywhere in the list. This includes group 284 in a hand-written table
+/// list.
 fn asks_unsettable(tags: &[Tag]) -> bool {
-    tags.iter().any(|t| matches!(t.code, 284 | 390 | 430))
+    tags.iter().any(|t| matches!(t.code, 284 | 347 | 390 | 430))
 }
 
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {

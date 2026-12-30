@@ -1023,7 +1023,7 @@ fn entmod_replaces_common_groups_appended_to_an_entget_list() {
 fn entmod_refuses_common_groups_it_cannot_apply() {
     let mut s = session();
     ok(&mut s, r#"(entmake '((0 . "LINE") (10 0.0 0.0) (11 5.0 0.0))) (setq d (entget (entlast)))"#);
-    for group in [r#"(430 . "Book$Blue")"#, r#"(390 . "1F")"#, "(284 . 1)"] {
+    for group in [r#"(430 . "Book$Blue")"#, r#"(390 . "1F")"#, r#"(347 . "1F")"#, "(284 . 1)"] {
         assert_eq!(ok(&mut s, &format!("(entmod (append d '((62 . 3) {group})))")), "nil", "{group}");
         // Before the entity's own marker too.
         assert_eq!(ok(&mut s, &format!("(entmod (append (list (assoc -1 d) (assoc 0 d) '(62 . 3) '{group}) (cddr d)))")), "nil", "{group}");
@@ -1035,7 +1035,7 @@ fn entmod_refuses_common_groups_it_cannot_apply() {
 #[test]
 fn entmake_makes_an_entity_without_the_groups_it_cannot_apply() {
     let mut s = session();
-    for group in [r#"(430 . "Book$Blue")"#, r#"(390 . "1F")"#, "(284 . 1)"] {
+    for group in [r#"(430 . "Book$Blue")"#, r#"(390 . "1F")"#, r#"(347 . "1F")"#, "(284 . 1)"] {
         let list = format!(r#"((0 . "LINE") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbLine") (10 0.0 0.0) (11 5.0 0.0) (420 . 255) {group})"#);
         assert_ne!(ok(&mut s, &format!("(entmake '{list})")), "nil", "{group}");
         assert_eq!(ok(&mut s, "(cdr (assoc 420 (entget (entlast))))"), "255", "{group}");

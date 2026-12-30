@@ -276,6 +276,9 @@ fn a_repeated_column_type_does_not_turn_the_column_width_into_linetype_scale() {
     let (common, t) = mtext_from_groups(&tags);
     assert_eq!(t.width, 12.0);
     assert_eq!(common.ltscale, 2.5);
+    // An application's group 101 ahead of the columns does not hide them.
+    let app = vec![Tag::s(102, "{APP"), Tag::s(101, "AppObject"), Tag::s(102, "}"), Tag::i(75, 1), Tag::i(76, 2), Tag::f(48, 12.0)];
+    assert_eq!(mtext_from_groups(&marked_mtext_with(app, vec![])).0.ltscale, 1.0);
     // With no valid first column type, a 48 is the scale.
     let tags = marked_mtext_with(vec![Tag::i(75, 0), Tag::i(75, 1), Tag::f(48, 3.0)], vec![]);
     assert_eq!(mtext_from_groups(&tags).0.ltscale, 3.0);
