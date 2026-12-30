@@ -63,6 +63,8 @@ mkdir -p "$WORK/stage"
 tar -xzf "$TARBALL" -C "$WORK/stage" --strip-components=1
 [[ -x "$WORK/stage/bin/cadcraft" ]] || { echo "error: $TARBALL has no bin/cadcraft" >&2; exit 1; }
 if [[ "$FLATPAK_ID" != "$APP_ID" ]]; then
+  # The nightly channel can use a version without a suffix.
+  OCI_REPO=""
   mv "$WORK/stage/bin/cadcraft" "$WORK/stage/bin/cadcraft-bin"
   cat >"$WORK/stage/bin/cadcraft" <<'WRAPPER'
 #!/bin/sh
