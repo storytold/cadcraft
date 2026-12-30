@@ -408,7 +408,10 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
 pub(crate) fn style_table(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> Option<std::sync::Arc<cadcraft_doc::PlotStyleTable>> {
     opts.plot_style_table.clone().or_else(|| match space {
         Space::Paper(n) if !plotting => d
-            .layout(n)
+            .layouts
+            .iter()
+            .find(|l| &l.name == n)
+            .or_else(|| d.layout(n))
             .filter(|l| l.page.show_plot_styles)
             .and_then(|l| cadcraft_doc::plot_style_table(d, &l.page.plot_style_table))
             .map(std::sync::Arc::new),
