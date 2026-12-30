@@ -1870,6 +1870,7 @@ enum Filter {
         value: Value,
         op: String,
     },
+    Xdata(Vec<String>),
     And(Vec<Filter>),
     Or(Vec<Filter>),
     Xor(Vec<Filter>),
@@ -1894,6 +1895,23 @@ fn parse_filter_item(items: &[Value], i: &mut usize, depth: usize) -> Result<Fil
     *i += 1;
     let code = item.car().as_number().map(|c| c as i32).ok_or_else(|| LispError::bad_arg("ssget filter", item))?;
     let value = item.cdr();
+    // AutoLISP Developer's Guide, “About Filtering for Extended Data”: each
+    // application pattern in a -3 group must match on the same entity.
+    if code == -3 {
+        let mut patterns = Vec::new();
+        if value.is_nil() || !value.is_list() {
+            return Err(LispError::bad_arg("ssget filter", item));
+        }
+        for apps in value.iter() {
+            if apps.is_nil() || !apps.is_list() {
+                return Err(LispError::bad_arg("ssget filter", item));
+            }
+            for app in apps.iter() {
+                patterns.push(string(&app)?.to_ascii_uppercase());
+            }
+        }
+        return Ok(Filter::Xdata(patterns));
+    }
     if code != -4 {
         return Ok(Filter::Group { code, value, op: "=".into() });
     }
@@ -1951,15 +1969,19 @@ fn matches_filter(d: &cadcraft_doc::Drawing, e: &Entity, f: &Filter) -> bool {
     groups.retain(|g| g.car().as_number() != Some(67.0));
     groups.push(Value::cons(Value::Int(67), Value::Int(paper)));
     groups.push(Value::cons(Value::Int(410), Value::str(&tab)));
-    eval_filter(&groups, f)
+    eval_filter(&groups, &e.common.xdata, f)
 }
 
-fn eval_filter(groups: &[Value], f: &Filter) -> bool {
+fn eval_filter(groups: &[Value], xdata: &[RawTag], f: &Filter) -> bool {
     match f {
-        Filter::And(v) => v.iter().all(|x| eval_filter(groups, x)),
-        Filter::Or(v) => v.iter().any(|x| eval_filter(groups, x)),
-        Filter::Xor(v) => v.iter().filter(|x| eval_filter(groups, x)).count() == 1,
-        Filter::Not(x) => !eval_filter(groups, x),
+        Filter::Xdata(patterns) => {
+            let apps = cadcraft_doc::xdata_apps(xdata);
+            patterns.iter().all(|p| apps.iter().any(|(name, _)| super::builtins::wild_match(&name.to_ascii_uppercase(), p)))
+        }
+        Filter::And(v) => v.iter().all(|x| eval_filter(groups, xdata, x)),
+        Filter::Or(v) => v.iter().any(|x| eval_filter(groups, xdata, x)),
+        Filter::Xor(v) => v.iter().filter(|x| eval_filter(groups, xdata, x)).count() == 1,
+        Filter::Not(x) => !eval_filter(groups, xdata, x),
         Filter::Group { code, value, op } => {
             let found: Vec<Value> = groups.iter().filter(|g| g.car().as_number() == Some(f64::from(*code))).map(Value::cdr).collect();
             if found.is_empty() {
