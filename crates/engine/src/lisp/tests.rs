@@ -1554,6 +1554,23 @@ fn entity_lists_hold_angles_in_radians() {
 }
 
 #[test]
+fn walking_a_selection_copies_at_most_linearly_many_handles() {
+    use super::drawing::COPIED_HANDLES;
+    let copies = |n: usize| {
+        let mut s = session();
+        let points: Vec<_> = (0..n).map(|x| [x, 0]).collect();
+        s.execute("point", &json!({ "points": points })).unwrap();
+        ok(&mut s, r#"(setq ss (ssget "X") i 0)"#);
+        COPIED_HANDLES.set(0);
+        let walk = "(while (< i (sslength ss)) (setq e (ssname ss i) i (1+ i))) (sssetfirst nil ss) i";
+        assert_eq!(ok(&mut s, walk), n.to_string());
+        COPIED_HANDLES.get()
+    };
+    let (small, large) = (copies(8), copies(64));
+    assert!(large <= 8 * small, "copied {small} and {large} handles");
+}
+
+#[test]
 fn selection_sets_and_filters() {
     let mut s = session();
     ok(&mut s, "(command \"_.CIRCLE\" '(0 0) 1) (command \"_.CIRCLE\" '(10 0) 2) (command \"_.LINE\" '(0 5) '(20 5) \"\")");

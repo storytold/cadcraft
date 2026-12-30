@@ -278,6 +278,7 @@ mod refedit;
 mod refedit_links;
 mod refedit_xref;
 mod region;
+mod rename_block_arrows;
 mod rename_cmdline;
 mod rename_keeps_extras;
 mod rename_linetype_uses;

@@ -467,6 +467,21 @@ fn xclip_change_sets_last() {
     }
 }
 
+/// XCLIP's `polyline` draws the clip's outline, so `{last}` is that polyline, not the reference (#5479).
+#[test]
+fn xclip_polyline_sets_last() {
+    let before = results(&[&REFERENCE[..], &["entities {}"]].concat());
+    let made = entity_handles(before.last().expect("the entities"));
+    let reference = made.last().expect("the reference");
+    let clip = format!(r#"xclip {{"handles":["{reference}"],"rectangle":[[-1,-1],[1,1]]}}"#);
+    let outline = format!(r#"xclip {{"handles":["{reference}"],"option":"polyline"}}"#);
+    let steps = [&REFERENCE[..], &[&clip, &outline, r#"erase {"handles":["{last}"]}"#, "entities {}"]].concat();
+    let after = results(&steps);
+    let drawn = &after[after.len() - 3]["polylines"];
+    assert_eq!(drawn.as_array().map(Vec::len), Some(1), "XCLIP drew one polyline: {drawn}");
+    assert_eq!(entity_handles(after.last().expect("the entities")), made, "the polyline was erased, not the reference");
+}
+
 /// A query finds objects to act on next, so it does set `{last}`.
 #[test]
 fn a_query_sets_last() {
