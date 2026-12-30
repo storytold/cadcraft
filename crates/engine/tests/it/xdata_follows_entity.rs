@@ -348,6 +348,28 @@ fn an_object_that_cannot_be_moved_keeps_its_xdata_in_place() {
     }
 }
 
+/// An OLE frame without its corners can't be moved, and its xdata stays with it.
+#[test]
+fn an_ole_frame_without_corners_keeps_its_xdata_in_place() {
+    let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+    let mut s = Session::new();
+    let common = Common { xdata: vec![tag(1001, "DEMOAPP"), tag(1011, "30"), tag(1021, "-19"), tag(1031, "0")], ..Common::default() };
+    // The second corner has no Y.
+    let tags = vec![tag(10, "30"), tag(20, "-19"), tag(11, "35")];
+    let kind = EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: Vec::new() });
+    let d = s.doc_mut().unwrap();
+    let h = d.new_handle();
+    let frame = cadcraft_engine::doc::Entity { handle: h, common, kind };
+    d.model.push(frame.clone());
+    let _ = s.execute("move", &json!({ "handles": [h.hex()], "from": [0, 0], "to": [5, 0] }));
+    assert_eq!(**s.doc().unwrap().entity(h).unwrap(), frame);
+    s.execute("copybase", &json!({ "base": [0, 0], "handles": [h.hex()] })).unwrap();
+    s.execute("pasteclip", &json!({ "at": [4, 5] })).unwrap();
+    let pasted = new_handles(&s, &[h]);
+    assert_eq!(pasted.len(), 1);
+    assert_eq!(s.doc().unwrap().entity(pasted[0]).unwrap().common.xdata, frame.common.xdata);
+}
+
 /// REFEDIT turns an OLE frame with its reference, though ROTATE refuses to: its xdata turns with it.
 #[test]
 fn an_ole_frame_turned_by_its_reference_takes_its_xdata_along() {
