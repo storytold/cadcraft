@@ -2,7 +2,7 @@
 //! groups and empty groups go away. (The DXF round trip of groups is tested in
 //! `cadcraft-io`'s `tables_objects_roundtrip`.)
 
-use cadcraft_engine::doc::Handle;
+use cadcraft_engine::doc::{Group, Handle};
 use cadcraft_engine::{Input, Session};
 use serde_json::json;
 
@@ -185,6 +185,95 @@ fn copy_whole_group_replicates_group() {
     assert_eq!(gs.len(), 3, "pasting whole group replicates it");
     assert_eq!(gs[2].0, "*A2");
     assert_eq!(hex(&gs[2].2), pasted);
+}
+
+/// Stretching every object of a group with the Copy option copies the whole group.
+#[test]
+fn a_grip_stretch_with_copy_keeps_a_whole_group() {
+    let (mut s, hs) = three_lines();
+    s.execute("group", &json!({ "name": "Pair", "description": "two lines", "handles": hex(&hs[..2]) })).unwrap();
+    let ends = |hs: &[Handle]| hs.iter().map(|h| json!([h.hex(), 1])).collect::<Vec<_>>();
+    let r = s.execute("grip.stretch", &json!({ "grips": ends(&hs[..2]), "delta": [5, 0], "copy": true })).unwrap();
+    let gs = groups(&s);
+    assert_eq!(gs.len(), 2);
+    assert_eq!((gs[1].0.as_str(), gs[1].1.as_str()), ("*A1", "two lines"));
+    assert_eq!(json!(hex(&gs[1].2)), r["handles"]);
+    // One object of the group makes no group, nor does a stretch without Copy.
+    s.execute("grip.stretch", &json!({ "grips": ends(&hs[..1]), "delta": [5, 0], "copy": true })).unwrap();
+    s.execute("grip.stretch", &json!({ "grips": ends(&hs[..2]), "delta": [5, 0] })).unwrap();
+    assert_eq!(groups(&s), gs);
+}
+
+/// A copied layout has groups of its own objects; the groups of the source and of model space stay
+/// as they are.
+#[test]
+fn a_copied_layout_keeps_its_groups() {
+    let (mut s, hs) = three_lines();
+    s.doc_mut().unwrap().groups.push(Group { name: "*a2".into(), description: String::new(), selectable: true, members: hs[..2].to_vec() });
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let on_sheet: Vec<String> = [20, 25]
+        .iter()
+        .map(|y| s.execute("line", &json!({ "points": [[0, y], [10, y]] })).unwrap()["handles"][0].as_str().unwrap().to_string())
+        .collect();
+    s.execute("group", &json!({ "name": "Stamp", "description": "title", "selectable": false, "handles": on_sheet })).unwrap();
+    s.execute("group", &json!({ "name": "Border", "handles": on_sheet[..1] })).unwrap();
+    let before = groups(&s);
+
+    s.execute("layout.copy", &json!({ "from": "Layout1", "to": "Copy" })).unwrap();
+    let gs = groups(&s);
+    assert_eq!(gs[..3], before[..]);
+    assert_eq!(gs.len(), 5);
+    assert_eq!((gs[3].0.as_str(), gs[3].1.as_str()), ("*A1", "title"));
+    assert_eq!(gs[4].0, "*A3", "the batch skips the existing *a2");
+    assert_eq!(gs[4].2, gs[3].2[..1]);
+    let d = s.doc().unwrap();
+    assert!(!d.groups[3].selectable);
+    let copy = d.layout("Copy").unwrap();
+    assert_eq!(gs[3].2.len(), 2);
+    assert!(gs[3].2.iter().all(|h| copy.entities.get(*h).is_some()), "the copies on the new sheet");
+
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().layout("Copy").is_none());
+    assert_eq!(groups(&s), before, "undo takes the layout and its groups back together");
+}
+
+#[test]
+fn layout_and_grip_copies_require_room_for_all_their_groups() {
+    let (mut s, hs) = three_lines();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let line = s.execute("line", &json!({ "points": [[0, 20], [10, 20]] })).unwrap();
+    let sheet = Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    let d = s.doc_mut().unwrap();
+    // Fill the drawing in one step, with two groups on the sheet and one free slot.
+    d.groups.extend((0..99_997).map(|i| Group { name: format!("Model{i}"), description: String::new(), selectable: true, members: vec![hs[0]] }));
+    d.groups.extend(["Border", "Stamp"].map(|name| Group { name: name.into(), description: String::new(), selectable: true, members: vec![sheet] }));
+
+    let layout = json!({ "from": "Layout1", "to": "Copy" });
+    let stretch = json!({ "grips": [[sheet.hex(), 1]], "delta": [5, 0], "copy": true });
+    let before = s.state().unwrap().doc.clone();
+    let next_handle = before.next_handle();
+    for (cmd, params) in [("layout.copy", &layout), ("grip.stretch", &stretch)] {
+        let err = s.execute(cmd, params).unwrap_err();
+        assert!(err.to_string().contains("the drawing has too many groups"));
+        let d = s.doc().unwrap();
+        assert!(d.layout("Copy").is_none());
+        assert_eq!(d.layout("Layout1").unwrap().entities.len(), before.layout("Layout1").unwrap().entities.len());
+        assert_eq!(d.next_handle(), next_handle);
+        assert!(d.groups == before.groups, "the refused copy leaves every group intact");
+    }
+
+    // Stamp is only partly copied now, so the one free slot is enough.
+    s.execute("groupedit", &json!({ "name": "Stamp", "add": hex(&hs[..1]) })).unwrap();
+    for (cmd, params) in [("layout.copy", &layout), ("grip.stretch", &stretch)] {
+        s.execute(cmd, params).unwrap();
+        assert_eq!(s.doc().unwrap().groups.len(), 100_000, "the group fits in the last slot");
+        s.execute("u", &json!({})).unwrap();
+    }
+
+    s.execute("grip.stretch", &stretch).unwrap();
+    assert!(s.execute("layout.copy", &layout).is_err(), "a full drawing has no room for even one more group");
+    s.execute("grip.stretch", &json!({ "grips": [[hs[1].hex(), 1]], "delta": [5, 0], "copy": true })).unwrap();
+    assert_eq!(s.doc().unwrap().groups.len(), 100_000, "a copy that adds no group still works");
 }
 
 #[test]

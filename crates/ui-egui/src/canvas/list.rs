@@ -168,7 +168,8 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         // cancelling any background build that used the old font set.
         app.canvas.vp.invalidate();
     }
-    let Ok(st) = app.session.state() else { return };
+    // What the drawing area shows: LAYWALK's layers while it runs.
+    let (Ok(st), Ok(doc)) = (app.session.state(), app.session.shown_doc()) else { return };
     // Rebuild when the drawing changes, the zoom moves by more than 2x (tessellation band) or a
     // view leaves the area the list was built for.
     let band = |px: f64| px.max(1e-300).log2().floor() as i32;
@@ -188,7 +189,10 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         s.finish()
     };
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
-    let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, vp_view, split.is_some());
+    // LAYWALK puts another drawing on show while editing the stored one: the key sees that
+    // without treating a view-only copy of the same stored drawing as different content.
+    let shown_override = !std::sync::Arc::ptr_eq(&doc, &st.doc);
+    let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, vp_view, split.is_some(), shown_override);
     // What the frame wants embedded, whether or not a covering job keeps the old list: capture
     // must see the installed list is behind even while that job makes progress in the background.
     app.canvas.wanted_vp_view = (key.6, key.7);
@@ -205,7 +209,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             rebuild::Poll::Pending => {}
             rebuild::Poll::Done(built) => {
                 let (job_key, opts, embedded) = (job.key, job.opts.clone(), job.embedded_vps.clone());
-                let (window, of) = (opts.view, BuiltOf::of(st, opts));
+                let (window, of) = (opts.view, BuiltOf::of(st, &doc, opts));
                 app.canvas.job = None;
                 if !installed_current && app.canvas.list.is_some() && same_drawing(&job_key, &key) && job_key.7 == key.7 {
                     app.canvas.install(job_key, window, embedded, *built);
@@ -219,7 +223,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             }
         }
     }
-    take_in_edit(&mut app.canvas, st, &key);
+    take_in_edit(&mut app.canvas, st, &doc, &key);
     // A completed job may just have replaced the window: the installed build covers the
     // current view only as far as its own window says.
     let inside = app.canvas.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible));
@@ -268,6 +272,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         clip_frames: false,
         view_twist: 0.0,
         view_center: cadcraft_geom::Vec2::ZERO,
+        thin_text: None,
     };
     if view_only {
         let t = Tokens::get();
@@ -279,7 +284,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             weights: weights(&app.session, xf.scale),
             device: app.canvas.gpu_device.clone(),
         });
-        let req = rebuild::Request { doc: st.doc.clone(), space: st.space.clone(), target: rebuild::BuildTarget::Space, opts: opts.clone(), mesh };
+        let req = rebuild::Request { doc: doc.clone(), space: st.space.clone(), target: rebuild::BuildTarget::Space, opts: opts.clone(), mesh };
         if let Some(mut job) = rebuild::spawn(req, key, ctx) {
             job.embedded_vps = embedded_vps.clone();
             app.canvas.job = Some(job);
@@ -287,10 +292,10 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         }
     }
     let space = st.space.clone();
-    app.canvas.list = Some(cadcraft_render::build(&st.doc, &space, &opts));
+    app.canvas.list = Some(cadcraft_render::build(&doc, &space, &opts));
     app.canvas.key = key;
     app.canvas.window = opts.view;
-    app.canvas.built_of = BuiltOf::of(st, opts);
+    app.canvas.built_of = BuiltOf::of(st, &doc, opts);
     app.canvas.embedded_vps = embedded_vps;
     app.canvas.list_gen = app.canvas.list_gen.wrapping_add(1);
     app.canvas.build_ms = crate::now_ms() - t0;
@@ -298,7 +303,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
 
 /// What the display list of model space was built of (a layout's is always built whole).
 pub(super) struct BuiltOf {
-    /// The drawing as it was. An edit has left a copy of it for the undo anyway, sharing all it did
+    /// The drawing as it was shown ([`cadcraft_engine::Session::shown_doc`]). An edit has left a copy of it for the undo anyway, sharing all it did
     /// not change. It goes with the next list built.
     pub(super) doc: std::sync::Arc<cadcraft_doc::Drawing>,
     /// [`cadcraft_engine::DocState::regens`] then: a REGEN since asks for everything to be built.
@@ -309,17 +314,18 @@ pub(super) struct BuiltOf {
 impl BuiltOf {
     /// `None` in a layout: panning inside its viewport changes the drawing in place, which holding
     /// it here would make a copy each time.
-    fn of(st: &cadcraft_engine::DocState, opts: cadcraft_render::Options) -> Option<BuiltOf> {
-        (st.space == cadcraft_doc::Space::Model).then(|| BuiltOf { doc: st.doc.clone(), regens: st.regens, opts })
+    fn of(st: &cadcraft_engine::DocState, doc: &std::sync::Arc<cadcraft_doc::Drawing>, opts: cadcraft_render::Options) -> Option<BuiltOf> {
+        (st.space == cadcraft_doc::Space::Model).then(|| BuiltOf { doc: doc.clone(), regens: st.regens, opts })
     }
 }
 
-/// The drawing was edited since the list was built: build the objects that changed and put them in
+/// The drawing was edited since the list was built, or LAYWALK shows other layers of it (`doc` is
+/// what the drawing area shows): build the objects that changed and put them in
 /// the list, which is then the list of the drawing as it is now for the view it was built for.
 /// Nothing happens when the edit needs everything built ([`cadcraft_render::rebuild_changed`]).
-fn take_in_edit(c: &mut super::CanvasState, st: &cadcraft_engine::DocState, key: &ListKey) {
+fn take_in_edit(c: &mut super::CanvasState, st: &cadcraft_engine::DocState, doc: &std::sync::Arc<cadcraft_doc::Drawing>, key: &ListKey) {
     // The list as it was, but of the drawing as it is.
-    let to: ListKey = (key.0, key.1, c.key.2, c.key.3, key.4, key.5, key.6, key.7);
+    let to: ListKey = (key.0, key.1, c.key.2, c.key.3, key.4, key.5, key.6, key.7, key.8);
     let same_but_edited = (c.key.0, c.key.4, c.key.5, c.key.7) == (key.0, key.4, key.5, key.7) && c.key != to;
     let (true, Some(list), Some(built)) = (same_but_edited, &mut c.list, &mut c.built_of) else { return };
     if built.regens != st.regens {
@@ -327,11 +333,11 @@ fn take_in_edit(c: &mut super::CanvasState, st: &cadcraft_engine::DocState, key:
     }
     let t0 = crate::now_ms();
     let view_height = st.paper_view().height;
-    let updated = cadcraft_render::rebuild_changed(list, &built.doc, &st.doc, &st.space, &built.opts, view_height);
+    let updated = cadcraft_render::rebuild_changed(list, &built.doc, doc, &st.space, &built.opts, view_height);
     if updated == cadcraft_render::Updated::No {
         return;
     }
-    built.doc = st.doc.clone();
+    built.doc = doc.clone();
     c.key = to;
     // A build started before the edit is of the drawing as it was.
     c.job = None;
@@ -359,20 +365,21 @@ impl AnnoOthers {
     }
     pub(super) fn update(&mut self, session: &cadcraft_engine::Session, sel: &[Handle], scale: f64) -> &DisplayList {
         let tolerance = viewport_highlight_tolerance(scale);
-        let key = session.state().ok().map(|st| {
+        let doc = session.shown_doc().ok();
+        let key = session.state().ok().zip(doc.as_ref()).map(|(st, doc)| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             let on = session.settings.selectionannodisplay;
             // An unlocked viewport's zoom changes its scale without a new revision.
             let vp_scale = st.anno_view().map(f64::to_bits);
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), sel, on, st.mspace, vp_scale).hash(&mut h);
+            (st.uid, st.revision, std::sync::Arc::as_ptr(doc) as usize, tolerance.to_bits(), sel, on, st.mspace, vp_scale).hash(&mut h);
             h.finish()
         });
         if self.key != key {
             let others = session.selection_anno_others();
-            self.list = match session.state() {
-                Ok(st) if !others.is_empty() => {
-                    cadcraft_render::build_entities(&st.doc, others.iter(), &cadcraft_render::Options { tolerance, ..Default::default() })
+            self.list = match &doc {
+                Some(doc) if !others.is_empty() => {
+                    cadcraft_render::build_entities(doc, others.iter(), &cadcraft_render::Options { tolerance, ..Default::default() })
                 }
                 _ => DisplayList::default(),
             };

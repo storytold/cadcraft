@@ -86,15 +86,16 @@ const VP_SETTLE_MS: f64 = 150.0;
 const VP_ZOOM_EPS: f64 = 1e-9;
 
 /// The drawing content a viewport content list was built from: drawing uid and revision,
-/// viewport, tessellation band, lineweight and transparency display, and the font generation.
-/// The drawing's Arc pointer is not part of the key: view-only navigation can copy a shared
-/// drawing while keeping the same content and revision.
-pub(super) type ContentKey = (u64, u64, Handle, i32, bool, bool, u64);
+/// viewport, tessellation band, lineweight and transparency display, the font generation and
+/// whether a command shows other layers than the stored drawing (LAY WALK). The drawing's Arc
+/// pointer is not part of the key: view-only navigation can copy a shared drawing while keeping
+/// the same content and revision.
+pub(super) type ContentKey = (u64, u64, Handle, i32, bool, bool, u64, bool);
 
-/// Whether two content keys describe the same drawing, viewport, display options and font set,
-/// differing only in the tessellation band.
+/// Whether two content keys describe the same drawing, viewport, display options, font set and
+/// shown drawing, differing only in the tessellation band.
 fn same_content_except_band(a: ContentKey, b: ContentKey) -> bool {
-    (a.0, a.1, a.2, a.4, a.5, a.6) == (b.0, b.1, b.2, b.4, b.5, b.6)
+    (a.0, a.1, a.2, a.4, a.5, a.6, a.7) == (b.0, b.1, b.2, b.4, b.5, b.6, b.7)
 }
 
 /// The exact request a background viewport build is for: content, view, twist and paper area.
@@ -446,6 +447,7 @@ fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, plot_scale: f64, ar
         clip_frames: false,
         view_twist: 0.0,
         view_center: cadcraft_geom::Vec2::ZERO,
+        thin_text: None,
     }
 }
 
@@ -481,7 +483,7 @@ fn rebuild_vp_content_on_ui(c: &mut VpContent, build: &VpBuild, opts: &cadcraft_
 pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Context, bg: Rgb) -> Option<VpFrame> {
     let (lwdisplay, transparency) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
     let stencil = stencil_clip(app);
-    let prepared = app.session.state().ok().and_then(|st| {
+    let prepared = app.session.state().ok().zip(app.session.shown_doc().ok()).and_then(|(st, doc)| {
         let (h, vp, clip) = split_viewport(st, stencil)?;
         let half = Vec2::new(vp.width / 2.0, vp.height / 2.0);
         let rect = match &clip {
@@ -491,12 +493,13 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         let px = 1.0 / xf_paper.scale.max(1e-300);
         let band = px.max(1e-300).log2().floor() as i32;
         let font = super::list::font_generation();
-        let key: ContentKey = (st.uid, st.revision, h, band, lwdisplay, transparency, font);
+        let shown_override = !std::sync::Arc::ptr_eq(&doc, &st.doc);
+        let key: ContentKey = (st.uid, st.revision, h, band, lwdisplay, transparency, font, shown_override);
         // The viewport with half its larger side of margin all round: panning by up to that much
         // only moves the geometry.
         let area = rect.expand(rect.width().max(rect.height()) * 0.5);
-        let plot_scale = super::list::saved_scale(&st.doc, &st.space);
-        Some((st.doc.clone(), st.space.clone(), st.paper_view().height, plot_scale, h, vp, clip, band, key, rect, area))
+        let plot_scale = super::list::saved_scale(&doc, &st.space);
+        Some((doc, st.space.clone(), st.paper_view().height, plot_scale, h, vp, clip, band, key, rect, area))
     });
     let Some((doc, space, paper_height, plot_scale, h, vp, clip, band, key, rect, area)) = prepared else {
         // Not working in a viewport drawn apart: let the geometry go.
@@ -706,21 +709,23 @@ impl VpHighlight {
         self.key = None;
         self.list = DisplayList::default();
     }
-    pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, handles: &[Handle], scale: f64) {
+
+    /// The objects are drawn as `doc` has them: the drawing on show, which a running command may
+    /// put in place of the one being edited ([`cadcraft_engine::Session::shown_doc`]).
+    pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, doc: &std::sync::Arc<cadcraft_doc::Drawing>, handles: &[Handle], scale: f64) {
         let tolerance = viewport_highlight_tolerance(scale);
         // Entering another viewport changes what is drawn without changing the drawing.
         let frozen = st.viewport_frozen();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), handles, frozen, super::list::font_generation())
+            (st.uid, st.revision, std::sync::Arc::as_ptr(doc) as usize, tolerance.to_bits(), handles, frozen, super::list::font_generation())
                 .hash(&mut h);
             h.finish()
         };
         if self.key != Some(key) {
-            let ents = handles.iter().filter_map(|h| st.doc.model.get(*h)).filter(|e| !st.hidden_in_viewport(e)).map(|e| e.as_ref());
-            self.list =
-                cadcraft_render::build_entities_in_viewport(&st.doc, ents, &cadcraft_render::Options { tolerance, ..Default::default() }, frozen);
+            let ents = handles.iter().filter_map(|h| doc.model.get(*h)).filter(|e| !st.hidden_in_viewport(e)).map(|e| e.as_ref());
+            self.list = cadcraft_render::build_entities_in_viewport(doc, ents, &cadcraft_render::Options { tolerance, ..Default::default() }, frozen);
             self.key = Some(key);
             self.list_gen = self.list_gen.wrapping_add(1);
         }
@@ -793,7 +798,7 @@ mod tests {
 
     #[test]
     fn invalidating_drops_and_cancels_a_background_build() {
-        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7, false);
         let view = (Vec2::new(10.0, 20.0), 40.0);
         let area = Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0));
         let mut c = VpContent { key: Some(key), ..Default::default() };
@@ -827,9 +832,9 @@ mod tests {
 
     #[test]
     fn content_identity_sees_font_changes_and_ignores_the_band() {
-        let base: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
-        let band: ContentKey = (1, 2, Handle(3), 1, false, false, 7);
-        let font: ContentKey = (1, 2, Handle(3), 0, false, false, 8);
+        let base: ContentKey = (1, 2, Handle(3), 0, false, false, 7, false);
+        let band: ContentKey = (1, 2, Handle(3), 1, false, false, 7, false);
+        let font: ContentKey = (1, 2, Handle(3), 0, false, false, 8, false);
         assert!(same_content_except_band(base, band));
         assert!(!same_content_except_band(base, font));
     }
@@ -848,7 +853,7 @@ mod tests {
 
     #[test]
     fn a_finished_build_installs_with_its_own_view_area_and_band() {
-        let key = |band| -> ContentKey { (1, 2, Handle(3), band, false, false, 7) };
+        let key = |band| -> ContentKey { (1, 2, Handle(3), band, false, false, 7, false) };
         let built_key = key(0);
         let current_key = key(1);
         let built_view = (Vec2::new(10.0, 0.0), 40.0);
@@ -867,7 +872,7 @@ mod tests {
 
     #[test]
     fn a_pending_build_is_kept_while_its_area_covers_the_view_and_cancelled_outside_it() {
-        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7, false);
         let built_view = (Vec2::new(11.0, 0.0), 40.0);
         let area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
         let (job, _tx, cancel) = rebuild::Job::pending(job_key(key, built_view, 0.0, area), Default::default());
@@ -885,7 +890,7 @@ mod tests {
 
     #[test]
     fn a_pending_build_is_cancelled_once_the_installed_list_serves_the_view() {
-        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7, false);
         let installed_view = (Vec2::new(10.0, 0.0), 40.0);
         let installed_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
         let job_view = (Vec2::new(12.0, 0.0), 40.0);
@@ -904,7 +909,7 @@ mod tests {
 
     #[test]
     fn a_finished_build_outside_the_current_view_is_discarded() {
-        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7, false);
         let installed_view = (Vec2::new(10.0, 0.0), 40.0);
         let installed_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
         let far_view = (Vec2::new(-100.0, 0.0), 40.0);
@@ -924,7 +929,7 @@ mod tests {
 
     #[test]
     fn a_finished_build_does_not_replace_an_installed_list_that_serves_the_view() {
-        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7, false);
         let installed_view = (Vec2::new(10.0, 0.0), 40.0);
         let installed_area = Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0));
         let job_view = (Vec2::new(12.0, 0.0), 40.0);
@@ -947,7 +952,7 @@ mod tests {
     /// A finished background build carries its blank MTEXT pick targets into the installed filter.
     #[test]
     fn installing_a_background_build_keeps_blank_mtext_pick_targets() {
-        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7, false);
         let blank = Handle(9);
         let built = rebuild::Built { list: DisplayList::default(), pick_handles: vec![blank], build_ms: 1.0, mesh: None };
         let mut c = VpContent::default();
@@ -959,7 +964,7 @@ mod tests {
 
     #[test]
     fn installed_mesh_keeps_the_background_it_was_built_for() {
-        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7, false);
         let origin = Vec2::new(4.0, 5.0);
         let old_bg = Rgb(10, 20, 30);
         let new_bg = Rgb(40, 50, 60);
