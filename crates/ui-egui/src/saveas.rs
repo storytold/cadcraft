@@ -20,11 +20,13 @@ pub enum FileType {
     Svg,
     Png,
     Jpeg,
+    Jxl,
     Pdf,
 }
 
 impl FileType {
-    pub const ALL: [FileType; 7] = [FileType::Dxf, FileType::Dwg, FileType::Dwt, FileType::Svg, FileType::Png, FileType::Jpeg, FileType::Pdf];
+    pub const ALL: [FileType; 8] =
+        [FileType::Dxf, FileType::Dwg, FileType::Dwt, FileType::Svg, FileType::Png, FileType::Jpeg, FileType::Jxl, FileType::Pdf];
 
     /// The file extension, without the dot.
     pub fn ext(self) -> &'static str {
@@ -35,6 +37,7 @@ impl FileType {
             FileType::Svg => "svg",
             FileType::Png => "png",
             FileType::Jpeg => "jpg",
+            FileType::Jxl => "jxl",
             FileType::Pdf => "pdf",
         }
     }
@@ -48,6 +51,7 @@ impl FileType {
             FileType::Svg => "SVG",
             FileType::Png => "PNG",
             FileType::Jpeg => "JPEG",
+            FileType::Jxl => "JPEG XL",
             FileType::Pdf => "PDF",
         }
     }

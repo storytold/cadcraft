@@ -29,19 +29,20 @@ fn the_extension_picks_the_format() {
     let mut s = session();
     let dir = std::env::temp_dir().join(format!("cadcraft-plot-format-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let cases: [(&str, &[u8], &str); 6] = [
+    let cases: [(&str, &[u8], &str); 7] = [
         ("a.png", b"\x89PNG\r", "png"),
         ("b.svg", b"<svg ", "svg"),
         ("c.pdf", b"%PDF-", "pdf"),
         ("D.PNG", b"\x89PNG\r", "png"),
         ("e.jpg", b"\xff\xd8\xff\xe0\0", "jpg"),
         ("F.JPEG", b"\xff\xd8\xff\xe0\0", "jpg"),
+        ("g.jxl", b"\xff\x0a", "jxl"),
     ];
     for (name, head, format) in cases {
         let out = dir.join(name);
         let r = s.execute("plot", &json!({ "path": out.to_string_lossy(), "layout": "Model" })).unwrap();
         assert_eq!(r["format"], format, "{name}: the reply names the format");
-        assert_eq!(magic(&out), head, "{name}: the file holds that format");
+        assert!(magic(&out).starts_with(head), "{name}: the file holds that format");
     }
     // No path: PDF data as before. An extension that names no format is refused, like EXPORT.
     assert_eq!(s.execute("plot", &json!({ "layout": "Model" })).unwrap()["format"], "pdf");

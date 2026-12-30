@@ -1,4 +1,4 @@
-//! CPU rasteriser: draws a display list with tiny-skia (PNG and JPEG export, plot preview, tests).
+//! CPU rasteriser: draws a display list with tiny-skia (PNG, JPEG and JPEG XL export, plot preview, tests).
 
 use cadcraft_color::Rgb;
 use cadcraft_geom::{Bounds2, Vec2};
@@ -417,21 +417,22 @@ pub fn write_rgba_png(mut output: impl std::io::Write, width: u32, height: u32, 
     encoder.finish().ok()
 }
 
+/// Premultiplied pixels as straight RGBA bytes.
+fn straight_rgba(pixels: &[tiny_skia::PremultipliedColorU8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(pixels.len() * 4);
+    for p in pixels {
+        let c = p.demultiply();
+        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    rgba
+}
+
 /// Encode a premultiplied pixmap as PNG without a second full-frame copy.
 pub fn encode_png(pixmap: &Pixmap) -> Option<Vec<u8>> {
     use craft_image_codecs::{ChannelLayout, EncodeOptions, Image, PngRows};
     let width = usize::try_from(pixmap.width()).ok()?.max(1);
     let mut rows = pixmap.pixels().chunks_exact(width);
-    let make_row = |row: &[tiny_skia::PremultipliedColorU8]| {
-        let rgba = row
-            .iter()
-            .flat_map(|p| {
-                let c = p.demultiply();
-                [c.red(), c.green(), c.blue(), c.alpha()]
-            })
-            .collect();
-        Image::from_u8(pixmap.width(), 1, ChannelLayout::Rgba, rgba).ok()
-    };
+    let make_row = |row| Image::from_u8(pixmap.width(), 1, ChannelLayout::Rgba, straight_rgba(row)).ok();
     let first = make_row(rows.next()?)?;
     let mut out = Vec::new();
     let mut encoder = PngRows::new(&mut out, &first, pixmap.height(), &EncodeOptions::default()).ok()?;
@@ -456,6 +457,19 @@ pub fn encode_jpeg(pixmap: &Pixmap, dpi: Option<f64>) -> Option<Vec<u8>> {
 /// Render and encode as JPEG.
 pub fn render_jpeg(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Vec<u8>> {
     encode_jpeg(&render(list, view, o)?, None)
+}
+
+/// Encode a premultiplied pixmap as lossless JPEG XL: the pixels [`encode_png`] stores. The file
+/// records no resolution, and a side of less than two pixels can't be encoded.
+pub fn encode_jxl(pixmap: &Pixmap) -> Option<Vec<u8>> {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let img = Image::from_u8(pixmap.width(), pixmap.height(), ChannelLayout::Rgba, straight_rgba(pixmap.pixels())).ok()?;
+    craft_image_codecs::encode(&img, Format::Jxl, &EncodeOptions::default()).ok()
+}
+
+/// Render and encode as JPEG XL.
+pub fn render_jxl(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Vec<u8>> {
+    encode_jxl(&render(list, view, o)?)
 }
 
 /// Render and encode as PNG.
