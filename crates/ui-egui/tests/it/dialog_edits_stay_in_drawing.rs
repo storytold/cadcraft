@@ -5,7 +5,10 @@ use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
 use egui::{Key, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::{Value, json};
 
 /// Two drawings that both ran `setup`, the second in front with the `dialog` window open.
@@ -143,4 +146,39 @@ fn a_new_or_renamed_plot_style_table_stays_out_of_the_other_drawing() {
             assert_eq!(tables(&h, 1) != before[1], !switch, "{button} works in its own drawing");
         }
     }
+}
+
+/// A True Color choice left unapplied in one drawing's plot style stays with it: in the other drawing, the style of
+/// the same name in a table of the same name starts from its own colour (#5474).
+#[test]
+fn an_unapplied_true_color_stays_out_of_the_other_drawing() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
+    let table = [
+        ("stylesmanager", json!({ "action": "new", "name": "T.ctb", "kind": "colorDependent", "where": "drawing" })),
+        ("pagesetup", json!({ "layout": "Model", "plotStyleTable": "T.ctb" })),
+    ];
+    let color = |h: &Harness<'_, CadApp>, i: usize| {
+        let table = h.state().session.docs[i].doc.plot_style_tables.iter().find(|t| t.name == "T.ctb").cloned();
+        table.and_then(|t| t.styles.iter().find(|s| s.name == "Color_1").and_then(|s| s.color))
+    };
+    let open_true_color = |h: &mut Harness<'_, CadApp>| {
+        h.get_by_label("Object Color Color_1").click();
+        h.run_steps(2);
+        h.get_by_label("True Color").click();
+        h.run_steps(2);
+    };
+    let mut h = harness("stylesmanager", &table);
+    open_true_color(&mut h);
+    let typed = 12.0;
+    h.get_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_none()).expect("the red field").set_value_accesskit(typed);
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    other_drawing(&mut h);
+    open_true_color(&mut h);
+    h.get_by_label("Apply true color").click();
+    h.run_steps(3);
+    let applied = color(&h, 0).expect("Apply gave the style a colour");
+    assert_ne!(f64::from(applied.0), typed, "Apply used the red typed in the other drawing");
+    assert_eq!(color(&h, 1), None, "the drawing the red was typed in kept its style");
 }

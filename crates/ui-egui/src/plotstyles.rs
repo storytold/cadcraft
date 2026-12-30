@@ -669,9 +669,12 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
         };
         let named = !table.is_color_dependent();
         // The same editor in the dialog and in the dock: it also lists the exact colours the
-        // drawing uses that the table has no entry for yet.
+        // drawing uses that the table has no entry for yet. Its widgets, and what is picked in them
+        // but not yet applied, belong to this drawing and this table's place: two drawings, or a
+        // drawing and the folder, can have tables and styles of the same names.
         if let Ok(doc) = app.session.state() {
-            edits = grid::show(ui, table, &linetypes, d, (doc.uid, doc.revision), shown_place, grid_height);
+            let key = (doc.uid, doc.revision);
+            edits = ui.push_id((drawing, shown_place), |ui| grid::show(ui, table, &linetypes, d, key, shown_place, grid_height)).inner;
         }
         if named {
             ui.separator();
