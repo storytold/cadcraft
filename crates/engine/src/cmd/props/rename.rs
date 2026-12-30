@@ -149,7 +149,7 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     }
     let d = s.doc_mut()?;
     // While the xref still goes by its old name.
-    let notes = if is_xref { xref::rename::symbols(d, key, &to) } else { Vec::new() };
+    let notes = if is_xref { xref::rename::symbols(d, &before, key, &to) } else { Vec::new() };
     let mut b = d.blocks.remove(key).ok_or_else(|| bad("rename", "no such block"))?;
     // Foreign records share a case-insensitive key. Keep it if a definition still uses it.
     if d.block(key).is_none() {

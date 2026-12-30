@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::{Foreign, ForeignKey};
-use cadcraft_doc::{Attrib, DimStyle, Drawing, Entity, EntityKind};
+use cadcraft_doc::{Attrib, DimStyle, Drawing, Entity, EntityKind, NamedList, RawTag, TableStyle};
 use serde_json::{Map, Value};
 
 use super::bind::{TABLES, names};
@@ -87,7 +87,7 @@ pub(crate) fn refusal(d: &Drawing, from: &str, to: &str) -> Option<String> {
 
 /// Give the dependent symbols of xref `from`, and everything that names one, the prefix `to|`.
 /// Called while the xref still goes by `from`. Returns the messages to show.
-pub(crate) fn symbols(d: &mut Drawing, from: &str, to: &str) -> Vec<String> {
+pub(crate) fn symbols(d: &mut Drawing, before: &Drawing, from: &str, to: &str) -> Vec<String> {
     // Symbols shared with an xref named alike that shows them stay with that one.
     if shown_alike(d, from).is_some() {
         return Vec::new();
@@ -95,7 +95,7 @@ pub(crate) fn symbols(d: &mut Drawing, from: &str, to: &str) -> Vec<String> {
     let moved = Moved::new(from, to);
     let notes = layers(d, &moved);
     tables(d, &moved);
-    blocks(d, &moved);
+    blocks(d, &before.table_styles, &moved);
     for var in HEADER_VARS.into_iter().chain(DIM_LINETYPE_VARS) {
         if let Some(new) = moved.name(&d.header.str(var, "")) {
             d.header.set_str(var, &new);
@@ -149,14 +149,19 @@ fn tables(d: &mut Drawing, moved: &Moved) {
         moved.set(&mut t.text_style);
     }
     for t in d.table_styles.iter_mut() {
-        moved.set(&mut t.name);
-        t.cell_styles.iter_mut().for_each(|c| moved.set(&mut c.text_style));
+        table_style(t, moved);
     }
     d.mline_styles.iter_mut().flat_map(|t| t.elements.iter_mut()).for_each(|e| moved.set(&mut e.linetype));
 }
 
+/// Rename a table style and the text styles it uses, both in the table and in retained snapshots.
+fn table_style(t: &mut TableStyle, moved: &Moved) {
+    moved.set(&mut t.name);
+    t.cell_styles.iter_mut().for_each(|c| moved.set(&mut c.text_style));
+}
+
 /// The dependent blocks themselves, and the objects and arrays of the whole drawing.
-fn blocks(d: &mut Drawing, moved: &Moved) {
+fn blocks(d: &mut Drawing, old_styles: &NamedList<TableStyle>, moved: &Moved) {
     let dependent: Vec<String> = names(d, Sym::Block).into_iter().filter(|n| has_prefix(n, &moved.prefix)).collect();
     let taken: Vec<_> = dependent.into_iter().filter_map(|old| Some((d.blocks.remove(&old)?, old))).collect();
     for (mut b, old) in taken {
@@ -168,7 +173,9 @@ fn blocks(d: &mut Drawing, moved: &Moved) {
     // Only the objects that name one are changed.
     let take = |e: &Entity| {
         let mut new = e.clone();
-        repoint(&mut new, moved).then_some(new)
+        let changed = repoint(&mut new, moved);
+        let kept_changed = repoint_kept_table(e, &mut new, old_styles, &d.table_styles, moved);
+        (changed || kept_changed).then_some(new)
     };
     let put = |e: &mut Entity, new: Entity| *e = new;
     d.model.modify_each(take, put);
@@ -191,6 +198,51 @@ fn blocks(d: &mut Drawing, moved: &Moved) {
     }
 }
 
+/// A table whose only changes are symbol names can still use the display block and raw groups
+/// it was read with. Check validity against the drawing's style table before moving the names.
+fn repoint_kept_table(old: &Entity, new: &mut Entity, old_styles: &NamedList<TableStyle>, new_styles: &NamedList<TableStyle>, moved: &Moved) -> bool {
+    let (EntityKind::Table(before), EntityKind::Table(after)) = (&old.kind, &mut new.kind) else { return false };
+    let Some(snapshot) = &mut after.kept else { return false };
+    let Some(kept) = before.kept_for(&old.common.layer, old_styles.by_name(&before.style)) else {
+        // A preexisting mismatch can disappear, for example if the new layer name coincides
+        // with the layer the table was read on. Do not make the stale snapshot eligible for save.
+        if after.kept_for(&new.common.layer, new_styles.by_name(&after.style)).is_some() {
+            after.kept = None;
+            return true;
+        }
+        return false;
+    };
+    let mut style = kept.style.clone();
+    if let Some(t) = &mut style {
+        table_style(t, moved);
+    }
+    let display: Vec<_> = kept
+        .block
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let mut new = e.clone();
+            repoint(&mut new, moved).then_some((i, new))
+        })
+        .collect();
+    if kept.layer == new.common.layer && kept.model.style == after.style && style == kept.style && display.is_empty() {
+        return false;
+    }
+    let snapshot = Arc::make_mut(snapshot);
+    snapshot.layer.clone_from(&new.common.layer);
+    snapshot.model.style.clone_from(&after.style);
+    snapshot.style = style;
+    for (i, e) in display {
+        snapshot.block[i] = e;
+    }
+    true
+}
+
+/// DXF xdata group 1003 names a layer. Group 1000 strings have their own meaning to the app.
+fn xdata_layers(tags: &mut [RawTag]) -> impl Iterator<Item = &mut String> {
+    tags.iter_mut().filter(|t| t.code == 1003).map(|t| &mut t.value)
+}
+
 /// Point what object `e` names at the new names. Returns whether it named any.
 fn repoint(e: &mut Entity, moved: &Moved) -> bool {
     let changed = Cell::new(false);
@@ -199,13 +251,17 @@ fn repoint(e: &mut Entity, moved: &Moved) -> bool {
         changed.set(changed.get() || new.is_some());
         new
     };
-    rename_refs(e, &|_, n| to(n));
     // What `rename_refs` leaves as it is, which a host object can name too.
     let set = |name: &mut String| {
         if let Some(new) = to(name) {
             *name = new;
         }
     };
+    let refs = |e: &mut Entity| {
+        rename_refs(e, &|_, n| to(n));
+        xdata_layers(&mut e.common.xdata).for_each(set);
+    };
+    refs(e);
     let multiline = |a: &mut Attrib| {
         if let Some(m) = &mut a.multiline {
             set(&mut m.mtext.style);
@@ -231,26 +287,35 @@ fn repoint(e: &mut Entity, moved: &Moved) -> bool {
             if let Some(new) = u.dimension_block().and_then(to) {
                 u.set_dimension_block(&new);
             }
-            u.graphics.iter_mut().for_each(|g| rename_refs(g, &|_, n| to(n)));
+            u.graphics.iter_mut().for_each(refs);
         }
         _ => {}
     }
     changed.get()
 }
 
-/// What the host's file keeps for the dependent symbols (xdata, extension dictionaries, reactors)
-/// goes by their new names, all in one pass.
+/// The host's kept record data follows the renamed symbols. Xdata on any kept record may also
+/// name a layer that moved.
 fn kept(d: &mut Drawing, moved: &Moved) {
     let role = |(kind, name): &ForeignKey| {
         let new = moved.name(name).filter(|_| KEPT.contains(&kind.as_str()))?;
         Some((kind.clone(), new.to_ascii_uppercase()))
     };
     let foreign: &Foreign = &d.foreign;
-    if !foreign.records.keys().chain(foreign.targets.values()).any(|k| role(k).is_some()) {
+    let xdata_moves = |t: &RawTag| t.code == 1003 && has_prefix(&t.value, &moved.prefix);
+    if !foreign.records.keys().chain(foreign.targets.values()).any(|k| role(k).is_some())
+        && !foreign.records.values().flat_map(|x| &x.xdata).any(xdata_moves)
+    {
         return;
     }
     let kept = Arc::make_mut(&mut d.foreign);
-    kept.records = std::mem::take(&mut kept.records).into_iter().map(|(k, extra)| (role(&k).unwrap_or(k), extra)).collect();
+    kept.records = std::mem::take(&mut kept.records)
+        .into_iter()
+        .map(|(k, mut extra)| {
+            xdata_layers(&mut extra.xdata).for_each(|name| moved.set(name));
+            (role(&k).unwrap_or(k), extra)
+        })
+        .collect();
     for target in kept.targets.values_mut() {
         if let Some(renamed) = role(target) {
             *target = renamed;

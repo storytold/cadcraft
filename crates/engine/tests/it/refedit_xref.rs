@@ -1335,6 +1335,141 @@ fn renaming_an_xref_renames_its_symbols() {
     assert!(s.doc().unwrap().layers.iter().all(|l| !l.name.contains('|')));
 }
 
+#[test]
+fn renaming_an_xref_preserves_kept_table_data() {
+    use cadcraft_engine::doc::{CellStyle, KeptTable, MText, RawTag, Table, TableCell, TableStyle, TextStyle};
+
+    let (mut s, _, _, _) = attached("rename-xref-kept-table");
+    let d = s.doc_mut().unwrap();
+    d.text_styles.push(TextStyle { name: "site|Notes".into(), ..TextStyle::default() });
+    let style = TableStyle {
+        name: "Schedule".into(),
+        cell_styles: vec![CellStyle { text_style: "site|Notes".into(), ..CellStyle::default() }],
+        ..TableStyle::default()
+    };
+    d.table_styles.push(style.clone());
+    let model = Table {
+        col_widths: vec![4.0],
+        row_heights: vec![2.0],
+        cells: vec![vec![TableCell { text: "Schedule".into(), ..Default::default() }]],
+        style: style.name.clone(),
+        ..Table::default()
+    };
+    let mut display = Entity::new(
+        Handle(0),
+        EntityKind::MText(MText {
+            insert: Vec3::ZERO,
+            height: 1.0,
+            width: 3.0,
+            attach: 4,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "Schedule".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        }),
+    );
+    display.common.layer = "site|Walls".into();
+    let kept = KeptTable {
+        layer: "site|Walls".into(),
+        model: model.clone(),
+        style: Some(style),
+        block: vec![display],
+        groups: [(90, "22"), (91, "1"), (92, "1"), (170, "4"), (301, "CELL_VALUE")]
+            .into_iter()
+            .map(|(code, value)| RawTag { code, value: value.into() })
+            .collect(),
+        modern: true,
+        rows_in_xdict: false,
+    };
+    let standard = d.table_styles.by_name("Standard").unwrap().clone();
+    let mut add = |kept: KeptTable, layer: &str| {
+        let h = d.new_handle();
+        let mut table = kept.model.clone();
+        table.kept = Some(Arc::new(kept));
+        let mut e = Entity::new(h, EntityKind::Table(table));
+        e.common.layer = layer.into();
+        d.model.push(e);
+        h
+    };
+    let intact = add(kept.clone(), "site|Walls");
+    let kept = KeptTable { model: Table { style: standard.name.clone(), ..model }, style: Some(standard), ..kept };
+    let display_only = add(KeptTable { layer: "0".into(), ..kept.clone() }, "0");
+    // The table had been moved away from this layer since it was read. Renaming its current
+    // layer to the saved name must not let it use that display block again.
+    let stale = add(KeptTable { layer: "Plot|Walls".into(), ..kept }, "site|Walls");
+    let assert_alignments = |d: &Drawing| {
+        let bytes = cadcraft_io::write(d, "host.dxf").unwrap();
+        let tags = craft_dxf::parse_ascii(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let tables = craft_dxf::records(&tags);
+        let alignments: Vec<_> = tables
+            .iter()
+            .filter(|(kind, _)| *kind == "ACAD_TABLE")
+            .flat_map(|(_, tags)| tags.iter().filter(|g| g.code == 170).map(|g| g.str()))
+            .collect();
+        assert_eq!(alignments, ["4", "4"], "the valid tables keep their original alignment");
+    };
+    assert_alignments(d);
+
+    s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" })).unwrap();
+    let d = s.doc().unwrap();
+    for (h, eligible) in [(intact, true), (display_only, true), (stale, false)] {
+        let e = d.entity(h).unwrap();
+        let EntityKind::Table(t) = &e.kind else { panic!("expected a table") };
+        let kept = t.kept_for(&e.common.layer, d.table_styles.by_name(&t.style));
+        assert_eq!(kept.is_some(), eligible);
+        if let Some(k) = kept {
+            if h == intact {
+                assert_eq!(k.style.as_ref().unwrap().cell_styles[0].text_style, "Plot|Notes");
+            }
+            assert_eq!(k.block[0].common.layer, "Plot|Walls");
+            assert!(matches!(&k.block[0].kind, EntityKind::MText(m) if m.width == 3.0));
+        }
+    }
+    assert_alignments(d);
+}
+
+#[test]
+fn renaming_an_xref_updates_layer_names_in_xdata() {
+    use cadcraft_engine::doc::{RawTag, foreign::ForeignExtra};
+
+    let (mut s, _, _, _) = attached("rename-xref-xdata");
+    let h = hx(s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap());
+    let groups = json!([[1003, "site|Walls"], [1000, "site|Walls"], [1003, "0"]]);
+    s.execute("properties.set", &json!({ "handles": [h], "xdata": { "APP": groups } })).unwrap();
+    let d = s.doc_mut().unwrap();
+    let mut block = Block::new("Host");
+    let mut line = d.entity(Handle::parse_hex(&h).unwrap()).unwrap().as_ref().clone();
+    line.handle = d.new_handle();
+    block.entities.push(line);
+    d.blocks.insert("Host".into(), Arc::new(block));
+    let key = ("LAYER".to_string(), "0".to_string());
+    Arc::make_mut(&mut d.foreign).records.insert(
+        key.clone(),
+        ForeignExtra {
+            xdata: [(1001, "APP"), (1003, "site|Walls"), (1000, "site|Walls"), (1003, "0")]
+                .into_iter()
+                .map(|(code, value)| RawTag { code, value: value.into() })
+                .collect(),
+            ..ForeignExtra::default()
+        },
+    );
+
+    s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" })).unwrap();
+    let d = s.doc().unwrap();
+    let line = d.entity(Handle::parse_hex(&h).unwrap()).unwrap();
+    assert_eq!(line.common.layer, "0");
+    let check = |xdata: &[RawTag]| {
+        let groups: Vec<_> = xdata.iter().map(|g| (g.code, g.value.as_str())).collect();
+        assert_eq!(groups, [(1001, "APP"), (1003, "Plot|Walls"), (1000, "site|Walls"), (1003, "0")]);
+    };
+    check(&line.common.xdata);
+    check(&d.block("Host").unwrap().entities.iter().next().unwrap().common.xdata);
+    check(&d.foreign.records[&key].xdata);
+}
+
 /// An xref is not renamed during any REFEDIT, which keeps objects under the old names, nor when one
 /// of its symbols' new names is taken. A refused rename changes nothing.
 #[test]
