@@ -54,10 +54,10 @@ fn a_dwg_keeps_the_first_255_dash_elements_of_a_longer_linetype() {
 /// One note counts the linetypes a DWG cuts; linetypes that fit get none.
 #[test]
 fn one_note_counts_the_linetypes_a_dwg_cuts() {
-    assert_eq!(dwg_notes(&drawing(&[("FULL", MAX), ("SHORT", 4)])), Vec::<String>::new());
-    let one = dwg_notes(&drawing(&[("FULL", MAX), ("OVER", MAX + 1)]));
+    assert_eq!(dwg_notes(&drawing(&[("FULL", MAX), ("SHORT", 4)]), Version::R2018), Vec::<String>::new());
+    let one = dwg_notes(&drawing(&[("FULL", MAX), ("OVER", MAX + 1)]), Version::R2018);
     assert!(matches!(one.as_slice(), [note] if note.contains("1 linetype ") && note.contains(&MAX.to_string())), "{one:?}");
-    let two = dwg_notes(&drawing(&[("OVER", MAX + 1), ("FULL", MAX), ("LONG", 300)]));
+    let two = dwg_notes(&drawing(&[("OVER", MAX + 1), ("FULL", MAX), ("LONG", 300)]), Version::R2018);
     assert!(matches!(two.as_slice(), [note] if note.contains("2 linetypes")), "{two:?}");
 }
 
@@ -65,7 +65,7 @@ fn one_note_counts_the_linetypes_a_dwg_cuts() {
 #[test]
 fn an_xref_linetype_the_file_leaves_out_is_not_counted() {
     let mut d = drawing(&[("SITE|LONG", 300)]);
-    assert_eq!(dwg_notes(&d), Vec::<String>::new());
+    assert_eq!(dwg_notes(&d, Version::R2018), Vec::<String>::new());
     d.layers.push(Layer { linetype: "SITE|LONG".into(), ..Layer::new("SITE|WALLS") });
-    assert!(matches!(dwg_notes(&d).as_slice(), [note] if note.contains("1 linetype ")), "{:?}", dwg_notes(&d));
+    assert!(matches!(dwg_notes(&d, Version::R2018).as_slice(), [note] if note.contains("1 linetype ")), "{:?}", dwg_notes(&d, Version::R2018));
 }

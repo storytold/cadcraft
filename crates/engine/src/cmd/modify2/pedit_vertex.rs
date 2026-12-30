@@ -60,6 +60,7 @@ pub(super) fn break_poly(s: &mut Session, h: Handle, pl: &LwPolyline, i: usize, 
     for p in it {
         out.push(push_entity(s, &space, e.common.clone(), EntityKind::LwPolyline(p))?);
     }
+    crate::assoc::follow_arcs(s.doc_mut()?, pl, &out);
     Ok(out)
 }
 
@@ -97,7 +98,10 @@ impl PeditM {
                 self.snapshot(s);
                 match break_poly(s, h, &pl, self.vertex, self.mark2) {
                     // Undoing the break erases the piece split off again.
-                    Ok(hs) => self.split_off.push((self.history.len(), hs.into_iter().skip(1).collect())),
+                    Ok(hs) => {
+                        self.split_off.push((self.history.len(), hs.into_iter().skip(1).collect()));
+                        self.step_made(s);
+                    }
                     Err(e) => {
                         self.history.pop();
                         return Err(e);

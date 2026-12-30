@@ -74,12 +74,8 @@ fn frame(data: &str) -> Unknown {
 }
 
 fn open(u: Unknown) -> (Session, TempDir) {
-    use cadcraft_engine::cmd::file::{IoHooks, set_image_decoder, set_io};
-    set_io(IoHooks {
-        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
-        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    use cadcraft_engine::cmd::file::set_image_decoder;
+    crate::refedit_xref::hooks();
     set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     let mut d = Drawing::new_imperial();
     d.add(&Space::Model, Common::default(), EntityKind::Unknown(u)).unwrap();
@@ -287,6 +283,7 @@ fn open_with_layout(tilemode: i32, sheet: Option<(cadcraft_engine::geom::Vec2, f
     use cadcraft_engine::cmd::file::{IoHooks, set_image_decoder, set_io};
     use cadcraft_engine::doc::{Layout, Line, Viewport};
     use cadcraft_engine::geom::Vec3;
+    crate::refedit_xref::hooks();
     set_io(IoHooks {
         read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
