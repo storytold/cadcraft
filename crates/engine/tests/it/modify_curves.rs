@@ -662,6 +662,93 @@ fn round_spline() -> Spline {
     }
 }
 
+/// A line that touches a closed spline a hair beside the place where it closes meets it once: there
+/// are not two cuts there with a piece too short to see between them.
+#[test]
+fn trim_takes_a_touch_beside_the_start_of_a_closed_spline_for_one() {
+    let mut s = Session::new();
+    s.add_entity(edge(&[(5.000001000001, -10.0), (4.999999000001, 10.0)], 0.0)).unwrap();
+    let sp = s.add_entity(EntityKind::Spline(round_spline())).unwrap().hex();
+    let e = s.execute("trim", &json!({ "handle": sp, "pick": [-5, 0] })).unwrap_err().to_string();
+    assert!(e.contains("two or more points"), "{e}");
+    assert_eq!(spline(&s, &sp), round_spline());
+}
+
+/// The ends of the only spline left by TRIM of `curve` at `pick` are `a` and `b`, in some order.
+fn assert_cut_between(curve: &Spline, edges: &[EntityKind], pick: Vec2, (a, b): (Vec2, Vec2), case: &str) {
+    let mut s = Session::new();
+    for e in edges {
+        s.add_entity(e.clone()).unwrap();
+    }
+    let sp = s.add_entity(EntityKind::Spline(curve.clone())).unwrap().hex();
+    s.execute("trim", &json!({ "handle": sp, "pick": [pick.x, pick.y] })).unwrap_or_else(|e| panic!("{case}: {e}"));
+    let ends = spline_ends_turned(&s, 0.0);
+    let near = |p: Vec2, q: Vec2| p.dist(q) < 1e-6;
+    let same = matches!(ends.as_slice(), [p, q] if (near(*p, a) && near(*q, b)) || (near(*p, b) && near(*q, a)));
+    assert!(same, "{case}: {ends:?} for {a:?} and {b:?}");
+}
+
+/// A closed spline with periodic knots can end a last digit away from its start. An edge along it
+/// from that place still cuts it at both of its ends.
+#[test]
+fn trim_cuts_a_periodic_spline_at_an_edge_that_starts_where_it_closes() {
+    let way = Vec2::X.rotate(0.31);
+    let side = |n: i32, f: &dyn Fn(f64) -> (f64, f64)| (0..n).map(|i| f(f64::from(i) * 10.0)).collect::<Vec<_>>();
+    let around = [side(4, &|t| (40.0 + t, 0.0)), side(4, &|t| (80.0, t)), side(8, &|t| (80.0 - t, 40.0)), side(4, &|t| (0.0, 40.0 - t))];
+    let mut control: Vec<Vec2> = around.concat().into_iter().chain(side(4, &|t| (t, 0.0))).map(|(x, y)| Vec2::new(x, y)).collect();
+    control = control.into_iter().map(|p| Vec2::new(1234.5, 678.9) + p.rotate(0.31)).collect();
+    let spans = control.len();
+    control.extend_from_within(..3);
+    let knots = (0..control.len() + 4).map(|i| (i as f64 - 3.0) / spans as f64).collect();
+    let curve = Spline { knots, closed: true, ..Spline::from_control(control, 3) };
+    // Also with the start at the origin, where the coordinates say nothing of the rounding.
+    let start = curve.eval(curve.domain().0);
+    let moved = Spline { control: curve.control.iter().map(|p| *p - start).collect(), ..curve.clone() };
+    for curve in [curve, moved] {
+        let start = curve.eval(curve.domain().0);
+        for along in [20.0, -20.0] {
+            let end = start + way * along;
+            for points in [[start, end], [end, start]] {
+                let line = edge(&points.map(|p| (p.x, p.y)), 0.0);
+                assert_cut_between(&curve, &[line], start + way * (along / 2.0), (start, end), &format!("{along}, {points:?}"));
+            }
+        }
+    }
+}
+
+/// A cut far along the curve from where it closes stays a cut of its own, however short the knot
+/// span between them: at the end of a side on the edge, and where an S crosses the edge again.
+#[test]
+fn trim_keeps_a_cut_away_from_the_start_on_a_very_short_knot_span() {
+    let at = |points: &[(f64, f64)]| points.iter().map(|(x, y)| Vec2::new(*x, *y)).collect::<Vec<_>>();
+    let line = [edge(&[(-5.0, 0.0), (15.0, 0.0)], 0.0)];
+    let square = at(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)]);
+    let side = Spline { knots: vec![0.0, 0.0, 0.001, 0.4, 0.7, 1.0, 1.0], closed: true, ..Spline::from_control(square, 1) };
+    assert_cut_between(&side, &line, Vec2::new(5.0, 0.0), (Vec2::ZERO, Vec2::new(10.0, 0.0)), "side");
+    let mut control = at(&[(0.0, 0.0), (10.0 / 3.0, 6.0), (20.0 / 3.0, -6.0), (10.0, 0.0)]);
+    for (from, to) in [((10.0, 0.0), (10.0, 10.0)), ((10.0, 10.0), (0.0, 10.0)), ((0.0, 10.0), (0.0, 0.0))] {
+        let (from, to) = (Vec2::new(from.0, from.1), Vec2::new(to.0, to.1));
+        control.extend([from + (to - from) * (1.0 / 3.0), from + (to - from) * (2.0 / 3.0), to]);
+    }
+    let knots = [(0.0, 4), (0.001, 3), (0.4, 3), (0.7, 3), (1.0, 4)].iter().flat_map(|(k, n)| vec![*k; *n]).collect();
+    let bend = Spline { knots, closed: true, ..Spline::from_control(control, 3) };
+    assert_cut_between(&bend, &line, Vec2::new(7.5, -1.6875), (Vec2::new(5.0, 0.0), Vec2::new(10.0, 0.0)), "S");
+}
+
+/// Two arcs end to end are one edge at large coordinates too, where a small arc's ends are rounded.
+#[test]
+fn trim_takes_two_small_arcs_end_to_end_for_one_edge_far_from_the_origin() {
+    let center = Vec2::new(350_012.345, 6_700_045.678);
+    let r = 0.05;
+    let on = |rad: f64| center + Vec2::X.rotate(rad) * r;
+    let curve = Spline { control: round_spline().control.iter().map(|p| center + *p * (r / 5.0)).collect(), ..round_spline() };
+    let arc = |start: f64, end: f64| EntityKind::Arc(cadcraft_doc::Arc { center: center.to3(0.0), radius: r, start, end });
+    for i in 0..8 {
+        let (from, mid, to) = (0.4, 0.9 + 0.23 * f64::from(i), 4.5);
+        assert_cut_between(&curve, &[arc(from, mid), arc(mid, to)], on(3.0), (on(from), on(to)), &format!("meeting at {mid}"));
+    }
+}
+
 /// The same along a circle, also over the place where a closed spline starts, and where that place
 /// is an end of the edge.
 #[test]

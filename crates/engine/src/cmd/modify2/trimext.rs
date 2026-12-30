@@ -99,7 +99,11 @@ fn at_both_ends(a: &Cut, b: &Cut) -> bool {
 /// ends of its domain. Also whether the whole spline runs along one of the segments.
 fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline, cut: &[Segment]) -> (Vec<Cut>, bool) {
     let (lo, hi) = sp.domain();
-    let eval = |t: f64| curve.eval(t);
+    // A closed spline can end a last digit away from its start, which would hide a side change there.
+    let start = curve.eval(lo);
+    let spread = sp.control.iter().fold(0.0_f64, |m, p| m.max(p.dist(start)));
+    let joins = sp.closed && start.dist(curve.eval(hi)) <= touch_tol(spread, start);
+    let eval = |t: f64| if joins && t >= hi { start } else { curve.eval(t) };
     let step = 1e-7 * (hi - lo);
     let n = 512;
     let mut ts: Vec<f64> = (0..=n).map(|i| lo + (hi - lo) * i as f64 / n as f64).collect();
@@ -121,6 +125,8 @@ fn spline_hits(sp: &cadcraft_geom::Spline, curve: &cadcraft_geom::PreparedSpline
         // only touch its end.
         along |= whole && pts.iter().zip(pts.iter().skip(1)).any(|(p, q)| p.dist(*q) > 1e-9 * size && on_segment(c, *p) && on_segment(c, *q));
         if sp.closed && !whole && cut_at_seam(&rests) && on_segment(c, eval(lo)) {
+            // The same contact can have been found just beside that point: a touch at a very flat angle.
+            found.retain(|t| !touches_from_seam(&eval, *t, (lo, hi), size, c));
             found.extend([lo, hi]);
         }
         // Compared with the crossings only: the two ends of an arc that almost closes are close, too.
@@ -222,10 +228,10 @@ fn edge_ends(eval: &dyn Fn(f64) -> Vec2, ts: &[f64], rests: &[Rest], size: f64, 
 }
 
 /// Whether the edge `next` runs on from one end of `c` (its second with `end`) along the same line
-/// or circle: it is there at that end, within rounding of `size`, and just past it. That is
-/// measured in the drawing, so that a gap between the edges counts however fast a curve crosses it.
+/// or circle: it is there at that end, within rounding of `size` and of the coordinates, and just
+/// past it. That is measured in the drawing, so that a gap between the edges counts however fast a curve crosses it.
 fn runs_on(c: &Segment, end: bool, next: &Segment, size: f64) -> bool {
-    let gap = 1e-9 * size;
+    let gap = 1e-9 * size + touch_tol(0.0, next.at(0.0));
     let len = next.len();
     // An edge no longer than the gap has no direction to run on in.
     if len <= gap {
@@ -287,6 +293,16 @@ fn past_end(c: &Segment, end: bool, p: Vec2) -> f64 {
 fn cut_at_seam(rests: &[Rest]) -> bool {
     let (first, last) = (rests.first().filter(|r| r.before.is_none()), rests.last().filter(|r| r.after.is_none()));
     (first.is_some() || last.is_some()) && (first.is_none_or(|r| r.spot) || last.is_none_or(|r| r.spot))
+}
+
+/// Whether the hit `t` of a closed curve on `c`, next to the end of its domain `lo..hi` that rests on
+/// `c`, is that same contact: the curve stays on `c` in between, over no more than the length within
+/// which a curve of this `size` is that close to a line it touches.
+fn touches_from_seam(eval: &dyn Fn(f64) -> Vec2, t: f64, (lo, hi): (f64, f64), size: f64, c: &Segment) -> bool {
+    let seam = if t - lo < hi - t { lo } else { hi };
+    let between = eval((t + seam) / 2.0);
+    let tol = touch_tol(size, between);
+    eval(t).dist(eval(seam)) <= 4.0 * (size * tol).sqrt() && (t - seam).abs() * 512.0 <= hi - lo && side_of(c, between).abs() <= tol
 }
 
 /// The samples `ts`, `pts` of a spline of `degree` with more of them where two in a row are on `c`
