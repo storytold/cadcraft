@@ -443,6 +443,14 @@ fn xclip_query_keeps_last() {
     }
 }
 
+/// XCLIP's clip depth changes nothing, so its result doesn't become `{last}`.
+#[test]
+fn xclip_clipdepth_keeps_last() {
+    for option in ["clipdepth", "Clipdepth", "c"] {
+        assert_report_keeps_last(&REFERENCE, |h| format!(r#"xclip {{"handles":["{h}"],"option":"{option}"}}"#));
+    }
+}
+
 /// The options of XCLIP that change the reference return it, so they do set `{last}`.
 #[test]
 fn xclip_change_sets_last() {
