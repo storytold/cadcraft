@@ -206,7 +206,7 @@ pub(crate) fn menu(app: &mut CadApp, ctx: &egui::Context, xf: &Xf) {
     let fresh = std::mem::take(&mut app.canvas.dyn_menu_fresh);
     let clicked_elsewhere = !fresh && ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer();
     // An Esc while a shortcut is being recorded is the recorder's.
-    let escape = !crate::keys::recording(ctx) && crate::framework::escape_pressed(ctx);
+    let escape = !crate::keys::recording(ctx) && crate::framework::take_fresh_escape(ctx);
     if let Some(value) = chosen {
         app.canvas.dyn_menu = None;
         if let Err(e) = app.run("blocks.reference.set", json!({ "handle": h.hex(), "name": g.property, "value": value })) {
@@ -214,10 +214,6 @@ pub(crate) fn menu(app: &mut CadApp, ctx: &egui::Context, xf: &Xf) {
         }
     } else if clicked_elsewhere || escape {
         app.canvas.dyn_menu = None;
-    }
-    // The list took the Esc, whether it closed by it or by a click elsewhere in the same frame.
-    if escape {
-        app.canvas.esc_used = true;
     }
 }
 
@@ -359,13 +355,10 @@ mod tests {
         let xf = crate::canvas::Xf { rect, center: list.1.at, scale: 1.0, twist: 0.0 };
         let ctx = egui::Context::default();
         let esc = || egui::RawInput {
-            events: vec![egui::Event::Key {
-                key: egui::Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Default::default(),
-            }],
+            events: [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() })
+                .collect(),
             ..Default::default()
         };
         app.canvas.dyn_menu = Some(list);

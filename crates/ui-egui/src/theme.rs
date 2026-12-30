@@ -255,9 +255,7 @@ impl Tokens {
         if surround == SHEET_SURROUND {
             return Self::aids_over_sheet_surround();
         }
-        // Black and white contrast equally with a linear luminance of about 0.18.
-        let c = egui::Rgba::from(surround);
-        let ink = if 0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() > 0.18 { Color32::BLACK } else { Color32::WHITE };
+        let ink = contrasting_ink(surround);
         (ink, mix(surround, ink, 0.8))
     }
 
@@ -281,6 +279,27 @@ impl Tokens {
 
 /// The grey a layout tab paints around its sheet unless the user chose another colour.
 pub(crate) const SHEET_SURROUND: Color32 = Color32::from_rgb(0x50, 0x57, 0x63);
+
+fn linear_luminance(color: Color32) -> f32 {
+    let c = egui::Rgba::from(color);
+    0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+}
+
+/// The black or white ink with greater contrast against an opaque background.
+pub(crate) fn contrasting_ink(background: Color32) -> Color32 {
+    let l = linear_luminance(background) + 0.05;
+    if l / 0.05 >= 1.05 / l { Color32::BLACK } else { Color32::WHITE }
+}
+
+/// Keep a theme color over the surround when it reads at 3:1 or better.
+pub(crate) fn mark_over_surround(surround: Color32, mark: Color32) -> Color32 {
+    if surround == SHEET_SURROUND {
+        return mark;
+    }
+    let a = linear_luminance(surround) + 0.05;
+    let b = linear_luminance(mark) + 0.05;
+    if a.max(b) / a.min(b) >= 3.0 { mark } else { contrasting_ink(surround) }
+}
 
 /// The thin crosshair and pickbox contrast with the surface under their centre.
 pub(crate) fn crosshair_color(background: Color32) -> Color32 {

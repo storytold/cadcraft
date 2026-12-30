@@ -31,7 +31,8 @@ use area_fill::{AreaPreviewCache, area_preview_fill};
 use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, on_run, override_cursor};
 use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 use draw::{
-    CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill,
+    Background, CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, draw_list_on_background,
+    list_mesh_key, selection_area_fill,
 };
 pub(crate) use draw::{Look, draw_highlight, draw_list};
 use dyn_boxes::dynamic_input;
@@ -203,12 +204,6 @@ pub struct CanvasState {
     pub(crate) dyn_menu_fresh: bool,
     /// Layout mode: the rectangles of the model areas the layouts show ([`crate::layout_mode`]).
     pub layout: crate::layout_mode::LayoutMode,
-    /// This pass's Esc closed the selection cycling list or a list grip's choices. Both close
-    /// before the command line reads the key, so it can't see them open (#3830).
-    pub(crate) esc_used: bool,
-    /// The command line had something to cancel with this pass's Esc, so a window over the drawing
-    /// that closes on Esc leaves this one alone.
-    pub(crate) esc_cancelled: bool,
     /// Explicit zoom on the next canvas paint. File opens keep their own fits
     /// on the drawing so another tab can't consume them.
     pub zoom_pending: bool,
@@ -595,7 +590,7 @@ fn draw_hover_part(p: &egui::Painter, xf: &Xf, part: &DisplayList, color: Color3
     draw_highlight(p, xf, part, &all, color, look);
 }
 
-fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle], preview_look: Look, selection_look: Option<Look>) {
+fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Background, sel: &[Handle], preview_look: Look, selection_look: Option<Look>) {
     let app = &mut *frame.app;
     let painter = frame.painter;
     let xf_paper = frame.xf_paper;
@@ -628,7 +623,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                 active_vp.as_ref().zip(active_clip.as_ref()).map(|(vp, c)| c.polygon().iter().map(|q| vp.paper_to_model(*q)).collect::<Vec<_>>());
             app.canvas.only.update(st, &only, scale, outline.as_deref());
         }
-        draw_list(&painter.with_clip_rect(clip), &xf, &app.canvas.only.list, bg, weights);
+        draw_list_on_background(&painter.with_clip_rect(clip), &xf, &app.canvas.only.list, bg, weights);
     } else {
         if let Some(f) = ensure_vp_content(app, &xf_paper, ui.ctx()) {
             let gpu = app.canvas.gpu.is_some();
@@ -639,7 +634,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         if app.canvas.gpu.is_some() {
             draw_list_gpu(&mut app.canvas, painter, &xf_paper, bg, weights);
         } else if let Some(list) = &app.canvas.list {
-            draw_list(painter, &xf_paper, list, bg, weights);
+            draw_list_on_background(painter, &xf_paper, list, bg, weights);
         }
     }
     if let Some(vp) = &active_vp {
@@ -775,6 +770,11 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     let painter = frame.painter;
     let t = frame.tokens;
     let paper_for_aids = aid_paper(app, paper_rect);
+    let surround = if surround != crate::theme::SHEET_SURROUND && paper_rect.is_some() && paper_for_aids.is_none() {
+        surround.blend(compare::dimmer(&t))
+    } else {
+        surround
+    };
     let rect = frame.rect;
     let full = frame.full;
     let tiles = frame.tiles;
@@ -783,22 +783,35 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     let on_menu = frame.on_menu;
     let hover_pos = frame.hover_pos;
     let view = frame.view;
-    // The colours chosen for the snap marker and the tracking lines are model space's: over a sheet they stay the theme's.
-    let marks = if sheet.is_some() { Tokens::of(crate::theme::active()) } else { t };
-    // Acquired tracking points and the polar / tracking paths under the cursor.
     if let Some(cursor) = app.canvas.cursor {
-        if let Some((from, to)) = app.session.tracking_run(cursor)
-            && let Some((from, to)) = cadcraft_render::clip::clip_segment(from, to, &xf.world_bounds())
-        {
-            // Clipped first: every dot of the line is made, on screen or not, and the last tracking
-            // point can be any distance away.
-            painter.extend(Shape::dotted_line(&[xf.to_screen(from), xf.to_screen(to)], marks.track, 6.0, 1.0));
-        }
+        let run = app.session.tracking_run(cursor).and_then(|(from, to)| cadcraft_render::clip::clip_segment(from, to, &xf.world_bounds()));
         let ucs = app.session.input_ucs().rotation();
-        draw_tracking(painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0, ucs, marks.track);
-    }
-    if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
-        draw_snap_marker(painter, xf.to_screen(hit.point), &hit, marks.snap);
+        let draw = |painter: &egui::Painter, snap, track| {
+            // Clip the run before making dots: the last tracking point can be any distance away.
+            if let Some((from, to)) = run {
+                painter.extend(Shape::dotted_line(&[xf.to_screen(from), xf.to_screen(to)], track, 6.0, 1.0));
+            }
+            draw_tracking(painter, &xf, &app.session.tracking.acquired, app.canvas.track.as_ref(), view.height * 4.0, ucs, track);
+            if let Some(hit) = app.canvas.snap {
+                draw_snap_marker(painter, xf.to_screen(hit.point), &hit, snap);
+            }
+        };
+        if let Some(paper) = paper_rect {
+            // Layouts use the theme marks. Only their portions over a low-contrast surround need different ink.
+            let marks = Tokens::of(crate::theme::active());
+            let snap = crate::theme::mark_over_surround(surround, marks.snap);
+            let track = crate::theme::mark_over_surround(surround, marks.track);
+            if (snap, track) == (marks.snap, marks.track) {
+                draw(painter, snap, track);
+            } else {
+                for (region, on_sheet) in AidSurface::regions(painter.clip_rect(), paper) {
+                    let (snap, track) = if on_sheet { (marks.snap, marks.track) } else { (snap, track) };
+                    draw(&painter.with_clip_rect(region), snap, track);
+                }
+            }
+        } else {
+            draw(painter, t.snap, t.track);
+        }
     }
     draw_tiles(app, ui, tiles);
     // UCS icon, ViewCube and viewport label.
@@ -932,9 +945,8 @@ fn aid_paper(app: &CadApp, paper_rect: Option<Rect>) -> Option<Rect> {
 }
 
 /// What the drawing-area aids (grip dimension lines, the unit circle) are drawn over: the model
-/// background, or on a layout tab the sheet with the grey surround around it. No one ink holds
-/// 3:1 on both the white sheet and the surround, so [`AidSurface::paint`] draws the aids once per
-/// region with the ink of the surface that region shows.
+/// background, or on a layout tab the sheet and its surround. [`AidSurface::paint`] draws the aids
+/// once per region with the ink of the surface that region shows.
 #[derive(Clone, Copy)]
 pub(crate) struct AidSurface {
     pub model: Color32,
@@ -1154,9 +1166,8 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         app.canvas.hover_world = None;
     }
     // An Esc while a shortcut is being recorded is the recorder's.
-    if app.canvas.cycle.is_some() && !crate::keys::recording(ui.ctx()) && crate::framework::escape_pressed(ui.ctx()) {
+    if app.canvas.cycle.is_some() && !crate::keys::recording(ui.ctx()) && crate::framework::take_fresh_escape(ui.ctx()) {
         app.canvas.cycle = None;
-        app.canvas.esc_used = true;
     }
     // The open selection cycling list highlights the object of the row under the pointer.
     if let Some(c) = &app.canvas.cycle {
@@ -1828,6 +1839,10 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             (Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), None)
         }
     };
+    let bg = Background {
+        base: bg,
+        surround: paper_rect.filter(|_| surround != crate::theme::SHEET_SURROUND).map(|paper| crate::gpu::LayoutSurround { paper, color: surround }),
+    };
     let sel = app.session.selection();
     // How the object under the cursor and the selected ones are highlighted (PREVIEWEFFECT,
     // HIGHLIGHT, SELECTIONEFFECT); with HIGHLIGHT off only their grips show.
@@ -1914,7 +1929,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             let transparency = app.session.settings.transparency_display;
             draw_drag_gpu(&mut app.canvas, painter, &xf, &st.doc, &drag, (&app.session.clipboard, serial), bg, transparency);
             let list = rebuilt_preview(&st.doc, extra.iter(), scale);
-            draw_list(painter, &xf, &list, bg, Weights::Off);
+            draw_list_on_background(painter, &xf, &list, bg, Weights::Off);
         }
     } else if let (Some(c), true) = (cursor, app.session.prompting()) {
         let ents = app.session.preview(c);
@@ -1926,7 +1941,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
                 painter.add(Shape::mesh(mesh));
             }
             let list = rebuilt_preview(&st.doc, ents.iter(), scale);
-            draw_list(painter, &xf, &list, bg, Weights::Off);
+            draw_list_on_background(painter, &xf, &list, bg, Weights::Off);
         }
     }
     // After the reLative option of SCALE, grip SCALE or MOCORO's Scale, the factor prompt marks the

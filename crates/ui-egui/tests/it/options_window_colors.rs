@@ -81,13 +81,20 @@ fn window_colors_are_set_checked_and_survive_a_restart() {
     assert_eq!((t.snap, t.track, t.layout_bg), (Color32::from_rgb(0, 0, 0xff), Color32::from_rgb(0xff, 0, 0xff), Color32::from_gray(0x10)));
     theme::set_canvas(theme::Canvas::default());
 
+    for key in cadcraft_ui_egui::options::WINDOW_COLORS {
+        for malformed in ["123456", "##123456", " #123456", "#123456 ", "#12345g"] {
+            assert!(a.run("options", json!({key: malformed, "PICKBOX": 9})).is_err(), "{key} accepted {malformed:?}");
+            assert_eq!(a.run("options", json!({})).unwrap(), before, "a bad {key} changed options");
+        }
+    }
+
     // Kept in the profile, and a hostile saved colour is skipped.
     let mut b = app();
     b.load_profile(&a.profile_json());
     assert_eq!(b.options, a.options);
     let mut c = app();
-    c.load_profile(r##"{"crosshairColor": "#zzzzzz", "layoutBackground": 3}"##);
-    assert_eq!((c.options.crosshair_color, c.options.layout_background), (None, None));
+    c.load_profile(r##"{"crosshairColor": "#zzzzzz", "gridMajorColor": "123456", "layoutBackground": 3}"##);
+    assert_eq!((c.options.crosshair_color, c.options.grid_major_color, c.options.layout_background), (None, None, None));
 
     // null and reset put them back.
     a.run("options", json!({"crosshairColor": null})).unwrap();
@@ -127,9 +134,35 @@ fn the_drawing_area_paints_the_chosen_colors() {
     theme::set_active(previous);
 }
 
+#[test]
+fn a_line_crossing_the_sheet_edge_uses_the_ink_of_both_surfaces() {
+    use cadcraft_engine::geom::Vec2;
+
+    let mut a = app();
+    a.session.new_drawing(true);
+    a.run("layout.set", json!({"name": "Layout1"})).unwrap();
+    a.run("options", json!({"layoutBackground": "#000000"})).unwrap();
+    a.session.execute("line", &json!({"points": [[-80, 90], [80, 90]]})).unwrap();
+    a.session.execute("view.set", &json!({"center": [0, 100], "height": 320})).unwrap();
+    a.canvas.zoom_pending = false;
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    let painted = shapes(&mut a, &ctx, pos2(0.0, 0.0));
+    let xf = a.canvas.xf.unwrap();
+    let [left, right] = [Vec2::new(-80.0, 90.0), Vec2::new(80.0, 90.0)].map(|p| xf.to_screen(p));
+    let has_ink_at = |x, ink| {
+        painted.iter().any(|s| {
+            s.clip_rect.contains(pos2(x, left.y))
+                && matches!(&s.shape, Shape::LineSegment { points, stroke } if *points == [left, right] && stroke.color == ink)
+        })
+    };
+    assert!(has_ink_at(xf.to_screen(Vec2::new(-40.0, 90.0)).x, Color32::WHITE));
+    assert!(has_ink_at(xf.to_screen(Vec2::new(40.0, 90.0)).x, Color32::BLACK));
+}
+
 /// Whether the snap marker is painted `snap` with the pointer on a line's end, and the tracking line `track` with the
 /// pointer level with the first point of LINE. Both in the space that is current.
-fn marks_painted(a: &mut CadApp, ctx: &egui::Context, snap: Color32, track: Color32) -> (bool, bool) {
+fn marks_painted(a: &mut CadApp, ctx: &egui::Context, snap: Color32, track: Color32, shift: f64) -> (bool, bool) {
     fn has(shape: &Shape, color: Color32) -> bool {
         match shape {
             Shape::Vec(shapes) => shapes.iter().any(|s| has(s, color)),
@@ -138,14 +171,14 @@ fn marks_painted(a: &mut CadApp, ctx: &egui::Context, snap: Color32, track: Colo
             _ => false,
         }
     }
-    a.session.execute("view.set", &json!({"center": [100, 100], "height": 400})).unwrap();
+    a.session.execute("view.set", &json!({"center": [100.0 + shift, 100], "height": 400})).unwrap();
     a.canvas.zoom_pending = false;
-    a.session.execute("line", &json!({"points": [[150, 150], [250, 170]]})).unwrap();
+    a.session.execute("line", &json!({"points": [[150.0 + shift, 150], [250.0 + shift, 170]]})).unwrap();
     a.start("line");
-    a.cmdline("100,100");
+    a.cmdline(&format!("{},100", 100.0 + shift));
     paint(a, ctx, pos2(640.0, 400.0));
     let mut seen = |x: f64, y: f64, color: Color32| {
-        let at = a.canvas.xf.unwrap().to_screen(cadcraft_engine::geom::Vec2::new(x, y));
+        let at = a.canvas.xf.unwrap().to_screen(cadcraft_engine::geom::Vec2::new(x + shift, y));
         shapes(a, ctx, at).iter().any(|s| has(&s.shape, color))
     };
     let painted = (seen(150.0, 150.0, snap), seen(180.0, 100.0, track));
@@ -167,12 +200,25 @@ fn a_layout_keeps_the_default_marker_and_tracking_colors() {
     a.run("options", json!({"theme": "dark", "autosnapColor": "#ff0000", "autotrackColor": "#008080"})).unwrap();
     let ctx = egui::Context::default();
     cadcraft_ui_egui::framework::install_headless(&ctx);
-    assert_eq!(marks_painted(&mut a, &ctx, RED, TEAL), (true, true), "the chosen colours in model space");
+    assert_eq!(marks_painted(&mut a, &ctx, RED, TEAL, 0.0), (true, true), "the chosen colours in model space");
     a.run("layout.set", json!({"name": "Layout1"})).unwrap();
-    assert_eq!(marks_painted(&mut a, &ctx, RED, TEAL), (false, false), "not on the sheet");
-    assert_eq!(marks_painted(&mut a, &ctx, Tokens::DARK.snap, Tokens::DARK.track), (true, true), "the default colours there");
+    assert_eq!(marks_painted(&mut a, &ctx, RED, TEAL, 0.0), (false, false), "not on the sheet");
+    assert_eq!(marks_painted(&mut a, &ctx, Tokens::DARK.snap, Tokens::DARK.track, 0.0), (true, true), "the default colours there");
     theme::set_canvas(theme::Canvas::default());
     theme::set_active(previous);
+}
+
+#[test]
+fn layout_marks_remain_visible_over_a_matching_surround() {
+    let mut a = app();
+    a.session.new_drawing(true);
+    a.session.settings.dynmode = false;
+    a.session.execute("polar", &json!({"on": true})).unwrap();
+    a.run("layout.set", json!({"name": "Layout1"})).unwrap();
+    a.run("options", json!({"layoutBackground": cadcraft_ui_egui::options::hex(Tokens::DARK.snap)})).unwrap();
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    assert_eq!(marks_painted(&mut a, &ctx, Color32::BLACK, Color32::BLACK, -500.0), (true, true));
 }
 
 /// With `CADCRAFT_OPTIONS_SHOTS` set to a folder, the dialog is rendered there for a look.
@@ -202,7 +248,8 @@ fn shot(h: &mut Harness<'static, CadApp>, name: &str) {
 #[test]
 fn the_colors_window_restores_elements_and_contexts() {
     let mut a = app();
-    a.run("options", json!({"crosshairColor": "#ff0000", "gridMinorColor": "#808000", "paperBackground": "#f0f0e8"})).unwrap();
+    a.run("options", json!({"crosshairColor": "#ff0000", "gridMinorColor": "#808000", "paperBackground": "#f0f0e8", "layoutBackground": "#112233"}))
+        .unwrap();
     menus::activate(&mut a, "options");
     a.ui.dialog = Some("options:display".into());
     let mut h = harness(a);
@@ -223,6 +270,9 @@ fn the_colors_window_restores_elements_and_contexts() {
 
     // The layout context lists the paper; Restore all contexts resets every element.
     h.get_by_label("Sheet / layout").click();
+    h.step();
+    assert!(h.query_by_label("Tracking line").is_none());
+    h.get_by_label("#112233");
     h.run_steps(3);
     h.get_by_label("Paper").click();
     h.run_steps(3);
@@ -313,6 +363,15 @@ fn the_options_dialog_opens_again_without_the_colors_window() {
     h.run_steps(3);
     h.get_by_label("Colors...");
     assert!(h.query_by_label("Interface element:").is_none(), "only the dialog opened");
+
+    // Closing and reopening from automation can happen before the next UI pass.
+    h.get_by_label("Colors...").click();
+    h.run_steps(3);
+    h.get_by_label("Interface element:");
+    h.state_mut().run("ui.dialog.close", serde_json::Value::Null).unwrap();
+    h.state_mut().start("options");
+    h.run_steps(3);
+    assert!(h.query_by_label("Interface element:").is_none(), "only the dialog opened after the automation close");
 }
 
 /// With the keyboard on the drawing, an Escape that cancels the running command leaves the window open; the next one,

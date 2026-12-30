@@ -51,6 +51,7 @@ mod dimensions;
 mod locations;
 
 pub use dialog::dialog;
+pub(crate) use dialog::shows_display;
 
 use egui::Color32;
 use serde_json::{Map, Value, json};
@@ -316,6 +317,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         return None;
     }
     if params.is_null() {
+        app.window_colors_open &= shows_display(app.ui.dialog.as_deref());
         app.ui.dialog = Some("options".into());
         return Some(Ok(Value::Null));
     }
@@ -414,6 +416,11 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
         }
         "timeSensitiveRightClick" => c.time_sensitive_right_click = Some(v.as_bool().ok_or("timeSensitiveRightClick must be true or false")?),
         k if WINDOW_COLORS.contains(&k) => {
+            if let Some(s) = v.as_str()
+                && (s.len() != 7 || !s.starts_with('#'))
+            {
+                return Err(format!("{key} must be \"#rrggbb\" or null"));
+            }
             let colour = color_param(key, v)?;
             c.window_colors.extend(WINDOW_COLORS.iter().find(|n| **n == k).map(|n| (*n, colour)));
         }

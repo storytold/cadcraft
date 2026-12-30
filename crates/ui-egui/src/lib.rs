@@ -460,6 +460,8 @@ pub struct CadApp {
     pub quit_requested: bool,
     /// Close the open dialog as its title bar's × does ([`dialogs::show`]).
     pub(crate) close_dialog: dialogs::Close,
+    /// Whether Options shows its Drawing Window Colors window.
+    pub(crate) window_colors_open: bool,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -615,6 +617,7 @@ impl CadApp {
             frame_ms: 0.0,
             quit_requested: false,
             close_dialog: dialogs::Close::No,
+            window_colors_open: false,
             quit_confirmed: false,
             closing: None,
             save_loss: None,
@@ -860,6 +863,9 @@ impl CadApp {
         // Shortcuts are checked as the preferences check them.
         u.shortcuts = keys::from_prefs(&serde_json::json!(u.shortcuts));
         docking::validate(&u.docking).map_err(|e| e.to_string())?;
+        if u.dialog != self.ui.dialog {
+            self.window_colors_open &= options::shows_display(self.ui.dialog.as_deref()) && options::shows_display(u.dialog.as_deref());
+        }
         self.ui = u;
         Ok(())
     }
@@ -1791,8 +1797,6 @@ impl CadApp {
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
         }
-        self.canvas.esc_used = false;
-        self.canvas.esc_cancelled = false;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
             if has_doc {
                 docking::show(self, ui);

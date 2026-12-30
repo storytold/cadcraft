@@ -175,7 +175,12 @@ pub(super) fn crosshair_at(app: &CadApp, xf: &Xf, hover: Pos2) -> Pos2 {
 /// with no sheet.
 pub(super) fn crosshair_spot(app: &CadApp, xf: &Xf, hover: Pos2, paper: Option<Rect>, t: &Tokens, surround: Color32) -> (Pos2, Color32) {
     let at = crosshair_at(app, xf, hover);
-    let ink = paper.map_or(t.crosshair, |paper| crate::theme::crosshair_color(if paper.contains(at) { t.paper } else { surround }));
+    let ink = match paper {
+        None => t.crosshair,
+        Some(paper) if paper.contains(at) => crate::theme::crosshair_color(t.paper),
+        Some(_) if surround == crate::theme::SHEET_SURROUND => crate::theme::crosshair_color(surround),
+        Some(_) => crate::theme::contrasting_ink(surround),
+    };
     (at, ink)
 }
 

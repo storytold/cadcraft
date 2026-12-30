@@ -855,17 +855,45 @@ mod tests {
             crate::framework::install_headless(&ctx);
             app_frame(&mut app, &ctx, Vec::new());
             app.ui.dialog = Some("options:display".into());
-            let window = egui::Id::unique("cc_options_window_colors");
-            ctx.data_mut(|d| d.insert_temp(window, true));
+            app.window_colors_open = true;
             app_frame(&mut app, &ctx, Vec::new());
             app.opening.start_with(&a, slow);
-            let shown = || ctx.data(|d| d.get_temp::<bool>(window)).unwrap_or(false);
-            assert!(shown());
+            assert!(app.window_colors_open);
             app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
             assert!(!app.opening.busy(), "Esc cancelled the open (Start page {start_tab})");
-            assert!(shown(), "and left the window (Start page {start_tab})");
+            assert!(app.window_colors_open, "and left the window (Start page {start_tab})");
             app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
-            assert!(!shown(), "the next one closed it (Start page {start_tab})");
+            assert!(!app.window_colors_open, "the next one closed it (Start page {start_tab})");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colors_takes_the_first_unclaimed_escape_in_the_batch() {
+        let dir = temp("esc-colors-batch");
+        let path = dir.join("a.dxf");
+        for (start_tab, drawing_focus) in [(false, true), (false, false), (true, false)] {
+            let mut app = CadApp::new(Session::new(), Services::default());
+            app.ui.start_tab = start_tab;
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            app.ui.dialog = Some("options:display".into());
+            app.window_colors_open = true;
+            app_frame(&mut app, &ctx, Vec::new());
+            if drawing_focus {
+                ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+                app_frame(&mut app, &ctx, Vec::new());
+            }
+            app.opening.start_with(&path, slow);
+            if !start_tab {
+                let _ = app.cmdline("line");
+            }
+            let presses = || [esc_key(true), esc_key(false)];
+            let events = (0..if start_tab { 2 } else { 3 }).flat_map(|_| presses()).collect();
+            app_frame(&mut app, &ctx, events);
+            assert!(!app.session.prompting(), "the drawing's first Escape cancelled LINE");
+            assert!(!app.opening.busy(), "the next Escape cancelled Open");
+            assert!(!app.window_colors_open, "the unclaimed press closed Colors");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -51,6 +51,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         });
         ctx.request_repaint();
     }
+    app.window_colors_open &= crate::options::shows_display(app.ui.dialog.as_deref());
     let Some(d) = app.ui.dialog.clone() else { return };
     let mut open = close != Close::Now;
     match d.as_str() {

@@ -717,6 +717,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             Ok(Value::Null)
         }
         "ui.dialog.close" => {
+            app.window_colors_open = false;
             app.ui.dialog = None;
             Ok(Value::Null)
         }

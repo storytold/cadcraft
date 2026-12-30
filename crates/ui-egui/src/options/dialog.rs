@@ -28,9 +28,17 @@ pub(super) const TABS: [(&str, &str); 10] = [
 const WIDTH: f32 = 580.0;
 const MIN_TAB_HEIGHT: f32 = 200.0;
 
+fn selected_tab(name: &str) -> &'static str {
+    name.strip_prefix("options:").and_then(|t| TABS.iter().find(|(id, _)| *id == t)).map_or("display", |(id, _)| *id)
+}
+
+pub(crate) fn shows_display(dialog: Option<&str>) -> bool {
+    dialog.is_some_and(|name| (name == "options" || name.starts_with("options:")) && selected_tab(name) == "display")
+}
+
 /// Show the Options dialog (`name` is `"options"` or `"options:<tab>"`).
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool) {
-    let tab = name.strip_prefix("options:").and_then(|t| TABS.iter().find(|(id, _)| *id == t)).map_or("display", |(id, _)| *id);
+    let tab = selected_tab(name);
     let mut changes = Map::new();
     // The All settings tab's edits run apart, so a refused value is shown in the tab.
     let mut edits = Map::new();
@@ -39,20 +47,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let mut start = None;
     let mut close = false;
     // Asked to close from outside (⌘W): the tab's own window, in front, goes first.
+    let closed_colors = !*open && tab == "display" && std::mem::take(&mut app.window_colors_open);
     let front = match tab {
-        "display" => Some(WINDOW_COLORS),
         "selection" => Some(VISUAL_EFFECTS),
         "preferences" => Some(RIGHT_CLICK),
         _ => None,
     };
-    if !*open
-        && let Some(id) = front
-        && ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id))) == Some(true)
-    {
+    if closed_colors || !*open && front.is_some_and(|id| ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id))) == Some(true)) {
         *open = true;
-        if id == WINDOW_COLORS {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(WINDOW_COLORS_CLOSED), true));
-        }
     }
     let center = ctx.content_rect().center();
     egui::Window::new(crate::tl!("Options"))
@@ -88,7 +90,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
                 "preferences" => preferences(app, ui, &mut changes),
                 "profiles" => profiles(app, ui, &mut changes),
                 "agents" => agents(app, ui),
-                _ => display(app, ui, &mut changes),
+                _ => display(app, ui, closed_colors, &mut changes),
             }
             // The same height on every tab, so switching tabs doesn't move the buttons.
             ui.add_space((MIN_TAB_HEIGHT - (ui.cursor().top() - top)).max(8.0));
@@ -105,9 +107,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     if close {
         *open = false;
     }
-    if !*open {
-        // The next time the dialog opens, it opens alone.
-        ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(WINDOW_COLORS)));
+    if !*open || next_tab.is_some_and(|tab| tab != "display") {
+        app.window_colors_open = false;
     }
     if let Some(t) = next_tab {
         app.ui.dialog = Some(format!("options:{t}"));
@@ -244,8 +245,8 @@ fn preview_square(ui: &mut egui::Ui, side: f32, color: Color32) {
 }
 
 /// Display tab: interface theme, animation preference and scale, drawing-area colours (and the Drawing Window Colors window), crosshair size, history length and the system-cursor option; edits accumulate in `changes`.
-fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
-    let mut colors = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(WINDOW_COLORS)).unwrap_or(false));
+fn display(app: &mut CadApp, ui: &mut egui::Ui, mut closed_colors: bool, changes: &mut Map<String, Value>) {
+    let overlay_open = crate::framework::overlay_open(app, ui.ctx());
     let mut opened = false;
     let mut opener = None;
     grid(ui, "options_display", |ui| {
@@ -370,23 +371,15 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
             ),
         );
     }
-    let mut closed = ui.ctx().data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(WINDOW_COLORS_CLOSED))).is_some();
-    if colors || opened {
-        colors = window_colors(app, ui.ctx(), opened, changes);
-        closed = !colors;
+    if app.window_colors_open || opened {
+        app.window_colors_open = window_colors(app, ui.ctx(), opened, overlay_open, changes);
+        closed_colors = !app.window_colors_open;
     }
     // The keyboard goes back to the button that opened the window.
-    if closed && let Some(button) = opener {
+    if closed_colors && let Some(button) = opener {
         button.request_focus();
     }
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(WINDOW_COLORS), colors));
 }
-
-/// Whether the Drawing Window Colors window is open (egui temp data).
-const WINDOW_COLORS: &str = "cc_options_window_colors";
-
-/// Whether the Drawing Window Colors window was just closed from outside the dialog (egui temp data).
-const WINDOW_COLORS_CLOSED: &str = "cc_options_window_colors_closed";
 
 /// The selected (context, interface element) in Drawing Window Colors (egui temp data).
 const WINDOW_COLORS_SELECTED: &str = "cc_options_window_colors_selected";
@@ -427,18 +420,17 @@ fn element_default(app: &CadApp, key: &str) -> Color32 {
 
 /// Drawing Window Colors (Options ▸ Display ▸ Colors...): a context, its interface elements and
 /// the selected element's colour, with a preview. Changes apply at once, as on the Options tabs. The keyboard goes to
-/// the window when it was just `opened`, and Escape closes it. Returns whether it stays open.
-fn window_colors(app: &CadApp, ctx: &egui::Context, opened: bool, changes: &mut Map<String, Value>) -> bool {
+/// the window when it was just `opened`. The first Escape left by the drawing or an overlay closes
+/// the window. Returns whether it stays open.
+fn window_colors(app: &CadApp, ctx: &egui::Context, opened: bool, overlay_open: bool, changes: &mut Map<String, Value>) -> bool {
     let t = Tokens::get();
     let sel_id = egui::Id::unique(WINDOW_COLORS_SELECTED);
     let (mut ci, mut ei) = ctx.data(|d| d.get_temp::<(usize, usize)>(sel_id).unwrap_or((0, 0)));
     ci = ci.min(CONTEXTS.len() - 1);
-    let elements = CONTEXTS.get(ci).map_or(&[][..], |(_, e)| *e);
-    ei = ei.min(elements.len().saturating_sub(1));
+    ei = ei.min(CONTEXTS[ci].1.len().saturating_sub(1));
     let shown = |key: &str| app.options.color(key).unwrap_or_else(|| element_default(app, key));
-    // An open colour picker takes Escape first, and so does the drawing when it had something to cancel with it.
-    let used = app.canvas.esc_used || app.canvas.esc_cancelled || egui::Popup::is_any_open(ctx);
-    let mut close = !used && crate::framework::take_escape(ctx);
+    // A Display picker may already have closed on Escape by the time the window is drawn.
+    let mut close = !overlay_open && !crate::framework::overlay_open(app, ctx) && crate::framework::take_fresh_escape(ctx);
     let mut open = true;
     egui::Window::new(crate::tl!("Drawing Window Colors"))
         .id(egui::Id::unique("cc_window_colors"))
@@ -465,6 +457,7 @@ fn window_colors(app: &CadApp, ctx: &egui::Context, opened: bool, changes: &mut 
                         }
                     });
                 });
+                let elements = CONTEXTS[ci].1;
                 ui.vertical(|ui| {
                     ui.set_width(190.0);
                     ui.label(crate::tl!("Interface element:"));

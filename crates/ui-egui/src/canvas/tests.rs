@@ -163,7 +163,7 @@ fn dragged_objects_keep_their_transparency() {
     // One canvas across the toggle: the cached drag mesh must be rebuilt.
     let mut c = CanvasState::default();
     let mut alpha = |transparency: bool| {
-        draw_drag_gpu(&mut c, &painter, &xf, &d, &drag, (&[], 0), Rgb(0, 0, 0), transparency);
+        draw_drag_gpu(&mut c, &painter, &xf, &d, &drag, (&[], 0), Background { base: Rgb(0, 0, 0), surround: None }, transparency);
         let mesh = c.drag_slot.lock().unwrap().take().unwrap();
         // The first line vertex's colour alpha (after its 2 × f32 position).
         mesh.lines[11]
@@ -1141,6 +1141,24 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     assert_eq!(drawn, at);
     assert_eq!(ink, crate::theme::crosshair_color(t.paper), "the ink of the paper under the crosshair");
     assert_ne!(ink, crate::theme::crosshair_color(surround));
+}
+
+#[test]
+fn a_layout_crosshair_contrasts_with_a_custom_surround() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    let paper = Rect::from_min_max(pos2(200.0, 100.0), pos2(600.0, 500.0));
+    let hover = pos2(100.0, 300.0);
+    let surround = Color32::from_rgb(0, 0xd4, 0);
+    let t = Tokens { crosshair: Color32::RED, ..Tokens::DARK };
+    let (_, off_sheet) = crosshair_spot(&app, &xf, hover, Some(paper), &t, surround);
+    assert_eq!(off_sheet, Color32::BLACK, "black has higher contrast on green");
+    let default = crate::theme::SHEET_SURROUND;
+    assert_eq!(crosshair_spot(&app, &xf, hover, Some(paper), &t, default).1, crate::theme::crosshair_color(default));
+    assert_eq!(crosshair_spot(&app, &xf, hover, None, &t, surround).1, t.crosshair, "the model-space override still applies");
+    app.canvas.grid = Some(Vec2::ZERO);
+    assert_eq!(crosshair_spot(&app, &xf, hover, Some(paper), &t, surround).1, crate::theme::crosshair_color(t.paper));
 }
 
 /// #4272 review: a locked Dynamic Input value clicked on a displacement prompt goes through the
