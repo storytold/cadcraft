@@ -334,7 +334,7 @@ fn cut_long_xdata(tags: &mut [Tag], code_page: &str) -> Vec<String> {
         let json = is_json(tag);
         match tag.code {
             0 => (kind, name, handle, app) = (tag.str().trim().to_string(), None, None, None),
-            // An XRECORD has groups from 1000 too, without an application and with a longer limit.
+            // Only group 1000 strings under a 1001 application are extended data, even in an XRECORD.
             1001 => app = Some(tag.str().to_string()),
             code if code < 1000 => {
                 app = None;

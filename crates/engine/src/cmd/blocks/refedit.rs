@@ -839,7 +839,11 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         if !not_saved.is_empty() {
             out["notSaved"] = json!(not_saved);
         }
-        crate::cmd::file::report_dwg_notes(s, &mut out, w.notes.into_iter().map(|n| format!("{}: {n}", x.file)).collect());
+        if !w.notes.is_empty() {
+            // Keep each warning on one line, without changing the path returned in `file`.
+            let label = x.file.replace(char::is_control, "�");
+            crate::cmd::file::report_dwg_notes(s, &mut out, w.notes.into_iter().map(|n| format!("{label}: {n}")).collect());
+        }
     }
     Ok(out)
 }

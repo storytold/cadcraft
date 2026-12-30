@@ -133,7 +133,7 @@ fn refclose_names_the_description_the_xref_file_shortens() {
     use cadcraft_engine::doc::{EntityKind, Layer, Line, Space, geom::Vec3};
     install();
     cadcraft_io::dwg_worker::allow_in_process();
-    let dir = TempDir::new("refclose-notes");
+    let dir = TempDir::new(if cfg!(unix) { "refclose\nnotes" } else { "refclose-notes" });
     let mut site = Drawing::new_metric();
     let line = Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) };
     site.add(&Space::Model, Default::default(), EntityKind::Line(line)).unwrap();
@@ -142,13 +142,15 @@ fn refclose_names_the_description_the_xref_file_shortens() {
     let mut host = Drawing::new_metric();
     host.layers.push(Layer { description: "x".repeat(300), ..Layer::new("WALLS") });
     let mut s = Session::empty();
-    s.open_drawing(host, "host.dxf", None);
+    s.open_drawing(host, "host.dxf", Some(dir.path_str("host.dxf")));
     let attached = s.execute("xattach", &json!({ "path": dir.path_str("site.dwg"), "at": [0, 0] })).unwrap();
     s.execute("refedit", &json!({ "handle": attached["handle"] })).unwrap();
     s.doc_mut().unwrap().header.set_str("CLAYER", "WALLS");
     s.execute("line", &json!({ "points": [[0, 5], [10, 5]] })).unwrap();
     let r = s.execute("refclose", &json!({ "option": "save" })).unwrap();
     let warnings = r["warnings"].to_string();
+    assert!(r["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap().contains(char::is_control)), "{r}");
+    assert!(std::path::Path::new(r["file"].as_str().unwrap()).ends_with(dir.file_name().map(std::path::Path::new).unwrap().join("site.dwg")));
     assert!(warnings.contains("WALLS") && warnings.contains("site.dwg"), "{r}");
     assert!(s.log.iter().any(|l| l.contains("WALLS") && l.contains("shortened")), "{:?}", s.log);
 }
