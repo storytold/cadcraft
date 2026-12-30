@@ -86,11 +86,14 @@ pub fn write_atomic_making_folders(path: &Path, bytes: &[u8]) -> io::Result<()> 
     write_atomic(path, bytes)
 }
 
-/// [`write_atomic_making_folders`] for a file that must not replace one: the new file is published
-/// only when nothing is at `path` at that moment, so a file made after the caller looked is never
-/// overwritten. Fails with [`io::ErrorKind::AlreadyExists`] when something is there (a symlink
-/// included), and leaves it as it is. The destination's lock is held from the check through the
-/// publish, like the replacing writers.
+/// [`write_atomic_making_folders`] for a file that must not replace one. The file is published only
+/// where nothing is at `path` at publish time, on every filesystem, so a file made after the caller
+/// looked is never overwritten. Fails with [`io::ErrorKind::AlreadyExists`] when something is there
+/// (a symlink included), and leaves it as it is. Where the folder has no hard links the destination
+/// is created exclusively and filled rather than renamed into place, so a crash mid-copy can leave a
+/// partial file at `path`, which a later export treats as existing and asks about. That fallback is
+/// not atomic in its visibility; an existing file is still never replaced. The destination's lock is
+/// held from the check through the publish, like the replacing writers.
 pub fn write_atomic_new_making_folders(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = missing_folder(path) {
         let dir = path.parent().unwrap_or(&folder);
@@ -117,20 +120,51 @@ pub fn write_atomic_new_making_folders(path: &Path, bytes: &[u8]) -> io::Result<
     Ok(())
 }
 
-/// Give `path` the file at `tmp` as a second name, which fails for an entry already at `path`: the
-/// check and the publish are one step where the folder has hard links. Where it has none, the check
-/// and a rename are two steps, so a file made between them could be replaced.
+/// Publish the file at `tmp` at `path` only where nothing is at `path`, and never replace what is
+/// there. The hard link is the primary path: giving `path` a second name fails for any entry
+/// already at `path`, and the check and the publish are one step. Where the folder has no hard
+/// links, `path` is created exclusively (`O_CREAT|O_EXCL`, which fails for anything already there,
+/// a symlink included, and never follows one) and filled with the bytes of `tmp`. That copy is not
+/// atomic: a crash mid-copy can leave a partial file at `path`, which a later export then treats as
+/// existing. Nothing is renamed over `path` on any path here.
 fn publish_new(tmp: &Path, path: &Path) -> io::Result<()> {
-    match std::fs::hard_link(tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) => {
-            if std::fs::symlink_metadata(path).is_ok() {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "a file is already there"));
-            }
-            std::fs::rename(tmp, path)
+    publish_new_with(tmp, path, std::fs::hard_link)
+}
+
+/// [`publish_new`] with the hard-link operation given, so a test can simulate a folder without hard
+/// links. The real operation is `std::fs::hard_link`.
+fn publish_new_with(tmp: &Path, path: &Path, link: impl FnOnce(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
+    let link_err = match link(tmp, path) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+        Err(e) => e,
+    };
+    // Open the staged file before creating anything, so a staged file that cannot be read
+    // never leaves a destination behind.
+    let mut staged = File::open(tmp)?;
+    let mut dest = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("the file could not be published: hard links are unavailable ({link_err}) and creating it exclusively failed ({e})"),
+            ));
         }
+    };
+    // This call created `path`, so nothing else can have made that name while it existed: a failed
+    // copy removes only what this call made.
+    let copied = (|| {
+        io::copy(&mut staged, &mut dest)?;
+        dest.flush()?;
+        dest.sync_all()
+    })();
+    drop(dest);
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(path);
+        return Err(e);
     }
+    Ok(())
 }
 
 /// [`write_atomic`] filling the temporary file through `fill` (streamed rather than one buffer),
@@ -350,6 +384,119 @@ mod tests {
             assert_eq!(write_atomic_new_making_folders(&link, b"new").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
             assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A folder without hard links: the link operation always fails.
+    fn no_links(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cadcraft-aw-{name}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The staged bytes in a fresh temporary file in `dir`, as `write_atomic_new_making_folders` stages them.
+    fn staged(dir: &Path, bytes: &[u8]) -> PathBuf {
+        let (mut file, tmp) = create_temp(dir, None).unwrap();
+        file.write_all(bytes).unwrap();
+        tmp
+    }
+
+    /// Without hard links, a file already at the destination is never replaced, and is left as it was.
+    #[test]
+    fn unsupported_links_never_replace_an_existing_file() {
+        let dir = scratch("nolink-existing");
+        let tmp = staged(&dir, b"new");
+        let dest = dir.join("plan.dxf");
+        std::fs::write(&dest, b"already there").unwrap();
+        let e = publish_new_with(&tmp, &dest, no_links).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"already there");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A file made after the hard link is refused, but before the fallback creates the destination,
+    /// is never replaced: the exclusive create refuses it and its bytes are kept. (The old fallback
+    /// checked for the file and then renamed over it, so a file made between those two steps was
+    /// lost; no deterministic test here can open that window, since it is internal to the old code.)
+    #[test]
+    fn unsupported_links_never_replace_a_file_made_meanwhile() {
+        let dir = scratch("nolink-meanwhile");
+        let tmp = staged(&dir, b"new");
+        let dest = dir.join("plan.dxf");
+        let made = |_: &Path, to: &Path| -> io::Result<()> {
+            std::fs::write(to, b"made meanwhile").unwrap();
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        };
+        let e = publish_new_with(&tmp, &dest, made).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"made meanwhile");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Without hard links and with nothing at the destination, the staged bytes are published there.
+    #[test]
+    fn unsupported_links_publish_into_a_free_destination() {
+        let dir = scratch("nolink-free");
+        let tmp = staged(&dir, b"staged bytes");
+        let dest = dir.join("plan.dxf");
+        publish_new_with(&tmp, &dest, no_links).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"staged bytes");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Without hard links, a symlink at the destination (live or dangling) is not followed: the
+    /// exclusive create refuses it, the target is not written, and the link stays a link.
+    #[cfg(unix)]
+    #[test]
+    fn unsupported_links_never_follow_a_symlink_at_the_destination() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("nolink-symlink");
+        let tmp = staged(&dir, b"new");
+        let victim = dir.join("victim.dxf");
+        std::fs::write(&victim, b"precious").unwrap();
+        let link = dir.join("link.dxf");
+        symlink(&victim, &link).unwrap();
+        assert_eq!(publish_new_with(&tmp, &link, no_links).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+
+        let missing = dir.join("missing.dxf");
+        let dangling = dir.join("dangling.dxf");
+        symlink(&missing, &dangling).unwrap();
+        assert_eq!(publish_new_with(&tmp, &dangling, no_links).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(!missing.exists(), "a dangling link's target was created");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// When the exclusive create fails for another reason, the error names both failures and keeps a
+    /// sensible kind; nothing is created.
+    #[test]
+    fn unsupported_links_and_no_folder_name_both_failures() {
+        let dir = scratch("nolink-nofolder");
+        let tmp = staged(&dir, b"new");
+        let dest = dir.join("missing").join("plan.dxf");
+        let e = publish_new_with(&tmp, &dest, no_links).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        let text = e.to_string();
+        assert!(text.contains("hard links are unavailable") && text.contains("exclusively"), "{text}");
+        assert!(std::fs::symlink_metadata(&dest).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A publish that fails leaves no destination behind: here the staged file is missing, so the
+    /// destination is never created. (A copy failing after creation removes the destination this
+    /// call made; that path needs a failing write to reach.)
+    #[test]
+    fn a_failed_fallback_publish_leaves_no_destination() {
+        let dir = scratch("nolink-copyfail");
+        let tmp = dir.join("never-staged");
+        let dest = dir.join("plan.dxf");
+        assert!(publish_new_with(&tmp, &dest, no_links).is_err());
+        assert!(std::fs::symlink_metadata(&dest).is_err(), "a partial destination was left behind");
         std::fs::remove_dir_all(&dir).ok();
     }
 
