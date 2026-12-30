@@ -289,6 +289,20 @@ fn an_answer_with_no_room_is_asked_again() {
     }
 }
 
+/// An object locked meanwhile is left out, so what it has no room for is no reason to refuse.
+#[test]
+fn a_full_object_locked_meanwhile_does_not_stop_the_others() {
+    let (mut s, h) = lines(2);
+    let fill: Vec<Value> = (1..cadcraft_engine::doc::MAX_XDATA_GROUPS).map(|_| json!([1000, "x"])).collect();
+    s.doc_mut().unwrap().ensure_layer("L");
+    s.execute("properties.set", &json!({ "handles": [h[1]], "layer": "L", "xdata": { "FILL": fill } })).unwrap();
+    typed(&mut s, &["HYPERLINK", "ALL", ""]);
+    s.execute("layer.set", &json!({ "name": "L", "locked": true })).unwrap();
+    typed(&mut s, &["https://example.com", "p2", "Door"]);
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!((link(&s, &h[0]), link(&s, &h[1])), (to("https://example.com", "Door", "p2"), None));
+}
+
 /// The answers shown for Enter are what every chosen object has once it has the new address.
 #[test]
 fn the_defaults_are_for_all_objects_with_the_new_address() {

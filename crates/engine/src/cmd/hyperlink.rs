@@ -321,6 +321,11 @@ impl LinkM {
         Ok(Step::Continue)
     }
 
+    /// The objects that are still there: some may have been erased since they were chosen.
+    fn live(&self, d: &Drawing) -> Vec<Handle> {
+        self.hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect()
+    }
+
     /// The links the objects have with what was answered so far. Those erased are passed over.
     fn links(&self, s: &Session) -> Result<Vec<Option<Hyperlink>>> {
         let d: &Drawing = s.doc()?;
@@ -331,7 +336,9 @@ impl LinkM {
     /// refused here, where another answer can be given.
     fn take(&mut self, s: &mut Session, edit: LinkEdit) -> Result<bool> {
         let d = s.doc()?;
-        let full = self.hs.iter().filter_map(|h| d.entity(*h)).find_map(|e| {
+        // Those locked meanwhile are left out in the end, so they need no room.
+        let (free, _) = LeftOut::split(s, self.live(d))?;
+        let full = free.iter().filter_map(|h| d.entity(*h)).find_map(|e| {
             let why = edit.apply(&mut e.common.xdata.clone()).err()?;
             Some(format!("{}: {why}", e.handle.hex()))
         });
@@ -356,10 +363,7 @@ impl LinkM {
     }
 
     fn finish(&self, s: &mut Session, edit: &LinkEdit) -> Result<Step> {
-        // The objects may have changed since they were chosen: those erased are passed over.
-        let d = s.doc()?;
-        let hs: Vec<Handle> = self.hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
-        let r = apply(s, hs, edit)?;
+        let r = apply(s, self.live(s.doc()?), edit)?;
         // Those left out when they were chosen were told of then: these were locked since.
         if let Some(note) = r["message"].as_str() {
             s.echo(note);
