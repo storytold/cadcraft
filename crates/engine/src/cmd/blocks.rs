@@ -231,24 +231,58 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     let d = s.doc()?;
     let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
     let name = name.as_str();
-    // Converting or deleting moves the selection into the definition, so a directly selected
-    // locked picture would leave its space while still locked. Retain only copies, which the
-    // lock allows. A block reference whose definition holds a locked picture is a parent.
+    if refedit::holds_block(d, name) {
+        return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
+    }
+    if d.block(name).is_some_and(|b| b.xref_path.is_some()) {
+        return Err(bad("block", format!("Block \"{name}\" is an external reference and can't be redefined.")));
+    }
+    if s.state()?.edits_block(name) {
+        return Err(bad("block", format!("Block \"{name}\" is open in the Block Editor; close it with BCLOSE first.")));
+    }
+    if hs.is_empty() {
+        return Err(bad("block", "no objects selected"));
+    }
+    let space = s.state()?.edit_space();
+    let store = d.space(&space);
+    let mut ents = Vec::with_capacity(hs.len());
+    let mut locked_layers = 0usize;
+    for &h in hs {
+        let Some(e) = store.and_then(|st| st.get(h)) else {
+            let why = if d.entity(h).is_some() {
+                format!("object {} is not in the current space", h.hex())
+            } else {
+                format!("unknown object handle {}", h.hex())
+            };
+            return Err(bad("block", why));
+        };
+        if matches!(e.kind, EntityKind::Viewport(_)) {
+            return Err(bad("block", "viewports can't be added to a block"));
+        }
+        if d.layer(&e.common.layer).is_some_and(|l| l.locked) {
+            locked_layers += 1;
+        }
+        ents.push((**e).clone());
+    }
+    // Converting or deleting removes the selection from its space, so locked-layer objects and
+    // directly selected locked pictures cannot be converted or deleted. Retain only copies, which
+    // the locks allow. A block reference whose definition holds a locked picture is a parent.
     if keep != Keep::Retain {
+        if locked_layers > 0 {
+            let what = if locked_layers == 1 {
+                "1 object is on a locked layer".to_string()
+            } else {
+                format!("{locked_layers} objects are on a locked layer")
+            };
+            return Err(bad("block", format!("{what}; unlock it or use keep: \"retain\"")));
+        }
         let locked: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e))).collect();
         if !locked.is_empty() {
             return Err(crate::image_lock::refusal(&locked));
         }
     }
-    let mut ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
-    if ents.is_empty() {
-        return Err(bad("block", "no objects selected"));
-    }
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
-    }
-    if refedit::holds_block(d, name) {
-        return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     if let Some(why) = roomtag::invalid_redefinition(d, name, ents.iter()) {
         return Err(bad("block", why));
@@ -265,8 +299,8 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     match keep {
         Keep::Retain => {}
         Keep::Convert => {
-            for h in hs {
-                doc.remove_entity(*h);
+            for &h in hs {
+                doc.remove_entity(h);
             }
         }
         // As after ERASE, OOPS brings them back.
