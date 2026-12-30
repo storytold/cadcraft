@@ -479,6 +479,21 @@ impl BlockEdit {
 }
 
 impl DocState {
+    /// Visibility is a view setting. A clean block stays clean when the mask changes.
+    pub(crate) fn update_block_mask(&mut self, bvmode: bool) {
+        let Some(be) = &mut self.block_edit else { return };
+        let hidden = if bvmode { Vec::new() } else { be.visibility_state(&self.doc).map(|(_, h)| h).unwrap_or_default() };
+        let hidden: std::collections::BTreeSet<_> = hidden.into_iter().filter(|h| self.doc.model.get(*h).is_some()).collect();
+        if self.doc.hidden_objects != hidden {
+            let clean = Arc::ptr_eq(&be.saved, &self.doc);
+            Arc::make_mut(&mut self.doc).hidden_objects = hidden;
+            self.revision += 1;
+            if clean {
+                be.saved = self.doc.clone();
+            }
+        }
+    }
+
     /// The drawing as a file saves it: outside the Block Editor's changes while it is open.
     pub fn drawing(&self) -> &Arc<Drawing> {
         match &self.block_edit {
@@ -818,15 +833,39 @@ impl crate::Session {
     /// objects hidden, or with BVMODE 1 left for the canvas to dim. Nothing outside the editor.
     pub(crate) fn refresh_block_visibility(&mut self) -> Result<()> {
         let bvmode = self.settings.bvmode;
-        // Without a drawing there is no Block Editor (SETVAR BVMODE from the Start tab).
-        let Ok(st) = self.state() else { return Ok(()) };
-        let Some(be) = &st.block_edit else { return Ok(()) };
-        let hidden = if bvmode { Vec::new() } else { be.visibility_state(&st.doc).map(|(_, h)| h).unwrap_or_default() };
-        let hidden: std::collections::BTreeSet<_> = hidden.into_iter().filter(|h| st.doc.model.get(*h).is_some()).collect();
-        if hidden != st.doc.hidden_objects {
-            self.doc_mut()?.hidden_objects = hidden;
+        if let Ok(st) = self.state_mut() {
+            st.update_block_mask(bvmode);
         }
         Ok(())
+    }
+
+    pub(crate) fn hidden_parameters(&self) -> Vec<i32> {
+        if self.settings.bvmode {
+            return Vec::new();
+        }
+        let Ok(st) = self.state() else {
+            return Vec::new();
+        };
+        st.block_edit.as_ref().map(|be| be.inactive_parameters(&st.doc)).unwrap_or_default()
+    }
+
+    /// The drawing and the editor's active state form one transaction.
+    pub(crate) fn graph_edit<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let st = self.state()?;
+        let before = st.doc.clone();
+        let revision = st.revision;
+        let editor = st.block_edit.as_ref().map(|be| (be.visibility.clone(), be.saved.clone()));
+        let result = edit(self);
+        if result.is_err() {
+            let st = self.state_mut()?;
+            st.doc = before;
+            st.revision = revision;
+            if let (Some(be), Some((visibility, saved))) = (&mut st.block_edit, editor) {
+                be.visibility = visibility;
+                be.saved = saved;
+            }
+        }
+        result
     }
 
     /// The parameters and actions picked in the Block Editor (graph ids), those still there.
@@ -891,7 +930,6 @@ impl crate::Session {
     /// parameter takes its actions along. Nothing is picked afterwards.
     pub(crate) fn erase_picked_elements(&mut self) -> Result<usize> {
         let nodes = self.picked_elements();
-        self.pick_elements(&[], false)?;
         if nodes.is_empty() {
             return Ok(0);
         }
@@ -899,6 +937,8 @@ impl crate::Session {
         let mut doc = self.doc()?.clone();
         let erased = cadcraft_doc::dynblock::erase_elements(&mut doc, &name, &nodes).map_err(EngineError::Other)?;
         *self.doc_mut()? = doc;
+        self.pick_elements(&[], false)?;
+        self.refresh_block_visibility()?;
         Ok(erased.len())
     }
 }

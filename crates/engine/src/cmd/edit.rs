@@ -623,7 +623,7 @@ fn run_clear(s: &mut Session, _p: &Value) -> Result<Value> {
     let mut hs = s.selection();
     hs.retain(|h| !super::curves::is_locked(s, *h));
     // The Block Editor's picked parameters and actions go too.
-    let n = s.erase_picked_elements()? + super::modify::erase_kept(s, &hs)?;
+    let n = super::modify::erase_with_elements(s, &hs)?;
     s.set_selection(Vec::new());
     Ok(json!({ "erased": n }))
 }
@@ -642,12 +642,14 @@ fn run_selectall(s: &mut Session, _p: &Value) -> Result<Value> {
 }
 
 fn run_deselect(s: &mut Session, _p: &Value) -> Result<Value> {
+    s.pick_elements(&[], false)?;
     s.set_selection(Vec::new());
     Ok(json!({ "selected": 0 }))
 }
 
 fn run_select(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "clear", false) {
+        s.pick_elements(&[], false)?;
         s.set_selection(Vec::new());
         return Ok(json!({ "selected": 0 }));
     }

@@ -40,6 +40,7 @@ struct States {
     names: Vec<String>,
     current: String,
     hidden: Vec<Handle>,
+    hidden_ids: Arc<std::collections::HashSet<Handle>>,
 }
 
 /// [`States`] when the block has a visibility parameter, worked out once per drawing revision
@@ -61,9 +62,19 @@ fn states(app: &CadApp, ctx: &egui::Context) -> Option<Arc<States>> {
             _ => None,
         })
     });
-    let v = names.zip(be.visibility_state(&st.doc)).map(|(names, (current, hidden))| Arc::new(States { names, current, hidden }));
+    let v = names
+        .zip(be.visibility_state(&st.doc))
+        .map(|(names, (current, hidden))| Arc::new(States { names, current, hidden_ids: Arc::new(hidden.iter().copied().collect()), hidden }));
     ctx.data_mut(|d| d.insert_temp::<Cache>(cid, Some((key, v.clone()))));
     v
+}
+
+/// Use the same visibility state for raster pixels and vector geometry.
+pub(super) fn dimmed_images(app: &CadApp, ctx: &egui::Context) -> Option<Arc<std::collections::HashSet<Handle>>> {
+    if !app.session.settings.bvmode {
+        return None;
+    }
+    states(app, ctx).map(|state| state.hidden_ids.clone())
 }
 
 /// The objects the visibility state hides, dimmed (BVMODE 1 leaves them on the canvas to pick).

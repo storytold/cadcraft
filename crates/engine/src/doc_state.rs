@@ -197,6 +197,9 @@ impl DocState {
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
         self.forget_windows();
+        if let Some(be) = &mut self.block_edit {
+            be.picked.clear();
+        }
         self.follow_block_copies();
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();

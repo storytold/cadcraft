@@ -128,6 +128,34 @@ fn names(p: &Value, key: &str) -> Result<Option<Vec<String>>> {
     }
 }
 
+fn reject_ambiguous(mut matches: impl Iterator, name: &str) -> Result<()> {
+    if matches.nth(1).is_some() {
+        return Err(bad("blookuptable", format!("Ambiguous property name: {name}.")));
+    }
+    Ok(())
+}
+
+fn set_reverse(p: &Value, m: &DynamicBlock, columns: &mut [TableColumn]) -> Result<()> {
+    match p.get("reverse") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::Bool(b)) => columns.iter_mut().filter(|c| c.lookup).for_each(|c| c.reverse = *b),
+        _ => {
+            let list = names(p, "reverse")?.unwrap_or_default();
+            for name in &list {
+                let count = columns.iter().filter(|c| c.lookup && column_property(m, c.node, &c.property).eq_ignore_ascii_case(name.trim())).count();
+                if count != 1 {
+                    return Err(bad("blookuptable", format!("Unknown or ambiguous reverse lookup: {name}.")));
+                }
+            }
+            for c in columns.iter_mut().filter(|c| c.lookup) {
+                let shown = column_property(m, c.node, &c.property);
+                c.reverse = list.iter().any(|n| n.trim().eq_ignore_ascii_case(&shown));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, m) = block(s)?;
     let action = action_named(&m, p.get("action"))?;
@@ -147,6 +175,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     match names(p, "inputs")? {
         Some(list) => {
             for n in list {
+                reject_ambiguous(inputs.iter().filter(|(shown, ..)| shown.eq_ignore_ascii_case(n.trim())), &n)?;
                 let (_, node, property) = inputs.iter().find(|(shown, ..)| shown.eq_ignore_ascii_case(n.trim())).ok_or_else(|| {
                     bad(
                         "blookuptable",
@@ -172,6 +201,10 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     match names(p, "lookups")? {
         Some(list) => {
             for n in list {
+                reject_ambiguous(
+                    m.parameters.iter().filter(|q| matches!(&q.kind, ParameterKind::Lookup { label, .. } if label.eq_ignore_ascii_case(n.trim()))),
+                    &n,
+                )?;
                 let node = m
                     .parameters
                     .iter()
@@ -212,17 +245,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(_) => Err(bad("blookuptable", "`unmatched` is text or {property: text}"))?,
     }
-    match p.get("reverse") {
-        None | Some(Value::Null) => {}
-        Some(Value::Bool(b)) => columns.iter_mut().filter(|c| c.lookup).for_each(|c| c.reverse = *b),
-        Some(Value::Array(list)) => {
-            for c in columns.iter_mut().filter(|c| c.lookup) {
-                let shown = column_property(&m, c.node, &c.property);
-                c.reverse = list.iter().any(|v| v.as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(&shown)));
-            }
-        }
-        Some(_) => Err(bad("blookuptable", "`reverse` is true, false or a list of lookup property names"))?,
-    }
+    set_reverse(p, &m, &mut columns)?;
     let rows: Vec<Vec<String>> = match p.get("rows") {
         None | Some(Value::Null) => {
             // The table's rows, when its columns stay as they were.
@@ -245,7 +268,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             .collect::<Result<_>>()?,
         Some(_) => return Err(bad("blookuptable", format!("`rows` is a list of at most {MAX_LOOKUP_ROWS} rows"))),
     };
-    set_lookup_table(s.doc_mut()?, &name, action, &columns, &rows).map_err(|e| bad("blookuptable", e))?;
+    let mut staged = s.doc()?.clone();
+    set_lookup_table(&mut staged, &name, action, &columns, &rows).map_err(|e| bad("blookuptable", e))?;
+    *s.doc_mut()? = staged;
     let m = dynamic_block(s.doc()?, &name).ok_or_else(none_yet)?;
     Ok(describe(&m, action))
 }

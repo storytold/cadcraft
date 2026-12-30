@@ -515,10 +515,9 @@ fn default_selection(p: &Value) -> bool {
 
 /// Erase `hs`, and with `picked` the Block Editor's picked parameters and actions too.
 pub(super) fn erase(s: &mut Session, hs: &[Handle], picked: bool) -> Result<usize> {
-    let marks = if picked { s.erase_picked_elements()? } else { 0 };
     let d = s.doc()?;
     let free: Vec<Handle> = hs.iter().copied().filter(|h| !d.entity(*h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked)).collect();
-    let n = marks + erase_kept(s, &free)?;
+    let n = if picked { super::erase_with_elements(s, &free)? } else { erase_kept(s, &free)? };
     s.set_selection(Vec::new());
     Ok(n)
 }

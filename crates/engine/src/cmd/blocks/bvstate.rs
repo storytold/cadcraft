@@ -21,7 +21,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("bvstate", "Visibility States", run_bvstate)
             .alias(&["-bvstate"])
             .params(
-                "{new?: name, visibility?: \"hide\"|\"show\"|\"current\" (what the new state shows: nothing, every object, or what the current state shows; default current) | set?: name (the state the editor shows) | delete?: name or [names] | rename?: name, to: new name | order?: [every state's name, in the new order] | ops?: [any of these, run in turn as one step (the Visibility States dialog's OK)]} → {current, states} (no option: just the list)",
+                "{new?: name, visibility?: \"hide\"|\"show\"|\"current\" (what the new state shows: nothing, every object, or what the current state shows; default current) | set?: name (the state the editor shows) | delete?: name or [names], deleteLookupRows?: bool (also delete dependent rows, default false) | rename?: name, to: new name | order?: [every state's name, in the new order] | ops?: [any of these, run in turn as one step (the Visibility States dialog's OK)]} → {current, states} (no option: just the list)",
             )
             .enabled(visibility_editing)
             .interactive(|_| Ok(Box::new(BvstateM::default()))),
@@ -163,17 +163,43 @@ fn new_state(s: &mut Session, name: &str, shows: NewShows) -> Result<Value> {
 
 fn set_state(s: &mut Session, name: &str) -> Result<Value> {
     let mut v = read(s)?;
+    let previous = v.current;
     v.current = v.find(name).ok_or_else(|| bad("bvstate", format!("no visibility state \"{}\"", name.trim())))?;
+    if v.current == previous {
+        s.refresh_block_visibility()?;
+        return Ok(v.summary(v.current_name()));
+    }
     v.write(s)
 }
 
-fn delete_states(s: &mut Session, names: &[String]) -> Result<Value> {
+fn check_dependents(s: &Session, block: &str, names: &[String]) -> Result<()> {
+    let Some(m) = dynamic_block(s.doc()?, block) else {
+        return Ok(());
+    };
+    for a in &m.actions {
+        let cadcraft_doc::dynblock::ActionKind::Lookup { columns, rows } = &a.kind else { continue };
+        for (i, c) in columns.iter().enumerate() {
+            if !c.lookup
+                && c.property.eq_ignore_ascii_case("VisibilityState")
+                && rows.iter().filter_map(|row| row.get(i)).any(|cell| names.iter().any(|name| name.trim().eq_ignore_ascii_case(cell.trim())))
+            {
+                return Err(bad("bvstate", format!("Edit the dependent rows in lookup table {} before deleting this state.", a.name)));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn delete_states(s: &mut Session, names: &[String], delete_rows: bool) -> Result<Value> {
     let mut v = read(s)?;
     let shown = v.current_name();
     for n in names {
         if v.find(n).is_none() {
             return Err(bad("bvstate", format!("no visibility state \"{}\"", n.trim())));
         }
+    }
+    if !delete_rows {
+        check_dependents(s, &v.block, names)?;
     }
     v.states.retain(|st| !names.iter().any(|n| n.trim().eq_ignore_ascii_case(&st.name)));
     if v.states.is_empty() {
@@ -215,21 +241,18 @@ fn rename_state(s: &mut Session, from: &str, to: &str) -> Result<Value> {
 const MAX_OPS: usize = 1_000;
 
 fn run_bvstate(s: &mut Session, p: &Value) -> Result<Value> {
+    s.graph_edit(|s| run_ops(s, p))
+}
+
+fn run_ops(s: &mut Session, p: &Value) -> Result<Value> {
     match p.get("ops") {
         None | Some(Value::Null) => one_op(s, p),
         Some(Value::Array(ops)) if ops.len() <= MAX_OPS => {
             if ops.iter().any(|op| !op.is_object() || op.get("ops").is_some()) {
                 return Err(bad("bvstate", "each of `ops` is one operation: {new}, {set}, {delete}, {rename, to} or {order}"));
             }
-            // All or nothing: a refused operation leaves the states as they were.
-            let before = s.doc()?.clone();
-            let shown = s.state()?.block_edit.as_ref().and_then(|b| b.visibility.clone());
             for op in ops {
-                if let Err(e) = one_op(s, op) {
-                    *s.doc_mut()? = before;
-                    show(s, shown)?;
-                    return Err(e);
-                }
+                one_op(s, op)?;
             }
             let v = read(s)?;
             let current = v.current_name();
@@ -276,6 +299,14 @@ fn names_param(p: &Value, key: &str) -> Result<Option<Vec<String>>> {
 }
 
 fn one_op(s: &mut Session, p: &Value) -> Result<Value> {
+    for key in ["new", "visibility", "set", "rename", "to"] {
+        if p.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(bad("bvstate", format!("Expected text for {key}.")));
+        }
+    }
+    if p.get("deleteLookupRows").is_some_and(|v| !v.is_boolean()) {
+        return Err(bad("bvstate", "Expected a boolean for deleteLookupRows."));
+    }
     if let Some(name) = str_param(p, "new") {
         let shows = match str_param(p, "visibility").map(|t| t.trim().to_ascii_lowercase()).as_deref() {
             None | Some("current") => NewShows::Current,
@@ -293,7 +324,7 @@ fn one_op(s: &mut Session, p: &Value) -> Result<Value> {
         return rename_state(s, from, to);
     }
     if let Some(names) = names_param(p, "delete")? {
-        return delete_states(s, &names);
+        return delete_states(s, &names, p.get("deleteLookupRows").and_then(Value::as_bool).unwrap_or(false));
     }
     if let Some(names) = names_param(p, "order")? {
         return order_states(s, &names);
@@ -312,6 +343,9 @@ fn hide_show(s: &mut Session, handles: &[Handle], all: bool, visible: bool) -> R
     if handles.len() > cadcraft_doc::dynblock::MAX_ACTION_ITEMS {
         return Err(bad(cmd, "too many objects"));
     }
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<_> = handles.iter().copied().filter(|h| seen.insert(*h)).collect();
+    let handles = unique.as_slice();
     let missing: Vec<String> = handles.iter().filter(|h| s.doc().ok().and_then(|d| d.model.get(**h)).is_none()).map(|h| h.hex()).collect();
     if !missing.is_empty() {
         return Err(bad(cmd, format!("no such object in the block: {}", missing.join(", "))));
@@ -331,8 +365,8 @@ fn hide_show(s: &mut Session, handles: &[Handle], all: bool, visible: bool) -> R
     }
     let n = handles.len();
     // A hidden object can't stay selected; nothing is selected afterwards.
-    s.set_selection(Vec::new());
     let mut out = v.write(s)?;
+    s.set_selection(Vec::new());
     out[if visible { "shown" } else { "hidden" }] = json!(n);
     Ok(out)
 }
@@ -472,7 +506,7 @@ impl Interactive for BvstateM {
                     return Ok(Step::Cancel);
                 };
                 let names: Vec<String> = t.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
-                match delete_states(s, &names) {
+                match s.graph_edit(|s| delete_states(s, &names, false)) {
                     Ok(_) => return Ok(Step::Done),
                     Err(e) => s.echo(e.to_string()),
                 }

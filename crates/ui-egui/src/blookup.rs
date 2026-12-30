@@ -94,6 +94,7 @@ pub struct State {
     pub adding: Option<Adding>,
     /// Audit's verdict or why OK was refused (`true`: a problem).
     pub message: Option<(String, bool)>,
+    dirty: bool,
 }
 
 impl State {
@@ -141,6 +142,8 @@ impl State {
     /// column last.
     fn add_column(&mut self, column: Column) {
         let at = if column.lookup { self.columns.len() } else { self.inputs() };
+        self.dirty = true;
+        self.message = None;
         self.columns.insert(at, column);
         for r in &mut self.rows {
             r.insert(at.min(r.len()), String::new());
@@ -152,6 +155,8 @@ impl State {
         if !self.removable(j) {
             return;
         }
+        self.dirty = true;
+        self.message = None;
         self.columns.remove(j);
         for r in &mut self.rows {
             if j < r.len() {
@@ -164,6 +169,10 @@ impl State {
         j != self.inputs() && j < self.columns.len()
     }
 
+    fn populated_rows(&self) -> impl Iterator<Item = &Vec<String>> {
+        self.rows.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty()))
+    }
+
     /// The `blookuptable` parameters writing this table.
     fn params(&self) -> Value {
         let names = |lookup: bool| self.columns.iter().filter(|c| c.lookup == lookup).map(|c| c.name.clone()).collect::<Vec<_>>();
@@ -173,7 +182,7 @@ impl State {
         }
         let reverse: Vec<String> =
             self.columns.iter().enumerate().filter(|(j, c)| c.lookup && c.reverse && !self.repeats(*j)).map(|(_, c)| c.name.clone()).collect();
-        let rows: Vec<&Vec<String>> = self.rows.iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect();
+        let rows: Vec<_> = self.populated_rows().collect();
         json!({ "action": self.action, "inputs": names(false), "lookups": names(true), "rows": rows, "unmatched": unmatched, "reverse": reverse })
     }
 
@@ -193,7 +202,8 @@ impl State {
                 reverse: c.reverse && !self.repeats(j),
             })
             .collect();
-        set_lookup_table(&mut d, block, self.action, &columns, &self.rows)
+        let rows: Vec<_> = self.populated_rows().cloned().collect();
+        set_lookup_table(&mut d, block, self.action, &columns, &rows)
     }
 }
 
@@ -326,9 +336,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         add_dialog(ctx, &mut st, &m);
     }
     if let Some(id) = switch {
-        let context = st.context.take();
-        st = State::load(&m, id);
-        st.context = context;
+        if st.dirty {
+            st.message = Some((crate::i18n::t("Save or cancel your changes before switching lookup tables.").to_string(), true));
+        } else {
+            let context = st.context.take();
+            st = State::load(&m, id);
+            st.context = context;
+        }
     }
     if audit {
         st.message = Some(match st.audit(&app.session.state().map(|s| s.doc.clone()).unwrap_or_default(), &block) {
@@ -398,6 +412,8 @@ fn table(ui: &mut egui::Ui, st: &mut State) {
         && r < st.rows.len()
     {
         st.rows.remove(r);
+        st.message = None;
+        st.dirty = true;
     }
 }
 
@@ -426,7 +442,20 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
         }
         p.rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left() + num_w, row_y(n + 1)), rect.max), 0.0, t.panel.gamma_multiply(0.55));
         let line = Stroke::new(1.0, t.border);
-        for r in 0..rows {
+        let clip = ui.clip_rect();
+        let first = (((clip.top() - top) / ROW_H).floor() as usize).min(rows);
+        let last = (((clip.bottom() - top) / ROW_H).ceil() as usize).min(rows);
+        let data = first..last.min(n + 1);
+        let mut offsets = vec![rect.left() + num_w];
+        for cw in &widths {
+            offsets.push(offsets.last().copied().unwrap_or_default() + cw);
+        }
+        let visible = cols
+            .clone()
+            .enumerate()
+            .filter(|(k, _)| offsets.get(*k).is_some_and(|x| *x < clip.right()) && offsets.get(*k + 1).is_some_and(|x| *x > clip.left()))
+            .collect::<Vec<_>>();
+        for r in first..last {
             p.hline(rect.x_range(), row_y(r), line);
         }
         let mut x = rect.left() + num_w;
@@ -443,12 +472,11 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
         if widths.is_empty() {
             let hint = crate::tl!("Add Properties... adds input properties");
             p.text(rect.center(), egui::Align2::CENTER_CENTER, hint, font.clone(), t.text_dim);
-            return;
         }
 
         // Headers: right-click one to remove its property (not the action's own lookup).
-        let mut x = rect.left() + num_w;
-        for (k, j) in cols.clone().enumerate() {
+        for &(k, j) in &visible {
+            let Some(&x) = offsets.get(k) else { continue };
             let (Some(c), Some(cw)) = (st.columns.get(j), widths.get(k)) else { continue };
             let hr = egui::Rect::from_min_size(egui::pos2(x, rect.top()), vec2(*cw, HEAD_H));
             let color = if c.lookup { t.accent } else { t.text };
@@ -460,12 +488,11 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
                     ui.close();
                 }
             });
-            x += cw;
         }
 
         // Row numbers: right-click one to delete its row; `*` marks the row that adds one.
         if numbers {
-            for r in 0..=n {
+            for r in data.clone() {
                 let nr = egui::Rect::from_min_size(egui::pos2(rect.left(), row_y(r)), vec2(num_w, ROW_H));
                 let label = if r < n { format!("{}", r + 1) } else { "*".to_string() };
                 p.text(nr.center(), egui::Align2::CENTER_CENTER, label, font.clone(), t.text_dim);
@@ -482,13 +509,13 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
 
         // The cells: text, or a visibility state picked from its list.
         let cell_rect = |k: usize, r: usize| {
-            let x = rect.left() + num_w + widths.iter().take(k).sum::<f32>();
+            let x = offsets.get(k).copied().unwrap_or(rect.left() + num_w);
             egui::Rect::from_min_size(egui::pos2(x, row_y(r)), vec2(widths.get(k).copied().unwrap_or(0.0), ROW_H)).shrink(1.0)
         };
         let blank = vec![String::new(); st.columns.len()];
-        for r in 0..=n {
+        for r in data {
             let mut row = st.rows.get(r).cloned().unwrap_or_else(|| blank.clone());
-            for (k, j) in cols.clone().enumerate() {
+            for &(k, j) in &visible {
                 let (Some(c), Some(cell)) = (st.columns.get(j), row.get_mut(j)) else { continue };
                 let cr = cell_rect(k, r);
                 if c.states.is_empty() {
@@ -515,11 +542,17 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
                 }
             }
             if r < n {
-                if let Some(old) = st.rows.get_mut(r) {
+                if let Some(old) = st.rows.get_mut(r)
+                    && *old != row
+                {
                     *old = row;
+                    st.message = None;
+                    st.dirty = true;
                 }
             } else if row.iter().any(|c| !c.trim().is_empty()) {
                 st.rows.push(row);
+                st.message = None;
+                st.dirty = true;
             }
         }
 
@@ -531,17 +564,23 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
             p.text(ur.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, "<Unmatched>", italic, t.text_dim);
             return;
         }
-        let repeats: Vec<bool> = cols.clone().map(|j| st.repeats(j)).collect();
-        for (k, j) in cols.clone().enumerate() {
+        if last <= n + 1 {
+            return;
+        }
+        for &(k, j) in &visible {
+            let can = !st.repeats(j);
             let Some(c) = st.columns.get_mut(j) else { continue };
+            let old_reverse = c.reverse;
             let edit = egui::TextEdit::singleline(&mut c.unmatched)
                 .frame(egui::Frame::NONE)
                 .margin(vec2(8.0, 0.0))
                 .align(egui::Align2::LEFT_CENTER)
                 .id_salt(("blookup-unmatched", j));
             let ur = cell_rect(k, n + 1);
-            ui.put(ur.with_min_x(ur.min.x + 6.0), edit);
-            let can = !repeats.get(k).copied().unwrap_or(true);
+            if ui.put(ur.with_min_x(ur.min.x + 6.0), edit).changed() {
+                st.message = None;
+                st.dirty = true;
+            }
             let shown = if c.reverse && can { crate::tl!("Allow reverse lookup") } else { crate::tl!("Read only") };
             let rr = cell_rect(k, n + 2);
             ui.scope_builder(egui::UiBuilder::new().max_rect(rr.shrink2(vec2(4.0, 1.0))), |ui| {
@@ -559,6 +598,10 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
                 .response
                 .on_disabled_hover_text(crate::tl!("Read only while lookup values repeat"));
             });
+            if old_reverse != c.reverse {
+                st.message = None;
+                st.dirty = true;
+            }
         }
     });
 }
@@ -782,6 +825,22 @@ mod tests {
         dialog(&mut app, &egui::Context::default(), &mut opened);
         assert!(!opened);
         assert!(app.blookup.context.is_none());
+    }
+
+    #[test]
+    fn audit_and_submission_skip_the_same_blank_rows() {
+        let mut app = editing();
+        app.session.execute("baction", &json!({"parameter":"Size"})).unwrap();
+        route(&mut app, "blookuptable", &Value::Null).unwrap().unwrap();
+        let mut st = app.blookup.clone();
+        let doc = app.session.state().unwrap().doc.clone();
+        let m = dynamic_block(&doc, "B").unwrap();
+        st.message = Some(("previous".into(), false));
+        st.add_column(addable(&st, &m, false).into_iter().next().unwrap().2);
+        assert!(st.dirty && st.message.is_none());
+        st.rows = vec![vec!["10".into(), "Big".into()], vec![" ".into(), String::new()]];
+        assert_eq!(st.params()["rows"], json!([["10", "Big"]]));
+        st.audit(&doc, "B").unwrap();
     }
 
     #[test]

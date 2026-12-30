@@ -188,6 +188,7 @@ fn write_table_in(d: &mut Drawing, block: &str, action: i32, columns: &[TableCol
             (ParameterKind::Point { .. }, "updatedx" | "x", _) => "UpdatedX",
             (ParameterKind::Point { .. }, "updatedy" | "y", _) => "UpdatedY",
             (ParameterKind::Visibility { .. }, "visibilitystate" | "", _) => "VisibilityState",
+            (_, _, false) if dedupe && old.iter().any(|o| !o.lookup && o.node == c.node && o.property == c.property) => c.property.as_str(),
             (_, other, _) => return Err(format!("A lookup table can't read {other} of {}.", p.element)),
         };
         if c.lookup && table_of(&m, c.node).is_some_and(|t| t != action) {
@@ -256,7 +257,7 @@ fn write_table_in(d: &mut Drawing, block: &str, action: i32, columns: &[TableCol
     let mut seen: HashSet<Vec<String>> = HashSet::new();
     let mut kept: Vec<Vec<String>> = Vec::new();
     for row in table {
-        if inputs > 0 && !seen.insert(row.iter().take(inputs).map(|c| cell_key(c)).collect()) {
+        if !seen.insert(row.iter().take(inputs).map(|c| cell_key(c)).collect()) {
             if dedupe {
                 continue;
             }
@@ -708,6 +709,14 @@ mod tests {
         assert_eq!(of(&graph(&d), act), [(act, lk, 1, None)]);
         assert!(graph(&d).edges.iter().all(|e| e.flags == 0), "an edge on its own isn't flagged");
         assert_eq!(group(object(&d, "BLOCKLOOKUPACTION"), "AcDbBlockElement", 1071), "8");
+    }
+
+    #[test]
+    fn a_table_without_inputs_accepts_only_one_row() {
+        let (mut d, [.., lk, act]) = block();
+        let cols = [col(lk, "", true)];
+        set_lookup_table(&mut d, "B", act, &cols, &[row(&["One"])]).unwrap();
+        assert!(set_lookup_table(&mut d, "B", act, &cols, &[row(&["One"]), row(&["Two"])]).is_err());
     }
 
     #[test]

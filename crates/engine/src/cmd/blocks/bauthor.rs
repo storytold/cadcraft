@@ -195,14 +195,16 @@ fn run_bparameter(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn insert_parameter(s: &mut Session, block: &str, spec: &ParameterSpec) -> Result<Value> {
     let visibility = matches!(spec, ParameterSpec::Visibility { .. });
-    let node = add_parameter(s.doc_mut()?, block, spec).map_err(|e| bad("bparameter", e))?;
-    // A parameter added after visibility states shows its grips in the state the editor shows.
-    if !visibility {
-        super::bvstate::parameter_added(s, node)?;
-    }
-    let m = cadcraft_doc::dynblock::dynamic_block(s.doc()?, block);
-    let made = m.as_ref().and_then(|m| m.parameters.iter().find(|p| p.node == node));
-    Ok(json!({ "node": node, "element": made.map(|p| p.element.clone()), "label": made.and_then(|p| p.kind.label().map(str::to_string)) }))
+    s.graph_edit(|s| {
+        let node = add_parameter(s.doc_mut()?, block, spec).map_err(|e| bad("bparameter", e))?;
+        // A parameter added after visibility states shows its grips in the state the editor shows.
+        if !visibility {
+            super::bvstate::parameter_added(s, node)?;
+        }
+        let m = cadcraft_doc::dynblock::dynamic_block(s.doc()?, block);
+        let made = m.as_ref().and_then(|m| m.parameters.iter().find(|p| p.node == node));
+        Ok(json!({ "node": node, "element": made.map(|p| p.element.clone()), "label": made.and_then(|p| p.kind.label().map(str::to_string)) }))
+    })
 }
 
 /// A parameter of the edited block as BACTION follows it, in editor coordinates.
@@ -407,11 +409,14 @@ fn add(
         }
         _ => return Err(bad("baction", "`type` is \"stretch\", \"move\" or \"lookup\"")),
     };
-    let node = add_action(s.doc_mut()?, &block, &spec).map_err(|e| bad("baction", e))?;
-    // Active in the visibility state the editor shows, as a parameter added there is.
-    super::bvstate::parameter_added(s, node)?;
-    let name = cadcraft_doc::dynblock::dynamic_block(s.doc()?, &block).and_then(|m| m.actions.into_iter().find(|a| a.node == node)).map(|a| a.name);
-    Ok(json!({ "node": node, "name": name }))
+    s.graph_edit(|s| {
+        let node = add_action(s.doc_mut()?, &block, &spec).map_err(|e| bad("baction", e))?;
+        // Active in the visibility state the editor shows, as a parameter added there is.
+        super::bvstate::parameter_added(s, node)?;
+        let name =
+            cadcraft_doc::dynblock::dynamic_block(s.doc()?, &block).and_then(|m| m.actions.into_iter().find(|a| a.node == node)).map(|a| a.name);
+        Ok(json!({ "node": node, "name": name }))
+    })
 }
 
 fn run_baction(s: &mut Session, p: &Value) -> Result<Value> {
@@ -821,13 +826,14 @@ impl Interactive for BactionM {
                             Followed::Rotation { at, end, .. } => segment_distance(*at, *end, *p),
                             Followed::Point { at, .. } | Followed::Lookup { at, .. } => (*at - *p).len(),
                         };
+                        let hidden = s.hidden_parameters();
                         let list = followable(s.doc()?, &block, base);
                         // A radius can lie on the distance line. Prefer its visible end grip
                         // over the line when both are hit, leaving the shared pivot alone.
                         let on_end =
                             |f: &Followed| matches!(f, Followed::Rotation { at, end, .. } if end.dist(*p) <= reach && end.dist(*p) < at.dist(*p));
                         list.into_iter()
-                            .filter(|f| near(f) <= reach)
+                            .filter(|f| !hidden.contains(&f.node()) && near(f) <= reach)
                             .min_by(|a, b| on_end(b).cmp(&on_end(a)).then_with(|| near(a).total_cmp(&near(b))))
                     }
                     Input::Text(t) | Input::Keyword(t) => parameter_named(s.doc()?, &block, base, &Value::String(t.clone())).ok(),

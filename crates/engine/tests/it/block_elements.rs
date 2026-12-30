@@ -213,18 +213,50 @@ fn json_handles_leave_picked_elements_alone() {
     assert_eq!(*at, Vec3::new(3.0, 2.0, 0.0), "with the selection, it moves");
 }
 
-/// With PICKFIRST off a selection made before MOVE doesn't count; picked parameters still do.
+/// With PICKFIRST off neither geometry nor graph picks skip the selection prompt.
 #[test]
-fn pickfirst_off_moves_picked_elements_without_the_selection() {
-    let (mut s, rect) = authored();
-    s.settings.pickfirst = false;
-    s.execute("select", &json!({ "handles": [rect.hex()] })).unwrap();
-    s.execute("blocks.element.select", &json!({ "nodes": [9] })).unwrap();
-    s.script("MOVE\n0,0\n1,0\n").unwrap();
-    assert!(s.running.is_none());
-    let EntityKind::LwPolyline(pl) = &s.doc().unwrap().entity(rect).unwrap().kind else { panic!() };
-    assert_eq!(pl.vertices[0].p, Vec2::new(0.0, 0.0), "the selected rectangle stayed");
-    let m = dynamic_block(s.doc().unwrap(), "Box").unwrap();
-    let ParameterKind::Point { at, .. } = &m.parameters[1].kind else { panic!() };
-    assert_eq!(*at, Vec3::new(3.0, 2.0, 0.0));
+fn pickfirst_off_waits_for_targets_before_move_or_erase() {
+    for command in ["MOVE", "ERASE"] {
+        let (mut s, rect) = authored();
+        s.settings.pickfirst = false;
+        s.execute("select", &json!({"handles":[rect.hex()]})).unwrap();
+        s.execute("blocks.element.select", &json!({"nodes":[9]})).unwrap();
+        s.script(&format!("{command}\n")).unwrap();
+        assert!(s.current_prompt().is_some());
+        assert!(s.picked_elements().is_empty());
+        s.cancel();
+        let EntityKind::LwPolyline(pl) = &s.doc().unwrap().entity(rect).unwrap().kind else { panic!() };
+        assert_eq!(pl.vertices[0].p, Vec2::new(0.0, 0.0));
+        let m = dynamic_block(s.doc().unwrap(), "Box").unwrap();
+        let ParameterKind::Point { at, .. } = &m.parameters[1].kind else { panic!() };
+        assert_eq!(*at, Vec3::new(2.0, 2.0, 0.0));
+    }
+}
+
+#[test]
+fn oops_restores_the_graph_and_any_erased_geometry_together() {
+    for mixed in [false, true] {
+        let (mut s, rect) = authored();
+        if mixed {
+            s.execute("select", &json!({"handles":[rect.hex()]})).unwrap();
+        }
+        s.execute("blocks.element.select", &json!({"nodes":[1]})).unwrap();
+        s.execute("erase.selection", &json!({})).unwrap();
+        assert_eq!(names(&s), ["Point"]);
+        assert_eq!(s.doc().unwrap().entity(rect).is_none(), mixed);
+        s.execute("oops", &json!({})).unwrap();
+        assert_eq!(names(&s), ["Linear", "Point", "Stretch"]);
+        assert!(s.doc().unwrap().entity(rect).is_some());
+        assert_eq!(s.execute("oops", &json!({})).unwrap()["restored"], 0);
+    }
+}
+
+#[test]
+fn oops_does_not_replace_later_graph_changes() {
+    let (mut s, _) = authored();
+    s.execute("blocks.element.select", &json!({"nodes":[1]})).unwrap();
+    s.execute("erase.selection", &json!({})).unwrap();
+    s.execute("bparameter", &json!({"type":"point","at":[3,4]})).unwrap();
+    assert!(s.execute("oops", &json!({})).is_err());
+    assert_eq!(names(&s), ["Point", "Point1"]);
 }

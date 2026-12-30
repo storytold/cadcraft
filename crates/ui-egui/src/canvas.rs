@@ -1392,6 +1392,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     // A running IMAGEADJUST shows on its images before it is kept.
     images::set_preview(ui.ctx(), app.session.image_adjust());
+    images::set_dimmed(ui.ctx(), blockedit::dimmed_images(app, ui.ctx()));
     let Ok(st) = app.session.state() else { return };
     let view = st.view();
     let scale = f64::from(rect.height()) / view.height.max(1e-12);

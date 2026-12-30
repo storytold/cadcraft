@@ -299,3 +299,15 @@ fn a_lookup_on_a_position_follows_its_point() {
     assert!(custom(&s, &i).contains(&("Size".to_string(), "Big".to_string(), true)), "{:?}", custom(&s, &i));
     assert_eq!(kept(&s), "Big");
 }
+
+#[test]
+fn rejected_reverse_names_do_not_change_the_document() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    let id = authored(&mut s);
+    let before = s.state().unwrap().doc.clone();
+    for reverse in [json!([42]), json!(["NoSuchLookup"])] {
+        assert!(s.execute("blookuptable", &json!({"action":id,"reverse":reverse})).is_err());
+        assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc));
+    }
+}

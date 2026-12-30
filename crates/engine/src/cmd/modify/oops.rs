@@ -24,7 +24,15 @@ struct Taken {
 /// Objects taken out of the drawing that can come back: what its last erase removed, for OOPS, or
 /// what a PEDIT Join took in.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Erased(Vec<Taken>);
+pub(crate) struct Erased(Vec<Taken>, Option<ErasedGraph>);
+
+/// Keep only graph metadata. Never overwrite subsequent metadata changes on OOPS.
+#[derive(Clone, Debug)]
+struct ErasedGraph {
+    before: Arc<cadcraft_doc::foreign::Foreign>,
+    after: Arc<cadcraft_doc::foreign::Foreign>,
+    count: usize,
+}
 
 impl Erased {
     /// Remove the objects `hs` from `d`.
@@ -45,7 +53,7 @@ impl Erased {
                 taken.push(Taken { space, entity, label_definition, below, above });
             }
         }
-        Erased(taken)
+        Erased(taken, None)
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -76,6 +84,8 @@ impl Erased {
 
     /// The objects have other handles now (`moved`: old handle to new), as their neighbours do.
     pub(crate) fn rename(&mut self, moved: &BTreeMap<Handle, Handle>) {
+        // BSAVEAS changes graph ownership and may allocate new handles.
+        self.1 = None;
         for t in &mut self.0 {
             t.entity = Arc::new(crate::blockedit::copies::renamed(&t.entity, moved));
             for h in t.below.iter_mut().chain(&mut t.above) {
@@ -89,7 +99,7 @@ impl Erased {
 /// Returns how many went; when none did, OOPS keeps what it had.
 pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
     let d = s.doc_mut()?;
-    let Erased(taken) = Erased::take(d, hs);
+    let taken = Erased::take(d, hs).0;
     let n = taken.len();
     // During REFEDIT, removing an object outside the working set gets the command undone
     // (`refedit::after_command`), so what OOPS had stays.
@@ -102,13 +112,34 @@ pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
                 names.erased(&t.entity);
             }
         }
-        s.state_mut()?.erased = Erased(taken);
+        s.state_mut()?.erased = Erased(taken, None);
     }
     Ok(n)
 }
 
+/// A single OOPS record covers the graph selection and the geometry erased with it.
+pub(crate) fn erase_with_elements(s: &mut Session, hs: &[Handle]) -> Result<usize> {
+    if s.picked_elements().is_empty() {
+        return erase_kept(s, hs);
+    }
+    let before = s.doc()?.foreign.clone();
+    let count = s.erase_picked_elements()?;
+    let after = s.doc()?.foreign.clone();
+    let n = erase_kept(s, hs)?;
+    if count > 0 {
+        let record = &mut s.state_mut()?.erased;
+        if n == 0 {
+            record.0.clear();
+        }
+        record.1 = Some(ErasedGraph { before, after, count });
+    }
+    Ok(n + count)
+}
+
 pub(super) fn run_oops(s: &mut Session, _p: &Value) -> Result<Value> {
-    let taken = s.state()?.erased.0.clone();
+    let Erased(taken, graph) = s.state()?.erased.clone();
+    let current = &s.doc()?.foreign;
+    let graph = graph.filter(|g| !Arc::ptr_eq(&g.before, current));
     let editing = s.state()?.edited_key().map(str::to_string);
     let mut skipped = Vec::new();
     let back: Vec<bool> = {
@@ -127,13 +158,26 @@ pub(super) fn run_oops(s: &mut Session, _p: &Value) -> Result<Value> {
         back
     };
     // Nothing to bring back leaves the drawing as it is: no undo step.
-    if !back.contains(&true) {
+    if let Some(g) = &graph
+        && (!Arc::ptr_eq(&g.after, current) || back.contains(&false))
+    {
+        return Err(crate::EngineError::Other("The block records changed or an erased object cannot return. Use UNDO to restore this edit.".into()));
+    }
+    if graph.is_none() && !back.contains(&true) {
         if let Some((_, why)) = skipped.into_iter().next() {
             return Err(why);
         }
         return Ok(json!({ "restored": 0 }));
     }
-    let n = restore(s.doc_mut()?, &taken, &back);
+    let d = s.doc_mut()?;
+    if let Some(g) = &graph {
+        d.foreign = g.before.clone();
+    }
+    let mut n = restore(d, &taken, &back);
+    if let Some(g) = graph {
+        s.refresh_block_visibility()?;
+        n += g.count;
+    }
     let mut result = json!({ "restored": n });
     let notes = skipped
         .into_iter()

@@ -374,6 +374,10 @@ impl<'a> Author<'a> {
             Some(g) => {
                 let o = d.foreign.objects.iter().find(|o| o.handle == g).ok_or("The block's evaluation graph is missing.")?;
                 let graph = Graph::read(o).ok_or("The block's evaluation graph can't be extended.")?;
+                let last = graph.nodes.iter().map(|n| n.id).max().unwrap_or(0).max(graph.last_id);
+                if i32::try_from(additional_nodes).ok().and_then(|n| last.checked_add(n)).is_none() {
+                    return Err("The block's evaluation graph has exhausted its node IDs.".into());
+                }
                 if graph.nodes.len().saturating_add(additional_nodes) > MAX_NODES {
                     return Err("The block's evaluation graph has too many nodes.".into());
                 }
@@ -1088,6 +1092,15 @@ mod graph_capacity_tests {
 
         a.finish();
         d
+    }
+
+    #[test]
+    fn node_capacity_includes_grip_components() {
+        let mut d = Drawing::default();
+        let mut a = Author::open(&mut d, "B", 0, 0).unwrap();
+        a.graph.last_id = i32::MAX - 2;
+        a.finish();
+        assert!(Author::open(&mut d, "B", 4, 3).is_err());
     }
 
     #[test]

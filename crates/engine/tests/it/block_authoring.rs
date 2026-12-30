@@ -716,10 +716,12 @@ fn bvstate_updates_lookup_rows_and_rolls_back_failed_operations() {
 
     assert_eq!(read_rows(&s)[1][0], "Medium");
 
+    assert!(s.execute("bvstate", &json!({"delete":"Medium"})).is_err());
+    assert_eq!(read_rows(&s)[1][0], "Medium");
     s.execute(
         "bvstate",
         &json!({
-            "delete": "Medium"
+            "delete": "Medium","deleteLookupRows":true
         }),
     )
     .unwrap();
@@ -869,4 +871,22 @@ fn bsaveas_preserves_parameters_without_geometry() {
 
     let original = dynamic_block(s.doc().unwrap(), "Box").unwrap();
     assert_eq!(original.parameters.len(), 1);
+}
+
+#[test]
+fn visibility_mode_keeps_a_saved_block_clean_and_rejects_bad_options() {
+    let mut s = Session::new();
+    let (r, _, _) = boxed(&mut s);
+    s.execute("bedit", &json!({"name":"Box"})).unwrap();
+    s.execute("bparameter", &json!({"type":"visibility","at":[0,6]})).unwrap();
+    s.execute("bvstate", &json!({"new":"Hid","visibility":"hide"})).unwrap();
+    let result = s.execute("bvshow", &json!({"handles":[r,r]})).unwrap();
+    assert_eq!(result["shown"], 1);
+    s.execute("bsave", &json!({})).unwrap();
+    for p in [json!({"set":17}), json!({"new":"A","visibility":false}), json!({"ops":[{"new":"Shown"},{"delete":"Missing"}]})] {
+        assert!(s.execute("bvstate", &p).is_err());
+        assert!(!s.state().unwrap().block_unsaved());
+    }
+    s.execute("bvstate", &json!({"set":"Hid"})).unwrap();
+    assert!(!s.state().unwrap().block_unsaved());
 }

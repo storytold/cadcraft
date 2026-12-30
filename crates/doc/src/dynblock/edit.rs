@@ -62,25 +62,29 @@ fn point_at(tags: &[RawTag], marker: &str, code: i32) -> Option<Vec3> {
     Some(Vec3::new(v(0)?, v(1)?, v(2).unwrap_or(0.0)))
 }
 
-/// Set the point at group `code` in section `marker`; whether it was there.
-fn set_point(tags: &mut [RawTag], marker: &str, code: i32, p: Vec3) -> bool {
-    let Some(i) = find(tags, marker, code) else { return false };
-    for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
-        let c = code + 10 * k as i32;
-        if let Some(t) = tags.get_mut(i + k).filter(|t| t.code == c) {
-            *t = real(c, v);
-        }
+/// Require X and Y. Add the optional Z group when the new point needs one.
+fn set_point(tags: &mut Vec<RawTag>, marker: &str, code: i32, p: Vec3) -> Result<(), String> {
+    let i = find(tags, marker, code).ok_or("Missing point group.")?;
+    if !finite(p) || tags.get(i + 1).is_none_or(|t| t.code != code + 10) {
+        return Err("Invalid point group.".into());
     }
-    true
+    tags[i] = real(code, p.x);
+    tags[i + 1] = real(code + 10, p.y);
+    if tags.get(i + 2).is_some_and(|t| t.code == code + 20) {
+        tags[i + 2] = real(code + 20, p.z);
+    } else if p.z != 0.0 {
+        tags.insert(i + 2, real(code + 20, p.z));
+    }
+    Ok(())
 }
 
-/// Set the real at group `code` in section `marker`.
-fn set_real(tags: &mut [RawTag], marker: &str, code: i32, v: f64) {
-    if let Some(i) = find(tags, marker, code)
-        && let Some(t) = tags.get_mut(i)
-    {
-        *t = real(code, v);
+fn set_real(tags: &mut [RawTag], marker: &str, code: i32, v: f64) -> Result<(), String> {
+    if !v.is_finite() {
+        return Err("Invalid element value.".into());
     }
+    let i = find(tags, marker, code).ok_or("Missing element group.")?;
+    tags[i] = real(code, v);
+    Ok(())
 }
 
 /// Element graph id `node` of `block`: its object's kind and handle, and its grips' handles by
@@ -110,19 +114,26 @@ fn is_action(kind: &str) -> bool {
 }
 
 /// Move a grip object to `at`, and point a linear grip along `dir`.
-fn move_grip(d: &mut Drawing, grip: Handle, at: Vec3, dir: Option<Vec3>) {
+fn move_grip(d: &mut Drawing, grip: Handle, at: Vec3, dir: Option<Vec3>) -> Result<(), String> {
     if let Some(o) = object_mut(d, grip) {
-        set_point(&mut o.tags, "AcDbBlockGrip", 1010, at);
+        set_point(&mut o.tags, "AcDbBlockGrip", 1010, at)?;
         if let Some(dir) = dir {
             for (code, v) in [(140, dir.x), (141, dir.y), (142, dir.z)] {
-                set_real(&mut o.tags, "AcDbBlockLinearGrip", code, v);
+                set_real(&mut o.tags, "AcDbBlockLinearGrip", code, v)?;
             }
         }
+    } else {
+        return Err("Missing grip.".into());
     }
+    Ok(())
 }
 
 /// Move parameter or action `node` of block `block` (any case) by `delta`.
 pub fn move_element(d: &mut Drawing, block: &str, node: i32, delta: Vec3) -> Result<(), String> {
+    super::lookup::all_or_nothing(d, |d| move_element_in(d, block, node, delta))
+}
+
+fn move_element_in(d: &mut Drawing, block: &str, node: i32, delta: Vec3) -> Result<(), String> {
     if !finite(delta) {
         return Err("Invalid displacement.".into());
     }
@@ -139,12 +150,12 @@ pub fn move_element(d: &mut Drawing, block: &str, node: i32, delta: Vec3) -> Res
                 return Err("Invalid point.".into());
             }
             if let Some(o) = object_mut(d, e.handle) {
-                set_point(&mut o.tags, "AcDbBlock2PtParameter", 1010, b);
-                set_point(&mut o.tags, "AcDbBlock2PtParameter", 1011, n);
+                set_point(&mut o.tags, "AcDbBlock2PtParameter", 1010, b)?;
+                set_point(&mut o.tags, "AcDbBlock2PtParameter", 1011, n)?;
             }
             for (grip, at) in e.grips.iter().zip([b, n]) {
                 if let Some(g) = grip {
-                    move_grip(d, *g, at, None);
+                    move_grip(d, *g, at, None)?;
                 }
             }
             Ok(())
@@ -164,6 +175,10 @@ pub fn move_element(d: &mut Drawing, block: &str, node: i32, delta: Vec3) -> Res
 /// Put point `which` of parameter or action `node` of block `block` (any case) at `to` (block
 /// coordinates). A linear parameter's grips turn with it; its label stays as far from its line.
 pub fn set_element_point(d: &mut Drawing, block: &str, node: i32, which: ElementPoint, to: Vec3) -> Result<(), String> {
+    super::lookup::all_or_nothing(d, |d| set_element_point_in(d, block, node, which, to))
+}
+
+fn set_element_point_in(d: &mut Drawing, block: &str, node: i32, which: ElementPoint, to: Vec3) -> Result<(), String> {
     if !finite(to) {
         return Err("Invalid point.".into());
     }
@@ -172,7 +187,7 @@ pub fn set_element_point(d: &mut Drawing, block: &str, node: i32, which: Element
     match (&e.param, which) {
         (None, ElementPoint::At) if is_action(&e.kind) => {
             let o = object_mut(d, e.handle).ok_or("The block's action is missing.")?;
-            set_point(&mut o.tags, "AcDbBlockAction", 1010, to);
+            set_point(&mut o.tags, "AcDbBlockAction", 1010, to)?;
             Ok(())
         }
         (Some(ParameterKind::Linear { base, end, .. }), ElementPoint::Base | ElementPoint::End) => {
@@ -182,11 +197,11 @@ pub fn set_element_point(d: &mut Drawing, block: &str, node: i32, which: Element
                 return Err("The endpoint must differ from the start point.".into());
             }
             if let Some(o) = object_mut(d, e.handle) {
-                set_point(&mut o.tags, "AcDbBlock2PtParameter", if which == ElementPoint::Base { 1010 } else { 1011 }, to);
+                set_point(&mut o.tags, "AcDbBlock2PtParameter", if which == ElementPoint::Base { 1010 } else { 1011 }, to)?;
             }
             for (grip, (at, dir)) in e.grips.iter().zip([(b, -dir), (n, dir)]) {
                 if let Some(g) = grip {
-                    move_grip(d, *g, at, Some(dir));
+                    move_grip(d, *g, at, Some(dir))?;
                 }
             }
             Ok(())
@@ -194,24 +209,27 @@ pub fn set_element_point(d: &mut Drawing, block: &str, node: i32, which: Element
         (Some(ParameterKind::Linear { base, end, .. }), ElementPoint::Label) => {
             let (a, b, p) = (base.xy(), end.xy(), to.xy());
             let u = b - a;
-            let len = u.len();
-            let offset = if len <= 1e-12 { 0.0 } else { (u.x * (p.y - a.y) - u.y * (p.x - a.x)) / len };
+            let len = u.x.hypot(u.y);
+            if !len.is_finite() {
+                return Err("Invalid direction.".into());
+            }
+            let offset = if len <= 1e-12 { 0.0 } else { (u.x / len) * (p.y - a.y) - (u.y / len) * (p.x - a.x) };
             let o = object_mut(d, e.handle).ok_or("The block's parameter is missing.")?;
-            set_real(&mut o.tags, "AcDbBlockLinearParameter", 140, offset);
+            set_real(&mut o.tags, "AcDbBlockLinearParameter", 140, offset)?;
             Ok(())
         }
         (Some(ParameterKind::Point { .. } | ParameterKind::Visibility { .. } | ParameterKind::Lookup { .. }), ElementPoint::At) => {
             if let Some(o) = object_mut(d, e.handle) {
-                set_point(&mut o.tags, "AcDbBlock1PtParameter", 1010, to);
+                set_point(&mut o.tags, "AcDbBlock1PtParameter", 1010, to)?;
             }
             if let Some(Some(g)) = e.grips.first() {
-                move_grip(d, *g, to, None);
+                move_grip(d, *g, to, None)?;
             }
             Ok(())
         }
         (Some(ParameterKind::Point { .. }), ElementPoint::Label) => {
             let o = object_mut(d, e.handle).ok_or("The block's parameter is missing.")?;
-            set_point(&mut o.tags, "AcDbBlockPointParameter", 1011, to);
+            set_point(&mut o.tags, "AcDbBlockPointParameter", 1011, to)?;
             Ok(())
         }
         _ => Err(none()),
@@ -408,5 +426,15 @@ mod tests {
         let (at, dir_x) = grip(&d);
         assert_eq!(at, v(5.0, 11.0));
         assert!(dir_x.is_some_and(|x| x.abs() < 1e-9), "the grip points along the new direction (0, 10): {dir_x:?}");
+    }
+
+    #[test]
+    fn editing_a_2d_point_adds_z_and_rejects_missing_groups() {
+        let mut tags = vec![super::super::write::tag(100, "Test"), real(1010, 0.0), real(1020, 1.0)];
+        let p = Vec3::new(1.0, 2.0, 3.0);
+        set_point(&mut tags, "Test", 1010, p).unwrap();
+        assert_eq!(tags[3].code, 1030);
+        assert!(set_point(&mut tags, "Test", 1011, p).is_err());
+        assert!(set_real(&mut tags, "Test", 140, 0.0).is_err());
     }
 }

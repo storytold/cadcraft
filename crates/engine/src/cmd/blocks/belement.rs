@@ -94,7 +94,9 @@ fn run_select(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
     let (block, _) = edited(s)?;
-    let nodes = nodes_param("blocks.element.move", p, s)?;
+    let mut nodes = nodes_param("blocks.element.move", p, s)?;
+    let mut seen = std::collections::HashSet::new();
+    nodes.retain(|n| seen.insert(*n));
     let d = point_param(p, "delta").ok_or_else(|| bad("blocks.element.move", "`delta`: [dx, dy]"))?;
     let mut doc = s.doc()?.clone();
     for n in &nodes {
@@ -140,6 +142,7 @@ fn run_erase(s: &mut Session, p: &Value) -> Result<Value> {
     let mut doc = s.doc()?.clone();
     let erased = dynblock::erase_elements(&mut doc, &block, &nodes).map_err(|e| bad("blocks.element.erase", e))?;
     *s.doc_mut()? = doc;
+    s.refresh_block_visibility()?;
     let left: Vec<i32> = s.picked_elements().into_iter().filter(|n| !erased.contains(n)).collect();
     s.pick_elements(&left, false)?;
     Ok(json!({ "erased": erased }))
@@ -188,8 +191,10 @@ impl Session {
     pub fn element_grips(&self) -> Vec<(i32, ElementPoint, Vec2)> {
         let Ok((block, base)) = edited(self) else { return Vec::new() };
         let Ok(d) = self.doc() else { return Vec::new() };
+        let hidden = self.hidden_parameters();
         self.picked_elements()
             .into_iter()
+            .filter(|n| !hidden.contains(n))
             .flat_map(|n| dynblock::element_points(d, &block, n).into_iter().map(move |(w, at)| (n, w, at.xy() - base)))
             .collect()
     }
@@ -197,15 +202,15 @@ impl Session {
     /// Start dragging point `which` of picked parameter or action `node` (the UI's click on its
     /// grip in the Block Editor): the next point puts it there.
     pub fn start_element_grip(&mut self, node: i32, which: ElementPoint) -> Result<()> {
-        if self.running.is_some() {
-            self.cancel();
-        }
         let from = self
             .element_grips()
             .into_iter()
             .find(|(n, w, _)| *n == node && *w == which)
             .map(|(_, _, at)| at)
             .ok_or_else(|| EngineError::Other("no such grip".into()))?;
+        if self.running.is_some() {
+            self.cancel();
+        }
         let machine = crate::guard::Guarded::wrap(Box::new(ElementGrip { node, which, from }));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());

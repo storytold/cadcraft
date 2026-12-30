@@ -565,7 +565,10 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "COPYMODE" => st.copymode = small(v, 1).ok_or_else(bad)? == 1,
         "BVMODE" => {
             st.bvmode = as_bool(v).ok_or_else(bad)?;
-            s.refresh_block_visibility()?;
+            let mode = st.bvmode;
+            for doc in &mut s.docs {
+                doc.update_block_mask(mode);
+            }
         }
         "PROXYOBJECTSIMPORT" => st.proxy_objects_import = small(v, 2).ok_or_else(bad)?,
         "PICKDRAG" => st.pickdrag = as_i(v).filter(|b| matches!(b, 0 | 2)).map(|b| b == 2).ok_or_else(bad)?,

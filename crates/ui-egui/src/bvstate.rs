@@ -54,6 +54,7 @@ pub struct State {
     pub ops: Vec<Value>,
     /// The row being renamed and the name typed.
     pub renaming: Option<(usize, String)>,
+    focus_rename: bool,
     /// The New Visibility State dialog, while open.
     pub new: Option<NewState>,
     /// Why the last change or OK was refused.
@@ -209,6 +210,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         }
                         if ui.add_enabled(st.renaming.is_none(), egui::Button::new(crate::tl!("Rename")).min_size(w)).clicked() {
                             st.renaming = st.names.get(i).map(|n| (i, n.clone()));
+                            st.focus_rename = true;
                         }
                         if ui.add_enabled(st.deletable(i), egui::Button::new(crate::tl!("Delete")).min_size(w)).clicked() {
                             st.delete(i);
@@ -250,6 +252,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         if let Some((i, to)) = st.renaming.take()
             && let Err(e) = st.rename(i, &to)
         {
+            st.renaming = Some((i, to));
             st.error = Some(e);
             app.bvstate = st;
             return;
@@ -279,14 +282,19 @@ fn list(ui: &mut egui::Ui, st: &mut State) {
             if let Some((r, typed)) = &mut st.renaming
                 && *r == i
             {
-                let edit = ui.add(egui::TextEdit::singleline(typed).desired_width(280.0));
-                edit.request_focus();
+                let label = ui.label(crate::tl!("Visibility state name:"));
+                let edit = ui.add(egui::TextEdit::singleline(typed).desired_width(280.0)).labelled_by(label.id);
+                if std::mem::take(&mut st.focus_rename) {
+                    edit.request_focus();
+                }
                 if ui.input(|k| k.key_pressed(egui::Key::Escape)) {
                     st.renaming = None;
                 } else if edit.lost_focus() {
                     let to = typed.clone();
-                    st.renaming = None;
                     st.error = st.rename(i, &to).err();
+                    if st.error.is_none() {
+                        st.renaming = None;
+                    }
                 }
                 continue;
             }
@@ -320,8 +328,8 @@ fn new_dialog(ctx: &egui::Context, st: &mut State) {
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
             ui.set_min_width(460.0);
-            ui.label(crate::tl!("Visibility state name:"));
-            let edit = ui.add(egui::TextEdit::singleline(&mut new.name).desired_width(460.0));
+            let label = ui.label(crate::tl!("Visibility state name:"));
+            let edit = ui.add(egui::TextEdit::singleline(&mut new.name).desired_width(460.0)).labelled_by(label.id);
             if edit.changed() {
                 new.error = None;
             }

@@ -692,10 +692,13 @@ impl Interactive for SelectThen {
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.sel = SelectPhase::begin(s);
         // Parameters or actions picked in the Block Editor are a selection for MOVE and ERASE.
-        if !self.sel.done && matches!(self.op, Op::Move | Op::Erase) && !s.picked_elements().is_empty() {
-            // Selected objects come along only where PICKFIRST lets a selection count.
-            self.sel.picked = if s.settings.pickfirst { s.selection() } else { Vec::new() };
-            self.sel.done = true;
+        if matches!(self.op, Op::Move | Op::Erase) && !s.picked_elements().is_empty() {
+            if !s.settings.pickfirst {
+                s.pick_elements(&[], false)?;
+            } else if !self.sel.done {
+                self.sel.picked = s.selection();
+                self.sel.done = true;
+            }
         }
         if self.sel.done {
             self.objs = self.sel.picked.clone();

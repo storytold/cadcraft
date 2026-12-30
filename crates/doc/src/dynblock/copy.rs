@@ -556,6 +556,11 @@ fn transfer_impl(
         }
         f.objects.push(copy);
     }
+    if let Some(list) = f.objects.iter_mut().find(|o| o.kind == "FIELDLIST") {
+        for field in src.foreign.objects.iter().filter(|o| o.kind == "FIELD" && owned.contains(&o.handle)) {
+            list.tags.push(super::write::tag(330, handles[&field.handle].hex()));
+        }
+    }
     if let Some((list, h, nod)) = field_list {
         let mut copy = list.clone();
         copy.handle = h;
@@ -720,6 +725,14 @@ mod copy_integrity_tests {
         assert_eq!(object(copied_field).tags[2].value, new.hex());
         let copied_list = dst.foreign.dictionary.iter().find(|(n, _)| n == "ACAD_FIELDLIST").unwrap().1;
         assert_eq!(object(copied_list).tags[2].value, copied_field.hex());
+        let next = dst.new_handle();
+        let mut entity = dst.model.get(new).unwrap().as_ref().clone();
+        entity.handle = next;
+        dst.model.push(entity);
+        transfer(&src, &mut dst, &BTreeMap::new(), HashMap::from([(old, next)])).unwrap();
+        let list = dst.foreign.objects.iter().find(|o| o.handle == copied_list).unwrap();
+        assert_eq!(list.tags.len(), 4);
+        assert_ne!(list.tags[2].value, list.tags[3].value);
     }
 
     #[test]
