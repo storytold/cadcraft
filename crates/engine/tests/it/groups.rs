@@ -322,9 +322,23 @@ fn copy_reports_the_groups_there_was_no_room_for() {
             assert!(r.get("warnings").is_none() && said.is_empty(), "{count}: {r}, {said:?}");
         } else {
             assert_eq!(r["warnings"], json!(said), "{count}");
-            assert!(said.len() == 1 && said[0].contains(&left_out.to_string()), "{count}: {said:?}");
+            assert!(said.len() == 1 && said[0].starts_with(&format!("{left_out} group")), "{count}: {said:?}");
         }
     }
+}
+
+/// COPY that stops at a placement it can't make keeps the copies it made before, and says how many groups they
+/// went without.
+#[test]
+fn copy_that_stops_early_reports_the_groups_its_copies_went_without() {
+    let (mut s, picked) = two_groups_and_room_for(0);
+    let (objects, mark) = (s.doc().unwrap().model.len(), s.log_mark());
+    // The second placement is past the largest number.
+    let r = s.execute("copy", &json!({ "handles": picked, "delta": [1e308, 0], "count": 2 }));
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(s.doc().unwrap().model.len(), objects + 2, "the first placement's copies stay");
+    let said = said_of_groups(&s, mark);
+    assert!(said.len() == 1 && said[0].starts_with("2 groups"), "{said:?}");
 }
 
 #[test]
@@ -339,22 +353,27 @@ fn paste_reports_the_groups_there_was_no_room_for() {
             assert!(r.get("warnings").is_none() && said.is_empty(), "{r}, {said:?}");
         } else {
             assert_eq!(r["warnings"], json!(said));
-            assert!(said.len() == 1 && said[0].contains(&left_out.to_string()), "{said:?}");
+            assert!(said.len() == 1 && said[0].starts_with(&format!("{left_out} group")), "{said:?}");
         }
     }
 }
 
-/// Typed COPY says it at each placement that leaves groups out, and typed PASTECLIP when it pastes.
+/// Typed COPY says it at each placement that leaves groups out, with the number that placement left out, and typed
+/// PASTECLIP when it pastes.
 #[test]
 fn typed_copy_and_paste_report_the_groups_there_was_no_room_for() {
     let (mut s, picked) = two_groups_and_room_for(2);
     s.set_selection(picked.iter().map(|h| Handle::parse_hex(h).unwrap()).collect());
     s.cmdline("copy").unwrap();
     s.cmdline("0,0").unwrap();
-    for (to, times) in [("0,30", 0), ("0,60", 1), ("0,90", 1)] {
+    // The first placement takes the room for two groups; each after it leaves both of its groups out.
+    for (to, left_out) in [("0,30", 0), ("0,60", 2), ("0,90", 2)] {
         let mark = s.log_mark();
         s.cmdline(to).unwrap();
-        assert_eq!(said_of_groups(&s, mark).len(), times, "COPY to {to}");
+        let said = said_of_groups(&s, mark);
+        let want: Vec<String> = (left_out > 0).then(|| format!("{left_out} groups")).into_iter().collect();
+        assert_eq!(said.len(), want.len(), "COPY to {to}: {said:?}");
+        assert!(said.iter().zip(&want).all(|(l, w)| l.starts_with(w.as_str())), "COPY to {to}: {said:?}");
     }
     let mark = s.log_mark();
     s.cmdline("").unwrap();
