@@ -2,6 +2,7 @@
 //! question that shows the address, and the right-click menu offers it for objects with a link.
 
 use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Hyperlink, set_hyperlink_in};
 use cadcraft_ui_egui::menus::Entry;
 use cadcraft_ui_egui::{CadApp, Services, context_menu, menus};
 use egui::{Key, OutputCommand, vec2};
@@ -63,6 +64,44 @@ fn a_page_opens_only_once_it_is_agreed_to() {
     assert_eq!(asked_of_the_system(&mut h), [format!("open {url}")]);
     // Once.
     assert_eq!(asked_of_the_system(&mut h), Vec::<String>::new());
+}
+
+/// Asked for again while its question is on the screen, it leaves that question to be answered.
+#[test]
+fn a_question_that_is_open_stays_the_one_that_is_answered() {
+    let url = "https://example.com/doors";
+    for (button, done) in [("Open", "open"), ("Copy Address", "copy")] {
+        let mut h = window(url);
+        menus::activate(h.state_mut(), "hyperlink.open");
+        h.run_steps(3);
+        let before = h.state().session.log.len();
+        menus::activate(h.state_mut(), "hyperlink.open");
+        h.run_steps(3);
+        assert!(h.state().session.log.len() > before, "the second request is answered in the history");
+        h.get_by_label(button).click();
+        assert_eq!(asked_of_the_system(&mut h), [format!("{done} {url}")]);
+        assert!(h.query_by_label(button).is_none(), "one question");
+        // It can be asked again afterwards.
+        menus::activate(h.state_mut(), "hyperlink.open");
+        h.run_steps(3);
+        assert!(h.query_by_label(button).is_some());
+    }
+}
+
+/// An address too long to be shown whole is not one to agree to: here its encoded form is.
+#[test]
+fn an_address_that_is_shown_cut_can_only_be_copied() {
+    let mut h = window("https://example.com");
+    let long = Hyperlink { url: format!("https://example.com/{}", "門".repeat(400)), ..Default::default() };
+    let line = h.state().session.selection()[0];
+    h.state_mut().session.doc_mut().unwrap().modify_entity(line, |e| set_hyperlink_in(&mut e.common.xdata, Some(&long))).unwrap();
+    menus::activate(h.state_mut(), "hyperlink.open");
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("too long").is_some());
+    assert!(h.query_by_label("Open").is_none());
+    h.get_by_label("Copy Address").click();
+    let copied = asked_of_the_system(&mut h);
+    assert!(copied.len() == 1 && copied[0].len() > cadcraft_engine::doc::MAX_WEB_ADDRESS, "the whole address: {copied:?}");
 }
 
 /// What isn't opened is shown, without a button that would open it.

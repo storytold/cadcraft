@@ -43,10 +43,18 @@ fn start(app: &mut CadApp) -> Result<(), String> {
     let target = link_target_of(&app.session, &app.session.selection()).map_err(|e| e.to_string())?;
     let target = match target {
         LinkTarget::Place(place) => return go_to_place(&mut app.session, &place).map_err(|e| e.to_string()),
+        // The answer is for the question on the screen, not for one put in its place.
+        _ if app.link.asked.is_some() => return Err(crate::tl!("Answer the question about the open hyperlink first.").into()),
         // The web build has no files to open a drawing from.
         LinkTarget::Drawing(path, _) if app.services.no_file_system => {
             LinkTarget::Other(path.to_string_lossy().into_owned(), crate::tl!("There is no file system here to open a drawing from.").into())
         }
+        t => t,
+    };
+    // An address that isn't shown whole can't be agreed to.
+    let target = match target {
+        LinkTarget::Page(address) if is_cut(&address) => LinkTarget::Other(address, too_long()),
+        LinkTarget::Drawing(path, _) if is_cut(&path.to_string_lossy()) => LinkTarget::Other(path.to_string_lossy().into_owned(), too_long()),
         t => t,
     };
     let (question, address, open) = match &target {
@@ -67,6 +75,15 @@ fn start(app: &mut CadApp) -> Result<(), String> {
     Ok(())
 }
 
+fn too_long() -> String {
+    crate::tl!("The address is too long to open.").into()
+}
+
+/// Whether [`shown`] leaves out the end of `address`.
+fn is_cut(address: &str) -> bool {
+    address.len() > cadcraft_engine::doc::MAX_WEB_ADDRESS
+}
+
 fn is_mail(address: &str) -> bool {
     address.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:"))
 }
@@ -81,7 +98,7 @@ fn shown(address: &str) -> String {
     };
     let end = address.floor_char_boundary(cadcraft_engine::doc::MAX_WEB_ADDRESS);
     let mut s: String = address[..end].chars().map(|c| if hidden(c) { format!("\\u{{{:x}}}", u32::from(c)) } else { c.to_string() }).collect();
-    if end < address.len() {
+    if is_cut(address) {
         s.push('…');
     }
     s
