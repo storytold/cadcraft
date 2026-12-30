@@ -681,13 +681,6 @@ fn default_gradient() -> Gradient {
     Gradient { name: "LINEAR".into(), color1: Color::Index(5), color2: Color::Index(7), angle: 0.0, centered: true }
 }
 
-/// `HEMISPHERICAL` or `INVHEMISPHERICAL`, matched as the renderer matches it: the shapes centred on
-/// a side at right angles to the gradient direction.
-pub(super) fn is_hemispherical(g: &Gradient) -> bool {
-    let name = g.name.trim().to_ascii_uppercase();
-    name.strip_prefix("INV").unwrap_or(&name) == "HEMISPHERICAL"
-}
-
 /// A hatch's gradient fill: the native groups when present (another program may have edited
 /// them), otherwise CADCraft's `GRADIENT` xdata (kept by R2000 files and DWG conversions).
 fn gradient(tags: &[Tag]) -> Option<Gradient> {

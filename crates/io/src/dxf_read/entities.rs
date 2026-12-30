@@ -476,15 +476,12 @@ pub(super) fn entity_with_table_budget(
                 if !h.solid {
                     h.angle = plan_angle(h.angle);
                 }
-                // A hemispherical gradient is centred on the side a quarter turn clockwise of its
-                // direction. A plane facing down also reflects, so that side is what is projected.
+                // Project the direction of the gradient's highlight side so hemispherical and
+                // off-centre spherical gradients keep their highlight on the mirrored side when
+                // the tilted plane faces down.
                 if let Some(g) = h.gradient.as_mut() {
-                    g.angle = if super::hatch::is_hemispherical(g) {
-                        let quarter = std::f64::consts::FRAC_PI_2;
-                        cadcraft_geom::norm_angle(plan_angle(g.angle - quarter) + quarter)
-                    } else {
-                        plan_angle(g.angle)
-                    };
+                    let turn = g.highlight_turn();
+                    g.angle = cadcraft_geom::norm_angle(plan_angle(g.angle + turn) - turn);
                 }
                 h.origin = m.apply(Vec3::new(h.origin.x, h.origin.y, h.elevation)).xy();
                 if count > 0 {
@@ -506,9 +503,7 @@ pub(super) fn entity_with_table_budget(
                     super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
                 }
                 if let Some(g) = h.gradient.as_mut() {
-                    // Keeping a hemispherical gradient's centred side mirrored takes `-angle`.
-                    let mirrored = if super::hatch::is_hemispherical(g) { -g.angle } else { std::f64::consts::PI - g.angle };
-                    g.angle = cadcraft_geom::norm_angle(mirrored);
+                    g.angle = g.mirrored_angle(std::f64::consts::PI);
                 }
             }
             k
