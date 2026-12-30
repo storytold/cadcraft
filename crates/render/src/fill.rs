@@ -103,6 +103,9 @@ type Edge = ((Vec2, Vec2), i32);
 
 type Item = (usize, Bounds2, Vec<Edge>);
 
+/// Slab heights closer than this share a boundary.
+const SLAB_Y_TOL: f64 = 1e-12;
+
 /// Shared slab-decomposition state across disjoint loop groups of one region.
 struct SlabState {
     /// Slabs a group of loops may create by cutting at crossings (separated groups do not share
@@ -184,8 +187,8 @@ fn fill_slabs(loops: &[Vec<Vec2>], rule: Rule, max: usize, cuts: usize, visits: 
         let parts = match split_work.checked_sub(2 * group.len()) {
             Some(rest) => {
                 split_work = rest;
-                let parts = split_groups(&mut group, true);
-                if parts.len() > 1 { parts } else { split_groups(&mut group, false) }
+                let parts = split_groups(&mut group, true, close);
+                if parts.len() > 1 { parts } else { split_groups(&mut group, false, SLAB_Y_TOL) }
             }
             None => Vec::new(),
         };
@@ -204,16 +207,16 @@ fn fill_slabs(loops: &[Vec<Vec2>], rule: Rule, max: usize, cuts: usize, visits: 
     (out, true, state.visited)
 }
 
-/// `group` cut into the chains of loops whose extents along x (or y) overlap, in order along it;
+/// `group` cut into chains whose extents overlap or meet within the tolerance for this axis;
 /// one chain when nothing separates them (then `group` is left as it was, but for its order).
-fn split_groups(group: &mut Vec<Item>, along_x: bool) -> Vec<Vec<Item>> {
+fn split_groups(group: &mut Vec<Item>, along_x: bool, tolerance: f64) -> Vec<Vec<Item>> {
     let span = |b: &Bounds2| if along_x { (b.min.x, b.max.x) } else { (b.min.y, b.max.y) };
     group.sort_by(|a, b| span(&a.1).0.total_cmp(&span(&b.1).0));
     let mut parts: Vec<Vec<Item>> = Vec::new();
     let mut reach = f64::NEG_INFINITY;
     for item in std::mem::take(group) {
         match parts.last_mut() {
-            Some(part) if span(&item.1).0 <= reach => {
+            Some(part) if span(&item.1).0 - reach <= tolerance => {
                 reach = reach.max(span(&item.1).1);
                 part.push(item);
             }
@@ -234,7 +237,7 @@ fn split_groups(group: &mut Vec<Item>, along_x: bool) -> Vec<Vec<Item>> {
 fn slabs(edges: Vec<Edge>, out: &mut Vec<Vec2>, state: &mut SlabState) -> bool {
     let mut ys: Vec<f64> = edges.iter().flat_map(|((a, b), _)| [a.y, b.y]).collect();
     ys.sort_by(f64::total_cmp);
-    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+    ys.dedup_by(|a, b| (*a - *b).abs() < SLAB_Y_TOL);
     let mut sorted = edges;
     sorted.sort_by(|a, b| a.0.0.y.total_cmp(&b.0.0.y));
     let (edges, winds): (Vec<(Vec2, Vec2)>, Vec<i32>) = sorted.into_iter().unzip();
@@ -661,6 +664,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rectangle_bands_join_within_the_nonzero_edge_tolerance() {
+        let rect = |x0, x1| {
+            let (a, b, c, d) = (Vec2::new(x0, 0.0), Vec2::new(x1, 0.0), Vec2::new(x1, 2.0), Vec2::new(x0, 2.0));
+            [a, b, c, a, c, d]
+        };
+        for (gap, count) in [(1e-10, 1), (1e-6, 2)] {
+            let mut tris = rect(0.0, 10.0).to_vec();
+            tris.extend(rect(10.0 + gap, 20.0));
+            assert_eq!(crate::outline::union_outlines(&tris).len(), count, "gap {gap}");
+        }
+    }
+
+    #[test]
+    fn evenodd_groups_share_nearly_equal_slab_heights() {
+        let rect = |y0, y1| vec![Vec2::new(0.0, y0), Vec2::new(1.0, y0), Vec2::new(1.0, y1), Vec2::new(0.0, y1)];
+        for (bottom, count) in [(0.1 + 0.2, 1), (0.3 + 1e-10, 2)] {
+            let tris = triangulate_evenodd(&[rect(0.0, 0.3), rect(bottom, 1.0)]);
+            assert_eq!(crate::outline::fill_outlines(&tris).len(), count, "upper rectangle at {bottom}");
+        }
+    }
+
+    #[test]
     fn disjoint_outlines_do_not_multiply_each_others_slabs() {
         let n = 1_000;
         let loops: Vec<Vec<Vec2>> = (0..n)
@@ -835,6 +860,13 @@ pub(crate) mod tests {
     fn wide(points: &[(f64, f64)], closed: bool, width: f64) -> LwPolyline {
         let vertices = points.iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect();
         LwPolyline { vertices, closed, const_width: width, elevation: 0.0, plinegen: false }
+    }
+
+    #[test]
+    fn a_wide_line_and_shallow_arc_have_one_outline() {
+        let mut band = wide(&[(0.0, 0.0), (10.0, 0.0), (30.0, 0.0)], false, 2.0);
+        band.vertices[1].bulge = 3e-5;
+        assert_eq!(crate::outline::union_outlines(&wide_polyline(&band, 0.01)).len(), 1);
     }
 
     /// Two segments of a wide polyline meet in a mitred corner: the outer corner of the bend is
