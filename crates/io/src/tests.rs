@@ -4300,16 +4300,23 @@ fn mirrored_hatch_mirrors_its_pattern_lines() {
 }
 
 /// A mirrored gradient HATCH (extrusion (0,0,-1)) mirrors its gradient angle along with its
-/// boundary, both on read and after saving back to a +Z DXF.
+/// boundary, both on read and after saving back to a +Z DXF. A hemispherical gradient is centred on
+/// a side at right angles to its direction, so it is that side which mirrors.
 #[test]
 fn mirrored_hatch_mirrors_its_gradient_angle() {
-    for (ocs_deg, want_deg) in [(45.0_f64, 135.0_f64), (315.0_f64, 225.0_f64)] {
+    for (name, ocs_deg, want_deg) in [
+        ("LINEAR", 45.0_f64, 135.0_f64),
+        ("LINEAR", 315.0, 225.0),
+        ("HEMISPHERICAL", 0.0, 0.0),
+        ("HEMISPHERICAL", 45.0, 315.0),
+        ("invhemispherical", 45.0, 315.0),
+    ] {
         let ocs_rad = ocs_deg.to_radians();
         let text = format!(
             "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n-1\n\
              2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n2\n72\n0\n73\n1\n93\n4\n\
              10\n10\n20\n0\n10\n20\n20\n0\n10\n20\n20\n10\n10\n10\n20\n10\n97\n0\n75\n0\n76\n1\n\
-             450\n1\n451\n0\n452\n0\n453\n2\n460\n{ocs_rad}\n461\n0\n463\n0\n63\n5\n463\n1\n63\n7\n470\nLINEAR\n\
+             450\n1\n451\n0\n452\n0\n453\n2\n460\n{ocs_rad}\n461\n0\n463\n0\n63\n5\n463\n1\n63\n7\n470\n{name}\n\
              0\nENDSEC\n0\nEOF\n"
         );
         let d = read(text.as_bytes(), "g.dxf").unwrap();
@@ -4318,12 +4325,12 @@ fn mirrored_hatch_mirrors_its_gradient_angle() {
         let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
         let g = h.gradient.expect("gradient");
         let want_rad = want_deg.to_radians();
-        assert!((g.angle - want_rad).abs() < 1e-9, "on read: got {} deg, want {want_deg} deg", g.angle.to_degrees());
+        assert!((g.angle - want_rad).abs() < 1e-9, "{name} on read: got {} deg, want {want_deg} deg", g.angle.to_degrees());
 
         let back = roundtrip(&d);
         let h2 = first(&back, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
         let g2 = h2.gradient.expect("gradient after roundtrip");
-        assert!((g2.angle - want_rad).abs() < 1e-9, "after save: got {} deg, want {want_deg} deg", g2.angle.to_degrees());
+        assert!((g2.angle - want_rad).abs() < 1e-9, "{name} after save: got {} deg, want {want_deg} deg", g2.angle.to_degrees());
     }
 }
 
@@ -4425,16 +4432,24 @@ fn tilted_hatch_is_drawn_as_seen_from_above() {
 }
 
 /// A tilted gradient hatch turns its gradient's direction with its boundary: in that plane OCS +X
-/// is plan -X, so a gradient at 0 runs at 180°.
+/// is plan -X, so a gradient at 0 runs at 180°. A hemispherical one at 0 stays at 0: its centre is on
+/// the bottom side, which is still at the bottom in plan.
 #[test]
 fn tilted_hatch_turns_its_gradient() {
-    let text = "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0.5\n230\n-0.8660254037844386\n2\nSOLID\n70\n1\n71\n0\n91\n1\n\
+    use std::f64::consts::PI;
+    for (name, want) in [("LINEAR", PI), ("HEMISPHERICAL", 0.0), ("INVHEMISPHERICAL", 0.0)] {
+        let text = format!(
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0.5\n230\n-0.8660254037844386\n2\nSOLID\n70\n1\n71\n0\n91\n1\n\
                 92\n2\n72\n0\n73\n1\n93\n4\n10\n1\n20\n0\n10\n3\n20\n0\n10\n3\n20\n2\n10\n1\n20\n2\n97\n0\n75\n0\n76\n1\n\
-                450\n1\n451\n0\n452\n0\n453\n2\n460\n0\n461\n0\n0\nENDSEC\n0\nEOF\n";
-    let d = read(text.as_bytes(), "h.dxf").unwrap();
-    let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
-    let g = h.gradient.expect("a gradient");
-    assert!((g.angle - std::f64::consts::PI).abs() < 1e-9, "gradient angle {}", g.angle);
+                450\n1\n451\n0\n452\n0\n453\n2\n460\n0\n461\n0\n470\n{name}\n0\nENDSEC\n0\nEOF\n"
+        );
+        let d = read(text.as_bytes(), "h.dxf").unwrap();
+        let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
+        let g = h.gradient.expect("a gradient");
+        // The difference around the circle: just under 360° is as good as 0°.
+        let off = cadcraft_geom::norm_angle(g.angle - want + PI) - PI;
+        assert!(off.abs() < 1e-9, "{name}: gradient angle {}", g.angle);
+    }
 }
 
 /// A tilted polyline with a thickness, its normal pointing partly down Z, still extrudes toward -Z
