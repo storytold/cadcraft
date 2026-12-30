@@ -145,3 +145,31 @@ fn a_lisp_file_opened_on_the_page_loads_into_a_new_drawing() {
     assert!(app.session.docs.len() == 1 && !app.ui.start_tab);
     assert_eq!(app.session.doc().unwrap().header.f64("LTSCALE", 1.0), 7.0);
 }
+
+/// In the smallest window the last recent file is reached by scrolling.
+#[test]
+fn recent_files_scroll_in_a_low_window() {
+    let mut h = start_page();
+    h.set_size(vec2(900.0, 560.0));
+    h.state_mut().ui.recent_files = (1..=9).map(|i| format!("no-such-folder/plan{i}.dxf")).collect();
+    h.run_steps(3);
+    let last = |h: &Harness<'static, CadApp>| {
+        let shapes = &h.output().shapes;
+        shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "plan9.dxf" && s.clip_rect.contains(t.pos) => Some(t.pos),
+            _ => None,
+        })
+    };
+    assert!(last(&h).is_none(), "below the window at first");
+    h.hover_at(egui::pos2(600.0, 400.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::default(),
+    });
+    h.run_steps(30);
+    let at = last(&h).expect("scrolled into view");
+    assert!(at.y < 560.0);
+}

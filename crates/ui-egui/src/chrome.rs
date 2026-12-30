@@ -878,46 +878,17 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     }
     let below = Rect::from_min_max(pos2(main.left(), local_top), main.max);
-    let mut templates = ui.new_child(egui::UiBuilder::new().max_rect(below).layout(egui::Layout::top_down(egui::Align::Min)));
-    crate::start_templates::show(app, &mut templates);
-    local_top += templates.min_rect().height() + 24.0;
-    p.text(pos2(main.left(), local_top), egui::Align2::LEFT_TOP, crate::tl!("Recent"), egui::FontId::proportional(22.0), t.text);
-    let mut recent = None;
-    let mut y = local_top + 44.0;
-    for (i, path) in app.ui.recent_files.iter().enumerate() {
-        let row = Rect::from_min_size(pos2(main.left(), y), vec2((r.right() - main.left() - 36.0).clamp(0.0, 640.0), 42.0));
-        let resp = ui.interact(row, ui.scope_id().with(("recent", i)), Sense::click());
-        if resp.hovered() {
-            p.rect_filled(row, 2.0, t.control_hover.gamma_multiply(0.5));
-        }
-        let dir = std::path::Path::new(path).parent().map(|d| d.display().to_string()).unwrap_or_default();
-        let clip = p.with_clip_rect(row.shrink(2.0));
-        clip.text(pos2(row.left() + 10.0, row.top() + 13.0), egui::Align2::LEFT_CENTER, crate::menus::file_name(path), crate::theme::body(), t.text);
-        clip.text(pos2(row.left() + 10.0, row.top() + 30.0), egui::Align2::LEFT_CENTER, dir, crate::theme::small(), t.text_faint);
-        if resp.on_hover_text(path).clicked() {
-            recent = Some(path.clone());
-        }
-        y += 46.0;
-    }
-    if let Some(path) = recent {
+    let mut page = ui.new_child(egui::UiBuilder::new().max_rect(below).layout(egui::Layout::top_down(egui::Align::Min)));
+    // In a low window the templates and the recent files scroll.
+    let recent = egui::ScrollArea::vertical().id_salt("start-page").auto_shrink(false).show(&mut page, |ui| {
+        crate::start_templates::show(app, ui);
+        ui.add_space(20.0);
+        ui.label(egui::RichText::new(crate::tl!("Recent")).size(22.0).color(t.text));
+        ui.add_space(8.0);
+        recent_files(app, ui, main.center())
+    });
+    if let Some(path) = recent.inner {
         app.open_path(std::path::Path::new(&path));
-    } else if app.ui.recent_files.is_empty() {
-        // In the middle of the page, or under the heading in a low window.
-        let middle = main.center().y.max(local_top + 60.0);
-        p.text(
-            pos2(main.center().x, middle),
-            egui::Align2::CENTER_CENTER,
-            crate::tl!("There is nothing here yet."),
-            egui::FontId::proportional(18.0),
-            t.text,
-        );
-        p.text(
-            pos2(main.center().x, middle + 26.0),
-            egui::Align2::CENTER_CENTER,
-            crate::tl!("To get started, create or open a drawing."),
-            crate::theme::body(),
-            t.text_dim,
-        );
     }
     match action {
         Some("open") => app.start("ui.open"),
@@ -930,6 +901,37 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         _ => {}
     }
+}
+
+/// The recent files on the Start page; the one clicked. With none, what to do instead, around
+/// `middle` or under the heading in a low window.
+fn recent_files(app: &CadApp, ui: &mut egui::Ui, middle: egui::Pos2) -> Option<String> {
+    let t = Tokens::get();
+    if app.ui.recent_files.is_empty() {
+        ui.add_space((middle.y - 12.0 - ui.cursor().top()).max(0.0));
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new(crate::tl!("There is nothing here yet.")).size(18.0).color(t.text));
+            ui.label(egui::RichText::new(crate::tl!("To get started, create or open a drawing.")).font(crate::theme::body()).color(t.text_dim));
+        });
+        return None;
+    }
+    let mut chosen = None;
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for (i, path) in app.ui.recent_files.iter().enumerate() {
+        let (_, row) = ui.allocate_space(vec2((ui.available_width() - 36.0).clamp(0.0, 640.0), 42.0));
+        let resp = ui.interact(row, ui.scope_id().with(("recent", i)), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(row, 2.0, t.control_hover.gamma_multiply(0.5));
+        }
+        let dir = std::path::Path::new(path).parent().map(|d| d.display().to_string()).unwrap_or_default();
+        let clip = ui.painter_at(row.shrink(2.0));
+        clip.text(pos2(row.left() + 10.0, row.top() + 13.0), egui::Align2::LEFT_CENTER, crate::menus::file_name(path), crate::theme::body(), t.text);
+        clip.text(pos2(row.left() + 10.0, row.top() + 30.0), egui::Align2::LEFT_CENTER, dir, crate::theme::small(), t.text_faint);
+        if resp.on_hover_text(path).clicked() {
+            chosen = Some(path.clone());
+        }
+    }
+    chosen
 }
 
 #[cfg(test)]
