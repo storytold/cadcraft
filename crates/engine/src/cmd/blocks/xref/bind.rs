@@ -3,10 +3,11 @@
 //!
 //! A dependent symbol `xref|name` becomes `xref$0$name` (the first free number; XBIND uses an
 //! equal definition it meets before that) when bound, or plain `name` with XREF Bind's Insert type
-//! (a host symbol of that name is then used instead). Unnamed blocks such as `*U1`, blocks named
-//! like an attached xref and blocks whose namesake would make a block insert itself get free names
-//! on collision. Unnamed block numbering skips names reserved by the same Insert bind. Names of
-//! nested xrefs (`xref|nested|name`) bind with every `|` written `$0$`.
+//! (a host symbol of that name is then used instead). Block reuse tries the exact name first,
+//! then the first case-insensitive match in name order. Unnamed blocks such as `*U1`, blocks
+//! named like an attached xref and blocks whose namesake would make a block insert itself get
+//! free names on collision. Unnamed block numbering skips names reserved by the same Insert bind.
+//! Names of nested xrefs (`xref|nested|name`) bind with every `|` written `$0$`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -230,8 +231,9 @@ fn looping_reuses<'a>(d: &'a Drawing, keys: &[String], renames: &HashMap<String,
         for i in dependents.remove(&key.to_ascii_uppercase()).unwrap_or_default() {
             let Some(&(old, _)) = blocks.get(i) else { continue };
             let Some((key, rest)) = split(old).filter(|_| !renames.contains_key(old)) else { continue };
-            let upper = bound_name(d, Sym::Block, key, rest, true, None).to_ascii_uppercase();
-            match folded.get(&upper) {
+            let name = bound_name(d, Sym::Block, key, rest, true, None);
+            let upper = name.to_ascii_uppercase();
+            match exact.get(name.as_str()).or_else(|| folded.get(&upper)) {
                 // An unnamed block gets a free number instead.
                 Some(&to) if !unnamed(rest) => {
                     if let Some(t) = target.get_mut(i) {

@@ -3,9 +3,10 @@
 //! insert itself.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Drawing, Entity, EntityKind};
+use cadcraft_engine::doc::{Drawing, Entity, EntityKind, Insert};
 use serde_json::{Value, json};
 
 use crate::temp_dir::TempDir;
@@ -268,6 +269,31 @@ fn insert_does_not_reuse_a_block_that_holds_the_xref() {
     assert_no_cycle(s.doc().unwrap());
     assert_eq!(shown(&s), before);
     assert_eq!(shown(&reopen(&mut s, &path)), before);
+}
+
+#[test]
+fn insert_checks_the_exact_reuse_target_before_falling_back_by_case() {
+    crate::refedit_xref::hooks();
+    let dir = TempDir::new("xref-insert-exact-target");
+    let path = dir.join("host.dxf");
+    for (incoming, wrapper, radius) in [("plan", "Plan", 7.0), ("plan", "plan", 3.0), ("PLAN", "Plan", 3.0), ("PLAN", "plan", 7.0)] {
+        std::fs::write(&path, blocks_dxf(&[("Plan", 7), ("plan", 7)])).unwrap();
+        std::fs::write(dir.join("site.dxf"), blocks_dxf(&[(incoming, 3)])).unwrap();
+        let mut s = Session::new();
+        run(&mut s, "open", json!({ "path": path }));
+        run(&mut s, "xattach", json!({ "path": "site.dxf" }));
+        // Reusing the host definition that holds site would create a cycle.
+        let d = s.doc_mut().unwrap();
+        let nested = Entity::new(d.new_handle(), EntityKind::Insert(Insert { block: "site".into(), ..Default::default() }));
+        Arc::make_mut(d.blocks.get_mut(wrapper).unwrap()).entities.push(nested);
+
+        insert_one(&mut s, "site");
+        assert_no_cycle(s.doc().unwrap());
+        assert_eq!(shown(&s).last().unwrap().as_slice(), [radius], "{incoming} with site in {wrapper}");
+        let reopened = reopen(&mut s, &path);
+        assert_no_cycle(reopened.doc().unwrap());
+        assert_eq!(shown(&reopened), shown(&s));
+    }
 }
 
 /// Keeping the xref's Wrap brings its reference to Inner back, which closes another loop.
