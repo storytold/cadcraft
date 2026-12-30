@@ -124,8 +124,8 @@ fn dependent_style_keeps_its_own_arrow() {
     assert_eq!(s.doc().unwrap().dim_style("Site|Pinned").unwrap().leader_arrow_block, "PIN");
 }
 
-/// With an xref's style current, the variables hold that style's arrowheads: they stay with it,
-/// or new dimensions would take on an override.
+/// Arrowhead variables inherited from the current xref style stay with it, so new dimensions
+/// do not take on an override.
 #[test]
 fn arrow_variables_of_a_current_xref_style_keep_their_name() {
     let mut s = pinned();
@@ -137,6 +137,26 @@ fn arrow_variables_of_a_current_xref_style_keep_their_name() {
     let d = s.doc().unwrap();
     assert_eq!(d.header.str("DIMLDRBLK", ""), "PIN");
     assert_eq!(d.dim_overrides().get("leaderArrowBlock"), None);
+}
+
+#[test]
+fn arrow_overrides_of_a_current_xref_style_follow_rename() {
+    let mut s = pinned();
+    s.doc_mut().unwrap().dim_styles.push(DimStyle { name: "Site|Pinned".into(), arrow_block2: "PIN".into(), ..Default::default() });
+    run(&mut s, "dimstyle.current", json!({ "name": "Site|Pinned" }));
+    // DIMBLK2 differs from the style even though the block lookup trims the name.
+    run(&mut s, "dimstyle.overrides", json!({ "DIMBLK": "PIN", "DIMBLK1": "PIN", "DIMBLK2": " PIN ", "DIMLDRBLK": "PIN" }));
+    run(&mut s, "rename", json!({ "table": "block", "from": "PIN", "to": "MARK" }));
+    run(&mut s, "dimlinear", json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 20] }));
+
+    let d = s.doc().unwrap();
+    let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+    for drawing in [d, &reopened] {
+        let EntityKind::Dimension(dim) = &drawing.model.iter().last().unwrap().kind else { panic!("expected the new dimension") };
+        for field in ["arrowBlock", "arrowBlock1", "arrowBlock2", "leaderArrowBlock"] {
+            assert_eq!(dim.overrides.get(field), Some(&json!("MARK")), "{field}");
+        }
+    }
 }
 
 #[test]
