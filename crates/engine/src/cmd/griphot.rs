@@ -624,6 +624,7 @@ impl Session {
             drawing: st.shown_drawing_id,
             points_in,
             mods_in: None,
+            used_undo: false,
         });
         self.pending_window = None;
         self.point_mods.clear();
