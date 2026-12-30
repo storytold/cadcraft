@@ -121,7 +121,7 @@ fn a_template_added_to_the_folder_appears_when_the_window_is_back() {
 /// A template picked with Browse opens its drawing; after Cancel, or a file that is no template, the page stays.
 #[test]
 fn browsing_for_a_template_leaves_the_page_only_with_a_drawing() {
-    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Err("no writer in this test".into()), plot: None });
+    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Ok(b"0\nSECTION\n0\nENDSEC\n0\nEOF\n".to_vec()), plot: None });
     let dir = TempDir::new("browse-template");
     let good = dir.file("plans.dxf", "");
     for (pick, opens) in [(None, false), (Some(dir.path_str("gone.dxf")), false), (Some(good), true)] {
