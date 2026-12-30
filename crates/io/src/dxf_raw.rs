@@ -79,7 +79,8 @@ fn modelled_xdict_key(key: &str, of_insert: bool) -> bool {
 const OWN_APPS: &[&str] = cadcraft_doc::RESERVED_XDATA_APPS;
 
 /// The `ACAD` run (`chunk`, from its `1001` group on) of a `kind` record without what is read into
-/// the model and written from it: a LEADER's DSTYLE lists (its overrides), an MTEXT's columns.
+/// the model and written from it: a LEADER's DSTYLE lists (its overrides), an MTEXT's columns, a
+/// BLOCK_RECORD's DesignCenter list (its insertion units).
 /// Empty when nothing else is in the run: then there is nothing to keep.
 fn acad_rest(kind: &str, chunk: &[Tag]) -> Vec<Tag> {
     let mut rest = chunk.to_vec();
@@ -92,6 +93,7 @@ fn remove_modelled(kind: &str, x: &mut Vec<Tag>) {
     match kind {
         "LEADER" => crate::dxf_ext::remove_xdata_lists(x, crate::dxf_ext::DSTYLE_LIST),
         "MTEXT" => mtext_dxf::remove_columns(x),
+        "BLOCK_RECORD" => crate::dxf_ext::remove_xdata_lists(x, "DesignCenter Data"),
         _ => {}
     }
 }
@@ -402,10 +404,11 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         let app = first.str_ref().map(up).unwrap_or_default();
         let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "DIMSTYLE"));
         // A leader's DSTYLE list is modelled (its overrides), and an MTEXT's columns unless they
-        // are MTEXTs of their own; the rest of the `ACAD` run is kept.
+        // are MTEXTs of their own, and a block record's insertion units; the rest of the `ACAD`
+        // run is kept.
         let modelled = app == "ACAD"
             && match kind {
-                "LEADER" => true,
+                "LEADER" | "BLOCK_RECORD" => true,
                 "MTEXT" => *columns.get_or_insert_with(|| mtext_dxf::read_columns(tags).is_some()),
                 _ => false,
             };

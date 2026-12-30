@@ -32,12 +32,13 @@ fn canonical_reference(kind: &str, name: &str) {
 
 #[test]
 fn legacy_block_metadata() {
-    // DWG BLOCK_HEADER gains insertion units and explodability in R2007 (ODA specification).
+    // DWG BLOCK_HEADER gains explodability in R2007 (ODA specification). Insertion units are kept
+    // before that too, in the block record's xdata (#5533).
     for case in blocks::metadata() {
         let mut expected = case.drawing.clone();
         let block = std::sync::Arc::make_mut(expected.blocks.get_mut("Z_Leaf").unwrap());
         block.explodable = true;
-        block.units = 0;
+        block.units = 4;
         for version in [Version::R2000, Version::R2004] {
             super::check_version(&case.name, &case.drawing, &expected, version);
         }
