@@ -369,11 +369,14 @@ fn align_judges_a_tilted_polyline_by_the_height_map() {
         EntityKind::LwPolyline(p) => p.elevation,
         _ => panic!(),
     };
-    // The elevation 0.1 is not 2 + (0.1 - 2) in floating point.
-    let (mut s, _) = sloping();
-    let h = tilted(&mut s, 0.1);
-    s.execute("align", &json!({ "handles": [h.hex()], "s1": [0, 0, 2], "d1": [4, 5, 2] })).unwrap();
-    assert!((elevation(&s, h) - 0.1).abs() < 1e-9);
+    // Subtracting and adding the same reference height can round 0.1 or erase it entirely.
+    for z in [2.0, 1e16] {
+        let (mut s, _) = sloping();
+        let h = tilted(&mut s, 0.1);
+        let before = elevation(&s, h);
+        s.execute("align", &json!({ "handles": [h.hex()], "s1": [0, 0, z], "d1": [4, 5, z] })).unwrap();
+        assert_eq!(elevation(&s, h), before, "reference height {z}");
+    }
     // Scaled about the height 2, the origin of the elevation 2 is at 1.6 and would go to 1.2.
     let (mut s, _) = sloping();
     let h = tilted(&mut s, 2.0);
