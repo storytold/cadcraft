@@ -1292,8 +1292,9 @@ fn an_edit_is_drawn_without_building_the_whole_drawing_again() {
 }
 
 /// A layout's list is built whole, so a font setting that stays as it is must not make the
-/// drawing revision (part of the list's key) move: OPTIONS and SETVAR with the value FONTALT and
-/// FONTFALLBACK have, and a reset when they are empty, draw nothing again.
+/// drawing revision (part of the list's key) move: OPTIONS and SETVAR (JSON or typed) with the
+/// value FONTALT and FONTFALLBACK have, and a reset when they are empty and every option is at
+/// its default, draw nothing again.
 #[test]
 fn a_font_setting_that_stays_the_same_leaves_a_layouts_list_alone() {
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
@@ -1309,6 +1310,14 @@ fn a_font_setting_that_stays_the_same_leaves_a_layouts_list_alone() {
     app.run("options", serde_json::json!({})).unwrap();
     app.run("setvar", serde_json::json!({ "name": "FONTALT", "value": alt })).unwrap();
     app.run("setvar", serde_json::json!({ "name": "fontfallback", "value": fallback })).unwrap();
+    app.run("options", serde_json::json!({ "reset": true })).unwrap();
+    // Typed, through SETVAR and through the bare name; "." is how an empty value is typed.
+    for lines in [&["SETVAR", "FONTALT", "."][..], &["FONTFALLBACK", "."]] {
+        for line in lines {
+            app.session.cmdline(line).unwrap();
+        }
+        assert_eq!(app.session.active_command_id(), None, "{lines:?} ran to its end");
+    }
     assert_eq!(app.session.state().unwrap().revision, revision, "no new revision");
     painted_text(&mut app, &ctx, pos2(700.0, 450.0));
     assert_eq!(app.canvas.list_gen, built, "the layout's list is not built again");

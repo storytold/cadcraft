@@ -230,7 +230,6 @@ fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad("options", "`reset` must be true or false")),
     };
     let values: Map<String, Value> = obj.iter().filter(|(k, _)| k.as_str() != "reset").map(|(k, v)| (k.clone(), v.clone())).collect();
-    let sets_something = !values.is_empty();
     let before = s.settings.clone();
     if reset_first {
         reset(s);
@@ -239,10 +238,11 @@ fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
         s.settings = before;
         return Err(e);
     }
-    // No value and no reset sets nothing: the settings are as they were, so nothing is redrawn.
-    // (The desktop app's own settings, such as FONTALT, are taken out of the object before it
-    // gets here and redraw when they change.)
-    if reset_first || sets_something {
+    // Settings left as they were (the values they have, or a reset of defaults) redraw nothing.
+    // Drawing spacing is in the header, where a change makes its own revision
+    // ([`Session::execute`]). The desktop app's own settings, such as FONTALT, are taken out of
+    // the object before it gets here and redraw when they change.
+    if s.settings != before {
         s.touch();
     }
     Ok(profile(s))
