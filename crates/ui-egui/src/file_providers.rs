@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use cadcraft_engine::DocState;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Props as _, Show as _, Sizing};
-use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::display::{Shade, Text};
 use craft::ui::style::TypeRole;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -532,7 +532,7 @@ impl Host {
     }
     pub(crate) fn device_recent_ui(&self, ui: &mut egui::Ui) {
         if self.enabled() {
-            Divider::horizontal().show(ui);
+            crate::dialogs::rule(ui);
             Text::new(crate::tl!("Recent files on this device")).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
         }
     }

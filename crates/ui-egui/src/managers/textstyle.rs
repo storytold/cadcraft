@@ -601,9 +601,9 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let dialog = Dialog::new(crate::tl!("Text Style")).opened(Bind::bound(&mut keep));
     // The name and confirmation prompts should fit their contents, even after resizing the editor.
     let (id, dialog) = match page_before {
-        Page::Main => (egui::Id::unique(STATE), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 400.0)))),
-        Page::New => (egui::Id::unique((STATE, "new")), dialog.resizable(true).overlay(|layer| layer.size(vec2(354.0, 146.0)))),
-        Page::Confirm => (egui::Id::unique((STATE, "confirm")), dialog.resizable(true).overlay(|layer| layer.size(vec2(410.0, 154.0)))),
+        Page::Main => (egui::Id::unique(STATE), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 412.0)))),
+        Page::New => (egui::Id::unique((STATE, "new")), dialog.resizable(true).overlay(|layer| layer.size(vec2(354.0, 154.0)))),
+        Page::Confirm => (egui::Id::unique((STATE, "confirm")), dialog.resizable(true).overlay(|layer| layer.size(vec2(410.0, 162.0)))),
     };
     crate::dialogs::tool(ctx, id, dialog, |ui| {
         st.layer = Some(ui.layer_id());

@@ -359,7 +359,6 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 }
             }
         });
-        crate::dialogs::rule(ui);
         // History: click an entry to reuse its expression, its result with the second button.
         Section::new(crate::tl!("History")).id_salt("qc-history").show(ui, |ui, _| {
             let mut reuse = None;

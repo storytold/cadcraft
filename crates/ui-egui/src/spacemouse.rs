@@ -204,7 +204,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("spacemouse"),
-        Dialog::new(crate::tl!("3D Mouse")).resizable(true).overlay(|layer| layer.size(egui::vec2(446.0, 476.0))).opened(Bind::bound(open)),
+        Dialog::new(crate::tl!("3D Mouse")).resizable(true).overlay(|layer| layer.size(egui::vec2(446.0, 494.0))).opened(Bind::bound(open)),
         |ui| {
             Text::new(crate::i18n::t(app.spacemouse.status.message()).to_string()).show(ui);
             if let Some(device) = &app.spacemouse.device {

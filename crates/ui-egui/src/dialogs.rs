@@ -21,8 +21,7 @@ use crate::CadApp;
 /// Offer the divider the whole column without making an autosized form wider.
 pub(crate) fn rule(ui: &mut egui::Ui) {
     let width = if ui.is_sizing_pass() { ui.min_rect().width() } else { ui.available_width() };
-    let height = ui.visuals().widgets.noninteractive.bg_stroke.width;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), egui::Sense::hover());
     craft::ui::display::Divider::horizontal().show_at(ui, rect);
 }
 

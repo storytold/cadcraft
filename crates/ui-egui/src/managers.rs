@@ -510,7 +510,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
         Dialog::new(title.to_string())
             .opened(Bind::bound(open))
             .resizable(true)
-            .overlay(|layer| layer.size(vec2(540.0, if cmd == "tablestyle" { 200.0 } else { 228.0 }))),
+            .overlay(|layer| layer.size(vec2(540.0, if cmd == "tablestyle" { 214.0 } else { 242.0 }))),
         |ui| {
             Text::new(format!("Current style: {current}")).shade(Shade::Muted).show(ui);
             crate::dialogs::rule(ui);
@@ -1764,39 +1764,43 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
         // Several sheets in one PDF: tick them here. Each plots with its own page setup.
         let sheets_id = ui.scope_id().with("plot_several");
         let (mut expanded, previous_count) = ui.data(|d| d.get_temp(sheets_id)).unwrap_or((st.sheets.len() > 1, 1_usize));
-        craft::ui::sections::Section::new(crate::tl!("Plot several sheets")).id(sheets_id).open(Bind::bound(&mut expanded)).show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
-                if Button::new(crate::tl!("All layouts")).tooltip(crate::tl!("Every layout, in tab order (not the Model tab)")).show(ui).clicked() {
-                    st.sheets = targets.iter().filter(|n| *n != "Model").cloned().collect();
-                    if let Some(first) = st.sheets.first().cloned() {
-                        st.page = start_page(d, &first, export);
-                        st.target = first;
-                    }
-                }
-                if Button::new(crate::tl!("Only this one")).show(ui).response.clicked() {
-                    st.sheets = vec![st.target.clone()];
-                }
-            });
-            egui::ScrollArea::vertical().id_salt("plot_sheets").max_height(120.0).auto_shrink([true, true]).show(ui, |ui| {
-                for n in &targets {
-                    let mut on = st.sheets.contains(n);
-                    let tick = Checkbox::new(Bind::bound(&mut on)).label(shown(n)).show(ui).response;
-                    if tick.changed() || tick.gained_focus() {
-                        at = Some(n);
-                    }
-                    if tick.gained_focus() {
-                        tick.scroll_to_me(None);
-                    }
-                    if tick.changed() {
-                        toggle_sheet(&mut st.sheets, &targets, n, on);
-                        // The target stays one of the ticked sheets: the dialog edits and previews it.
-                        if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
-                            st.page = start_page(d, &st.target, export);
+        craft::ui::sections::Section::new(crate::tl!("Plot several sheets")).quiet_header().id(sheets_id).open(Bind::bound(&mut expanded)).show(
+            ui,
+            |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    if Button::new(crate::tl!("All layouts")).tooltip(crate::tl!("Every layout, in tab order (not the Model tab)")).show(ui).clicked()
+                    {
+                        st.sheets = targets.iter().filter(|n| *n != "Model").cloned().collect();
+                        if let Some(first) = st.sheets.first().cloned() {
+                            st.page = start_page(d, &first, export);
+                            st.target = first;
                         }
                     }
-                }
-            });
-        });
+                    if Button::new(crate::tl!("Only this one")).show(ui).response.clicked() {
+                        st.sheets = vec![st.target.clone()];
+                    }
+                });
+                egui::ScrollArea::vertical().id_salt("plot_sheets").max_height(120.0).auto_shrink([true, true]).show(ui, |ui| {
+                    for n in &targets {
+                        let mut on = st.sheets.contains(n);
+                        let tick = Checkbox::new(Bind::bound(&mut on)).label(shown(n)).show(ui).response;
+                        if tick.changed() || tick.gained_focus() {
+                            at = Some(n);
+                        }
+                        if tick.gained_focus() {
+                            tick.scroll_to_me(None);
+                        }
+                        if tick.changed() {
+                            toggle_sheet(&mut st.sheets, &targets, n, on);
+                            // The target stays one of the ticked sheets: the dialog edits and previews it.
+                            if sync_sheets(&mut st.sheets, &mut st.target, &targets, &current) {
+                                st.page = start_page(d, &st.target, export);
+                            }
+                        }
+                    }
+                });
+            },
+        );
         let count = st.sheets.len();
         ui.data_mut(|d| d.insert_temp(sheets_id, (expanded, count)));
         // The host measures the form from its last real pass. A new or changed

@@ -109,7 +109,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let name = std::path::Path::new(&state.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let (mut import, mut cancel) = (false, false);
-    let height = if state.error.is_some() { 296.0 } else { 262.0 };
+    let height = if state.error.is_some() { 304.0 } else { 270.0 };
     let window = crate::dialogs::tool(
         ctx,
         egui::Id::unique("cc_pdf_import"),
@@ -453,7 +453,7 @@ pub fn publish_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     // The list needs one row per sheet and one for its column headings.
     const LIST_HEIGHT: f32 = 260.0;
     let rows = (sheets.len() + 1) as f32;
-    let height = 132.0 + (rows * 26.0).min(LIST_HEIGHT);
+    let height = 152.0 + (rows * 26.0).min(LIST_HEIGHT);
     let dialog = Dialog::new(crate::tl!("Batch Publish"))
         .opened(Bind::bound(&mut keep_open))
         .resizable(true)

@@ -139,7 +139,8 @@ fn saved_text(autosaved: usize) -> String {
 }
 
 fn details(ui: &mut egui::Ui, message: &str) {
-    Section::new(crate::tl!("Details")).initially_open(false).show(ui, |ui, _| {
+    ui.add_space(4.0);
+    Section::new(crate::tl!("Details")).quiet_header().initially_open(false).show(ui, |ui, _| {
         Text::new(message.to_owned()).shade(Shade::Muted).role(TypeRole::Mono).show(ui);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = report::last() {

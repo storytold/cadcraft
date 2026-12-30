@@ -61,13 +61,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     // height from the selected page, keeping the short pages compact.
     let page_height = egui::Id::unique(("cc_options_height", tab));
     let initial_height = match tab {
-        "files" => 430.0,
-        "selection" => 436.0,
-        "display" => 422.0,
-        "preferences" => 400.0,
-        "dimensions" => 476.0,
-        "advanced" => 596.0,
-        _ => 316.0,
+        "files" => 448.0,
+        "selection" => 454.0,
+        "display" => 440.0,
+        "preferences" => 418.0,
+        "dimensions" => 494.0,
+        "advanced" => 614.0,
+        _ => 334.0,
     };
     let height = ctx.data(|d| d.get_temp::<f32>(page_height)).unwrap_or(initial_height);
     // Measure the translated tabs with the actual dialog font. Keep the usual
@@ -123,7 +123,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
             });
         });
         // Fit this page to its rows, including the action row and the title.
-        let measured = (ui.min_rect().height() + 40.0).ceil();
+        let measured = (ui.min_rect().height() + 48.0).ceil();
         if (height - measured).abs() > 1.0 {
             ui.data_mut(|d| d.insert_temp(page_height, measured));
             ctx.request_discard("Options contents changed");
@@ -791,7 +791,7 @@ fn visual_effects(ctx: &egui::Context, st: &cadcraft_engine::Settings, open: &mu
     crate::dialogs::placed_tool(
         ctx,
         egui::Id::unique("cc_visual_effects"),
-        Dialog::new(crate::tl!("Visual Effect Settings")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(424.0, 356.0))),
+        Dialog::new(crate::tl!("Visual Effect Settings")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(424.0, 370.0))),
         |ui| {
             ui.columns(2, |cols| {
                 let [left, right] = cols else { return };
@@ -994,7 +994,7 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
         Dialog::new(crate::tl!("Right-Click Customization"))
             .opened(Bind::bound(open))
             .resizable(true)
-            .overlay(|layer| layer.size(vec2(480.0, 526.0))),
+            .overlay(|layer| layer.size(vec2(480.0, 540.0))),
         |ui| {
             ui.set_width(460.0);
             let mut timed = o.time_sensitive_right_click;

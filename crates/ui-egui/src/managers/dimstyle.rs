@@ -177,14 +177,14 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let (id, dialog) = if matches!(st.page, Page::New) {
         (egui::Id::unique((STATE, "new")), dialog)
     } else if matches!(st.page, Page::List) {
-        (egui::Id::unique((STATE, "list")), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 370.0))))
+        (egui::Id::unique((STATE, "list")), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 384.0))))
     } else if matches!(st.page, Page::Compare) {
         (egui::Id::unique((STATE, "compare")), dialog.resizable(true))
     } else {
         // Short pages need only the preview height. Long pages scroll the
         // settings column independently, leaving the action row in view.
         let rows = DIM_PROPS.iter().filter(|p| tab_of(p) == st.tab).count();
-        let height = (rows as f32 * 30.0).clamp(225.0, 330.0) + 136.0;
+        let height = (rows as f32 * 30.0).clamp(225.0, 330.0) + 148.0;
         (egui::Id::unique(STATE), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, height))))
     };
     crate::dialogs::tool(ctx, id, dialog, |ui| match st.page {
