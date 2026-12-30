@@ -444,6 +444,26 @@ fn unmodelled_objects_dictionary_entries_and_classes_are_compared() {
     assert_eq!(c.tally(Category::Handle).changed, 1);
 }
 
+/// Custom properties are compared by position, so a new value, a new order and a lost one all show.
+#[test]
+fn custom_properties_are_compared_in_order() {
+    let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+    let mut a = drawing();
+    a.header.custom_properties = vec![pair("Client", "Smith"), pair("Client", "Jones"), pair("Acres", "12")];
+    let differences = |custom: Vec<(String, String)>| {
+        let mut b = a.clone();
+        b.header.custom_properties = custom;
+        let c = compare(&a, &b, &Options::default());
+        let t = c.tally(Category::Header);
+        (t.lost, t.changed, t.added)
+    };
+    let same = a.header.custom_properties.clone();
+    assert_eq!(differences(same.clone()), (0, 0, 0));
+    assert_eq!(differences(same[..2].to_vec()), (1, 0, 0));
+    assert_eq!(differences(vec![same[1].clone(), same[0].clone(), same[2].clone()]), (0, 2, 0));
+    assert_eq!(differences(vec![same[0].clone(), same[1].clone(), pair("Acres", ""), pair("Crop", "")]), (0, 1, 1));
+}
+
 #[test]
 fn header_variables_are_compared_without_volatile_ones() {
     let a = drawing();

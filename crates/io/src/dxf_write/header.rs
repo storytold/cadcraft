@@ -1,3 +1,6 @@
+use crate::dxf_read::PROPERTY_VARS;
+use crate::dxf_read::mtext_dxf::encode_contents;
+
 use super::{DimVal, Drawing, HVal, K, Ucs, Vec3, Version, W, dxf_ext};
 
 /// Header variables we write, with their group codes (DXF Reference, HEADER section).
@@ -58,6 +61,14 @@ const HEADER_VARS: &[(&str, i32)] = &[
     // record below repeats it). Written so a drawing opened on its saved view saves it back.
     ("VIEWCTR", -2),
     ("VIEWSIZE", 40),
+    // The drawing's standard properties (DWGPROPS), kept as read.
+    ("HYPERLINKBASE", 1),
+    ("TITLE", 1),
+    ("SUBJECT", 1),
+    ("AUTHOR", 1),
+    ("KEYWORDS", 1),
+    ("COMMENTS", 1),
+    ("REVISIONNUMBER", 1),
     // The drawing's "last saved by" property, kept as read: the DWG bridge stores it in the
     // DWG's summary info, which was left empty.
     ("LASTSAVEDBY", 1),
@@ -150,11 +161,36 @@ fn clip_frame_var(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
     w.i(code, value);
 }
 
+/// Header variables a DXF file has only from 2004 on.
+const SINCE_R2004: &[&str] = &["TITLE", "SUBJECT", "AUTHOR", "KEYWORDS", "COMMENTS", "REVISIONNUMBER"];
+
+/// The drawing's custom properties, a `$CUSTOMPROPERTYTAG` / `$CUSTOMPROPERTY` pair each. They
+/// belong after `$LASTSAVEDBY`, so an empty one is written when the drawing has none.
+fn custom_properties(w: &mut W, d: &Drawing) {
+    let mut custom = d.header.custom_properties.iter().filter(|(name, _)| !name.is_empty()).peekable();
+    if custom.peek().is_some() && d.header.get("LASTSAVEDBY").and_then(HVal::as_str).is_none() {
+        w.s(9, "$LASTSAVEDBY");
+        w.s(1, "");
+    }
+    for (name, value) in custom {
+        w.s(9, "$CUSTOMPROPERTYTAG");
+        w.s(1, encode_contents(name));
+        w.s(9, "$CUSTOMPROPERTY");
+        w.s(1, encode_contents(value));
+    }
+}
+
 /// Write modelled HEADER variables with their declared DXF group types, then dimension style variables.
 /// `bridge`: the text is for the DWG bridge, not a DXF file.
 pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
+    // DXF files before 2004 have no such variables; the DWG bridge's R2000 text carries them to a
+    // DWG of any version.
+    let properties = bridge || version >= Version::R2004;
     for (name, code) in HEADER_VARS {
         let Some(v) = d.header.get(name) else { continue };
+        if !properties && SINCE_R2004.contains(name) {
+            continue;
+        }
         match (*code, v) {
             (-2 | -3, HVal::Point(p)) => {
                 let p = match *name {
@@ -195,10 +231,14 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool
             (c, v) => {
                 if let Some(t) = v.as_str() {
                     w.s(9, format!("${name}"));
-                    w.s(c, t);
+                    // A property can hold line breaks (the comments) and carets.
+                    w.s(c, if PROPERTY_VARS.contains(name) { encode_contents(t) } else { t.to_string() });
                 }
             }
         }
+    }
+    if properties {
+        custom_properties(w, d);
     }
     clip_frame_var(w, d, version, bridge);
     dim_header_vars(w, d);

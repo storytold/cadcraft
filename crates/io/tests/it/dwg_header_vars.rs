@@ -156,3 +156,76 @@ fn last_saved_by_round_trips() {
     let as_dwg = cadcraft_io::read(&dwg, "x.dwg").unwrap();
     assert_eq!(as_dwg.header.str("LASTSAVEDBY", ""), "Drafter", "DWG");
 }
+
+/// The drawing's properties, standard and custom, survive a save as DXF, DWG and DWT: every custom
+/// one with its own name and value, in order, empty values and repeated names included (#3982).
+#[test]
+fn drawing_properties_round_trip() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let standard = [
+        ("TITLE", "Sheet"),
+        ("SUBJECT", "Survey"),
+        ("AUTHOR", "Drafter"),
+        ("KEYWORDS", "north, south"),
+        ("COMMENTS", "1st issue"),
+        ("LASTSAVEDBY", "Checker"),
+        ("REVISIONNUMBER", "7"),
+        ("HYPERLINKBASE", "C:/plans"),
+    ];
+    let custom = [("Client", "Smith & S\u{f6}hne"), ("Quote No", "0012"), ("Date", ""), ("client", "second"), ("Row spacing", " 22 ")];
+    let mut dxf = String::from("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n");
+    for (name, value) in standard {
+        dxf += &format!("9\n${name}\n1\n{value}\n");
+    }
+    for (name, value) in custom {
+        dxf += &format!("9\n$CUSTOMPROPERTYTAG\n1\n{name}\n9\n$CUSTOMPROPERTY\n1\n{value}\n");
+    }
+    dxf += "0\nENDSEC\n0\nEOF\n";
+    let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let check = |d: &Drawing, what: &str| {
+        for (name, value) in standard {
+            assert_eq!(d.header.str(name, "missing"), value, "{what} {name}");
+        }
+        let got: Vec<(&str, &str)> = d.header.custom_properties.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        assert_eq!(got, custom, "{what}");
+    };
+    check(&d, "read");
+    for name in ["x.dxf", "x.dwg", "x.dwt"] {
+        let saved = cadcraft_io::write(&d, name).unwrap();
+        check(&cadcraft_io::read(&saved, name).unwrap(), name);
+    }
+}
+
+/// Comments of several lines, carets and folder names come back as they were typed.
+#[test]
+fn comments_keep_their_lines_and_paths() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    d.header.custom_properties.push(("Rate".into(), "2^J".into()));
+    for comments in [
+        "First line\nSecond, 10^2 at C:\\Plans\\Pump here\nPumps on \\\\server\\Plans",
+        "See C:\\My Drawings\\Plans\\Old Pumps\\Parts list\nAnd the notes",
+    ] {
+        d.header.set_str("COMMENTS", comments);
+        for name in ["x.dxf", "x.dwg"] {
+            let r = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
+            assert_eq!(r.header.str("COMMENTS", ""), comments, "{name}");
+            assert_eq!(r.header.custom_properties, d.header.custom_properties, "{name}");
+        }
+    }
+}
+
+/// Custom properties belong after `$LASTSAVEDBY`, which is written for them when the drawing has
+/// none; a drawing without properties gets none of these variables, and neither does a 2000 DXF,
+/// a version that doesn't have them.
+#[test]
+fn custom_properties_follow_last_saved_by() {
+    let save = |d: &Drawing| String::from_utf8(cadcraft_io::write(d, "x.dxf").unwrap()).unwrap();
+    let mut d = Drawing::new_metric();
+    assert!(!save(&d).contains("$LASTSAVEDBY"));
+    d.header.custom_properties.push(("Client".into(), "Smith".into()));
+    assert!(!cadcraft_io::write_dxf(&d).contains("$CUSTOMPROPERTY"));
+    let dxf = save(&d);
+    let at = |s: &str| dxf.find(s).unwrap_or_else(|| panic!("{s} is written"));
+    assert!(at("$LASTSAVEDBY") < at("$CUSTOMPROPERTYTAG"));
+}

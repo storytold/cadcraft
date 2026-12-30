@@ -36,7 +36,8 @@ use document::{
 use entities::acad_table;
 use entities::{entity, plot_style_names};
 use objects::Objects;
-use tables::{header, tables};
+pub(crate) use tables::PROPERTY_VARS;
+use tables::{dwg_comments, header, tables};
 
 pub(crate) mod mtext_dxf;
 pub(crate) use hatch::edge_loops as hatch_edge_loops;
@@ -400,7 +401,12 @@ fn read_budgeted(
     for s in &secs {
         rx.check()?;
         match s.name {
-            "HEADER" => header(s.tags, &mut d),
+            "HEADER" => {
+                header(s.tags, &mut d);
+                if from_dwg {
+                    dwg_comments(&mut d);
+                }
+            }
             "TABLES" => tables(s.tags, &mut d, &mut rx)?,
             "BLOCKS" => append(
                 &mut blocks,
