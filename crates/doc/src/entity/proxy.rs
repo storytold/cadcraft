@@ -459,6 +459,9 @@ impl Unknown {
         let mut out = Vec::with_capacity(bytes.len() + push.len() + pop.len());
         out.extend_from_slice(bytes.get(..8)?);
         let (mut chunk, mut depth, mut runs, mut open) = (8usize, 0usize, 0u32, false);
+        // Where the last chunk read within `MAX_BYTES` ends in the new bytes: the matrices added before it must not
+        // take it past what is read.
+        let mut readable = 8usize;
         while let (Some(len), Some(kind)) = (u32_at(&bytes, chunk), u32_at(&bytes, chunk + 4)) {
             let len = len as usize;
             let Some(c) = bytes.get(chunk..chunk.saturating_add(len)).filter(|_| len >= 8) else { break };
@@ -498,8 +501,11 @@ impl Unknown {
                 }
             }
             chunk += len;
+            if chunk <= MAX_BYTES {
+                readable = out.len();
+            }
         }
-        if chunk == 8 {
+        if chunk == 8 || readable > MAX_BYTES {
             return None;
         }
         if open {
@@ -1036,11 +1042,13 @@ impl Decoder<'_> {
         // The text's baseline and up directions through the matrices: lengths along the baseline scale the width,
         // across it the height, and what the up direction leans along it the slant. A matrix that scales unevenly
         // changes the width factor and the oblique angle, not only the height.
-        // The baseline keeps its height out of the plane (a matrix can carry it into the plan) and is measured by its
-        // part in the plane, which is what the text draws along without a matrix.
+        // The sizes are measured by the baseline's part in the plane, which is what the text draws along without a
+        // matrix: its height out of the plane, carried into the plan by a matrix, would stretch a steep baseline.
+        // The text turns with the whole baseline, its rise too.
         let flat = dir.xy().len();
-        let (d, along) = if flat > 1e-12 { (dir.xy() / flat, dir * (1.0 / flat)) } else { (Vec2::new(1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)) };
-        let (along, up) = (self.linear(along), self.linear(Vec2::new(-d.y, d.x).to3(0.0)));
+        let d = if flat > 1e-12 { dir.xy() / flat } else { Vec2::new(1.0, 0.0) };
+        let (along, up) = (self.linear(d.to3(0.0)), self.linear(Vec2::new(-d.y, d.x).to3(0.0)));
+        let turn = Some(self.linear(dir)).filter(|t| t.is_finite() && t.len() > 0.0).unwrap_or(along);
         let run = along.len();
         if !(run.is_finite() && run > 0.0) {
             return;
@@ -1050,7 +1058,7 @@ impl Decoder<'_> {
         if !(height.is_finite() && height > 0.0) {
             return;
         }
-        let rotation = along.y.atan2(along.x);
+        let rotation = turn.y.atan2(turn.x);
         let width = (if width.is_finite() && width > 0.0 { width } else { 1.0 }) * run / across;
         let lean = along.dot(up) / run + (if oblique.is_finite() { oblique.tan() } else { 0.0 }) * run;
         let oblique = (lean / across).atan();
@@ -1600,6 +1608,27 @@ mod tests {
         }
     }
 
+    /// A move doesn't push graphics read in full past what is read (`MAX_BYTES`) with the matrices it adds: such
+    /// graphics stay as stored rather than lose a chunk when the file is read again.
+    #[test]
+    fn a_move_keeps_graphics_near_the_byte_limit_readable() {
+        let mut circle = pt(1.0, 1.0);
+        circle.extend(1.0f64.to_le_bytes());
+        circle.extend(pt(0.0, 0.0));
+        let circle = chunk(2, &circle);
+        // A chunk CADCraft doesn't draw fills the graphics to less below the limit than a move adds.
+        let room = 64;
+        let bytes = graphics(&[chunk(99, &vec![0; MAX_BYTES - 8 - 8 - circle.len() - room]), circle]);
+        let tag = |code: i32, value: String| RawTag { code, value };
+        let hex = bytes.iter().map(|b| format!("{b:02X}")).collect();
+        let tags = vec![tag(100, "AcDbEntity".into()), tag(92, bytes.len().to_string()), tag(310, hex), tag(100, "AcDbOle2Frame".into())];
+        let mut k = EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: proxy_entities(&bytes, &tables(), Handle(1)) });
+        k.transform(&Mat3::translate(Vec2::new(10.0, 20.0)));
+        let EntityKind::Unknown(u) = k else { panic!("{k:?}") };
+        assert_eq!(u.graphics.len(), 1);
+        assert_eq!(proxy_entities(&u.proxy_graphics_bytes(), &tables(), Handle(1)).len(), 1, "read again");
+    }
+
     /// A finite matrix can still move a point past the largest float: a circle or a text that
     /// would land there is left out, as a polyline is, so no infinity reaches the extents.
     #[test]
@@ -1627,8 +1656,8 @@ mod tests {
         assert_eq!(proxy_entities(&graphics(&[chunk(11, &text)]), &tables(), Handle(1)).len(), 1);
     }
 
-    /// A text's baseline goes through a matrix whole, its rise out of the plane too, and a matrix that shrinks a large
-    /// text to a readable one keeps it.
+    /// A text turns with its whole baseline through a matrix, its rise out of the plane too, but is sized by the
+    /// baseline's part in the plane; and a matrix that shrinks a large text to a readable one keeps it.
     #[test]
     fn a_text_under_a_matrix_keeps_its_rise_and_its_small_scale() {
         let drawn = |m: [f64; 16], dir: [f64; 3], height: f64| {
@@ -1643,6 +1672,14 @@ mod tests {
         let lift = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
         let half = 0.5f64.sqrt();
         assert!((drawn(lift, [half, 0.0, half], 1.0).rotation - std::f64::consts::FRAC_PI_4).abs() < 1e-9);
+        // Tilted about X, an upright baseline turns with the tilt, and a steep one is sized as one in the plan is, not
+        // stretched by its rise.
+        let (s, c) = 30f64.to_radians().sin_cos();
+        let tilt = [1.0, 0.0, 0.0, 0.0, 0.0, c, -s, 0.0, 0.0, s, c, 0.0, 0.0, 0.0, 0.0, 1.0];
+        assert!((drawn(tilt, [0.0, 0.0, 1.0], 1.0).rotation + std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        let (flat, steep) = (drawn(tilt, [1.0, 0.0, 0.0], 1.0), drawn(tilt, [0.1, 0.0, 1.0], 1.0));
+        assert!((steep.height - flat.height).abs() < 1e-9 && (steep.width_factor - flat.width_factor).abs() < 1e-9, "{steep:?}");
+        assert!((steep.rotation - (-s).atan2(0.1)).abs() < 1e-9);
         // A huge text shrunk as much is drawn, as tall as the two together make it.
         let s = 1e-13;
         let shrink = [s, 0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, 1.0];
