@@ -476,12 +476,11 @@ pub(super) fn entity_with_table_budget(
                 if !h.solid {
                     h.angle = plan_angle(h.angle);
                 }
-                // Project the direction of the gradient's highlight side so hemispherical and
-                // off-centre spherical gradients keep their highlight on the mirrored side when
-                // the tilted plane faces down.
+                // The gradient's direction is projected too. A plane facing down also reflects, so the
+                // gradient is first mirrored in its own plane, across its direction.
                 if let Some(g) = h.gradient.as_mut() {
-                    let turn = g.highlight_turn();
-                    g.angle = cadcraft_geom::norm_angle(plan_angle(g.angle + turn) - turn);
+                    let mirrored = if n.z < 0.0 { 2.0 * g.highlight_turn() } else { 0.0 };
+                    g.angle = plan_angle(g.angle + mirrored);
                 }
                 h.origin = m.apply(Vec3::new(h.origin.x, h.origin.y, h.elevation)).xy();
                 if count > 0 {

@@ -4501,14 +4501,18 @@ fn tilted_hatch_turns_its_gradient() {
         pts.iter().fold(Vec2::ZERO, |a, p| a + *p) * (1.0 / pts.len() as f64)
     };
     let (blue, green) = (aci_rgb(5), aci_rgb(3));
-    for (name, peak) in [("SPHERICAL", green), ("INVSPHERICAL", blue)] {
-        let plain = read(dxf(1.0, 0.0, name, false).as_bytes(), "p.dxf").unwrap();
-        let p = highlight(&plain, peak);
-        // Extrusion (0, 0.5, -√3/2) maps OCS (x, y) to plan (-x, √3/2 · y).
-        let want = Vec2::new(-p.x, 0.8660254037844386 * p.y);
-        let tilted = read(dxf(-0.8660254037844386, 0.5, name, false).as_bytes(), "t.dxf").unwrap();
-        let got = highlight(&tilted, peak);
-        assert!(got.dist(want) < 0.2, "{name} tilted off-centre: got {got:?}, want {want:?}");
+    // (0, 0.5, -√3/2) faces down and maps OCS (x, y) to plan (-x, √3/2 · y); (0, -√3/2, 0.5) faces
+    // up and maps it to (x, 0.5 · y).
+    let steep = 0.8660254037844386;
+    for (nz, ny, sx, sy) in [(0.5, -steep, 1.0, 0.5), (-steep, 0.5, -1.0, steep)] {
+        for (name, peak) in [("SPHERICAL", green), ("INVSPHERICAL", blue)] {
+            let plain = read(dxf(1.0, 0.0, name, false).as_bytes(), "p.dxf").unwrap();
+            let p = highlight(&plain, peak);
+            let want = Vec2::new(sx * p.x, sy * p.y);
+            let tilted = read(dxf(nz, ny, name, false).as_bytes(), "t.dxf").unwrap();
+            let got = highlight(&tilted, peak);
+            assert!(got.dist(want) < 0.05, "{name} off-centre, facing ({ny}, {nz}): got {got:?}, want {want:?}");
+        }
     }
 }
 
