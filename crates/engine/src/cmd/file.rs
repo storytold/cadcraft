@@ -611,7 +611,7 @@ pub struct ReadFile {
 
 /// Read and decode `path` (the slow half of `OPEN {path}`). Needs no session; runs anywhere.
 pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String> {
-    read_file_in(path, None)
+    read_file_in(path, None, false)
 }
 
 /// [`read_file`], reporting its stages to `control` and stopping with an error ending in
@@ -619,11 +619,19 @@ pub fn read_file(path: &std::path::Path) -> std::result::Result<ReadFile, String
 /// nothing behind: the folder searched for the drawing's fonts is added only after that check, so a
 /// Cancel that comes later lets the read finish with the folder already added.
 pub fn read_file_with(path: &std::path::Path, control: &ReadControl) -> std::result::Result<ReadFile, String> {
-    read_file_in(path, Some(control))
+    read_file_in(path, Some(control), false)
 }
 
-/// [`read_file`] (`given` None: [`IoHooks::read`], as before #3830) or [`read_file_with`].
-fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::result::Result<ReadFile, String> {
+/// [`read_file_with`] for DXFIN's background read: the bytes read are checked as a DXF (see
+/// [`dxf_refusal`]) before they are decoded, so what is not one is refused whatever its name, and
+/// a LISP file is never read as a drawing or loaded.
+pub fn read_dxf_file_with(path: &std::path::Path, control: &ReadControl) -> std::result::Result<ReadFile, String> {
+    read_file_in(path, Some(control), true)
+}
+
+/// [`read_file`] (`given` None: [`IoHooks::read`], as before #3830) or [`read_file_with`]; `dxf`
+/// for DXFIN's read ([`read_dxf_file_with`]).
+fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>, dxf: bool) -> std::result::Result<ReadFile, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let plain = ReadControl::default();
@@ -639,6 +647,9 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
             let bytes = crate::capped_read::read_capped_with(path, MAX_DRAWING_BYTES, control).map_err(|e| {
                 if control.cancelled() && e.kind() == std::io::ErrorKind::Interrupted { cancelled() } else { bad("open", format!("{shown}: {e}")) }
             })?;
+            if dxf && let Some(why) = dxf_refusal(text_path, &bytes) {
+                return Err(bad("dxfin", format!("{shown}: {why}")));
+            }
             read_bytes_with(&bytes, text_path, Some(text_path.to_string()), given).map_err(|e| {
                 if control.cancelled() {
                     return cancelled();
@@ -653,7 +664,7 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (path, given);
+        let _ = (path, given, dxf);
         Err(bad("open", "paths are not available on the web; pass `data`").to_string())
     }
 }
@@ -832,43 +843,51 @@ fn opened(s: &Session, i: usize, entities: bool) -> Value {
 
 /// Open a drawing from bounded regular-file bytes or base64 data and resolve its external references.
 fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
-    open_checked(s, p, |_| Ok(()))
+    open_checked(s, p, false)
 }
 
-/// DXFIN: OPEN, for a DXF only.
+/// DXFIN: OPEN, for a DXF only (see [`dxf_refusal`]).
 pub(super) fn open_dxf(s: &mut Session, p: &Value) -> Result<Value> {
-    open_checked(s, p, |bytes| not_a_dxf(bytes).map_or(Ok(()), |why| Err(bad("dxfin", why))))
+    open_checked(s, p, true)
 }
 
-/// Why DXFIN does not take a file that starts with `head`; `None` for a DXF. An ASCII DXF starts
-/// with a group code, a binary one with its own signature.
-fn not_a_dxf(head: &[u8]) -> Option<&'static str> {
-    if head.starts_with(b"AutoCAD Binary DXF") {
+/// Why DXFIN refuses the file `name` whose bytes are `bytes`; `None` for a DXF. A LISP file is
+/// refused by its name, so no routine is ever loaded through DXFIN.
+fn dxf_refusal(name: &str, bytes: &[u8]) -> Option<&'static str> {
+    if std::path::Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("lsp")) {
+        return Some("this is a LISP file, not a DXF; APPLOAD loads it");
+    }
+    not_a_dxf(bytes)
+}
+
+/// Why DXFIN does not take bytes that are not a DXF; `None` for one. An ASCII DXF starts with a
+/// group code (after any blank lines), a binary one with its own signature.
+fn not_a_dxf(bytes: &[u8]) -> Option<&'static str> {
+    if craft_dxf::is_binary(bytes) {
         return None;
     }
-    if head.starts_with(b"%PDF-") {
+    if bytes.starts_with(b"%PDF-") {
         return Some("this is a PDF, not a DXF; use OPEN or IMPORT for it");
     }
-    if head.starts_with(b"AC") && head.get(2).is_some_and(u8::is_ascii_digit) {
+    if bytes.starts_with(b"AC") && bytes.get(2).is_some_and(u8::is_ascii_digit) {
         return Some("this is a DWG, not a DXF; use OPEN for it");
     }
-    let text = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
+    let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let first = text.split(|b| *b == b'\n' || *b == b'\r').map(<[u8]>::trim_ascii).find(|line| !line.is_empty());
     let group_code = first.and_then(|line| std::str::from_utf8(line).ok()).is_some_and(|line| line.parse::<i32>().is_ok());
     (!group_code).then_some("this is not a DXF; use OPEN or IMPORT for an SVG or another drawing file")
 }
 
-/// [`not_a_dxf`] of the file at `path`, for a host that reads it itself. A file that can't be
-/// read is left to the open that follows to report.
-pub fn dxf_file_refusal(path: &std::path::Path) -> Option<&'static str> {
-    use std::io::Read;
-    let mut head = Vec::new();
-    std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut head).ok()?;
-    not_a_dxf(&head)
+/// Refuse, for DXFIN (`dxf`), the file `name` with `bytes` that [`dxf_refusal`] refuses.
+fn check_dxf(dxf: bool, name: &str, bytes: &[u8]) -> Result<()> {
+    match dxf.then(|| dxf_refusal(name, bytes)).flatten() {
+        Some(why) => Err(bad("dxfin", format!("{name}: {why}"))),
+        None => Ok(()),
+    }
 }
 
-/// [`run_open`] with `check` of the file's bytes before they are read as a drawing.
-fn open_checked(s: &mut Session, p: &Value, check: impl Fn(&[u8]) -> Result<()>) -> Result<Value> {
+/// [`run_open`]; with `dxf` (DXFIN) the file must be a DXF, checked on the bytes read.
+fn open_checked(s: &mut Session, p: &Value, dxf: bool) -> Result<Value> {
     if let Some(_path) = str_param(p, "path") {
         #[cfg(not(target_arch = "wasm32"))]
         let path = _path;
@@ -877,7 +896,7 @@ fn open_checked(s: &mut Session, p: &Value, check: impl Fn(&[u8]) -> Result<()>)
             crate::file_access::check_read(path).map_err(|e| bad("open", e))?;
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
-            check(&bytes)?;
+            check_dxf(dxf, path, &bytes)?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
             load_referenced(s, i);
             return Ok(opened(s, i, true));
@@ -888,7 +907,7 @@ fn open_checked(s: &mut Session, p: &Value, check: impl Fn(&[u8]) -> Result<()>)
     let data = str_param(p, "data").ok_or_else(|| bad("open", "`path` or `data` (base64) is required"))?;
     let bytes = base64_decode(data).ok_or_else(|| bad("open", "invalid base64"))?;
     let name = str_param(p, "name").unwrap_or("Drawing.dxf");
-    check(&bytes)?;
+    check_dxf(dxf, name, &bytes)?;
     let i = open_bytes(s, &bytes, name, None)?;
     load_referenced(s, i);
     Ok(opened(s, i, false))

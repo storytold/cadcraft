@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
-use cadcraft_engine::cmd::file::{ReadFile, read_file_with};
+use cadcraft_engine::cmd::file::{ReadFile, read_dxf_file_with, read_file_with};
 use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
 use egui::{RichText, vec2};
 
@@ -54,6 +54,9 @@ struct Job {
     control: ReadControl,
     /// Asked for by an agent only: a failure queues no alert.
     unattended: bool,
+    /// DXFIN's read, which takes only a DXF ([`Opening::start_dxf`]); kept apart from an OPEN read
+    /// of the same file.
+    dxf: bool,
 }
 
 /// The files being read in the background, oldest first.
@@ -96,13 +99,23 @@ impl Opening {
 
     /// Start reading `path` on a worker thread.
     pub fn start(&mut self, path: &Path) {
-        self.start_with(path, read_file_with);
+        self.start_kind(path, read_file_with, false);
+    }
+
+    /// Start reading `path` for DXFIN on a worker thread: [`read_dxf_file_with`] refuses a file that
+    /// is not a DXF, from the bytes it decodes, and a LISP file by its name.
+    pub fn start_dxf(&mut self, path: &Path) {
+        self.start_kind(path, read_dxf_file_with, true);
     }
 
     /// [`Self::start`] with the reader `read`.
     pub(crate) fn start_with(&mut self, path: &Path, read: Reader) {
+        self.start_kind(path, read, false);
+    }
+
+    fn start_kind(&mut self, path: &Path, read: Reader, dxf: bool) {
         // Repeated events can arrive before the first background read completes.
-        if let Some(job) = self.jobs.iter_mut().find(|j| same_path(&j.path, path)) {
+        if let Some(job) = self.jobs.iter_mut().find(|j| same_path(&j.path, path) && j.dxf == dxf) {
             // The user asking for a file an agent asked for is told when it fails.
             job.unattended &= self.unattended;
             return;
@@ -120,10 +133,10 @@ impl Opening {
             // No thread to read on: report it like any other failed open.
             let (tx, rx2) = channel();
             let _ = tx.send(Err(format!("open: {}: could not start a reader thread", path.display())));
-            self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control, unattended: self.unattended });
+            self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control, unattended: self.unattended, dxf });
             return;
         }
-        self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx, control, unattended: self.unattended });
+        self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx, control, unattended: self.unattended, dxf });
     }
 
     /// Whether any file is still being read.

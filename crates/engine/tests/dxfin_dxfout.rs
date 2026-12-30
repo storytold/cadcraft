@@ -484,3 +484,39 @@ fn a_failed_dxfout_ends_its_command_so_the_next_line_runs() {
     assert!(s.running.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// DXFIN's background read takes only a DXF, from the bytes it decodes: a blank start is no
+/// reason to refuse one, and a LISP file is refused by its name, whatever it holds.
+#[test]
+fn dxfins_background_read_takes_only_a_dxf() {
+    install_io();
+    let dir = folder("reader");
+    let dxf = dir.join("part.dxf");
+    drawing().execute("dxfout", &json!({"path": dxf.to_string_lossy()})).unwrap();
+    let read = |p: &Path| cadcraft_engine::cmd::file::read_dxf_file_with(p, &cadcraft_engine::doc::read_control::ReadControl::new());
+    // The refusal, or nothing when the file is read.
+    let refusal = |p: &Path| read(p).err().unwrap_or_default();
+    assert!(read(&dxf).is_ok());
+
+    let mut padded = vec![b' '; 4096];
+    padded.extend(std::fs::read(&dxf).unwrap());
+    let padded_path = dir.join("padded.dxf");
+    std::fs::write(&padded_path, &padded).unwrap();
+    assert!(read(&padded_path).is_ok(), "4096 blank bytes before the group codes");
+
+    let lisp = dir.join("tools.lsp");
+    std::fs::write(&lisp, "0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n").unwrap();
+    let e = refusal(&lisp);
+    assert!(e.contains("LISP"), "{e}");
+    let e = drawing().execute("dxfin", &json!({"path": lisp.to_string_lossy()})).unwrap_err().to_string();
+    assert!(e.contains("LISP"), "{e}");
+
+    let dwg = dir.join("plan.dwg");
+    std::fs::write(&dwg, b"AC1032\0\0\0").unwrap();
+    assert!(refusal(&dwg).contains("not a DXF"));
+    let pdf = dir.join("plan.dxf");
+    std::fs::write(&pdf, b"%PDF-1.7 not a dxf").unwrap();
+    assert!(refusal(&pdf).contains("not a DXF"), "a PDF named .dxf");
+    assert!(read(&dir.join("missing.dxf")).is_err(), "a file that can't be read is an error");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -12,7 +12,7 @@ use crate::{CadApp, Pick};
 /// line, as AutoCAD does with FILEDIA 0 (the engine's prompt).
 pub fn wants_dialog(app: &CadApp, id: &str) -> bool {
     match id {
-        "dxfin" => app.session.settings.filedia && app.services.pick_open.is_some(),
+        "dxfin" => app.session.settings.filedia && app.pick_available(&Pick::Dxf),
         "dxfout" => app.session.settings.filedia && app.services.pick_save.is_some(),
         _ => true,
     }
@@ -32,14 +32,11 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
         "import" | "imp" => app
             .pick_then(Pick::Open, |app, path| app.run("import", json!({ "path": path })))
             .unwrap_or_else(|| no_picker(app, "IMPORT", r#"import {"path": "parts.dxf"}"#)),
-        // As OPEN's dialog: the file is read in the background and opens as its own drawing.
+        // As OPEN's dialog: the file is read in the background and opens as its own drawing. Only a
+        // DXF opens: the read refuses anything else, and a LISP file never reaches the loader.
         "dxfin" => app
             .pick_then_open(Pick::Dxf, |app, path| {
-                let file = std::path::Path::new(&path);
-                if let Some(why) = cadcraft_engine::cmd::file::dxf_file_refusal(file) {
-                    return Err(format!("dxfin: {why}"));
-                }
-                app.open_path(file);
+                app.open_dxf_path(std::path::Path::new(&path));
                 Ok(Value::Null)
             })
             .unwrap_or_else(|| no_picker(app, "DXFIN", r#"dxfin {"path": "parts.dxf"}"#)),
@@ -48,8 +45,8 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
                 // DXFOUT adds .dxf to a name without it. A dialog that doesn't add it (GTK) asked
                 // about replacing the name as typed, not that file: never replace it unasked.
                 let is_dxf = std::path::Path::new(&path).extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
-                let path = if is_dxf {
-                    path
+                let (path, appended) = if is_dxf {
+                    (path, false)
                 } else {
                     let added = format!("{path}.dxf");
                     if std::path::Path::new(&added).exists() {
@@ -57,9 +54,14 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
                         app.session.echo(msg.clone());
                         return Err(msg);
                     }
-                    added
+                    (added, true)
                 };
-                let params = version_params(&app.ui, &path);
+                let mut params = version_params(&app.ui, &path);
+                // A name the dialog did not ask about is written only if it is still new when it is
+                // published (the engine refuses a file made since the check above).
+                if let (true, Some(o)) = (appended, params.as_object_mut()) {
+                    o.insert("replace".into(), json!(false));
+                }
                 app.run("dxfout", params)
             })
             .unwrap_or_else(|| no_picker(app, "DXFOUT", r#"dxfout {"path": "plan.dxf"}"#)),
@@ -575,6 +577,7 @@ mod tests {
     use cadcraft_engine::Session;
     use serde_json::json;
 
+    use crate::temp_dir::TempDir;
     use crate::{CadApp, Pick, Services};
 
     /// An app whose file dialogs record what they were asked and cancel.
@@ -947,31 +950,92 @@ mod tests {
         assert_eq!(asked.borrow().len(), 2);
     }
 
-    /// DXFIN's dialog opens the chosen DXF as OPEN's does, and takes nothing else.
+    /// Waits for the background reads to finish, and adds what they read.
+    fn settle(app: &mut CadApp) {
+        let t = std::time::Instant::now();
+        while app.opening.busy() && t.elapsed() < std::time::Duration::from_secs(10) {
+            app.finish_opening();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.finish_opening();
+        assert!(!app.opening.busy(), "the read finished");
+    }
+
+    /// DXFIN's dialog opens the chosen DXF as OPEN's does. A file that is not one is refused in the
+    /// alert, by the read in the background, and nothing is added.
     #[test]
     fn dxfins_dialog_opens_a_dxf_and_refuses_another_file() {
-        let dir = std::env::temp_dir().join(format!("cadcraft-dxfin-dialog-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("dxfin-dialog");
         for (name, head, opens) in [("part.dwg", "AC1032", false), ("part.dxf", "0\nSECTION\n0\nEOF\n", true)] {
-            let file = dir.join(name);
-            std::fs::write(&file, head).unwrap();
-            let picked = file.to_string_lossy().to_string();
+            let picked = dir.file(name, head);
             let services =
                 Services { pick_dxf: Some(Box::new(move || Some(picked.clone()))), pick_open: Some(Box::new(|| None)), ..Services::default() };
             let mut app = CadApp::new(Session::new(), services);
             let r = super::route(&mut app, "dxfin");
-            assert_eq!(r.is_ok(), opens, "{name}: {r:?}");
-            assert_eq!(app.opening.busy(), opens, "{name}: read in the background, as OPEN reads");
+            assert!(r.is_ok(), "{name}: {r:?}");
+            assert!(app.opening.busy(), "{name}: read in the background, as OPEN reads");
+            settle(&mut app);
+            // The refusal is the read's own, and nothing is added. (Whether a DXF then reads depends
+            // on the host's reader, which these tests do not install; only the check is asserted.)
+            if opens {
+                assert!(!status(&app).contains("not a DXF"), "{name}: {:?}", app.status);
+            } else {
+                assert!(app.opening.has_failures(), "{name}: the alert lists it");
+                assert!(status(&app).contains("not a DXF"), "{name}: {:?}", app.status);
+                assert_eq!(app.session.docs.len(), 0, "{name}");
+            }
         }
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// DXFIN's dialog never loads a LISP file: it is refused by its name before anything is read,
+    /// and the drawing and the LISP environment stay as they were.
+    #[test]
+    fn dxfins_dialog_never_loads_a_lisp_file() {
+        let dir = TempDir::new("dxfin-lisp");
+        let lsp = dir.file("tools.lsp", "(setq dxfin-dialog-probe 1)\n");
+        let services = Services { pick_dxf: Some(Box::new(move || Some(lsp.clone()))), ..Services::default() };
+        let mut app = CadApp::new(Session::new(), services);
+        let _ = app.session.new_drawing(true);
+        let docs = app.session.docs.len();
+        assert!(super::route(&mut app, "dxfin").is_ok());
+        assert!(!app.opening.busy(), "nothing is read");
+        assert!(status(&app).contains("LISP"), "{:?}", app.status);
+        assert_eq!(app.session.docs.len(), docs, "the drawing is as it was");
+        assert!(app.session.lisp_var("dxfin-dialog-probe").is_nil(), "the routine did not run");
+    }
+
+    /// DXFIN is asked for with the dedicated DXF picker alone, and with the last drawing closed;
+    /// DXFOUT still needs a drawing to write.
+    #[test]
+    fn dxfin_asks_with_its_own_picker_and_with_no_drawing_open() {
+        let dir = TempDir::new("dxfin-picker");
+        let part = dir.file("part.dxf", "0\nSECTION\n0\nEOF\n");
+        let save_asked = Rc::new(RefCell::new(0));
+        let asked = save_asked.clone();
+        let services = Services {
+            pick_dxf: Some(Box::new(move || Some(part.clone()))),
+            pick_save: Some(Box::new(move |_: &str| {
+                *asked.borrow_mut() += 1;
+                None
+            })),
+            ..Services::default()
+        };
+        let mut app = CadApp::new(Session::new(), services);
+        assert!(app.session.state().is_err(), "no drawing is open");
+        assert!(super::wants_dialog(&app, "dxfin"), "the dedicated picker is enough");
+        let _ = app.run("dxfout", json!(null));
+        assert_eq!(*save_asked.borrow(), 0, "DXFOUT with no drawing asks for no file");
+        app.run("dxfin", json!(null)).unwrap();
+        assert!(app.opening.busy(), "the dialog's file is read");
+        settle(&mut app);
+        assert!(!status(&app).contains("not a DXF"), "the DXF is accepted: {:?}", app.status);
     }
 
     /// A name typed without .dxf in a dialog that doesn't add it (GTK) is written with .dxf; an
     /// existing file of that name, which the dialog never asked about, is not replaced.
     #[test]
     fn dxfout_never_replaces_a_dxf_the_dialog_did_not_ask_about() {
-        let dir = std::env::temp_dir().join(format!("cadcraft-dxfout-dialog-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TempDir::new("dxfout-dialog");
         let typed = dir.join("plan").to_string_lossy().to_string();
         let services = Services { pick_save: Some(Box::new(move |_: &str| Some(typed.clone()))), ..Services::default() };
         let mut app = CadApp::new(Session::new(), services);
@@ -982,6 +1046,5 @@ mod tests {
         let e = super::route(&mut app, "dxfout").unwrap_err();
         assert!(e.contains("plan.dxf already exists"), "{e}");
         assert_eq!(std::fs::read_to_string(dir.join("plan.dxf")).unwrap(), "keep");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

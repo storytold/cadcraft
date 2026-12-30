@@ -643,8 +643,10 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         }
         "qsave" if no_path => return user_qsave(app),
         "ui.sample" => open_sample(app),
+        // DXFIN opens a drawing, so it asks with no drawing open (after CLOSEALL), as OPEN does; the
+        // others work on the active one.
         "export" | "exp" | "import" | "imp" | "pdfimport" | "pdfi" | "publish" | "preview" | "pre" | "dxfin" | "dxfout"
-            if params.is_null() && app.session.state().is_ok() && crate::exchange::wants_dialog(app, id) =>
+            if params.is_null() && (id == "dxfin" || app.session.state().is_ok()) && crate::exchange::wants_dialog(app, id) =>
         {
             return Some(crate::exchange::route(app, id));
         }
