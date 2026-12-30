@@ -1072,13 +1072,23 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()>
     }
 }
 
+/// REFCLOSE in the Block Editor can finish the edit on its copy alone. A drawing
+/// file would then omit the changes still pending in the host.
+pub(super) fn check_save_refedit(state: &crate::DocState, writing_drawing: bool) -> std::result::Result<(), &'static str> {
+    if state.doc.refedit.is_some() {
+        return Err("A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving.");
+    }
+    if writing_drawing && state.drawing().refedit.is_some() {
+        return Err("REFCLOSE finished only in the Block Editor. Run BSAVE, then save the drawing again.");
+    }
+    Ok(())
+}
+
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
 /// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again. Also an
 /// image's notes ([`write_noted`]).
 fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: bool) -> Result<(usize, Vec<String>)> {
-    if s.doc()?.refedit.is_some() {
-        return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
-    }
+    check_save_refedit(s.state()?, is_drawing_file(path)).map_err(|why| bad(cmd, why))?;
     check_disk(s, cmd, path, overwrite)?;
     // A saved drawing carries the folder's plot style tables its layouts use.
     if is_drawing_file(path) {
@@ -1129,7 +1139,9 @@ fn refresh_output(s: &mut Session, path: &str) -> Result<()> {
 /// about labels that lost their area or link. The session is left as it is: only the copy
 /// returned has the labels brought up to date.
 pub fn drawing_for_output(s: &Session) -> Result<(std::sync::Arc<Drawing>, Vec<String>)> {
-    let mut d = s.state()?.drawing().clone();
+    let state = s.state()?;
+    check_save_refedit(state, true).map_err(|why| EngineError::Other(why.into()))?;
+    let mut d = state.drawing().clone();
     let notes = super::blocks::roomtag::refresh(&mut d).notes();
     Ok((d, notes))
 }
@@ -1534,6 +1546,14 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let name = format!("drawing.{fmt}");
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     // It records the tab shown, as a save does.
+    // An edit still open in both copies is left out of it, as before; one closed in the editor
+    // (even if another edit started since) waits for BSAVE.
+    if is_drawing_file(&name)
+        && let Some(host) = &s.state()?.drawing().refedit
+        && s.doc()?.refedit.as_ref().is_none_or(|editor| editor.instance != host.instance)
+    {
+        check_save_refedit(s.state()?, true).map_err(|why| bad("document.bytes", why))?;
+    }
     refresh_output(s, &name)?;
     let state = s.state()?;
     let d =

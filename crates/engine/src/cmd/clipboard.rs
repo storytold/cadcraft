@@ -172,7 +172,8 @@ fn still_named<'a>(
 }
 
 /// PASTEBLOCK: the clipboard becomes a new block (named `A$C…`, base point = the clipboard's), and
-/// a reference to it is inserted at `at`. Returns the block reference.
+/// a reference to it is inserted at `at`. The name is one no block has and nothing in this drawing
+/// or on the clipboard refers to. Returns the block reference.
 pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let ents = &s.clipboard;
     if ents.is_empty() {
@@ -182,9 +183,13 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let (mut d, renames, in_blocks) = paste_definitions(s, "pasteblock")?;
     let mut links = in_blocks.clone();
     let seed = d.handseed;
+    // A reference to a missing block of this name would start drawing the new one, or make it
+    // hold itself.
+    let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone()).unwrap_or_default();
+    let avoid = crate::cmd::merge::reserved_names(&d, &defs, ents);
     let name = (0..1_000_000u64)
         .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
-        .find(|n| d.block(n).is_none())
+        .find(|n| d.block(n).is_none() && !avoid.contains(n))
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
@@ -468,8 +473,8 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity], same_drawing: bool) -
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
     let need = super::blocks::insert_file::needed_blocks(defs, ents.iter());
-    let exact =
-        crate::cmd::merge::transfer_block_renames_of(d, defs, None, None, same_drawing, |n| need.contains(n)).map_err(crate::EngineError::Other)?;
+    let exact = crate::cmd::merge::transfer_block_renames_of(d, defs, ents, None, None, same_drawing, |n| need.contains(n))
+        .map_err(crate::EngineError::Other)?;
     let renames = Renames::new(exact);
     crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     let copied = super::blocks::insert_file::copy_blocks_for_transfer(d, defs, &renames, None);

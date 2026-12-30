@@ -240,6 +240,10 @@ fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
         return Err(EngineError::Other(why));
     }
     let st = s.state_mut()?;
+    // Declined: return before anything changes, so REDO can still bring back an undone mark.
+    if st.undo_marks() == 0 && !confirm {
+        return undo_state(s, "Nothing undone");
+    }
     st.drop_undone_marks();
     if !st.mark_in_group() {
         st.end_undo_group();

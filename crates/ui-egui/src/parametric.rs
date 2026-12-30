@@ -683,9 +683,16 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
             d.remove::<Refusal>(refusal_id);
         }
     });
-    // The name being renamed in place: (old name, text typed so far).
+    // Text being typed belongs to this drawing, not to a parameter of the same name in another.
+    let drawing = crate::palettes::drawing_id(app);
+    // The name being renamed in place: (old name, text typed so far), kept with its drawing.
     let rename_id = egui::Id::unique("par_rename");
-    let mut renaming = ctx.data_mut(|d| d.get_temp::<(String, String)>(rename_id));
+    let kept = ctx.data_mut(|d| d.get_temp::<(egui::Id, (String, String))>(rename_id));
+    if kept.as_ref().is_some_and(|(of, _)| *of != drawing) {
+        // The next rename opens its editor anew.
+        ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(rename_id.with("te")));
+    }
+    let mut renaming = kept.filter(|(of, _)| *of == drawing).map(|(_, r)| r);
     egui::Window::new(crate::tl!("Parameters Manager"))
         .id(egui::Id::unique("Parameters Manager"))
         .open(open)
@@ -745,7 +752,7 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                                 }
                                 name_label = Some(label.id);
                             }
-                            let id = egui::Id::unique(("par_expr", &r.name));
+                            let id = egui::Id::unique(("par_expr", drawing, &r.name));
                             if let Some(v) = expr_field(ui, id, &r.expr, name_label) {
                                 action = Some(("parameters", json!({ "name": r.name, "expr": v })));
                             }
@@ -777,9 +784,9 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
     ctx.data_mut(|d| {
         d.insert_temp(filter_id, filter);
         if let Some(r) = renaming {
-            d.insert_temp(rename_id, r);
+            d.insert_temp(rename_id, (drawing, r));
         } else {
-            d.remove_temp::<(String, String)>(rename_id);
+            d.remove::<(egui::Id, (String, String))>(rename_id);
         }
     });
     let commands = [action, delete];

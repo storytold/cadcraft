@@ -17,13 +17,14 @@ use cadcraft_doc::{Drawing, Entity, EntityKind, Handle};
 /// graph stays shared, as before; a changed graph gets a new definition from the clipboard.
 #[cfg(test)]
 fn transfer_block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>, same_drawing: bool) -> Result<BTreeMap<String, String>, String> {
-    transfer_block_renames_of(d, src, defining, None, same_drawing, |_| true)
+    transfer_block_renames_of(d, src, &[], defining, None, same_drawing, |_| true)
 }
 
 /// The transfer's reachable definitions, using exact block keys and the library's picked block.
 pub(crate) fn transfer_block_renames_of(
     d: &Drawing,
     src: &Drawing,
+    clipboard: &[Entity],
     defining: Option<&str>,
     picked: Option<&str>,
     same_drawing: bool,
@@ -31,7 +32,7 @@ pub(crate) fn transfer_block_renames_of(
 ) -> Result<BTreeMap<String, String>, String> {
     use cadcraft_doc::dynblock::{ObjectIndex, dynamic_block_in, is_dynamic_block_in, same_graph_in};
 
-    let mut out = block_renames_of(d, src, defining, picked, &need);
+    let mut out = block_renames_of(d, src, clipboard, defining, picked, &need);
     if let Some((from, to)) = picked.zip(defining) {
         out.insert(from.to_string(), to.to_string());
     }
@@ -40,12 +41,8 @@ pub(crate) fn transfer_block_renames_of(
     taken.extend(defining.map(str::to_ascii_uppercase));
     let layouts = d.paper_space_layouts();
     taken.extend(cadcraft_doc::Layout::block_record_names(&layouts).iter().map(|n| n.to_ascii_uppercase()));
-    for x in [d, src] {
-        let symbols = x.blocks.keys().chain(x.layers.iter().map(|l| &l.name)).chain(x.linetypes.iter().map(|t| &t.name));
-        let styles = x.text_styles.iter().map(|t| &t.name).chain(x.dim_styles.iter().map(|t| &t.name));
-        let styles = styles.chain(x.mleader_styles.iter().map(|t| &t.name)).chain(x.table_styles.iter().map(|t| &t.name));
-        taken.extend(symbols.chain(styles).filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
-    }
+    // A generated dynamic name must not make a previously missing reference start drawing it.
+    let avoid = std::cell::LazyCell::new(|| reserved_names(d, src, clipboard));
     let source = std::cell::OnceCell::new();
     let dest = std::cell::OnceCell::new();
     let mut next = HashMap::<String, usize>::new();
@@ -70,11 +67,14 @@ pub(crate) fn transfer_block_renames_of(
         // Leave room for a numerical suffix, including when a file uses very long names.
         let prefix = if name.len() <= 240 { name.as_str() } else { "DYN" };
         let cursor = next.entry(prefix.to_ascii_uppercase()).or_insert(1);
-        let (i, fresh) = (*cursor..=1_000_000)
-            .map(|i| (i, format!("{prefix}${i}")))
-            .find(|(_, n)| taken.insert(n.to_ascii_uppercase()))
-            .ok_or_else(|| format!("No free name for dynamic block \"{name}\"."))?;
-        *cursor = i + 1;
+        let fresh = loop {
+            let candidate = format!("{prefix}${cursor}");
+            *cursor = cursor.checked_add(1).ok_or_else(|| format!("No free name for dynamic block \"{name}\"."))?;
+            let folded = candidate.to_ascii_uppercase();
+            if !avoid.contains(&folded) && taken.insert(folded) {
+                break candidate;
+            }
+        };
         out.insert(name.clone(), fresh);
     }
     Ok(out)
@@ -152,7 +152,7 @@ pub(crate) fn merge_named<T: Clone>(ours: &mut Vec<T>, theirs: &[T], name: fn(&T
 /// its name and each other one gets a free name, a number added to its own (`tag_2`): a DWG file
 /// holds one block per name without regard to case.
 pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) -> BTreeMap<String, String> {
-    block_renames_of(d, src, defining, None, |_| true)
+    block_renames_of(d, src, &[], defining, None, |_| true)
 }
 
 /// The longest part of a name a number is added to, in bytes.
@@ -160,9 +160,11 @@ const MAX_BASE: usize = 240;
 
 /// [`block_renames`] of the blocks of `src` that `need` accepts. `picked` is the block of `src`
 /// that `defining` is made from: another spelling of its name is another block, not `defining`.
+/// For a paste, `src` holds just the definitions and `clipboard` the objects that use them.
 pub(crate) fn block_renames_of(
     d: &Drawing,
     src: &Drawing,
+    clipboard: &[cadcraft_doc::Entity],
     defining: Option<&str>,
     picked: Option<&str>,
     need: impl Fn(&str) -> bool,
@@ -192,18 +194,8 @@ pub(crate) fn block_renames_of(
         cadcraft_doc::Layout::block_record_names(&layouts).iter().map(|n| n.to_ascii_uppercase()).collect()
     };
     taken.extend(layout_names.iter().cloned());
-    // Generated destinations also stay clear of every source name, processed or
-    // not: renaming `B` onto a later source block's own `B1` would then shadow
-    // that block (its INSERTs would draw `B`'s geometry instead of its own).
-    let mut avoid: HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
-    // Nor may one be the name before the `|` of anything that detaching an xref takes away, here or
-    // in the source: an xref under it would take that for its own.
-    for x in [d, src] {
-        let symbols = x.blocks.keys().chain(x.layers.iter().map(|l| &l.name)).chain(x.linetypes.iter().map(|t| &t.name));
-        let styles = x.text_styles.iter().map(|t| &t.name).chain(x.dim_styles.iter().map(|t| &t.name));
-        let styles = styles.chain(x.mleader_styles.iter().map(|t| &t.name)).chain(x.table_styles.iter().map(|t| &t.name));
-        avoid.extend(symbols.chain(styles).filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
-    }
+    // Scan the objects once, and only if a name actually needs a suffix.
+    let avoid = std::cell::LazyCell::new(|| reserved_names(d, src, clipboard));
     // The next number to try per generated prefix: numbers below it are taken.
     let mut next: HashMap<String, usize> = HashMap::new();
     for (name, b) in &src.blocks {
@@ -222,15 +214,15 @@ pub(crate) fn block_renames_of(
             // same up to there share one search.
             let base = format!("{}{mark}", &prefix[..prefix.floor_char_boundary(MAX_BASE)]);
             let cursor = next.entry(base.to_ascii_uppercase()).or_insert(from);
-            match (*cursor..=1_000_000)
-                .map(|i| (i, format!("{base}{i}")))
-                .find(|(_, n)| !taken.contains(&n.to_ascii_uppercase()) && !avoid.contains(&n.to_ascii_uppercase()))
-            {
-                Some((i, n)) => {
-                    *cursor = i + 1;
-                    n
+            // No last number: only finitely many names are occupied or reserved, so a free one
+            // comes up, and a needed definition is never left out for want of a name.
+            loop {
+                let candidate = format!("{base}{cursor}");
+                *cursor += 1;
+                let folded = candidate.to_ascii_uppercase();
+                if !taken.contains(&folded) && !avoid.contains(&folded) {
+                    break candidate;
                 }
-                None => continue,
             }
         } else {
             continue;
@@ -239,6 +231,46 @@ pub(crate) fn block_renames_of(
         out.insert(name.clone(), to);
     }
     out
+}
+
+/// Names a generated block must leave alone. Even without a definition, a reference in either
+/// drawing would start drawing the new block if we gave it that name.
+pub(crate) fn reserved_names(d: &Drawing, src: &Drawing, clipboard: &[cadcraft_doc::Entity]) -> HashSet<String> {
+    use super::blocks::purge::{all_entities, object_blocks};
+
+    // Generated destinations also stay clear of every source name, processed or
+    // not: renaming `B` onto a later source block's own `B1` would then shadow
+    // that block (its INSERTs would draw `B`'s geometry instead of its own).
+    let mut avoid: HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
+    // Nor may one be the name before the `|` of anything that detaching an xref takes away, here or
+    // in the source: an xref under it would take that for its own.
+    for x in [d, src] {
+        let symbols = x.blocks.keys().chain(x.layers.iter().map(|l| &l.name)).chain(x.linetypes.iter().map(|t| &t.name));
+        let styles = x.text_styles.iter().map(|t| &t.name).chain(x.dim_styles.iter().map(|t| &t.name));
+        let styles = styles.chain(x.mleader_styles.iter().map(|t| &t.name)).chain(x.table_styles.iter().map(|t| &t.name));
+        avoid.extend(symbols.chain(styles).filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
+
+        // New dimensions and leaders take their arrows from the header. Read it directly:
+        // the clipboard can omit the current style, in which case dim_overrides() is empty.
+        for var in ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
+            if let Some(value) = x.header.get(var)
+                && let Some(name) = super::blocks::purge::override_name(&serde_json::json!(value))
+            {
+                avoid.insert(name.to_ascii_uppercase());
+            }
+        }
+        for st in &x.dim_styles {
+            let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
+            avoid.extend(arrows.into_iter().map(|n| n.trim().to_ascii_uppercase()));
+        }
+        for a in x.blocks.values().filter_map(|b| b.array.as_ref()) {
+            avoid.insert(a.source.to_ascii_uppercase());
+            avoid.extend(a.replaced.iter().map(|r| r.block.to_ascii_uppercase()));
+        }
+    }
+    let objects = all_entities(d).chain(all_entities(src)).map(AsRef::as_ref).chain(clipboard);
+    avoid.extend(objects.flat_map(object_blocks).map(|n| n.to_ascii_uppercase()));
+    avoid
 }
 
 /// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles
@@ -571,6 +603,14 @@ mod tests {
         d.layouts.push(layout);
         let renames = transfer_block_renames(&d, &src, None, false).unwrap();
         assert_eq!(renames.get("BOX").map(String::as_str), Some("BOX$4"));
+        let reference = |h, block: &str| {
+            let insert: cadcraft_doc::Insert = serde_json::from_value(serde_json::json!({ "block": block, "insert": [0, 0, 0] })).unwrap();
+            Entity::new(Handle(h), EntityKind::Insert(insert))
+        };
+        d.model.push(reference(0x903, "box$4"));
+        let clipboard = [reference(0x904, "BOX$5")];
+        let renames = transfer_block_renames_of(&d, &src, &clipboard, None, None, false, |_| true).unwrap();
+        assert_eq!(renames.get("BOX").map(String::as_str), Some("BOX$6"));
     }
 
     /// An ordinary incoming block whose name a destination layout holds is
@@ -623,6 +663,28 @@ mod tests {
         let mut all: HashSet<String> =
             d.blocks.keys().chain(["M8", "TAG", "TAG_2"].map(String::from).iter()).map(|n| n.to_ascii_uppercase()).collect();
         assert!(given.iter().all(|n| all.insert(n.to_ascii_uppercase())), "{given:?}");
+    }
+
+    /// Names that are only referenced, however many of the numbers they use up, never cost a
+    /// needed block its definition.
+    #[test]
+    fn a_second_spelling_is_named_past_a_million_referenced_numbers() {
+        use cadcraft_doc::{ArrayKind, ArrayParams, RectArray, ReplacedItem};
+
+        let replaced = (2..=1_000_000).map(|i| ReplacedItem { i, j: 0, level: 0, block: format!("TAG_{i}") }).collect();
+        let kind = ArrayKind::Rect(RectArray { cols: 1, rows: 1, col_spacing: 1.0, row_spacing: 1.0, axis_angle: 0.0, row_elevation: 0.0 });
+        let mut array = Block::new("*U1");
+        array.array = Some(ArrayParams { source: "TAG".into(), kind, levels: 1, level_spacing: 0.0, replaced, editing: None });
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert(array.name.clone(), Arc::new(array));
+        let mut src = Drawing::new_imperial();
+        for name in ["TAG", "tag"] {
+            src.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        let renames = block_renames(&d, &src, None);
+        let to = renames.get("tag").expect("the second spelling still gets a name");
+        assert_ne!(to.to_ascii_uppercase(), "TAG");
+        assert!(!reserved_names(&d, &src, &[]).contains(&to.to_ascii_uppercase()), "{to} is referenced");
     }
 
     /// A generated-name block from the other file colliding with ours is renamed

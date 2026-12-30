@@ -118,7 +118,7 @@ fn json_key(kind: Kind) -> &'static str {
 /// Most objects PURGE's scan reads, as the scan of used layers does.
 const MAX_SCAN: usize = 5_000_000;
 
-fn all_entities(d: &Drawing) -> impl Iterator<Item = &std::sync::Arc<cadcraft_doc::Entity>> {
+pub(in crate::cmd) fn all_entities(d: &Drawing) -> impl Iterator<Item = &std::sync::Arc<cadcraft_doc::Entity>> {
     d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()))
 }
 
