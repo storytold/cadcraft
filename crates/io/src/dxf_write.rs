@@ -302,40 +302,6 @@ fn with_table_style_variable(d: &Drawing) -> Option<Drawing> {
     Some(out)
 }
 
-/// The drawing without a variable dictionary that lists the current table style and nothing else,
-/// as [`with_table_style_variable`] makes one: the DWG writer then adds the dictionary with every
-/// variable AutoCAD writes, which it doesn't do beside a dictionary that has entries.
-fn without_lone_table_style(d: &Drawing) -> Option<Drawing> {
-    let is_key = |key: &str| key.trim().eq_ignore_ascii_case("AcDbVariableDictionary");
-    let (_, handle) = d.foreign.dictionary.iter().find(|(k, _)| is_key(k))?;
-    let dictionary = d.foreign.objects.iter().find(|o| o.handle == *handle)?;
-    let mut keys = dictionary.tags.iter().filter(|t| t.code == 3);
-    if !keys.next()?.value.trim().eq_ignore_ascii_case("CTABLESTYLE") || keys.next().is_some() {
-        return None;
-    }
-    // Another object that points at the dictionary or its record would lose the pointer (it is
-    // written as 0) when they are left out: they stay, and the DWG writer takes them as they are.
-    let var = dictionary
-        .tags
-        .get(dictionary.tags.iter().position(|t| t.code == 3)? + 1)
-        .filter(|t| matches!(t.code, 350 | 360))
-        .and_then(|t| Handle::parse_hex(t.value.trim()));
-    let ours = |h: Handle| h == dictionary.handle || Some(h) == var;
-    let pointed_at = d
-        .foreign
-        .objects
-        .iter()
-        .filter(|o| !ours(o.handle))
-        .any(|o| o.tags.iter().any(|t| crate::dxf_raw::is_pointer(t.code) && Handle::parse_hex(t.value.trim()).is_some_and(ours)))
-        || d.foreign.dictionary.iter().any(|(k, h)| !is_key(k) && ours(*h));
-    if pointed_at {
-        return None;
-    }
-    let mut out = d.clone();
-    Arc::make_mut(&mut out.foreign).dictionary.retain(|(k, _)| !is_key(k));
-    Some(out)
-}
-
 fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
     let styled = with_table_style_variable(d);
     let d = styled.as_ref().unwrap_or(d);
@@ -417,8 +383,6 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
     let renamed = block_names::apart(d);
     let d = renamed.as_ref().unwrap_or(d);
-    let without = without_lone_table_style(d);
-    let d = without.as_ref().unwrap_or(d);
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
     crate::dxf_table::table_json_to_bridge(&mut tags, dwg);

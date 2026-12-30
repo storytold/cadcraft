@@ -2027,6 +2027,8 @@ fn prune_dependencies(
 /// Remaps the kept data's handles onto a written file.
 struct Map<'a> {
     f: &'a Foreign,
+    /// Named object dictionary entries selected for this output.
+    dictionary: &'a [(String, Handle)],
     /// Kept objects that are written: file handle → new handle.
     alive: HashMap<String, String>,
     /// Kept objects, written or not (file handles).
@@ -2345,6 +2347,53 @@ pub(crate) struct FinishOpts<'a> {
     pub renames: BlockRenames<'a>,
 }
 
+fn variable_dictionary_key(key: &str) -> bool {
+    key.trim().eq_ignore_ascii_case("AcDbVariableDictionary")
+}
+
+/// A variable dictionary that lists only `CTABLESTYLE`, and the variable it names.
+struct LoneTableStyle {
+    dictionary: Handle,
+    variable: Option<Handle>,
+}
+
+impl LoneTableStyle {
+    fn contains(&self, h: Handle) -> bool {
+        h == self.dictionary || Some(h) == self.variable
+    }
+
+    fn references(&self, tags: &[RawTag]) -> bool {
+        tags.iter().any(|t| is_pointer(t.code) && handle(&t.value).is_some_and(|h| self.contains(h)))
+    }
+
+    fn referenced_by_extra(&self, x: &ForeignExtra) -> bool {
+        x.xdict.is_some_and(|h| self.contains(h))
+            || x.reactors.iter().any(|&h| self.contains(h))
+            || self.references(&x.xdata)
+            || self.references(&x.props)
+            || self.references(&x.tail)
+    }
+}
+
+/// The lone table-style variable dictionary, if no other kept object or dictionary entry needs it.
+fn unreferenced_lone_table_style(f: &Foreign) -> Option<LoneTableStyle> {
+    let (_, dictionary) = f.dictionary.iter().find(|(k, _)| variable_dictionary_key(k))?;
+    let object = f.objects.iter().find(|o| o.handle == *dictionary)?;
+    let mut keys = object.tags.iter().enumerate().filter(|(_, t)| t.code == 3);
+    let (at, key) = keys.next()?;
+    if !key.value.trim().eq_ignore_ascii_case("CTABLESTYLE") || keys.next().is_some() {
+        return None;
+    }
+    let variable = object.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360)).and_then(|t| handle(&t.value));
+    let style = LoneTableStyle { dictionary: *dictionary, variable };
+    if f.objects.iter().filter(|o| !style.contains(o.handle)).any(|o| style.references(&o.tags))
+        || f.dictionary.iter().any(|(k, h)| !variable_dictionary_key(k) && style.contains(*h))
+    {
+        return None;
+    }
+    Some(style)
+}
+
 /// Put the drawing's foreign data back into a written file's tags (see the module comment).
 /// `strings`: whether the file has a form for a proxy's separate string stream (a DXF of 2007 or
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
@@ -2454,13 +2503,25 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let root = objects.first().filter(|(k, _, _)| is_dictionary(k)).map(|(_, s, _)| *s);
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
+    // The DWG writer adds its full variable dictionary if there is no populated one. Leave out
+    // a dictionary that lists only CTABLESTYLE if neither the dictionary nor its entry is needed
+    // by another record. Check extras, including 1005 xdata handles, before remapping references.
     let attribs = written_attribs(&recs, tags);
-    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed);
+    let mut omit = bridge.then(|| unreferenced_lone_table_style(f)).flatten();
+    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed, &mut omit);
     for (_, t) in planned.values().flatten() {
         let x = head(t.get(1..).unwrap_or(&[])).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
+        omit = omit.filter(|style| {
+            // The type, handle and owner of each planned entity are assigned by the writer.
+            !x.as_deref().is_some_and(|x| style.referenced_by_extra(x))
+                && !t.iter().skip(3).any(|tag| is_pointer(tag.code) && handle(&tag.str()).is_some_and(|h| style.contains(h)))
+        });
         attached.extend(x.and_then(|x| x.xdict).map(Handle::hex));
     }
-    let dict_entries: HashMap<String, &str> = f.dictionary.iter().map(|(k, h)| (h.hex(), k.as_str())).collect();
+    let dictionary = omit.map_or(Cow::Borrowed(f.dictionary.as_slice()), |_| {
+        Cow::Owned(f.dictionary.iter().filter(|(k, _)| !variable_dictionary_key(k)).cloned().collect())
+    });
+    let dict_entries: HashMap<String, &str> = dictionary.iter().map(|(k, h)| (h.hex(), k.as_str())).collect();
     let nod = f.targets.iter().filter(|(_, k)| k.0 == "NOD" && k.1.is_empty()).map(|(h, _)| h.hex()).collect::<HashSet<_>>();
     let hard = hard_owners(
         f.objects.iter().map(|o| (o.handle.hex(), o.tags.iter().take_while(|t| t.code < 1000).filter(|t| t.code == 360).map(|t| t.value.trim()))),
@@ -2552,6 +2613,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let taken = written.iter().chain(alive.values()).cloned().collect();
     let map = Map {
         f,
+        dictionary: &dictionary,
         alive,
         raw: objs.keys().cloned().collect(),
         roles,
@@ -2659,7 +2721,8 @@ fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, rename
 
 /// Kept extension dictionaries of written records: those that go on a record without its own,
 /// and those whose entries join the one the writer gave a table (the LAYER table's, holding the
-/// layer states) as kept dictionary → the written one.
+/// layer states) as kept dictionary → the written one. Clears `omit` if the extras of any written
+/// record refer to the variable dictionary or its lone entry.
 fn kept_dictionaries(
     f: &Foreign,
     xd: &XdataOf,
@@ -2667,6 +2730,7 @@ fn kept_dictionaries(
     recs: &[Rec],
     tags: &[Tag],
     renamed: RenamedSource<'_>,
+    omit: &mut Option<LoneTableStyle>,
 ) -> (HashSet<String>, HashMap<String, String>) {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let mut block = String::new();
@@ -2681,7 +2745,11 @@ fn kept_dictionaries(
         } else {
             extra_for(f, xd, attribs, r, body(r), &block, renamed)
         };
-        let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
+        let Some(extra) = kept else { continue };
+        if omit.as_ref().is_some_and(|style| style.referenced_by_extra(&extra)) {
+            *omit = None;
+        }
+        let Some(kept) = extra.xdict else { continue };
         match head(body(r)).xdict {
             None => {
                 attached.insert(kept.hex());
@@ -2967,7 +3035,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         }
     }
     if root {
-        for (key, h) in &map.f.dictionary {
+        for (key, h) in map.dictionary {
             if let Some(nh) = map.alive.get(&h.hex())
                 && !b.iter().any(|t| t.code == 3 && up(&t.str()) == up(key))
             {
