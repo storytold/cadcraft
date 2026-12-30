@@ -3,7 +3,7 @@
 use cadcraft_engine::Input;
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
-use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::json;
 
 /// Every line as ((ax, ay), (bx, by), layer), sorted by the first y.
@@ -41,6 +41,29 @@ fn offset_erase_source() {
     assert_eq!(lines(&s), vec![l((0.0, 4.0), (10.0, 4.0), "0")]);
     s.script("OFFSET E N 2 5,4 5,5\n\n").unwrap();
     assert_eq!(lines(&s).len(), 2);
+}
+
+/// An upright line, ray or construction line is a point seen from above and has no side to go to:
+/// it is refused and stays, with Erase on too.
+#[test]
+fn offset_refuses_an_upright_line() {
+    let (base, up) = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.0, 0.0, 1.0));
+    let upright = [
+        EntityKind::Line(cadcraft_engine::doc::Line { a: base, b: base + up }),
+        EntityKind::Ray(cadcraft_engine::doc::RayLine { base, dir: up }),
+        EntityKind::XLine(cadcraft_engine::doc::RayLine { base, dir: up }),
+    ];
+    for kind in upright {
+        let mut s = Session::new();
+        let h = s.add_entity(kind.clone()).unwrap();
+        let params = json!({ "handle": h.hex(), "distance": 4, "side": [5, 2], "erase": true });
+        s.execute("offset", &params).unwrap_err();
+        s.set_selection(vec![h]);
+        s.script("OFFSET E Y 4 5,2\n\n").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        let left: Vec<_> = s.doc().unwrap().model.iter().map(|e| (e.handle, e.kind.clone())).collect();
+        assert_eq!(left, [(h, kind)]);
+    }
 }
 
 #[test]

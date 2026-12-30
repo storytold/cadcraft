@@ -200,6 +200,7 @@
 	Drawing Limits	Лимиты чертежа
 	Drawing Utilities	Утилиты чертежа
 	Drawings (DWG, DXF)	Чертежи (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Растровые изображения (PNG, JPEG, BMP, TIFF)
 	Dynamic Dimensions	Динамические размеры
 	Dynamic Input	Динамический ввод
 	Dynamic Input (F12)	Динамический ввод (F12)
@@ -1017,6 +1018,8 @@
 	Check for Updates…	Проверить обновления…
 	CADCraft is up to date.	У вас последняя версия CADCraft.
 	Could not check for updates.	Не удалось проверить обновления.
+	Check for Updates	Проверить обновления
+	Release updates are disabled for this development build.	Обновления релизов отключены для этой сборки разработки.
 	Add a drawing file as a block library	Добавить файл чертежа как библиотеку блоков
 	Add a folder of drawings or a drawing file to use its blocks.	Добавьте папку с чертежами или файл чертежа, чтобы использовать его блоки.
 	Block Libraries	Библиотеки блоков
@@ -2286,3 +2289,4 @@ menu	Edit	Правка
 	Drawing list	Список чертежей
 	Scroll tabs left	Прокрутить вкладки влево
 	Scroll tabs right	Прокрутить вкладки вправо
+	Exit	Выход

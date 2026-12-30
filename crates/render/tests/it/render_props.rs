@@ -65,6 +65,7 @@ fn dimensions_take_the_viewport_layer_colour() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };
@@ -336,6 +337,7 @@ fn a_block_reference_on_a_layer_frozen_in_the_viewport_shows_nothing_there() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         };
@@ -430,6 +432,7 @@ fn a_nested_block_reference_on_a_layer_that_is_off_shows_its_own_layers_in_a_vie
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };

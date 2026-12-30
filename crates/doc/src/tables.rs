@@ -846,6 +846,10 @@ pub struct PageSetup {
     pub scale: f64,
     pub plot_style_table: String,
     pub center: bool,
+    /// Plot origin offset `[x, y]` (DXF groups 46, 47) in millimetres. Layout measures from
+    /// the sheet corner regardless of `center`. Window and Extents measure from the printable
+    /// corner when `center` is off. Separate from `image_origin` (groups 148, 149).
+    pub plot_offset: [f64; 2],
     pub lineweights: bool,
     /// Plot lineweights in proportion to the plot scale: a layout plotted at half size gets
     /// lines half as wide (DXF plot layout flag 64). Off: they keep their width on paper.
@@ -902,6 +906,7 @@ impl Default for PageSetup {
             scale: 1.0,
             plot_style_table: String::new(),
             center: false,
+            plot_offset: [0.0; 2],
             lineweights: true,
             scale_lineweights: false,
             show_plot_styles: false,
@@ -970,11 +975,26 @@ pub struct FilePlotSettings {
     pub page: PageSetup,
 }
 
+/// The plot origin offset (groups 46 and 47, millimetres) among a file's plot settings `tags`:
+/// `Some` when both groups, if present, are finite numbers within `limit` (a missing group counts
+/// as 0), else `None`: the pair is taken or refused as a whole. The DXF reader and a page setup
+/// that sets an offset both ask this, so they always agree on which pair is bad.
+pub fn plot_offset_from_tags(tags: &[craft_dxf::Tag], limit: f64) -> Option<[f64; 2]> {
+    let group = |code: i32| tags.iter().find(|tag| tag.code == code).map_or(Some(0.0), |tag| tag.checked_f64());
+    let (x, y) = (group(46)?, group(47)?);
+    (x.abs() <= limit && y.abs() <= limit).then_some([x, y])
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layout {
     pub name: String,
     pub tab_order: u32,
+    /// Undo snapshots share this allocation. New sheets and copies have
+    /// their own, even when reusing a tab's name and order. Only pointer
+    /// identity distinguishes them, so layout equality still compares content.
+    #[serde(skip)]
+    pub tab_identity: Arc<()>,
     pub page: PageSetup,
     #[serde(skip)]
     pub entities: EntityStore,
@@ -1010,6 +1030,7 @@ impl Layout {
         Layout {
             name: name.into(),
             tab_order,
+            tab_identity: Arc::default(),
             page: PageSetup::default(),
             entities: EntityStore::new(),
             view: None,
@@ -1094,6 +1115,26 @@ pub struct NamedView {
     /// paper space view whose layout is not known).
     #[serde(default)]
     pub layout: Option<String>,
+    /// The 3D view the file gave (`None`: a plan view). It is only saved back: Restore shows the
+    /// plan view above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view3d: Option<View3d>,
+}
+
+/// A 3D view as its VIEW record gives it, for [`NamedView::view3d`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View3d {
+    /// From the target towards the viewer.
+    pub direction: Vec3,
+    pub target: Vec3,
+    /// The view centre in display coordinates, whose origin is the target.
+    pub center: Vec2,
+    pub lens_length: f64,
+    pub front_clip: f64,
+    pub back_clip: f64,
+    /// Perspective (1), front clipping (2), back clipping (4), front clip not at the eye (16).
+    pub mode: i64,
 }
 
 /// One tiled model space viewport of a [`VportConfig`] (a VPORT table record): its corners as

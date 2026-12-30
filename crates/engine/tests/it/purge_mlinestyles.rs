@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Attrib, Block, Common, Entity, EntityKind, Handle, Insert, MLine, MLineElement, MLineJust, MLineStyle, Space};
+use cadcraft_engine::doc::{Attrib, Block, Common, Entity, EntityKind, Handle, Insert, Leader, MLine, MLineElement, MLineJust, MLineStyle, Space};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::json;
 
@@ -82,7 +82,7 @@ fn purge_mlinestyles_at_the_command_line() {
 fn linetypes_named_by_styles_and_attributes_are_kept() {
     let mut s = session();
     let d = s.doc_mut().unwrap();
-    for name in ["InDimStyle", "InOverride", "InMline", "InMlineCopy", "InAttribute", "Unused"] {
+    for name in ["InDimStyle", "InOverride", "InMline", "InMlineCopy", "InAttribute", "InLeader", "InHeader", "Unused"] {
         let mut lt = d.linetypes[0].clone();
         lt.name = name.into();
         d.linetypes.push(lt);
@@ -101,12 +101,22 @@ fn linetypes_named_by_styles_and_attributes_are_kept() {
     let copy = MLineElement { linetype: "InMlineCopy".into(), ..MLineElement::default() };
     let drawn = MLineStyle { name: "Model".into(), elements: vec![copy], ..MLineStyle::default() };
     d.add(&Space::Model, Common::default(), mline(&drawn)).unwrap();
+    let leader = Leader {
+        vertices: vec![Vec3::ZERO, Vec3::new(5.0, 5.0, 0.0)],
+        style: "Standard".into(),
+        overrides: serde_json::Map::from_iter([("dimLinetype".into(), json!("InLeader"))]),
+        arrow: true,
+        spline: false,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Leader(leader)).unwrap();
     let dim = s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [4, 0], "at": [2, 2] })).unwrap();
     let handle = dim["handle"].clone();
     s.execute("dimoverride", &json!({ "handles": [handle], "DIMLTYPE": "InOverride" })).unwrap();
+    // After the dimension, which would take it on.
+    s.doc_mut().unwrap().header.set_str("DIMLTEX2", "InHeader");
     s.execute("purge", &json!({ "type": "linetypes" })).unwrap();
     let names: Vec<String> = s.doc().unwrap().linetypes.iter().map(|l| l.name.clone()).collect();
-    for kept in ["InDimStyle", "InOverride", "InMline", "InMlineCopy", "InAttribute"] {
+    for kept in ["InDimStyle", "InOverride", "InMline", "InMlineCopy", "InAttribute", "InLeader", "InHeader"] {
         assert!(names.iter().any(|n| n == kept), "{kept}: {names:?}");
     }
     assert!(!names.iter().any(|n| n == "Unused"), "{names:?}");

@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject, is_handle_group};
 use cadcraft_engine::doc::geom::Vec3;
 use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Line, RawTag};
@@ -20,11 +19,7 @@ use serde_json::json;
 use crate::temp_dir::TempDir;
 
 fn session() -> Session {
-    set_io(IoHooks {
-        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
-        write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|e| e.to_string()),
-        plot: None,
-    });
+    crate::refedit_xref::hooks();
     Session::new()
 }
 
