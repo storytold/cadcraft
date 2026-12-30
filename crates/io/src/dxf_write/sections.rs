@@ -2064,6 +2064,16 @@ pub(super) fn tags_kept_for(
             w.i(70, i64::from(b.units));
             w.i(280, i64::from(b.explodable));
             w.i(281, i64::from(b.scale_uniformly));
+            // Before R2007 readers take the units from the `ACAD` `DesignCenter Data` list (a
+            // version, then the units), not from group 70 (#5533). The DWG bridge makes its own.
+            if b.units != 0 && version < Version::R2007 && !bridge {
+                w.s(1001, "ACAD");
+                w.s(1000, "DesignCenter Data");
+                w.s(1002, "{");
+                w.i(1070, 1);
+                w.i(1070, i64::from(b.units));
+                w.s(1002, "}");
+            }
             if b.annotative && !bridge {
                 annotative_xdata(w);
             }

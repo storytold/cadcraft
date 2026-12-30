@@ -38,7 +38,6 @@ fn legacy_block_metadata() {
         let mut expected = case.drawing.clone();
         let block = std::sync::Arc::make_mut(expected.blocks.get_mut("Z_Leaf").unwrap());
         block.explodable = true;
-        block.units = 4;
         for version in [Version::R2000, Version::R2004] {
             super::check_version(&case.name, &case.drawing, &expected, version);
         }

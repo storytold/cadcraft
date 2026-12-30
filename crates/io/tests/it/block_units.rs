@@ -46,12 +46,32 @@ fn block_units_survive_dwg_2004_saves() {
 
 #[test]
 fn group_70_wins_and_saved_xdata_agrees() {
-    let d = read_dxf(source("70\n4\n", &[1, 1]).as_bytes()).unwrap();
+    use cadcraft_io::{SaveOptions, Version, write_with};
+    // The record holds other `ACAD` data too, which is kept.
+    let text = source("70\n4\n", &[1, 1]).replace("1001\nACAD\n", "1001\nACAD\n1000\nkept\n");
+    let d = read_dxf(text.as_bytes()).unwrap();
     assert_eq!(units(&d), 4);
-    let saved = cadcraft_io::write_dxf(&d);
-    // The record holds no second, disagreeing value of the units.
-    assert!(!saved.contains("DesignCenter Data"), "stale units xdata written back");
-    assert_eq!(units(&read_dxf(saved.as_bytes()).unwrap()), 4);
+    for version in [Version::R2000, Version::R2004] {
+        let options = SaveOptions { version: Some(version), binary: false };
+        let saved = String::from_utf8(write_with(&d, "units.dxf", &options).unwrap()).unwrap();
+        let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+        let record: Vec<(&str, &str)> = lines
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[code, value]| (*code, *value))
+            .skip_while(|tag| *tag != ("2", "PART"))
+            .take_while(|tag| tag.0 != "0")
+            .collect();
+        let group70 = record.iter().find(|tag| tag.0 == "70").expect("group 70").1;
+        // One `ACAD` run, holding what was kept and one units list that agrees with group 70.
+        assert_eq!(record.iter().filter(|tag| **tag == ("1001", "ACAD")).count(), 1, "{version:?}: {record:?}");
+        assert!(record.contains(&("1000", "kept")), "{version:?}: {record:?}");
+        assert_eq!(record.iter().filter(|tag| **tag == ("1000", "DesignCenter Data")).count(), 1, "{version:?}: {record:?}");
+        let list: Vec<&str> = record.iter().skip_while(|tag| tag.1 != "DesignCenter Data").filter(|tag| tag.0 == "1070").map(|tag| tag.1).collect();
+        assert_eq!(list.get(1), Some(&group70), "{version:?}: {record:?}");
+        assert_eq!(units(&read_dxf(saved.as_bytes()).unwrap()), 4);
+    }
 }
 
 #[test]

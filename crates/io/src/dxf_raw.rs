@@ -3064,9 +3064,9 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         rest.iter().position(|t| t.code == 102 && t.str().trim() == "}").map(|e| s + 1 + e)
     });
     let xdict_at = if h.has_reactors { reactors_end.or(handle_at) } else { handle_at };
-    // Kept `ACAD` groups go at the end of the `ACAD` run written for a leader's overrides or an
-    // MTEXT's columns.
-    let split = matches!(r.kind.as_str(), "LEADER" | "MTEXT") && own_apps.contains("ACAD");
+    // Kept `ACAD` groups go at the end of the `ACAD` run written for a leader's overrides, an
+    // MTEXT's columns or a block record's insertion units.
+    let split = matches!(r.kind.as_str(), "LEADER" | "MTEXT" | "BLOCK_RECORD") && own_apps.contains("ACAD");
     let joined = x.filter(|_| split).map(|x| kept_acad_rest(&r.kind, map, x)).filter(|g| !g.is_empty());
     let join_at = joined.as_ref().map(|_| acad_run_end(b));
     let mut seen_owner = false;
@@ -3202,8 +3202,9 @@ fn acad_run_end(b: &[Tag]) -> usize {
     b.iter().skip(start + 1).position(|t| t.code == 1001).map_or(b.len(), |n| start + 1 + n)
 }
 
-/// The groups kept for a leader or an MTEXT under `ACAD` (without the `1001` groups), handles
-/// remapped, for the `ACAD` run the writer made from the leader's overrides or the text's columns:
+/// The groups kept for a leader, an MTEXT or a block record under `ACAD` (without the `1001`
+/// groups), handles remapped, for the `ACAD` run the writer made from the leader's overrides, the
+/// text's columns or the block's units:
 /// an application's data is one run on a record, so [`xdata`] leaves these out there. A DSTYLE list
 /// or a column definition among them is left out: the run already holds the model's. (For a leader
 /// the reader keeps none, and `entmod`, `entmake` and `properties.set` refuse one; this guards kept
