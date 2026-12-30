@@ -57,10 +57,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let lock = path_lock(path);
     let _guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let result = match std::fs::symlink_metadata(path) {
-        // Unix allows replacing a file its owner cannot write in a writable folder. The shared
-        // writer checks for write access to the file itself, so keep the rename-only path here.
+        // Unix allows replacing a file the user cannot write in a writable folder: a read-only
+        // one, or a colleague's in a shared folder. The shared writer checks for write access to
+        // the file itself, so keep the rename-only path here.
         #[cfg(unix)]
-        Ok(old) if old.is_file() && old.mode() & 0o200 == 0 => write_atomic_with_locked(path, Some(old.permissions()), |file| file.write_all(bytes)),
+        Ok(old) if old.is_file() && (old.mode() & 0o200 == 0 || write_denied(path)) => {
+            write_atomic_with_locked(path, Some(old.permissions()), |file| file.write_all(bytes))
+        }
         // craft-atomic adopts the group when the mode grants it access. Keep it on
         // private drawings too, so a later chmod still grants access to the same group.
         #[cfg(unix)]
@@ -82,6 +85,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
         other => other,
     }
+}
+
+/// Whether the user may not write the file at `path` itself. Opening it changes nothing in it.
+#[cfg(unix)]
+fn write_denied(path: &Path) -> bool {
+    OpenOptions::new().write(true).open(path).is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// The topmost folder missing above `path`: what [`write_atomic_making_folders`] will create.
@@ -289,6 +298,23 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).filter(|n| n != "out.bin").collect();
         assert!(leftovers.is_empty(), "left temp files: {leftovers:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_drawing_the_user_may_not_write_is_replaced_when_the_folder_allows_it() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-aw-deny-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("drawing.dxf");
+        std::fs::write(&path, b"old").unwrap();
+        // The mode still has the owner's write bit, as on a colleague's file in a shared folder.
+        let denied = std::process::Command::new("/bin/chmod").args(["+a", "everyone deny write"]).arg(&path).status().unwrap();
+        assert!(denied.success() && OpenOptions::new().write(true).open(&path).is_err());
+        let saved = write_atomic(&path, b"new");
+        let holds = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(saved.is_ok(), "{saved:?}");
+        assert_eq!(holds, b"new");
     }
 
     #[cfg(any(target_os = "macos", windows))]
