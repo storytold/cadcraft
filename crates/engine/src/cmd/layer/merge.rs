@@ -72,16 +72,21 @@ fn resolve_sources(d: &Drawing, cmd: &str, names: &[String], delete: bool) -> Re
 
 /// Every entity store whose objects belong to this drawing: model space, layouts and the block
 /// definitions (an attached xref's blocks are left alone; they come from its file).
-/// `f` gets each store with objects on the `set` layers and returns how many it changed.
-fn for_each_store(d: &mut Drawing, set: &HashSet<String>, mut f: impl FnMut(&mut EntityStore) -> usize) -> usize {
+/// `f` gets each store with objects on the `set` layers and returns how many it changed. With the
+/// Block Editor open on the block `edited`, its objects are in model space, so what `f` changes in
+/// its entry in the block table, another copy of them, isn't counted.
+fn for_each_store(d: &mut Drawing, set: &HashSet<String>, edited: Option<&str>, mut f: impl FnMut(&mut EntityStore) -> usize) -> usize {
     let mut n = f(&mut d.model);
     for layout in &mut d.layouts {
         n += f(&mut layout.entities);
     }
-    for block in d.blocks.values_mut() {
+    for (key, block) in d.blocks.iter_mut() {
         // Copy-on-write: only definitions that use the layers are touched.
         if block.xref_path.is_none() && on_layers(&block.entities, set).next().is_some() {
-            n += f(&mut std::sync::Arc::make_mut(block).entities);
+            let changed = f(&mut std::sync::Arc::make_mut(block).entities);
+            if edited != Some(key.as_str()) {
+                n += changed;
+            }
         }
     }
     n
@@ -342,8 +347,9 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("laymrg", format!("cannot merge layer \"{target}\" into itself")));
     }
     let set = lower_set(&sources);
+    let edited = s.state()?.edited_key().map(str::to_string);
     let d = s.doc_mut()?;
-    let moved = for_each_store(d, &set, |store| {
+    let moved = for_each_store(d, &set, edited.as_deref(), |store| {
         let hs: Vec<Handle> = on_layers(store, &set).collect();
         for h in &hs {
             store.modify(*h, |e| e.common.layer = target.clone());
@@ -379,7 +385,7 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
     let edited = s.state()?.edited_key().map(str::to_string);
     let defined = defined_on(s.doc()?, &set, edited.as_deref());
     let d = s.doc_mut()?;
-    let erased = for_each_store(d, &set, |store| {
+    let erased = for_each_store(d, &set, edited.as_deref(), |store| {
         let hs: Vec<Handle> = on_layers(store, &set).collect();
         for h in &hs {
             store.remove(*h);
