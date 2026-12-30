@@ -26,7 +26,7 @@ pub(super) fn section(ui: &mut Ui, state: &State, settings: &mut Settings) -> bo
     // The two default buttons, any button the device has reported and any that is bound.
     let last = settings.buttons.keys().copied().chain([2, state.highest_button]).max().unwrap_or(2).min(MAX_BUTTONS);
     let defaults = bindings::default_buttons();
-    let entries = choices();
+    let entries = choices(ui.ctx());
     let mut changed = false;
     egui::ScrollArea::vertical().max_height(280.0).id_salt("spacemouse_buttons").show(ui, |ui| {
         for index in 1..=last {
@@ -87,8 +87,16 @@ fn row(ui: &mut Ui, state: &State, buttons: &mut Buttons, defaults: &Buttons, in
     changed
 }
 
-/// Match command IDs and both names, keeping the closed face short.
-fn choices() -> Vec<Entry<Option<&'static str>>> {
+/// Match command IDs and both names, keeping the closed face short. Cached per UI language so
+/// opening the dialog does not reformat every bindable command on every pass.
+fn choices(ctx: &egui::Context) -> std::sync::Arc<Vec<Entry<Option<&'static str>>>> {
+    let lang = crate::i18n::current_language();
+    let id = egui::Id::unique("spacemouse_command_choices");
+    if let Some((cached_lang, list)) = ctx.data(|d| d.get_temp::<(&'static str, std::sync::Arc<Vec<Entry<Option<&'static str>>>>)>(id))
+        && cached_lang == lang
+    {
+        return list;
+    }
     let mut entries = vec![Entry::new(None, crate::tl!("None"))];
     for &(id, english) in bindings::bindable_commands() {
         let translated = crate::i18n::t(english);
@@ -96,6 +104,8 @@ fn choices() -> Vec<Entry<Option<&'static str>>> {
         let full = if translated == english { short.clone() } else { format!("{short} · {english}") };
         entries.push(Entry::new(Some(id), full).closed_label(short));
     }
+    let entries = std::sync::Arc::new(entries);
+    ctx.data_mut(|d| d.insert_temp(id, (lang, entries.clone())));
     entries
 }
 

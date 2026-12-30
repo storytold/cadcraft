@@ -57,7 +57,15 @@ pub(super) struct Edit {
 
 /// The described groups after General (the palette draws General itself). Returns false when
 /// the description has none, so the palette draws its own rows for the object.
-pub(super) fn groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, ids: &[String], edit: &mut Option<Edit>, bad: &mut Option<String>) -> bool {
+pub(super) fn groups(
+    ui: &mut egui::Ui,
+    d: &Drawing,
+    lists: &super::DrawingChoiceLists,
+    desc: &Description,
+    ids: &[String],
+    edit: &mut Option<Edit>,
+    bad: &mut Option<String>,
+) -> bool {
     let typed: Vec<_> = desc.groups.iter().filter(|g| g.name != "General").collect();
     if typed.is_empty() {
         return false;
@@ -65,7 +73,7 @@ pub(super) fn groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, ids: &[
     let angles = AngleSettings::from_header(&d.header);
     // A fixed-height text style names itself in the dimension's Text style row.
     let text_style = typed.iter().flat_map(|g| &g.rows).find(|r| r.key == "textStyle" && !r.varies).map(|r| r.display.clone());
-    let rows = Rows { d, ids, angles: &angles, text_style: text_style.as_deref() };
+    let rows = Rows { lists, ids, angles: &angles, text_style: text_style.as_deref() };
     for g in typed {
         group(ui, g.name);
         for row in &g.rows {
@@ -104,49 +112,45 @@ fn note(row: &Row, text_style: Option<&str>) -> Option<String> {
     })
 }
 
-/// What every described row is drawn with: the drawing, the selected objects' handles, how the
-/// drawing measures angles, and the dimension text style when the objects share one.
+/// What every described row is drawn with: cached drawing choice lists, the selected objects'
+/// handles, how the drawing measures angles, and the dimension text style when the objects share one.
 #[derive(Clone, Copy)]
 struct Rows<'a> {
-    d: &'a Drawing,
+    lists: &'a super::DrawingChoiceLists,
     ids: &'a [String],
     angles: &'a AngleSettings,
     text_style: Option<&'a str>,
 }
 
-/// The drawing supplies the names of its styles and linetypes. Only
-/// built-in choices and keywords follow the interface language.
-fn property_choices(row: &Row, d: &Drawing) -> Vec<Entry<Value>> {
+/// The drawing supplies the names of its styles and linetypes from the shared cache. Only
+/// per-row `Kind::Choice` lists are formatted on demand.
+fn property_choices<'a>(row: &Row, lists: &'a super::DrawingChoiceLists) -> std::borrow::Cow<'a, [Entry<Value>]> {
     match row.kind {
-        Kind::Bool => vec![Entry::new(json!(true), crate::tl!("Yes")), Entry::new(json!(false), crate::tl!("No"))],
-        Kind::Color => super::PALETTE_COLORS.iter().map(|(name, _)| Entry::new(json!(name), crate::i18n::t(name).to_owned())).collect(),
-        Kind::Linetype => std::iter::once(Entry::new(json!("ByBlock"), crate::tl!("ByBlock")))
-            .chain(
-                d.linetypes
-                    .iter()
-                    .filter(|l| !l.name.eq_ignore_ascii_case("ByLayer") && !l.name.eq_ignore_ascii_case("ByBlock"))
-                    .map(|l| Entry::new(json!(l.name), l.name.clone())),
-            )
-            .collect(),
-        _ => row
-            .options
-            .iter()
-            .map(|o| {
-                let text = if row.kind == Kind::Choice && row.key == "justify" {
-                    crate::i18n::justify(&o.label).to_owned()
-                } else if row.kind == Kind::Choice {
-                    crate::i18n::t(&o.label).to_owned()
-                } else {
-                    o.label.clone()
-                };
-                Entry::new(o.value.clone(), text)
-            })
-            .collect(),
+        Kind::Bool => std::borrow::Cow::Borrowed(&lists.described_bools),
+        Kind::Color => std::borrow::Cow::Borrowed(&lists.described_colors),
+        Kind::Linetype => std::borrow::Cow::Borrowed(&lists.described_linetypes),
+        Kind::TextStyle => std::borrow::Cow::Borrowed(&lists.described_text_styles),
+        Kind::DimStyle => std::borrow::Cow::Borrowed(&lists.described_dim_styles),
+        _ => std::borrow::Cow::Owned(
+            row.options
+                .iter()
+                .map(|o| {
+                    let text = if row.kind == Kind::Choice && row.key == "justify" {
+                        crate::i18n::justify(&o.label).to_owned()
+                    } else if row.kind == Kind::Choice {
+                        crate::i18n::t(&o.label).to_owned()
+                    } else {
+                        o.label.clone()
+                    };
+                    Entry::new(o.value.clone(), text)
+                })
+                .collect(),
+        ),
     }
 }
 
 fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Option<Edit>, bad: &mut Option<String>) {
-    let Rows { d, ids, angles, text_style } = *rows;
+    let Rows { lists, ids, angles, text_style } = *rows;
     let t = Tokens::get();
     let key = row.key;
     let mut picked: Option<Value> = None;
@@ -208,7 +212,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                 // Use the engine value as the key. A mixed selection has no
                 // current entry and stays untouched when the list is dismissed.
                 let current = if row.varies { Value::Null } else { row.value.clone() };
-                let choices = property_choices(row, d);
+                let choices = property_choices(row, lists);
                 let picker = crate::framework::select(label.to_owned(), Bind::given(current), &choices)
                     .id(id)
                     .size(craft::theme::ControlSize::Sm)

@@ -958,22 +958,120 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
     }
 }
 
-/// The label names the field. Drawing names are displayed as stored, while
-/// the built-in values are localized. Only a committed choice runs a command.
-fn pick_menu(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
-    let shown = |s: &str| if ["ByLayer", "ByBlock", "*VARIES*"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() };
-    let entries = items
+/// Cached `Select` entry lists for a drawing revision and UI language, shared by Properties,
+/// Quick Properties, and described property rows so closed pickers are not rebuilt every pass.
+#[derive(Clone)]
+pub(crate) struct DrawingChoiceLists {
+    pub(crate) layers: Vec<Entry<String>>,
+    pub(crate) linetypes: Vec<Entry<String>>,
+    pub(crate) text_styles: Vec<Entry<String>>,
+    pub(crate) dim_styles: Vec<Entry<String>>,
+    pub(crate) mleader_styles: Vec<Entry<String>>,
+    pub(crate) table_styles: Vec<Entry<String>>,
+    pub(crate) described_linetypes: Vec<Entry<Value>>,
+    pub(crate) described_text_styles: Vec<Entry<Value>>,
+    pub(crate) described_dim_styles: Vec<Entry<Value>>,
+    pub(crate) described_bools: Vec<Entry<Value>>,
+    pub(crate) described_colors: Vec<Entry<Value>>,
+    pub(crate) lineweights: Vec<Entry<Option<cadcraft_doc::Lineweight>>>,
+}
+
+/// Returns the cached choice lists for `(doc_uid, doc_revision, current_language)`, rebuilding only
+/// when the drawing, its revision, or the UI language changes.
+pub(crate) fn drawing_choice_lists(ctx: &egui::Context, uid: u64, revision: u64, d: &cadcraft_doc::Drawing) -> std::sync::Arc<DrawingChoiceLists> {
+    use cadcraft_doc::Lineweight;
+    let lang = crate::i18n::current_language();
+    let key = (uid, revision, lang);
+    let id = egui::Id::unique("properties-drawing-choice-lists");
+    if let Some((cached_key, lists)) = ctx.data(|m| m.get_temp::<((u64, u64, &'static str), std::sync::Arc<DrawingChoiceLists>)>(id))
+        && cached_key == key
+    {
+        return lists;
+    }
+    let mut layer_names: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    layer_names.sort_by_key(|name| crate::layers::natural_lower(name));
+    let layers = layer_names.into_iter().map(|n| Entry::new(n.clone(), n)).collect();
+
+    let linetypes = [
+        Entry::new("ByLayer".to_string(), crate::i18n::t("ByLayer").to_owned()),
+        Entry::new("ByBlock".to_string(), crate::i18n::t("ByBlock").to_owned()),
+    ]
+    .into_iter()
+    .chain(d.linetypes.iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.name.as_str())).map(|l| Entry::new(l.name.clone(), l.name.clone())))
+    .collect();
+
+    let text_styles = d.text_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect();
+    let dim_styles = d.dim_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect();
+    let mleader_styles = d.mleader_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect();
+    let table_styles = d.table_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect();
+
+    let described_linetypes = std::iter::once(Entry::new(json!("ByBlock"), crate::tl!("ByBlock").to_owned()))
+        .chain(
+            d.linetypes
+                .iter()
+                .filter(|l| !l.name.eq_ignore_ascii_case("ByLayer") && !l.name.eq_ignore_ascii_case("ByBlock"))
+                .map(|l| Entry::new(json!(l.name), l.name.clone())),
+        )
+        .collect();
+    let described_text_styles = d.text_styles.iter().map(|s| Entry::new(json!(s.name), s.name.clone())).collect();
+    let described_dim_styles = d.dim_styles.iter().map(|s| Entry::new(json!(s.name), s.name.clone())).collect();
+    let described_bools = vec![Entry::new(json!(true), crate::tl!("Yes").to_owned()), Entry::new(json!(false), crate::tl!("No").to_owned())];
+    let described_colors = PALETTE_COLORS.iter().map(|(name, _)| Entry::new(json!(name), crate::i18n::t(name).to_owned())).collect();
+    let lineweights = [Lineweight::ByLayer, Lineweight::ByBlock, Lineweight::Default]
         .into_iter()
-        .map(|it| {
-            let text = shown(&it);
-            Entry::new(it, text)
+        .chain(Lineweight::STANDARD.map(Lineweight::Mm100))
+        .map(|weight| {
+            let name = weight.name();
+            Entry::new(Some(weight), crate::i18n::t(&name).to_owned())
         })
-        .collect::<Vec<_>>();
-    let pick = crate::framework::select(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), &entries)
+        .collect();
+
+    let lists = std::sync::Arc::new(DrawingChoiceLists {
+        layers,
+        linetypes,
+        text_styles,
+        dim_styles,
+        mleader_styles,
+        table_styles,
+        described_linetypes,
+        described_text_styles,
+        described_dim_styles,
+        described_bools,
+        described_colors,
+        lineweights,
+    });
+    ctx.data_mut(|m| m.insert_temp(id, (key, lists.clone())));
+    lists
+}
+
+/// Cached plot style table entries for Properties, invalidated when the drawing, its revision, or
+/// the user's plot style folder generation changes (`cadcraft_doc::set_plot_style_folder`).
+fn plot_style_table_entries(ctx: &egui::Context, uid: u64, revision: u64, d: &cadcraft_doc::Drawing) -> std::sync::Arc<Vec<Entry<String>>> {
+    let key = (uid, revision, cadcraft_doc::plot_style_folder_generation());
+    let id = egui::Id::unique("properties-plot-style-tables");
+    if let Some((cached_key, entries)) = ctx.data(|m| m.get_temp::<((u64, u64, u64), std::sync::Arc<Vec<Entry<String>>>)>(id))
+        && cached_key == key
+    {
+        return entries;
+    }
+    let entries: std::sync::Arc<Vec<Entry<String>>> = std::sync::Arc::new(
+        std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d)).map(|name| Entry::new(name.clone(), name)).collect(),
+    );
+    ctx.data_mut(|m| m.insert_temp(id, (key, entries.clone())));
+    entries
+}
+
+fn shown_builtin(s: &str) -> String {
+    if ["ByLayer", "ByBlock", "*VARIES*"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() }
+}
+
+/// The label names the field. Uses a prebuilt slice of entries; only a committed choice runs a command.
+fn pick_menu_entries(ui: &mut egui::Ui, label: &str, current: &str, entries: &[Entry<String>]) -> Option<String> {
+    let pick = crate::framework::select(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), entries)
         .size(craft::theme::ControlSize::Sm)
         .sizing(Sizing::FillWidth)
         .list_width(190.0)
-        .unlisted_label(shown(current))
+        .unlisted_label(shown_builtin(current))
         .show(ui);
     if let Some(picked) = pick.events.committed() {
         crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
@@ -982,26 +1080,31 @@ fn pick_menu(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIter
     None
 }
 
+/// The label names the field. Drawing names are displayed as stored, while
+/// the built-in values are localized. Only a committed choice runs a command.
+fn pick_menu(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    let entries = items
+        .into_iter()
+        .map(|it| {
+            let text = shown_builtin(&it);
+            Entry::new(it, text)
+        })
+        .collect::<Vec<_>>();
+    pick_menu_entries(ui, label, current, &entries)
+}
+
 const PALETTE_COLORS: [(&str, i16); 9] =
     [("ByLayer", 256), ("ByBlock", 0), ("Red", 1), ("Yellow", 2), ("Green", 3), ("Cyan", 4), ("Blue", 5), ("Magenta", 6), ("White", 7)];
 
 /// Lineweight commands take keywords or millimetres, while the document
 /// keeps a lineweight in hundredths of a millimetre.
-fn lineweight_menu(ui: &mut egui::Ui, current: &str) -> Option<Value> {
+fn lineweight_menu(ui: &mut egui::Ui, current: &str, choices: &[Entry<Option<cadcraft_doc::Lineweight>>]) -> Option<Value> {
     use cadcraft_doc::Lineweight;
-    let mut selected = None;
-    let choices = [Lineweight::ByLayer, Lineweight::ByBlock, Lineweight::Default]
+    let selected = [Lineweight::ByLayer, Lineweight::ByBlock, Lineweight::Default]
         .into_iter()
         .chain(Lineweight::STANDARD.map(Lineweight::Mm100))
-        .map(|weight| {
-            let name = weight.name();
-            if name == current {
-                selected = Some(weight);
-            }
-            Entry::new(Some(weight), crate::i18n::t(&name).to_owned())
-        })
-        .collect::<Vec<_>>();
-    let pick = crate::framework::select(crate::tl!("Lineweight"), Bind::given(selected), &choices)
+        .find(|weight| weight.name() == current);
+    let pick = crate::framework::select(crate::tl!("Lineweight"), Bind::given(selected), choices)
         .size(craft::theme::ControlSize::Sm)
         .sizing(Sizing::FillWidth)
         .unlisted_label(crate::i18n::t(current).to_owned())
@@ -1077,17 +1180,18 @@ fn segment_halves(right: f32, top: f32, all_width: f32, my_width: f32) -> (Rect,
     (all, my)
 }
 
-/// The selected handles by object type.
-type SelectedTypes = std::sync::Arc<Vec<(&'static str, Vec<cadcraft_engine::doc::Handle>)>>;
+/// The selected handles by object type, together with their localized picker entries.
+type SelectedTypes = std::sync::Arc<(Vec<(&'static str, Vec<cadcraft_engine::doc::Handle>)>, Vec<Entry<Option<usize>>>)>;
 
-/// The objects in `sel` by type, in first-seen order, worked out again only when the drawing, its
-/// revision or the selection changes: with thousands of objects selected, looking each of them up
-/// every frame is slow.
+/// The objects in `sel` by type, in first-seen order, and their `Select` entries, worked out again
+/// only when the drawing, its revision, the UI language or the selection changes: with thousands
+/// of objects selected, looking each of them up every frame is slow.
 fn selected_types(ui: &egui::Ui, app: &CadApp, sel: &[cadcraft_engine::doc::Handle]) -> Option<SelectedTypes> {
     use std::hash::{Hash, Hasher};
     let st = app.session.state().ok()?;
+    let lang = crate::i18n::current_language();
     let mut hasher = std::hash::DefaultHasher::new();
-    (st.uid, st.revision, sel).hash(&mut hasher);
+    (st.uid, st.revision, lang, sel).hash(&mut hasher);
     let key = hasher.finish();
     let id = egui::Id::unique("properties-selected-types");
     if let Some((k, types)) = ui.data(|m| m.get_temp::<(u64, SelectedTypes)>(id))
@@ -1105,7 +1209,16 @@ fn selected_types(ui: &egui::Ui, app: &CadApp, sel: &[cadcraft_engine::doc::Hand
             }
         }
     }
-    let types = SelectedTypes::new(types);
+    let count: usize = types.iter().map(|(_, hs)| hs.len()).sum();
+    let entries = types
+        .iter()
+        .enumerate()
+        .map(|(i, (ty, hs))| {
+            let name = if count == 1 { crate::i18n::t(ty).to_string() } else { format!("{} ({})", crate::i18n::t(ty), hs.len()) };
+            Entry::new(Some(i), name)
+        })
+        .collect();
+    let types = SelectedTypes::new((types, entries));
     ui.data_mut(|m| m.insert_temp(id, (key, types.clone())));
     Some(types)
 }
@@ -1126,7 +1239,8 @@ fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.interact(my, ui.scope_id().with("prop_my"), Sense::hover()).on_hover_text(crate::tl!("My properties: not available yet"));
     let sel = app.session.selection();
     let pickadd = app.session.settings.pickadd;
-    let Some(types) = selected_types(ui, app, &sel) else { return };
+    let Some(cached) = selected_types(ui, app, &sel) else { return };
+    let (types, entries) = &*cached;
     let count: usize = types.iter().map(|(_, hs)| hs.len()).sum();
     let header = match (count, types.as_slice()) {
         (0, _) => crate::tl!("No selection").to_string(),
@@ -1140,17 +1254,9 @@ fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
         let w = (ui.available_width() - 88.0).max(60.0);
-        let entries = types
-            .iter()
-            .enumerate()
-            .map(|(i, (ty, hs))| {
-                let name = if count == 1 { crate::i18n::t(ty).to_string() } else { format!("{} ({})", crate::i18n::t(ty), hs.len()) };
-                Entry::new(Some(i), name)
-            })
-            .collect::<Vec<_>>();
         let current = (entries.len() == 1).then_some(0);
         ui.allocate_ui(vec2(w, 20.0), |ui| {
-            let kind = crate::framework::select(crate::tl!("Object type"), Bind::given(current), &entries)
+            let kind = crate::framework::select(crate::tl!("Object type"), Bind::given(current), entries)
                 .size(craft::theme::ControlSize::Sm)
                 .sizing(Sizing::FillWidth)
                 .enabled(count > 0)
@@ -1269,6 +1375,8 @@ fn shown_part(s: &str) -> String {
 /// sheet a new table is for.
 fn plot_style_table_row(
     ui: &mut egui::Ui,
+    uid: u64,
+    revision: u64,
     d: &cadcraft_doc::Drawing,
     sheet: &str,
     current: &str,
@@ -1278,10 +1386,7 @@ fn plot_style_table_row(
     let mut manager = None;
     prop_row(ui, "Plot style table", |ui| {
         let shown = if current.is_empty() { "None".to_string() } else { current.to_string() };
-        let entries = std::iter::once("None".to_string())
-            .chain(cadcraft_doc::plot_style_table_names(d))
-            .map(|name| Entry::new(name.clone(), name))
-            .collect::<Vec<_>>();
+        let entries = plot_style_table_entries(ui.ctx(), uid, revision, d);
         let width = (ui.available_width() - 65.0).max(40.0);
         ui.allocate_ui(vec2(width, 20.0), |ui| {
             let table = crate::framework::select(crate::tl!("Plot style table"), Bind::given(shown.clone()), &entries)
@@ -1474,8 +1579,11 @@ fn several_attribute_rows(
 /// The rows under the palette's header, for the objects `sel`.
 fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engine::doc::Handle]) {
     let t = Tokens::get();
-    let uid = app.session.state().ok().map(|st| st.uid);
-    let Ok(d) = app.session.doc() else { return };
+    let Ok(doc_state) = app.session.state() else { return };
+    let (doc_uid, doc_rev) = (doc_state.uid, doc_state.revision);
+    let uid = Some(doc_uid);
+    let d = &doc_state.doc;
+    let lists = drawing_choice_lists(ui.ctx(), doc_uid, doc_rev, d);
     ui.add_space(4.0);
     let h = &d.header;
     // Lengths are shown as the drawing's units say (UNITS), and read back in any format.
@@ -1485,13 +1593,6 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
     let mut bad: Option<String> = None;
     if sel.is_empty() {
         // Current properties for new objects; each row runs the command that sets it.
-        let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
-        layers.sort_by_key(|name| crate::layers::natural_lower(name));
-        let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
-        let text_styles: Vec<String> = d.text_styles.iter().map(|l| l.name.clone()).collect();
-        let dim_styles: Vec<String> = d.dim_styles.iter().map(|l| l.name.clone()).collect();
-        let ml_styles: Vec<String> = d.mleader_styles.iter().map(|l| l.name.clone()).collect();
-        let tb_styles: Vec<String> = d.table_styles.iter().map(|l| l.name.clone()).collect();
         let mut action: Option<(&str, Value)> = None;
         let mut act = |c: &'static str, p: Value| action = Some((c, p));
         // In the Block Editor, the edited block's name and description come first.
@@ -1524,16 +1625,12 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
             }
         });
         prop_row(ui, "Layer", |ui| {
-            if let Some(l) = pick_menu(ui, "Layer", &h.str("CLAYER", "0"), layers) {
+            if let Some(l) = pick_menu_entries(ui, "Layer", &h.str("CLAYER", "0"), &lists.layers) {
                 act("layer.current", json!({ "name": l }));
             }
         });
         prop_row(ui, "Linetype", |ui| {
-            let items = ["ByLayer", "ByBlock"]
-                .map(String::from)
-                .into_iter()
-                .chain(linetypes.into_iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())));
-            if let Some(l) = pick_menu(ui, "Linetype", &h.str("CELTYPE", "ByLayer"), items) {
+            if let Some(l) = pick_menu_entries(ui, "Linetype", &h.str("CELTYPE", "ByLayer"), &lists.linetypes) {
                 act("linetype", json!({ "current": l }));
             }
         });
@@ -1546,7 +1643,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
         });
         prop_row(ui, "Lineweight", |ui| {
             let weight = cadcraft_doc::Lineweight::from_dxf(h.i64("CELWEIGHT", -1) as i16);
-            if let Some(value) = lineweight_menu(ui, &weight.name()) {
+            if let Some(value) = lineweight_menu(ui, &weight.name(), &lists.lineweights) {
                 act("lweight", json!({"lineweight":value}));
             }
         });
@@ -1557,22 +1654,22 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
             }
         });
         prop_row(ui, "Text style", |ui| {
-            if let Some(n) = pick_menu(ui, "Text style", &h.str("TEXTSTYLE", "Standard"), text_styles) {
+            if let Some(n) = pick_menu_entries(ui, "Text style", &h.str("TEXTSTYLE", "Standard"), &lists.text_styles) {
                 act("style.current", json!({ "name": n }));
             }
         });
         prop_row(ui, "Dimension style", |ui| {
-            if let Some(n) = pick_menu(ui, "Dimension style", &h.str("DIMSTYLE", "Standard"), dim_styles) {
+            if let Some(n) = pick_menu_entries(ui, "Dimension style", &h.str("DIMSTYLE", "Standard"), &lists.dim_styles) {
                 act("dimstyle.current", json!({ "name": n }));
             }
         });
         prop_row(ui, "Multileader style", |ui| {
-            if let Some(n) = pick_menu(ui, "Multileader style", &h.str("CMLEADERSTYLE", "Standard"), ml_styles) {
+            if let Some(n) = pick_menu_entries(ui, "Multileader style", &h.str("CMLEADERSTYLE", "Standard"), &lists.mleader_styles) {
                 act("mleaderstyle", json!({ "name": n, "current": true }));
             }
         });
         prop_row(ui, "Table style", |ui| {
-            if let Some(n) = pick_menu(ui, "Table style", &h.str("CTABLESTYLE", "Standard"), tb_styles) {
+            if let Some(n) = pick_menu_entries(ui, "Table style", &h.str("CTABLESTYLE", "Standard"), &lists.table_styles) {
                 act("tablestyle", json!({ "name": n, "current": true }));
             }
         });
@@ -1599,7 +1696,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
             None => prop_row(ui, "Plot style", |ui| read_only(ui, "ByColor")),
         }
         // New... and Edit... open the Plot Style Manager (after this palette's own command).
-        let manager = plot_style_table_row(ui, d, &sheet, &current, &mut act);
+        let manager = plot_style_table_row(ui, doc_uid, doc_rev, d, &sheet, &current, &mut act);
         prop_row(ui, "Plot style attached to", |ui| read_only(ui, &sheet));
         let kind = match &table {
             Some(t) if t.is_color_dependent() => "Color-dependent",
@@ -1651,9 +1748,6 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
     let lts = same("ltscale", &|e| format!("{:.4}", e.common.ltscale));
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
-    let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
-    layers.sort_by_key(|name| crate::layers::natural_lower(name));
-    let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
     let ids = &*memo.ids();
     let mut set: Option<Value> = None;
     let mut custom_set: Option<Value> = None;
@@ -1681,16 +1775,12 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
         }
     });
     prop_row(ui, "Layer", |ui| {
-        if let Some(value) = pick_menu(ui, "Layer", &layer, layers) {
+        if let Some(value) = pick_menu_entries(ui, "Layer", &layer, &lists.layers) {
             set = Some(json!({"handles":ids,"layer":value}));
         }
     });
     prop_row(ui, "Linetype", |ui| {
-        let items = ["ByLayer", "ByBlock"]
-            .map(String::from)
-            .into_iter()
-            .chain(linetypes.into_iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())));
-        if let Some(value) = pick_menu(ui, "Linetype", &linetype, items) {
+        if let Some(value) = pick_menu_entries(ui, "Linetype", &linetype, &lists.linetypes) {
             set = Some(json!({"handles":ids, "linetype":value}));
         }
     });
@@ -1700,7 +1790,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
         }
     });
     prop_row(ui, "Lineweight", |ui| {
-        if let Some(value) = lineweight_menu(ui, &lw) {
+        if let Some(value) = lineweight_menu(ui, &lw, &lists.lineweights) {
             set = Some(json!({"handles":ids,"lineweight":value}));
         }
     });
@@ -1756,7 +1846,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
     // Text, mtext, dimensions and layout viewports: the rows the engine describes, for one or many of them.
     let desc = described::described(ui, app, sel);
     let mut edit: Option<described::Edit> = None;
-    let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, desc, ids, &mut edit, &mut bad));
+    let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, &lists, desc, ids, &mut edit, &mut bad));
     if !drawn && sel.len() == 1 {
         group(ui, "Geometry");
         match &e.kind {
@@ -1820,8 +1910,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
                         }
                     });
                     prop_row(ui, "Text style", |ui| {
-                        let styles = d.text_styles.iter().map(|st| st.name.clone());
-                        if let Some(n) = pick_menu(ui, "Text style", &tx.style, styles) {
+                        if let Some(n) = pick_menu_entries(ui, "Text style", &tx.style, &lists.text_styles) {
                             set = Some(json!({ "handles": ids, "style": n }));
                         }
                     });
@@ -1952,7 +2041,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
         });
         let style = shared("dim.style", &|dm, _| dm.style.clone());
         prop_row(ui, "Dim style", |ui| {
-            if let Some(n) = pick_menu(ui, "Dim style", &style, d.dim_styles.iter().map(|st| st.name.clone())) {
+            if let Some(n) = pick_menu_entries(ui, "Dim style", &style, &lists.dim_styles) {
                 set = Some(json!({ "handles": ids, "dimStyle": n }));
             }
         });
@@ -2680,7 +2769,7 @@ mod tests {
             types.expect("a drawing is open")
         };
         let of = |types: &SelectedTypes, ty: &str| -> Vec<String> {
-            types.iter().filter(|(t, _)| *t == ty).flat_map(|(_, hs)| hs.iter().map(|h| h.hex())).collect()
+            types.0.iter().filter(|(t, _)| *t == ty).flat_map(|(_, hs)| hs.iter().map(|h| h.hex())).collect()
         };
         let first = frame(&app, &sel);
         assert_eq!((of(&first, "Circle"), of(&first, "Line")), (circles.to_vec(), vec![line.clone()]));

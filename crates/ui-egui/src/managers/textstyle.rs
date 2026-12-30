@@ -396,6 +396,33 @@ fn shx_fonts(ctx: &egui::Context) -> Arc<Vec<String>> {
     v
 }
 
+/// Cached Select entries for the Text Style font picker (built-in stroke font, installed SHX fonts,
+/// and deduplicated outline families), rebuilt only when the installed fonts change.
+fn font_name_entries(ctx: &egui::Context, fonts: &[FontEntry], shx: &[String]) -> Arc<Vec<Entry<String>>> {
+    let id = egui::Id::unique("textstyle_font_entries");
+    let key = (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation());
+    if let Some((g, entries)) = ctx.data(|m| m.get_temp::<((u64, u64), Arc<Vec<Entry<String>>>)>(id))
+        && g == key
+    {
+        return entries;
+    }
+    let mut families: Vec<&str> = Vec::new();
+    for e in fonts {
+        if families.last() != Some(&e.family.as_str()) {
+            families.push(&e.family);
+        }
+    }
+    let entries: Arc<Vec<Entry<String>>> = Arc::new(
+        std::iter::once(BUILTIN_FONT)
+            .chain(shx.iter().map(String::as_str))
+            .chain(families)
+            .map(|family| Entry::new(family.to_owned(), family.to_owned()))
+            .collect(),
+    );
+    ctx.data_mut(|m| m.insert_temp(id, (key, entries.clone())));
+    entries
+}
+
 fn is_builtin(font: &str) -> bool {
     font.trim().is_empty() || font.trim().eq_ignore_ascii_case(BUILTIN_FONT)
 }
@@ -1054,12 +1081,6 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[FontEntry]) {
     heading(ui, crate::tl!("Font"));
     let face = face_of(&v.font, fonts).cloned();
-    let mut families: Vec<&str> = Vec::new();
-    for e in fonts {
-        if families.last() != Some(&e.family.as_str()) {
-            families.push(&e.family);
-        }
-    }
     Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("textstyle_font").show(ui, |ui, _| {
         let font_label = UiText::new(crate::tl!("Font Name")).show(ui);
         let shown = match &face {
@@ -1070,11 +1091,7 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
             None => crate::tf!("{font} (not installed)", font = v.font),
         };
         let shx = shx_fonts(ui.ctx());
-        let names = std::iter::once(BUILTIN_FONT)
-            .chain(shx.iter().map(String::as_str))
-            .chain(families.iter().copied())
-            .map(|family| Entry::new(family.to_owned(), family.to_owned()))
-            .collect::<Vec<_>>();
+        let names = font_name_entries(ui.ctx(), fonts, &shx);
         // A modeless tool can lose focus to another window while a list
         // remains open. Its search field must leave that transfer intact.
         let font_id = ui.scope_id().with("font_name");

@@ -66,14 +66,35 @@ pub const ENGINEERING: &[(&str, f64)] = &[
     ("1\" = 100'-0\"", 1.0 / 1200.0),
 ];
 
-/// The scales offered on a sheet: ratios, plus architectural and engineering scales when it is in inches.
-pub fn scales(metric: bool) -> Vec<(&'static str, f64)> {
-    let mut v = RATIOS.to_vec();
-    if !metric {
+/// Static list of scales offered on a sheet: ratios, plus architectural and engineering scales
+/// when it is in inches.
+fn scales_slice(metric: bool) -> &'static [(&'static str, f64)] {
+    if metric {
+        return RATIOS;
+    }
+    static IMPERIAL: std::sync::OnceLock<Vec<(&'static str, f64)>> = std::sync::OnceLock::new();
+    IMPERIAL.get_or_init(|| {
+        let mut v = RATIOS.to_vec();
         v.extend_from_slice(ARCHITECTURAL);
         v.extend_from_slice(ENGINEERING);
+        v
+    })
+}
+
+/// Static `Select` entries matching [`scales_slice`], built once per unit system.
+fn scale_entries(metric: bool) -> &'static [Entry<usize>] {
+    if metric {
+        static METRIC: std::sync::OnceLock<Vec<Entry<usize>>> = std::sync::OnceLock::new();
+        METRIC.get_or_init(|| scales_slice(true).iter().enumerate().map(|(i, (name, _))| Entry::new(i, *name)).collect())
+    } else {
+        static IMPERIAL: std::sync::OnceLock<Vec<Entry<usize>>> = std::sync::OnceLock::new();
+        IMPERIAL.get_or_init(|| scales_slice(false).iter().enumerate().map(|(i, (name, _))| Entry::new(i, *name)).collect())
     }
-    v
+}
+
+/// The scales offered on a sheet: ratios, plus architectural and engineering scales when it is in inches.
+pub fn scales(metric: bool) -> Vec<(&'static str, f64)> {
+    scales_slice(metric).to_vec()
 }
 
 fn same(a: f64, b: f64) -> bool {
@@ -85,8 +106,8 @@ pub fn label(scale: f64, metric: bool) -> String {
     if !(scale.is_finite() && scale > 0.0) {
         return "?".into();
     }
-    if let Some((n, _)) = scales(metric).into_iter().find(|(_, v)| same(*v, scale)) {
-        return n.to_string();
+    if let Some((n, _)) = scales_slice(metric).iter().find(|(_, v)| same(*v, scale)) {
+        return (*n).to_string();
     }
     let num = |x: f64| {
         let r = (x * 1000.0).round() / 1000.0;
@@ -137,11 +158,11 @@ pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
         }
     }
     // Scale list.
-    let choices = scales(metric);
+    let choices = scales_slice(metric);
     let index = choices.iter().position(|(_, value)| same(*value, scale)).unwrap_or(choices.len());
-    let entries: Vec<_> = choices.iter().enumerate().map(|(i, (name, _))| Entry::new(i, *name)).collect();
+    let entries = scale_entries(metric);
     let title = crate::tl!("Viewport scale");
-    let select = Select::new(title, Bind::given(index), &entries)
+    let select = Select::new(title, Bind::given(index), entries)
         .id_salt("vp_scale")
         .enabled(!vp.locked)
         .unlisted_label(label(scale, metric))

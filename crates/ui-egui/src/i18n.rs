@@ -502,6 +502,11 @@ thread_local! {
     static CURRENT: Cell<&'static str> = const { Cell::new("en") };
 }
 
+/// The active UI language code for the current render pass (used to key translated list caches).
+pub(crate) fn current_language() -> &'static str {
+    CURRENT.with(Cell::get)
+}
+
 pub fn with_language<R>(language: &'static str, draw: impl FnOnce() -> R) -> R {
     struct Restore(&'static str);
     impl Drop for Restore {

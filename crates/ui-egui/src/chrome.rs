@@ -4,7 +4,7 @@ use craft::behavior::fit::{FitItem, FitKeep};
 use craft::behavior::{IconId, Proposal};
 use craft::theme::{ControlSize, Variant, variant::Tone};
 use craft::ui::buttons::{Button, IconButton, PressFocus};
-use craft::ui::contract::{Entry, PopupKind, Props as _, SetPosition, Show as _, ShowContainer as _, Trigger, clicked};
+use craft::ui::contract::{PopupKind, Props as _, SetPosition, Show as _, ShowContainer as _, Trigger, clicked};
 use craft::ui::display::{Divider, Elide, Icon as DisplayIcon, Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::{Select, SelectLook};
@@ -753,11 +753,13 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             layout_menu = layout_menu.opened_by(&more, Trigger::Click);
             x += 22.0;
         }
-        let entries: Vec<_> =
-            tabs.iter().enumerate().map(|(i, name)| Entry::new(i, shown_name(i, name).replace('&', "&&")).checked(active_tab == Some(i))).collect();
-        if let Some(i) = layout_menu.pick(ui, &entries).picked {
-            switch = tabs.get(i).cloned();
-        }
+        layout_menu.show(ui, |ui, _| {
+            for (i, name) in tabs.iter().enumerate() {
+                if MenuItem::new(shown_name(i, name).replace('&', "&&")).radio_mark(active_tab == Some(i)).show(ui).ran {
+                    switch = Some(name.clone());
+                }
+            }
+        });
         let bar = Rect::from_min_max(pos2(tabs_left, r.top()), pos2(x, r.bottom())).intersect(clip);
         if let Some(to) = active_tab.and_then(|a| crate::tab_wheel::turned_to(ui, bar, a, tabs.len())) {
             switch = tabs.get(to).cloned();

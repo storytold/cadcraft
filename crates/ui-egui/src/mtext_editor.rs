@@ -276,39 +276,59 @@ fn set_flag(c: &mut CharFmt, f: Flag, on: bool) {
     }
 }
 
-/// The font list: the installed families, with a search field; the picked one, if any. `font` is
-/// the selection's inline font, `base` the one shown without it.
-fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String> {
-    let installed = crate::managers::installed_fonts(ui.ctx());
-    // Sorted by family. A name with a leading dot is a system font macOS keeps out of font lists; one
-    // with a character of the MTEXT codes can't be written in them.
+/// Cached filtered MTEXT font families and picker entries, rebuilt only when installed fonts change.
+/// Names with a leading dot (hidden macOS system fonts) or MTEXT formatting delimiters are omitted.
+fn mtext_font_entries(ctx: &egui::Context) -> std::sync::Arc<(Vec<String>, Vec<craft::ui::pickers::TreeEntry<String>>)> {
+    use craft::ui::pickers::TreeEntry;
+    let id = egui::Id::unique("mtext_font_entries");
+    let generation = cadcraft_fonts::ttf::generation();
+    if let Some((g, cached)) = ctx.data(|m| m.get_temp::<(u64, std::sync::Arc<(Vec<String>, Vec<TreeEntry<String>>)>)>(id))
+        && g == generation
+    {
+        return cached;
+    }
+    let installed = crate::managers::installed_fonts(ctx);
     let listed = |f: &&str| !f.starts_with('.') && !f.contains([';', '|', '{', '}', '\\']);
     let mut families: Vec<&str> = installed.iter().map(|e| e.family.as_str()).filter(listed).collect();
     families.dedup();
     if families.is_empty() {
         families.extend(FAMILIES);
     }
-    let known = |f: &str| families.iter().any(|x| x.eq_ignore_ascii_case(f));
+    let names: Vec<String> = families.iter().map(|f| (*f).to_string()).collect();
+    let entries: Vec<TreeEntry<String>> = names.iter().map(|f| TreeEntry::new(f.clone(), f.clone())).collect();
+    let cached = std::sync::Arc::new((names, entries));
+    ctx.data_mut(|m| m.insert_temp(id, (generation, cached.clone())));
+    cached
+}
+
+/// The font list: the installed families, with a search field; the picked one, if any. `font` is
+/// the selection's inline font, `base` the one shown without it.
+fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String> {
+    use craft::ui::pickers::{TreeEntry, TreePicker};
+    let cached = mtext_font_entries(ui.ctx());
+    let (families, base_entries) = &*cached;
     let raw = font.unwrap_or(base);
-    let shown = if known(raw) || cadcraft_fonts::ttf::available(raw) { raw.to_string() } else { crate::tf!("{font} (not installed)", font = raw) };
+    let matched = families.iter().find(|f| f.eq_ignore_ascii_case(raw));
+    let shown =
+        if matched.is_some() || cadcraft_fonts::ttf::available(raw) { raw.to_string() } else { crate::tf!("{font} (not installed)", font = raw) };
     // A flat list of families. TreePicker starts a search on its first match,
     // so Enter applies that family without an extra Down keystroke.
-    use craft::ui::pickers::{TreeEntry, TreePicker};
-    let mut entries: Vec<_> = Vec::with_capacity(families.len() + usize::from(!known(raw)));
-    let current = match families.iter().find(|f| f.eq_ignore_ascii_case(raw)) {
-        Some(found) => Some((*found).to_string()),
+    let mut with_missing: Vec<TreeEntry<String>>;
+    let (current, entries): (Option<String>, &[TreeEntry<String>]) = match matched {
+        Some(found) => (Some(found.clone()), base_entries),
         None if !raw.is_empty() => {
-            entries.push(TreeEntry::new(raw.to_string(), shown.clone()));
-            Some(raw.to_string())
+            with_missing = Vec::with_capacity(base_entries.len() + 1);
+            with_missing.push(TreeEntry::new(raw.to_string(), shown.clone()));
+            with_missing.extend(base_entries.iter().cloned());
+            (Some(raw.to_string()), &with_missing)
         }
-        None => None,
+        None => (None, base_entries),
     };
-    entries.extend(families.iter().map(|f| TreeEntry::new((*f).to_string(), (*f).to_string())));
     // A searchable popup can keep its hidden text field mounted as it closes.
     // Retire that field when an answer or Escape returns the keyboard to MTEXT.
     let generation_id = ui.scope_id().with("font_generation");
     let generation = ui.data(|d| d.get_temp::<u64>(generation_id)).unwrap_or_default();
-    let list = TreePicker::new(crate::tl!("Font"), Bind::given(current), &entries).id_salt(("font", generation)).placeholder(shown).show(ui);
+    let list = TreePicker::new(crate::tl!("Font"), Bind::given(current), entries).id_salt(("font", generation)).placeholder(shown).show(ui);
     let chosen = list.events.committed().cloned().flatten();
     if chosen.is_some() || (!crate::keys::recording(ui.ctx()) && !craft::ui::runtime::keys::escape_places(ui.ctx()).is_empty()) {
         let pass = ui.ctx().cumulative_pass_nr();

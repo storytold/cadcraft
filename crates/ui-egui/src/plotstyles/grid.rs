@@ -476,6 +476,12 @@ pub(super) fn show(
                 resize_handle(ui, rect, i, widths[i], &mut columns, fitted[i]);
             }
         });
+        let linetype_entries: Vec<Entry<Option<String>>> = std::iter::once(Entry::new(None, crate::tl!("Default")))
+            .chain(linetypes.iter().map(|n| Entry::new(Some(n.clone()), n.clone())))
+            .collect();
+        let lineweight_entries: Vec<Entry<Option<u16>>> = std::iter::once(Entry::new(None, crate::tl!("Default")))
+            .chain(LINEWEIGHTS.iter().map(|mm| Entry::new(Some((mm * 100.0).round() as u16), format!("{mm:.2} mm"))))
+            .collect();
         egui::ScrollArea::vertical().id_salt("pstyle_rows_vertical").max_height(height - 30.0).auto_shrink([false, false]).show(ui, |ui| {
             for st in &rows {
                 // A field keeps a draft between passes. Scope it to the drawing and source of
@@ -572,10 +578,7 @@ pub(super) fn show(
                         cell(ui, widths[4], |ui| {
                             let current =
                                 st.linetype.as_ref().map(|value| linetypes.iter().find(|n| n.eq_ignore_ascii_case(value)).unwrap_or(value).clone());
-                            let entries = std::iter::once(Entry::new(None, crate::tl!("Default")))
-                                .chain(linetypes.iter().map(|n| Entry::new(Some(n.clone()), n.clone())))
-                                .collect::<Vec<_>>();
-                            let pick = crate::framework::select(label(4), Bind::given(current), &entries)
+                            let pick = crate::framework::select(label(4), Bind::given(current), &linetype_entries)
                                 .id_salt(("pstyle_lt", &st.name))
                                 .unlisted_label(st.linetype.clone().unwrap_or_else(|| crate::tl!("Default").to_owned()))
                                 .sizing(Sizing::FillWidth)
@@ -585,12 +588,9 @@ pub(super) fn show(
                             }
                         });
                         cell(ui, widths[5], |ui| {
-                            let entries = std::iter::once(Entry::new(None, crate::tl!("Default")))
-                                .chain(LINEWEIGHTS.iter().map(|mm| Entry::new(Some((mm * 100.0).round() as u16), format!("{mm:.2} mm"))))
-                                .collect::<Vec<_>>();
                             let shown =
                                 st.lineweight.map(|w| format!("{:.2} mm", f64::from(w) / 100.0)).unwrap_or_else(|| crate::tl!("Default").to_string());
-                            let pick = crate::framework::select(label(5), Bind::given(st.lineweight), &entries)
+                            let pick = crate::framework::select(label(5), Bind::given(st.lineweight), &lineweight_entries)
                                 .id_salt(("pstyle_lw", &st.name))
                                 .unlisted_label(shown)
                                 .sizing(Sizing::FillWidth)

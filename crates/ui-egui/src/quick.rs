@@ -317,7 +317,9 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
         st.at = Some(p);
     }
     let Some(at) = st.at else { return };
-    let Ok(d) = app.session.doc() else { return };
+    let Ok(doc_state) = app.session.state() else { return };
+    let d = &doc_state.doc;
+    let lists = crate::palettes::drawing_choice_lists(ctx, doc_state.uid, doc_state.revision, d);
     let ents: Vec<_> = sel.iter().filter_map(|h| d.entity(*h)).collect();
     let Some(first) = ents.first() else { return };
     let ty = first.kind.type_name();
@@ -336,14 +338,11 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
     let color = ents.first().map(|e| e.common.color).filter(|c| ents.iter().all(|e| e.common.color == *c));
     let layer = same(&|e| e.common.layer.clone());
     let linetype = same(&|e| e.common.linetype.clone());
-    let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
-    layers.sort_by_key(|name| crate::layers::natural_lower(name));
-    let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
     let kind = if ents.len() == 1 { Some(first.kind.clone()) } else { None };
     let ids: Vec<String> = sel.iter().map(|h| h.hex()).collect();
     // Handles repeat across drawings: the drawing (and the block the Block Editor has open in it)
     // keeps a field's unconfirmed text in its own.
-    let drawing = app.session.state().ok().map(|s| (s.uid, s.block_edit.as_ref().map(|be| be.name.clone())));
+    let drawing = Some((doc_state.uid, doc_state.block_edit.as_ref().map(|be| be.name.clone())));
     let mut set: Option<(String, Value)> = None;
     // Rotations show as the drawing measures directions (ANGBASE, ANGDIR).
     let angles = app.session.angle_settings();
@@ -366,9 +365,8 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                 }
                 ui.end_row();
                 Text::new(crate::tl!("Layer")).shade(Shade::Muted).show(ui);
-                let choices = layers.iter().cloned().map(|v| Entry::new(v.clone(), v)).collect::<Vec<_>>();
                 let (rect, _) = ui.allocate_exact_size(vec2(150.0, ui.spacing().interact_size.y), egui::Sense::hover());
-                let pick = crate::framework::select(crate::tl!("Layer"), Bind::given(layer.clone()), &choices)
+                let pick = crate::framework::select(crate::tl!("Layer"), Bind::given(layer.clone()), &lists.layers)
                     .unlisted_label(layer.clone())
                     .show_at(ui, rect);
                 if let Some(picked) = pick.events.committed() {
@@ -379,13 +377,8 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                 }
                 ui.end_row();
                 Text::new(crate::tl!("Linetype")).shade(Shade::Muted).show(ui);
-                let choices = ["ByLayer".to_string(), "ByBlock".to_string()]
-                    .into_iter()
-                    .chain(linetypes.iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())).cloned())
-                    .map(|v| Entry::new(v.clone(), v))
-                    .collect::<Vec<_>>();
                 let (rect, _) = ui.allocate_exact_size(vec2(150.0, ui.spacing().interact_size.y), egui::Sense::hover());
-                let pick = crate::framework::select(crate::tl!("Linetype"), Bind::given(linetype.clone()), &choices)
+                let pick = crate::framework::select(crate::tl!("Linetype"), Bind::given(linetype.clone()), &lists.linetypes)
                     .unlisted_label(linetype.clone())
                     .show_at(ui, rect);
                 if let Some(picked) = pick.events.committed() {
