@@ -82,6 +82,8 @@ pub struct MTextLayout {
     pub bounds: Bounds2,
     /// How far the baseline of the first line is below the top: the height of the tallest text in it.
     pub first_line_height: f64,
+    /// Length along the first baseline, excluding paragraph indents.
+    pub first_line_width: f64,
     /// The box of each column, in the order the text flows through them, measured like `bounds`
     /// but without the gutters and to each column's own height. One column: `bounds`.
     pub column_bounds: Vec<Bounds2>,
@@ -1303,6 +1305,7 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
         [Vec2::new(x0, top), Vec2::new(x0 + block_w, top), Vec2::new(x0 + block_w, top - block_h), Vec2::new(x0, top - block_h)].map(xf),
     );
     out.column_bounds = vec![out.bounds];
+    out.first_line_width = lines.first().map_or(0.0, |l| l.width);
     out.first_line_height = lines.first().map_or(h, |l| if l.max_h > 0.0 { l.max_h } else { h });
     out
 }

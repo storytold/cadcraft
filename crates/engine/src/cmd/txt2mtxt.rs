@@ -82,7 +82,7 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
         }
     }
     if o.top_down {
-        items = top_down(d, items);
+        items = top_down(d, s.anno_view(), items);
     }
     // A lone MTEXT is already what TXT2MTXT would make of it.
     if let [(_, EntityKind::MText(_), _)] = &items[..] {
@@ -90,14 +90,33 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
     }
     let Some((first, k0, _)) = items.first() else { return Ok((Vec::new(), locked)) };
     let (height, style, rotation, z) = match k0 {
-        EntityKind::Text(t) => (t.height, t.style.clone(), t.rotation, elevation(t)),
+        EntityKind::Text(t) => {
+            let rotation = if matches!(t.halign, HAlign::Aligned | HAlign::Fit) {
+                cadcraft_render::fitted_text_entity(d, t, &t.value).rotation
+            } else {
+                t.rotation
+            };
+            (t.height, t.style.clone(), rotation, elevation(t))
+        }
         EntityKind::MText(m) => (m.height, m.style.clone(), m.rotation, m.insert.z),
         _ => return Ok((Vec::new(), locked)),
     };
     let ext = items.iter().fold(Bounds2::EMPTY, |b, (.., x)| b.union(x));
     let corner = if ext.is_empty() { insertion(k0) } else { Vec2::new(ext.min.x, ext.max.y) };
     let sep = if o.wrap { " " } else { "\\P" };
-    let contents = items.iter().map(|(_, k, _)| contents(k, height)).collect::<Vec<_>>().join(sep);
+    let mut parts = Vec::with_capacity(items.len());
+    for (n, (_, k, _)) in items.iter().enumerate() {
+        let h = match k {
+            EntityKind::Text(t) => t.height,
+            EntityKind::MText(m) => m.height,
+            _ => height,
+        };
+        if differs(h, height) && h >= 1e6 && !(1e-3..=1e3).contains(&(h / height)) {
+            return Err(bad("txt2mtxt", "The combined text cannot preserve this text height."));
+        }
+        parts.push(contents(k, height, n + 1 < items.len()));
+    }
+    let contents = parts.join(sep);
     let width = if o.wrap { items.iter().map(|(_, k, _)| line_width(k)).fold(0.0, f64::max) } else { 0.0 };
     let m = MText {
         insert: corner.to3(z),
@@ -127,25 +146,36 @@ type Item = (Handle, EntityKind, Bounds2);
 
 /// The texts by where their first lines are drawn: highest first; texts beside each other read left
 /// to right. Texts turned alike are ordered along and across their own direction.
-fn top_down(d: &Drawing, items: Vec<Item>) -> Vec<Item> {
-    let mut texts: Vec<Placed> = items.into_iter().map(|item| placed(d, item)).collect();
+fn top_down(d: &Drawing, view: Option<f64>, items: Vec<Item>) -> Vec<Item> {
+    let mut texts: Vec<Placed> = items.into_iter().map(|item| placed(d, view, item)).collect();
     // The same text to compare with and the same order of level texts, however they were selected.
     if let Some(turn) = texts.iter().map(|t| t.rotation).min_by(f64::total_cmp)
         && texts.iter().all(|t| Vec2::from_angle(t.rotation).dist(Vec2::from_angle(turn)) < 1e-6)
     {
         texts.iter_mut().for_each(|t| t.start = t.start.rotate(-turn));
     } else {
-        // A text turned past the vertical is drawn below its baseline.
-        texts.iter_mut().for_each(|t| t.start.y += t.height * t.rotation.cos().min(0.0));
+        // Project both edges of the first line onto the drawing's vertical axis.
+        for t in &mut texts {
+            let (sin, cos) = t.rotation.sin_cos();
+            let (along, up) = (t.width * sin, t.height * cos);
+            t.start.y += along.min(0.0) + up.min(0.0);
+            t.height = along.abs() + up.abs();
+        }
     }
     texts.sort_by(|a, b| b.middle().total_cmp(&a.middle()).then(a.start.x.total_cmp(&b.start.x)).then(a.item.0.cmp(&b.item.0)));
-    // One text at a time: it is on the line of those before it when it is beside them all.
     let mut lines: Vec<Vec<Placed>> = Vec::new();
+    let mut row = Row::default();
     for t in texts {
-        match lines.last_mut() {
-            Some(line) if line.iter().all(|u| u.beside(&t)) => line.push(t),
-            _ => lines.push(vec![t]),
+        let (middle, bottom) = (t.middle(), t.start.y);
+        if let Some(line) = lines.last_mut()
+            && row.accepts(bottom, t.height, t.start.x)
+        {
+            line.push(t);
+        } else {
+            row.0.clear();
+            lines.push(vec![t]);
         }
+        row.add(middle, bottom);
     }
     lines.iter_mut().for_each(|line| line.sort_by(|a, b| a.start.x.total_cmp(&b.start.x)));
     lines.into_iter().flatten().map(|t| t.item).collect()
@@ -156,6 +186,7 @@ fn top_down(d: &Drawing, items: Vec<Item>) -> Vec<Item> {
 struct Placed {
     start: Vec2,
     height: f64,
+    width: f64,
     rotation: f64,
     item: Item,
 }
@@ -164,30 +195,52 @@ impl Placed {
     fn middle(&self) -> f64 {
         self.start.y + self.height / 2.0
     }
+}
 
-    /// Whether the two share half the height of the smaller one. Baselines alone do not say it:
-    /// Middle text is centred on its own letters, so tails move its baseline, and a font CADCraft
-    /// lacks puts it elsewhere than the program that wrote the file.
-    fn beside(&self, other: &Placed) -> bool {
-        let shared = (self.start.y + self.height).min(other.start.y + other.height) - self.start.y.max(other.start.y);
-        shared >= self.height.min(other.height) / 2.0
+/// Midpoints in descending order, each with the highest bottom seen so far.
+/// Two bands overlap by half the shorter one's height if either midpoint lies
+/// inside the other band. Only earlier midpoints above the new top can fail.
+#[derive(Default)]
+struct Row(Vec<(f64, f64)>);
+
+impl Row {
+    fn accepts(&self, bottom: f64, height: f64, x: f64) -> bool {
+        let tolerance = 16.0 * f64::EPSILON * x.abs().max(bottom.abs()).max(height);
+        let count = self.0.partition_point(|(mid, _)| *mid > bottom + height + tolerance);
+        count == 0 || self.0[count - 1].1 <= bottom + height / 2.0 + tolerance
+    }
+
+    fn add(&mut self, middle: f64, bottom: f64) {
+        let highest = self.0.last().map_or(bottom, |(_, high)| high.max(bottom));
+        self.0.push((middle, highest));
     }
 }
 
-fn placed(d: &Drawing, item: Item) -> Placed {
-    let upright = d.entity(item.0).is_some_and(|e| e.common.matches_layout_orientation());
+fn placed(d: &Drawing, view: Option<f64>, item: Item) -> Placed {
+    let source = d.entity(item.0);
+    let upright = source.is_some_and(|e| e.common.matches_layout_orientation());
+    let scaled = source.and_then(|e| match d.anno_draw_in(e, view) {
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => Some(d.anno_placed(e, factor, by)),
+        _ => None,
+    });
     let drawn = |rotation: f64| if upright { 0.0 } else { rotation };
-    let (start, height, rotation) = match &item.1 {
+    let (start, height, rotation, width) = match scaled.as_ref().map_or(&item.1, |e| &e.kind) {
         // A justified TEXT starts where its alignment point puts it, whatever start point is stored.
-        EntityKind::Text(t) => super::text_justify::text_drawn(d, &Text { rotation: drawn(t.rotation), ..t.clone() }),
+        EntityKind::Text(t) => {
+            let (mut start, height, rotation, width) = super::text_justify::text_drawn(d, &Text { rotation: drawn(t.rotation), ..t.clone() });
+            if t.upside_down {
+                start += Vec2::new(0.0, -height).rotate(rotation);
+            }
+            (start, height, rotation, width)
+        }
         EntityKind::MText(m) => {
             let m = MText { rotation: drawn(m.rotation), ..m.clone() };
-            let (start, height) = super::text_justify::mtext_start(d, &m);
-            (start, height, m.rotation)
+            let (start, height, width) = super::text_justify::mtext_start(d, &m);
+            (start, height, m.rotation, width)
         }
-        _ => (Vec2::ZERO, 0.0, 0.0),
+        _ => (Vec2::ZERO, 0.0, 0.0, 0.0),
     };
-    Placed { start, height, rotation, item }
+    Placed { start, height, rotation, width, item }
 }
 
 /// The insertion point of a TEXT or MTEXT.
@@ -209,14 +262,22 @@ fn elevation(t: &Text) -> f64 {
 
 /// A text's lines as MTEXT contents of base height `base`: the TEXT's characters read literally
 /// (its width factor and oblique angle as inline codes), an MTEXT's contents as they are; either
-/// keeps its own height with an absolute `\H` code when that differs from `base`.
-fn contents(k: &EntityKind, base: f64) -> String {
+/// keeps its own height with a `\H` code when that differs from `base`.
+fn contents(k: &EntityKind, base: f64, followed: bool) -> String {
     match k {
         EntityKind::Text(t) => text_contents(t, base),
-        EntityKind::MText(m) if differs(m.height, base) => format!("{{\\H{};{}}}", m.height, m.contents),
+        EntityKind::MText(m) if differs(m.height, base) => format!("{{{}{}}}", height_code(m.height, base), m.contents),
+        EntityKind::MText(m) if followed && has_formatting(&m.contents) => format!("{{{}}}", m.contents),
         EntityKind::MText(m) => m.contents.clone(),
         _ => String::new(),
     }
+}
+
+/// Keep format switches from carrying into the next object. Plain paragraph
+/// breaks and escaped characters need no extra group.
+fn has_formatting(contents: &str) -> bool {
+    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
+    Tokens::new(contents, StackMode::Structured).any(|token| matches!(token, Token::Argument(..) | Token::Control('L' | 'l' | 'O' | 'o' | 'K' | 'k')))
 }
 
 /// Whether a line of height `h` needs its own height code in an MTEXT of height `base`.
@@ -224,10 +285,15 @@ fn differs(h: f64, base: f64) -> bool {
     h.is_finite() && h > 0.0 && (h - base).abs() > base.abs() * 1e-9
 }
 
+/// Absolute codes stop below one million. The caller checks the relative range.
+fn height_code(height: f64, base: f64) -> String {
+    if height < 1e6 { format!("\\H{height};") } else { format!("\\H{}x;", height / base) }
+}
+
 fn text_contents(t: &Text, base: f64) -> String {
     let mut codes = String::new();
     if differs(t.height, base) {
-        codes.push_str(&format!("\\H{};", t.height));
+        codes.push_str(&height_code(t.height, base));
     }
     if t.width_factor.is_finite() && t.width_factor > 0.0 && (t.width_factor - 1.0).abs() > 1e-9 {
         codes.push_str(&format!("\\W{};", t.width_factor));

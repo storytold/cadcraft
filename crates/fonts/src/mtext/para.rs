@@ -869,6 +869,9 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bo
         };
         let offset = |gap: usize| Vec2::new(col_x + shift + per_gap * gap as f64, top + base_y);
         let (gap, x) = line.items.first().map_or((0, line.width), |item| (item.gap, item.x));
+        if out.line_starts.is_empty() {
+            out.first_line_width = (line.width - x + per_gap * line.gaps.saturating_sub(gap) as f64).max(0.0);
+        }
         out.line_starts.push(xf(offset(gap) + Vec2::new(x, 0.0)));
         // Nothing is shaped for a layout of rows only.
         for item in line.items.iter().filter(|_| shape) {

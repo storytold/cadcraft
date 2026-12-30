@@ -222,6 +222,7 @@ fn texts_between_two_points_are_ordered_as_they_are_drawn() {
             }
             s.execute("txt2mtxt", &json!({"handles": hs})).unwrap();
             let got = &mtexts(&s)[0].1.contents;
+            assert!(mtexts(&s)[0].1.rotation.abs() < 1e-9);
             let (one, two) = (got.find("ONE"), got.find("TWO"));
             assert!(one.is_some() && one < two, "{halign:?} {starts:?}, reversed {reversed}: {got}");
         }
@@ -497,4 +498,156 @@ fn combining_keeps_the_top_left_of_the_topmost_mtext() {
         let [(_, m)] = &ms[..] else { panic!("one MTEXT: {ms:?}") };
         assert!(m.insert.x.abs() < 1e-9 && m.insert.y.abs() < 1e-9, "{contents}: {:?}", m.insert);
     }
+}
+
+#[test]
+fn the_drawn_band_decides_which_text_is_above() {
+    for (angle, upside, height, y) in [(0, true, 1, 0.4), (240, false, 4, 1.0)] {
+        let mut s = Session::new();
+        let lower = s.execute("text", &json!({"at":[0,0],"height":height,"rotation":angle,"text":"A"})).unwrap()["handle"].clone();
+        let upper = s.execute("text", &json!({"at":[10,y],"height":0.5,"text":"B"})).unwrap()["handle"].clone();
+        let h = cadcraft_doc::Handle::parse_hex(lower.as_str().unwrap()).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::Text(t) = &mut e.kind else { panic!("text") };
+                t.upside_down = upside;
+            })
+            .unwrap();
+        s.execute("txt2mtxt", &json!({"handles":[lower,upper]})).unwrap();
+        assert!(mtexts(&s)[0].1.contents.starts_with("B"));
+    }
+}
+
+#[test]
+fn half_height_overlap_in_a_turned_row_is_inclusive() {
+    for angle in [180.0_f64, 37.0] {
+        for (dy, first) in [(0.5, "L"), (0.50001, "R")] {
+            let mut s = Session::new();
+            let at = cadcraft_geom::Vec2::new(10.0, dy).rotate(angle.to_radians());
+            let left = s.execute("text", &json!({"at":[0,0],"height":1,"rotation":angle,"text":"L"})).unwrap();
+            let right = s.execute("text", &json!({"at":[at.x,at.y],"height":1,"rotation":angle,"text":"R"})).unwrap();
+            s.execute("txt2mtxt", &json!({"handles":[right["handle"],left["handle"]]})).unwrap();
+            assert!(mtexts(&s)[0].1.contents.starts_with(first), "{angle}: {dy}");
+        }
+    }
+}
+
+#[test]
+fn a_height_override_ends_before_the_next_source_text() {
+    for wrap in [false, true] {
+        let mut s = Session::new();
+        s.execute("style", &json!({"name":"Standard","height":1})).unwrap();
+        let a = s.execute("text", &json!({"at":[0,5],"height":1,"text":"A"})).unwrap();
+        let b = s.execute("mtext", &json!({"at":[0,3],"height":1,"text":"\\H3;B"})).unwrap();
+        let c = s.execute("text", &json!({"at":[0,0],"height":1,"text":"C"})).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(b["handle"].as_str().unwrap()).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::MText(m) = &mut e.kind else { panic!("mtext") };
+                m.height = 1e-9;
+            })
+            .unwrap();
+        s.execute("txt2mtxt", &json!({"handles":[a["handle"],b["handle"],c["handle"]],"sort":"selection","wrap":wrap})).unwrap();
+        let m = &mtexts(&s)[0].1;
+        assert!(m.contents.contains("{\\H3;B}"), "{}", m.contents);
+    }
+}
+
+#[test]
+fn annotative_rows_follow_the_active_scale_and_its_moves() {
+    for command in ["text", "mtext"] {
+        for moved in [false, true] {
+            let mut s = Session::new();
+            let d = s.doc_mut().unwrap();
+            d.header.set_str("CANNOSCALE", "4:1");
+            let scale = d.anno_scale("4:1").unwrap().clone();
+            let mut hs = Vec::new();
+            for (name, x, y) in [("A", 0, 0.0), ("B", 10, 0.4)] {
+                let v = s.execute(command, &json!({"at":[x,y],"height":1,"text":name})).unwrap();
+                let h = cadcraft_doc::Handle::parse_hex(v["handle"].as_str().unwrap()).unwrap();
+                s.doc_mut()
+                    .unwrap()
+                    .modify_entity(h, |e| {
+                        e.common.anno_scales = vec![scale.clone()];
+                        if moved && x == 0 {
+                            e.common.move_at("4:1", cadcraft_geom::Vec2::new(0.0, 1.0));
+                        }
+                    })
+                    .unwrap();
+                hs.push(v["handle"].clone());
+            }
+            s.execute("txt2mtxt", &json!({"handles":hs})).unwrap();
+            assert!(mtexts(&s)[0].1.contents.starts_with(if moved { "A" } else { "B" }), "{command}, moved {moved}");
+        }
+    }
+}
+
+#[test]
+fn a_large_style_height_survives_on_either_line() {
+    for tall_first in [true, false] {
+        let mut s = Session::new();
+        s.execute("style", &json!({"name":"TALL","height":1e6})).unwrap();
+        let a = s.execute("text", &json!({"at":[0,0],"height":500000,"text":"A"})).unwrap();
+        let b = s.execute("text", &json!({"at":[0,1],"height":1,"text":"B"})).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(b["handle"].as_str().unwrap()).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::Text(t) = &mut e.kind else { panic!("text") };
+                (t.height, t.style) = (1e-9, "TALL".into());
+            })
+            .unwrap();
+        let mut hs = [a["handle"].clone(), b["handle"].clone()];
+        if tall_first {
+            hs.reverse();
+        }
+        s.execute("txt2mtxt", &json!({"handles":hs,"sort":"selection"})).unwrap();
+        let m = &mtexts(&s)[0].1;
+        let laid = cadcraft_render::layout_mtext_entity(s.doc().unwrap(), m);
+        let heights = line_extents(&laid.strokes);
+        assert_eq!(heights.len(), 2);
+        let (tall, short) = if tall_first { (heights[0], heights[1]) } else { (heights[1], heights[0]) };
+        assert!(tall > 1.5 * short, "{}: {heights:?}", m.contents);
+    }
+}
+
+#[test]
+fn the_top_of_a_two_point_text_is_above_its_baseline() {
+    for align in [cadcraft_doc::HAlign::Fit, cadcraft_doc::HAlign::Aligned] {
+        let mut s = Session::new();
+        let lower = s.execute("text", &json!({"at":[0,0],"height":1,"text":"A"})).unwrap();
+        let upper = s.execute("text", &json!({"at":[10,0],"height":1,"text":"B"})).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(lower["handle"].as_str().unwrap()).unwrap();
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::Text(t) = &mut e.kind else { panic!("text") };
+                t.halign = align;
+                t.valign = cadcraft_doc::VAlign::Top;
+                t.align_pt = Some(cadcraft_geom::Vec3::new(1.0, 0.0, 0.0));
+            })
+            .unwrap();
+        s.execute("txt2mtxt", &json!({"handles":[lower["handle"],upper["handle"]]})).unwrap();
+        assert_eq!(mtexts(&s)[0].1.contents, "B\\PA");
+    }
+}
+
+#[test]
+fn an_unrepresentable_height_does_not_consume_the_selection() {
+    let mut s = Session::new();
+    let a = s.execute("text", &json!({"at":[0,0],"height":1,"text":"A"})).unwrap();
+    let b = s.execute("text", &json!({"at":[0,1],"height":1,"text":"B"})).unwrap();
+    let h = cadcraft_doc::Handle::parse_hex(b["handle"].as_str().unwrap()).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::Text(t) = &mut e.kind else { panic!("text") };
+            t.height = 1e6;
+        })
+        .unwrap();
+    let before = s.doc().unwrap().model.clone();
+    assert!(s.execute("txt2mtxt", &json!({"handles":[a["handle"],b["handle"]],"sort":"selection"})).is_err());
+    assert!(s.doc().unwrap().model == before);
 }
