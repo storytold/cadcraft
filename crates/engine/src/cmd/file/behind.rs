@@ -31,8 +31,8 @@ use crate::{Result, Session};
 pub const BEHIND_FROM: usize = 5_000;
 
 /// Commands that read drawing files, save, or drop a drawing: they wait for the save under way, so
-/// each finds what it would have found when saving was one step. (INSERT and MINSERT wait only once
-/// they read a file: most insert a block the drawing has.)
+/// each finds what it would have found when saving was one step. (INSERT, MINSERT and NEW wait only
+/// once they read a file: most insert a block the drawing has, or start a blank drawing.)
 const WAITS: [&str; 17] = [
     "qsave",
     "saveas",
@@ -240,7 +240,7 @@ impl Job {
     fn write(self) -> Result<Written> {
         let (bytes, notes) = super::write_bytes(&self.write, self.cmd, &self.path, &self.opts)?;
         let (lost, dwg_notes) = if drops_unknown(&self.path) {
-            (super::not_saved_as(&self.from, self.version), super::dwg_notes(&self.from))
+            (super::not_saved_as(&self.from, self.version), super::dwg_notes(&self.from, self.version))
         } else {
             (super::dxf_lost(&self.from, self.version), Vec::new())
         };
