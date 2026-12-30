@@ -278,6 +278,13 @@ mod native {
         Holder { user: user(), host: host(), instance: instance.to_string(), opened: now_secs() }
     }
 
+    /// [`me`] for the lock on `drawing`, with the time of the one there when it is this instance's:
+    /// the drawing has been open since then.
+    fn mine(drawing: &Path, instance: &str) -> Holder {
+        let there = read(&lock_path(drawing)).ok().flatten().filter(|h| h.instance == instance);
+        Holder { opened: there.map_or_else(now_secs, |h| h.opened), ..me(instance) }
+    }
+
     /// The drawing locks of one running app.
     pub struct Locks {
         /// How often held locks are touched and others' locks looked at again.
@@ -335,7 +342,7 @@ mod native {
                     let ours = match owned(path, instance) {
                         // Out of reach (the folder is offline, or can't be written to now): tried
                         // again soon.
-                        Ok(true) => touch(path).is_ok() || write(path, &me(instance)).is_ok(),
+                        Ok(true) => touch(path).is_ok() || write(path, &mine(path, instance)).is_ok(),
                         // It can't be read now, but no app takes over a lock touched this recently:
                         // left untouched it would go stale with the drawing still open here.
                         Err(_) => at.elapsed() < Duration::from_secs(STALE_SECS) && touch(path).is_ok(),
@@ -366,7 +373,7 @@ mod native {
                         self.others.insert(p, Instant::now());
                     }
                     _ => {
-                        let claimed = claim(path, &me(instance));
+                        let claimed = claim(path, &mine(path, instance));
                         self.claimed(p, claimed, instance);
                     }
                 }
@@ -540,6 +547,7 @@ mod native {
             let mut locks = Locks::with_heartbeat(Duration::ZERO);
             locks.sync(&s, "1-a");
             assert!(locks.held.contains_key(&path));
+            write(&file, &Holder { opened: 1234, ..me("1-a") }).unwrap();
             // Writing, renaming and deleting are refused while reading isn't.
             #[cfg(windows)]
             let block = {
@@ -567,6 +575,7 @@ mod native {
             allow(0o600, 0o700);
             locks.sync(&s, "1-a");
             assert!(locks.held.contains_key(&path) && locks.failed.is_empty());
+            assert_eq!(holder(&file).map(|h| h.opened), Some(1234), "the drawing has been open since then");
             let _ = std::fs::remove_dir_all(&dir);
         }
 
