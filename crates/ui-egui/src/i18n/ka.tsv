@@ -14,6 +14,117 @@
 # Keep command IDs, keywords (Top, Zero, Bottom, _tan to, nX/nXP, Multiple, PICKADD, QPMODE),
 # technology/product names and user data unchanged.
 
+	0 is any angle	0 — ნებისმიერი კუთხე
+	A multiline style with this name already exists.	მულტიხაზის სტილი ამ სახელით უკვე არსებობს.
+	A name has up to 31 characters and none of < > / \ " : ; ? * | , = `	სახელი შეიცავს არაუმეტეს 31 სიმბოლოს და არცერთს ამათგან: < > / \ " : ; ? * | , = `
+	Add a boundary to enable OK: use {pick} or {select}.	OK ღილაკის გასააქტიურებლად დაამატეთ საზღვარი: გამოიყენეთ {pick} ან {select}.
+	Always left justify	ყოველთვის მარცხნივ სწორება
+	Angle Constraints	კუთხის შეზღუდვები
+	Angle: enter 10 to 170 degrees	კუთხე: შეიყვანეთ 10-დან 170 გრადუსამდე
+	Annotation Reuse	ანოტაციის ხელახლა გამოყენება
+	Annotation Type	ანოტაციის ტიპი
+	Arrowhead	ისრის წვერი
+	Attach the image in the desktop app,	მიამაგრეთ გამოსახულება სამაგიდო აპში
+	Automatic	ავტომატური
+	Browse Layers	შრეების დათვალიერება
+	Caps	დაბოლოებები
+	Click empty space to clear the selection	ცარიელ ადგილზე დაწკაპუნებით მონიშვნის მოხსნა
+	Close and show the layers as they were	დახურვა და შრეების წინანდელი სახით ჩვენება
+	Color, element {number}	ფერი, ელემენტი {number}
+	Comma-separated lengths: positive = dash, negative = gap, zero = dot.	მძიმით გამოყოფილი სიგრძეები: დადებითი = ტირე, უარყოფითი = შუალედი, ნული = წერტილი.
+	Command line width	ბრძანების სტრიქონის სიგანე
+	Complex pattern: only its description can be edited here.	რთული ნიმუში: აქ მხოლოდ მისი აღწერის რედაქტირებაა შესაძლებელი.
+	Current linetype: {name}	ხაზის მიმდინარე ტიპი: {name}
+	Current multiline style: {style}	მულტიხაზის მიმდინარე სტილი: {style}
+	Current object scale	მიმდინარე ობიექტის მასშტაბი
+	Dash pattern	წყვეტილი ხაზის ნიმუში
+	Delete linetype	ხაზის ტიპის წაშლა
+	Dimension style's	ზომის სტილის მიხედვით
+	Display joints	შეერთებების ჩვენება
+	Edit linetype	ხაზის ტიპის რედაქტირება
+	Elements	ელემენტები
+	Every library linetype is loaded.	ბიბლიოთეკის ყველა ხაზის ტიპი ჩატვირთულია.
+	Fill	შევსება
+	Fill color	შევსების ფერი
+	From File...	ფაილიდან...
+	Global scale factor	მასშტაბის გლობალური კოეფიციენტი
+	Hold	დამაგრება
+	Hold {layer}	შრის დამაგრება: {layer}
+	How many drawing units a length on paper shows. A ratio such as 1:50 typed in either field sets both.	ნახაზის რამდენ ერთეულს აჩვენებს სიგრძე ქაღალდზე. რომელიმე ველში აკრეფილი თანაფარდობა, მაგალითად 1:50, ორივეს აყენებს.
+	How much one notch of the mouse wheel zooms.	რამდენად ცვლის მასშტაბს მაუსის ბორბლის ერთი ნაბიჯი.
+	IMAGEATTACH: no file system here to read an image from.	IMAGEATTACH: აქ არ არის ფაილური სისტემა, საიდანაც გამოსახულება წაიკითხება.
+	IMAGEATTACH: no file system here; see the command history	IMAGEATTACH: აქ ფაილური სისტემა არ არის; იხილეთ ბრძანებების ისტორია
+	Inner arcs	შიდა რკალები
+	Keep	შენარჩუნება
+	Keep this layer in view while you look at others	ამ შრის ხილულად დატოვება სხვების დათვალიერებისას
+	LISP command	LISP ბრძანება
+	Leader Line	მიმთითებლის ხაზი
+	Leave these layers on, turn the others off, and close	ამ შრეების ჩართულად დატოვება, დანარჩენების გამორთვა და დახურვა
+	Linetype, element {number}	ხაზის ტიპი, ელემენტი {number}
+	MText options	MText-ის პარამეტრები
+	Maximum	მაქსიმუმი
+	Model space	მოდელის სივრცე
+	Modify Multiline Style: {style}	მულტიხაზის სტილის შეცვლა: {style}
+	Mouse wheel zoom speed	მაუსის ბორბლით მასშტაბის ცვლის სიჩქარე
+	Multiline Style Manager	მულტიხაზის სტილების მენეჯერი
+	Multilines use this style, so only its description can change. New makes a copy to edit.	ამ სტილს მულტიხაზები იყენებს, ამიტომ მხოლოდ მისი აღწერის შეცვლაა შესაძლებელი. „ახალი“ ქმნის რედაქტირებად ასლს.
+	Name (Z–A)	სახელი (ჰ–ა)
+	New Multiline Style	მულტიხაზის ახალი სტილი
+	New linetype	ხაზის ახალი ტიპი
+	Next vertex	შემდეგი წვერო
+	No limit	ულიმიტო
+	No matching layers	შესაბამისი შრეები არ არის
+	No pattern preview available.	ნიმუშის წინასწარი ნახვა მიუწვდომელია.
+	Not in this drawing	ამ ნახაზში არ არის
+	Number of Points	წერტილების რაოდენობა
+	Object Frames	ობიექტების ჩარჩოები
+	Objects: {n}	ობიექტები: {n}
+	Offset, element {number}	წანაცვლება, ელემენტი {number}
+	Offset: enter a valid number	წანაცვლება: შეიყვანეთ სწორი რიცხვი
+	Only layers with objects	მხოლოდ ობიექტებიანი შრეები
+	Only unused linetypes can be deleted.	მხოლოდ გამოუყენებელი ხაზის ტიპების წაშლაა შესაძლებელი.
+	Outer arc	გარე რკალი
+	Part of a name, or a pattern such as A-*	სახელის ნაწილი ან შაბლონი, მაგალითად A-*
+	Pattern preview (normalized)	ნიმუშის წინასწარი ნახვა (ნორმალიზებული)
+	Pick Objects	ობიექტების არჩევა
+	Previous vertex	წინა წვერო
+	Prompt for width	სიგანის მოთხოვნა
+	Remove, element {number}	ამოშლა, ელემენტი {number}
+	Rename linetype	ხაზის ტიპის სახელის შეცვლა
+	Repeat length at these scales: {length}	გამეორების სიგრძე ამ მასშტაბებით: {length}
+	Reuse Current	მიმდინარეს ხელახლა გამოყენება
+	Reuse Next	შემდეგის ხელახლა გამოყენება
+	Reverse wheel zoom direction	ბორბლით მასშტაბის ცვლის მიმართულების შებრუნება
+	SVG draws the sheet at 1:1: Fit to paper and the scale do not apply	SVG ფურცელს 1:1 მასშტაბით ხატავს: „ფურცელში ჩატევა“ და მასშტაბი არ მოქმედებს
+	Scale must be a finite positive number.	მასშტაბი სასრული დადებითი რიცხვი უნდა იყოს.
+	Scale: drawing units	მასშტაბი: ნახაზის ერთეულები
+	Scale: in on paper	მასშტაბი: დუიმი ქაღალდზე
+	Scale: mm on paper	მასშტაბი: მმ ქაღალდზე
+	Search linetypes	ხაზის ტიპების ძებნა
+	Select objects on the layers to show, then press Enter	მონიშნეთ ობიექტები საჩვენებელ შრეებზე, შემდეგ დააჭირეთ Enter-ს
+	Show every layer, also those off or frozen	ყველა შრის ჩვენება, გამორთულებისა და გაყინულებისაც
+	Show the layers of the objects you select	თქვენ მიერ მონიშნული ობიექტების შრეების ჩვენება
+	Showing {shown} of {total} layers	ნაჩვენებია შრეები: {shown} / {total}
+	Straight	სწორი
+	Text on left side	ტექსტი მარცხენა მხარეს
+	Text on right side	ტექსტი მარჯვენა მხარეს
+	The definition changed. Cancel and reopen the editor.	განსაზღვრება შეიცვალა. გააუქმეთ და ხელახლა გახსენით რედაქტორი.
+	The drawing changed. Cancel and reopen the editor.	ნახაზი შეიცვალა. გააუქმეთ და ხელახლა გახსენით რედაქტორი.
+	This multiline style was changed or removed meanwhile. Cancel and open it again.	მულტიხაზის ეს სტილი ამასობაში შეიცვალა ან წაიშალა. გააუქმეთ და ხელახლა გახსენით.
+	Turned off, the click starts a selection window and keeps what is selected.	გამორთვისას დაწკაპუნება მონიშვნის ფანჯარას იწყებს და მონიშნულს ინარჩუნებს.
+	Underline bottom line	ქვედა სტრიქონის ხაზგასმა
+	Vertex	წვერო
+	Z	Z
+	Zoom to model extents on open	გახსნისას მოდელის საზღვრებზე მორგება
+	drawing units	ნახაზის ერთეული
+	in =	დუიმი =
+	mm =	მმ =
+	no alias	ფსევდონიმი არ არის
+	or with IMAGEATTACH's JSON form and the file's `data`.	ან IMAGEATTACH-ის JSON ფორმითა და ფაილის `data`-თი.
+	{n} object(s) selected	მონიშნულია {n} ობიექტი
+	{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first.	{path}: ნახაზი ამ ფაილის სახელს ვერ შეინახავს. ჯერ სახელიდან ამოიღეთ უკუდახრილი ხაზი ან ბოლოში მდებარე ჰარი ან ბრჭყალი.
+	{sheet} (exports only this sheet)	{sheet} (ექსპორტირდება მხოლოდ ეს ფურცელი)
+	{total} match(es) in {objects} object(s)	{total} დამთხვევა {objects} ობიექტში
 	Settings	პარამეტრები
 	Alias files (PGP)	ფსევდონიმების ფაილები (PGP)
 	Raster images (PNG, JPEG, BMP, TIFF)	რასტრული გამოსახულებები (PNG, JPEG, BMP, TIFF)
