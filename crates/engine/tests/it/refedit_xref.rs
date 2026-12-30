@@ -1770,3 +1770,39 @@ fn a_block_renamed_during_an_xref_edit_leaves_the_xrefs_arrowheads() {
     });
     assert_eq!(arrow, Some(json!("PIN")));
 }
+
+/// A block save after REFCLOSE Save in one routine keeps the save's undo barrier under it: the
+/// first Undo takes the block save back, the next one stops at the xref's saved file.
+fn block_save_keeps_the_xref_barrier(tag: &str, between: &str) {
+    let (mut s, dir, _, insert) = attached(tag);
+    let file = dir.join("site.dxf");
+    let l = s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap()["handles"][0].clone();
+    s.execute("block", &json!({ "name": "Door", "base": [0, 50], "handles": [l] })).unwrap();
+    s.set_selection(vec![Handle::parse_hex(&insert).unwrap()]);
+    let routine = format!(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") {between} (command "BEDIT" "Door") (command "LINE" "0,1" "1,1" "") (command "BSAVE")"#
+    );
+    s.lisp_eval(&routine, false, false, Vec::new()).unwrap();
+    assert!(!s.lisp_running(), "{}", s.prompt_text());
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+    s.undo().unwrap();
+    assert_eq!(s.doc().unwrap().block("Door").unwrap().entities.len(), 1, "the block save is taken back");
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    assert_eq!(s.doc().unwrap().block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+#[test]
+fn a_block_save_after_refclose_save_keeps_its_barrier() {
+    block_save_keeps_the_xref_barrier("lisp-refclose-bsave", "");
+}
+
+/// The barrier's step left the routine's steps before the block save (UNDO Control One).
+#[test]
+fn a_block_save_keeps_the_barrier_that_undo_control_set_aside() {
+    block_save_keeps_the_xref_barrier(
+        "lisp-refclose-one-bsave",
+        r#"(command "UNDO" "Control" "One") (command "LINE" "0,60" "1,60" "") (command "UNDO" "Control" "All")"#,
+    );
+}

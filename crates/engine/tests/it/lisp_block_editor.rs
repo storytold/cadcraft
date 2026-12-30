@@ -2,7 +2,7 @@
 //! closes: an undo step goes only on the drawing it was taken from (#5376, #5378).
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Drawing, EntityKind};
+use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
 use serde_json::json;
 
 fn lines(d: &Drawing) -> usize {
@@ -347,4 +347,49 @@ fn a_save_with_nothing_drawn_before_it_is_the_only_step() {
     assert_eq!(steps(&s), (undo + 1, 0));
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(shown(&s), before);
+}
+
+/// A drawing with block "Door" and an associative hatch in a rectangle; returns the rectangle's
+/// and the hatch's handles.
+fn hatched() -> (Session, String, String) {
+    let mut s = host();
+    let r = s.execute("rectang", &json!({ "p1": [100, 100], "p2": [110, 110] })).unwrap()["handle"].as_str().unwrap().to_string();
+    let r2 = s.execute("hatch", &json!({ "points": [[105, 105]], "pattern": "ANSI31", "associative": true })).unwrap();
+    let h = r2["handle"].as_str().unwrap().to_string();
+    assert!(linked(&s, &h));
+    (s, r, h)
+}
+
+fn linked(s: &Session, hatch: &str) -> bool {
+    let e = s.doc().unwrap().entity(Handle::parse_hex(hatch).unwrap()).unwrap();
+    let EntityKind::Hatch(h) = &e.kind else { panic!("not a hatch") };
+    h.loops.iter().any(|l| !l.sources.is_empty())
+}
+
+/// `entdel` of a hatch's boundary, then a save in the Block Editor: the hatch lets go of it in the
+/// step before the save's.
+fn assert_unlinked_under_the_save(after_save: &str) {
+    let (mut s, boundary, hatch) = hatched();
+    let before = shown(&s);
+    s.cmdline(&format!(r#"(progn (entdel (handent "{boundary}")) (command "_.BEDIT" "Door") (command "_.LINE" "0,1" "1,1" "") {after_save})"#))
+        .unwrap();
+    assert!(!s.lisp_running());
+    if in_editor(&s) {
+        s.execute("bclose", &json!({ "save": false })).unwrap();
+    }
+    assert!(!linked(&s, &hatch), "after the routine");
+    s.execute("undo", &json!({})).unwrap();
+    assert!(!linked(&s, &hatch), "the save taken back");
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(shown(&s), before);
+}
+
+#[test]
+fn a_boundary_deleted_before_bsave_leaves_its_hatch_when_the_routine_ends_in_the_editor() {
+    assert_unlinked_under_the_save(r#"(command "_.BSAVE")"#);
+}
+
+#[test]
+fn a_boundary_deleted_before_a_save_on_bclose_leaves_its_hatch() {
+    assert_unlinked_under_the_save(r#"(command "_.BCLOSE" "_Y")"#);
 }

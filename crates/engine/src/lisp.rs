@@ -869,6 +869,20 @@ impl Session {
         self.lisp.steps = next;
     }
 
+    /// The Block Editor is about to open over the running routine's drawing, and takes a copy of
+    /// it that a save puts back: what the routine deleted with `entdel` leaves its hatches now,
+    /// as at the routine's end.
+    pub(crate) fn lisp_before_editor(&mut self) {
+        let Some(uid) = self.routine_steps() else { return };
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return };
+        let Some((base, _)) = &self.lisp.steps.base else { return };
+        // (deleted: there when the step began and gone now; ERASE has unlinked its own already)
+        let notes = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, base, |handle| base.entity(handle).is_some());
+        for note in notes {
+            self.echo(note);
+        }
+    }
+
     /// A save wrote a block into the drawing behind the Block Editor. What the routine did there
     /// before is a step under the save's, and its own steps there from before the save are gone:
     /// U or REDO of one would take the save back with it.
@@ -878,14 +892,20 @@ impl Session {
         let Some(behind) = self.lisp.steps.behind.as_mut() else { return };
         let host = &mut be.host;
         let Some(save) = host.undo.pop() else { return };
-        if let Some((doc, selection)) = behind.base.replace((host.doc.clone(), host.selection.clone()))
-            && doc != save.doc
-        {
-            // (the drawing before the save holds what the routine did there)
-            host.push_undo(crate::Snapshot { label: "AutoLISP".into(), doc, selection });
+        // As at the routine's end, a REFCLOSE Save's barrier stands in for where the routine
+        // started, so that Undo cannot go past the saved xref file.
+        let evicted = behind.barrier.take();
+        let barrier = behind.undo.drain(..).rev().chain(evicted).find(|s| crate::cmd::blocks::refedit::undo_barrier(&save.doc, &s.doc).is_some());
+        let base = behind.base.replace((host.doc.clone(), host.selection.clone()));
+        // (the drawing before the save holds what the routine did there)
+        let step = barrier.or_else(|| {
+            let (doc, selection) = base.filter(|(doc, _)| *doc != save.doc)?;
+            Some(crate::Snapshot { label: "AutoLISP".into(), doc, selection })
+        });
+        if let Some(step) = step {
+            host.push_undo(step);
         }
         host.push_undo(save);
-        behind.undo.clear();
         behind.redo.clear();
     }
 
