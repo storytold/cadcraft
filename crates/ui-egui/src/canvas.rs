@@ -24,6 +24,7 @@ mod hover_details;
 mod list;
 mod pick;
 mod press;
+mod scroll;
 mod viewport;
 mod widgets;
 
@@ -42,7 +43,8 @@ pub(crate) use hover_details::path_len;
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
-use pick::{array_at, edit_text_at, finger_scroll_points, hatch_at, image_at, wheel_zoom_points};
+use pick::{array_at, edit_text_at, hatch_at, image_at, wheel_zoom_points};
+pub(crate) use scroll::note_scroll;
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -183,12 +185,8 @@ pub struct CanvasState {
     /// drawn (object snaps, tracking and ortho move the rubber band, not the crosshair).
     pub grid: Option<Vec2>,
     pan_last: Option<Pos2>,
-    /// True when the latest scroll pans: fingers on a trackpad or a touch mouse, unless Options
-    /// make them zoom and ⇧ is not held. A mouse wheel clears it and zooms.
-    scroll_pans: bool,
-    /// The modifiers held during the latest scroll. A finger scroll keeps the ones it met until
-    /// the next one starts, so letting go of a key does not change what the fingers do.
-    scroll_mods: egui::Modifiers,
+    /// What this frame's scroll does, and what it takes over from the frames before.
+    scroll: scroll::Scroll,
     /// Hot grips (object, grip index): the ones Shift+clicked while idle, then the ones the
     /// running GRIP edit works on (the engine's grip modes take them from there).
     pub hot_grips: Vec<(Handle, usize)>,
@@ -400,7 +398,6 @@ pub struct SnapCycle {
 #[derive(Clone, Copy)]
 struct PointerInput {
     hover_pos: Option<Pos2>,
-    scroll: egui::Vec2,
     mods: egui::Modifiers,
     middle_down: bool,
     pressed_primary: bool,
@@ -415,26 +412,6 @@ struct Navigation<'a> {
     response: &'a egui::Response,
     xf: Xf,
     pointer: PointerInput,
-}
-
-/// Note what drives a scroll and the modifiers held during it. Called once a frame, also while the
-/// drawing is not shown: a scroll that starts then still lets go of the last one's modifiers.
-pub(crate) fn note_scroll(app: &mut CadApp, ctx: &egui::Context) {
-    ctx.input(|i| {
-        for event in &i.raw.events {
-            // Only macOS names the source. A wheel there may scroll by points too, when its
-            // driver smooths it, so the unit does not tell it from a trackpad (#4220).
-            if let egui::Event::MouseWheel { source, phase, modifiers, .. } = event {
-                use egui::MouseWheelSource as S;
-                match source {
-                    S::Momentum => {}
-                    S::Trackpad if *phase != egui::TouchPhase::Start => app.canvas.scroll_mods |= *modifiers,
-                    _ => app.canvas.scroll_mods = *modifiers,
-                }
-                app.canvas.scroll_pans = matches!(source, S::Trackpad | S::Momentum) && (!app.options.trackpad_zooms || app.canvas.scroll_mods.shift);
-            }
-        }
-    });
 }
 
 fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) -> Option<(bool, bool)> {
@@ -511,41 +488,34 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
 fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>, inside: bool) {
     let p = nav.pointer;
     let opts = ui.ctx().options(|o| o.input_options);
-    // A ⌘ or Ctrl scroll zooms here, like a pinch: egui decides how long the key holds after it is
-    // let go. The same scroll must not zoom or pan again below.
-    let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
-    let pinched = (pinch - 1.0).abs() > 1e-4;
-    // egui turns a ⇧ scroll sideways; where ⇧ is what makes the fingers pan, they pan both ways.
-    let pan = match app.options.trackpad_zooms {
-        true if pinched => egui::Vec2::ZERO,
-        true => ui.input(|i| finger_scroll_points(&i.raw.events, &opts)),
-        false => p.scroll,
-    };
+    let (pan, scrolled) = app.canvas.scroll.take();
+    let mut panned = Vec2::default();
     if inside
-        && app.canvas.scroll_pans
         && pan != egui::Vec2::ZERO
         && let Ok(st) = app.session.state_mut()
     {
+        panned = nav.xf.screen_delta_to_world(pan);
         let view = st.view();
-        st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(pan), height: view.height, twist: view.twist });
+        st.set_view_quiet(cadcraft_engine::View { center: view.center - panned, height: view.height, twist: view.twist });
     }
-    let wheel = ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, nav.rect.height()));
+    // The point under the pointer once the view has panned: a zoom in the same frame holds it there.
+    let under = p.hover_pos.map(|at| nav.xf.to_world(at) - panned);
+    let wheel = wheel_zoom_points(&scrolled, &opts, nav.rect.height());
     if inside
-        && !app.canvas.scroll_pans
-        && !pinched
         && wheel != 0.0
-        && let Some(at) = p.hover_pos
+        && let Some(about) = under
     {
         let factor = app.session.wheel_zoom_factor(f64::from(wheel));
-        let about = nav.xf.to_world(at);
         let _ = app.session.zoom_about(factor, about);
         app.canvas.zoomed_at = Some(ui.input(|i| i.time));
     }
+    // A pinch, or a ⌘ or Ctrl scroll: egui decides how long the key holds after it is let go.
+    let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
     if inside
-        && pinched
-        && let Some(at) = p.hover_pos
+        && (pinch - 1.0).abs() > 1e-4
+        && let Some(about) = under
     {
-        let _ = app.session.zoom_about(f64::from(pinch), nav.xf.to_world(at));
+        let _ = app.session.zoom_about(f64::from(pinch), about);
         app.canvas.zoomed_at = Some(ui.input(|i| i.time));
     }
 }
@@ -1414,7 +1384,6 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // ---------- input ----------
     let pointer = ui.input(|i| PointerInput {
         hover_pos: i.pointer.hover_pos(),
-        scroll: i.smooth_scroll_delta,
         mods: i.modifiers,
         middle_down: i.pointer.middle_down(),
         pressed_primary: i.pointer.primary_clicked(),

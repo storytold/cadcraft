@@ -832,7 +832,7 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
         if ui.checkbox(&mut zooms, crate::tl!("Scrolling on a trackpad or touch mouse zooms")).changed() {
             changes.insert("trackpadZooms".into(), json!(zooms));
         }
-        hint(ui, crate::tl!("Turned off, it pans the drawing. Turned on, hold Shift to pan. A mouse wheel always zooms."));
+        hint(ui, crate::tl!("Turned off, it pans the drawing. Turned on, hold Shift to pan. It does not change how turning a mouse wheel zooms."));
     }
     // The web build is always the latest: there is nothing to check for there.
     if !cfg!(target_arch = "wasm32") {

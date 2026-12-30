@@ -40,21 +40,6 @@ pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOption
     if points.is_finite() { points } else { 0.0 }
 }
 
-/// This frame's finger scroll in both directions, whatever ⇧ makes of it in egui. Scrolls with the
-/// zoom modifier are egui's to zoom with, also when their two directions cancel out.
-pub(super) fn finger_scroll_points(events: &[egui::Event], opts: &egui::InputOptions) -> egui::Vec2 {
-    let points: egui::Vec2 = events
-        .iter()
-        .filter_map(|e| match e {
-            egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers, .. } if !modifiers.matches_any(opts.zoom_modifier) => {
-                Some(*delta)
-            }
-            _ => None,
-        })
-        .fold(egui::Vec2::ZERO, |sum, delta| sum + delta);
-    if points.is_finite() { points } else { egui::Vec2::ZERO }
-}
-
 /// The model space tiles on screen (none without tiling): each tile's rectangle in `full`.
 /// Start TEXTEDIT on the text, mtext, attribute definition, dimension or multileader text at `p`
 /// (the objects its shortcut menu offers Edit Text for, multileaders, #1081, and dimensions, #842);
