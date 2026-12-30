@@ -271,6 +271,8 @@ pub struct Services {
     pub pick_save: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// Pick a PDF for PDFIMPORT, listing PDF files first. Where `None`, `pick_open` is used.
     pub pick_pdf: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Pick a DXF for DXFIN, listing DXF files. Where `None`, `pick_open` is used.
+    pub pick_dxf: Option<Box<dyn Fn() -> Option<String>>>,
     /// Where set, the file dialogs are shown with this instead of calling `pick_open` /
     /// `pick_save` / `pick_lisp` (which must still be set, to say which dialogs there are), and
     /// the answer is acted on in a later frame ([`CadApp::pick_then`]). macOS needs it: a panel run modally
@@ -308,6 +310,7 @@ pub type AtExitFn = Box<dyn FnOnce()>;
 pub enum Pick {
     Open,
     Pdf,
+    Dxf,
     Save(String),
     PlotStyleOpen,
     PlotStyleSave(String),
@@ -673,19 +676,26 @@ impl CadApp {
         self.pick_for(pick, false, Box::new(then))
     }
 
-    /// Show the dialog `pick` for `then`, bound to the active drawing when `bound`.
-    fn pick_for(&mut self, pick: Pick, bound: bool, then: PickDone) -> Option<Result<Value, String>> {
-        let available = match pick {
+    /// Whether the host has a dialog for `pick`: its own, or for the kinds that have a stand-in
+    /// (PDF and DXF), the open dialog. Asked by the picker routing and by the commands that choose
+    /// between a dialog and the command line, so both agree.
+    pub(crate) fn pick_available(&self, pick: &Pick) -> bool {
+        match pick {
             Pick::Open => self.services.pick_open.is_some(),
             Pick::PlotStyleOpen => self.services.pick_plot_style_open.is_some(),
             Pick::PlotStyleSave(_) => self.services.pick_plot_style_save.is_some(),
             Pick::Pdf => self.services.pick_pdf.is_some() || self.services.pick_open.is_some(),
+            Pick::Dxf => self.services.pick_dxf.is_some() || self.services.pick_open.is_some(),
             Pick::Save(_) => self.services.pick_save.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
             Pick::Pgp(_) => self.services.pick_pgp.is_some(),
             Pick::Image => self.services.pick_image.is_some(),
-        };
-        if !available {
+        }
+    }
+
+    /// Show the dialog `pick` for `then`, bound to the active drawing when `bound`.
+    fn pick_for(&mut self, pick: Pick, bound: bool, then: PickDone) -> Option<Result<Value, String>> {
+        if !self.pick_available(&pick) {
             return None;
         }
         if self.pending_pick.is_some() {
@@ -716,6 +726,7 @@ impl CadApp {
             Pick::PlotStyleOpen => self.services.pick_plot_style_open.as_ref().and_then(|f| f()),
             Pick::PlotStyleSave(name) => self.services.pick_plot_style_save.as_ref().and_then(|f| f(name)),
             Pick::Pdf => self.services.pick_pdf.as_ref().or(self.services.pick_open.as_ref()).and_then(|f| f()),
+            Pick::Dxf => self.services.pick_dxf.as_ref().or(self.services.pick_open.as_ref()).and_then(|f| f()),
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
             Pick::Pgp(dir) => self.services.pick_pgp.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),
@@ -829,7 +840,7 @@ impl CadApp {
             _ => error.to_string(),
         });
         self.sync_bars();
-        if self.ui.start_tab && r.is_ok() && cadcraft_engine::cmd::find_command(id).is_some_and(|c| matches!(c.id, "open" | "recover")) {
+        if self.ui.start_tab && r.is_ok() && cadcraft_engine::cmd::find_command(id).is_some_and(|c| matches!(c.id, "open" | "recover" | "dxfin")) {
             // Control opens do not go through the file picker or its completion handler.
             self.ui.start_tab = false;
         }
@@ -1206,6 +1217,30 @@ impl CadApp {
             let r = match path.to_str() {
                 Some(text) => self.run("open", json!({ "path": text })),
                 None => Err(format!("open: {}: the path is not valid Unicode", path.display())),
+            };
+            self.opened(r);
+        }
+    }
+
+    /// Open the DXF at `path` as a drawing, for DXFIN's dialog: read on a worker thread, which
+    /// refuses what is not a DXF from the bytes it decodes ([`opening::Opening::start_dxf`]). It
+    /// never goes through [`Self::open_path`], which sends a `.lsp` file to the LISP loader: a LISP
+    /// file is refused here, before anything is read, and nothing is loaded.
+    pub fn open_dxf_path(&mut self, path: &Path) {
+        if is_lisp_file(path) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            self.open_failed(format!("DXFIN: {name} is a LISP file, not a DXF; APPLOAD loads it"));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.opening.start_dxf(path);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let r = match path.to_str() {
+                Some(text) => self.run("dxfin", json!({ "path": text })),
+                None => Err(format!("dxfin: {}: the path is not valid Unicode", path.display())),
             };
             self.opened(r);
         }
@@ -1950,6 +1985,11 @@ fn open_arg(rest: &str) -> Option<String> {
     };
     (!path.trim().is_empty()).then_some(path)
 }
+
+/// A test's own folder, unique to it and removed when it ends (the integration tests' helper).
+#[cfg(test)]
+#[path = "../tests/support/temp_dir.rs"]
+mod temp_dir;
 
 #[cfg(test)]
 mod tests {

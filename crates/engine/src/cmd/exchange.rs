@@ -1,5 +1,6 @@
 //! Moving drawings in and out: EXPORT (DXF, DWG, SVG, PNG, JPEG or PDF), IMPORT (the objects of another
-//! DXF/DWG file or a PDF page), PREVIEW (a picture of the plot) and PUBLISH (plot several sheets at once).
+//! DXF/DWG file or a PDF page), DXFOUT and DXFIN (AutoCAD's names for writing a DXF and opening one as a
+//! drawing), PREVIEW (a picture of the plot) and PUBLISH (plot several sheets at once).
 //! ATTACH, SHARE and 3DORBIT are registered so the tool bar and command line say they are not
 //! available yet.
 //!
@@ -19,11 +20,12 @@ use cadcraft_render::paper::{self, Sheet};
 use cadcraft_render::raster::{RasterOptions, View};
 use serde_json::{Value, json};
 
+use super::blocks::wblock::{exists, replace_answer, replace_prompt};
 use super::file::{ImageBackground, ImageOptions};
 use super::file::{base64_decode, base64_encode, io};
-use super::{CommandSpec, bad, point_value, str_param};
+use super::{CommandSpec, always, bad, point_value, str_param};
 
-use crate::{EngineError, Result, Session};
+use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Formats EXPORT writes (the io layer picks the writer from the extension).
 pub const EXPORT_FORMATS: &[&str] = &["dxf", "dwg", "svg", "png", "jpg", "jpeg", "pdf"];
@@ -48,6 +50,15 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["exp"])
             .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|jpg|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white), trueSize?: false (SVG only; width and height in mm at the drawing's own size, no margin, only layers that plot, for laser cutters and other CAM; the units come from INSUNITS, and a unitless drawing counts as mm)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
+        CommandSpec::new("dxfin", "DXF In", run_dxfin)
+            .params("{path | data: base64, name?} (a DXF) → as OPEN: a new drawing, the current one stays (IMPORT and INSERT bring objects into it; in a routine or script use -INSERT or import); typed: the file name")
+            .enabled(always)
+            .noundo()
+            .interactive(|_| Ok(Box::new(DxfFileM { out: false, replace: None }))),
+        CommandSpec::new("dxfout", "DXF Out", run_dxfout)
+            .params("{path? (else returns base64 `data`; `.dxf` is added when it ends otherwise), version?: 2000|2004|2007|2010|2013|2018 (default: the drawing's own), binary?: false, replace?: true (false: refuse, and write nothing, when a file is already at the path)} → {format: \"dxf\", bytes, version?, path? | data}; always DXF; a path that names a folder or is empty is refused; typed: the file name (default: the drawing's, as .dxf)")
+            .noundo()
+            .interactive(|_| Ok(Box::new(DxfFileM { out: true, replace: None }))),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
             .alias(&["pre"])
@@ -83,17 +94,29 @@ fn extension(path: &str) -> String {
     std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
-/// Write `bytes` to `path` through a temporary file, so a failed write keeps the old file.
-fn write_file(cmd: &str, path: &str, bytes: &[u8]) -> Result<()> {
+/// Write `bytes` to `path` through a temporary file, so a failed write keeps the old file. With
+/// `replace` false the file must not be there when it is published: a file already at `path` is
+/// refused and left as it is.
+fn write_file(cmd: &str, path: &str, bytes: &[u8], replace: bool) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         // Exclusively create a fresh temporary file and rename it into place so a planted
         // `<path>.cadcraft-tmp` symlink cannot redirect the export write (CWE-59).
         crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
-        crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))
+        let dest = std::path::Path::new(path);
+        if replace {
+            crate::atomic_write::write_atomic_making_folders(dest, bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))
+        } else {
+            crate::atomic_write::write_atomic_new_making_folders(dest, bytes).map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => bad(cmd, format!("{path} already exists, so it was not replaced; give it another name")),
+                _ => bad(cmd, format!("{path}: {e}")),
+            })
+        }
     }
     #[cfg(target_arch = "wasm32")]
     {
+        // A browser download has no file already there to check.
+        let _ = replace;
         deliver_file(cmd, path, bytes, super::file::deliver())
     }
 }
@@ -116,9 +139,23 @@ pub(super) fn deliver_file(cmd: &str, path: &str, bytes: &[u8], hook: Option<sup
 
 // ---------- EXPORT ----------
 
+/// The optional `path`: absent or null is none; anything else must be a string, so a mistyped one
+/// is refused instead of the file coming back as base64 with nothing written.
+fn path_param<'a>(cmd: &str, p: &'a Value) -> Result<Option<&'a str>> {
+    match p.get("path") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_str().map(Some).ok_or_else(|| bad(cmd, format!("`path` must be a string, got {v}"))),
+    }
+}
+
 fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
+    export_to(s, p, true)
+}
+
+/// EXPORT's work, writing over a file at the path only when `replace` (see [`write_file`]).
+fn export_to(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
     let hooks = io().ok_or_else(|| bad("export", "file formats are not available in this build"))?;
-    let path = str_param(p, "path");
+    let path = path_param("export", p)?;
     let format = match str_param(p, "format") {
         Some(f) => f.trim().trim_start_matches('.').to_ascii_lowercase(),
         None => path.map(extension).unwrap_or_default(),
@@ -184,7 +221,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     let folder = path.and_then(super::file::new_folder);
     let mut r = match path {
         Some(path) => {
-            write_file("export", path, &bytes)?;
+            write_file("export", path, &bytes, replace)?;
             json!({ "path": path, "format": format, "bytes": bytes.len(), "message": format!("Exported to {path}") })
         }
         None => json!({ "data": base64_encode(&bytes), "format": format, "bytes": bytes.len() }),
@@ -196,6 +233,143 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     super::file::report_loss(s, &mut r, d, &file, opts.version);
     super::file::report_notes(s, &mut r, notes);
     Ok(r)
+}
+
+// ---------- DXFOUT, DXFIN ----------
+
+/// DXFOUT: the drawing as DXF. A name without the .dxf extension gets it, as AutoCAD adds it, so
+/// a DXF is never written under another format's name (EXPORT picks the format from the name).
+/// `replace` (default true) false refuses a file already at the name, as typed DXFOUT does for a
+/// new name.
+fn run_dxfout(s: &mut Session, p: &Value) -> Result<Value> {
+    let replace = match p.get("replace").filter(|v| !v.is_null()) {
+        None => true,
+        Some(v) => v.as_bool().ok_or_else(|| bad("dxfout", "`replace` must be true or false"))?,
+    };
+    let path = path_param("dxfout", p)?.map(|name| dxf_destination("dxfout", name)).transpose()?;
+    write_dxf(s, p, path.as_deref(), replace)
+}
+
+/// The file DXFOUT writes for `name`: as named when it ends in .dxf, else with .dxf added. Called
+/// once per name, so the file checked for and the file written are the same. A name that names no
+/// file is refused: an empty one, or a folder (`plans/`), which would otherwise become a hidden
+/// `.dxf` in that folder.
+fn dxf_destination(cmd: &str, name: &str) -> Result<String> {
+    if name.trim().is_empty() || name.ends_with(['/', '\\']) {
+        return Err(bad(cmd, "the file name is empty or names a folder; give the name of the file, such as plan.dxf"));
+    }
+    if name.to_ascii_lowercase().ends_with(".dxf") { Ok(name.to_string()) } else { Ok(format!("{name}.dxf")) }
+}
+
+/// Write the drawing as DXF to `path`, a file name [`dxf_destination`] gave (`None`: the bytes come
+/// back as `data`), with the version and binary options of `p`.
+fn write_dxf(s: &mut Session, p: &Value, path: Option<&str>, replace: bool) -> Result<Value> {
+    let mut params = p.as_object().cloned().unwrap_or_default();
+    params.insert("format".into(), json!("dxf"));
+    params.remove("path");
+    if let Some(path) = path {
+        params.insert("path".into(), json!(path));
+    }
+    export_to(s, &Value::Object(params), replace)
+}
+
+/// DXFIN: opens a DXF as a drawing, as OPEN does, leaving the current drawing as it is. Bringing
+/// objects into the current drawing is IMPORT's and INSERT's job.
+fn run_dxfin(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("at").is_some() || p.get("scale").is_some() {
+        return Err(bad("dxfin", "DXFIN opens the DXF as a drawing and takes no `at` or `scale`; IMPORT does"));
+    }
+    path_param("dxfin", p)?;
+    super::file::open_dxf(s, p)
+}
+
+/// DXFOUT's default file: the drawing's, with a .dxf extension.
+fn dxf_file_name(s: &Session) -> String {
+    let Ok(st) = s.state() else { return "Drawing1.dxf".into() };
+    let base = st.path.clone().unwrap_or_else(|| st.title.clone());
+    std::path::Path::new(&base).with_extension("dxf").to_string_lossy().into_owned()
+}
+
+/// DXFIN and DXFOUT typed at the command line, or in a script or LISP routine: the file name,
+/// then the import or the export, as AutoCAD asks with FILEDIA 0. The desktop app asks with a file
+/// dialog instead while FILEDIA is 1.
+struct DxfFileM {
+    out: bool,
+    /// DXFOUT's file that is already there, while it asks whether to replace it.
+    replace: Option<String>,
+}
+
+impl Interactive for DxfFileM {
+    fn name(&self) -> &'static str {
+        if self.out { "DXFOUT" } else { "DXFIN" }
+    }
+    fn prompt(&self, s: &Session) -> Prompt {
+        if let Some(path) = &self.replace {
+            replace_prompt(path)
+        } else if self.out {
+            Prompt::new("Enter file name", Accept::TEXT).default(dxf_file_name(s)).rest_of_line()
+        } else {
+            Prompt::new("Enter name of file to import", Accept::TEXT).rest_of_line()
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        // The name is normalised once, here: the file checked for replacement is the file written,
+        // and a confirmed replacement writes the file that was asked about.
+        if let Some(path) = self.replace.clone() {
+            return match replace_answer(s, &i) {
+                Some(true) => {
+                    let r = write_dxf(s, &json!({}), Some(path.as_str()), true);
+                    finish_file_command(s, r)
+                }
+                Some(false) => Ok(Step::Done),
+                None => Ok(Step::Continue),
+            };
+        }
+        // A path typed with quotes, as AutoCAD takes one with spaces, is the path inside them.
+        let typed = match &i {
+            Input::Text(t) => t.trim().trim_matches('"').trim().to_string(),
+            Input::Enter => String::new(),
+            _ => return Ok(Step::Continue),
+        };
+        let r = match (self.out, typed.is_empty()) {
+            (true, _) => match dxf_destination("dxfout", &if typed.is_empty() { dxf_file_name(s) } else { typed }) {
+                // A file already there is asked about; a new one is written only if it is still new
+                // when it is published.
+                Ok(path) if exists(&path) => {
+                    self.replace = Some(path);
+                    return Ok(Step::Continue);
+                }
+                Ok(path) => write_dxf(s, &json!({}), Some(path.as_str()), false),
+                Err(e) => Err(e),
+            },
+            (false, true) => return Ok(Step::Cancel),
+            (false, false) => run_dxfin(s, &json!({ "path": typed })),
+        };
+        finish_file_command(s, r)
+    }
+}
+
+/// The end of DXFIN or DXFOUT's file answer: the message of what was done, or why it was not. A
+/// failure ends the command too, as the answer was taken: otherwise the next script or LISP input
+/// would be read as another file name. An internal error still goes up.
+fn finish_file_command(s: &mut Session, r: Result<Value>) -> Result<Step> {
+    match r {
+        Ok(r) => {
+            echo_message(s, &r);
+            Ok(Step::Done)
+        }
+        Err(e @ EngineError::Internal(..)) => Err(e),
+        Err(e) => {
+            s.echo(e.to_string());
+            Ok(Step::Done)
+        }
+    }
+}
+
+fn echo_message(s: &mut Session, result: &Value) {
+    if let Some(m) = result["message"].as_str() {
+        s.echo(m);
+    }
 }
 
 // ---------- IMPORT ----------
@@ -237,7 +411,7 @@ pub(super) fn open_pdf(bytes: &[u8]) -> Option<std::result::Result<Drawing, Stri
 
 /// Read an import source from a path or base64 data.
 fn source_file(cmd: &str, p: &Value, default_name: &str) -> Result<(Vec<u8>, String)> {
-    if let Some(path) = str_param(p, "path") {
+    if let Some(path) = path_param(cmd, p)? {
         return Ok((read_file(path)?, path.to_string()));
     }
     let data = str_param(p, "data").ok_or_else(|| bad(cmd, "`path` or `data` (base64) is required"))?;

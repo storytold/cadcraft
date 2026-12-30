@@ -315,7 +315,7 @@ fn output_path(typed: &str) -> String {
 }
 
 /// Whether a file is there to replace; the web has no file system.
-fn exists(path: &str) -> bool {
+pub(in crate::cmd) fn exists(path: &str) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         // Outside the automation roots the answer would say whether a file is there; the write
@@ -326,6 +326,24 @@ fn exists(path: &str) -> bool {
     {
         let _ = path;
         false
+    }
+}
+
+/// "… already exists, do you want to replace it? [Yes/No] <N>".
+pub(in crate::cmd) fn replace_prompt(path: &str) -> Prompt {
+    Prompt::new(format!("{path} already exists, do you want to replace it?"), KW).kw(&["Yes", "No"]).default("N")
+}
+
+/// The answer to [`replace_prompt`]: `Some(true)` for Yes, `Some(false)` for No, the default,
+/// and `None`, after saying so, for anything else, which is asked again.
+pub(in crate::cmd) fn replace_answer(s: &mut Session, i: &Input) -> Option<bool> {
+    match i {
+        Input::Keyword(k) if k == "Yes" => Some(true),
+        Input::Keyword(_) | Input::Enter => Some(false),
+        _ => {
+            s.echo("Invalid option keyword.");
+            None
+        }
     }
 }
 
@@ -373,7 +391,7 @@ impl Interactive for DashWblockM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.ask {
             Ask::File => Prompt::new("Enter name of output file", Accept::TEXT),
-            Ask::Replace => Prompt::new(format!("{} already exists, do you want to replace it?", self.path), KW).kw(&["Yes", "No"]).default("N"),
+            Ask::Replace => replace_prompt(&self.path),
             Ask::Precision => Prompt::new("Enter decimal places of accuracy (0 to 16)", Accept::NUMBER).kw(&["Binary", "Preview"]).default("16"),
             Ask::Block => Prompt::new("Enter name of existing block", Accept::TEXT).kw(&[SAME_NAME, WHOLE]).default("define new drawing"),
             Ask::Base => Prompt::new("Specify insertion base point", Accept::POINT).kw(&["mOde"]),
@@ -394,17 +412,13 @@ impl Interactive for DashWblockM {
                 }
                 Ok(Step::Continue)
             }
-            Ask::Replace => match &i {
-                // Yes goes on; No, the default, ends the command; anything else is asked again.
-                Input::Keyword(k) if k == "Yes" => {
+            Ask::Replace => match replace_answer(s, &i) {
+                Some(true) => {
                     self.ask = self.after_file(s);
                     Ok(Step::Continue)
                 }
-                Input::Keyword(_) | Input::Enter => Ok(Step::Done),
-                _ => {
-                    s.echo("Invalid option keyword.");
-                    Ok(Step::Continue)
-                }
+                Some(false) => Ok(Step::Done),
+                None => Ok(Step::Continue),
             },
             Ask::Precision => {
                 match &i {

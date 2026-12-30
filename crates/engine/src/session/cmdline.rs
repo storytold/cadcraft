@@ -79,7 +79,10 @@ impl Session {
                     }
                     return Ok(());
                 }
-            } else if script && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty()) {
+            } else if self
+                .current_prompt()
+                .is_some_and(|p| (script || p.rest_of_line) && p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty())
+            {
                 return self.typed(rest);
             }
             first = false;
@@ -108,7 +111,7 @@ impl Session {
     /// plotted or exported file comes back as base64 `data`, which a person can't use: the
     /// history leaves it out and says how to get a download instead (#134).
     fn echo_result(&mut self, id: &str, mut r: Value) {
-        let file = self.no_file_system && matches!(id, "plot" | "-plot" | "exportpdf" | "publish" | "pdfbook" | "export");
+        let file = self.no_file_system && matches!(id, "plot" | "-plot" | "exportpdf" | "publish" | "pdfbook" | "export" | "dxfout");
         let hidden = file && leave_out_data(&mut r);
         self.echo(r.to_string());
         if hidden {
