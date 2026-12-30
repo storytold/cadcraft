@@ -84,6 +84,8 @@ spooler of craft-libs:
   a borderless one). A sheet sized with `width`/`height` takes the printer's paper of that size,
   in model space too. A sheet the printer has no paper of its size for is refused, even when a
   paper of the printer has the sheet's paper name.
+- The system's default printer is marked in the device lists, and `plottermanager` `list` and `get`
+  give it `default: true`.
 - A CUPS queue without a PPD (a driverless queue the system made on the fly) is left out. A
   paper the printer no longer offers is refused rather than printed on its default paper; on
   Windows craft-print refuses a sheet size the driver has no paper for.

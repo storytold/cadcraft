@@ -31,6 +31,7 @@ fn printers() -> Vec<PlotterConfig> {
             DevicePaper { name: "A4".into(), width: 210.0, height: 297.0, margins: [5.0; 4] },
         ],
         system: true,
+        system_default: true,
         ..PlotterConfig::default()
     }]
 }
@@ -99,6 +100,12 @@ fn system_printers_are_devices_and_plot_prints_on_them() {
     let list = s.execute("plottermanager", &json!({ "action": "list" })).unwrap();
     let t120 = list["devices"].as_array().unwrap().iter().find(|d| d["name"] == "Office_T120").cloned().unwrap();
     assert_eq!(t120["system"], true);
+    assert_eq!(t120["default"], true);
+    // A copy of it is the user's own device, not the system's default printer.
+    s.execute("plottermanager", &json!({ "action": "new", "name": "My T120", "from": "Office_T120" })).unwrap();
+    let copy = s.execute("plottermanager", &json!({ "action": "get", "name": "My T120" })).unwrap();
+    assert_eq!((&copy["system"], &copy["default"]), (&json!(false), &json!(false)));
+    s.execute("plottermanager", &json!({ "action": "delete", "name": "My T120" })).unwrap();
     let set = s.execute("plottermanager", &json!({ "action": "set", "name": "Office_T120", "description": "x" }));
     assert!(set.unwrap_err().to_string().contains("system printer"));
     assert!(s.execute("plottermanager", &json!({ "action": "delete", "name": "Office_T120" })).is_err());

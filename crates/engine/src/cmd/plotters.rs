@@ -363,6 +363,7 @@ fn builtin(name: &str, output: PlotOutput, description: &str) -> PlotterConfig {
         default_paper,
         papers,
         system: false,
+        system_default: false,
     }
 }
 
@@ -910,6 +911,7 @@ fn summary(c: &PlotterConfig) -> Value {
         "output": c.output.as_str(),
         "builtin": is_builtin(&c.name),
         "system": c.system,
+        "default": c.system_default,
         "papers": c.papers.len(),
         "defaultPaper": c.default_paper,
     })
@@ -1030,6 +1032,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(o) = v.as_object_mut() {
                 o.insert("builtin".into(), json!(is_builtin(&c.name)));
                 o.insert("system".into(), json!(c.system));
+                o.insert("default".into(), json!(c.system_default));
             }
             Ok(v)
         }
@@ -1057,7 +1060,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
             c.name = name;
             c.description = String::new();
             // A copy of a system printer is a user device: not the spooler's.
-            c.system = false;
+            (c.system, c.system_default) = (false, false);
             edit_device(cmd, &mut c, p)?;
             let c = c.sanitized();
             save_device(cmd, &c)?;

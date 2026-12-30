@@ -1006,9 +1006,9 @@ fn shown_label(name: &str) -> &str {
     if name == "None" { crate::tl!("None") } else { name }
 }
 
-/// A device as the device lists show it.
+/// A device as the device lists show it: the operating system's default printer says so.
 fn device_name(dev: &cadcraft_doc::PlotterConfig) -> String {
-    dev.name.clone()
+    if dev.system_default { crate::tf!("{name} (default)", name = dev.name) } else { dev.name.clone() }
 }
 
 /// The page-setup rows (device, paper, orientation, plot area, fit, scale, center, lineweights,
@@ -2813,8 +2813,11 @@ mod plot_dialog_tests {
     /// Where a plot goes: a system printer prints, a file device writes its kind of file.
     #[test]
     fn printers_are_listed_and_described() {
-        let dev = cadcraft_doc::PlotterConfig { name: "Office".into(), system: true, ..Default::default() };
+        let mut dev = cadcraft_doc::PlotterConfig { name: "Office".into(), system: true, ..Default::default() };
         assert_eq!(device_where(Some(&dev)), "System printer");
+        assert_eq!(device_name(&dev), "Office");
+        dev.system_default = true;
+        assert_ne!(device_name(&dev), "Office", "the default printer is marked");
         let png = cadcraft_engine::cmd::plotters::find_device("CADCraft PNG").unwrap();
         assert_eq!(device_where(Some(&png)), "File (PNG)");
         assert_eq!(device_where(None), "File (PDF)");
