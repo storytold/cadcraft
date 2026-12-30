@@ -111,13 +111,18 @@ fn draw(d: &Drawing, space: &Space, max: (f64, f64)) -> Result<Picture> {
 /// be a speck, where the rest is.
 fn main_bounds(list: &DisplayList) -> Bounds2 {
     let boxes: Vec<Bounds2> = list.prims.iter().map(|p| Bounds2::from_points(list.points(p).iter().copied())).filter(|b| !b.is_empty()).collect();
-    let middle = |of: fn(&Bounds2) -> f64| {
+    // By their extents: large objects may share a centre with a small one, and are not far from it.
+    let sorted = |of: fn(&Bounds2) -> f64| {
         let mut all: Vec<f64> = boxes.iter().map(of).collect();
         all.sort_by(f64::total_cmp);
-        let end = all.len() / 10;
-        Some((*all.get(end)?, *all.get(all.len().checked_sub(end + 1)?)?))
+        all
     };
-    let (Some((x0, x1)), Some((y0, y1))) = (middle(|b| b.center().x), middle(|b| b.center().y)) else { return list.bounds };
+    let end = boxes.len() / 10;
+    let low = |of| sorted(of).get(end).copied();
+    let high = |of| sorted(of).iter().rev().nth(end).copied();
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (low(|b| b.min.x), low(|b| b.min.y), high(|b| b.max.x), high(|b| b.max.y)) else {
+        return list.bounds;
+    };
     let most = Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1));
     let size = most.width().max(most.height());
     if list.bounds.width().max(list.bounds.height()) <= size * FAR_OFF {
@@ -154,7 +159,13 @@ impl Preview {
         let (drawing, shown) = open(path, PREVIEW_LIMIT)?;
         let mut layouts: Vec<_> = drawing.layouts.iter().collect();
         layouts.sort_by_key(|l| l.tab_order);
-        let spaces: Vec<Space> = std::iter::once(Space::Model).chain(layouts.iter().map(|l| Space::Paper(l.name.clone()))).collect();
+        let mut spaces = vec![Space::Model];
+        for l in layouts {
+            // A malformed file can repeat a name, which stands for the first layout that has it.
+            if !spaces.iter().any(|s| s.layout().is_some_and(|n| n.eq_ignore_ascii_case(&l.name))) {
+                spaces.push(Space::Paper(l.name.clone()));
+            }
+        }
         let first = spaces.iter().position(|s| *s == shown).unwrap_or(0);
         Ok(Preview { drawing, spaces, first })
     }
@@ -265,6 +276,32 @@ mod tests {
         assert!(list.bounds.width() > 1e6 && main_bounds(&list).width() < 1000.0);
         let near = cadcraft_render::build(&line(200.0, 100.0), &Space::Model, &Options::default());
         assert_eq!(main_bounds(&near), near.bounds, "all of an ordinary drawing is shown");
+    }
+
+    #[test]
+    fn large_objects_around_a_small_one_are_not_far_off() {
+        let mut dxf = String::from("0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n8\n0\n10\n0.5\n20\n0\n40\n0.1\n");
+        for i in 0..10 {
+            dxf += &format!("0\nCIRCLE\n8\n0\n10\n{}\n20\n0\n40\n100\n", i % 2);
+        }
+        let d = cadcraft_io::read_dxf((dxf + "0\nENDSEC\n0\nEOF\n").as_bytes()).unwrap();
+        let list = cadcraft_render::build(&d, &Space::Model, &Options::default());
+        assert_eq!(main_bounds(&list), list.bounds);
+    }
+
+    #[test]
+    fn a_repeated_layout_name_is_listed_once() {
+        let mut d = line(200.0, 100.0);
+        let layout = d.layouts.first().unwrap().clone();
+        for (name, order) in [("A", 1), ("A", 2), ("B", 3)] {
+            d.layouts.push(cadcraft_doc::Layout { name: name.into(), tab_order: order, entities: line(10.0, 10.0).model, ..layout.clone() });
+        }
+        let file = TestFile::with("repeated.dxf", &d);
+        let read = open(&file.0, PREVIEW_LIMIT).unwrap().0;
+        assert_eq!(read.layouts.iter().filter(|l| l.name == "A").count(), 2, "the file repeats a name");
+        let preview = Preview::open(&file.0).unwrap();
+        assert_eq!(preview.names().filter(|n| *n == "A").count(), 1);
+        assert!(preview.names().any(|n| n == "B"));
     }
 
     #[test]

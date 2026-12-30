@@ -187,7 +187,7 @@ impl PreviewController {
         let Some(parts) = parts.as_mut() else { return };
         let names: Vec<_> = preview.names().map(NSString::from_str).collect();
         if names.len() > 1 {
-            // Names are unique: AppKit drops an earlier item of the same name, and a drawing has none.
+            // AppKit drops an earlier item of the same name; `Preview` gives each name once.
             for name in &names {
                 parts.menu.addItemWithTitle(name);
             }
