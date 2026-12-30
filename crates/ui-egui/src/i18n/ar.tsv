@@ -7,6 +7,9 @@
 # ISOLATE and U+2069 POP DIRECTIONAL ISOLATE: their lines can start with a Latin name, and without them the words after it
 # are shown out of order.
 # " or [" starts with an invisible U+200E LEFT-TO-RIGHT MARK, which keeps the bracket beside the options after it.
+# "Part of a name, or a pattern such as A-*" ends with the same mark, so that the pattern is not shown as *-A.
+# {path} in the message about a file name that a drawing can't store is wrapped in U+2066 LEFT-TO-RIGHT ISOLATE and
+# U+2069, with U+200E after it, so that a space or a sign at either end of the path is shown at that end.
 # Command IDs, typed keywords, technology/product names and user data stay unchanged.
 	  Cancel  	  إلغاء  
 	  OK  	  موافق  
@@ -1633,6 +1636,7 @@ menu	View	عرض
 	At Ext Line 1	عند خط الامتداد 1
 	At Ext Line 2	عند خط الامتداد 2
 	At least	على الأقل
+	Attach the image in the desktop app,	أرفق الصورة في تطبيق سطح المكتب،
 	Attachment	نقطة الاتصال
 	Attribute Editor	محرر السمات
 	Attributes	سمات
@@ -1664,6 +1668,8 @@ menu	View	عرض
 	Breakline symbol size	حجم رمز خط الكسر
 	Brightness	السطوع
 	Bring to front	إحضار إلى الأمام
+	Browse Layers	تصفح الطبقات
+	Browse Layers...	تصفح الطبقات...
 	Button {n}	زر {n}
 	Buttons	أزرار
 	Calculate rectangle dimensions based on	احسب أبعاد المستطيل بناءً على
@@ -1687,6 +1693,7 @@ menu	View	عرض
 	Clear All	إلغاء تحديد الكل
 	Click empty space to clear the selection	إلغاء التحديد بالنقر في مكان فارغ
 	Clip Xref	اقتصاص المرجع الخارجي
+	Close and show the layers as they were	إغلاق النافذة وإظهار الطبقات كما كانت
 	Closed blank	مغلق مفرغ
 	Closed filled	مغلق ممتلئ
 	Color used by at least one object	لون يستخدمه عنصر واحد على الأقل
@@ -1904,6 +1911,7 @@ menu	View	عرض
 	Enter layer name(s) to list	أدخل أسماء الطبقات لسردها
 	Enter layer name(s) to reset	أدخل أسماء الطبقات لإعادة ضبطها
 	Enter layer name(s) to thaw	أدخل أسماء الطبقات لإذابتها
+	Enter layer names to show	أدخل أسماء الطبقات لإظهارها
 	Enter layer option for offset objects	أدخل خيار الطبقة للعناصر المُزاحة
 	Enter layout name for copy	أدخل اسم نسخة التخطيط
 	Enter layout name(s) to add or [?]	أدخل أسماء التخطيطات لإضافتها أو [?]
@@ -2163,9 +2171,13 @@ menu	View	عرض
 	Hide ext line 1	إخفاء خط الامتداد 1
 	Hide ext line 2	إخفاء خط الامتداد 2
 	Hide paper space objects?	هل تريد إخفاء عناصر فراغ الورقة؟
+	Hold	تثبيت
+	Hold {layer}	تثبيت الطبقة {layer}
 	Horizontal stacking	تكديس أفقي
 	How many drawing units a length on paper shows. A ratio such as 1:50 typed in either field sets both.	عدد وحدات الرسم التي يمثلها طول على الورقة. كتابة نسبة مثل 1:50 في أي من الحقلين تضبط الاثنين معاً.
 	How much one notch of the mouse wheel zooms.	مقدار التكبير عند تدوير عجلة الفأرة خطوة واحدة.
+	IMAGEATTACH: no file system here to read an image from.	الأمر IMAGEATTACH: لا يوجد هنا نظام ملفات لقراءة صورة منه.
+	IMAGEATTACH: no file system here; see the command history	الأمر IMAGEATTACH: لا يوجد هنا نظام ملفات؛ راجع سجل الأوامر
 	Image	صورة
 	Image Frame	إطار الصورة
 	Image Position Lock	قفل موضع الصورة
@@ -2209,9 +2221,11 @@ menu	View	عرض
 	Jog angle	زاوية التعرج
 	Justification	ضبط المحاذاة
 	Justify Text	ضبط محاذاة النص
+	Keep	تطبيق
 	Keep associative objects	الاحتفاظ بالعناصر المرتبطة
 	Keep dim line with text	إبقاء خط البُعد مع النص
 	Keep my aliases	الاحتفاظ بأسمائي المختصرة
+	Keep this layer in view while you look at others	إبقاء هذه الطبقة ظاهرة أثناء تصفح الطبقات الأخرى
 	Kept in this drawing only.	محفوظ في هذا الرسم فقط.
 	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	محفوظ في هذا الرسم ويُستخدم لطباعته. يوجد في مجلد أنماط الطباعة ملف بالاسم نفسه يظهر منفصلاً في القائمة.
 	Keyboard Shortcuts	اختصارات لوحة المفاتيح
@@ -2230,6 +2244,7 @@ menu	View	عرض
 	Leader arrow	سهم خط الإشارة
 	Leading	أصفار البداية
 	Leave the default template empty to start from a blank drawing.	اترك القالب الافتراضي فارغاً للبدء من رسم فارغ.
+	Leave these layers on, turn the others off, and close	ترك الطبقات الظاهرة مشغّلة وإيقاف الأخرى ثم إغلاق النافذة
 	Level spacing	تباعد المستويات
 	Levels	مستويات
 	Line space distance	مسافة تباعد الأسطر
@@ -2306,6 +2321,7 @@ menu	View	عرض
 	No file picker available for import.	لا تتوفر نافذة لاختيار ملف للاستيراد.
 	No limit	بلا حد
 	No mark: undo everything?	لا توجد علامة: هل تريد التراجع عن كل شيء؟
+	No matching layers	لا توجد طبقات مطابقة
 	No objects selected	لا توجد عناصر محددة
 	No objects selected and no command running:	لا توجد عناصر محددة ولا أمر قيد التنفيذ:
 	No perpendicular from that point. Specify another second point	لا يوجد خط متعامد مع العنصر من تلك النقطة. حدد نقطة ثانية أخرى
@@ -2328,12 +2344,14 @@ menu	View	عرض
 	Object selected is not a polyline. Do you want to turn it into one?	العنصر المحدد ليس خطاً مركباً. هل تريد تحويله إلى خط مركب؟
 	Objects	عناصر
 	Objects selected and no command running:	توجد عناصر محددة ولا يوجد أمر قيد التنفيذ:
+	Objects: {n}	عدد العناصر: {n}
 	Oblique Angle	زاوية الميل
 	Obliquing	ميل
 	Offset from dimension line	إزاحة النص عن خط البُعد
 	Offset, element {number}	إزاحة الخط رقم {number}
 	Offset: enter a valid number	الإزاحة: أدخل رقماً صالحاً
 	Offsets must be within ±100000 mm	يجب أن تكون الإزاحات ضمن ±100000 مم
+	Only layers with objects	الطبقات التي تحتوي على عناصر فقط
 	Only the file is renamed: drawings that keep a copy of the table keep its old name.	تُعاد تسمية الملف فقط: الرسومات التي تحتفظ بنسخة من الجدول تحتفظ باسمه القديم.
 	Only this one	هذا فقط
 	Open 30	مفتوح 30
@@ -2365,6 +2383,7 @@ menu	View	عرض
 	Paper units per drawing unit, or a ratio such as 1:50	وحدات الورقة لكل وحدة رسم، أو نسبة مثل 1:50
 	Parallel of	اختر عنصراً ليكون الخط موازياً له
 	Parameters, set through the ui.spacemouse control method	معاملات، تُضبط عبر طريقة التحكم ui.spacemouse
+	Part of a name, or a pattern such as A-*	جزء من الاسم، أو صيغة بحث مثل A-*‎
 	Password	كلمة المرور
 	Paste Image	لصق الصورة
 	Paste Table	لصق الجدول
@@ -2372,6 +2391,7 @@ menu	View	عرض
 	Period	نقطة
 	Period (.)	نقطة (.)
 	Perpendicular of	اختر عنصراً ليكون الخط متعامداً معه
+	Pick Objects	النقر على عناصر
 	Pick a table cell	انقر على خلية في الجدول
 	Pick an internal point for the new boundary	انقر على نقطة داخلية للحدود الجديدة
 	Pick center	انقر على المركز
@@ -2557,6 +2577,7 @@ menu	View	عرض
 	Select object to extend or release Shift to trim	اختر عنصراً لتمديده أو أفلت Shift للتشذيب
 	Select object to trim or release Shift to extend	اختر عنصراً لتشذيبه أو أفلت Shift للتمديد
 	Select objects first	اختر عناصر أولاً
+	Select objects on the layers to show, then press Enter	اختر عناصر على الطبقات التي تريد إظهارها، ثم اضغط Enter
 	Select objects or	اختر عناصر أو
 	Select objects to add	اختر عناصر لإضافتها إلى مجموعة العمل
 	Select objects to add to the group	اختر عناصر لإضافتها إلى المجموعة
@@ -2590,10 +2611,13 @@ menu	View	عرض
 	Shortcut Menu: enabled when command options are present	القائمة المختصرة: مفعلة عند توفر خيارات للأمر
 	Show Menu Bar	إظهار شريط القوائم
 	Show borders? [On/Off]	هل تريد إظهار الحدود؟ [On/Off]
+	Show every layer, also those off or frozen	إظهار كل الطبقات، حتى المتوقفة والمجمدة
 	Show object details when the cursor rests on an object	إظهار تفاصيل العنصر عند توقف المؤشر عليه
 	Show only used colors	إظهار الألوان المستخدمة فقط
 	Show the images as their files have them	عرض الصور كما هي في ملفاتها
+	Show the layers of the objects you select	إظهار طبقات العناصر التي تختارها
 	Show, move, resize and add the model area of every layout	إظهار منطقة النموذج في كل تخطيط ونقلها وتغيير حجمها وإضافتها
+	Showing {shown} of {total} layers	الطبقات الظاهرة: {shown} من {total}
 	Size	حجم
 	Skipped: {why}	تم التخطي: {why}
 	Small	صغير
@@ -2928,6 +2952,7 @@ menu	View	عرض
 	milliseconds	مللي ثانية
 	mm =	= مم
 	no alias	بلا اسم مختصر
+	or with IMAGEATTACH's JSON form and the file's `data`.	أو عبر نموذج JSON للأمر IMAGEATTACH مع محتوى الملف في `data`.
 	styles selected	من الأنماط ضمن التحديد
 	{command} is not defined in this drawing. Load its LISP file first.	الأمر {command} غير معرّف في هذا الرسم. حمّل ملف LISP الخاص به أولاً.
 	{count} differences	عدد الاختلافات: {count}
@@ -2952,6 +2977,7 @@ menu	View	عرض
 	{n} sheets	عدد الأوراق: {n}
 	{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):	عدد الأوراق في ملف PDF واحد: {n}، ولكل ورقة إعداد صفحة خاص بها (يمكن تغييره في مدير إعداد الصفحة):
 	{objects} written to "{path}".	تمت الكتابة إلى "{path}" ({objects}).
+	{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first.	لا يمكن تخزين اسم هذا الملف في الرسم. أزل أولاً الشرطة المائلة العكسية (\) من الاسم، أو المسافة أو علامة الاقتباس (") من أوله أو آخره. الملف: ⁦{path}‎⁩
 	{property}: that value can't be used here.	{property}: لا يمكن استخدام هذه القيمة هنا.
 	{selected}/{total} selected	المحددة: {selected}/{total}
 	{sheet} (exports only this sheet)	{sheet} (تُصدَّر هذه الورقة فقط)

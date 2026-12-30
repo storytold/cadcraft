@@ -40,6 +40,12 @@ pub fn is_locked(s: &Session, h: Handle) -> bool {
     s.doc().ok().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked) || super::blocks::refedit::locked(d, h))
 }
 
+/// Is the entity on a locked layer? For a command that leaves the working set to the check REFEDIT
+/// makes after each command (`refedit::after_command`), which undoes a change outside it.
+pub(crate) fn on_locked_layer(s: &Session, h: Handle) -> bool {
+    s.doc().ok().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked))
+}
+
 // ---------------- JOIN and PEDIT's rule for a connected end ----------------
 
 /// Whether an object faces down: an arc or a polyline whose normal points down Z (a line faces up

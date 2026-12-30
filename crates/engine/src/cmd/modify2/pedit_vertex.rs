@@ -98,7 +98,10 @@ impl PeditM {
                 self.snapshot(s);
                 match break_poly(s, h, &pl, self.vertex, self.mark2) {
                     // Undoing the break erases the piece split off again.
-                    Ok(hs) => self.split_off.push((self.history.len(), hs.into_iter().skip(1).collect())),
+                    Ok(hs) => {
+                        self.split_off.push((self.history.len(), hs.into_iter().skip(1).collect()));
+                        self.step_made(s);
+                    }
                     Err(e) => {
                         self.history.pop();
                         return Err(e);

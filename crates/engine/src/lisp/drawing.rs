@@ -987,7 +987,14 @@ fn listed_plot_style(tags: &[Tag]) -> Option<&'static str> {
 /// group (their xdata is on the entity); a missing layer (8) is the current one.
 type ListedEntity = (String, cadcraft_doc::Common, cadcraft_doc::EntityKind, Option<Vec<(String, Vec<RawTag>)>>);
 fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispError> {
-    let (kind, mut tags) = list_to_groups(list)?;
+    let (kind, tags) = list_to_groups(list)?;
+    entity_from_groups_of(ctx, list, kind, tags)
+}
+
+/// [`entity_from_list`] for a list already read into its type and groups, so that a caller
+/// that looked at the groups does not read the list a second time (each item of a list costs an
+/// evaluator step).
+fn entity_from_groups_of(ctx: &Ctx<'_>, list: &Value, kind: String, mut tags: Vec<Tag>) -> Result<ListedEntity, LispError> {
     let xdata = xdata_from_list(list, &[])?;
     convert_angles(&kind, &mut tags, f64::to_degrees);
     if !tags.iter().any(|t| t.code == 8) {
@@ -1025,6 +1032,13 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
 /// record.
 fn known_linetype(ctx: &Ctx<'_>, name: &str) -> bool {
     ["ByLayer", "ByBlock"].iter().any(|n| name.eq_ignore_ascii_case(n)) || ctx.s.doc().is_ok_and(|d| d.linetype(name).is_some())
+}
+
+/// `entmod` refuses shadow mode (284), a material handle (347), a plot style handle (390) or a
+/// colour book name (430) anywhere in the list. This includes group 284 in a hand-written table
+/// list.
+fn asks_unsettable(tags: &[Tag]) -> bool {
+    tags.iter().any(|t| matches!(t.code, 284 | 347 | 390 | 430))
 }
 
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
@@ -1414,7 +1428,13 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Err(LispError::bad_arg("lentityp", &Value::Nil));
     };
     let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return Ok(Flow::Value(Value::Nil)) };
-    let (kind_name, mut common, mut kind, xdata) = match entity_from_list(ctx, list) {
+    // The list is read once: its groups are checked for what a list cannot set, then made into
+    // the entity.
+    let Ok((listed_kind, listed_tags)) = list_to_groups(list) else { return Ok(Flow::Value(Value::Nil)) };
+    if asks_unsettable(&listed_tags) {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    let (kind_name, mut common, mut kind, xdata) = match entity_from_groups_of(ctx, list, listed_kind, listed_tags.clone()) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
@@ -1493,8 +1513,8 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         && !was.solid
     {
         let groups = codec()?.groups;
-        let (name, mut listed) = list_to_groups(list)?;
-        convert_angles(&name, &mut listed, f64::to_degrees);
+        let mut listed = listed_tags;
+        convert_angles(&kind_name, &mut listed, f64::to_degrees);
         let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
         if same_pattern_lines(&listed, &(groups)(d, &old).1) {
             use crate::cmd::hatch::{drawing_lines, user_pattern};

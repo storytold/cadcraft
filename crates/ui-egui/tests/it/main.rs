@@ -16,6 +16,7 @@ mod control_cmdline_key;
 mod control_methods;
 mod cursor_over_menus;
 mod dialog_dispatch;
+mod dialog_edits_stay_in_drawing;
 mod dimcon_inline_edit;
 mod dimension_menu;
 mod dimstyle_dialog;
