@@ -1,7 +1,9 @@
 //! The templates that come with CADCraft (#1182), started from by name and chosen as the default.
 
+use crate::refedit_xref::symlink;
 use crate::temp_dir::TempDir;
 use cadcraft_engine::Session;
+use cadcraft_engine::file_access::{AutomationRoots, confine};
 use serde_json::{Value, json};
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
@@ -73,4 +75,29 @@ fn the_templates_folder_is_listed() {
     run(&mut s, "options", json!({ "TEMPLATEPATH": dir.path_str("gone") }));
     let r = run(&mut s, "template.list", json!({}));
     assert!(names(&r).is_empty() && r["warning"].is_string(), "{r}");
+}
+
+/// A link is followed only inside the automation roots, and what is left out of the list is said.
+#[test]
+fn a_template_that_cannot_be_read_is_left_out_with_a_warning() {
+    let (inside, outside) = (TempDir::new("template-links"), TempDir::new("template-links-outside"));
+    inside.file("plans.dwt", "");
+    let target = outside.file("private.dwt", "");
+    let listed = |confined: bool| {
+        let mut s = Session::empty();
+        let p = json!({ "TEMPLATEPATH": inside.path_str("") });
+        run(&mut s, "options", p);
+        let roots = AutomationRoots::new(confined.then_some(&*inside), None).unwrap();
+        let r = confine(roots.as_ref(), || run(&mut s, "template.list", json!({})));
+        let files = r["templates"].as_array().unwrap().iter().filter(|t| t["path"].is_string()).count();
+        (files, r["warning"].is_string())
+    };
+    assert_eq!(listed(true), (1, false));
+    if symlink(target.as_ref(), &inside.join("linked.dwt")).is_none() {
+        return;
+    }
+    assert_eq!((listed(false), listed(true)), ((2, false), (1, true)));
+    // Without roots too, when the link leads nowhere.
+    std::fs::remove_file(target).unwrap();
+    assert_eq!(listed(false), (1, true));
 }

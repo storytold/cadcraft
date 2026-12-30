@@ -1,6 +1,9 @@
 //! The templates on the start page (#1182).
 
+use crate::temp_dir::TempDir;
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{IoHooks, set_io};
+use cadcraft_engine::doc::Drawing;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
 use egui::vec2;
@@ -8,7 +11,11 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 fn start_page() -> Harness<'static, CadApp> {
-    let mut app = CadApp::new(Session::empty(), Services::default());
+    start_page_with(Services::default())
+}
+
+fn start_page_with(services: Services) -> Harness<'static, CadApp> {
+    let mut app = CadApp::new(Session::empty(), services);
     app.ui.start_tab = true;
     let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1200.0, 800.0)).build_ui_state(
         |ui, app: &mut CadApp| {
@@ -97,19 +104,44 @@ fn each_template_shows_its_description() {
 /// A template saved into the folder while the program is in the background is there on return.
 #[test]
 fn a_template_added_to_the_folder_appears_when_the_window_is_back() {
-    let dir = std::env::temp_dir().join(format!("cadcraft-start-templates-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("start-templates");
     let mut h = start_page();
     h.state_mut().run("options", serde_json::json!({ "TEMPLATEPATH": dir.to_str().unwrap() })).unwrap();
     h.run_steps(2);
-    std::fs::write(dir.join("plans.dwt"), "").unwrap();
+    dir.file("plans.dwt", "");
     for focused in [false, true] {
         h.input_mut().focused = focused;
         h.input_mut().events.push(egui::Event::WindowFocused(focused));
         h.run_steps(2);
     }
     open_others(&mut h);
-    let found = shows(&h, "plans.dwt");
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert!(found);
+    assert!(shows(&h, "plans.dwt"));
+}
+
+/// A template picked with Browse opens its drawing; after Cancel, or a file that is no template, the page stays.
+#[test]
+fn browsing_for_a_template_leaves_the_page_only_with_a_drawing() {
+    set_io(IoHooks { read: |_, _| Ok(Drawing::new_metric()), write: |_, _| Err("no writer in this test".into()), plot: None });
+    let dir = TempDir::new("browse-template");
+    let good = dir.file("plans.dxf", "");
+    for (pick, opens) in [(None, false), (Some(dir.path_str("gone.dxf")), false), (Some(good), true)] {
+        let services = Services { pick_open: Some(Box::new(move || pick.clone())), ..Services::default() };
+        let mut h = start_page_with(services);
+        h.get_by_role_and_label(Role::Button, "Browse for Template...").click();
+        h.run_steps(3);
+        assert_eq!((h.state().session.docs.len(), h.state().ui.start_tab), (usize::from(opens), !opens));
+    }
+}
+
+/// A routine opened on the page with no drawing, as another launch hands it over, gets one to load into.
+#[test]
+fn a_lisp_file_opened_on_the_page_loads_into_a_new_drawing() {
+    let dir = TempDir::new("start-lisp");
+    let routine = dir.file("routine.lsp", "(setvar \"LTSCALE\" 7.0)");
+    let mut h = start_page();
+    h.state_mut().open_path(std::path::Path::new(&routine));
+    h.run_steps(3);
+    let app = h.state();
+    assert!(app.session.docs.len() == 1 && !app.ui.start_tab);
+    assert_eq!(app.session.doc().unwrap().header.f64("LTSCALE", 1.0), 7.0);
 }

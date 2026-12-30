@@ -1189,6 +1189,14 @@ impl CadApp {
     pub fn open_path(&mut self, path: &Path) {
         // A LISP file (dropped on the window): loaded as APPLOAD loads it.
         if is_lisp_file(path) {
+            // On the Start page with no drawing (a file another launch handed over, or dropped there) it
+            // waits for one being read, or gets a new one: a routine is loaded into a drawing.
+            if self.session.docs.is_empty() {
+                if !self.opening.busy() {
+                    self.drawing_for_lisp();
+                }
+                return self.open_lisp_files_after_reads([path.to_path_buf()]);
+            }
             match cadcraft_engine::lisp::builtins::read_text_file(path) {
                 Some(text) => self.load_lisp(&path.to_string_lossy(), &text),
                 None => self.open_failed(format!("APPLOAD: can't read {}", path.display())),
@@ -1210,6 +1218,16 @@ impl CadApp {
             };
             self.opened(r);
         }
+    }
+
+    /// A new drawing to load a routine into, blank when the default template can't be read.
+    fn drawing_for_lisp(&mut self) {
+        if let Err(e) = self.session.execute("new", &json!({})) {
+            self.set_status(e.to_string());
+            let metric = self.session.settings.measureinit;
+            self.session.new_drawing(metric);
+        }
+        self.ui.start_tab = false;
     }
 
     /// Load LISP files named at launch once the drawings named with them have been read. A routine

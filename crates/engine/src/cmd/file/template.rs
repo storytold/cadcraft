@@ -61,25 +61,30 @@ fn folder(s: &crate::Settings) -> Option<std::path::PathBuf> {
     if s.templatepath.is_empty() { crate::settings_dir::current().map(|d| d.join("templates")) } else { Some(s.templatepath.clone().into()) }
 }
 
-/// The templates in the folder by name, and the folder. A folder that isn't there yet is empty,
-/// unless the user named it.
+/// The templates in the folder by name, the folder, and the first problem met: what can't be read is
+/// left out of the list. A folder that isn't there yet is empty, unless the user named it.
 #[cfg(not(target_arch = "wasm32"))]
 fn files(s: &crate::Settings) -> (Vec<String>, Option<String>, std::result::Result<(), String>) {
     let Some(dir) = folder(s) else { return (Vec::new(), None, Ok(())) };
     let shown = Some(dir.display().to_string());
-    let read = crate::file_access::check_read(&dir).and_then(|()| match std::fs::read_dir(&dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && s.templatepath.is_empty() => Ok(Vec::new()),
-        Err(e) => Err(format!("{}: {e}", dir.display())),
-        Ok(entries) => Ok(entries.flatten().map(|e| e.path()).filter(|p| is_template(p)).filter_map(|p| p.to_str().map(str::to_string)).collect()),
-    });
-    match read {
-        Ok(mut found) => {
-            found.sort_by_key(|p| p.to_lowercase());
-            found.truncate(MAX_FILES);
-            (found, shown, Ok(()))
-        }
-        Err(e) => (Vec::new(), shown, Err(e)),
+    if let Err(e) = crate::file_access::check_read(&dir) {
+        return (Vec::new(), shown, Err(e));
     }
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && s.templatepath.is_empty() => return (Vec::new(), shown, Ok(())),
+        Err(e) => return (Vec::new(), shown, Err(format!("{}: {e}", dir.display()))),
+    };
+    let (mut found, mut problem) = (Vec::new(), Ok(()));
+    for entry in entries {
+        match entry.map_err(|e| format!("{}: {e}", dir.display())).and_then(|e| template_at(&e.path())) {
+            Ok(path) => found.extend(path),
+            Err(e) => problem = problem.and(Err(e)),
+        }
+    }
+    found.sort_by_key(|p| p.to_lowercase());
+    found.truncate(MAX_FILES);
+    (found, shown, problem)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -87,12 +92,18 @@ fn files(_: &crate::Settings) -> (Vec<String>, Option<String>, std::result::Resu
     (Vec::new(), None, Ok(()))
 }
 
-/// Whether `path` is a drawing template by its name: `.dwt` or `.dxf`, and not hidden.
+/// `path` as text when it is a drawing template: a file named `.dwt` or `.dxf`, and not hidden. A link
+/// is followed only where the automation roots allow reading what it leads to.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_template(path: &std::path::Path) -> bool {
+fn template_at(path: &std::path::Path) -> std::result::Result<Option<String>, String> {
     let hidden = path.file_name().is_none_or(|n| n.to_string_lossy().starts_with('.'));
     let ending = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dwt") || e.eq_ignore_ascii_case("dxf"));
-    ending && !hidden && path.is_file()
+    if hidden || !ending {
+        return Ok(None);
+    }
+    crate::file_access::check_read(path)?;
+    let file = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.is_file();
+    Ok(path.to_str().filter(|_| file).map(str::to_string))
 }
 
 /// Whether two paths are spelled the same, as the system compares file names.

@@ -599,7 +599,11 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         }
         // Pick a template (.dwt or .dxf) and start a new drawing from it.
         "ui.newtemplate" => app
-            .pick_then_open(Pick::Open, |app, p| app.session.execute("new", &json!({ "template": p })).map_err(|e| e.to_string()))
+            .pick_then_open(Pick::Open, |app, p| {
+                let made = app.session.execute("new", &json!({ "template": p })).map_err(|e| e.to_string())?;
+                app.ui.start_tab = false;
+                Ok(made)
+            })
             .unwrap_or(Ok(Value::Null)),
         // RECOVER from the menu or typed: pick the file. Without a picker the engine asks for the
         // file name on the command line.
