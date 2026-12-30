@@ -31,12 +31,16 @@ type_complexity = "allow"
 
 [dependencies]
 cadcraft-doc = { workspace = true }
+cadcraft-engine = { workspace = true }
 cadcraft-geom = { workspace = true }
 cadcraft-io = { workspace = true }
 cadcraft-render = { workspace = true }
 cadcraft-color = { workspace = true }
 thiserror = { workspace = true }
 tiny-skia = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
 
 # Zlib OR Apache-2.0 OR MIT, the objc2 family the app already uses.
 [target.'cfg(target_os = "macos")'.dependencies]

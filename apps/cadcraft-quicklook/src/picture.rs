@@ -1,12 +1,13 @@
 //! What Quick Look shows of a drawing file: a small picture of it for a Finder thumbnail and a large
 //! one, which can be zoomed into, for the Space-bar preview.
 
-use std::fs::File;
-use std::io::Read as _;
 use std::path::Path;
+use std::sync::Arc;
 
 use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, EntityKind, Space};
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{self, IoHooks};
 use cadcraft_geom::Bounds2;
 use cadcraft_render::Options;
 use cadcraft_render::raster::{self, RasterOptions, View};
@@ -26,7 +27,9 @@ pub enum PictureError {
     #[error("{0}")]
     Read(#[from] std::io::Error),
     #[error("{0}")]
-    Drawing(#[from] cadcraft_io::IoError),
+    Drawing(String),
+    #[error("{0}")]
+    Open(#[from] cadcraft_engine::EngineError),
     #[error("This drawing is {} MB, too large to preview here. Open it in CADCraft.", .0 / 1_000_000)]
     TooLarge(u64),
     #[error("the drawing shows nothing")]
@@ -44,17 +47,25 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
-/// The drawing at `path`, unless its file is over `limit` bytes.
-fn read(path: &Path, limit: u64) -> Result<Drawing> {
-    let file = File::open(path)?;
-    let size = file.metadata()?.len();
+/// The drawing at `path` as the app opens it, with its external references and images, and the
+/// space it opens on: the one it was saved on, or the first layout with something on it when that
+/// is an empty model. An error when its file is over `limit` bytes.
+fn open(path: &Path, limit: u64) -> Result<(Arc<Drawing>, Space)> {
+    let size = std::fs::metadata(path)?.len();
     if size > limit {
         return Err(PictureError::TooLarge(size));
     }
-    let mut bytes = Vec::new();
-    // The file can grow after its size was read.
-    file.take(limit).read_to_end(&mut bytes)?;
-    Ok(cadcraft_io::read(&bytes, path)?)
+    file::set_io(IoHooks {
+        read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
+        write: |_, _| Err("the preview only reads".into()),
+        plot: None,
+    });
+    file::set_image_decoder(|bytes| cadcraft_io::raster::decode(bytes).map_err(|e| e.to_string()));
+    let mut session = Session::new();
+    file::finish_open(&mut session, file::read_file(path).map_err(PictureError::Drawing)?)?;
+    let state = session.state()?;
+    let space = if state.space == Space::Model { shown_space(&state.doc) } else { state.space.clone() };
+    Ok((state.doc.clone(), space))
 }
 
 /// Model space, or the first layout with something on it when the model is empty.
@@ -72,9 +83,8 @@ fn shown_space(d: &Drawing) -> Space {
 /// The drawing at `path` in its own shape, as large as fits `max` pixels: model space on the app's
 /// dark canvas, which its colours are chosen for, a layout on white paper.
 fn draw(path: &Path, limit: u64, max: (f64, f64)) -> Result<Pixmap> {
-    let d = read(path, limit)?;
-    let space = shown_space(&d);
-    let list = cadcraft_render::build(&d, &space, &Options { transparency: true, ..Options::default() });
+    let (d, space) = open(path, limit)?;
+    let list = cadcraft_render::build(&d, &space, &Options { transparency: true, on_screen: true, ..Options::default() });
     if list.prims.is_empty() || list.bounds.is_empty() {
         return Err(PictureError::Empty);
     }
@@ -114,6 +124,7 @@ pub fn preview(path: &Path) -> Result<(Vec<u8>, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::path::PathBuf;
 
     /// A drawing file of the test's own, removed when it is dropped.
@@ -162,10 +173,28 @@ mod tests {
         let mut d = line(50.0, 50.0);
         d.layouts.last_mut().unwrap().entities = std::mem::take(&mut d.model);
         let file = TestFile::with("layout.dxf", &d);
-        assert!(shown_space(&read(&file.0, THUMBNAIL_LIMIT).unwrap()).is_paper());
+        assert!(open(&file.0, THUMBNAIL_LIMIT).unwrap().1.is_paper());
         assert!(inked(&thumbnail(&file.0, (128.0, 128.0)).unwrap()));
         let (_, w, h) = preview(&file.0).unwrap();
         assert!(w.max(h) > 128, "the preview is larger than a thumbnail");
+    }
+
+    #[test]
+    fn a_drawing_saved_on_a_layout_shows_it_with_its_references() {
+        let part = TestFile::with("part.dxf", &line(200.0, 100.0));
+        let mut session = Session::new();
+        open(&part.0, THUMBNAIL_LIMIT).unwrap(); // installs the readers
+        session.execute("new", &json!({})).unwrap();
+        session.execute("xattach", &json!({ "path": part.0, "at": [0, 0] })).unwrap();
+        let mut d = Drawing::clone(&session.state().unwrap().doc);
+        let host = TestFile::with("host.dxf", &d);
+        let (opened, space) = open(&host.0, THUMBNAIL_LIMIT).unwrap();
+        assert_eq!(space, Space::Model);
+        assert!(opened.blocks.values().any(|b| b.xref_status == cadcraft_doc::XrefStatus::Loaded && !b.entities.is_empty()));
+        d.layouts.last_mut().unwrap().entities = line(10.0, 10.0).model;
+        d.header.set_i64("TILEMODE", 0);
+        let host = TestFile::with("host.dxf", &d);
+        assert!(open(&host.0, THUMBNAIL_LIMIT).unwrap().1.is_paper());
     }
 
     #[test]
@@ -181,7 +210,7 @@ mod tests {
     fn a_file_too_large_for_a_thumbnail_can_still_be_previewed() {
         // A sparse file: only its size matters.
         let file = TestFile::new("large.dxf");
-        let handle = File::create(&file.0).unwrap();
+        let handle = std::fs::File::create(&file.0).unwrap();
         handle.set_len(THUMBNAIL_LIMIT + 1).unwrap();
         assert!(matches!(thumbnail(&file.0, (64.0, 64.0)), Err(PictureError::TooLarge(_))));
         assert!(!matches!(preview(&file.0), Err(PictureError::TooLarge(_))));

@@ -948,6 +948,7 @@ dependencies = [
  "block2 0.6.2",
  "cadcraft-color",
  "cadcraft-doc",
+ "cadcraft-engine",
  "cadcraft-geom",
  "cadcraft-io",
  "cadcraft-render",
@@ -958,6 +959,7 @@ dependencies = [
  "objc2-quick-look-thumbnailing",
  "objc2-quick-look-ui",
  "objc2-uniform-type-identifiers 0.3.2",
+ "serde_json",
  "thiserror 2.0.21",
  "tiny-skia",
 ]

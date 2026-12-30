@@ -4,11 +4,15 @@
 `.dwg` and `.dxf` files with CADCraft's own reader and renderer (`apps/cadcraft-quicklook`), without
 opening the app.
 
-- Model space is shown on the app's dark canvas, or, when the model is empty, the first layout with
-  something on it, on white.
+- A drawing is opened as the app opens it, on the space it was saved on and with its external
+  references and images. All of that space is shown, not only the saved view. Model space is drawn on
+  the app's dark canvas, a layout on white. An empty model gives way to the first layout with
+  something on it.
 - A thumbnail is drawn for files up to 20 MB, because Finder asks for a whole folder's at once; a
   larger file keeps its icon. A preview is drawn for files up to 64 MB; a larger one says so.
-- External references are left out: the sandbox opens only the file Quick Look hands over.
+- The sandbox lets the extensions read any file, because references, images and fonts can be in any
+  folder (`entitlements.plist`). They can't write files or use the network. macOS may still keep
+  them out of protected folders; what can't be read is left out.
 - Previews need macOS 12 or later, thumbnails macOS 11.
 
 macOS picks one extension per file type. If another app shows these files, choose between them in
