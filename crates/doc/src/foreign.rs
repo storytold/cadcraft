@@ -848,6 +848,34 @@ impl Foreign {
         self.classes.push(class.to_vec());
     }
 
+    /// Give the `tags` of a proxy of `src` the class number `ours`, the groups of a proxy here, have
+    /// when the two name the same class. The number alone can't tell: it is a place in each drawing's
+    /// own CLASSES.
+    pub fn match_class_number(&self, src: &Foreign, tags: &mut [RawTag], ours: &[RawTag]) {
+        let same = match (src.class_names(tags), self.class_names(ours)) {
+            (Some((name, cpp)), Some((our_name, our_cpp))) => {
+                name.eq_ignore_ascii_case(our_name) && cpp.zip(our_cpp).is_none_or(|(a, b)| a.eq_ignore_ascii_case(b))
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        let place = |tags: &[RawTag]| class_group(tags.iter().map(|t| (t.code, t.value.as_str())));
+        if same
+            && let Some(number) = place(ours).and_then(|i| ours.get(i))
+            && let Some(t) = place(tags).and_then(|i| tags.get_mut(i))
+        {
+            t.value.clone_from(&number.value);
+        }
+    }
+
+    /// The DXF name of the class a proxy with these `tags` names, and its C++ name when the table is
+    /// complete.
+    fn class_names(&self, tags: &[RawTag]) -> Option<(&str, Option<&str>)> {
+        let i = class_index(class_number(tags.iter().map(|t| (t.code, t.value.as_str()))))?;
+        let class = if self.complete_class_table { self.classes.get(i) } else { None };
+        Some((self.class_order.get(i)?, class.map(|c| class_text(c, 2))))
+    }
+
     /// Set the class number in a proxy's `tags` to 0 when it names no class here, as
     /// [`clear_unnamed_proxy_classes`] does.
     pub fn clear_unnamed_class(&self, tags: &mut [RawTag]) {

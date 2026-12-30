@@ -1331,15 +1331,21 @@ fn arrow_blocks(host: &Drawing, t: &cadcraft_doc::DimStyle, prefix: &str) -> Vec
 /// Whether block `h` of the host defines what block `s` of the xref's drawing does: the same base
 /// point and the same objects in the same order, each compared whole (attribute definitions
 /// included) but for its own handle, with the symbols it uses named as the xref's drawing names
-/// them. The names its objects use are put in `uses`. One pass over the two definitions, copying
-/// one object at a time; it stops at the first difference.
-fn same_definition(h: &Block, s: &Block, prefix: &str, uses: &mut Vec<(Sym, String)>) -> bool {
+/// them, and a proxy's class by its name (`classes` are the host's and that drawing's). The names
+/// its objects use are put in `uses`. One pass over the two definitions, copying one object at a
+/// time; it stops at the first difference.
+fn same_definition(h: &Block, s: &Block, classes: (&Foreign, &Foreign), prefix: &str, uses: &mut Vec<(Sym, String)>) -> bool {
     h.base == s.base
         && h.entities.len() == s.entities.len()
         && h.entities.iter().zip(s.entities.iter()).all(|(a, b)| {
             let mut a = (**a).clone();
             a.handle = b.handle;
             rename_into_source(&mut a, prefix, uses);
+            if let (EntityKind::Unknown(u), Some(theirs)) = (&mut a.kind, proxy_tags(b))
+                && is_proxy(&u.dxf_type)
+            {
+                classes.1.match_class_number(classes.0, &mut u.tags, theirs);
+            }
             a == **b
         })
 }
@@ -1415,7 +1421,7 @@ fn bring_symbol(
                 if let Some(have) = src.block(&name) {
                     // The same block (its objects may name blocks that differ in turn): kept.
                     let mut uses = Vec::new();
-                    if !same_definition(b, have, prefix, &mut uses) {
+                    if !same_definition(b, have, (&host.foreign, &src.foreign), prefix, &mut uses) {
                         return Err(bad(
                             "refclose",
                             format!(

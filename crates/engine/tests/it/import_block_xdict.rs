@@ -593,6 +593,25 @@ fn a_proxy_brought_into_an_xref_keeps_its_class() {
     }
 }
 
+/// The xref's own file, imported while the xref is edited in place, brings the file's blocks with
+/// their proxies numbered in the host's CLASSES. REFCLOSE Save takes them for the blocks the file
+/// has: the same class has another number there.
+#[test]
+fn an_xrefs_own_file_imported_during_its_edit_is_saved_back() {
+    let dir = TempDir::new("xref-own-file-import");
+    let host = dir.file("host.dxf", cadcraft_io::write(&with_model_proxy("HOSTS", &["ALPHA", "DELTA"], ("DDDD", "501")), "host.dxf").unwrap());
+    let file = dir.file("site.dxf", cadcraft_io::write(&with_model_proxy("OWN", &["GAMMA", "BETA"], ("AAAA", "501")), "site.dxf").unwrap());
+    let mut s = session();
+    s.execute("open", &json!({ "path": host })).unwrap();
+    let xref = s.execute("xattach", &json!({ "path": file, "at": [100, 0] })).unwrap();
+    s.execute("refedit", &json!({ "handle": xref["handle"] })).unwrap();
+    s.execute("import", &json!({ "path": file })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let saved = cadcraft_io::read(&std::fs::read(&file).unwrap(), "site.dxf").unwrap();
+    // The one in model space, the one imported and the one in the block.
+    assert_eq!(proxy_classes(&saved, "AAAA"), ["BETA", "BETA", "BETA"]);
+}
+
 /// A proxy of the drawing whose number names no class is outside the working set: INSERT and IMPORT
 /// of a file with classes go through during REFEDIT, and it doesn't take the class they add.
 #[test]
