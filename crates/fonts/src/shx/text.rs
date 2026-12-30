@@ -230,10 +230,11 @@ pub(crate) fn width(t: &ShxText, s: &str, height: f64, width_factor: f64) -> f64
         .into_iter()
         .filter(|(c, _, _)| !bidi::is_format_control(*c))
         .map(|(c, _, _)| {
-            let after = std::mem::replace(&mut based, true);
+            let after = based;
+            based |= !bidi::is_mark(c);
             match pick(t, c).and_then(|(f, n)| Some((f, f.glyph(n, false)?))) {
                 Some((f, g)) => g.advance.x * h / f.units_per_height() * wf,
-                // A combining mark from a fallback font after a character takes no width (`shape`).
+                // A combining mark from a fallback font after a base takes no width (`shape`).
                 None if after && bidi::is_mark(c) && crate::draws_fallback(c) => 0.0,
                 None => crate::stroke_advance(c, h, wf),
             }

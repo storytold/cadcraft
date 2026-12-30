@@ -721,3 +721,12 @@ fn an_escaped_right_to_left_line_is_measured_as_drawn() {
     });
     assert!((w - shaped).abs() < 1e-9, "width {w}, shaped {shaped}");
 }
+
+/// Combining marks with no letter before them have nothing to be drawn on: they are measured
+/// with the widths they are drawn with.
+#[test]
+fn shx_marks_without_a_letter_are_measured_as_drawn() {
+    let t = advancing_font(&[(0x6C, 4)]);
+    let mark = crate::ttf::synthetic_face(&[('\u{301}', 1000)]);
+    crate::ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || units(&t, "\u{301}\u{301}"));
+}

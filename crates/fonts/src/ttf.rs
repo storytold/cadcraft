@@ -1792,7 +1792,8 @@ pub(crate) fn width_with(face: &Face, s: &str, height: f64, width_factor: f64, f
         return Some(sh.width);
     }
     let wf = if width_factor.is_finite() && width_factor.abs() > 1e-6 { width_factor } else { 1.0 };
-    // A combining mark from a fallback font after a character takes no width, as `shape` draws it.
+    // A combining mark from a fallback font takes no width once there is a base to draw it on: as in
+    // `shape`, a character that isn't a mark, or one the stroke font stands in for.
     let mut based = false;
     Some(
         crate::decode_controls(s)
@@ -1801,7 +1802,7 @@ pub(crate) fn width_with(face: &Face, s: &str, height: f64, width_factor: f64, f
             .filter_map(|(c, _, _)| {
                 let g = glyph_or_fallback(face, *c, fallback).0;
                 let rides = based && fallback_mark(face, &g, *c);
-                based = true;
+                based |= !crate::bidi::is_mark(*c) || (!g.mapped && crate::stroke_stand_in_advance(*c, height, wf).is_some());
                 (!rides).then(|| advance(&g, *c, height, wf))
             })
             .sum(),
@@ -2256,6 +2257,20 @@ mod geometry_budget_tests {
         assert!(!alone.is_empty() && !after.is_empty(), "the mark is drawn");
         let mid = |b: Bounds2| (b.min.x + b.max.x) / 2.0;
         assert!((mid(after) - mid(alone)).abs() < 1e-9, "the mark ({after:?}) moved from where it sits on the letter alone ({alone:?})");
+    }
+
+    /// Combining marks with no letter before them have nothing to be drawn on: they are measured
+    /// with the widths they are drawn with.
+    #[test]
+    fn marks_without_a_letter_are_measured_as_drawn() {
+        let primary = synthetic_face(&[('l', 500), ('\u{323}', 300)]);
+        let mark = synthetic_face(&[('\u{301}', 1000)]);
+        let fb = |c: char| (c == '\u{301}').then(|| mark.clone());
+        for s in ["\u{301}\u{301}", "\u{323}\u{301}"] {
+            let shaped = shape_dir_with(&primary, s, 10.0, 1.0, 0.0, None, &fb).expect("shapes").width;
+            let measured = width_with(&primary, s, 10.0, 1.0, &fb).expect("measures");
+            assert!((measured - shaped).abs() < 1e-9, "{s:?}: width {measured}, shaped {shaped}");
+        }
     }
 
     #[test]
