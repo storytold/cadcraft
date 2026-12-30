@@ -98,6 +98,32 @@ fn an_xrefs_arrowheads_keep_their_name() {
     assert_eq!(arrows(&d.model), ["MARK"; 2]);
 }
 
+/// REFSET Remove keeps what it takes out of a block's REFEDIT apart from the drawing, and
+/// REFCLOSE Save writes that copy into the block.
+#[test]
+fn an_object_taken_out_of_a_refedit_follows_a_renamed_block() {
+    let mut s = pinned();
+    run(&mut s, "insert", json!({ "name": "PIN", "at": [20, 20] }));
+    let all: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    run(&mut s, "-block", json!({ "name": "GROUPED", "base": [0, 0], "handles": all }));
+    let insert = run(&mut s, "insert", json!({ "name": "GROUPED", "at": [0, 0] }))["handle"].clone();
+    let working = run(&mut s, "refedit", json!({ "handle": insert }))["working"].clone();
+    run(&mut s, "refset", json!({ "remove": working }));
+    run(&mut s, "rename", json!({ "table": "block", "from": "PIN", "to": "MARK" }));
+    run(&mut s, "refclose", json!({ "option": "save" }));
+
+    let block = &s.doc().unwrap().block("GROUPED").unwrap().entities;
+    assert_eq!(arrows(block), ["MARK"; 2], "the dimension's and the leader's override");
+    let references: Vec<&str> = block
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i.block.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(references, ["MARK"]);
+}
+
 #[test]
 fn padded_insert_default_is_a_distinct_block() {
     let mut s = pinned();

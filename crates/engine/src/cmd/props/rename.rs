@@ -122,10 +122,20 @@ pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()>
     repoint_entities(d, &uses, &repoint)
 }
 
+/// The objects REFSET Remove took out of the working set of a block's REFEDIT: copies apart from
+/// the drawing, which REFCLOSE Save writes into the block. None for an xref's edit: the names in
+/// them can be its file's own.
+fn released(d: &mut Drawing) -> &mut [Entity] {
+    match &mut d.refedit {
+        Some(r) if r.xref.is_none() => &mut r.released,
+        _ => &mut [],
+    }
+}
+
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes
 /// included), associative arrays, INSNAME and the arrowheads of dimension styles, dimensions,
-/// leaders and the dimension variables follow. Variables inherited from the current xref style
-/// keep their names.
+/// leaders and the dimension variables follow, and so do the objects REFSET Remove took out of
+/// a block's REFEDIT. Variables inherited from the current xref style keep their names.
 pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let to = to.trim().to_string();
     if !valid_name(&to) {
@@ -168,6 +178,7 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         _ => {}
     };
     repoint(d, &uses, &fix)?;
+    released(d).iter_mut().filter(|e| uses(&e.kind)).for_each(|e| fix(&mut e.kind));
     // Built-in heads are rendering instructions too. A user block named _DOT can
     // be renamed, but its arrow uses still need the dot symbol.
     let builtin = cadcraft_render::Arrowhead::parse(key) != cadcraft_render::Arrowhead::ClosedFilled;
@@ -195,6 +206,7 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         }
     };
     repoint_entities_in(d, &uses, &fix, true)?;
+    released(d).iter_mut().filter(|e| uses(e)).for_each(fix);
     for b in d.blocks.values_mut() {
         let named = |a: &ArrayParams| belongs(&a.source) || a.replaced.iter().any(|r| belongs(&r.block));
         if b.array.as_ref().is_some_and(named)
