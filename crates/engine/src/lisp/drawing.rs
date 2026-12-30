@@ -1803,10 +1803,12 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Some("X") => all(s, true),
         Some("L") => {
             let order = handles_in_order(ctx);
-            // Inside an MSPACE viewport, the objects that viewport does not draw are passed over.
+            // Inside an MSPACE viewport, the objects that viewport does not draw are passed over. So is
+            // a layout's own viewport: it stands for the sheet, and a save can give it the newest handle.
             let st = ctx.s.state().ok();
-            let drawn = |h: &Handle| st.is_none_or(|st| st.doc.entity(*h).is_none_or(|e| !st.hidden_in_viewport(e)));
-            order.iter().rev().copied().find(drawn).into_iter().collect()
+            let sheet = |d: &cadcraft_doc::Drawing, e: &Entity| d.space_of(e.handle).is_some_and(|sp| crate::select::is_sheet_viewport(&sp, e));
+            let taken = |h: &Handle| st.is_none_or(|st| st.doc.entity(*h).is_none_or(|e| !st.hidden_in_viewport(e) && !sheet(&st.doc, e)));
+            order.iter().rev().copied().find(taken).into_iter().collect()
         }
         Some("P") => ctx.s.state().map(|st| st.drawn_in_viewport(&st.previous_selection)).unwrap_or_default(),
         Some("I") => ctx.s.selection(),
