@@ -51,7 +51,7 @@
 	Additional angles	追加の角度
 	Align	位置合わせ
 	Align Text	文字の位置合わせ
-	Aligned	平行
+	Aligned	平行寸法
 	All	すべて
 	All Annotation Objects	すべての注釈オブジェクト
 	All Scales	すべての尺度
@@ -380,7 +380,7 @@
 	Freeze/Thaw	フリーズ/フリーズ解除
 	Freeze/Thaw in all viewports	すべてのビューポートでフリーズ/フリーズ解除
 	Freeze/Thaw in the current viewport	現在のビューポートでフリーズ/フリーズ解除
-	From	基点
+	From	起点
 	From Template...	テンプレートから...
 	General	全般
 	Geometric Center	図形の中心
@@ -437,10 +437,10 @@
 	Horizontal	水平
 	HorizontalDistance	水平距離
 	How to apply:	適用方法:
-	ID Point	点の ID
+	ID Point	点の座標を表示
 	Import	読み込み
 	Import...	読み込み...
-	In	内側
+	In	拡大
 	In-window Menu Bar	ウィンドウ内メニュー バー
 	Include in new selection set	新しい選択セットに含める
 	Increment angle	角度の増分
@@ -474,8 +474,8 @@
 	Isometric Drafting	等角投影作図
 	Isometric Plane	等角投影平面
 	Isometric snap	等角スナップ
-	Jogged	折れ線
-	Jogged Linear	折れ線形
+	Jogged	折り曲げ半径
+	Jogged Linear	折り曲げ線形
 	Join	結合
 	Join the ArtCraft Discord…	ArtCraft Discord に参加…
 	Join us on Discord	Discord に参加
@@ -516,7 +516,7 @@
 	Light	ライト
 	Line	線分
 	Line delta	線分の変化量
-	Linear	長さ寸法
+	Linear	線形
 	Lines +/−	行 +/−
 	Lines added	追加された行
 	Lines deleted	削除された行
@@ -557,7 +557,7 @@
 	Make...	作成...
 	Match Layer	画層を一致
 	Match Properties	プロパティを一致
-	Measure	計測
+	Measure	計測点を配置
 	Measure Distance	距離を計測
 	Measure Geometry	ジオメトリを計測
 	Merge Cells	セルを結合
@@ -644,7 +644,7 @@
 	One of the Crafting Apps by the ArtCraft team and community.	ArtCraft チームとコミュニティによる Crafting Apps のひとつです。
 	Only in this drawing: {n}	この図面にのみ: {n}
 	Only in {name}: {n}	{name} にのみ: {n}
-	Oops	元に戻す
+	Oops	削除したオブジェクトを復元
 	Open	開く
 	Open (⌘O)	開く (⌘O)
 	Open Sample Drawing	サンプル図面を開く
@@ -662,7 +662,7 @@
 	Ortho Mode	直交モード
 	Ortho Mode (F8)	直交モード (F8)
 	Osnap Settings...	オブジェクト スナップ設定...
-	Out	外側
+	Out	縮小
 	Over-constrained	過剰拘束
 	Overlay	オーバーレイ
 	Override	上書き
@@ -804,7 +804,7 @@
 	Reverse the order	順序を反転
 	Reverse zoom direction	ズーム方向を反転
 	Revision Cloud	雲マーク
-	Revolve	回転
+	Revolve	回転体
 	Right	右
 	Rotate	回転
 	Rotation	回転
@@ -1122,7 +1122,7 @@
 	Thickness	厚さ
 	Time	時刻
 	Time-sensitive right-click: a quick click is Enter, holding opens the menu	時間依存の右クリック: 素早いクリックは Enter、長押しでメニューを開く
-	To	移動先
+	To	変換先
 	To get started, create or open a drawing.	開始するには、図面を作成するか開いてください。
 	Toggle PICKADD (off: each pick replaces the selection)	PICKADD を切り替え（オフ: 選択するたびに選択が置き換わります）
 	Toggle PICKADD (on: picks add to the selection)	PICKADD を切り替え（オン: 選択が追加されます）
@@ -1563,7 +1563,7 @@ menu	View	表示
 	Arc length symbol	円弧長記号
 	Architectural stacked	建築表記（積み重ね）
 	Architectural tick	建築用ティック
-	Area of layout {name}	レイアウト {name} の面積
+	Area of layout {name}	レイアウト {name} の領域
 	Arrow 1	矢印 1
 	Arrow 2	矢印 2
 	Arrowheads	矢印
@@ -1596,7 +1596,7 @@ menu	View	表示
 	Both	両方
 	Bottom	下
 	Bottom center	下中央
-	Box blank	ボックス（空白）
+	Box blank	ボックス（白抜き）
 	Box filled	ボックス（塗りつぶし）
 	Breakline extension distance	破断線の延長距離
 	Breakline symbol size	破断線記号のサイズ
@@ -1621,7 +1621,7 @@ menu	View	表示
 	Clear All	すべてクリア
 	Click empty space to clear the selection	空きスペースをクリックして選択を解除
 	Clip Xref	外部参照をクリップ
-	Closed blank	閉じた空白
+	Closed blank	閉じた白抜き
 	Closed filled	閉じた塗りつぶし
 	Color used by at least one object	少なくとも 1 つのオブジェクトで使用されている色
 	Color-dependent (.ctb): a style for each color	色従属 (.ctb): 色ごとにスタイル
@@ -1674,7 +1674,7 @@ menu	View	表示
 	Delete {name}?	{name} を削除しますか?
 	Delete...	削除...
 	Delta Z	デルタ Z
-	Destination	移動先
+	Destination	出力先
 	Diagonal stacking	斜めの積み重ね
 	Dim line color	寸法線の色
 	Dim line ext	寸法線の延長
@@ -1697,10 +1697,10 @@ menu	View	表示
 	Do you want island detection?	島を検出しますか?
 	Dock the command line below the drawing	コマンド ラインを図面の下にドッキング
 	Dot	点
-	Dot blank	点（空白）
+	Dot blank	点（白抜き）
 	Dot small	小さい点
-	Double hatch area?	ハッチング領域を 2 倍にしますか?
-	Drafting mode?	作図モードですか?
+	Double hatch area?	直交する 2 方向にハッチングしますか?
+	Drafting mode?	作図モードを指定
 	Drag to pan; press Esc or Enter to exit	ドラッグして画面移動。Esc または Enter で終了
 	Drag to resize; double-click to fit	ドラッグしてサイズ変更。ダブルクリックで合わせる
 	Drag up to zoom in or down to zoom out; press Esc or Enter to exit	上へドラッグでズーム イン、下へでズーム アウト。Esc または Enter で終了
@@ -1822,7 +1822,7 @@ menu	View	表示
 	Enter linetype(s) to load	読み込む線種を入力
 	Enter lineweight (0.0mm - 2.11mm)	線の太さを入力 (0.0mm - 2.11mm)
 	Enter magnification or height	倍率または高さを入力
-	Enter maximum part height	部品の最大高さを入力
+	Enter maximum part height	分割した表の最大高さを入力
 	Enter mline editing option	マルチライン編集のオプションを入力
 	Enter mline style name or [?]	マルチライン スタイル名または [?] を入力
 	Enter name for new dimension style or [?]	新しい寸法スタイル名または [?] を入力
@@ -1992,7 +1992,7 @@ menu	View	表示
 	First point of mid	中点の 1 つ目の点
 	First tracking point	1 つ目のトラッキング点
 	Fit	フィット
-	Fit columns	列に合わせる
+	Fit columns	列幅を自動調整
 	Fix any errors detected?	検出されたエラーを修正しますか?
 	Font Name	フォント名
 	Font Style	フォント スタイル
@@ -2027,7 +2027,7 @@ menu	View	表示
 	Import failed: {error}	読み込みに失敗しました: {error}
 	Import filled shapes as solid hatches	塗りつぶし形状をソリッド ハッチングとして読み込む
 	Import text as TEXT	文字を TEXT として読み込む
-	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	読み込み: ここにはファイル ダイアログがありません。ALIASEDIT を、その文字パラメータにファイルの内容を指定して実行してください。
+	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	読み込み: ここにはファイル ダイアログがありません。ALIASEDIT を、そのtext パラメータにファイルの内容を指定して実行してください。
 	Importing a file replaces your {n} aliases, and any changes not applied yet.	ファイルを読み込むと、{n} 件のエイリアスと、まだ適用していない変更が置き換えられます。
 	Import…	読み込み…
 	Include blocks? (Yes: every instance of a changed block shows the change, selected or not)	ブロックを含めますか?（はい: 変更したブロックのすべてのインスタンスに、選択の有無にかかわらず変更が表示されます）
@@ -2045,7 +2045,7 @@ menu	View	表示
 	Invisible	非表示
 	Invisible?	非表示ですか?
 	Island detection style	島の検出スタイル
-	Isometric plane?	等角投影平面ですか?
+	Isometric plane?	等角投影平面を指定
 	Items	項目
 	JIS	JIS
 	Jog angle	折れ角度
@@ -2087,7 +2087,7 @@ menu	View	表示
 	Measure angles clockwise?	角度を時計回りに計測しますか?
 	Measurement	計測値
 	Menu Bar	メニュー バー
-	Middle	中央
+	Middle	中間
 	Middle center	中央
 	Middle left	左中央
 	Middle right	右中央
@@ -2126,7 +2126,7 @@ menu	View	表示
 	No objects selected	オブジェクトが選択されていません
 	No objects selected and no command running:	オブジェクトが選択されておらず、コマンドも実行されていません:
 	No perpendicular from that point. Specify another second point	その点からの垂線がありません。別の 2 つ目の点を指定してください
-	No table: object properties	表なし: オブジェクト プロパティ
+	No table: object properties	テーブルなし: オブジェクト プロパティ
 	No tangent from that point. Specify another second point	その点からの接線がありません。別の 2 つ目の点を指定してください
 	Not a point: {text}	点ではありません: {text}
 	Not a positive height: {text}	正の高さではありません: {text}
@@ -2225,7 +2225,7 @@ menu	View	表示
 	Remember this plot style table for Model	この印刷スタイル テーブルをモデル用に記憶
 	Remove Style Overrides	スタイルの上書きを削除
 	Remove from Working Set	作業セットから削除
-	Remove objects	オブジェクトを削除
+	Remove objects	選択から除外するオブジェクトを指定
 	Remove vertex	頂点を削除
 	Rename	名前を変更
 	Rename Drawing Objects...	図面オブジェクト名を変更...
@@ -2252,7 +2252,7 @@ menu	View	表示
 	Row elevation	行の高度
 	Row spacing	行間隔
 	Rows	行
-	Run ALIASEDIT with the file's contents using its text parameter.	ALIASEDIT を、その文字パラメータにファイルの内容を指定して実行してください。
+	Run ALIASEDIT with the file's contents using its text parameter.	ALIASEDIT を、そのtext パラメータにファイルの内容を指定して実行してください。
 	Save As (file picker)	名前を付けて保存（ファイル選択）
 	Save As and Export will write DXF and DWG files as version {version}	「名前を付けて保存」と書き出しでは、DXF および DWG ファイルをバージョン {version} で書き出します
 	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	「名前を付けて保存」では両方が保持されます。この図面は新しいファイルへ、ディスク上のファイルはそのまま残ります。
@@ -2312,7 +2312,7 @@ menu	View	表示
 	Select boundary objects (Enter finds them)	境界オブジェクトを選択（Enter で見つけます）
 	Select clipping object	クリッピング オブジェクトを選択
 	Select closed boundary objects to add	追加する閉じた境界オブジェクトを選択
-	Select destination object(s)	移動先のオブジェクトを選択
+	Select destination object(s)	適用先のオブジェクトを選択
 	Select dimension	寸法を選択
 	Select dimension to add jog	折れ線を追加する寸法を選択
 	Select dimension to add/remove break	切断を追加/削除する寸法を選択
@@ -2385,7 +2385,7 @@ menu	View	表示
 	Some of these dimensions take their text height from a fixed-height text style.	これらの寸法の一部は、固定の高さの文字スタイルから文字の高さを取得します。
 	Sort text top-down?	文字を上から下へ並べ替えますか?
 	Source	元
-	Space	空間
+	Space	スペース
 	Spacing	間隔
 	Specify X scale factor	X 尺度係数を指定
 	Specify Z scale factor or	Z 尺度係数を指定、または
@@ -2559,8 +2559,8 @@ menu	View	表示
 	Specify width	幅を指定
 	Specify width factor	幅係数を指定
 	Specify zoom scale factor	ズーム尺度係数を指定
-	Start from	開始位置
-	Start with	開始値
+	Start from	基にするテーブル
+	Start with	基にするスタイル
 	Stay as they were read	読み込まれたままにする
 	Style	スタイル
 	Style Name	スタイル名
@@ -2577,10 +2577,10 @@ menu	View	表示
 	Text alignment Y	文字の位置合わせ Y
 	Text and arrows	文字と矢印
 	Text inside	文字を内側に
-	Text inside align	文字を内側に位置合わせ
+	Text inside align	内側の文字を水平に
 	Text movement	文字の移動
 	Text offset	文字のオフセット
-	Text outside align	文字を外側に位置合わせ
+	Text outside align	外側の文字を水平に
 	Text pos hor	文字の水平位置
 	Text pos vert	文字の垂直位置
 	Text position X	文字の位置 X
@@ -2605,7 +2605,7 @@ menu	View	表示
 	The width factor must be above 0 and at most 100.	幅係数は 0 より大きく、100 以下である必要があります。
 	There is no file system here to open {file} from; choose the file instead.	ここには {file} を開くためのファイル システムがありません。代わりにファイルを選んでください。
 	There is no plot styles folder here: tables are kept in the drawing.	ここには印刷スタイル フォルダーがありません。テーブルは図面内に保持されます。
-	Thicken	厚み付け
+	Thicken	太く表示
 	This drawing only	この図面のみ
 	This drawing's layouts that use the table follow the new name.	テーブルを使うこの図面のレイアウトは新しい名前に従います。
 	Tick size	ティックのサイズ
@@ -2728,7 +2728,7 @@ menu	View	表示
 	CADCraft has to close	CADCraft を終了する必要があります
 	Camera	カメラ
 	Cancel operation	操作をキャンセル
-justify	Center	中央
+justify	Center	中心
 	Clear Menu	メニューをクリア
 	Clear selection	選択をクリア
 	Close CADCraft	CADCraft を閉じる
