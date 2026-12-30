@@ -14,7 +14,8 @@ use crate::RawTag;
 use cadcraft_color::{Color, Rgb};
 use cadcraft_geom::{Bounds2, Mat3, PolyVertex, Vec2, Vec3};
 
-/// Bytes of proxy graphics read at most from one entity.
+/// Bytes of proxy graphics decoded at most from one entity. The chunks that push and pop matrices don't count: a move
+/// adds some ([`Unknown::transform_graphics_bytes`]), and must not change which chunks are read.
 const MAX_BYTES: usize = 16 << 20;
 /// Entities made at most from one entity's proxy graphics.
 const MAX_ENTITIES: usize = 100_000;
@@ -50,6 +51,12 @@ const LINETYPE_CHUNK: u32 = 18;
 /// The chunks that push a 4x4 model transform for what follows (PUSH_MATRIX) and end it (POP_MATRIX).
 const PUSH_MATRIX_CHUNK: u32 = 29;
 const POP_MATRIX_CHUNK: u32 = 31;
+
+/// Whether chunks of type `kind` push or pop a matrix (30 is PUSH_MATRIX2, read as PUSH_MATRIX).
+fn is_matrix_chunk(kind: u32) -> bool {
+    matches!(kind, PUSH_MATRIX_CHUNK | 30 | POP_MATRIX_CHUNK)
+}
+
 /// The linetype indices that stand for ByBlock and ByLayer.
 const LINETYPE_BYBLOCK: u32 = 32766;
 const LINETYPE_BYLAYER: u32 = 32767;
@@ -80,7 +87,7 @@ impl Unknown {
     pub fn proxy_graphics_bytes(&self) -> Vec<u8> {
         let Some((at, size)) = self.graphics_size_group() else { return Vec::new() };
         // Reserve what the 310 groups hold, not what the size claims: a size far past the data
-        // would otherwise reserve up to MAX_BYTES for nothing.
+        // would otherwise reserve memory for nothing.
         let held: usize = self.tags.iter().skip(at + 1).take_while(|t| t.code == 310).map(|t| t.value.trim().len() / 2).sum();
         let mut out = Vec::with_capacity(size.min(held));
         for t in self.tags.iter().skip(at + 1).take_while(|t| t.code == 310) {
@@ -126,8 +133,8 @@ impl Unknown {
         part.into_iter().find(|(_, t)| t.code == 2).filter(|(_, t)| !t.value.trim().is_empty()).map(|(i, _)| i)
     }
 
-    /// Where the proxy graphics size group (92, or 160 in newer files) is, and the size it gives
-    /// (at most [`MAX_BYTES`]): in an ACAD_PROXY_ENTITY the first after the `AcDbProxyEntity`
+    /// Where the proxy graphics size group (92, or 160 in newer files) is, and the size it gives:
+    /// in an ACAD_PROXY_ENTITY the first after the `AcDbProxyEntity`
     /// marker, in another kept entity the one in its `AcDbEntity` part. A 92 or 160 inside an
     /// application's `102 {NAME` … `102 }` group is that application's data, not the size, and a
     /// 100 inside one is no subclass marker (it neither starts nor ends the range searched).
@@ -154,7 +161,7 @@ impl Unknown {
         let at = (from..self.tags.len())
             .take_while(|&i| !(to_marker && !grouped[i] && self.tags[i].code == 100))
             .find(|&i| !grouped[i] && matches!(self.tags[i].code, 92 | 160))?;
-        let size = self.tags.get(at).and_then(|t| t.value.trim().parse::<usize>().ok()).unwrap_or(0).min(MAX_BYTES);
+        let size = self.tags.get(at).and_then(|t| t.value.trim().parse::<usize>().ok()).unwrap_or(0);
         Some((at, size))
     }
 
@@ -425,9 +432,7 @@ impl Unknown {
     /// new one; graphics moved before are under such matrices already, so moving again adds nothing. `None`, with
     /// nothing changed, when there are no readable graphics.
     fn transform_graphics_bytes(&mut self, m: &Mat3) -> Option<()> {
-        let (at, _) = self.graphics_size_group()?;
-        // The size as given, not cut at `MAX_BYTES`: graphics CADCraft reads only in part are kept whole.
-        let size = self.tags.get(at)?.value.trim().parse::<usize>().ok()?;
+        let (at, size) = self.graphics_size_group()?;
         let mut bytes = Vec::new();
         let mut stop = at + 1;
         while let Some(t) = self.tags.get(stop).filter(|t| t.code == 310 && bytes.len() < size) {
@@ -459,14 +464,10 @@ impl Unknown {
         let mut out = Vec::with_capacity(bytes.len() + push.len() + pop.len());
         out.extend_from_slice(bytes.get(..8)?);
         let (mut chunk, mut depth, mut runs, mut open) = (8usize, 0usize, 0u32, false);
-        // Where the last chunk read within `MAX_BYTES` ends in the new bytes: the matrices added before it must not
-        // take it past what is read.
-        let mut readable = 8usize;
         while let (Some(len), Some(kind)) = (u32_at(&bytes, chunk), u32_at(&bytes, chunk + 4)) {
             let len = len as usize;
             let Some(c) = bytes.get(chunk..chunk.saturating_add(len)).filter(|_| len >= 8) else { break };
-            let matrix = matches!(kind, PUSH_MATRIX_CHUNK | 30 | POP_MATRIX_CHUNK);
-            if open && matrix {
+            if open && is_matrix_chunk(kind) {
                 out.extend_from_slice(&pop);
                 open = false;
             }
@@ -501,11 +502,8 @@ impl Unknown {
                 }
             }
             chunk += len;
-            if chunk <= MAX_BYTES {
-                readable = out.len();
-            }
         }
-        if chunk == 8 || readable > MAX_BYTES {
+        if chunk == 8 {
             return None;
         }
         if open {
@@ -631,10 +629,14 @@ fn decode(bytes: &[u8], tables: &ProxyTables, handle: Handle, marks: Option<&Mar
         matrices: Vec::new(),
         out: Vec::new(),
     };
-    let mut at = 8;
+    // `counted`: the bytes that count towards `MAX_BYTES`.
+    let (mut at, mut counted) = (8usize, 8usize);
     while let (Some(size), Some(kind)) = (u32_at(bytes, at), u32_at(bytes, at + 4)) {
         let size = size as usize;
-        if size < 8 || r.out.len() >= MAX_ENTITIES {
+        if !is_matrix_chunk(kind) {
+            counted = counted.saturating_add(size);
+        }
+        if size < 8 || counted > MAX_BYTES || r.out.len() >= MAX_ENTITIES {
             break;
         }
         let Some(data) = bytes.get(at + 8..at.saturating_add(size)) else { break };
@@ -1608,25 +1610,33 @@ mod tests {
         }
     }
 
-    /// A move doesn't push graphics read in full past what is read (`MAX_BYTES`) with the matrices it adds: such
-    /// graphics stay as stored rather than lose a chunk when the file is read again.
+    /// A move of graphics near what is read at most (`MAX_BYTES`) is in the stored bytes too, and the matrices it adds
+    /// don't change which chunks are read: the circle is at its new place when they are read again, and one past the
+    /// limit stays unread.
     #[test]
     fn a_move_keeps_graphics_near_the_byte_limit_readable() {
         let mut circle = pt(1.0, 1.0);
         circle.extend(1.0f64.to_le_bytes());
         circle.extend(pt(0.0, 0.0));
         let circle = chunk(2, &circle);
-        // A chunk CADCraft doesn't draw fills the graphics to less below the limit than a move adds.
-        let room = 64;
-        let bytes = graphics(&[chunk(99, &vec![0; MAX_BYTES - 8 - 8 - circle.len() - room]), circle]);
-        let tag = |code: i32, value: String| RawTag { code, value };
-        let hex = bytes.iter().map(|b| format!("{b:02X}")).collect();
-        let tags = vec![tag(100, "AcDbEntity".into()), tag(92, bytes.len().to_string()), tag(310, hex), tag(100, "AcDbOle2Frame".into())];
-        let mut k = EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: proxy_entities(&bytes, &tables(), Handle(1)) });
-        k.transform(&Mat3::translate(Vec2::new(10.0, 20.0)));
-        let EntityKind::Unknown(u) = k else { panic!("{k:?}") };
-        assert_eq!(u.graphics.len(), 1);
-        assert_eq!(proxy_entities(&u.proxy_graphics_bytes(), &tables(), Handle(1)).len(), 1, "read again");
+        let centers = |es: &[Entity]| -> Vec<Vec2> {
+            es.iter().map(|e| if let EntityKind::Circle(c) = &e.kind { c.center.xy() } else { panic!("{e:?}") }).collect()
+        };
+        // A chunk CADCraft doesn't draw leaves half a circle's room below the limit, less than a move adds.
+        let filler = chunk(99, &vec![0; MAX_BYTES - 8 - 8 - circle.len() - circle.len() / 2]);
+        for chunks in [vec![filler.clone(), circle.clone()], vec![filler, circle.clone(), circle]] {
+            let bytes = graphics(&chunks);
+            let tag = |code: i32, value: String| RawTag { code, value };
+            let hex = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            let tags = vec![tag(100, "AcDbEntity".into()), tag(92, bytes.len().to_string()), tag(310, hex), tag(100, "AcDbOle2Frame".into())];
+            let mut k = EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: proxy_entities(&bytes, &tables(), Handle(1)) });
+            for want in [Vec2::new(11.0, 21.0), Vec2::new(21.0, 41.0)] {
+                k.transform(&Mat3::translate(Vec2::new(10.0, 20.0)));
+                let EntityKind::Unknown(u) = &k else { panic!("{k:?}") };
+                assert_eq!(centers(&u.graphics), [want]);
+                assert_eq!(centers(&proxy_entities(&u.proxy_graphics_bytes(), &tables(), Handle(1))), [want], "read again");
+            }
+        }
     }
 
     /// A finite matrix can still move a point past the largest float: a circle or a text that
