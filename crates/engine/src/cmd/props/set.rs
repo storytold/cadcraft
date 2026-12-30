@@ -12,7 +12,7 @@ use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::{parse_color, parse_transparency};
-use crate::cmd::hyperlink::LinkEdit;
+use crate::cmd::hyperlink::{LinkEdit, Took};
 use crate::cmd::layout::{MIN_VIEW, parse_scale, view_height_at};
 use crate::cmd::{bad, point_value, str_param, targets};
 use crate::properties::{LINE_PITCH, is_dim_linetype, join_post, split_post};
@@ -584,6 +584,8 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // An object counts as changed when it took one of the keys: one that took none (a key no
     // object of its kind has, or an unusable value) is not reported as changed (#3729).
     let mut changed = 0;
+    // Whether anything but the link an object has already was given to it.
+    let mut wrote = false;
     for h in &hs {
         let h = *h;
         let mut taken = Used::new();
@@ -623,17 +625,21 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 super::xdata::apply(&mut e.common.xdata, changes);
                 took.insert("xdata");
             }
+            wrote |= !took.is_empty();
             // Checked above: it doesn't fail here.
-            if link.as_ref().is_some_and(|link| link.apply(&mut e.common.xdata).unwrap_or(false)) {
+            let linked = link.as_ref().and_then(|link| link.apply(&mut e.common.xdata).ok()).unwrap_or(Took::Nothing);
+            if linked != Took::Nothing {
                 took.insert("hyperlink");
             }
+            wrote |= linked == Took::Changed;
         })?;
         changed += usize::from(!taken.is_empty());
         used.extend(taken);
     }
-    if changed == 0 {
-        // No object took a key (nor `layer`, so none was made): the drawing is as it was, and stays
-        // the same one, or the call would leave an empty undo step and empty Redo (#4991).
+    if !wrote {
+        // No object took a key (nor `layer`, so none was made), or only the link it has already: the
+        // drawing is as it was, and stays the same one, or the call would leave an empty undo step
+        // and empty Redo (#4991).
         s.state_mut()?.doc = before;
     }
     let ignored: Vec<&str> = p
