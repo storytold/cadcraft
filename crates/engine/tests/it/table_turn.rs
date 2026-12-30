@@ -68,20 +68,29 @@ fn tables_placed(s: &Session) -> (usize, usize) {
     (flat, held)
 }
 
+/// Where [`tables_placed`] finds the table after EXPLODE of a reference, turned by `angle`, to a
+/// block holding it and a line.
+fn explode_reference(angle: f64) -> (usize, usize) {
+    let (mut s, t, l) = drawing();
+    run(&mut s, "block", json!({ "name": "B", "handles": [t, l], "base": [0, 0] }));
+    let r = run(&mut s, "insert", json!({ "name": "B", "at": [0, 0], "rotation": angle }))["handle"].clone();
+    let keep: Handle = Handle::parse_hex(r.as_str().unwrap()).unwrap();
+    let other: Vec<String> = s.doc().unwrap().model.iter().filter(|e| e.handle != keep).map(|e| e.handle.hex()).collect();
+    if !other.is_empty() {
+        run(&mut s, "erase", json!({ "handles": other }));
+    }
+    run(&mut s, "explode", json!({ "handles": [r] }));
+    tables_placed(&s)
+}
+
 #[test]
 fn explode_of_a_turned_reference_keeps_its_table_in_a_reference() {
-    for (angle, exploded) in [(30.0, (0, 1)), (0.0, (1, 0))] {
-        let (mut s, t, l) = drawing();
-        run(&mut s, "block", json!({ "name": "B", "handles": [t, l], "base": [0, 0] }));
-        let r = run(&mut s, "insert", json!({ "name": "B", "at": [0, 0], "rotation": angle }))["handle"].clone();
-        let keep: Handle = Handle::parse_hex(r.as_str().unwrap()).unwrap();
-        let other: Vec<String> = s.doc().unwrap().model.iter().filter(|e| e.handle != keep).map(|e| e.handle.hex()).collect();
-        if !other.is_empty() {
-            run(&mut s, "erase", json!({ "handles": other }));
-        }
-        run(&mut s, "explode", json!({ "handles": [r] }));
-        assert_eq!(tables_placed(&s), exploded, "angle {angle}");
-    }
+    assert_eq!(explode_reference(30.0), (0, 1));
+}
+
+#[test]
+fn explode_of_a_level_reference_gives_its_table_as_a_table() {
+    assert_eq!(explode_reference(0.0), (1, 0));
 }
 
 #[test]
@@ -104,4 +113,45 @@ fn explode_of_a_turned_array_keeps_its_tables_in_references() {
     assert_eq!(tables_placed(&s).0, 0);
     let d = s.doc().unwrap();
     assert!(d.model.iter().filter(|e| matches!(e.kind, EntityKind::Insert(_))).count() >= 1);
+}
+
+#[test]
+fn explode_of_a_level_array_gives_its_tables_as_tables() {
+    let (mut s, t, _) = drawing();
+    let a = run(&mut s, "arrayrect", json!({ "handles": [t], "rows": 1, "cols": 2, "colSpacing": 20, "associative": true }))["handle"].clone();
+    run(&mut s, "explode", json!({ "handles": [a] }));
+    assert_eq!(tables_placed(&s), (2, 0));
+}
+
+#[test]
+fn a_path_array_that_turns_a_table_is_refused_and_leaves_nothing_behind() {
+    let (mut s, t, l) = drawing();
+    let path = run(&mut s, "pline", json!({ "vertices": [[0, 0], [40, 0], [40, 40]] }))["handle"].clone();
+    let before = model(&s);
+    let p = json!({ "handles": [l, t], "path": path, "count": 5, "align": true });
+    let e = s.execute("arraypath", &p).expect_err("arraypath").to_string();
+    assert!(e.contains("table"), "{e}");
+    assert_eq!(model(&s), before);
+}
+
+#[test]
+fn a_table_on_a_locked_layer_does_not_stop_the_rest_from_turning() {
+    let (mut s, t, l) = drawing();
+    run(&mut s, "layer.new", json!({ "name": "Held" }));
+    run(&mut s, "properties.set", json!({ "handles": [t], "layer": "Held" }));
+    run(&mut s, "layer.set", json!({ "name": "Held", "locked": true }));
+    let table = |s: &Session| model(s).into_iter().find(|e| e.contains("Table(")).unwrap();
+    let before = (table(&s), model(&s));
+    run(&mut s, "rotate", json!({ "handles": [l, t], "base": [0, 0], "angle": 30 }));
+    assert_eq!(table(&s), before.0);
+    assert_ne!(model(&s), before.1, "the line turned");
+}
+
+#[test]
+fn explode_of_a_polar_array_keeps_its_turned_tables_in_references() {
+    let (mut s, t, _) = drawing();
+    let a = run(&mut s, "arraypolar", json!({ "handles": [t], "center": [40, 0], "count": 4, "associative": true }))["handle"].clone();
+    run(&mut s, "explode", json!({ "handles": [a] }));
+    // Only the unturned item comes out as a table; the other three stay as references.
+    assert_eq!(tables_placed(&s), (1, 3));
 }
