@@ -108,7 +108,8 @@ impl Opening {
         self.start_kind(path, read_dxf_file_with, true);
     }
 
-    /// [`Self::start`] with the reader `read`.
+    /// [`Self::start`] with the reader `read`, for tests that stand in a slow or failing reader.
+    #[cfg(test)]
     pub(crate) fn start_with(&mut self, path: &Path, read: Reader) {
         self.start_kind(path, read, false);
     }
