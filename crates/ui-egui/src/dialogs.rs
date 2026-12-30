@@ -319,7 +319,10 @@ fn length_precisions(lunits: i64) -> Vec<(i64, String)> {
 fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     use cadcraft_engine::units::{format_angle, format_distance};
     let id = egui::Id::unique("units_dialog_values");
-    let mut v = ctx.data_mut(|d| d.get_temp::<[i64; 5]>(id)).unwrap_or_else(|| {
+    // The copy is of one drawing: with another in front, the dialog starts from that one's units.
+    let drawing = crate::palettes::drawing_id(app);
+    let kept = ctx.data_mut(|d| d.get_temp::<(egui::Id, [i64; 5])>(id)).filter(|(of, _)| *of == drawing);
+    let mut v = kept.map(|(_, v)| v).unwrap_or_else(|| {
         app.session
             .doc()
             .map(|d| {
@@ -376,10 +379,10 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         let _ = app.run("units", json!({ "lunits": lu, "luprec": lp, "aunits": au, "auprec": ap, "insunits": ins }));
     }
     if apply || cancel || !*open {
-        ctx.data_mut(|d| d.remove::<[i64; 5]>(id));
+        ctx.data_mut(|d| d.remove::<(egui::Id, [i64; 5])>(id));
         *open = false;
     } else {
-        ctx.data_mut(|d| d.insert_temp(id, v));
+        ctx.data_mut(|d| d.insert_temp(id, (drawing, v)));
     }
 }
 
