@@ -387,9 +387,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("qc-units-grid").show(ui, |ui, _| {
                 Text::new(crate::tl!("Type")).show(ui);
                 let kinds = KINDS.iter().enumerate().map(|(i, (_, label))| Entry::new(i, crate::i18n::t(label))).collect::<Vec<_>>();
-                let before = st.kind;
-                crate::framework::select(crate::tl!("Type"), Bind::bound(&mut st.kind), &kinds).show(ui);
-                if before != st.kind {
+                let pick = crate::framework::select(crate::tl!("Type"), Bind::given(st.kind), &kinds).show(ui);
+                if let Some(&kind) = pick.events.committed()
+                    && kind != st.kind
+                {
+                    st.kind = kind;
                     st.default_pair();
                     st.conv_result.clear();
                 }

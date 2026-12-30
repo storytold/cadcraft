@@ -456,12 +456,15 @@ fn right_click(h: &mut Harness<'_, CadApp>, at: egui::Pos2, modifiers: Modifiers
     }
     h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
     steps(h, 2);
-    assert!(drawing_menu(h), "the right-click opens the menu");
-    assert_eq!(focused(h), drawing());
 }
 
-/// Whether a right-click menu of the drawing is open.
-fn drawing_menu(h: &Harness<'_, CadApp>) -> bool {
+/// Whether any Craft context menu (or submenu) is open.
+fn craft_context_menu(h: &Harness<'_, CadApp>) -> bool {
+    h.query_all_by_role(Role::Menu).next().is_some()
+}
+
+/// Whether a grip popup of the drawing is open.
+fn drawing_popup(h: &Harness<'_, CadApp>) -> bool {
     drawing().is_some_and(|id| egui::Popup::is_id_open(&h.ctx, id.with("popup")))
 }
 
@@ -477,32 +480,51 @@ fn enter_or_space(h: &mut Harness<'_, CadApp>, key: Key) {
     steps(h, 3);
 }
 
-/// Enter and Space with a menu of the focused drawing open go to the command line and close no menu.
+/// The drawing's Craft context menus keep open when a submenu row is clicked and return focus to
+/// the drawing on Escape; Enter and Space leave the grip menu open.
 #[test]
 fn enter_and_space_leave_the_drawings_menus_open() {
     let mut h = harness();
     h.state_mut().options.time_sensitive_right_click = false;
     let empty = at(&h, -150.0, -120.0);
-    // The shortcut menu, with nothing typed and no command to repeat.
+    // The shortcut menu opens as a Craft menu; clicking its Clipboard submenu row keeps it open,
+    // and Escape closes the submenu then the menu and returns focus to the drawing so typing
+    // reaches the command line.
     right_click(&mut h, empty, Modifiers::NONE);
-    for key in [Key::Enter, Key::Space] {
-        enter_or_space(&mut h, key);
-        assert!(drawing_menu(&h), "{key:?} with the shortcut menu open");
+    assert!(craft_context_menu(&h), "the right-click opens the shortcut menu");
+    h.get_by_role_and_label(Role::MenuItem, "Clipboard").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Paste").is_some(), "clicking Clipboard keeps the shortcut menu open with its submenu");
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    steps(&mut h, 3);
+    if craft_context_menu(&h) {
+        tap(&mut h, Key::Escape, Modifiers::NONE);
+        steps(&mut h, 3);
     }
+    assert!(!craft_context_menu(&h), "Escape closes the shortcut menu");
+    assert_eq!(focused(&h), drawing(), "Escape returns focus to the drawing");
     type_text(&mut h, "LINE");
     enter_or_space(&mut h, Key::Space);
     assert_eq!(running(&h), Some("line"), "Space enters what was typed");
+    // Shift+right-click during a command opens the object snap menu; clicking Point Filters keeps
+    // it open with its submenu, and Escape closes the menu (and returns focus to the drawing).
+    right_click(&mut h, empty, Modifiers::SHIFT);
+    assert!(craft_context_menu(&h), "Shift+right-click opens the object snap menu");
+    h.get_by_role_and_label(Role::MenuItem, "Point Filters").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::MenuItem, ".X").is_some(), "clicking Point Filters keeps the snap menu open with its submenu");
     tap(&mut h, Key::Escape, Modifiers::NONE);
     steps(&mut h, 3);
-    // The object snap menu stays through the command Enter or Space repeats.
-    for key in [Key::Enter, Key::Space] {
-        right_click(&mut h, empty, Modifiers::SHIFT);
-        enter_or_space(&mut h, key);
-        assert_eq!((running(&h), drawing_menu(&h)), (Some("line"), true), "{key:?} with the object snap menu open");
+    if craft_context_menu(&h) {
         tap(&mut h, Key::Escape, Modifiers::NONE);
         steps(&mut h, 3);
-        assert_eq!((running(&h), drawing_menu(&h)), (None, false), "Escape");
     }
+    assert!(!craft_context_menu(&h), "Escape closes the object snap menu");
+    assert_eq!(focused(&h), drawing(), "Escape returns focus to the drawing");
+    // Escape now cancels LINE.
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    steps(&mut h, 3);
+    assert_eq!(running(&h), None, "Escape cancels LINE");
     // The menu of a line's end grip.
     let (from, to) = (world(&h, 100.0, 0.0), world(&h, 200.0, -60.0));
     h.state_mut().run("line", serde_json::json!({"points": [from, to]})).unwrap();
@@ -513,8 +535,10 @@ fn enter_and_space_leave_the_drawings_menus_open() {
     let others = h.query_all_by_label("Lengthen").count();
     let grip = at(&h, 100.0, 0.0);
     right_click(&mut h, grip, Modifiers::NONE);
+    assert!(drawing_popup(&h), "the right-click opens the grip menu");
+    assert_eq!(focused(&h), drawing());
     for key in [Key::Enter, Key::Space] {
         enter_or_space(&mut h, key);
-        assert!(drawing_menu(&h) && h.query_all_by_label("Lengthen").count() > others, "{key:?} with the grip menu open");
+        assert!(drawing_popup(&h) && h.query_all_by_label("Lengthen").count() > others, "{key:?} with the grip menu open");
     }
 }

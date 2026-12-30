@@ -16,7 +16,6 @@
 
 use cadcraft_engine::cmd::file::on_disk;
 use cadcraft_engine::disk_stamp::OnDisk;
-use craft::ui::dialog::Prompt;
 use craft::ui::sections::DialogRole;
 use serde_json::{Value, json};
 
@@ -114,20 +113,26 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
     let Some(pending) = app.save_changed.as_ref() else { return };
     let path = std::path::Path::new(pending.path());
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pending.path().to_string());
-    let prompt = match &pending.unchecked {
-        None => Prompt::new(
+    let (title, message) = match &pending.unchecked {
+        None => (
             crate::tf!("{name} changed on disk", name = file),
-            crate::tl!("Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing."),
+            crate::tl!("Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.")
+                .to_string(),
         ),
-        Some(why) => Prompt::new(
+        Some(why) => (
             crate::tf!("{name} could not be checked", name = file),
             crate::tf!(
                 "The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.",
                 reason = why
             ),
         ),
-    }
-    .note(crate::tl!("Save As keeps both: this drawing goes to a new file and the file on disk stays as it is."));
+    };
+    let prompt = crate::modal::SavePrompt {
+        title,
+        paragraphs: vec![message],
+        note: Some(crate::tl!("Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.").to_string()),
+        width: None,
+    };
     let choice = crate::modal::save_choice(
         ui,
         "cc_save_changed_prompt",

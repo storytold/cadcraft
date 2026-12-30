@@ -95,7 +95,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         .opened(Bind::given(true))
         .closable(false)
         .least_width(craft::ui::contract::LeastWidth::Points(352));
-    crate::dialogs::placed_tool(ctx, window_id(&entry), dialog, |ui| {
+    let window = crate::dialogs::placed_tool(ctx, window_id(&entry), dialog, |ui| {
         ui.horizontal(|ui| {
             Text::new(crate::tl!("Block name:")).show(ui);
             Text::new(entry.block.to_string()).role(TypeRole::BodyStrong).show(ui);
@@ -120,8 +120,6 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                     // Enter in a field is OK, the dialog's default button.
                     if resp.submitted {
                         done = Done::Ok;
-                    } else if resp.escaped && !crate::keys::recording(ctx) {
-                        done = Done::Cancel;
                     }
                     ui.end_row();
                 }
@@ -138,8 +136,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             Text::new(crate::tl!("Values typed at the command line work too")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         });
     });
-    // An Esc while a shortcut is being recorded is the recorder's.
-    if !crate::keys::recording(ctx) && crate::framework::escape_pressed(ctx) {
+    // An Esc while a shortcut is being recorded is ignored by `placed_tool`.
+    if window.escaped {
         done = Done::Cancel;
     }
     if fresh {

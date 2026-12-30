@@ -101,3 +101,45 @@ fn each_row_button_names_its_layer() {
         }
     }
 }
+
+#[test]
+fn escape_closes_layer_name_and_description_inline_editors_with_nothing_typed() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.in_window_menu = false;
+    app.ui.start_tab = false;
+    app.ui.dialog = Some("layers".into());
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(SCREEN)
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    // 1. New Layer opens the inline Name editor with focus and nothing typed.
+    h.get_by_role_and_label(Role::Button, "New Layer").click();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Name").is_focused(), "inline rename editor has focus");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Name").is_none(), "Escape closes untouched layer rename box");
+    // 2. Double-clicking the description cell opens the inline Description editor with nothing typed.
+    let desc = h.get_all_by_role_and_label(Role::Button, "—").next().unwrap().rect().center();
+    h.event(egui::Event::PointerMoved(desc));
+    h.run_steps(2);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: desc, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+    }
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "inline description editor has focus");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none(), "Escape closes untouched layer description box");
+}

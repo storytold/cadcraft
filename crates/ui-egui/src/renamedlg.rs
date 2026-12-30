@@ -97,7 +97,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let mut apply = false;
     let mut close = false;
-    crate::dialogs::tool(
+    let window = crate::dialogs::tool(
         ctx,
         egui::Id::unique("rename_objects"),
         Dialog::new(crate::tl!("Rename")).opened(Bind::bound(open)).resizable(true),
@@ -148,7 +148,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
         },
     );
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if close || window.escaped {
         *open = false;
     }
     if *open {

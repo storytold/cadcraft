@@ -58,14 +58,17 @@ pub(crate) fn tool_height(ctx: &egui::Context) -> f32 {
     (ctx.content_rect().height() - TOOL_INSET).max(1.0)
 }
 
+/// Outcome of [`tool`] and [`placed_tool`]: the dialog's response and whether Escape should cancel
+/// this dialog (including while an untouched Craft field inside it holds focus, unless a popup,
+/// running drag or shortcut recorder took the Escape).
+pub(crate) struct ToolOutput {
+    pub response: egui::Response,
+    pub escaped: bool,
+}
+
 /// Command dialogs share the drawing window and can stay open while the user works
 /// in the drawing. Give each tool a stable scope even if its title or page changes.
-pub(crate) fn tool<R>(
-    ctx: &egui::Context,
-    id: egui::Id,
-    dialog: Dialog<'_>,
-    body: impl FnMut(&mut egui::Ui) -> R,
-) -> craft::ui::dialog::DialogOutput {
+pub(crate) fn tool<R>(ctx: &egui::Context, id: egui::Id, dialog: Dialog<'_>, body: impl FnMut(&mut egui::Ui) -> R) -> ToolOutput {
     // Match the first free corner of an egui drawing window. Only seed
     // the initial position, so moving the tool still works.
     let at = ctx.content_rect().left_top() + egui::Vec2::splat(TOOL_INSET);
@@ -73,12 +76,7 @@ pub(crate) fn tool<R>(
 }
 
 /// A centred dialog or a tool whose position follows the drawing or pointer.
-pub(crate) fn placed_tool<R>(
-    ctx: &egui::Context,
-    id: egui::Id,
-    dialog: Dialog<'_>,
-    body: impl FnMut(&mut egui::Ui) -> R,
-) -> craft::ui::dialog::DialogOutput {
+pub(crate) fn placed_tool<R>(ctx: &egui::Context, id: egui::Id, dialog: Dialog<'_>, body: impl FnMut(&mut egui::Ui) -> R) -> ToolOutput {
     let (mut host, placement) = ToolPlacement::mount(ctx, id);
     placement.show(&mut host, dialog, body)
 }
@@ -105,18 +103,21 @@ impl ToolPlacement {
         (host, Self { id, opacity })
     }
 
-    pub(crate) fn show<R>(
-        self,
-        host: &mut egui::Ui,
-        dialog: Dialog<'_>,
-        mut body: impl FnMut(&mut egui::Ui) -> R,
-    ) -> craft::ui::dialog::DialogOutput {
+    pub(crate) fn show<R>(self, host: &mut egui::Ui, dialog: Dialog<'_>, mut body: impl FnMut(&mut egui::Ui) -> R) -> ToolOutput {
         let Self { id, opacity } = self;
-        let cap = tool_height(host.ctx());
+        let ctx = host.ctx().clone();
+        let cap = tool_height(&ctx);
         // A CAD form can have stateful grids and edit drawing data. Run it once,
         // using the last real extent when the framework measures its dialog.
         let style = craft::ui::primitives::HostStyle::of(host);
-        dialog
+        let focused_before = ctx.memory(|m| m.focused());
+        let popups_open = !craft::ui::runtime::overlay::open_popups(&ctx).is_empty()
+            || egui::Popup::is_any_open(&ctx)
+            || craft::ui::runtime::overlay::any_open(&ctx, craft::ui::runtime::overlay::OpenFilter::Modal);
+        let dragging = ctx.input(|i| i.pointer.any_down()) || ctx.dragged_id().is_some() || craft::ui::runtime::drag::started(&ctx) != 0;
+        let recording = crate::keys::recording(&ctx);
+        let mut body_layer = None;
+        let output = dialog
             .id(id)
             .theme(crate::framework::dialog_theme())
             .modeless()
@@ -130,11 +131,20 @@ impl ToolPlacement {
                 layer.cap_floor(cap).focus(craft::ui::runtime::focus::FocusPolicy::PANE).opacity(opacity)
             })
             .show(host, |ui, _| {
+                body_layer = Some(ui.layer_id());
                 style.show(ui, id.with("form"), |ui| {
                     body(ui);
                 });
             })
-            .output
+            .output;
+        let in_dialog = |widget: egui::Id| body_layer.is_some_and(|layer| ctx.read_response(widget).is_some_and(|r| r.layer_id == layer));
+        let focus_in_dialog = focused_before.is_some_and(in_dialog) || ctx.memory(|m| m.focused()).is_some_and(in_dialog);
+        let escaped = output.closed == Some(craft::ui::runtime::overlay::CloseReason::Escape)
+            || (!recording
+                && !popups_open
+                && !dragging
+                && (crate::framework::escape_pressed(&ctx) || (focus_in_dialog && !craft::ui::runtime::keys::escape_places(&ctx).is_empty())));
+        ToolOutput { response: output.response, escaped }
     }
 }
 
@@ -276,7 +286,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
             Row::new().show(ui, |ui, _| {
                 let x_label = Text::new(crate::tl!("Snap X spacing")).show(ui);
-                NumberField::named(crate::tl!("Snap X spacing"), Bind::bound(&mut snapunit.x))
+                NumberField::named(crate::tl!("Snap X spacing"), Bind::bound(&mut snapunit.x).policy(craft::behavior::EditPolicy::OnCommit))
                     .step(0.05)
                     .step_keeps_decimals()
                     .max_decimals(9)
@@ -288,7 +298,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     .response
                     .labelled_by(x_label.id);
                 let y_label = Text::new(crate::tl!("Y")).show(ui);
-                NumberField::named(crate::tl!("Y"), Bind::bound(&mut snapunit.y))
+                NumberField::named(crate::tl!("Y"), Bind::bound(&mut snapunit.y).policy(craft::behavior::EditPolicy::OnCommit))
                     .step(0.05)
                     .step_keeps_decimals()
                     .max_decimals(9)
@@ -327,7 +337,7 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             Checkbox::new(Bind::bound(&mut s.gridmode)).label(crate::tl!("Grid On (F7)")).show(ui);
             Row::new().show(ui, |ui, _| {
                 let grid_label = Text::new(crate::tl!("Grid spacing")).show(ui);
-                NumberField::named(crate::tl!("Grid spacing"), Bind::bound(&mut gridunit.x))
+                NumberField::named(crate::tl!("Grid spacing"), Bind::bound(&mut gridunit.x).policy(craft::behavior::EditPolicy::OnCommit))
                     .step(0.05)
                     .step_keeps_decimals()
                     .max_decimals(9)

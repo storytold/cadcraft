@@ -106,10 +106,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
                 .placeholder(crate::tl!("Text"))
                 .submits();
             if st.multiline {
-                edit = edit.lines(3);
+                edit = edit.lines(3).max_lines(12);
             }
-            let rows = if st.multiline { 3.0 } else { 1.0 };
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), rows * ui.spacing().interact_size.y), egui::Sense::hover());
+            let width = ui.available_width();
+            let height = if st.multiline {
+                edit.measure_in(ui, craft::behavior::Proposal::Size(egui::vec2(width, f32::INFINITY))).y
+            } else {
+                ui.spacing().interact_size.y
+            };
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
             if edit.show_at(ui, rect).submitted {
                 commit = true;
             }

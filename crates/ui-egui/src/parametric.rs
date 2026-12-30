@@ -603,7 +603,7 @@ fn act_take(app: &mut CadApp, act: Option<Act>, ui: &mut egui::Ui) -> Option<()>
                 let triple = ui.input(|i| i.pointer.button_triple_clicked(egui::PointerButton::Primary));
                 let r = field.select_all(triple).show(ui);
                 r.response.labelled_by(label.id);
-                if r.escaped {
+                if r.escaped || crate::framework::field_escaped(ui.ctx(), te_id) {
                     done = Some(false);
                 } else if r.submitted || r.text_lost_focus {
                     let trimmed = edit.buf.trim();
@@ -864,7 +864,7 @@ fn rename_field(ui: &mut egui::Ui, id: egui::Id, old: &str, buf: &mut String, op
     let enter = resp.text_lost_focus && ui.input(|i| i.pointer.primary_released() && i.key_pressed(egui::Key::Enter));
     if resp.submitted || enter {
         Some(buf.trim().to_owned())
-    } else if resp.escaped || resp.text_lost_focus {
+    } else if resp.escaped || crate::framework::field_escaped(ui.ctx(), id) || resp.text_lost_focus {
         Some(String::new())
     } else {
         None

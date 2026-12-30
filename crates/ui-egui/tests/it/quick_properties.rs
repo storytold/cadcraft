@@ -252,3 +252,41 @@ fn esc_drops_what_was_typed() {
     assert!(h.state().session.selection().is_empty());
     assert_eq!(radius(&h, &circle), 2.0);
 }
+
+#[test]
+fn layer_and_linetype_down_then_escape_leave_mixed_drawing_unchanged() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("qpmode", json!({ "on": true })).unwrap();
+    app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+    app.run("linetype", json!({ "load": "DASHED" })).unwrap();
+    let a = app.run("line", json!({ "points": [[0, 0], [5, 0]] })).unwrap()["handles"][0].as_str().unwrap().to_string();
+    let b = app.run("line", json!({ "points": [[0, 5], [5, 5]] })).unwrap()["handles"][0].as_str().unwrap().to_string();
+    app.run("properties.set", json!({ "handles": [b], "layer": "Walls", "linetype": "DASHED" })).unwrap();
+    app.run("select", json!({ "handles": [a, b] })).unwrap();
+    let before_rev = app.session.state().unwrap().revision;
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1200.0, 900.0))
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                cadcraft_ui_egui::quick::quick_properties(app, ui.ctx());
+            },
+            app,
+        );
+    h.run_steps(4);
+    for label in ["Layer", "Linetype"] {
+        h.get_by_role_and_label(Role::ComboBox, label).click();
+        h.run_steps(3);
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
+    let state = h.state().session.state().unwrap();
+    assert_eq!(state.revision, before_rev, "browsing and escaping must not edit the drawing");
+    assert!(state.doc.layer("*VARIES*").is_none(), "Escape must not create a *VARIES* layer");
+    let layers: Vec<String> = state.doc.model.iter().map(|e| e.common.layer.clone()).collect();
+    assert_eq!(layers, vec!["0".to_string(), "Walls".to_string()]);
+}

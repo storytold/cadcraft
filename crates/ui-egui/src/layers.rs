@@ -648,17 +648,15 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     // Description (double-click to edit).
     match st.describing.clone() {
         Some((n, mut buf, opening)) if n.eq_ignore_ascii_case(&name) => {
-            let mut field = TextField::new(crate::tl!("Description"), Bind::bound(&mut buf))
-                .id(egui::Id::unique(("lpm_desc", &name)))
-                .width_chars(22)
-                .limit(None)
-                .submits();
+            let id = egui::Id::unique(("lpm_desc", &name));
+            let mut field = TextField::new(crate::tl!("Description"), Bind::bound(&mut buf)).id(id).width_chars(22).limit(None).submits();
             if opening {
                 field = field.request_focus(FocusRequest::Take);
             }
             let r = field.show(ui);
-            if r.escaped || r.submitted || r.text_lost_focus {
-                if !r.escaped && buf != l.description {
+            let escaped = r.escaped || crate::framework::field_escaped(ui.ctx(), id);
+            if escaped || r.submitted || r.text_lost_focus {
+                if !escaped && buf != l.description {
                     actions.push(("layer.set", json!({ "name": name, "description": buf })));
                 }
                 st.describing = None;
@@ -669,8 +667,10 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         _ => {
             let text = if l.description.is_empty() { "—" } else { &l.description };
             let (rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 20.0), Sense::hover());
-            let r = craft::ui::buttons::ToggleButton::new(text.to_owned(), Bind::given(false)).show_at(ui, rect).response.clone();
-            if r.on_hover_text(crate::tl!("Double-click to edit the description")).double_clicked() {
+            let r = craft::ui::buttons::ToggleButton::new(text.to_owned(), Bind::given(false))
+                .tooltip(crate::tl!("Double-click to edit the description"))
+                .show_at(ui, rect);
+            if r.clicks >= 2 || r.response.double_clicked() {
                 st.describing = Some((name.clone(), l.description.clone(), true));
             }
         }
@@ -709,17 +709,15 @@ fn layer_identity(
     // Name (double-click or F2-style rename).
     match st.renaming.clone() {
         Some((n, mut buf, opening)) if n.eq_ignore_ascii_case(&name) => {
-            let mut field = TextField::new(crate::tl!("Name"), Bind::bound(&mut buf))
-                .id(egui::Id::unique(("lpm_rename", &name)))
-                .width_chars(17)
-                .limit(None)
-                .submits();
+            let id = egui::Id::unique(("lpm_rename", &name));
+            let mut field = TextField::new(crate::tl!("Name"), Bind::bound(&mut buf)).id(id).width_chars(17).limit(None).submits();
             if opening {
                 field = field.request_focus(FocusRequest::Take);
             }
             let r = field.show(ui);
-            if r.escaped || r.submitted || r.text_lost_focus {
-                if !r.escaped && buf.trim() != name && !buf.trim().is_empty() {
+            let escaped = r.escaped || crate::framework::field_escaped(ui.ctx(), id);
+            if escaped || r.submitted || r.text_lost_focus {
+                if !escaped && buf.trim() != name && !buf.trim().is_empty() {
                     actions.push(("layer.set", json!({ "name": name, "newName": buf.trim() })));
                     st.selected = Some(buf.trim().to_string());
                 }

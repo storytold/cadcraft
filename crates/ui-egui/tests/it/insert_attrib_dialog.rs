@@ -478,3 +478,16 @@ fn a_control_click_on_ok_confirms_the_dialog_it_was_meant_for() {
     assert!(app.session.running.is_none(), "the click confirmed the dialog: {}", app.session.prompt_text());
     assert_eq!(values(app), Some(vec![("A".into(), "101".into()), ("B".into(), "1".into())]));
 }
+
+#[test]
+fn escape_cancels_insert_with_untouched_first_field_focused() {
+    let mut a = app();
+    insert(&mut a);
+    let mut h = harness(a);
+    assert!(field(&h, "101").is_focused(), "the first field starts focused");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().session.attribute_entry().is_none(), "Escape closes Edit Attributes");
+    assert!(h.state().session.running.is_none(), "Escape cancels the pending INSERT");
+    assert_eq!(values(h.state()), None, "no block reference was inserted");
+}

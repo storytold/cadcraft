@@ -196,9 +196,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
 
                 Text::new("Layer").show(ui);
                 let choices = layers.iter().map(|l| Entry::new(l.clone(), l.clone())).collect::<Vec<_>>();
-                let mut layer = r.layer.clone();
-                crate::framework::select(crate::tl!("Layer"), Bind::bound(&mut layer), &choices).unlisted_label(r.layer.clone()).show(ui);
-                if layer != r.layer {
+                let pick =
+                    crate::framework::select(crate::tl!("Layer"), Bind::given(r.layer.clone()), &choices).unlisted_label(r.layer.clone()).show(ui);
+                if let Some(layer) = pick.events.committed()
+                    && layer != &r.layer
+                {
                     action = act(edit("layer", json!(layer)), apply);
                 }
             });

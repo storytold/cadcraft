@@ -77,3 +77,14 @@ fn escape_leaves_the_name_as_it_was() {
     assert_eq!(parameters(&h), vec![("user1".into(), "4".into()), ("user2".into(), "user1*2".into())]);
     assert!(h.state().cmd.buffer.is_empty());
 }
+
+#[test]
+fn escape_closes_rename_editor_with_nothing_typed() {
+    let mut h = harness();
+    double_click_label(&mut h, "user1");
+    assert!(h.get_by_role_and_label(Role::TextInput, "Name").is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Name").is_none(), "Escape closes the untouched rename box");
+    assert_eq!(parameters(&h), vec![("user1".into(), "4".into()), ("user2".into(), "user1*2".into())]);
+}

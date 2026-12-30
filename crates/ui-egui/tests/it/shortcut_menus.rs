@@ -254,3 +254,45 @@ fn right_clicking_a_layer_changes_it_only_after_set_current() {
     h.run_steps(5);
     assert_eq!(current(h.state()), "Center");
 }
+
+#[test]
+fn clicking_a_command_line_submenu_row_keeps_the_menu_open() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.start_tab = false;
+    app.cmdline("LINE 0,0 10,0");
+    app.cmdline("");
+    let mut h = shortcut_harness(app);
+    h.run_steps(6);
+    // Right-click the floating command bar (bottom-centre of the canvas) to open its Craft context menu.
+    let canvas = h.state().canvas.rect.expect("canvas rect");
+    let bar = egui::pos2(canvas.center().x, canvas.bottom() - 24.0);
+    h.event(egui::Event::PointerMoved(bar));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: bar, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+    h.get_by_role_and_label(Role::MenuItem, "Recent Commands").click();
+    h.run_steps(3);
+    assert!(
+        h.query_by_role_and_label(Role::MenuItem, "LINE").is_some(),
+        "clicking Recent Commands keeps the command line menu open with its submenu"
+    );
+}
+
+#[test]
+fn layout_list_menu_preserves_ampersands_in_layout_names() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("layout.new", json!({ "name": "A&B" })).unwrap();
+    let mut h = shortcut_harness(app);
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::Button, "Layout list").click();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::MenuItemRadio, "A&B").is_some(), "layout name with & is not stripped as a mnemonic");
+}

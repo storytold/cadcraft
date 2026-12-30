@@ -263,3 +263,18 @@ fn a_pdf_dropped_on_the_start_page_opens_as_a_drawing() {
     assert!(!app.session.doc().unwrap().model.is_empty(), "the page is in that drawing");
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn escape_closes_import_pdf_while_an_untouched_other_field_is_focused() {
+    set_pdf_import(read_pdf);
+    let (path, name) = pdf_path();
+    let mut h = harness(name);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Scale factor").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Scale factor").is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.dialog.is_none(), "Escape closes Import PDF from an untouched Scale factor field");
+    std::fs::remove_file(path).unwrap();
+}

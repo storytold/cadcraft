@@ -205,7 +205,8 @@ pub fn prompt_picker(app: &mut CadApp, ctx: &egui::Context) {
                 .response
                 .on_hover_text(crate::tl!("Search for pattern"));
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(5.0 * (CELL + LABEL_H + GAP) - 34.0).auto_shrink([false, true]).show(ui, |ui| {
+            let list_h = (ui.clip_rect().bottom() - ui.cursor().top() - 4.0).max(80.0);
+            egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                 if let Ok(d) = app.session.doc() {
                     chosen = grid(ui, &current, &filter, &pattern_choices_in(d));
                 }

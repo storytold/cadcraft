@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 
 use cadcraft_engine::autosave::isavebak;
 use cadcraft_engine::cmd::file::{Version, backup_path, drawing_version, loss_on_save, save_keeps_current};
-use craft::ui::dialog::Prompt;
 use craft::ui::sections::DialogRole;
 use serde_json::{Value, json};
 
@@ -193,13 +192,12 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
     } else {
         crate::tl!("Backup copies are off, so the current file will be replaced.").to_string()
     };
-    let prompt = Prompt::new(
-        crate::tf!("Saving {name} will remove content", name = file),
-        crate::tf!("This format can't keep these objects yet: {objects}.", objects = pending.summary()),
-    )
-    .box_width(craft::ui::contract::LeastWidth::Points(410))
-    .paragraph(keeps)
-    .note(on_disk);
+    let prompt = crate::modal::SavePrompt {
+        title: crate::tf!("Saving {name} will remove content", name = file),
+        paragraphs: vec![crate::tf!("This format can't keep these objects yet: {objects}.", objects = pending.summary()), keeps.to_string()],
+        note: Some(on_disk),
+        width: Some(craft::ui::contract::LeastWidth::Points(410)),
+    };
     let choice = crate::modal::save_choice(
         ui,
         "cc_save_loss_prompt",

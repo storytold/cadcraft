@@ -227,3 +227,51 @@ fn esc_drops_what_was_typed() {
     assert!(h.state().session.selection().is_empty());
     assert_eq!(start_x(&h, &first), 0.0);
 }
+
+#[test]
+fn typing_a_command_reaches_the_command_line_after_properties_commit_pick_or_toolbar_click() {
+    let mut handle = String::new();
+    let mut h = window(|app| {
+        app.run("layer.new", json!({ "name": "LayerA" })).unwrap();
+        handle = line(app, 0.0);
+        vec![handle.clone()]
+    });
+    // 1. After Enter in a Properties text field, typed letters reach the command line.
+    type_into(&mut h, "Start X", "3");
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(start_x(&h, &handle), 3.0);
+    h.event(Event::Text("LINE".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "LINE starts after Properties Enter");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // 2. After picking a layer from the Properties drop-down, typed letters reach the command line.
+    h.state_mut().run("select", json!({ "handles": [handle] })).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Layer").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "LayerA").click();
+    h.run_steps(4);
+    h.event(Event::Text("LINE".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "LINE starts after Layer pick");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // 3. Clicking a toolbar button while a Properties field has focus returns focus to the drawing.
+    h.state_mut().run("select", json!({ "handles": [handle] })).unwrap();
+    h.run_steps(3);
+    h.get(by().role(Role::TextInput).label("Start X").predicate(|node| !node.is_hidden())).focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Zoom Extents").click();
+    h.run_steps(4);
+    h.event(Event::Text("CIRCLE".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("circle"), "CIRCLE starts after toolbar click");
+}

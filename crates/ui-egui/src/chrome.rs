@@ -391,7 +391,7 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             let (c, closed, resp) = tab(ui, x, &title, dirty, active && !app.ui.start_tab, true, plan.width, ui.scope_id().with(("tab", i)));
             x += plan.width;
-            crate::shortcut_menus::attach(app, &resp, |app| crate::shortcut_menus::drawing_tab_entries(app, i));
+            crate::shortcut_menus::attach(app, ui, &resp, |app| crate::shortcut_menus::drawing_tab_entries(app, i));
             if c {
                 switch_to = Some(i);
             }
@@ -591,12 +591,16 @@ fn layout_mode_button(app: &mut CadApp, ui: &mut egui::Ui, p: &egui::Painter, t:
 
 /// Fit either scale field to the right edge of its slot. Only committed choices change the drawing.
 pub(crate) fn scale_at(ui: &mut egui::Ui, select: Select<'_, usize>, label: &str, right: f32, cy: f32) -> (f32, Option<usize>) {
-    let mut select = select.size(ControlSize::Sm).look(SelectLook::Fitted);
+    let mut select = select.size(ControlSize::Sm).look(SelectLook::Fitted).no_wheel_when_focused();
     let width = select.measure_in(ui, Proposal::Ideal).x.min(182.0);
     let rect = Rect::from_min_size(pos2(right - width, cy - 9.0), vec2(width, 18.0));
     let out = select.show_at(ui, rect);
+    let picked = out.events.committed().copied();
+    if picked.is_some() {
+        crate::framework::release_focus_if_focused(ui.ctx(), out.response.id);
+    }
     crate::control::record_widget(ui, &out.response, label, "button", None);
-    (rect.left(), out.events.committed().copied())
+    (rect.left(), picked)
 }
 
 /// Status bar: layout tabs follow the left-hand layout actions, independent of palette docking.
@@ -749,7 +753,8 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             layout_menu = layout_menu.opened_by(&more, Trigger::Click);
             x += 22.0;
         }
-        let entries: Vec<_> = tabs.iter().enumerate().map(|(i, name)| Entry::new(i, shown_name(i, name)).checked(active_tab == Some(i))).collect();
+        let entries: Vec<_> =
+            tabs.iter().enumerate().map(|(i, name)| Entry::new(i, shown_name(i, name).replace('&', "&&")).checked(active_tab == Some(i))).collect();
         if let Some(i) = layout_menu.pick(ui, &entries).picked {
             switch = tabs.get(i).cloned();
         }

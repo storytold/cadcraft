@@ -1,7 +1,10 @@
 //! The save questions and error notices shared by drawing and file operations.
 
-use craft::ui::contract::{Bind, Props, ShowContainer};
-use craft::ui::dialog::{Dialog, Prompt};
+use craft::ui::contract::{Bind, LeastWidth, Props, Show, ShowContainer};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Stack;
+use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Id, Ui, UiBuilder};
 
@@ -16,20 +19,51 @@ pub fn instant(ctx: &egui::Context, id: egui::Id) -> egui::Modal {
     egui::Modal::new(id).area(egui::Modal::default_area(id).fade_in(false))
 }
 
+/// Content for a save confirmation dialog built with [`save_choice`].
+pub(crate) struct SavePrompt {
+    pub title: String,
+    pub paragraphs: Vec<String>,
+    pub note: Option<String>,
+    pub width: Option<LeastWidth>,
+}
+
 /// The pending CAD operation owns the question's lifetime. A close can immediately ask again
 /// for the next drawing, and a save can ask a second, different question in the same pass.
-/// Prompt returns indices in declaration order even when the platform reorders the buttons.
+/// Enter never answers on its own (`close_on_enter(false)` and `Initial::Keep`), matching the
+/// close prompt; Escape picks the `Cancel` choice.
 pub(crate) fn save_choice<T: Copy>(
     ui: &mut Ui,
     key: &'static str,
     drawing: u64,
-    prompt: Prompt<'_>,
+    prompt: SavePrompt,
     choices: [(T, &'static str, DialogRole); 3],
 ) -> Option<T> {
     let answers = choices.map(|(_, label, role)| FooterButton::new(label, role));
-    let prompt = prompt.automation_key(key).opened(Bind::given(true)).answers(answers);
-    let picked = ui.push_id((key, drawing), |ui| prompt.show(ui)).inner.picked?;
-    choices.get(picked).map(|&(choice, _, _)| choice)
+    let mut dialog = Dialog::prompt(prompt.title)
+        .id_salt((key, drawing))
+        .automation_key(key)
+        .opened(Bind::given(true))
+        .initial_focus(Initial::Keep)
+        .close_on_enter(false)
+        .buttons(answers);
+    if let Some(width) = prompt.width {
+        dialog = dialog.least_width(width);
+    }
+    let shown = dialog.show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            for paragraph in &prompt.paragraphs {
+                Text::new(paragraph.clone()).show(ui);
+            }
+            if let Some(note) = &prompt.note {
+                Text::new(note.clone()).shade(Shade::Muted).show(ui);
+            }
+        });
+    });
+    if shown.output.closed.is_some() {
+        let cancel = choices.iter().find(|&&(_, _, role)| role == DialogRole::Cancel).map(|&(choice, _, _)| choice);
+        return shown.output.picked.and_then(|at| choices.get(at)).map(|&(choice, _, _)| choice).or(cancel);
+    }
+    None
 }
 
 /// Error notices can run after the ordinary UI has unwound, with only the window context left.

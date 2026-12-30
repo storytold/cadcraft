@@ -3,7 +3,7 @@
 //! Icons are line drawings on a 24×24 design grid: light strokes for existing geometry, blue for
 //! the geometry a command creates and orange dots for picked points.
 
-use craft::ui::buttons::{ButtonOutput, IconButton, PressFocus};
+use craft::ui::buttons::{ButtonOutput, IconButton};
 use craft::ui::contract::{MemoKey, MemoProps, Props as _, Show as _};
 use craft::ui::primitives::{Glyph, IconSpec};
 use craft::ui::style::UiTokens;
@@ -1190,9 +1190,10 @@ impl Glyph for CommandGlyph {
     }
 }
 
-/// Pointer activation leaves the drawing's command line in control of typing.
+/// Pointer activation leaves the drawing's command line in control of typing while releasing any
+/// focused control on a pointer press.
 fn command_button(icon: &CommandGlyph) -> IconButton<'_> {
-    IconButton::new(IconSpec::glyph(icon)).press_focus(PressFocus::Keep)
+    IconButton::new(IconSpec::glyph(icon))
 }
 
 /// A command in a fixed slot of a toolbar or tab strip.
@@ -1208,6 +1209,9 @@ pub(crate) fn button_at(ui: &mut egui::Ui, id: egui::Id, rect: Rect, icon: Icon,
     let button = command_button(&glyph).id(id).label(label.to_owned());
     let button = if let Some(on) = selected { button.selected(on) } else { button };
     let out = button.show_at(ui, rect);
+    if out.clicked() && !craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.id) {
+        crate::framework::return_focus_to_drawing(ui.ctx());
+    }
     crate::control::record_widget(ui, &out.response, label, "button", selected);
     out
 }
@@ -1228,6 +1232,9 @@ fn palette_button(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selec
     let button = if show_tip { button } else { button.tooltip("") };
     let (id, rect) = ui.allocate_space(egui::Vec2::splat(size));
     let out = button.id(id).label(crate::i18n::t(tooltip).to_owned()).selected(selected).show_at(ui, rect);
+    if out.clicked() && !craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.id) {
+        crate::framework::return_focus_to_drawing(ui.ctx());
+    }
     crate::control::record_widget(ui, &out.response, tooltip, "button", Some(selected));
     out.response
 }

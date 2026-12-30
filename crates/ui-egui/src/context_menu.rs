@@ -400,18 +400,24 @@ pub fn choose_snap(app: &mut CadApp, id: &str) {
     }
 }
 
-/// Lay out menu groups, separated by lines; the chosen item's id lands in `clicked`.
-pub fn groups_ui(ui: &mut egui::Ui, groups: &[Vec<Entry>], clicked: &mut Option<String>) {
-    use craft::ui::contract::{Show as _, ShowContainer as _};
-    craft::ui::menu::Menu::inline(crate::tl!("Shortcut menu")).show(ui, |ui, _| {
-        for (i, group) in groups.iter().enumerate() {
-            if i > 0 {
-                craft::ui::display::Divider::horizontal().show(ui);
-            }
-            for entry in group {
-                entry_ui(ui, entry, clicked);
-            }
+/// Lay out menu groups inside a Craft [`craft::ui::menu::Menu`]; the chosen item's id lands in `clicked`.
+pub(crate) fn menu_rows_ui(ui: &mut egui::Ui, groups: &[Vec<Entry>], clicked: &mut Option<String>) {
+    use craft::ui::contract::Show as _;
+    for (i, group) in groups.iter().enumerate() {
+        if i > 0 {
+            craft::ui::display::Divider::horizontal().show(ui);
         }
+        for entry in group {
+            entry_ui(ui, entry, clicked);
+        }
+    }
+}
+
+/// Lay out menu groups, separated by lines, inside an egui popup; the chosen item's id lands in `clicked`.
+pub fn groups_ui(ui: &mut egui::Ui, groups: &[Vec<Entry>], clicked: &mut Option<String>) {
+    use craft::ui::contract::ShowContainer as _;
+    craft::ui::menu::Menu::inline(crate::tl!("Shortcut menu")).show(ui, |ui, _| {
+        menu_rows_ui(ui, groups, clicked);
     });
     if clicked.is_some() {
         ui.close();
@@ -427,7 +433,10 @@ pub(crate) fn popup(drawing: &egui::Response) -> egui::Popup<'static> {
 
 /// Attach the menu to the canvas response: it opens on a right-click, as the object snap menu
 /// when that click held Shift or Ctrl (`CanvasState::snap_menu`).
-pub fn show(app: &mut CadApp, resp: &egui::Response) {
+pub fn show(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response) {
+    use craft::ui::contract::{Props as _, ShowContainer as _};
+    use craft::ui::menu::Menu;
+
     let mut clicked = None;
     let snap = app.canvas.snap_menu;
     // Right-Click Customization: with the time-sensitive right-click off and nothing selected
@@ -453,9 +462,9 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
             return;
         }
     }
-    popup(resp).show(|ui| {
+    Menu::context(crate::tl!("Shortcut menu"), resp).id_salt("canvas_context_menu").show(ui, |ui, _| {
         let groups = if snap { snap_entries(app) } else { entries(app) };
-        groups_ui(ui, &groups, &mut clicked);
+        menu_rows_ui(ui, &groups, &mut clicked);
     });
     match clicked {
         Some(id) if snap => choose_snap(app, &id),
@@ -466,14 +475,34 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
 
 /// The object snap menu on the middle button (MBUTTONPAN 0), at the pointer. Call it every frame
 /// with whether a middle click on the canvas opens it; it also shows the menu while it is open.
-pub fn middle_snap_menu(app: &mut CadApp, ui: &egui::Ui, open: bool) {
+pub fn middle_snap_menu(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response, open: bool) {
+    use craft::ui::contract::overlay::Anchor;
+    use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
+    use craft::ui::menu::Menu;
+
+    let state_id = egui::Id::unique("cc_middle_snap_menu_state");
+    let (mut shown, mut epoch) = ui.data(|d| d.get_temp::<(bool, u64)>(state_id)).unwrap_or((false, 0));
+    if open {
+        shown = true;
+        epoch = epoch.wrapping_add(1);
+    }
+    if !shown {
+        ui.data_mut(|d| d.insert_temp(state_id, (false, epoch)));
+        return;
+    }
     let mut clicked = None;
-    egui::Popup::new(egui::Id::unique("cc_middle_snap_menu"), ui.ctx().clone(), egui::PopupAnchor::PointerFixed, ui.layer_id())
-        .kind(egui::PopupKind::Menu)
-        .layout(egui::Layout::top_down_justified(egui::Align::Min))
-        .style(egui::containers::menu::menu_style)
-        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
-        .show(|ui| groups_ui(ui, &snap_entries(app), &mut clicked));
+    let out = Menu::new(crate::tl!("Object Snap"))
+        .id(egui::Id::unique(("cc_middle_snap_menu", epoch)))
+        .opened_by(resp, Trigger::Manual)
+        .anchor(Anchor::Pointer)
+        .open(Bind::bound(&mut shown))
+        .show(ui, |ui, _| {
+            menu_rows_ui(ui, &snap_entries(app), &mut clicked);
+        });
+    if clicked.is_some() || out.output.closed.is_some() {
+        shown = false;
+    }
+    ui.data_mut(|d| d.insert_temp(state_id, (shown, epoch)));
     if let Some(id) = clicked {
         choose_snap(app, &id);
     }
@@ -492,10 +521,13 @@ struct Press(f64, egui::Pos2);
 /// and between commands the caller follows `rightClickDefault` and `rightClickEdit`. Call it every
 /// frame with whether the pointer is on the canvas and whether a right-click ended there; it also
 /// shows the menu while it is open.
-pub fn in_command(app: &mut CadApp, ui: &egui::Ui, inside: bool, right_clicked: bool) -> bool {
+pub fn in_command(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response, inside: bool, right_clicked: bool) -> bool {
+    use craft::ui::contract::overlay::Anchor;
+    use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
+    use craft::ui::menu::Menu;
+
     let ctx = ui.ctx().clone();
     let press_id = egui::Id::unique("cc_command_menu_press");
-    let popup_id = egui::Id::unique("cc_command_menu");
     let secondary = egui::PointerButton::Secondary;
     let (pressed, released, now, pos) =
         ctx.input(|i| (i.pointer.button_pressed(secondary), i.pointer.button_released(secondary), i.time, i.pointer.interact_pos()));
@@ -524,25 +556,41 @@ pub fn in_command(app: &mut CadApp, ui: &egui::Ui, inside: bool, right_clicked: 
         open = running && still && held;
         quick = !held;
     }
+    let state_id = egui::Id::unique("cc_command_menu_state");
     let enter = running && inside && right_clicked && !open && (timed || !menu);
     if !running {
+        let epoch = ctx.data(|d| d.get_temp::<(bool, u64)>(state_id)).map_or(0, |(_, g)| g);
+        ctx.data_mut(|d| d.insert_temp(state_id, (false, epoch)));
         // Between commands a quick click is Enter too (as in AutoCAD): it runs the typed command,
         // or repeats the last one; held, it opens the shortcut menu. A grip with options keeps
         // its menu.
         let something = !app.cmd.buffer.trim().is_empty() || app.session.repeat_command().is_some();
         return timed && quick && inside && right_clicked && !app.canvas.snap_menu && app.canvas.grip_menu.is_none() && something;
     }
+    let (mut shown, mut epoch) = ui.data(|d| d.get_temp::<(bool, u64)>(state_id)).unwrap_or((false, 0));
+    if open {
+        shown = true;
+        epoch = epoch.wrapping_add(1);
+    }
+    if !shown {
+        ui.data_mut(|d| d.insert_temp(state_id, (false, epoch)));
+        return enter;
+    }
     let mut clicked = None;
-    let popup = egui::Popup::new(popup_id, ctx, egui::PopupAnchor::PointerFixed, ui.layer_id())
-        .kind(egui::PopupKind::Menu)
-        .layout(egui::Layout::top_down_justified(egui::Align::Min))
-        .style(egui::containers::menu::menu_style)
-        .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)));
-    popup.show(|ui| {
-        if let Some(groups) = command_entries(app) {
-            groups_ui(ui, &groups, &mut clicked);
-        }
-    });
+    let out = Menu::new(crate::tl!("Shortcut menu"))
+        .id(egui::Id::unique(("cc_command_menu", epoch)))
+        .opened_by(resp, Trigger::Manual)
+        .anchor(Anchor::Pointer)
+        .open(Bind::bound(&mut shown))
+        .show(ui, |ui, _| {
+            if let Some(groups) = command_entries(app) {
+                menu_rows_ui(ui, &groups, &mut clicked);
+            }
+        });
+    if clicked.is_some() || out.output.closed.is_some() {
+        shown = false;
+    }
+    ui.data_mut(|d| d.insert_temp(state_id, (shown, epoch)));
     if let Some(id) = clicked {
         choose(app, &id);
     }

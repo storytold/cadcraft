@@ -365,6 +365,35 @@ pub(crate) fn widget_has_keyboard(ctx: &egui::Context) -> bool {
     ctx.egui_wants_keyboard_input() && !ctx.memory(|memory| memory.has_focus(drawing_id()))
 }
 
+/// Returns keyboard focus to the drawing (or releases it when no drawing widget is mounted), so
+/// subsequent typing reaches the command line instead of staying in a finished control.
+pub(crate) fn return_focus_to_drawing(ctx: &egui::Context) {
+    let drawing = drawing_id();
+    if ctx.read_response(drawing).is_some() {
+        craft::ui::runtime::focus::request(ctx, craft::ui::runtime::focus::FocusTarget::Id(drawing));
+    } else if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+        ctx.memory_mut(|memory| memory.surrender_focus(focused));
+    }
+}
+
+/// Returns focus to the drawing when `id` still holds keyboard focus (a submit or pick inside `id`,
+/// rather than a Tab or click that already moved focus elsewhere).
+pub(crate) fn release_focus_if_focused(ctx: &egui::Context, id: egui::Id) {
+    if craft::ui::runtime::focus::is_focused(ctx, id) {
+        return_focus_to_drawing(ctx);
+    }
+}
+
+/// Whether Escape was pressed in this pass while the Craft field `id` held focus (including when no
+/// draft was typed, so the field's own `escaped` flag stayed false) and no popup or recorder took it.
+pub(crate) fn field_escaped(ctx: &egui::Context, id: egui::Id) -> bool {
+    !crate::keys::recording(ctx)
+        && !craft::ui::runtime::keys::escape_places(ctx).is_empty()
+        && craft::ui::runtime::focus::is_focused(ctx, id)
+        && craft::ui::runtime::overlay::open_popups(ctx).is_empty()
+        && !egui::Popup::is_any_open(ctx)
+}
+
 /// Whether Escape was pressed in this pass: from egui while one of CADCraft's own widgets or popups has the keyboard,
 /// otherwise the window's cancel, which the runtime routes to no component. Leaves it for later readers.
 pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {

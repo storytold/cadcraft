@@ -784,6 +784,9 @@ fn edit_field(ui: &mut egui::Ui, label: &str, id: egui::Id, value: String) -> Op
         }
         return None;
     }
+    if resp.submitted {
+        crate::framework::return_focus_to_drawing(ui.ctx());
+    }
     ui.data_mut(|d| d.remove::<(u64, String)>(draft));
     (!resp.escaped && (pending || resp.events.committed().is_some()) && text != value).then_some(text)
 }
@@ -823,7 +826,10 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
         return None;
     }
     let committed = resp.events.committed();
-    if committed.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
+    if resp.submitted {
+        crate::framework::return_focus_to_drawing(ui.ctx());
+    }
+    if !resp.submitted && committed.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
         note_typing(ui);
         ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf }));
     } else {
@@ -866,7 +872,10 @@ fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, tag: &str, shown: &str, s
         .submits()
         .show(ui);
     let committed = resp.events.committed();
-    if !replaced && committed.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
+    if !replaced && resp.submitted {
+        crate::framework::return_focus_to_drawing(ui.ctx());
+    }
+    if !replaced && !resp.submitted && committed.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
         note_typing(ui);
         ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf }));
     } else {
@@ -960,15 +969,17 @@ fn pick_menu(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIter
             Entry::new(it, text)
         })
         .collect::<Vec<_>>();
-    crate::framework::select(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), &entries)
+    let pick = crate::framework::select(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), &entries)
         .size(craft::theme::ControlSize::Sm)
         .sizing(Sizing::FillWidth)
         .list_width(190.0)
         .unlisted_label(shown(current))
-        .show(ui)
-        .events
-        .committed()
-        .cloned()
+        .show(ui);
+    if let Some(picked) = pick.events.committed() {
+        crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
+        return Some(picked.clone());
+    }
+    None
 }
 
 const PALETTE_COLORS: [(&str, i16); 9] =
@@ -995,6 +1006,9 @@ fn lineweight_menu(ui: &mut egui::Ui, current: &str) -> Option<Value> {
         .sizing(Sizing::FillWidth)
         .unlisted_label(crate::i18n::t(current).to_owned())
         .show(ui);
+    if pick.events.committed().is_some() {
+        crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
+    }
     pick.events.committed().copied().flatten().map(|weight| match weight {
         Lineweight::Mm100(v) => json!(f64::from(v) / 100.0),
         _ => json!(weight.name()),
@@ -1017,14 +1031,16 @@ fn closed_menu(ui: &mut egui::Ui, closed: &str, ids: &[String], set: &mut Option
 /// them was picked (#3691).
 fn pick_menu_index(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<usize> {
     let entries = items.into_iter().enumerate().map(|(index, label)| Entry::new(index, label)).collect::<Vec<_>>();
-    crate::framework::select(label.to_owned(), Bind::given(usize::MAX), &entries)
+    let pick = crate::framework::select(label.to_owned(), Bind::given(usize::MAX), &entries)
         .size(craft::theme::ControlSize::Sm)
         .sizing(Sizing::FillWidth)
         .unlisted_label(current.to_owned())
-        .show(ui)
-        .events
-        .committed()
-        .copied()
+        .show(ui);
+    if let Some(&picked) = pick.events.committed() {
+        crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
+        return Some(picked);
+    }
+    None
 }
 
 /// A greyed value with no command behind it yet: visibly inert, never a silent dead button.
@@ -1141,6 +1157,7 @@ fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
                 .unlisted_label(header)
                 .show(ui);
             if let Some(Some(i)) = kind.events.committed() {
+                crate::framework::release_focus_if_focused(ui.ctx(), kind.response.id);
                 let handles: Vec<_> = types[*i].1.iter().map(|h| h.hex()).collect();
                 run = Some(("select", json!({ "handles": handles })));
             }
@@ -1282,6 +1299,7 @@ fn plot_style_table_row(
                 })
                 .show(ui);
             if let Some(name) = table.events.committed() {
+                crate::framework::release_focus_if_focused(ui.ctx(), table.response.id);
                 act("pagesetup", json!({"layout":sheet,"plotStyleTable":name}));
             }
         });
@@ -1501,6 +1519,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
                 .sizing(Sizing::FillWidth)
                 .show(ui);
             if let Some(value) = pick.events.committed() {
+                crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
                 act("color", json!({ "color": value }));
             }
         });

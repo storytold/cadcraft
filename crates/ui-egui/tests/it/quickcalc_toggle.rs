@@ -220,3 +220,25 @@ fn converting_millimetres_to_inches_can_insert_the_result() {
     h.run_steps(3);
     assert_eq!(expression(&h).value().as_deref(), Some("1"));
 }
+
+#[test]
+fn escape_in_unit_type_list_keeps_units_and_conversion_result() {
+    let mut h = harness();
+    h.state_mut().run("ui.panel.quickcalc", Value::Null).unwrap();
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::TextInput, "Value").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Value").type_text("25.4");
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Convert").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, "1").is_some(), "conversion result is shown");
+    h.get_by_role_and_label(Role::ComboBox, "Type").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, "1").is_some(), "Escape in Type list keeps the conversion result");
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Type").value().as_deref(), Some("Length"));
+}

@@ -1022,9 +1022,11 @@ fn page_rows(
         let selected = device.map_or_else(|| device_label(page).to_owned(), |d| d.name.clone());
         let printer = crate::framework::select(crate::tl!("Printer/plotter"), Bind::given(selected.clone()), &devices)
             .id(salt.with("device"))
-            .unlisted_label(selected)
+            .unlisted_label(selected.clone())
             .show(ui);
-        if let Some(name) = printer.events.committed() {
+        if let Some(name) = printer.events.committed()
+            && (force || !name.eq_ignore_ascii_case(&selected))
+        {
             change = Some(("device", json!(name)));
         }
         ui.end_row();
@@ -1104,7 +1106,9 @@ fn page_rows(
         .enabled(areas.len() > 1)
         .unlisted_label(area_label(&page.plot_area).to_owned())
         .show(ui);
-    if let Some(value) = area.events.committed() {
+    if let Some(value) = area.events.committed()
+        && (force || value != &page.plot_area)
+    {
         change = Some(("plotArea", json!(value)));
     }
     ui.end_row();
@@ -1187,7 +1191,7 @@ fn page_rows(
             choices.styles.iter().find(|n| n.eq_ignore_ascii_case(&page.plot_style_table)).cloned().unwrap_or_else(|| style_label(page).to_owned());
         let menu = crate::framework::select(crate::tl!("Plot style table"), Bind::given(current.clone()), &tables)
             .id(salt.with("styles"))
-            .unlisted_label(current)
+            .unlisted_label(current.clone())
             .list_actions(|ui, _| {
                 let create = Button::new(crate::tl!("New..."))
                     .tooltip(crate::tl!("Create a plot style table and use it here"))
@@ -1201,7 +1205,9 @@ fn page_rows(
             })
             .show(ui);
         menu.response.labelled_by(label.id);
-        if let Some(name) = menu.events.committed() {
+        if let Some(name) = menu.events.committed()
+            && (force || !name.eq_ignore_ascii_case(&current))
+        {
             change = Some(("plotStyleTable", json!(name)));
         }
         let edit = Button::new(crate::tl!("Edit..."))
@@ -1758,7 +1764,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             Text::new(crate::tl!("Layout")).show(ui);
             let layouts = targets.iter().map(|n| Entry::new(n.clone(), shown(n))).collect::<Vec<_>>();
             let layout = crate::framework::select(crate::tl!("Layout"), Bind::given(st.target.clone()), &layouts).show(ui);
-            if let Some(target) = layout.events.committed() {
+            if let Some(target) = layout.events.committed()
+                && (*target != st.target || st.sheets.len() > 1)
+            {
                 st.target.clone_from(target);
                 st.page = start_page(d, &st.target, export);
                 st.sheets = vec![st.target.clone()];

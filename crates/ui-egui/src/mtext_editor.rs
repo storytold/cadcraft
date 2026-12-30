@@ -289,14 +289,21 @@ fn font_list(ui: &mut egui::Ui, font: Option<&str>, base: &str) -> Option<String
         families.extend(FAMILIES);
     }
     let known = |f: &str| families.iter().any(|x| x.eq_ignore_ascii_case(f));
-    let shown = font.unwrap_or(base);
-    let shown =
-        if known(shown) || cadcraft_fonts::ttf::available(shown) { shown.to_string() } else { crate::tf!("{font} (not installed)", font = shown) };
+    let raw = font.unwrap_or(base);
+    let shown = if known(raw) || cadcraft_fonts::ttf::available(raw) { raw.to_string() } else { crate::tf!("{font} (not installed)", font = raw) };
     // A flat list of families. TreePicker starts a search on its first match,
     // so Enter applies that family without an extra Down keystroke.
     use craft::ui::pickers::{TreeEntry, TreePicker};
-    let entries: Vec<_> = families.iter().map(|f| TreeEntry::new(f.to_string(), f.to_string())).collect();
-    let current = families.iter().find(|f| f.eq_ignore_ascii_case(font.unwrap_or(base))).map(|f| f.to_string());
+    let mut entries: Vec<_> = Vec::with_capacity(families.len() + usize::from(!known(raw)));
+    let current = match families.iter().find(|f| f.eq_ignore_ascii_case(raw)) {
+        Some(found) => Some((*found).to_string()),
+        None if !raw.is_empty() => {
+            entries.push(TreeEntry::new(raw.to_string(), shown.clone()));
+            Some(raw.to_string())
+        }
+        None => None,
+    };
+    entries.extend(families.iter().map(|f| TreeEntry::new((*f).to_string(), (*f).to_string())));
     // A searchable popup can keep its hidden text field mounted as it closes.
     // Retire that field when an answer or Escape returns the keyboard to MTEXT.
     let generation_id = ui.scope_id().with("font_generation");

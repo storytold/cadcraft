@@ -110,7 +110,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let name = std::path::Path::new(&state.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let (mut import, mut cancel) = (false, false);
     let height = if state.error.is_some() { 296.0 } else { 262.0 };
-    crate::dialogs::tool(
+    let window = crate::dialogs::tool(
         ctx,
         egui::Id::unique("cc_pdf_import"),
         Dialog::new(crate::tl!("Import PDF")).opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(340.0, height))),
@@ -127,10 +127,6 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     page = page.request_focus(FocusRequest::Take);
                 }
                 let edit = page.show(ui).edit;
-                // A fresh import starts in the page editor. Its Escape cancels this import.
-                cancel |= edit.escaped
-                    || (!craft::ui::runtime::keys::escape_places(ctx).is_empty()
-                        && (craft::ui::runtime::focus::is_focused(ctx, edit.response.id) || edit.response.lost_focus() || edit.text_lost_focus));
                 edit.response.labelled_by(label.id);
                 if let Some(value) = edit.events.value() {
                     state.page = *value as u32;
@@ -193,7 +189,7 @@ pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             }
         },
     );
-    if crate::framework::escape_pressed(ctx) {
+    if window.escaped {
         cancel = true;
     }
     if import {
@@ -543,7 +539,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let (mut close, mut print) = (false, false);
     let from_plot = from_plot(app, ctx).map(|f| f.dialog);
     let exports = from_plot == Some("exportpdf");
-    crate::dialogs::tool(ctx, egui::Id::unique("Plot Preview"), Dialog::new("Plot Preview").opened(Bind::bound(open)), |ui| {
+    let window = crate::dialogs::tool(ctx, egui::Id::unique("Plot Preview"), Dialog::new("Plot Preview").opened(Bind::bound(open)), |ui| {
         match &preview.shown {
             Ok((tex, info)) => {
                 Text::new(info.to_string()).show(ui);
@@ -563,7 +559,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             close = Button::new("Close").show(ui).clicked();
         });
     });
-    if crate::framework::escape_pressed(ctx) {
+    if window.escaped {
         close = true;
     }
     if close || print {

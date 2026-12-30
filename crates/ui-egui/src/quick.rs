@@ -250,10 +250,11 @@ fn drawing_now(app: &CadApp) -> Option<DrawingNow> {
 fn num_row(ui: &mut egui::Ui, label: &str, id: egui::Id, v: f64, set: &mut Option<(String, Value)>, key: &str) {
     let label = Text::new(crate::i18n::t(label).to_string()).shade(Shade::Muted).show(ui);
     let s = format!("{v:.4}");
-    if let Some(n) = crate::parametric::expr_field(ui, id, &s, Some(label.id))
-        && let Some(f) = cadcraft_engine::units::parse_distance(&n).or_else(|| n.parse::<f64>().ok()).filter(|f| f.is_finite())
-    {
-        *set = Some((key.to_string(), json!(f)));
+    if let Some(n) = crate::parametric::expr_field(ui, id, &s, Some(label.id)) {
+        crate::framework::release_focus_if_focused(ui.ctx(), id.with("te"));
+        if let Some(f) = cadcraft_engine::units::parse_distance(&n).or_else(|| n.parse::<f64>().ok()).filter(|f| f.is_finite()) {
+            *set = Some((key.to_string(), json!(f)));
+        }
     }
     ui.end_row();
 }
@@ -366,11 +367,15 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                 ui.end_row();
                 Text::new(crate::tl!("Layer")).shade(Shade::Muted).show(ui);
                 let choices = layers.iter().cloned().map(|v| Entry::new(v.clone(), v)).collect::<Vec<_>>();
-                let mut selected = layer.clone();
                 let (rect, _) = ui.allocate_exact_size(vec2(150.0, ui.spacing().interact_size.y), egui::Sense::hover());
-                crate::framework::select(crate::tl!("Layer"), Bind::bound(&mut selected), &choices).unlisted_label(layer.clone()).show_at(ui, rect);
-                if selected != layer {
-                    set = Some(("layer".into(), json!(selected)));
+                let pick = crate::framework::select(crate::tl!("Layer"), Bind::given(layer.clone()), &choices)
+                    .unlisted_label(layer.clone())
+                    .show_at(ui, rect);
+                if let Some(picked) = pick.events.committed() {
+                    crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
+                    if picked != &layer {
+                        set = Some(("layer".into(), json!(picked)));
+                    }
                 }
                 ui.end_row();
                 Text::new(crate::tl!("Linetype")).shade(Shade::Muted).show(ui);
@@ -379,13 +384,15 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     .chain(linetypes.iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())).cloned())
                     .map(|v| Entry::new(v.clone(), v))
                     .collect::<Vec<_>>();
-                let mut selected = linetype.clone();
                 let (rect, _) = ui.allocate_exact_size(vec2(150.0, ui.spacing().interact_size.y), egui::Sense::hover());
-                crate::framework::select(crate::tl!("Linetype"), Bind::bound(&mut selected), &choices)
+                let pick = crate::framework::select(crate::tl!("Linetype"), Bind::given(linetype.clone()), &choices)
                     .unlisted_label(linetype.clone())
                     .show_at(ui, rect);
-                if selected != linetype {
-                    set = Some(("linetype".into(), json!(selected)));
+                if let Some(picked) = pick.events.committed() {
+                    crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
+                    if picked != &linetype {
+                        set = Some(("linetype".into(), json!(picked)));
+                    }
                 }
                 ui.end_row();
                 let id = |k: &str| egui::Id::unique(("qp", &drawing, k, &ids));
@@ -425,8 +432,12 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     Some(EntityKind::Text(tx)) => {
                         let label = Text::new(crate::tl!("Contents")).shade(Shade::Muted).show(ui);
                         // Blank, the text would be left in the drawing with nothing to see or pick.
-                        if let Some(v) = crate::parametric::text_commit(ui, id("txt"), &tx.value, Some(label.id)).filter(|v| !v.trim().is_empty()) {
-                            set = Some(("text".into(), json!(v)));
+                        let txt_id = id("txt");
+                        if let Some(v) = crate::parametric::text_commit(ui, txt_id, &tx.value, Some(label.id)) {
+                            crate::framework::release_focus_if_focused(ui.ctx(), txt_id.with("te"));
+                            if !v.trim().is_empty() {
+                                set = Some(("text".into(), json!(v)));
+                            }
                         }
                         ui.end_row();
                         num_row(ui, "Height", id("h"), tx.height, &mut set, "height");
@@ -434,9 +445,12 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     }
                     Some(EntityKind::MText(tx)) => {
                         let label = Text::new(crate::tl!("Contents")).shade(Shade::Muted).show(ui);
-                        if let Some(v) = crate::parametric::text_commit(ui, id("mtxt"), &tx.contents, Some(label.id)).filter(|v| !v.trim().is_empty())
-                        {
-                            set = Some(("text".into(), json!(v)));
+                        let mtxt_id = id("mtxt");
+                        if let Some(v) = crate::parametric::text_commit(ui, mtxt_id, &tx.contents, Some(label.id)) {
+                            crate::framework::release_focus_if_focused(ui.ctx(), mtxt_id.with("te"));
+                            if !v.trim().is_empty() {
+                                set = Some(("text".into(), json!(v)));
+                            }
                         }
                         ui.end_row();
                         num_row(ui, "Text height", id("h"), tx.height, &mut set, "height");
@@ -449,7 +463,9 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     Some(EntityKind::Dimension(dm)) => {
                         let label = Text::new(crate::tl!("Text override")).shade(Shade::Muted).show(ui);
                         // Emptied, the dimension shows its measurement again.
-                        if let Some(v) = crate::parametric::text_commit(ui, id("dt"), &dm.text, Some(label.id)) {
+                        let dt_id = id("dt");
+                        if let Some(v) = crate::parametric::text_commit(ui, dt_id, &dm.text, Some(label.id)) {
+                            crate::framework::release_focus_if_focused(ui.ctx(), dt_id.with("te"));
                             set = Some(("textOverride".into(), json!(v)));
                         }
                         ui.end_row();
