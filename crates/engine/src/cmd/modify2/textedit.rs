@@ -143,8 +143,7 @@ pub(super) fn run_textedit(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) struct TextEditM {
     h: Option<(Handle, String)>,
     /// Edits made in this run, newest last: each object as it was before (the Undo option).
-    edits: Vec<(Handle, EntityKind)>,
-    watch: crate::cmd::own_undo::Watch,
+    edits: super::ObjectUndo,
     /// Single mode: end after one edit (the Mode option; Multiple by default).
     single: bool,
     /// Asking for the edit mode.
@@ -177,16 +176,6 @@ impl Interactive for TextEditM {
         match &self.h {
             None => Prompt::new("Select an annotation object", Accept::POINT).kw(&["Undo", "Mode"]),
             Some((_, old)) => Prompt::new("Enter new text", Accept::TEXT).default(old.chars().take(40).collect::<String>()),
-        }
-    }
-    fn before_input(&mut self, s: &Session) {
-        if self.watch.enter(s, !self.edits.is_empty()) {
-            self.edits.clear();
-        }
-    }
-    fn after_input(&mut self, s: &Session) {
-        if !self.edits.is_empty() {
-            self.watch.leave(s);
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -223,7 +212,7 @@ impl Interactive for TextEditM {
                 let h = *h;
                 let before = curves::entity(s, h)?.kind;
                 set_text(s, h, &t)?;
-                self.edits.push((h, before));
+                self.edits.record(s, h, before)?;
                 self.h = None;
                 self.editor = None;
                 Ok(if self.single { Step::Done } else { Step::Continue })
@@ -235,9 +224,8 @@ impl Interactive for TextEditM {
             }
             (None, Input::Enter) => Ok(Step::Done),
             (None, Input::Keyword(k)) if k == "Undo" => {
-                match self.edits.pop() {
-                    Some((h, before)) => set_kind(s, h, before)?,
-                    None => s.echo(self.watch.refusal().unwrap_or("Everything has been undone")),
+                if !self.edits.undo(s)? {
+                    s.echo("Everything has been undone");
                 }
                 Ok(Step::Continue)
             }

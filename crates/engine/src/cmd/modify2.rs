@@ -98,6 +98,29 @@ fn set_kind(s: &mut Session, h: Handle, k: EntityKind) -> Result<()> {
     Ok(())
 }
 
+/// A step that puts back just one object. Keep it until the object matches again,
+/// even if other objects have changed while the command waited.
+#[derive(Default)]
+struct ObjectUndo(Vec<(EntityKind, std::sync::Arc<Entity>)>);
+
+impl ObjectUndo {
+    fn record(&mut self, s: &Session, h: Handle, before: EntityKind) -> Result<()> {
+        let after = s.doc()?.entity(h).ok_or_else(|| other("no such object"))?;
+        self.0.push((before, after.clone()));
+        Ok(())
+    }
+
+    fn undo(&mut self, s: &mut Session) -> Result<bool> {
+        let Some((before, after)) = self.0.last() else { return Ok(false) };
+        if s.doc()?.entity(after.handle).is_none_or(|e| e.kind != after.kind) {
+            return Err(other(crate::cmd::own_undo::REFUSED));
+        }
+        set_kind(s, after.handle, before.clone())?;
+        self.0.pop();
+        Ok(true)
+    }
+}
+
 fn push_entity(s: &mut Session, space: &Space, common: Common, kind: EntityKind) -> Result<Handle> {
     let d = s.doc_mut()?;
     d.ensure_layer(&common.layer);

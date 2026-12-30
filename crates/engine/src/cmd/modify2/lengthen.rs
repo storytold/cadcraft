@@ -186,8 +186,7 @@ pub(super) struct LengthenM {
     phase: LPhase,
     mode: Option<LenMode>,
     dynamic: bool,
-    history: Vec<(Handle, EntityKind)>,
-    watch: crate::cmd::own_undo::Watch,
+    history: super::ObjectUndo,
 }
 
 impl Interactive for LengthenM {
@@ -213,16 +212,6 @@ impl Interactive for LengthenM {
             LPhase::TotalAngle => Prompt::new("Specify total angle", Accept::NUMBER).default("57"),
             LPhase::Change => Prompt::new("Select an object to change", Accept::POINT).kw(&["Undo"]),
             LPhase::DynEnd(..) => Prompt::new("Specify new end point", Accept::POINT),
-        }
-    }
-    fn before_input(&mut self, s: &Session) {
-        if self.watch.enter(s, !self.history.is_empty()) {
-            self.history.clear();
-        }
-    }
-    fn after_input(&mut self, s: &Session) {
-        if !self.history.is_empty() {
-            self.watch.leave(s);
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -299,21 +288,17 @@ impl Interactive for LengthenM {
                 }
                 let mode = self.mode.ok_or_else(|| other("No lengthen mode."))?;
                 let k = lengthen_entity(s, h, Some(*p), mode)?;
-                self.history.push((h, k));
+                self.history.record(s, h, k)?;
                 Ok(Step::Continue)
             }
             (LPhase::DynEnd(h, pick), Input::Point(p)) => {
                 let k = lengthen_entity(s, h, Some(pick), LenMode::To(*p))?;
-                self.history.push((h, k));
+                self.history.record(s, h, k)?;
                 self.phase = LPhase::Change;
                 Ok(Step::Continue)
             }
             (LPhase::Change, Input::Keyword(_)) => {
-                if let Some((h, k)) = self.history.pop() {
-                    set_kind(s, h, k)?;
-                } else if let Some(reason) = self.watch.refusal() {
-                    s.echo(reason);
-                }
+                self.history.undo(s)?;
                 Ok(Step::Continue)
             }
             (_, Input::Enter) => Ok(Step::Done),
