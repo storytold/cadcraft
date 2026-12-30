@@ -283,8 +283,8 @@ impl Session {
             return Some(Ok(()));
         }
         // A distance at "Next point" of TK: straight across or up from the last tracking point,
-        // the way the cursor lies from it.
-        if let Some(Frame::Track { last: Some(l), .. }) = self.point_mods.last().copied()
+        // the way the cursor lies from it, at its height.
+        if let Some(frame @ Frame::Track { last: Some(l), z }) = self.point_mods.last().copied()
             && self.parse_typed_point(t, self.last_point).is_none()
             && let Some(d) = crate::units::parse_distance(t)
         {
@@ -294,7 +294,11 @@ impl Session {
             // tracking then keeps (world X would be cut short in a turned UCS).
             let dir = if dir == Vec2::ZERO || !dir.is_finite() { Vec2::from_angle(ucs) } else { dir };
             let to = self.input_target();
+            // The point keeps the height of the tracking point it is measured from, as `@dx,dy` does.
+            let height = self.peek_modifier_height(frame, z);
+            let before = std::mem::replace(&mut self.point_z, height);
             let (r, taken) = self.give_modifier_point(l + dir * d);
+            self.point_z = before;
             // As for a typed point, which goes through `Session::input`, a routine paused for it carries on, also
             // when the distance is a value of CAL's.
             self.lisp_after_command_input(to, taken);
@@ -423,6 +427,13 @@ impl Session {
         let snap_fallback = self.point_mod_fallbacks.get(slot) == Some(&Some(frame));
         self.point_mod_fallbacks.truncate(slot);
         PointHeight { entered, snap_fallback }
+    }
+
+    /// What [`Self::take_modifier_height`] gives for `frame` while it is still the last pending
+    /// frame, leaving the saved fallbacks as they are.
+    fn peek_modifier_height(&self, frame: Frame, entered: EnteredZ) -> PointHeight {
+        let slot = self.modifier_height_count().saturating_sub(1);
+        PointHeight { entered, snap_fallback: self.point_mod_fallbacks.get(slot) == Some(&Some(frame)) }
     }
 
     /// Hands `p` down the pending frames, until one keeps it or the command's point is done.

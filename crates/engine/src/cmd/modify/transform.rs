@@ -304,24 +304,24 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     place_entities(s, hs, &Mat3::scale_about(base.xy(), f), f, (base.z, base.z), copy, &pairs)
 }
 
-/// Place the alignment in world Z. Elevation changes on a tilted OCS also move the object in XY.
+/// Place the alignment in world Z. The elevation of a polyline or hatch on a tilted OCS runs along
+/// its normal, so it cannot follow a change of world heights: such an object is refused unless the
+/// alignment leaves every height as it is.
 pub(crate) fn align_entities(s: &mut Session, hs: &[Handle], m: &Mat3, f: f64, (from, to): (f64, f64)) -> Result<Vec<Handle>> {
     let pairs = clip_pairs(s, hs);
-    let d = s.doc()?;
-    for h in expanded_handles(s, hs, false, &pairs) {
-        let Some(e) = d.entity(h) else { continue };
-        let n = e.common.extrusion;
-        if d.space_of(h).is_none() || d.layer(&e.common.layer).is_some_and(|l| l.locked) || (n.x == 0.0 && n.y == 0.0) {
-            continue;
-        }
-        let elevation = match &e.kind {
-            EntityKind::LwPolyline(p) => p.elevation,
-            EntityKind::Hatch(p) => p.elevation,
-            _ => continue,
-        };
-        let z = if n.z < 0.0 { -elevation } else { elevation };
-        if to + (z - from) * f != z {
-            return Err(crate::EngineError::Other("ALIGN cannot change the height of a tilted polyline or hatch.".into()));
+    // The map `to + (z - from) * f` is the identity: plain roundoff in the points does not count.
+    let keeps_heights = (f - 1.0).abs() <= 1e-12 && (to - from).abs() <= 1e-9;
+    if !keeps_heights {
+        let d = s.doc()?;
+        for h in expanded_handles(s, hs, false, &pairs) {
+            let Some(e) = d.entity(h) else { continue };
+            let n = e.common.extrusion;
+            if d.space_of(h).is_none() || d.layer(&e.common.layer).is_some_and(|l| l.locked) || (n.x == 0.0 && n.y == 0.0) {
+                continue;
+            }
+            if matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_)) {
+                return Err(crate::EngineError::Other("ALIGN cannot change the height of a tilted polyline or hatch.".into()));
+            }
         }
     }
     place_entities(s, hs, m, f, (from, to), false, &pairs)

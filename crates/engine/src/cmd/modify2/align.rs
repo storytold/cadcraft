@@ -65,8 +65,9 @@ fn alignment(s1: Place, d1: Place, pair2: Option<(Place, Place)>, scale: bool) -
         if run_miss.hypot(rise_miss) > tolerance {
             return Err(other("The second pair of points tilts the objects out of the XY plane; ALIGN cannot do that."));
         }
-        // Even a small horizontal direction can matter once the source has been scaled up.
-        if scale && can_turn && (vs * a.f - vd).len().hypot(rise_miss) > tolerance {
+        // Even a small horizontal direction can matter once the source has been scaled up, and two
+        // upright pairs leaning opposite ways miss each other without a turn.
+        if can_turn && (vs * a.f - vd).len().hypot(rise_miss) > tolerance {
             turn = true;
         }
     }

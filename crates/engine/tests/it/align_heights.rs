@@ -352,3 +352,66 @@ fn align_snaps_to_the_height_of_the_text_alignment_point() {
     s.script("ALIGN 0,0,2 INS 100,20\n\n").unwrap();
     assert_ends(&s, [[100.0, 20.0, 5.0], [112.0, 20.0, 14.0]], "INS");
 }
+
+/// A tilted polyline or hatch holds its height along its normal: a plan alignment that leaves
+/// every height as it is passes, whatever the roundoff of the elevation, and one that scales or
+/// moves heights is refused, also when the elevation itself would stay.
+#[test]
+fn align_judges_a_tilted_polyline_by_the_height_map() {
+    let tilted = |s: &mut Session, elevation: f64| {
+        let vertices = [Vec2::ZERO, Vec2::X].map(PolyVertex::new).to_vec();
+        let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation, plinegen: false };
+        let h = s.add_entity(EntityKind::LwPolyline(pl)).unwrap();
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion = Vec3::new(0.0, 0.6, 0.8)).unwrap();
+        h
+    };
+    let elevation = |s: &Session, h: Handle| match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::LwPolyline(p) => p.elevation,
+        _ => panic!(),
+    };
+    // The elevation 0.1 is not 2 + (0.1 - 2) in floating point.
+    let (mut s, _) = sloping();
+    let h = tilted(&mut s, 0.1);
+    s.execute("align", &json!({ "handles": [h.hex()], "s1": [0, 0, 2], "d1": [4, 5, 2] })).unwrap();
+    assert!((elevation(&s, h) - 0.1).abs() < 1e-9);
+    // Scaled about the height 2, the origin of the elevation 2 is at 1.6 and would go to 1.2.
+    let (mut s, _) = sloping();
+    let h = tilted(&mut s, 2.0);
+    let scaled = json!({ "handles": [h.hex()], "s1": [0, 0, 2], "d1": [0, 0, 2], "s2": [1, 0, 2], "d2": [2, 0, 2], "scale": true });
+    s.execute("align", &scaled).unwrap_err();
+    assert_eq!(elevation(&s, h), 2.0);
+}
+
+/// A distance typed at "Next point" of TK is measured from the tracking point and keeps its height.
+#[test]
+fn a_distance_at_tk_keeps_the_height_of_the_tracking_point() {
+    let (mut s, h) = sloping();
+    s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+    s.script("ALIGN 0,0,2 tk 20,0,8 10\n\n\n").unwrap();
+    let [a, b] = ends(&s);
+    assert!((a.z - 8.0).abs() < 1e-9 && (b.z - 17.0).abs() < 1e-9, "{a:?} {b:?}");
+    assert!((a.xy() - Vec2::new(20.0, 0.0)).len() > 1.0, "moved in plan too: {a:?}");
+}
+
+/// A list of two numbers names no height for ALIGN, but a command that reads the number gets the
+/// plane of the UCS the point lies in.
+#[test]
+fn a_two_number_list_keeps_the_plane_of_an_elevated_ucs() {
+    let mut s = Session::new();
+    s.execute("ucs", &json!({ "option": "origin", "origin": [0, 0, 8] })).unwrap();
+    s.cmdline("POINT").unwrap();
+    s.cmdline("(list 4 5)").unwrap();
+    let points: Vec<Vec3> = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Point(p) = &e.kind { Some(p.p) } else { None }).collect();
+    assert_eq!(points.len(), 1, "{points:?}");
+    assert!((points[0] - Vec3::new(4.0, 5.0, 8.0)).len() < 1e-9, "{points:?}");
+}
+
+/// Two upright pairs that lean opposite ways miss each other by more than rounding explains: the
+/// unscaled alignment turns the objects to meet the second destination too.
+#[test]
+fn align_turns_unscaled_upright_pairs_that_lean_opposite_ways() {
+    let (mut s, h) = sloping();
+    let params = json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [0.0003, 0, 100], "d2": [-0.0003, 0, 100] });
+    s.execute("align", &params).unwrap();
+    assert!(ends(&s)[1].x < 0.0, "{:?}", ends(&s));
+}

@@ -262,12 +262,16 @@ impl Session {
     }
 
     /// Feed a UCS point from a LISP list. `as_point` fills in zero for 2D lists, so the caller
-    /// checks arity on the original list.
+    /// checks arity on the original list. A 2D list keeps the converted numeric Z of its UCS plane
+    /// but names no height (`point_height` is `None`).
     pub(crate) fn input_lisp_point(&mut self, [x, y, z]: [f64; 3], has_z: bool) -> Result<()> {
         let ucs = self.input_ucs();
         let xy = ucs.to_wcs(Vec2::new(x, y));
         let z = ucs.to_wcs3(Vec3::new(x, y, z)).z;
-        let height = if has_z && z.is_finite() { PointHeight::supplied(z) } else { PointHeight::default() };
+        // A list of two numbers keeps the converted numeric Z (the UCS plane it lies on) for the
+        // commands that read it, but names no height of its own: `given` is false then.
+        let height =
+            PointHeight { entered: EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given: has_z && z.is_finite() }, snap_fallback: false };
         let previous = std::mem::replace(&mut self.point_z, height);
         let result = self.input(Input::Point(xy));
         self.point_z = previous;
