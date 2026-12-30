@@ -522,6 +522,10 @@ impl Session {
     /// command (as in AutoCAD) and points do nothing. A LISP routine waiting in a `get…`
     /// function takes the input instead; one paused in `command` carries on after it.
     pub fn input(&mut self, input: Input) -> Result<()> {
+        self.input_with_quoted_name(input, None)
+    }
+
+    pub(super) fn input_with_quoted_name(&mut self, input: Input, quoted_prefix_len: Option<usize>) -> Result<()> {
         let typed = self.point_typed.take();
         self.lisp_settle_answer();
         self.inputs = self.inputs.wrapping_add(1);
@@ -543,7 +547,7 @@ impl Session {
             self.modifier_input(input)
         } else {
             let point = matches!(input, Input::Point(_) | Input::Deferred(_));
-            let (r, fed) = self.input_to_command(input);
+            let (r, fed) = self.input_to_command(input, quoted_prefix_len);
             to.corner = point && !fed && r.is_ok();
             (r, fed.then_some(0))
         };
@@ -570,7 +574,7 @@ impl Session {
 
     /// Gives an input to the running command, and says whether the command got it (not when the selection handling
     /// kept it, or failed before it).
-    fn input_to_command(&mut self, input: Input) -> (Result<()>, bool) {
+    fn input_to_command(&mut self, input: Input, quoted_prefix_len: Option<usize>) -> (Result<()>, bool) {
         if self.running.is_none() {
             if input == Input::Enter
                 && let Some(routine) = self.repeat_routine().map(str::to_string)
@@ -603,7 +607,7 @@ impl Session {
             other => other,
         };
         // Generic selection handling during "Select objects:" prompts.
-        let input = match self.preprocess_selection(input) {
+        let input = match self.preprocess_selection(input, quoted_prefix_len.is_some()) {
             Ok(i) => i,
             Err(e) => return (Err(e), false),
         };
@@ -611,7 +615,9 @@ impl Session {
             Some(i) => {
                 // SIngle: the first selection that finds objects also ends the prompt.
                 let single = self.select_single && matches!(&i, Input::Pick(hs) if !hs.is_empty());
-                if let Err(e) = self.feed(Some(i)) {
+                // Selection modes may turn a quoted group name into a pick.
+                let quoted_prefix_len = quoted_prefix_len.filter(|_| matches!(i, Input::Text(_)));
+                if let Err(e) = self.feed_with_quoted_name(Some(i), quoted_prefix_len) {
                     return (Err(e), true);
                 }
                 if single {
@@ -629,7 +635,7 @@ impl Session {
         }
     }
 
-    fn preprocess_selection(&mut self, input: Input) -> Result<Option<Input>> {
+    fn preprocess_selection(&mut self, input: Input, quoted_name: bool) -> Result<Option<Input>> {
         // The command's own prompt: a typed selection mode only applies at its "Select objects".
         let Some(prompt) = self.running.as_ref().map(|r| r.machine.prompt(self)) else { return Ok(Some(input)) };
         if !prompt.accept.select {
@@ -641,9 +647,9 @@ impl Session {
         if self.select_mode.is_some() {
             return self.select_mode_input(input);
         }
-        // `_L`, `_ALL`, `_W`: the English name of a selection keyword, as scripts write it.
+        // `_L`, `_ALL`, `_W`: the English name of an unquoted selection keyword, as scripts write it.
         let input = match input {
-            Input::Text(t) => Input::Text(t.trim().strip_prefix('_').map(str::to_string).unwrap_or(t)),
+            Input::Text(t) if !quoted_name => Input::Text(t.trim().strip_prefix('_').map(str::to_string).unwrap_or(t)),
             other => other,
         };
         // A selection word typed with the Greek keyboard layout active (ΑΛΛ for ALL) is looked up as its
@@ -658,6 +664,9 @@ impl Session {
         };
         let is_block = block.is_some();
         let input = block.map_or(input, Input::Text);
+        if quoted_name {
+            return Ok(Some(input));
+        }
         let word = match &input {
             Input::Text(t) => Some(crate::keyboard::latin_keys(t.trim()).filter(|_| !is_block).unwrap_or_else(|| t.clone())),
             Input::Keyword(k) => Some(k.clone()),
@@ -811,6 +820,10 @@ impl Session {
     }
 
     pub(crate) fn feed(&mut self, input: Option<Input>) -> Result<()> {
+        self.feed_with_quoted_name(input, None)
+    }
+
+    fn feed_with_quoted_name(&mut self, input: Option<Input>, quoted_prefix_len: Option<usize>) -> Result<()> {
         // A text being typed in place is kept: ending the command would lose it.
         if input.as_ref().is_some_and(|i| *i != Input::Cancel)
             && self.points_left_behind()
@@ -853,7 +866,9 @@ impl Session {
                     // A temporary tracking point (TT) serves one point.
                     self.tracking.release_temporary();
                 }
+                let previous = std::mem::replace(&mut self.quoted_name_prefix_len, quoted_prefix_len);
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.machine.input(self, i)));
+                self.quoted_name_prefix_len = previous;
                 match r {
                     Ok(r) => r,
                     Err(_) => Err(EngineError::Internal(run.id.clone(), "panic".into())),

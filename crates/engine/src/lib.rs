@@ -235,6 +235,9 @@ pub struct Session {
     point_typed: Option<(Vec2, Vec2)>,
     /// `point_typed` on its way from `Session::input` to `feed`, which takes it.
     feed_typed: Option<(Vec2, Vec2)>,
+    /// During a command's input handler, the byte length before an opening quote in a decoded name.
+    /// `Some(0)` means the entire name was quoted. `None` is ordinary input.
+    quoted_name_prefix_len: Option<usize>,
     /// The last point entered in the command the user is in, `(place, vector)`, when it was typed
     /// ([`Session::first_point_as_displacement`]). A transparent command running inside it
     /// leaves it alone.
@@ -382,6 +385,7 @@ impl Session {
             point_z: 0.0,
             point_typed: None,
             feed_typed: None,
+            quoted_name_prefix_len: None,
             last_point_vec: None,
             area: 0.0,
             perimeter: 0.0,

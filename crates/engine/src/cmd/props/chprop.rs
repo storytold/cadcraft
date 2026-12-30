@@ -106,7 +106,7 @@ impl ChpropM {
     /// Take an answer to `ask`; `false` when it was refused (the prompt comes again).
     fn answer(&mut self, s: &mut Session, ask: Ask, t: &str) -> Result<bool> {
         let t = t.trim();
-        let word = t.strip_prefix('_').unwrap_or(t);
+        let word = if s.quoted_name_prefix_len.is_some() { t } else { t.strip_prefix('_').unwrap_or(t) };
         match ask {
             Ask::Color => match color(word) {
                 Some(c) => self.apply(s, json!({ "color": color_json(c) }))?,

@@ -3,7 +3,8 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
-use cadcraft_engine::doc::{Drawing, EntityKind};
+use cadcraft_engine::doc::{Drawing, EntityKind, Linetype};
+use serde_json::json;
 
 #[path = "support/temp_dir.rs"]
 mod temp_dir;
@@ -74,6 +75,95 @@ fn insert_takes_name_equals_quoted_path_and_the_exploded_form() {
     let got = run(&mut s, &format!("-INSERT *\"{path}\" 0,0 1 0"));
     assert_eq!(got, (vec![], 1), "{:?}", s.log);
     assert!(s.doc().unwrap().block("part one").is_some(), "{:?}", s.log);
+}
+
+#[test]
+fn equals_in_a_quoted_path_is_distinct_from_an_explicit_redefinition() {
+    let dir = folder("dir=foo");
+    let path = dir.path_str("part one.dwg");
+    let missing = dir.path_str("missing part.dwg");
+    let mut s = session();
+    s.script(&format!("-INSERT \"{missing}\"")).unwrap();
+    assert!(s.doc().unwrap().block("missing part").is_none());
+    assert!(s.prompt_text().contains("Enter block name"), "{}", s.prompt_text());
+    s.script(&format!("\"{path}\" 0,0 1 1 0")).unwrap();
+    assert_eq!(drawn(&s).0, ["part one"], "{:?}", s.log);
+
+    s.cmdline("-INSERT").unwrap();
+    s.cmdline(&format!("\"{path}\"")).unwrap();
+    assert!(s.prompt_text().contains("Redefine it?"), "{}", s.prompt_text());
+    s.cancel();
+
+    s.script(&format!("-INSERT bolt=\"{path}\" 0,0 1 1 0\n-INSERT bolt=\"{path}\" 0,0 1 1 0")).unwrap();
+    assert_eq!(drawn(&s).0, ["part one", "bolt", "bolt"], "{:?}", s.log);
+}
+
+#[test]
+fn typed_answers_follow_a_quoted_name_at_an_active_prompt() {
+    let mut s = session();
+    s.script("LINE 0,0 5,5 \n-BLOCK \"two words\" 0,0 ALL ").unwrap();
+    s.cmdline("-INSERT").unwrap();
+    s.cmdline("  \"two words\" 0,0 1 1 0").unwrap();
+    assert_eq!(drawn(&s).0, ["two words"], "{:?}", s.log);
+
+    s.cmdline("-LAYOUT Copy").unwrap();
+    s.cmdline("\"Layout1\" \"Copy 2\"").unwrap();
+    assert!(s.doc().unwrap().layouts.iter().any(|l| l.name == "Copy 2"), "{:?}", s.log);
+}
+
+#[test]
+fn quoted_block_names_bypass_selection_controls() {
+    let mut s = session();
+    for name in ["door wide", "_door wide", "W", "ALL", "Φ"] {
+        let line = s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap();
+        let handles = line["handles"].clone();
+        s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": handles })).unwrap();
+    }
+    s.set_selection(Vec::new());
+    s.cmdline("BEDIT W").unwrap();
+    let prompt = s.current_prompt().unwrap().display();
+    assert!(prompt.contains("first corner"), "{prompt}");
+    s.cancel();
+    for (typed, name) in [("W", "W"), ("_door wide", "_door wide"), ("φ", "Φ")] {
+        s.cmdline(&format!("BEDIT \"{typed}\"")).unwrap();
+        assert_eq!(s.state().unwrap().block_editor(), Some(name), "{:?}", s.log);
+        s.execute("bclose", &json!({ "save": false })).unwrap();
+        s.set_selection(Vec::new());
+    }
+
+    s.script("blocks.description\n\"ALL\"\nAll doors\n").unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.block("ALL").unwrap().description, "All doors");
+    assert!(d.block("door wide").unwrap().description.is_empty());
+}
+
+#[test]
+fn quoted_property_names_keep_their_underscore() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    for name in ["A B", "_A B", "_Solo", "A"] {
+        d.ensure_layer(name);
+    }
+    for name in ["Dash wide", "_Dash wide"] {
+        d.linetypes.push(Linetype::simple(name, "", &[1.0, -1.0]));
+    }
+    s.cmdline("LINE 0,0 5,5 ").unwrap();
+    s.cmdline("CHPROP ALL  LA").unwrap();
+    s.cmdline("\"_A B\"").unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.layer, "_A B");
+    s.cmdline("LA").unwrap();
+    s.cmdline("\"_Solo\"").unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.layer, "_Solo");
+    s.cmdline("LA").unwrap();
+    s.cmdline("\"_A\"").unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.layer, "_Solo");
+    s.cmdline("_A").unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.layer, "A");
+    s.cmdline("").unwrap();
+
+    s.cmdline("CHANGE ALL  P LT").unwrap();
+    s.cmdline("\"_Dash wide\"").unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.linetype, "_Dash wide");
 }
 
 #[test]

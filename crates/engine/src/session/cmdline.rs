@@ -8,8 +8,16 @@ impl Session {
         // The line is typed at the prompt that follows the value the frames are working out.
         self.lisp_settle_answer();
         let t = text.trim_end_matches(['\r', '\n']);
-        // The command line types spaces literally at free-text prompts: the line is one input.
-        if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
+        // At a free-text prompt, a closed quoted name can be followed by more answers.
+        // Otherwise spaces are literal and the line is one input.
+        if let Some(p) = self.current_prompt()
+            && p.accept.text
+            && !p.accept.point
+            && !p.accept.number
+        {
+            if p.quoted_name && !self.program_input && quoted_name_has_answers(t.trim_start()) {
+                return self.input_line(t.trim_start(), false);
+            }
             return self.typed(t);
         }
         // At `Command:` leading blanks before a command name are not Enter (`" LINE"` from the
@@ -91,8 +99,7 @@ impl Session {
                 && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty())
                 // A name in quotes ends at its closing quote: more after it is the next input. Trailing
                 // blanks alone are not, as after a name without quotes.
-                && !(self.takes_quoted_name()
-                    && matches!(one_name(rest), OneName::Closed(_, end) if rest.get(end..).is_some_and(|more| !more.trim().is_empty())))
+                && !(self.takes_quoted_name() && quoted_name_has_answers(rest))
             {
                 return self.typed(rest);
             }
@@ -149,6 +156,15 @@ impl Session {
         let tt = t.trim();
         if tt.is_empty() {
             return self.input(Input::Enter);
+        }
+        // A name in quotes is literal. Keep the outside prefix separate for commands that use it.
+        if prompt.quoted_name
+            && lisp
+            && !self.program_input
+            && let OneName::Closed { prefix, name, end } = one_name(tt)
+            && end == tt.len()
+        {
+            return self.input_with_quoted_name(Input::Text(format!("{prefix}{name}")), Some(prefix.len()));
         }
         // FROM, M2P, point filters, `<a` (before `'`: `'_from` is a modifier).
         if let Some(r) = self.typed_modifier(&prompt, tt) {
@@ -215,15 +231,6 @@ impl Session {
             && let Some(names) = quoted_names(tt)
         {
             return self.input(Input::Text(names));
-        }
-        // One name in quotes is that name. A routine's strings and values are taken as they are.
-        if prompt.quoted_name
-            && lisp
-            && !self.program_input
-            && let OneName::Closed(name, end) = one_name(tt)
-            && end == tt.len()
-        {
-            return self.input(Input::Text(name));
         }
         if prompt.accept.point {
             self.note_tilted_ucs();
@@ -457,20 +464,20 @@ fn next_name(rest: &str) -> (&str, Option<&str>) {
 
 /// One name in double quotes at the start of an input, as a prompt that takes one reads it
 /// ([`crate::Prompt::quoted_name`]).
-enum OneName {
+enum OneName<'a> {
     /// Not a name in quotes: read as typed.
     No,
     /// The quote is still open.
     Open,
-    /// The input without the quotes, and the byte offset past the closing one.
-    Closed(String, usize),
+    /// The prefix outside quotes, the literal name, and the byte offset past the closing quote.
+    Closed { prefix: &'a str, name: &'a str, end: usize },
 }
 
 /// Reads the quoted name `typed` starts with, if it does: the quote comes first, or after `*` or
 /// `name=`, and the next quote closes it at the end or before a space or tab. Spaces, commas and
 /// backslashes between them belong to the name. An empty name, or one with a space at an end, is
 /// read as typed.
-fn one_name(typed: &str) -> OneName {
+fn one_name(typed: &str) -> OneName<'_> {
     let Some((before, after)) = typed.split_once('"') else { return OneName::No };
     let prefix = before.strip_prefix('*').unwrap_or(before);
     let names_it = prefix.strip_suffix('=').is_some_and(|n| !n.is_empty() && !n.contains([' ', '\t', '=']));
@@ -481,12 +488,17 @@ fn one_name(typed: &str) -> OneName {
     if name.is_empty() || name.trim() != name || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
         return OneName::No;
     }
-    OneName::Closed(format!("{before}{name}"), typed.len() - rest.len())
+    OneName::Closed { prefix: before, name, end: typed.len() - rest.len() }
+}
+
+/// Blanks after a quoted name are significant here only if another answer follows them.
+fn quoted_name_has_answers(input: &str) -> bool {
+    matches!(one_name(input), OneName::Closed { end, .. } if !input[end..].trim().is_empty())
 }
 
 /// [`next_token`] where one name is asked for: a name in quotes is one input, spaces and all.
 fn next_one_name(input: &str) -> (&str, Option<&str>) {
-    let OneName::Closed(_, end) = one_name(input) else { return next_token(input) };
+    let OneName::Closed { end, .. } = one_name(input) else { return next_token(input) };
     let (token, rest) = input.split_at_checked(end).unwrap_or((input, ""));
     // As after any input, a space ends it and a trailing one is Enter.
     (token, (!rest.is_empty()).then(|| rest.get(1..).unwrap_or_default()))
