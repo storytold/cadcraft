@@ -67,7 +67,8 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
         let mut made = Vec::new();
         for (h, k, _) in items {
             if let EntityKind::Text(t) = k {
-                s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::MText(single(&t)))?;
+                let m = single(s.doc()?, &t);
+                s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::MText(m))?;
                 made.push(h);
             }
         }
@@ -90,21 +91,15 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
     }
     let Some((first, k0, _)) = items.first() else { return Ok((Vec::new(), locked)) };
     let (height, style, rotation, z) = match k0 {
-        EntityKind::Text(t) => {
-            let rotation = if matches!(t.halign, HAlign::Aligned | HAlign::Fit) {
-                cadcraft_render::fitted_text_entity(d, t, &t.value).rotation
-            } else {
-                t.rotation
-            };
-            (t.height, t.style.clone(), rotation, elevation(t))
-        }
+        EntityKind::Text(t) => (t.height, t.style.clone(), drawn_rotation(d, t), elevation(t)),
         EntityKind::MText(m) => (m.height, m.style.clone(), m.rotation, m.insert.z),
         _ => return Ok((Vec::new(), locked)),
     };
     let ext = items.iter().fold(Bounds2::EMPTY, |b, (.., x)| b.union(x));
     let corner = if ext.is_empty() { insertion(k0) } else { Vec2::new(ext.min.x, ext.max.y) };
     let sep = if o.wrap { " " } else { "\\P" };
-    let mut parts = Vec::with_capacity(items.len());
+    let mut contents_out = String::new();
+    let mut reset = false;
     for (n, (_, k, _)) in items.iter().enumerate() {
         let h = match k {
             EntityKind::Text(t) => t.height,
@@ -114,9 +109,17 @@ fn convert(s: &mut Session, hs: &[Handle], o: &Txt2MtxtOptions) -> Result<(Vec<H
         if differs(h, height) && h >= 1e6 && !(1e-3..=1e3).contains(&(h / height)) {
             return Err(bad("txt2mtxt", "The combined text cannot preserve this text height."));
         }
-        parts.push(contents(k, height, n + 1 < items.len()));
+        if n != 0 {
+            contents_out.push_str(sep);
+            // Groups scope character formatting, but paragraph properties survive a break.
+            if reset {
+                contents_out.push_str(r"\pi0,l0,r0,b0,a0,q*,s*,tz;");
+            }
+        }
+        contents_out.push_str(&contents(k, height, n + 1 < items.len()));
+        reset = !o.wrap && matches!(k, EntityKind::MText(m) if has_paragraph_code(&m.contents));
     }
-    let contents = parts.join(sep);
+    let contents = contents_out;
     let width = if o.wrap { items.iter().map(|(_, k, _)| line_width(k)).fold(0.0, f64::max) } else { 0.0 };
     let m = MText {
         insert: corner.to3(z),
@@ -273,6 +276,11 @@ fn contents(k: &EntityKind, base: f64, followed: bool) -> String {
     }
 }
 
+fn has_paragraph_code(contents: &str) -> bool {
+    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
+    Tokens::new(contents, StackMode::Structured).any(|token| matches!(token, Token::Argument('p', _)))
+}
+
 /// Keep format switches from carrying into the next object. Plain paragraph
 /// breaks and escaped characters need no extra group.
 fn has_formatting(contents: &str) -> bool {
@@ -318,9 +326,13 @@ fn line_width(k: &EntityKind) -> f64 {
     if w.is_finite() { w } else { 0.0 }
 }
 
+fn drawn_rotation(d: &Drawing, t: &Text) -> f64 {
+    if matches!(t.halign, HAlign::Aligned | HAlign::Fit) { cadcraft_render::fitted_text_entity(d, t, &t.value).rotation } else { t.rotation }
+}
+
 /// One TEXT as an MTEXT of its own, attached where the TEXT is justified (a baseline as the
 /// bottom).
-fn single(t: &Text) -> MText {
+fn single(d: &Drawing, t: &Text) -> MText {
     let col = match t.halign {
         HAlign::Left | HAlign::Aligned | HAlign::Fit => 0,
         HAlign::Center | HAlign::Middle => 1,
@@ -336,7 +348,7 @@ fn single(t: &Text) -> MText {
         height: t.height,
         width: 0.0,
         attach: row * 3 + col + 1,
-        rotation: t.rotation,
+        rotation: drawn_rotation(d, t),
         style: t.style.clone(),
         contents: text_contents(t, t.height),
         line_spacing: 1.0,

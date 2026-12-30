@@ -651,3 +651,56 @@ fn an_unrepresentable_height_does_not_consume_the_selection() {
     assert!(s.execute("txt2mtxt", &json!({"handles":[a["handle"],b["handle"]],"sort":"selection"})).is_err());
     assert!(s.doc().unwrap().model == before);
 }
+
+fn fitted_top(align: cadcraft_doc::HAlign) -> (Session, cadcraft_doc::Handle) {
+    let mut s = Session::new();
+    let r = s.execute("text", &json!({"at":[0,0],"height":1,"text":"Text"})).unwrap();
+    let h = cadcraft_doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::Text(t) = &mut e.kind else { panic!() };
+            t.halign = align;
+            t.valign = cadcraft_doc::VAlign::Top;
+            t.align_pt = Some(cadcraft_geom::Vec3::new(10., 10., 0.));
+        })
+        .unwrap();
+    (s, h)
+}
+
+#[test]
+fn textfit_preserves_the_drawn_start_of_top_aligned_text() {
+    for align in [cadcraft_doc::HAlign::Fit, cadcraft_doc::HAlign::Aligned] {
+        let (mut s, h) = fitted_top(align);
+        let start = |s: &Session| {
+            let d = s.doc().unwrap();
+            let EntityKind::Text(t) = &d.entity(h).unwrap().kind else { panic!() };
+            crate::cmd::text_justify::text_drawn(d, t).0
+        };
+        let before = start(&s);
+        s.execute("textfit", &json!({"handle":h.hex(),"width":5})).unwrap();
+        assert!(start(&s).near(before, 1e-8));
+        s.execute("textfit", &json!({"handle":h.hex(),"width":6,"start":[2,3]})).unwrap();
+        assert!(start(&s).near(cadcraft_geom::Vec2::new(2., 3.), 1e-8));
+    }
+}
+
+#[test]
+fn separate_mtext_keeps_two_point_direction() {
+    for align in [cadcraft_doc::HAlign::Fit, cadcraft_doc::HAlign::Aligned] {
+        let (mut s, h) = fitted_top(align);
+        s.execute("txt2mtxt", &json!({"handles":[h.hex()],"combine":false})).unwrap();
+        assert!((mtexts(&s)[0].1.rotation - std::f64::consts::FRAC_PI_4).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn paragraph_indent_stops_at_the_next_source() {
+    let mut s = Session::new();
+    let a = s.execute("mtext", &json!({"at":[0,5],"height":1,"text":"\\pl3;Title"})).unwrap();
+    let b = s.execute("text", &json!({"at":[0,0],"height":1,"text":"body"})).unwrap();
+    s.execute("txt2mtxt", &json!({"handles":[a["handle"],b["handle"]],"sort":"selection"})).unwrap();
+    let m = &mtexts(&s)[0].1;
+    let layout = cadcraft_render::layout_mtext_rows_entity(s.doc().unwrap(), m);
+    assert!(layout.line_starts[0].x > layout.line_starts[1].x);
+}
