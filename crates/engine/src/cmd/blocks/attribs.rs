@@ -301,6 +301,7 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Va
             ins.attribs = synced_with_fields(&blk, &defs, ins, |tag, nth| {
                 !foreign.attrib_contents.is_empty() && foreign.attrib_contents.contains_key(&cadcraft_doc::field::attrib_key(e.handle, tag, nth))
             });
+            super::raise_attributes(&e.common, ins, blk.base.z);
             super::roomtag::complete_field_sync(e);
         }
     });

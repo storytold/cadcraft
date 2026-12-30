@@ -189,9 +189,11 @@ were made from, so `entmod` keeps them while the list leaves the hatch associati
 loop with its outline and role (92) and the elevation it had; a list that changes any of those
 leaves the hatch not associative. A hatch made by `entmake` is not associative either. A
 multileader's list names no multileader style, text style or block and holds no attribute
-values, so `entmod` keeps the ones the multileader has; it answers nil when the list gives a
-handle for one (340, 341, 343 or 344) that `entget` did not, turns block content
-on (296), or leaves the context, a leader or a leader line unclosed (301, 303, 305). `(regapp "APP")` returns the name
+values, so `entmod` keeps the ones the multileader has. It returns nil if the list supplies a
+handle (340, 341, 343 or 344) that `entget` did not give, turns on block content (296), or
+supplies a block attribute value (302). The 302 that opens a leader is valid. `entmod` also
+returns nil if the list leaves a context, leader or leader line open or closes one without
+opening it (301, 303 or 305, respectively). `(regapp "APP")` returns the name
 when it is new and nil when the drawing already has that application's xdata (or `regapp`
 registered it); saving writes an APPID record for every application with xdata anyway, and
 `tblsearch "APPID"` lists them.

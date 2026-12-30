@@ -138,6 +138,12 @@ impl Clone for ViewportDoc {
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl DocState {
+    /// Changes when entering or leaving the block editor, even though the document UID stays
+    /// the same. UI drafts tied to a drawing must also check this context.
+    pub fn editor_epoch(&self) -> u64 {
+        self.editor_epoch
+    }
+
     pub fn new(mut doc: Drawing, title: &str, path: Option<String>) -> Self {
         // A document opened from a copy of another (a comparison, a recovered copy) is a drawing
         // of its own: new handles in one don't move the other's.

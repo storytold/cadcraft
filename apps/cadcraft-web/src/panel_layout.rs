@@ -145,6 +145,27 @@ mod tests {
     }
 
     #[test]
+    fn linetype_manager_preserves_v3_panel_placement_and_round_trips() {
+        use cadcraft_ui_egui::docking::Panel;
+        let mut app = CadApp::new(Session::default(), Services::default());
+        app.run("ui.panel.textstyles", Value::Null).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"textStyles","rect":[120,90,340,410]})).unwrap();
+        let mut saved: Value = serde_json::from_str(&save(&app.ui).unwrap()).unwrap();
+        saved["version"] = json!(3);
+        let mut restored = UiState::default();
+        restore(&mut restored, &saved.to_string()).unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        app.ui = restored;
+        app.run("ui.panel.linetypes", Value::Null).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"linetypes","rect":[440,160,350,480]})).unwrap();
+        let mut restored = UiState::default();
+        restore(&mut restored, &save(&app.ui).unwrap()).unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        assert!(restored.docking.layout().contains(&Panel::Linetypes));
+        assert!(restored.docking.layout().contains(&Panel::TextStyles));
+    }
+
+    #[test]
     fn history_height_accepts_both_limits_and_rejects_invalid_values_atomically() {
         let mut source = UiState::default();
         let mut restored = UiState::default();

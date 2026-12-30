@@ -1,14 +1,16 @@
 //! LAYMRG and LAYDEL: merge layers into another layer, and delete a layer together with every
-//! object on it (model space, layouts and block definitions).
+//! object on it (model space, layouts and block definitions). LAYDEL also deletes the block
+//! attributes on it.
 //!
 //! The JSON forms (`laymrg {from, to}`, `laydel {names}`) never prompt. Typed, both pick layers by
 //! selecting objects on them (or by Name), then ask for confirmation before changing anything.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use cadcraft_doc::{Drawing, EntityKind, EntityStore, Handle};
+use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle, NamedMap};
 use serde_json::{Value, json};
 
+use super::super::blocks::{object_attribs, object_attribs_mut, referenced_block};
 use super::super::{bad, find_command, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -87,6 +89,116 @@ fn for_each_store(d: &mut Drawing, set: &HashSet<String>, mut f: impl FnMut(&mut
 
 fn on_layers<'a>(store: &'a EntityStore, set: &'a HashSet<String>) -> impl Iterator<Item = Handle> + 'a {
     store.iter().filter(|e| set.contains(&e.common.layer.to_ascii_lowercase())).map(|e| e.handle)
+}
+
+/// Tags (lower case) of the attribute definitions on the layers being deleted, for every block
+/// under its own name: two blocks' names can differ only in case.
+type TagsByBlock = NamedMap<BTreeSet<String>>;
+
+/// Tags (lower case) of the attribute definitions of `entities` on one of the `set` layers. The
+/// first definition of a tag is the one that counts, as when it is drawn.
+fn tags_on(entities: &EntityStore, set: &HashSet<String>) -> BTreeSet<String> {
+    let mut seen = HashSet::new();
+    let mut tags = BTreeSet::new();
+    for e in entities.iter() {
+        if let EntityKind::AttDef(a) = &e.kind {
+            let tag = a.tag.to_ascii_lowercase();
+            if seen.insert(tag.clone()) && set.contains(&e.common.layer.to_ascii_lowercase()) {
+                tags.insert(tag);
+            }
+        }
+    }
+    tags
+}
+
+/// The attributes defined on one of the `set` layers: an attribute with no layer of its own draws
+/// on its definition's.
+///
+/// `edited` is the block open in the Block Editor. Its entry in the block table has the definition
+/// as last saved, with the layer names the editor has now, and the editor's model space has the
+/// edited one. A tag counts only if both have it on the layers: the edit may yet be saved under
+/// another name (BSAVEAS), which leaves the saved definition to the references there are, and a
+/// value once erased is gone.
+fn defined_on(d: &Drawing, set: &HashSet<String>, edited: Option<&str>) -> TagsByBlock {
+    let mut out = TagsByBlock::default();
+    for (key, block) in d.blocks.iter() {
+        let mut tags = tags_on(&block.entities, set);
+        if edited == Some(key.as_str()) {
+            let now = tags_on(&d.model, set);
+            tags.retain(|t| now.contains(t));
+        }
+        out.insert(key.clone(), tags);
+    }
+    out
+}
+
+/// Whether attribute `a` of reference `e` is on one of the `set` layers: its own, or, without one,
+/// its definition's (`defined`: [`defined_on`]).
+fn attrib_on(e: &Entity, a: &Attrib, set: &HashSet<String>, defined: &TagsByBlock) -> bool {
+    match &a.props.layer {
+        Some(l) => set.contains(&l.to_ascii_lowercase()),
+        // The reference's block is found as `Drawing::block` finds it: by its exact name first.
+        None => referenced_block(e).and_then(|b| defined.by_name(&b)).is_some_and(|tags| tags.contains(&a.tag.to_ascii_lowercase())),
+    }
+}
+
+/// Delete the attributes of `e` on one of the `set` layers and return how many.
+fn erase_from(e: &mut Entity, set: &HashSet<String>, defined: &TagsByBlock) -> usize {
+    let keep: Vec<bool> = object_attribs(e).iter().map(|a| !attrib_on(e, a, set, defined)).collect();
+    let Some(attribs) = object_attribs_mut(e) else { return 0 };
+    let before = attribs.len();
+    let mut keep = keep.into_iter();
+    attribs.retain(|_| keep.next().unwrap_or(true));
+    before - attribs.len()
+}
+
+/// Delete the attributes on the `set` layers from the references that stay, wherever
+/// [`for_each_store`] looks for objects, and return how many. With the Block Editor open on the
+/// block `edited`, its objects are in model space, so what is erased from its entry in the block
+/// table, another copy of them, isn't counted. Nor is what an object of a block definition loses
+/// that its copy in an open REFEDIT lost too. The objects REFSET took out of that edit go back into
+/// the block as they are kept there, so they lose theirs as well, uncounted: each has a copy.
+fn erase_attribs(d: &mut Drawing, set: &HashSet<String>, defined: &TagsByBlock, edited: Option<&str>) -> usize {
+    let holds = |e: &Entity| object_attribs(e).iter().any(|a| attrib_on(e, a, set, defined));
+    // Each object changed, with how many attributes it lost.
+    let erase = |store: &mut EntityStore| -> Vec<(Handle, usize)> {
+        let hs: Vec<Handle> = store.iter().filter(|e| holds(e)).map(|e| e.handle).collect();
+        hs.into_iter()
+            .map(|h| {
+                let mut n = 0;
+                store.modify(h, |e| n = erase_from(e, set, defined));
+                (h, n)
+            })
+            .collect()
+    };
+    // The block object each copy of an open REFEDIT stands for, and what the copies lost.
+    let mut copies: HashMap<Handle, Handle> = HashMap::new();
+    if let Some(r) = &mut d.refedit {
+        copies.extend(r.items.iter().filter_map(|i| Some((i.copy, i.source?))).chain(r.ghosts.iter().copied()));
+        for e in &mut r.released {
+            erase_from(e, set, defined);
+        }
+    }
+    let mut lost: HashMap<Handle, usize> = HashMap::new();
+    let mut n = 0;
+    for store in std::iter::once(&mut d.model).chain(d.layouts.iter_mut().map(|l| &mut l.entities)) {
+        for (h, erased) in erase(store) {
+            n += erased;
+            if let Some(source) = copies.get(&h) {
+                lost.insert(*source, erased);
+            }
+        }
+    }
+    for (key, block) in d.blocks.iter_mut() {
+        // Copy-on-write: only definitions that hold such an attribute are touched.
+        if block.xref_path.is_none() && block.entities.iter().any(|e| holds(e)) {
+            let erased = erase(&mut std::sync::Arc::make_mut(block).entities);
+            if edited != Some(key.as_str()) {
+                n += erased.into_iter().map(|(h, erased)| erased.saturating_sub(lost.get(&h).copied().unwrap_or(0))).sum::<usize>();
+            }
+        }
+    }
+    n
 }
 
 /// Drop the removed layers from every layout viewport's frozen list and colour overrides.
@@ -256,12 +368,16 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "merged": sources, "into": target, "moved": moved, "message": msg }))
 }
 
-/// `laydel {names: [...] | name}`: delete the layers and every object on them.
+/// `laydel {names: [...] | name}`: delete the layers, every object on them and the block
+/// attributes on them.
 pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
     let mut names = names_param(p, "names");
     names.extend(names_param(p, "name"));
     let sources = resolve_sources(s.doc()?, "laydel", &names, true)?;
     let set = lower_set(&sources);
+    // Before the definitions on those layers are deleted.
+    let edited = s.state()?.edited_key().map(str::to_string);
+    let defined = defined_on(s.doc()?, &set, edited.as_deref());
     let d = s.doc_mut()?;
     let erased = for_each_store(d, &set, |store| {
         let hs: Vec<Handle> = on_layers(store, &set).collect();
@@ -270,6 +386,7 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
         }
         hs.len()
     });
+    let attributes = erase_attribs(d, &set, &defined, edited.as_deref());
     forget_in_viewports(d, &set);
     // A proxy isn't deleted for drawing on a deleted layer (its parts can't be); they fall back
     // to layer 0, the proxy's own layer.
@@ -279,8 +396,9 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
     d.layers.retain(|l| !set.contains(&l.name.to_ascii_lowercase()));
     super::forget_in_copies(d, |l| set.contains(&l.to_ascii_lowercase()));
     s.set_selection(Vec::new());
-    let msg = format!("Deleted {} and {}.", quoted(&sources), plural(erased, "object"));
-    Ok(json!({ "deleted": sources, "erased": erased, "message": msg }))
+    let more = if attributes > 0 { format!(", plus {}", plural(attributes, "attribute")) } else { String::new() };
+    let msg = format!("Deleted {} and {}{more}.", quoted(&sources), plural(erased, "object"));
+    Ok(json!({ "deleted": sources, "erased": erased, "erasedAttributes": attributes, "message": msg }))
 }
 
 fn quoted(names: &[String]) -> String {
@@ -364,7 +482,7 @@ impl LayerRemove {
         s.echo("******** WARNING ********");
         match &self.target {
             Some(t) if !self.delete => s.echo(format!("You are about to merge {} into layer \"{t}\".", quoted(&self.sources))),
-            _ => s.echo(format!("You are about to delete {} and every object on it from this drawing.", quoted(&self.sources))),
+            _ => s.echo(format!("You are about to delete {} and every object and block attribute on it from this drawing.", quoted(&self.sources))),
         }
         s.echo("Do you wish to continue?");
         self.stage = Stage::Confirm;

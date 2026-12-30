@@ -12,6 +12,7 @@ use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Layer, Lineweight};
 use serde_json::{Value, json};
 
+use super::blocks::xref::load::{Sym, rename_refs};
 use super::machines::SelectRun;
 use super::{CommandSpec, bad, bool_or, ok, str_param, targets};
 
@@ -98,7 +99,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(merge::LayerRemove::merge()))),
         CommandSpec::new("laydel", "Layer Delete", merge::run_laydel)
             .menu(&["Format", "Layer Tools", "Layer Delete"])
-            .params("{names: [...]} (deletes the layers and every object on them)")
+            .params("{names: [...]} (deletes the layers, every object on them and the block attributes on them) → {deleted, erased, erasedAttributes, message}")
             .interactive(|_| Ok(Box::new(merge::LayerRemove::delete()))),
     ]
 }
@@ -320,9 +321,13 @@ pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> 
             repoint(&mut layout.entities, &old, &nn);
         }
         for block in d.blocks.values_mut() {
-            if block.entities.iter().any(|e| e.common.layer.eq_ignore_ascii_case(&old)) {
+            if block.entities.iter().any(|e| on_layer(e, &old)) {
                 repoint(&mut std::sync::Arc::make_mut(block).entities, &old, &nn);
             }
+        }
+        // The objects REFSET took out of an open REFEDIT go back into the block as they are kept there.
+        if let Some(r) = &mut d.refedit {
+            r.released.iter_mut().filter(|e| on_layer(e, &old)).for_each(|e| repoint_one(e, &old, &nn));
         }
         merge::rename_in_viewports(d, &old, &nn);
         let renames = std::collections::HashMap::from([(old.to_ascii_lowercase(), nn.clone())]);
@@ -340,11 +345,24 @@ pub(crate) fn set(s: &mut Session, p: &Value, kept: &mut bool) -> Result<Value> 
     ok()
 }
 
+/// Whether `e`, or an attribute it carries, is on layer `name`: an attribute can sit on a layer of
+/// its own.
+fn on_layer(e: &cadcraft_doc::Entity, name: &str) -> bool {
+    e.common.layer.eq_ignore_ascii_case(name)
+        || super::blocks::object_attribs(e).iter().any(|a| a.props.layer.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(name)))
+}
+
+/// Point the objects and attributes on layer `old` at `new`.
 fn repoint(store: &mut cadcraft_doc::EntityStore, old: &str, new: &str) {
-    let hs: Vec<_> = store.iter().filter(|e| e.common.layer.eq_ignore_ascii_case(old)).map(|e| e.handle).collect();
+    let hs: Vec<_> = store.iter().filter(|e| on_layer(e, old)).map(|e| e.handle).collect();
     for h in hs {
-        store.modify(h, |e| e.common.layer = new.to_string());
+        store.modify(h, |e| repoint_one(e, old, new));
     }
+}
+
+/// [`repoint`] for one object.
+fn repoint_one(e: &mut cadcraft_doc::Entity, old: &str, new: &str) {
+    rename_refs(e, &|sym, n| (sym == Sym::Layer && n.eq_ignore_ascii_case(old)).then(|| new.to_string()));
 }
 
 fn run_current(s: &mut Session, p: &Value) -> Result<Value> {
@@ -809,6 +827,18 @@ pub(crate) fn rename_linetypes_in_copies(d: &mut cadcraft_doc::Drawing, renamed:
             d.header.set_str(key, &text);
         }
     }
+}
+
+/// Linetypes kept in the copy from which LAYERP restores layers, for the layers the drawing still
+/// has. LAYISO's copy does not count: LAYUNISO only turns its layers back on and gives them no
+/// linetype, so that copy cannot bring one back.
+pub(crate) fn linetypes_in_copies(d: &cadcraft_doc::Drawing) -> impl Iterator<Item = String> + '_ {
+    serde_json::from_str::<Vec<Layer>>(&d.header.str(LAYERP, ""))
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter(move |layer| d.layer(&layer.name).is_some())
+        .map(|layer| layer.linetype)
 }
 
 /// Put the saved layers back over the drawing's layers of the same name (without regard to case);
