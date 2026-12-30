@@ -386,7 +386,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("qc-units-grid").show(ui, |ui, _| {
                 Text::new(crate::tl!("Type")).show(ui);
                 let kinds = KINDS.iter().enumerate().map(|(i, (_, label))| Entry::new(i, crate::i18n::t(label))).collect::<Vec<_>>();
-                let pick = crate::framework::select(crate::tl!("Type"), Bind::given(st.kind), &kinds).show(ui);
+                let pick = crate::framework::show_palette_select(ui, "qc_kind", |ui, epoch| {
+                    crate::framework::select(crate::tl!("Type"), Bind::given(st.kind), &kinds).id_salt(("qc_kind", epoch)).show(ui)
+                });
                 if let Some(&kind) = pick.events.committed()
                     && kind != st.kind
                 {
@@ -404,7 +406,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                     .collect::<Vec<_>>();
                 for (label, salt, sel) in [(crate::tl!("From"), "qc-from", &mut st.from), (crate::tl!("To"), "qc-to", &mut st.to)] {
                     Text::new(label).show(ui);
-                    crate::framework::select(label, Bind::bound(sel), &units).id_salt(salt).show(ui);
+                    let pick = crate::framework::show_palette_select(ui, salt, |ui, epoch| {
+                        crate::framework::select(label, Bind::given(*sel), &units).id_salt((salt, epoch)).show(ui)
+                    });
+                    if let Some(&unit) = pick.events.committed() {
+                        *sel = unit;
+                    }
                 }
                 value_row(ui, &mut st.conv_value);
             });

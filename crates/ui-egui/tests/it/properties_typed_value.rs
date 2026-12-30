@@ -336,3 +336,43 @@ fn closing_palette_list_without_pick_returns_focus_and_ignores_wheel() {
     wheel_over(&mut h, layer_rect.center(), 1.0);
     assert_eq!(entity_layer(&h), "0", "wheel up over focused Layer list must not change the object's layer");
 }
+
+#[test]
+fn first_letter_after_escape_in_palette_list_reaches_command_line() {
+    let mut handle = String::new();
+    let mut h = window(|app| {
+        app.run("layer.new", json!({ "name": "LayerA" })).unwrap();
+        handle = line(app, 0.0);
+        vec![handle.clone()]
+    });
+
+    // 1. Open Layer list, press Escape, and immediately type 'L' on the very next pass (no idle frames).
+    h.get_by_role_and_label(Role::ComboBox, "Layer").click();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "LayerA").is_some(), "Layer list opened");
+
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Layer").is_focused(), "focus returns to drawing on the Escape frame itself");
+
+    h.event(Event::Text("L".into()));
+    h.run_steps(1);
+    assert_eq!(h.state().cmd.buffer, "L", "first letter immediately after Escape goes to the command line");
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "LayerA").is_none(), "first letter after Escape must not reopen the palette list");
+    assert!(!h.state().session.selection().is_empty(), "Escape closing the list must not deselect the drawing selection");
+
+    // 2. Same when stepping with Down arrow before Escape.
+    h.state_mut().cmd.buffer.clear();
+    h.get_by_role_and_label(Role::ComboBox, "Layer").click();
+    h.run_steps(2);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(1);
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Layer").is_focused(), "focus returns on the Escape frame after Down");
+
+    h.event(Event::Text("L".into()));
+    h.run_steps(1);
+    assert_eq!(h.state().cmd.buffer, "L", "first letter immediately after Down+Escape goes to the command line");
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "LayerA").is_none(), "Layer list stays closed");
+}

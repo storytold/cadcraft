@@ -567,12 +567,25 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 let table_label = Text::new(crate::tl!("Plot style table")).show(ui);
                 let shown = format!("{sel}  ({})", source(place));
                 let choices = entries.iter().map(|(n, w)| Entry::new((n.clone(), *w), format!("{n}  ({})", source(w)))).collect::<Vec<_>>();
-                let picker = crate::framework::select(crate::tl!("Plot style table"), Bind::given((sel.clone(), place)), &choices).unlisted_label(shown).show(ui);
+                let picker = if grid_height.is_none() {
+                    crate::framework::show_palette_select(ui, "plot_style_table", |ui, epoch| {
+                        crate::framework::select(crate::tl!("Plot style table"), Bind::given((sel.clone(), place)), &choices)
+                            .id_salt(("plot_style_table", epoch))
+                            .unlisted_label(shown.clone())
+                            .show(ui)
+                    })
+                } else {
+                    crate::framework::select(crate::tl!("Plot style table"), Bind::given((sel.clone(), place)), &choices)
+                        .unlisted_label(shown)
+                        .show(ui)
+                };
                 if let Some((n, w)) = picker.events.committed() {
                     sel = n.clone();
                     place = *w;
                 }
-                picker.response.labelled_by(table_label.id);
+                if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+                    picker.response.labelled_by(table_label.id);
+                }
                 let named_sel = table.as_ref().is_some_and(|x| !x.is_color_dependent());
                 if Button::new(crate::tl!("New...")).enabled(!busy).show(ui).clicked() {
                     set_temp(

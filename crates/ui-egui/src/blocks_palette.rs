@@ -870,7 +870,15 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         let view_label = Text::new(crate::tl!("View")).show(ui);
         let modes = View::ALL.map(|v| Entry::new(v, v.label()));
-        crate::framework::select(crate::tl!("View"), Bind::bound(&mut st.view), &modes).show(ui).response.labelled_by(view_label.id);
+        let pick = crate::framework::show_palette_select(ui, "blocks_view", |ui, epoch| {
+            crate::framework::select(crate::tl!("View"), Bind::given(st.view), &modes).id_salt(("blocks_view", epoch)).show(ui)
+        });
+        if let Some(&view) = pick.events.committed()
+            && view != st.view
+        {
+            st.view = view;
+        }
+        pick.response.labelled_by(view_label.id);
     });
     ui.add_space(4.0);
 

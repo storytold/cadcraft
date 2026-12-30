@@ -492,10 +492,12 @@ struct PaletteSelectState {
 /// stepping the unfocused property.
 pub(crate) fn show_palette_select<T: craft::behavior::Value + 'static>(
     ui: &mut egui::Ui,
-    slot: impl egui::AsIdSalt,
+    slot: impl std::hash::Hash + std::fmt::Debug,
     show: impl FnOnce(&mut egui::Ui, u64) -> craft::ui::contract::EditResponse<T>,
 ) -> craft::ui::contract::EditResponse<T> {
-    let state_id = ui.make_persistent_id(("cc_palette_select", slot));
+    // Key the state independently of `ui.id()` so Craft's container measure passes (which use a
+    // scratch `Ui` id) and real passes read the same epoch salt.
+    let state_id = egui::Id::unique(("cc_palette_select", slot));
     let mut state = ui.data(|d| d.get_temp::<PaletteSelectState>(state_id)).unwrap_or_default();
     let out = show(ui, state.epoch);
     if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
@@ -503,9 +505,21 @@ pub(crate) fn show_palette_select<T: craft::behavior::Value + 'static>(
         let frame = ctx.cumulative_frame_nr();
         let was_open = state.was_open && state.last_frame.saturating_add(1) >= frame;
         let popup_id = craft::ui::runtime::memory::sub(out.response.id, ("popup", "list"));
-        let is_open = overlay::open_popups(ctx).iter().any(|(open, _, _)| *open == popup_id);
+        let open_in_prev = overlay::open_popups(ctx).iter().any(|(open, _, _)| *open == popup_id);
+        let shown_open_this_pass = if ctx.viewport_id() == ViewportId::ROOT {
+            let area_id = craft::ui::runtime::memory::sub(popup_id, "area");
+            let list_id = out.response.id.with("options");
+            ctx.viewport(|v| v.this_pass.widgets.get(list_id).is_some()) && egui::AreaState::load(ctx, area_id).is_some_and(|s| s.interactable)
+        } else {
+            open_in_prev
+        };
         let committed = out.events.committed().is_some();
-        let closed_without_pick = was_open && !is_open;
+        let closed_by_escape = out.escaped
+            || (open_in_prev
+                && overlay::top(ctx) == Some(popup_id)
+                && !craft::ui::runtime::keys::escape_places(ctx).is_empty()
+                && craft::ui::runtime::pointer::press_state(ctx).buttons.is_empty());
+        let closed_without_pick = closed_by_escape || (was_open && !shown_open_this_pass);
         if committed || closed_without_pick {
             release_focus_if_focused(ctx, out.response.id);
             state.epoch = state.epoch.wrapping_add(1);
@@ -513,7 +527,7 @@ pub(crate) fn show_palette_select<T: craft::behavior::Value + 'static>(
             state.last_frame = frame;
             ctx.request_repaint();
         } else {
-            state.was_open = is_open;
+            state.was_open = shown_open_this_pass;
             state.last_frame = frame;
         }
         ui.data_mut(|d| d.insert_temp(state_id, state));
