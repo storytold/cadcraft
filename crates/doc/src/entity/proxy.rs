@@ -12,7 +12,7 @@
 use super::{Arc, Circle, Common, Ellipse, Entity, EntityKind, Handle, Hatch, HatchLoop, Line, Lineweight, LwPolyline, Text, Unknown};
 use crate::RawTag;
 use cadcraft_color::{Color, Rgb};
-use cadcraft_geom::{PolyVertex, Vec2, Vec3};
+use cadcraft_geom::{Bounds2, Mat3, PolyVertex, Vec2, Vec3};
 
 /// Bytes of proxy graphics read at most from one entity.
 const MAX_BYTES: usize = 16 << 20;
@@ -47,6 +47,9 @@ pub struct TableOrder<'a> {
 const LAYER_CHUNK: u32 = 16;
 /// The chunk that sets the linetype by its index (ATTRIBUTE_LINETYPE).
 const LINETYPE_CHUNK: u32 = 18;
+/// The chunks that push a 4x4 model transform for what follows (PUSH_MATRIX) and end it (POP_MATRIX).
+const PUSH_MATRIX_CHUNK: u32 = 29;
+const POP_MATRIX_CHUNK: u32 = 31;
 /// The linetype indices that stand for ByBlock and ByLayer.
 const LINETYPE_BYBLOCK: u32 = 32766;
 const LINETYPE_BYLAYER: u32 = 32767;
@@ -371,6 +374,136 @@ impl Unknown {
     }
 }
 
+/// Transforming the picture an OLE2FRAME is drawn by.
+impl Unknown {
+    /// Transform an OLE2FRAME by `m`: its frame and OLE data ([`crate::ole_frame_transform`]) and its proxy graphics,
+    /// which draw its content when the drawing holds no picture for it. The stored bytes change with the decoded
+    /// graphics: they are what a saved file is read from.
+    pub(super) fn transform_ole_frame(&mut self, m: &Mat3) {
+        let old = crate::ole_frame(&self.tags);
+        crate::ole_frame_transform(&mut self.tags, m);
+        let content = match (old, crate::ole_frame(&self.tags)) {
+            // The frame stayed because it would have left the range of numbers: so does the content.
+            (Some(old), _) if old.iter().any(|p| !m.apply(*p).is_finite()) => return,
+            // The frame stays upright through any `m`, so the content is fitted to it, as a picture is.
+            (Some(old), Some(new)) if !crate::ole_frame_accepts(m) => {
+                let (old, new) = (Bounds2::from_points(old), Bounds2::from_points(new));
+                let fit = |from: f64, to: f64| if from > 0.0 { to / from } else { 1.0 };
+                let (sx, sy) = (fit(old.width(), new.width()), fit(old.height(), new.height()));
+                Mat3 { a: sx, b: 0.0, c: 0.0, d: sy, e: new.min.x - sx * old.min.x, f: new.min.y - sy * old.min.y }
+            }
+            _ => *m,
+        };
+        self.transform_graphics(&content);
+    }
+
+    /// Transform the proxy graphics by `m`, the stored bytes and the decoded entities alike.
+    fn transform_graphics(&mut self, m: &Mat3) {
+        // Decoded again, the entities are what the saved file will show (a circle scaled unevenly is an ellipse).
+        let drawn = if self.transform_graphics_bytes(m).is_some() {
+            decode(&self.proxy_graphics_bytes(), &ProxyTables::default(), Handle(0), None)
+        } else {
+            Vec::new()
+        };
+        if drawn.len() != self.graphics.len() {
+            self.graphics.iter_mut().for_each(|g| g.kind.transform(m));
+            return;
+        }
+        for (g, mut new) in self.graphics.iter_mut().zip(drawn) {
+            // The style is found by the file's tables, which are not at hand here.
+            if let (EntityKind::Text(old), EntityKind::Text(t)) = (&mut g.kind, &mut new.kind) {
+                t.style = std::mem::take(&mut old.style);
+            }
+            g.kind = new.kind;
+        }
+    }
+
+    /// Put the stored proxy graphics under the model transform `m`: a PUSH_MATRIX chunk before the first chunk and a
+    /// POP_MATRIX after the last, so chunks CADCraft doesn't decode follow too. Graphics that already are under one
+    /// such matrix (moved before) get `m` applied to it, so moving again adds nothing. `None`, with nothing changed,
+    /// when there are no readable graphics.
+    fn transform_graphics_bytes(&mut self, m: &Mat3) -> Option<()> {
+        let (at, _) = self.graphics_size_group()?;
+        // The size as given, not cut at `MAX_BYTES`: graphics CADCraft reads only in part are kept whole.
+        let size = self.tags.get(at)?.value.trim().parse::<usize>().ok()?;
+        let mut bytes = Vec::new();
+        let mut stop = at + 1;
+        while let Some(t) = self.tags.get(stop).filter(|t| t.code == 310 && bytes.len() < size) {
+            if !push_hex(&mut bytes, &t.value) {
+                return None;
+            }
+            stop += 1;
+        }
+        // Bytes past the size are no graphics: they stay behind them, as they were.
+        let past = bytes.split_off(size.min(bytes.len()));
+        let (mut chunk, mut depth) = (8usize, 0usize);
+        // Whether the first chunk is a matrix whose end is the last chunk.
+        let mut wrapped = false;
+        let mut removed = 0u32;
+        while let (Some(len), Some(kind)) = (u32_at(&bytes, chunk), u32_at(&bytes, chunk + 4)) {
+            let len = len as usize;
+            if len < 8 || chunk.saturating_add(len) > bytes.len() {
+                break;
+            }
+            match kind {
+                PUSH_MATRIX_CHUNK | 30 => {
+                    wrapped = (chunk == 8 && kind == PUSH_MATRIX_CHUNK && len >= 8 + 128) || (wrapped && depth > 0);
+                    depth += 1;
+                }
+                // One that ends no matrix does nothing, but would end the new one: it goes.
+                POP_MATRIX_CHUNK if depth == 0 => {
+                    bytes.drain(chunk..chunk + len);
+                    removed += 1;
+                    continue;
+                }
+                POP_MATRIX_CHUNK => depth -= 1,
+                // Drawn outside the first matrix.
+                _ => wrapped &= depth > 0,
+            }
+            chunk += len;
+        }
+        if chunk == 8 {
+            return None;
+        }
+        // Row-major, as the decoder reads it: x and y through `m`, z as it is.
+        let read = |i: usize| bytes.get(16 + 8 * i..24 + 8 * i).and_then(|b| b.try_into().ok()).map(f64::from_le_bytes).filter(|v| v.is_finite());
+        let first: Vec<f64> = if wrapped && depth == 0 { (0..16).map_while(read).collect() } else { Vec::new() };
+        // The matrix there is, when the decoder takes it (it passes over one that isn't finite).
+        let held: Option<[f64; 16]> = <[f64; 16]>::try_from(first).ok();
+        let mut new = held.unwrap_or_else(|| std::array::from_fn(|i| f64::from(u8::from(i % 5 == 0))));
+        let (top, _) = new.split_at_mut(8);
+        let (xs, ys) = top.split_at_mut(4);
+        for (i, (x, y)) in xs.iter_mut().zip(ys).enumerate() {
+            let moved = if i == 3 { (m.e, m.f) } else { (0.0, 0.0) };
+            (*x, *y) = (m.a * *x + m.c * *y + moved.0, m.b * *x + m.d * *y + moved.1);
+        }
+        if new.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let matrix: Vec<u8> = new.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut added = 0u32;
+        if held.is_some() {
+            bytes.splice(16..16 + 128, matrix);
+        } else {
+            // Matrices the graphics leave open end here too, so the last POP_MATRIX ends the new one.
+            let ends = depth + 1;
+            bytes.splice(chunk..chunk, [8, POP_MATRIX_CHUNK].iter().flat_map(|v: &u32| v.to_le_bytes()).collect::<Vec<u8>>().repeat(ends));
+            bytes.splice(8..8, [136, PUSH_MATRIX_CHUNK].iter().flat_map(|v: &u32| v.to_le_bytes()).chain(matrix));
+            added = u32::try_from(ends + 1).ok()?;
+        }
+        // The header: the size of the graphics and how many chunks they are.
+        let count = u32_at(&bytes, 4)?.saturating_add(added).saturating_sub(removed);
+        let total = u32::try_from(bytes.len()).ok()?;
+        bytes.splice(0..8, [total, count].iter().flat_map(|v| v.to_le_bytes()));
+        self.tags.get_mut(at)?.value = bytes.len().to_string();
+        bytes.extend(past);
+        // 127 bytes, 254 digits, to a group: a DXF file's lines hold no more.
+        let groups = bytes.chunks(127).map(|c| RawTag { code: 310, value: c.iter().map(|b| format!("{b:02X}")).collect() });
+        self.tags.splice(at + 1..stop, groups.collect::<Vec<_>>());
+        Some(())
+    }
+}
+
 impl crate::Drawing {
     /// Rename layer `old` to `new` where proxy graphics use it: in [`crate::Drawing::proxy_layers`],
     /// so saving finds the layer under its new name, and in the decoded graphics, which draw on
@@ -649,7 +782,7 @@ impl Decoder<'_> {
                 }
             }
             // PUSH_MATRIX, PUSH_MATRIX2: a 4x4 model transform for what follows; POP_MATRIX.
-            29 | 30 => {
+            PUSH_MATRIX_CHUNK | 30 => {
                 let m: Vec<f64> = (0..16).map_while(|_| b.f64()).collect();
                 if let Some(m) = m.get(..12).and_then(|m| <[f64; 12]>::try_from(m).ok())
                     && m.iter().all(|x| x.is_finite())
@@ -658,7 +791,7 @@ impl Decoder<'_> {
                     self.matrices.push(m);
                 }
             }
-            31 => {
+            POP_MATRIX_CHUNK => {
                 self.matrices.pop();
             }
             _ => {}
@@ -1392,6 +1525,45 @@ mod tests {
         let es = proxy_entities(&graphics(&[chunk(29, &push), chunk(2, &circle), chunk(31, &[]), chunk(2, &circle)]), &tables(), Handle(1));
         assert!(matches!(&es[0].kind, EntityKind::Circle(c) if c.center == Vec3::new(102.0, 52.0, 0.0) && c.radius == 2.0));
         assert!(matches!(&es[1].kind, EntityKind::Circle(c) if c.center == Vec3::new(1.0, 1.0, 0.0) && c.radius == 1.0));
+    }
+
+    /// A POP_MATRIX without a matrix, or a matrix never ended, in an OLE object's graphics doesn't take a part of them
+    /// out of a move (#5282): each circle goes along, now and once the bytes are read again.
+    #[test]
+    fn unbalanced_matrices_move_with_an_ole_object() {
+        let mut circle = pt(1.0, 1.0);
+        circle.extend(1.0f64.to_le_bytes());
+        circle.extend(pt(0.0, 0.0));
+        let mut m = [0.0f64; 16];
+        (m[0], m[5], m[10], m[15], m[3]) = (1.0, 1.0, 1.0, 1.0, 5.0);
+        let push = chunk(29, &m.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        let (circle, pop) = (chunk(2, &circle), chunk(31, &[]));
+        let centers = |es: &[Entity]| -> Vec<Vec2> {
+            es.iter().map(|e| if let EntityKind::Circle(c) = &e.kind { c.center.xy() } else { panic!("{e:?}") }).collect()
+        };
+        for chunks in [
+            vec![circle.clone(), pop.clone(), circle.clone()],
+            vec![circle.clone(), push.clone(), circle.clone()],
+            vec![push.clone(), circle.clone(), pop.clone(), circle.clone()],
+            vec![push.clone(), circle.clone(), pop.clone(), push, circle, pop],
+        ] {
+            let bytes = graphics(&chunks);
+            let tag = |code: i32, value: String| RawTag { code, value };
+            let hex = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            let tags = vec![tag(100, "AcDbEntity".into()), tag(92, bytes.len().to_string()), tag(310, hex), tag(100, "AcDbOle2Frame".into())];
+            let mut u = Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: proxy_entities(&bytes, &tables(), Handle(1)) };
+            let before = centers(&u.graphics);
+            let by = Vec2::new(10.0, 20.0);
+            for times in [1.0, 2.0] {
+                let mut k = EntityKind::Unknown(u);
+                k.transform(&Mat3::translate(by));
+                let EntityKind::Unknown(moved) = k else { panic!("{k:?}") };
+                u = moved;
+                let want: Vec<Vec2> = before.iter().map(|p| *p + by * times).collect();
+                assert_eq!(centers(&u.graphics), want);
+                assert_eq!(centers(&proxy_entities(&u.proxy_graphics_bytes(), &tables(), Handle(1))), want, "read again");
+            }
+        }
     }
 
     /// A finite matrix can still move a point past the largest float: a circle or a text that
