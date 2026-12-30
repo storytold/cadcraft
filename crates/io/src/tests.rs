@@ -4514,6 +4514,17 @@ fn tilted_hatch_turns_its_gradient() {
             assert!(got.dist(want) < 0.05, "{name} off-centre, facing ({ny}, {nz}): got {got:?}, want {want:?}");
         }
     }
+    // Reflect the same sloping plane across the Y axis. At a diagonal the
+    // projection changes angles, but the two highlights must still mirror.
+    for (name, peak) in [("SPHERICAL", green), ("INVSPHERICAL", blue)] {
+        let centre = |nz, ny| {
+            let input = dxf(nz, ny, name, false).replace("460\n0\n", &format!("460\n{}\n", PI / 4.0));
+            highlight(&read(input.as_bytes(), "g.dxf").unwrap(), peak)
+        };
+        let up = centre(0.5, -steep);
+        let down = centre(-0.5, steep);
+        assert!(down.near(Vec2::new(-up.x, up.y), 0.05), "{name}: {up:?} vs {down:?}");
+    }
 }
 
 /// A tilted polyline with a thickness, its normal pointing partly down Z, still extrudes toward -Z

@@ -476,11 +476,12 @@ pub(super) fn entity_with_table_budget(
                 if !h.solid {
                     h.angle = plan_angle(h.angle);
                 }
-                // The gradient's direction is projected too. A plane facing down also reflects, so the
-                // gradient is first mirrored in its own plane, across its direction.
+                // Project the direction before reflecting the highlight around it.
+                // A tilted plane foreshortens one axis, so turning first would
+                // change the angle between the gradient and its highlight.
                 if let Some(g) = h.gradient.as_mut() {
-                    let mirrored = if n.z < 0.0 { 2.0 * g.highlight_turn() } else { 0.0 };
-                    g.angle = plan_angle(g.angle + mirrored);
+                    let direction = plan_angle(g.angle);
+                    g.angle = if n.z < 0.0 { cadcraft_geom::norm_angle(direction - 2.0 * g.highlight_turn()) } else { direction };
                 }
                 h.origin = m.apply(Vec3::new(h.origin.x, h.origin.y, h.elevation)).xy();
                 if count > 0 {
