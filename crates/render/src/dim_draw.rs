@@ -223,6 +223,12 @@ pub(crate) fn dimension(
     for t in &g.fills {
         b.tris(ctx, dim_rgb, t);
     }
+    // A selection along a fence takes the straight sides of a filled arrowhead.
+    if b.straight {
+        for s in &g.fill_sides {
+            b.polyline(ctx, dim_rgb, dim_lw, s);
+        }
+    }
     dim_text_fill(b, ctx, e, &style, &g.text_fill);
     for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| g.text_marks.contains(i) && !skipped.contains(i)) {
         let (rgb, w, t) = line_style(i);

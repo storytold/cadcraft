@@ -113,6 +113,7 @@ mod extend_polyline_arc_end;
 mod extend_polyline_end_choice;
 mod extrim;
 mod feet_inch_input;
+mod fence_arrowheads;
 mod fillet_chamfer;
 mod fillet_parallel_lines;
 mod find_text_filters;
