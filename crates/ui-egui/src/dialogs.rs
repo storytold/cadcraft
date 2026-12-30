@@ -86,6 +86,7 @@ pub(crate) fn placed_tool<R>(ctx: &egui::Context, id: egui::Id, dialog: Dialog<'
 pub(crate) struct ToolPlacement {
     id: egui::Id,
     opacity: f32,
+    opening: bool,
 }
 
 impl ToolPlacement {
@@ -94,16 +95,17 @@ impl ToolPlacement {
         // These modeless forms are mounted only while open. A newly mounted
         // overlay has no previous (closed) value for its opacity to animate from.
         let fade = id.with("open");
-        if !craft::ui::runtime::overlay::is_open(ctx, id) {
+        let opening = !craft::ui::runtime::overlay::is_open(ctx, id);
+        if opening {
             ctx.animate_bool_with_time(fade, false, 0.0);
         }
         let opacity = ctx.animate_bool_with_time(fade, true, host.style().animation_time);
 
-        (host, Self { id, opacity })
+        (host, Self { id, opacity, opening })
     }
 
     pub(crate) fn show<R>(self, host: &mut egui::Ui, dialog: Dialog<'_>, mut body: impl FnMut(&mut egui::Ui) -> R) -> ToolOutput {
-        let Self { id, opacity } = self;
+        let Self { id, opacity, opening } = self;
         let ctx = host.ctx().clone();
         let cap = tool_height(&ctx);
         // A CAD form can have stateful grids and edit drawing data. Run it once,
@@ -126,6 +128,9 @@ impl ToolPlacement {
                 if let Some(size) = &mut layer.size {
                     let env = craft::ui::runtime::env::Env::of(host);
                     size.y += 2.0 * env.tokens.tokens().space.gap.stack;
+                } else if opening {
+                    // An auto-sized form needs its first real pass before HostStyle can measure its body.
+                    ctx.request_discard("measure the form before presenting it");
                 }
                 layer.cap_floor(cap).focus(craft::ui::runtime::focus::FocusPolicy::PANE).opacity(opacity)
             })
