@@ -8,8 +8,8 @@ use std::sync::Arc;
 use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
 use cadcraft_engine::properties::{Description, Kind, Row, VARIES};
 use cadcraft_engine::units::AngleSettings;
-use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, Sizing};
-use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::contract::{Bind, Entry, Props as _, Show, Sizing};
+use craft::ui::menu::MenuItem;
 use egui::{Sense, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -167,7 +167,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
         ui.painter().galley(pos2(lr.right() - 6.0, lr.center().y - galley.size().y / 2.0), galley, color);
         if row.overridden {
             let opener = resp.on_hover_text(crate::tl!("Overrides the dimension style. Right-click to use the style's value."));
-            Menu::context(label.to_owned(), &opener).id_salt(("clear", key, ids)).show(ui, |ui, _| {
+            crate::framework::context_menu(ui, label.to_owned(), &opener, ("clear", key, ids), |ui| {
                 if MenuItem::new(crate::tl!("Use the style's value")).show(ui).ran {
                     *edit = Some(Edit { params: json!({ "handles": ids, "clear": [key] }), label: row.label });
                 }

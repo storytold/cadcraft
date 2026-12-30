@@ -172,6 +172,98 @@ fn cad_sizes() -> Arc<craft::theme::AppSizes> {
     SIZES.get_or_init(|| Arc::new(craft::theme::AppSizes::parse_or_default(include_bytes!("sizes.json")))).clone()
 }
 
+/// State for a click-triggered Craft context menu opened through [`context_menu`].
+#[derive(Clone, Copy, Default)]
+struct ContextMenuState {
+    shown: bool,
+    epoch: u64,
+    at_pointer: bool,
+    last_frame: u64,
+}
+
+/// Shows a Craft context menu for `opener` only on a genuine secondary click (`secondary_clicked()`)
+/// or a keyboard/accessibility context-menu request (Shift+F10, Menu key, AccessKit
+/// `ShowContextMenu`), never on a right-button drag that ends over `opener`. Returns whether the
+/// menu remains open after this pass.
+pub(crate) fn context_menu(
+    ui: &mut egui::Ui,
+    label: impl Into<craft::ui::runtime::env::Label>,
+    opener: &egui::Response,
+    id_salt: impl egui::AsIdSalt,
+    mut body: impl FnMut(&mut egui::Ui),
+) -> bool {
+    use craft::ui::contract::overlay::Anchor;
+    use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
+    use craft::ui::menu::Menu;
+
+    let ctx = ui.ctx().clone();
+    if opener.enabled() {
+        craft::ui::contract::overlay::offer_context_menu(&ctx, opener.id);
+        ctx.accesskit_node_builder(opener.id, |node| node.add_action(egui::accesskit::Action::ShowContextMenu));
+    }
+    let state_id = egui::Id::unique(("cc_context_menu_state", opener.id)).with(id_salt);
+    let frame = ctx.cumulative_frame_nr();
+    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx);
+    let mut state = ui.data(|d| d.get_temp::<ContextMenuState>(state_id)).unwrap_or_default();
+    if state.shown && state.last_frame.saturating_add(1) < frame {
+        state.shown = false;
+    }
+    if real {
+        let by_pointer = opener.enabled() && (opener.secondary_clicked() || ctx.read_response(opener.id).is_some_and(|raw| raw.secondary_clicked()));
+        let by_intent = if opener.enabled() {
+            let mut intents = craft::ui::runtime::keys::intents_of(&ctx, Some(opener.id), false);
+            let taken = intents.take(craft::ui::runtime::keys::Intent::ContextMenu);
+            if taken {
+                craft::ui::runtime::keys::settle(&ctx, Some(opener.id), &intents);
+            }
+            taken
+        } else {
+            false
+        };
+        let by_egui_key = opener.enabled() && opener.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        let by_accesskit = opener.enabled() && ui.input(|i| i.has_accesskit_action_request(opener.id, egui::accesskit::Action::ShowContextMenu));
+        let by_key = by_intent || by_egui_key || by_accesskit;
+        if by_pointer || by_key {
+            state.shown = true;
+            state.epoch = state.epoch.wrapping_add(1);
+            state.at_pointer = by_pointer;
+        }
+        state.last_frame = frame;
+    }
+    if !state.shown {
+        if real {
+            ui.data_mut(|d| d.insert_temp(state_id, state));
+        }
+        return false;
+    }
+    let mut shown = state.shown;
+    let menu_id = egui::Id::unique((state_id, state.epoch));
+    // When the opener kept focus while the menu is up (the drawing on a pointer-opened
+    // shortcut menu), Escape cancels the drawing's command and also closes this menu, leaving
+    // any open submenu above it to handle its own Escape.
+    if real
+        && opener.has_focus()
+        && overlay::top(&ctx) == Some(menu_id)
+        && (escape_pressed(&ctx) || !craft::ui::runtime::keys::escape_places(&ctx).is_empty())
+    {
+        overlay::request_close(&ctx, menu_id, overlay::CloseReason::Escape);
+    }
+    let out = Menu::new(label)
+        .id(menu_id)
+        .opened_by(opener, Trigger::Manual)
+        .anchor(if state.at_pointer { Anchor::Pointer } else { Anchor::Response })
+        .open(Bind::bound(&mut shown))
+        .show(ui, |ui, _| body(ui));
+    if out.output.closed.is_some() {
+        shown = false;
+    }
+    if real {
+        state.shown = shown;
+        ui.data_mut(|d| d.insert_temp(state_id, state));
+    }
+    shown
+}
+
 /// The button of a dropdown uses the same fill as other command buttons.
 /// Reserve the sunken fill for values that accept text.
 pub(crate) fn select<'a, T: craft::behavior::Value + 'static>(

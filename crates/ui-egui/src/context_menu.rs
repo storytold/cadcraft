@@ -434,9 +434,6 @@ pub(crate) fn popup(drawing: &egui::Response) -> egui::Popup<'static> {
 /// Attach the menu to the canvas response: it opens on a right-click, as the object snap menu
 /// when that click held Shift or Ctrl (`CanvasState::snap_menu`).
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response) {
-    use craft::ui::contract::{Props as _, ShowContainer as _};
-    use craft::ui::menu::Menu;
-
     let mut clicked = None;
     let snap = app.canvas.snap_menu;
     // Right-Click Customization: with the time-sensitive right-click off and nothing selected
@@ -449,42 +446,31 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response) {
     let mode =
         if o.right_click_default == o.right_click_edit || app.session.selection().is_empty() { o.right_click_default } else { o.right_click_edit };
     if !snap && !o.time_sensitive_right_click && mode == crate::options::IdleClick::Repeat {
-        let clicked = resp.secondary_clicked();
+        let right_clicked = resp.secondary_clicked();
         // Text on the command line comes first: the click enters it, as the Enter key does.
-        if clicked && !app.cmd.buffer.trim().is_empty() {
+        if right_clicked && !app.cmd.buffer.trim().is_empty() {
             crate::cmdline::submit(app);
             return;
         }
         if let Some(last) = app.session.repeat_command().map(str::to_string) {
-            if clicked {
+            if right_clicked {
                 app.repeat(&last);
             }
             return;
         }
     }
-    // A floating command bar shares the drawing's layer and part of its
-    // rectangle. Only the response that got the click opens a menu there.
-    if !resp.secondary_clicked() && ui.input(|i| i.pointer.button_released(egui::PointerButton::Secondary)) {
-        return;
-    }
-    use craft::ui::runtime::{keys, overlay};
-    let id = resp.id.with("canvas_context_menu");
-    // When the drawing has focus its Escape cancels the command and also
-    // closes this menu. Leave an open submenu to handle its own Escape.
-    if resp.has_focus()
-        && overlay::top(ui.ctx()) == Some(id)
-        && (crate::framework::escape_pressed(ui.ctx()) || !keys::escape_places(ui.ctx()).is_empty())
-    {
-        overlay::request_close(ui.ctx(), id, overlay::CloseReason::Escape);
-    }
-    Menu::context(crate::tl!("Shortcut menu"), resp).id(id).show(ui, |ui, _| {
-        let groups = if snap { snap_entries(app) } else { entries(app) };
-        menu_rows_ui(ui, &groups, &mut clicked);
+    let mut built = None;
+    let open = crate::framework::context_menu(ui, crate::tl!("Shortcut menu"), resp, "canvas_context_menu", |ui| {
+        let groups = built.get_or_insert_with(|| if snap { snap_entries(app) } else { entries(app) });
+        menu_rows_ui(ui, groups, &mut clicked);
     });
     // Opening by pointer leaves Enter, Space and typing with the command
     // line. A keyboard-opened menu keeps its normal keyboard navigation.
-    if resp.secondary_clicked() {
+    if open && resp.secondary_clicked() {
         crate::framework::return_focus_to_drawing(ui.ctx());
+    }
+    if !open && snap {
+        app.canvas.snap_menu = false;
     }
     match clicked {
         Some(id) if snap => choose_snap(app, &id),

@@ -122,7 +122,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
         app.session.echo(NO_TWIST);
     }
     let mut action = None;
-    Menu::context("ViewCube", &resp).id_salt("viewcube_menu").show(ui, |ui, _| {
+    crate::framework::context_menu(ui, "ViewCube", &resp, "viewcube_menu", |ui| {
         if MenuItem::new("Home").show(ui).ran {
             action = Some(("zoom.extents", json!({})));
         }

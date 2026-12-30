@@ -14,7 +14,7 @@ use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer};
 use craft::ui::display::{Shade, Text};
-use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::menu::MenuItem;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::vec2;
@@ -263,7 +263,7 @@ fn list_page(
                         if row.clicks > 0 {
                             st.selected = s.name.clone();
                         }
-                        Menu::context(s.name.clone(), &resp).id_salt(("dimstyle", &s.name)).show(ui, |ui, _| {
+                        crate::framework::context_menu(ui, s.name.clone(), &resp, ("dimstyle", &s.name), |ui| {
                             if MenuItem::new(crate::tl!("Set Current")).enabled(!s.name.eq_ignore_ascii_case(current)).show(ui).ran {
                                 actions.push(("dimstyle.current", json!({ "name": s.name })));
                             }
@@ -282,7 +282,7 @@ fn list_page(
                                 if row.clicks > 0 {
                                     st.selected = OVERRIDES.into();
                                 }
-                                Menu::context(crate::tl!("<style overrides>"), &resp).id_salt("overrides").show(ui, |ui, _| {
+                                crate::framework::context_menu(ui, crate::tl!("<style overrides>"), &resp, "overrides", |ui| {
                                     if MenuItem::new(crate::tl!("Save to current style")).show(ui).ran {
                                         let mut p = overrides.clone();
                                         p.insert("name".into(), json!(current));

@@ -20,7 +20,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, TooltipSpec};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text as UiText};
-use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::menu::MenuItem;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::focus::{self, FocusRequest, FocusTarget};
 use craft::ui::runtime::overlay::{self, CloseReason};
@@ -1023,7 +1023,7 @@ fn style_list(
                     if row.clicks > 0 && st.selected != s.name {
                         *pending = Some(After::Select(s.name.clone()));
                     }
-                    Menu::context(s.name.clone(), &resp).id_salt(s.name.as_str()).show(ui, |ui, _| {
+                    crate::framework::context_menu(ui, s.name.clone(), &resp, s.name.as_str(), |ui| {
                         if MenuItem::new(crate::tl!("Set Current")).enabled(!is_current).show(ui).ran {
                             // As the button beside the list: edits not applied are asked about first.
                             *pending = Some(After::SetCurrent(s.name.clone()));

@@ -257,13 +257,10 @@ fn layout_action(app: &mut CadApp, op: &str, name: &str) {
 
 /// Show `groups` as the context menu of `resp` and run the chosen item.
 pub fn attach(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response, groups: impl FnOnce(&CadApp) -> Vec<Vec<Entry>>) {
-    use craft::ui::contract::{Props as _, ShowContainer as _};
-    use craft::ui::menu::Menu;
-
     let mut clicked = None;
     let mut build = Some(groups);
     let mut built = None;
-    Menu::context(crate::tl!("Shortcut menu"), resp).id_salt(("shortcut_menu", resp.id)).show(ui, |ui, _| {
+    crate::framework::context_menu(ui, crate::tl!("Shortcut menu"), resp, ("shortcut_menu", resp.id), |ui| {
         let groups = built.get_or_insert_with(|| build.take().map_or_else(Vec::new, |f| f(app)));
         crate::context_menu::menu_rows_ui(ui, groups, &mut clicked);
     });

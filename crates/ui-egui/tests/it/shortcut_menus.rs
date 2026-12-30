@@ -296,3 +296,144 @@ fn layout_list_menu_preserves_ampersands_in_layout_names() {
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::MenuItemRadio, "A&B").is_some(), "layout name with & is not stripped as a mnemonic");
 }
+
+fn right_drag(h: &mut egui_kittest::Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Secondary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Secondary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+}
+
+#[test]
+fn right_button_drag_does_not_open_canvas_or_viewcube_context_menus() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.options.time_sensitive_right_click = false;
+    let mut h = shortcut_harness(app);
+    h.run_steps(6);
+
+    let canvas = h.state().canvas.rect.expect("canvas rect");
+    let start = canvas.center() - egui::vec2(120.0, 40.0);
+    let end = canvas.center() + egui::vec2(40.0, 30.0);
+
+    // 1. Prime snap_menu with a real Shift+right-click, close it with Escape, then right-drag on
+    // the canvas: neither the shortcut menu nor the snap menu may open.
+    h.event(egui::Event::PointerMoved(start));
+    h.run_steps(2);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::SHIFT });
+        h.run_steps(2);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Osnap Settings...").is_some(), "Shift+right-click opens snap menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::Menu).next().is_none(), "Escape closes snap menu");
+
+    right_drag(&mut h, start, end);
+    assert!(h.query_all_by_role(Role::Menu).next().is_none(), "right-button drag on canvas opens no menu");
+
+    // 2. Right-button drag starting in the drawing and ending on the ViewCube must not open the
+    // ViewCube menu; a genuine right-click on the ViewCube still does.
+    let cube = cadcraft_ui_egui::viewcube::Layout::new(canvas);
+    right_drag(&mut h, start, cube.center);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Hide ViewCube").is_none(), "right-drag ending on ViewCube opens no menu");
+
+    h.event(egui::Event::PointerMoved(cube.center));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: cube.center, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Hide ViewCube").is_some(), "right-click on ViewCube opens its menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    // 3. Keyboard context menu request (Shift+F10): closing ViewCube's menu with Escape returned
+    // focus to ViewCube, so Shift+F10 opens ViewCube's menu; after focusing the drawing, Shift+F10
+    // opens the drawing's shortcut menu.
+    let send_shift_f10 = |h: &mut egui_kittest::Harness<'_, CadApp>| {
+        let ctx = h.ctx.clone();
+        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::Key {
+                key: egui::Key::F10,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            });
+        }
+        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        for _ in 0..3 {
+            let mut raw = std::mem::take(h.input_mut());
+            h.state_mut().raw_input_hook(&ctx, &mut raw);
+            h.state_mut().before_input(&ctx);
+            *h.input_mut() = raw;
+            h.run_steps(1);
+        }
+    };
+    assert!(h.query_all_by_role(Role::Menu).next().is_none());
+    send_shift_f10(&mut h);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Hide ViewCube").is_some(), "Shift+F10 on focused ViewCube opens its menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::Menu).next().is_none());
+
+    // Focus the drawing again, then Shift+F10 opens the drawing shortcut menu.
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cadcraft-drawing")));
+    h.run_steps(2);
+    send_shift_f10(&mut h);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Clipboard").is_some(), "Shift+F10 on focused drawing opens shortcut menu");
+}
+
+#[test]
+fn right_button_drag_over_textstyle_row_does_not_open_menu_while_keyboard_request_does() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{Queryable, by};
+
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
+    app.ui.dialog = Some("textstyle".into());
+    let mut h = shortcut_harness(app);
+    h.run_steps(6);
+
+    let spare_rect = h.get(by().label("Spare").role(Role::Button)).rect();
+    let outside = spare_rect.left_center() - egui::vec2(80.0, 0.0);
+    right_drag(&mut h, outside, spare_rect.center());
+    assert!(h.query(by().label("Rename").role(Role::MenuItem)).is_none(), "right-drag ending on style row opens no menu");
+
+    // Keyboard Shift+F10 on the focused style row still opens its context menu.
+    h.get(by().label("Spare").role(Role::Button)).focus();
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::F10,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+    }
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    for _ in 0..3 {
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().raw_input_hook(&ctx, &mut raw);
+        h.state_mut().before_input(&ctx);
+        *h.input_mut() = raw;
+        h.run_steps(1);
+    }
+    assert!(h.query(by().label("Rename").role(Role::MenuItem)).is_some(), "Shift+F10 on focused style row opens its context menu");
+}
