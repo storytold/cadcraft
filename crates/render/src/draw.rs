@@ -483,7 +483,7 @@ fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
         return Vec::new();
     }
     let segments = if p.closed { n } else { n - 1 };
-    let thin = |i: usize| p.vertices.get(i).is_some_and(|v| v.start_width <= 0.0 && v.end_width <= 0.0);
+    let thin = |i: usize| p.vertices.get(i).is_some_and(|v| [v.start_width, v.end_width].iter().all(|w| crate::fill::drawn_width(*w) == 0.0));
     let mut runs = Vec::new();
     let mut i = 0;
     while i < segments {
