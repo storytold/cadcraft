@@ -128,7 +128,7 @@ pub fn write_atomic_new_making_folders(path: &Path, bytes: &[u8]) -> io::Result<
 /// atomic: a crash mid-copy can leave a partial file at `path`, which a later export then treats as
 /// existing. Nothing is renamed over `path` on any path here.
 fn publish_new(tmp: &Path, path: &Path) -> io::Result<()> {
-    publish_new_with(tmp, path, std::fs::hard_link)
+    publish_new_with(tmp, path, |from, to| std::fs::hard_link(from, to))
 }
 
 /// [`publish_new`] with the hard-link operation given, so a test can simulate a folder without hard
