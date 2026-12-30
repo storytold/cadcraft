@@ -973,10 +973,11 @@ fn an_xrefs_style_renamed_in_the_host_keeps_its_text_style() {
     use cadcraft_engine::doc::{CellStyle, DimStyle, MLeaderStyle, TableStyle, TextStyle};
     hooks();
     let dir = folder("renamed-styles");
-    // The two xrefs' styles of one name differ in width.
+    // The two xrefs' styles of one name differ in width, their Standard too.
     let widths = [("site", 3.0), ("other", 2.0)];
     for (name, width_factor) in widths {
         let (mut d, _) = site();
+        d.text_styles.iter_mut().find(|t| t.name == "Standard").unwrap().width_factor = 2.0 * width_factor;
         d.text_styles.push(TextStyle { name: "Notes".into(), width_factor, ..TextStyle::default() });
         let mut grid = TableStyle { name: "Grid".into(), ..TableStyle::default() };
         let data = CellStyle { text_style: "Notes".into(), ..grid.base_cell_style(CellStyle::DATA).unwrap() };
@@ -1011,16 +1012,18 @@ fn an_xrefs_style_renamed_in_the_host_keeps_its_text_style() {
     }
     s.execute("refclose", &json!({ "option": "save" })).unwrap();
     let back = read(&dir.join("site.dxf"));
-    for (name, width_factor) in widths {
+    let width_of = |style: &str| back.text_style(style).unwrap_or_else(|| panic!("no {style}")).width_factor;
+    for ((name, width_factor), standard) in widths.into_iter().zip(["Standard", "other$0$Standard"]) {
         let table = back.table_styles.iter().find(|t| t.name == format!("Grid {name}")).unwrap();
-        // The implied header names the xref's Standard, which the file has too.
-        assert!(back.text_style(&table.cell_style(CellStyle::HEADER).text_style).is_some(), "{name}: {table:?}");
+        // The implied header names the xref's Standard, which goes by the same rule.
+        let header = table.cell_style(CellStyle::HEADER).text_style;
+        assert_eq!(header, standard, "{name}");
+        assert!((width_of(&header) - 2.0 * width_factor).abs() < 1e-9, "{name}: {header}");
         let table = table.cell_style(CellStyle::DATA).text_style;
         let leader = back.mleader_styles.iter().find(|t| t.name == format!("Callout {name}")).unwrap().text_style.clone();
         let dim = back.dim_style(&format!("Sizes {name}")).unwrap().text_style.clone();
         for style in [table, leader, dim] {
-            let width = back.text_style(&style).unwrap_or_else(|| panic!("{name}: no {style}")).width_factor;
-            assert!((width - width_factor).abs() < 1e-9, "{name}: {style}");
+            assert!((width_of(&style) - width_factor).abs() < 1e-9, "{name}: {style}");
         }
     }
 }
