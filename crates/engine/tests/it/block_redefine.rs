@@ -144,3 +144,16 @@ fn block_prompts_leave_out_erased_objects_and_those_of_another_space() {
     assert!(s.doc().unwrap().model.is_empty());
     assert_eq!(s.doc().unwrap().layouts, sheets, "the layout keeps its viewport");
 }
+
+#[test]
+fn block_keeps_spaces_distinct_from_the_open_definition() {
+    let mut s = Session::new();
+    let first = line(&mut s, [0.0, 0.0], [1.0, 0.0]);
+    s.execute("block", &json!({ "name": "B", "handles": [first] })).unwrap();
+    s.execute("bedit", &json!({ "name": "B" })).unwrap();
+    let second = line(&mut s, [0.0, 0.0], [0.0, 1.0]);
+    s.execute("block", &json!({ "name": " B ", "handles": [second] })).unwrap();
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+    assert_eq!(contents(&s, " B "), ["line"]);
+    assert_eq!(contents(&s, "B"), ["line", "insert: B "]);
+}

@@ -237,7 +237,7 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     if d.block(name).is_some_and(|b| b.xref_path.is_some()) {
         return Err(bad("block", format!("Block \"{name}\" is an external reference and can't be redefined.")));
     }
-    if s.state()?.edits_block(name) {
+    if s.state()?.edits_block_key(name) {
         return Err(bad("block", format!("Block \"{name}\" is open in the Block Editor; close it with BCLOSE first.")));
     }
     if hs.is_empty() {
