@@ -73,3 +73,19 @@ fn picking_none_unbinds_a_button_and_reset_brings_it_back() {
     h.run_steps(3);
     assert_eq!(h.state().spacemouse.settings.buttons, default_buttons());
 }
+
+#[test]
+fn escape_restores_the_pan_sensitivity_after_typing() {
+    let mut h = harness();
+    let before = h.state().spacemouse.settings.pan_speed;
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Pan sensitivity").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("2.5".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().spacemouse.settings.pan_speed, 2.5);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().spacemouse.settings.pan_speed, before);
+}

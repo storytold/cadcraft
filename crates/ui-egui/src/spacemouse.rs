@@ -220,7 +220,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             for (label, speed) in
                 [(crate::tl!("Pan sensitivity"), &mut settings.pan_speed), (crate::tl!("Zoom sensitivity"), &mut settings.zoom_speed)]
             {
-                changed |= SliderField::new(label, Bind::bound(speed), 0.1..=3.0).typed_decimals(4).show(ui).edit.events.value().is_some();
+                changed |= SliderField::new(label, Bind::bound(speed), 0.1..=3.0).typed_decimals(4).show(ui).edit.events.landed().is_some();
             }
             changed |= Checkbox::new(Bind::bound(&mut settings.reverse_zoom)).label(crate::tl!("Reverse zoom direction")).show(ui).response.changed();
             changed |= Checkbox::new(Bind::bound(&mut settings.invert_pan_x)).label(crate::tl!("Reverse left/right pan")).show(ui).response.changed();
