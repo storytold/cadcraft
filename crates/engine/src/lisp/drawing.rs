@@ -63,8 +63,21 @@ fn new_pickset(ctx: &mut Ctx<'_>, items: Vec<Handle>) -> Value {
     Value::PickSet(PickSet { id, items: Arc::new(Mutex::new(items)) })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static COPIED_HANDLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Read in place. Copying the set for each ssname makes a walk quadratic.
+fn with_items<T: Default>(p: &PickSet, read: impl FnOnce(&[Handle]) -> T) -> T {
+    p.items.lock().map(|v| read(&v)).unwrap_or_default()
+}
+
 fn items(p: &PickSet) -> Vec<Handle> {
-    p.items.lock().map(|v| v.clone()).unwrap_or_default()
+    let copy = with_items(p, <[Handle]>::to_vec);
+    #[cfg(test)]
+    COPIED_HANDLES.set(COPIED_HANDLES.get() + copy.len());
+    copy
 }
 
 // ---------------- command ----------------
@@ -2074,7 +2087,8 @@ pub fn ssdel(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 pub fn sslength(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
-    Ok(Flow::Value(Value::Int(i32::try_from(items(&pickset(&a[0])?).len()).unwrap_or(i32::MAX))))
+    let len = with_items(&pickset(&a[0])?, <[Handle]>::len);
+    Ok(Flow::Value(Value::Int(i32::try_from(len).unwrap_or(i32::MAX))))
 }
 
 pub fn ssname(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
@@ -2084,7 +2098,8 @@ pub fn ssname(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if i < 0.0 {
         return Ok(Flow::Value(Value::Nil));
     }
-    Ok(Flow::Value(items(&p).get(i as usize).map(|h| Value::Ename(*h)).unwrap_or_default()))
+    let h = with_items(&p, |v| v.get(i as usize).copied());
+    Ok(Flow::Value(h.map(Value::Ename).unwrap_or_default()))
 }
 
 pub fn ssmemb(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
@@ -2095,7 +2110,7 @@ pub fn ssmemb(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
-    Ok(Flow::Value(if items(&pickset(&a[1])?).contains(&h) { Value::Ename(h) } else { Value::Nil }))
+    Ok(Flow::Value(if with_items(&pickset(&a[1])?, |v| v.contains(&h)) { Value::Ename(h) } else { Value::Nil }))
 }
 
 pub fn sssetfirst(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
