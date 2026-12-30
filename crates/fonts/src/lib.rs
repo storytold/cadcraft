@@ -169,7 +169,7 @@ fn stroke_fallback_metrics(g: &ttf::GlyphOutline, c: char, h: f64) -> (f64, f64)
 }
 
 /// Whether the stroke font draws `c` from a fallback font.
-fn draws_fallback(c: char) -> bool {
+pub(crate) fn draws_fallback(c: char) -> bool {
     stroke::glyph(c).is_none() && !c.is_whitespace() && ttf::fallback_glyph(c).is_some()
 }
 
@@ -210,6 +210,8 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
     // Retained fallback-outline points over the line, as the TrueType path caps them: a short string
     // repeating one detailed glyph would otherwise copy its outline per occurrence.
     let mut points_left = ttf::MAX_SHAPED_POINTS;
+    // The span of the last letter, which a combining mark from a fallback font is drawn on.
+    let mut base: Option<(f64, f64)> = None;
     // The simple path lays a line out left to right: one asked to run right to left goes through
     // the bidi path even without right-to-left letters.
     if (complex::needed(text) || base_rtl == Some(true))
@@ -222,27 +224,32 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
             continue;
         }
         let mut adv = char_advance(character) * normalized_height * scale_x;
+        let letter_gap = gap;
         gap = stroke::GAP * stroke_scale * scale_x;
+        // A combining mark from a fallback font is centred on the letter before it and takes no
+        // width: its font's advance and ink position assume its own letters.
+        let mut on_base = None;
         match stroke::glyph(character) {
             Some((_, spec)) => draw_stroke_glyph(&mut out, spec, pen_x, stroke_scale, scale_x, shear),
             None if !character.is_whitespace() => match ttf::fallback_glyph(character) {
                 Some(glyph) => {
                     let (origin_y, scale) = stroke_fallback_metrics(&glyph, character, normalized_height);
+                    on_base = base.filter(|_| bidi::is_mark(character));
+                    let x = on_base.map_or(pen_x, |b| ttf::mark_origin_x(&glyph, b, scale, scale_x));
                     let contours = match points_left.checked_sub(glyph.points) {
                         Some(rest) => {
                             points_left = rest;
-                            ttf::place_glyph_at(&glyph, Vec2::new(pen_x, origin_y), scale, scale_x, shear)
+                            ttf::place_glyph_at(&glyph, Vec2::new(x, origin_y), scale, scale_x, shear)
                         }
                         None => Vec::new(),
                     };
                     if !contours.is_empty() {
                         out.push_glyph(
                             contours,
-                            ttf::text_glyph_at(&glyph, character, Vec2::new(pen_x + origin_y * shear, origin_y), scale, scale_x, shear),
+                            ttf::text_glyph_at(&glyph, character, Vec2::new(x + origin_y * shear, origin_y), scale, scale_x, shear),
                         );
                     }
-                    adv = glyph.advance * scale * scale_x;
-                    gap = 0.0;
+                    (adv, gap) = if on_base.is_some() { (0.0, letter_gap) } else { (glyph.advance * scale * scale_x, 0.0) };
                 }
                 None => missing_glyph_box(&mut out, pen_x, normalized_height, stroke_scale * scale_x),
             },
@@ -264,6 +271,9 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
                 over_start = None;
             }
             _ => {}
+        }
+        if on_base.is_none() {
+            base = Some((pen_x, pen_x + adv - gap));
         }
         pen_x += adv;
     }
@@ -355,11 +365,17 @@ pub fn line_width(s: &str, height: f64, width_factor: f64) -> f64 {
             return sh.width;
         }
     }
-    let chars = decode_controls(s);
-    let n: f64 = chars.iter().map(|(c, _, _)| stroke_advance(*c, height, width_factor)).sum();
+    let (mut n, mut last) = (0.0, None);
+    for (c, _, _) in decode_controls(s) {
+        // A combining mark from a fallback font after a letter takes no width (`shape_stroke`).
+        if bidi::is_format_control(c) || (last.is_some() && bidi::is_mark(c) && draws_fallback(c)) {
+            continue;
+        }
+        n += stroke_advance(c, height, width_factor);
+        last = Some(c);
+    }
     // The stroke font's gap after the last character isn't part of the line; a fallback glyph
     // has none.
-    let last = chars.iter().rev().map(|(c, _, _)| *c).find(|c| !bidi::is_format_control(*c));
     let gap = if last.is_some_and(draws_fallback) { 0.0 } else { stroke::GAP / stroke::CAP * height * width_factor };
     (n - gap).max(0.0)
 }
@@ -956,6 +972,23 @@ mod tests {
         }
         let shaped = shape_stroke("Straße", 1.0, 1.0, 0.0);
         assert!(shaped.text.is_empty(), "a letter of Straße drawn from a fallback font");
+    }
+
+    /// A combining mark the stroke font lacks, from a fallback font that gives it a width of its
+    /// own with its ink right of its origin (a font that leaves marks to a shaper), is centred on
+    /// the letter before it and adds no width, measured or drawn (#5377).
+    #[test]
+    fn a_fallback_mark_sits_on_its_stroke_letter() {
+        let mark = ttf::synthetic_face(&[('\u{301}', 1000)]);
+        let (marked, measured) =
+            ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || (shape_stroke("l\u{301}", 1.0, 1.0, 0.0), line_width("l\u{301}", 1.0, 1.0)));
+        let letter = shape_stroke("l", 1.0, 1.0, 0.0);
+        let accent = Bounds2::from_points(marked.glyphs.iter().flatten().flatten().copied());
+        assert!(!accent.is_empty(), "the mark is drawn from the fallback font");
+        let mid = (accent.min.x + accent.max.x) / 2.0;
+        assert!(mid > 0.0 && mid < letter.width, "the mark ({accent:?}) is over the letter (0 to {})", letter.width);
+        assert!((marked.width - letter.width).abs() < 1e-9, "the mark adds no width");
+        assert!((measured - marked.width).abs() < 1e-9);
     }
 
     #[test]

@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Bounds2, Vec2};
 use encoding_rs::Encoding;
 
 use super::{ShxFont, ShxKind};
@@ -154,6 +154,8 @@ pub(crate) fn shape(t: &ShxText, s: &str, height: f64, width_factor: f64, obliqu
     let mut spans: Vec<(f64, f64, bool, bool)> = Vec::new();
     let mut pen = Vec2::ZERO;
     let mut max_x: f64 = 0.0;
+    // The span of the last character drawn left to right, which a combining mark is drawn on.
+    let mut base: Option<(f64, f64)> = None;
     let runs = if t.vertical { vec![(0..logical.len(), false)] } else { bidi::visual_runs(&logical, None) };
     for (run, rtl) in runs {
         let order: Box<dyn Iterator<Item = usize>> = if rtl { Box::new(run.rev()) } else { Box::new(run) };
@@ -176,6 +178,17 @@ pub(crate) fn shape(t: &ShxText, s: &str, height: f64, width_factor: f64, obliqu
                     let adv = Vec2::new(g.advance.x * k * wf, g.advance.y * k);
                     pen = if t.vertical { pen + adv } else { Vec2::new(pen.x + adv.x, pen.y) };
                 }
+                None if base.is_some() && !t.vertical && !rtl && bidi::is_mark(c) && crate::draws_fallback(c) => {
+                    // A combining mark from a fallback font is centred on the character before it
+                    // and takes no width, as the stroke font draws it.
+                    let (b0, b1) = base.unwrap_or_default();
+                    let mut fb = crate::shape_stroke(&c.to_string(), h, wf, 0.0);
+                    let ink = Bounds2::from_points(fb.glyphs.iter().flatten().flatten().copied());
+                    let dx = if ink.is_empty() { 0.0 } else { (b0 + b1 - ink.min.x - ink.max.x) / 2.0 };
+                    fb.map(|p| Vec2::new(p.x + dx + p.y * shear, p.y));
+                    out.extend(fb);
+                    continue;
+                }
                 None => {
                     // The stroke font draws it, at the pen.
                     let mut fb = crate::shape_stroke(&c.to_string(), h, wf, oblique);
@@ -192,6 +205,7 @@ pub(crate) fn shape(t: &ShxText, s: &str, height: f64, width_factor: f64, obliqu
             }
             if !t.vertical {
                 spans.push((x0, pen.x, under, over));
+                base = (!rtl).then_some((x0, pen.x));
             }
         }
     }
@@ -207,12 +221,18 @@ pub(crate) fn width(t: &ShxText, s: &str, height: f64, width_factor: f64) -> f64
     }
     let h = if height.is_finite() && height > 0.0 { height } else { 1.0 };
     let wf = if width_factor.is_finite() && width_factor.abs() > 1e-6 { width_factor } else { 1.0 };
+    let mut based = false;
     crate::decode_controls(s)
         .into_iter()
         .filter(|(c, _, _)| !bidi::is_format_control(*c))
-        .map(|(c, _, _)| match pick(t, c).and_then(|(f, n)| Some((f, f.glyph(n, false)?))) {
-            Some((f, g)) => g.advance.x * h / f.units_per_height() * wf,
-            None => crate::stroke_advance(c, h, wf),
+        .map(|(c, _, _)| {
+            let after = std::mem::replace(&mut based, true);
+            match pick(t, c).and_then(|(f, n)| Some((f, f.glyph(n, false)?))) {
+                Some((f, g)) => g.advance.x * h / f.units_per_height() * wf,
+                // A combining mark from a fallback font after a character takes no width (`shape`).
+                None if after && bidi::is_mark(c) && crate::draws_fallback(c) => 0.0,
+                None => crate::stroke_advance(c, h, wf),
+            }
         })
         .sum::<f64>()
         .max(0.0)
