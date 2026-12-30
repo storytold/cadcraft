@@ -200,14 +200,18 @@ fn drawing_properties_round_trip() {
 #[test]
 fn comments_keep_their_lines_and_paths() {
     cadcraft_io::dwg_worker::allow_in_process();
-    let comments = "First line\nSecond, 10^2 at C:\\Plans\\Pump here\nPumps on \\\\server\\Plans";
     let mut d = Drawing::new_metric();
-    d.header.set_str("COMMENTS", comments);
     d.header.custom_properties.push(("Rate".into(), "2^J".into()));
-    for name in ["x.dxf", "x.dwg"] {
-        let r = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
-        assert_eq!(r.header.str("COMMENTS", ""), comments, "{name}");
-        assert_eq!(r.header.custom_properties, d.header.custom_properties, "{name}");
+    for comments in [
+        "First line\nSecond, 10^2 at C:\\Plans\\Pump here\nPumps on \\\\server\\Plans",
+        "See C:\\My Drawings\\Plans\\Old Pumps\\Parts list\nAnd the notes",
+    ] {
+        d.header.set_str("COMMENTS", comments);
+        for name in ["x.dxf", "x.dwg"] {
+            let r = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
+            assert_eq!(r.header.str("COMMENTS", ""), comments, "{name}");
+            assert_eq!(r.header.custom_properties, d.header.custom_properties, "{name}");
+        }
     }
 }
 

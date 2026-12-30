@@ -83,14 +83,19 @@ pub(super) fn header(tags: &[Tag], d: &mut Drawing) {
 pub(crate) const PROPERTY_VARS: &[&str] = &["TITLE", "SUBJECT", "AUTHOR", "KEYWORDS", "COMMENTS", "REVISIONNUMBER", "HYPERLINKBASE", "LASTSAVEDBY"];
 
 /// Comments read from a DWG: its DXF rendition has `\P` for a line break. The start of a folder's
-/// name in a path (`C:\Plans`) looks the same and is left alone, so a line that ends in a path keeps the `\P` after it.
+/// name in a path (`C:\Plans`, `C:\My Drawings\Plans`) looks the same and is left alone, so a line
+/// that ends in a path keeps the `\P` after it. A path without a drive or server (`Jobs\Plans`)
+/// can't be told from a line break here.
 pub(super) fn dwg_comments(d: &mut Drawing) {
     let Some(s) = d.header.get("COMMENTS").and_then(HVal::as_str).filter(|s| s.contains("\\P")) else { return };
     let mut parts = s.split("\\P");
     let mut out = parts.next().unwrap_or_default().to_string();
     for part in parts {
         let word = out.rsplit(char::is_whitespace).next().unwrap_or_default();
-        let path = word.ends_with(':') && word.len() == 2 || word.contains(":\\") || word.starts_with("\\\\");
+        // A folder's name can have spaces, so a path may have started earlier in the line.
+        let line = out.rsplit('\n').next().unwrap_or_default();
+        let in_path = (line.contains(":\\") || line.contains("\\\\")) && part.starts_with(char::is_lowercase);
+        let path = word.ends_with(':') && word.len() == 2 || word.contains(":\\") || word.starts_with("\\\\") || in_path;
         out.push_str(if path { "\\P" } else { "\n" });
         out.push_str(part);
     }

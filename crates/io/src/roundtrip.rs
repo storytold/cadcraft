@@ -1197,6 +1197,20 @@ fn compare_header(a: &Drawing, b: &Drawing, out: &mut Out) {
             out.push(Category::Header, Change::Added, format!("${k}"), vb.display());
         }
     }
+    // By position: names can repeat, and the order is the user's.
+    let (pa, pb) = (&a.header.custom_properties, &b.header.custom_properties);
+    for i in 0..pa.len().max(pb.len()) {
+        let place = format!("custom property {}", i + 1);
+        let show = |(name, value): &(String, String)| format!("{name}: {value}");
+        match (pa.get(i), pb.get(i)) {
+            (Some(p), None) => out.push(Category::Header, Change::Lost, place, show(p)),
+            (None, Some(p)) => out.push(Category::Header, Change::Added, place, show(p)),
+            (Some(p), Some(q)) if p != q => {
+                out.push(Category::Header, Change::Changed, place, format!("{} → {}", clip(&show(p), 60), clip(&show(q), 60)));
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
