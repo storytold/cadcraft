@@ -144,6 +144,27 @@ pub(crate) fn dialog_theme() -> craft::ui::contract::ThemeScope {
     }
 }
 
+/// Settings forms with compact choices use CADCraft's control fill for the mark wells
+/// and the selection pair for page buttons. Keep ordinary text fields on the field fill.
+pub(crate) fn dialog_controls() -> craft::ui::contract::ThemeScope {
+    use craft::theme::{ColorToken as C, ThemeDef, ThemeId};
+    static CONTROLS: OnceLock<Option<Arc<ThemeDef>>> = OnceLock::new();
+    let def = CONTROLS.get_or_init(|| {
+        let mut theme = (*cad_theme(true)?).clone();
+        theme.id = ThemeId::parse("cadcraft.choices").ok()?;
+        for pins in [&mut theme.pins.light, &mut theme.pins.dark] {
+            pins.refs.insert(C::SurfaceSunken, C::SurfaceControl);
+            pins.refs.insert(C::LineControlEdge, C::SurfaceControl);
+        }
+        theme.pins.light.refs.insert(C::StatePressed, C::StateSelected);
+        Some(Arc::new(theme))
+    });
+    match def {
+        Some(theme) => craft::ui::contract::ThemeScope::new().theme(theme.clone()),
+        None => dialog_theme(),
+    }
+}
+
 /// Match the font roles and control heights in `theme::apply`. Keep the
 /// allocation stable so Craft can cache the resolved sizes across frames.
 fn cad_sizes() -> Arc<craft::theme::AppSizes> {

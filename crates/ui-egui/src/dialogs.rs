@@ -77,38 +77,65 @@ pub(crate) fn placed_tool<R>(
     ctx: &egui::Context,
     id: egui::Id,
     dialog: Dialog<'_>,
-    mut body: impl FnMut(&mut egui::Ui) -> R,
+    body: impl FnMut(&mut egui::Ui) -> R,
 ) -> craft::ui::dialog::DialogOutput {
-    let mut host = egui::Ui::new(ctx.clone(), id.with("host"), egui::UiBuilder::new());
-    // A CAD form can have stateful grids and edit drawing data. Run it once,
-    // using the last real extent when the framework measures its dialog.
-    let style = craft::ui::primitives::HostStyle::of(&host);
-    // These modeless forms are mounted only while open. A newly mounted
-    // overlay has no previous (closed) value for its opacity to animate from.
-    let fade = id.with("open");
-    if !craft::ui::runtime::overlay::is_open(ctx, id) {
-        ctx.animate_bool_with_time(fade, false, 0.0);
+    let (mut host, placement) = ToolPlacement::mount(ctx, id);
+    placement.show(&mut host, dialog, body)
+}
+
+/// Resolve the opening animation every pass, including when a settled tool
+/// replays. A change to the opacity is itself an input to the tool.
+#[derive(Clone, Copy, craft::ui::contract::MemoProps)]
+pub(crate) struct ToolPlacement {
+    id: egui::Id,
+    opacity: f32,
+}
+
+impl ToolPlacement {
+    pub(crate) fn mount(ctx: &egui::Context, id: egui::Id) -> (egui::Ui, Self) {
+        let host = egui::Ui::new(ctx.clone(), id.with("host"), egui::UiBuilder::new());
+        // These modeless forms are mounted only while open. A newly mounted
+        // overlay has no previous (closed) value for its opacity to animate from.
+        let fade = id.with("open");
+        if !craft::ui::runtime::overlay::is_open(ctx, id) {
+            ctx.animate_bool_with_time(fade, false, 0.0);
+        }
+        let opacity = ctx.animate_bool_with_time(fade, true, host.style().animation_time);
+
+        (host, Self { id, opacity })
     }
-    let opacity = ctx.animate_bool_with_time(fade, true, host.style().animation_time);
-    dialog
-        .id(id)
-        .theme(crate::framework::dialog_theme())
-        .modeless()
-        .overlay(|mut layer| {
-            // Keep the same working area below the ruled title. Only the opening
-            // sizes we supply need the extra room. Craft measures the other forms.
-            if let Some(size) = &mut layer.size {
-                let env = craft::ui::runtime::env::Env::of(&host);
-                size.y += 2.0 * env.tokens.tokens().space.gap.stack;
-            }
-            layer.cap_floor(tool_height(ctx)).focus(craft::ui::runtime::focus::FocusPolicy::PANE).opacity(opacity)
-        })
-        .show(&mut host, |ui, _| {
-            style.show(ui, id.with("form"), |ui| {
-                body(ui);
-            });
-        })
-        .output
+
+    pub(crate) fn show<R>(
+        self,
+        host: &mut egui::Ui,
+        dialog: Dialog<'_>,
+        mut body: impl FnMut(&mut egui::Ui) -> R,
+    ) -> craft::ui::dialog::DialogOutput {
+        let Self { id, opacity } = self;
+        let cap = tool_height(host.ctx());
+        // A CAD form can have stateful grids and edit drawing data. Run it once,
+        // using the last real extent when the framework measures its dialog.
+        let style = craft::ui::primitives::HostStyle::of(host);
+        dialog
+            .id(id)
+            .theme(crate::framework::dialog_theme())
+            .modeless()
+            .overlay(|mut layer| {
+                // Keep the same working area below the ruled title. Only the opening
+                // sizes we supply need the extra room. Craft measures the other forms.
+                if let Some(size) = &mut layer.size {
+                    let env = craft::ui::runtime::env::Env::of(host);
+                    size.y += 2.0 * env.tokens.tokens().space.gap.stack;
+                }
+                layer.cap_floor(cap).focus(craft::ui::runtime::focus::FocusPolicy::PANE).opacity(opacity)
+            })
+            .show(host, |ui, _| {
+                style.show(ui, id.with("form"), |ui| {
+                    body(ui);
+                });
+            })
+            .output
+    }
 }
 
 fn page_strip(ui: &egui::Ui, title: &str) -> craft::ui::tabs::TabStrip<'static, usize> {
