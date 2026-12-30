@@ -425,6 +425,7 @@ fn an_older_version_keeps_a_spline_leaders_landing_straight() {
 /// model and must keep them (#1321).
 #[test]
 fn multileader_underline_attachment_survives_an_edited_save() {
+    cadcraft_io::dwg_worker::allow_in_process();
     for (attach, code) in [(1u8, "6"), (1, "8"), (7, "5")] {
         let mut d = Drawing::new_metric();
         let mut m = text_mleader();
@@ -450,11 +451,38 @@ fn multileader_underline_attachment_survives_an_edited_save() {
         let lines: Vec<String> = text.lines().map(str::to_string).collect();
         assert_eq!(lines[attachment_values(&lines, "174")[0]].trim(), code, "DXF keeps the attachment type");
         assert_eq!(mleaders(&again), mleaders(&back));
-        let dwg = cadcraft_io::write_with(&back, "x.dwg", &cadcraft_io::SaveOptions::default()).unwrap();
-        let from_dwg = cadcraft_io::read(&dwg, "x.dwg").unwrap();
-        let (text, _) = roundtrip(&from_dwg);
-        let lines: Vec<String> = text.lines().map(str::to_string).collect();
-        assert_eq!(lines[attachment_values(&lines, "174")[0]].trim(), code, "DWG keeps the attachment type");
+        // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526).
+        if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+            let dwg = cadcraft_io::write_with(&back, "x.dwg", &cadcraft_io::SaveOptions::default()).unwrap();
+            let from_dwg = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+            let (text, _) = roundtrip(&from_dwg);
+            let lines: Vec<String> = text.lines().map(str::to_string).collect();
+            assert_eq!(lines[attachment_values(&lines, "174")[0]].trim(), code, "DWG keeps the attachment type");
+        }
+    }
+}
+
+/// A file older than 2007 has no MULTILEADER: the lines it rules under its text are saved as
+/// lines, one per underlined text line (#1321).
+#[test]
+fn an_older_version_keeps_the_underline() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2004), binary: false };
+    let mut names = vec!["x.dxf"];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        names.push("x.dwg");
+    }
+    for underline in [None, Some(MLeaderUnderline::TopLine), Some(MLeaderUnderline::AllLines)] {
+        let mut d = Drawing::new_metric();
+        let m = MLeader { underline, ..text_mleader() };
+        let want = cadcraft_render::mleader_underlines(&d, &m).len();
+        assert_eq!(want > 0, underline.is_some(), "{underline:?}");
+        d.add(&Space::Model, Common { layer: "0".into(), ..Common::default() }, EntityKind::MLeader(m)).unwrap();
+        for name in &names {
+            let back = cadcraft_io::read(&cadcraft_io::write_with(&d, name, &opts).unwrap(), name).unwrap();
+            let lines = back.model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
+            assert_eq!(lines, want, "{name}, {underline:?}");
+        }
     }
 }
 
