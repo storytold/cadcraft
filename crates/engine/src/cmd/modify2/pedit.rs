@@ -149,7 +149,8 @@ pub(super) fn join_partners(d: &Drawing, h: Handle, picked: &[Handle]) -> Vec<Ha
     picked.iter().copied().filter(|o| *o != h && store.is_some_and(|s| s.contains(*o))).collect()
 }
 
-/// A saved set from another tab alone still gets the space error at the Join prompt.
+/// A selection from another tab alone still gets the space error: a set given at a Join prompt, or
+/// the current selection SPLINEDIT's JSON Join takes without `handles2`.
 pub(super) fn join_selection(d: &Drawing, h: Handle, picked: &[Handle]) -> Result<Vec<Handle>> {
     let partners = join_partners(d, h, picked);
     if partners.is_empty() {
@@ -685,11 +686,20 @@ fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value, others: &[Handl
 }
 
 pub(super) fn run_pedit(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
+    let mut hs = targets(s, p)?;
     if hs.is_empty() {
         return Err(bad("pedit", "`handle` is required"));
     }
     let opt = str_param(p, "option").ok_or_else(|| bad("pedit", "`option` is required"))?.to_ascii_lowercase();
+    // A selection can span spaces: Join edits what it holds of the current one, if anything.
+    if matches!(opt.as_str(), "join" | "j") && ["handle", "handles"].iter().all(|k| p.get(*k).is_none_or(Value::is_null)) {
+        let space = s.space();
+        let d = s.doc()?;
+        let here: Vec<Handle> = hs.iter().copied().filter(|h| d.space(&space).is_some_and(|store| store.contains(*h))).collect();
+        if !here.is_empty() {
+            hs = here;
+        }
+    }
     let mut out = pedit_each(s, &hs, &opt, p)?;
     Ok(if out.len() == 1 { out.pop().unwrap_or(Value::Null) } else { json!({ "results": out }) })
 }

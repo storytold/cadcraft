@@ -22,7 +22,11 @@ pub(super) fn run_splinedit(s: &mut Session, p: &Value) -> Result<Value> {
     let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
     let opt = str_param(p, "option").ok_or_else(|| bad("splinedit", "`option` is required"))?.to_ascii_lowercase();
     if opt == "join" {
-        let others = targets(s, &json!({ "handles": p.get("handles2").cloned().unwrap_or(Value::Null) }))?;
+        let mut others = targets(s, &json!({ "handles": p.get("handles2").cloned().unwrap_or(Value::Null) }))?;
+        // With no `handles2` the partners are the selection, which can span spaces.
+        if p.get("handles2").is_none_or(Value::is_null) {
+            others = super::pedit::join_selection(s.doc()?, h, &others)?;
+        }
         let removed = join(s, h, sp, &others)?;
         return Ok(json!({ "handle": h.hex(), "joined": removed.len() }));
     }

@@ -983,6 +983,31 @@ fn check_mixed_set((cmd, draw, params, y): (&str, &str, Value, i32)) {
 }
 
 #[test]
+fn join_options_json_leaves_other_spaces_out_of_the_selection() {
+    for (cmd, draw, params, _) in join_sources() {
+        let mut s = Session::new();
+        let source = Handle::parse_hex(&h(&s.execute(draw, &params).unwrap())).unwrap();
+        let partner = Handle::parse_hex(&h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap())).unwrap();
+        s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+        let other = Handle::parse_hex(&h(&s.execute("line", &json!({"points":[[8,0],[12,0]]})).unwrap())).unwrap();
+        s.execute("layout.set", &json!({"name":"Model"})).unwrap();
+        // PEDIT's selection is what it edits, so its partner is named; SPLINEDIT's is all three.
+        let (selected, join) = if cmd == "pedit" {
+            (vec![source, other], json!({"option":"join","handles2":[partner.hex()]}))
+        } else {
+            (vec![source, partner, other], json!({"option":"join"}))
+        };
+        s.execute("select", &json!({"handles":selected.iter().map(|h| h.hex()).collect::<Vec<_>>()})).unwrap();
+        let before = s.doc().unwrap().clone();
+        let joined = s.execute(cmd, &join).unwrap();
+        assert_eq!(joined["joined"], 1, "{cmd}");
+        assert!(s.doc().unwrap().entity(partner).is_none(), "{cmd}");
+        assert_ne!(s.doc().unwrap().entity(source), before.entity(source));
+        assert_eq!(s.doc().unwrap().entity(other), before.entity(other));
+    }
+}
+
+#[test]
 fn join_options_check_all_of_pedit_multiple() {
     let mut s = Session::new();
     let mut picks = Vec::new();
