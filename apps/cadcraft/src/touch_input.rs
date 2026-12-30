@@ -1,17 +1,24 @@
 //! Telling a pen from a finger, for the virtual mouse (`cadcraft_ui_egui::touch`).
 //!
 //! winit reports a pen on Windows as a touch, with the pointer id as the touch's id; Windows says
-//! which device that pointer is. Elsewhere winit reports a pen as a mouse, so a touch is a finger.
+//! which device that pointer is. Elsewhere every touch is taken for a finger's.
 
-/// Whether the touch with winit's id `id` is a pen's; `None` when Windows does not know the pointer,
-/// as after it has left. Windows knows a pen for as long as it is in range, so also while it hovers
-/// before and after a touch.
+/// Whether the touch with winit's id `id` is a pen's; `None` when Windows gives no answer.
+/// [`GetPointerDevice`] is for a pointer that is an active input, so it may not answer for one that has
+/// left.
 ///
-/// The limit of this: winit's touch events don't say which device they are from, so the app asks here
-/// once a frame, about the events the frame brings. A pen that comes into range, taps and leaves
-/// again between two frames is unknown by then and counts as a finger, so that tap acts at the
-/// crosshair instead of at the pen's tip. A pen seen hovering in an earlier frame is remembered until
-/// it lifts ([`cadcraft_ui_egui::touch::TouchMouse::classify`]), then has to be seen again.
+/// winit's touch events don't say which device they are from, and eframe hands them to the app once a
+/// frame, so the app asks here then. winit reports the [`WM_POINTERUPDATE`] of a hovering pen as moves.
+/// A pen that Windows answers for while it hovers is remembered until it lifts
+/// ([`cadcraft_ui_egui::touch::TouchMouse::classify`]).
+///
+/// The limit of this: a touch with no answer at its start, and not known as a pen's by then, counts as
+/// a finger's and acts at the crosshair. That would be so for a pen that came into range, tapped and
+/// left between two frames. Whether pens do that is not known: Microsoft's pages promise neither a
+/// `WM_POINTERUPDATE` before the touch nor any timing, and it has not been tried with a pen.
+///
+/// [`GetPointerDevice`]: https://learn.microsoft.com/uwp/api/windows.devices.input.pointerdevice.getpointerdevice
+/// [`WM_POINTERUPDATE`]: https://learn.microsoft.com/windows/win32/inputmsg/wm-pointerupdate
 #[cfg(target_os = "windows")]
 pub fn is_pen(id: u64) -> Option<bool> {
     use windows::Devices::Input::{PointerDevice, PointerDeviceType};

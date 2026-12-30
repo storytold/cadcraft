@@ -310,7 +310,7 @@ fn the_start_page_takes_taps_where_the_finger_is() {
 }
 
 #[test]
-fn a_native_touch_screen_drives_the_crosshair_and_a_pen_points_where_it_is() {
+fn a_native_touch_drives_the_crosshair_unless_is_pen_says_it_is_a_pens() {
     let mut t = Touches::new(true);
     t.h.state_mut().touch = TouchMouse::native();
     t.h.state_mut().services.is_pen = Some(Box::new(|id| Some(id == 9)));
@@ -329,7 +329,7 @@ fn a_native_touch_screen_drives_the_crosshair_and_a_pen_points_where_it_is() {
     assert!(base.near(crosshair, 1e-6), "{base:?}");
     tap(&mut t, 9, at);
     let base = t.h.state().session.current_prompt().unwrap().base.unwrap();
-    assert!(base.near(t.canvas_point(at), 1e-6), "a pen places the point at its tip: {base:?}");
+    assert!(base.near(t.canvas_point(at), 1e-6), "a pen's touch places the point where it is: {base:?}");
 }
 
 #[test]

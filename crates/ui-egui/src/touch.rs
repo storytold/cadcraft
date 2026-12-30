@@ -429,13 +429,13 @@ impl TouchMouse {
 
     /// Note which touches in `events` are a pen's, before [`Self::filter`]. A pen is asked about from
     /// its first event on, hovering included, and stays one until it lifts, as `is_pen` may no longer
-    /// know it (`None`) by the frame that brings its touch.
+    /// know it (`None`) by the frame that brings its touch. A touch `is_pen` never knew is a finger's.
     ///
-    /// A pen that hovers and leaves without touching reports nothing, so it stays in the list, and
+    /// Nothing reports that a hovering pen has left without touching, so it stays in the list, and
     /// Windows promises an id to one pointer only for as long as that pointer is in range. A touch
     /// that starts with an id in the list is therefore asked about again: it is a finger if `is_pen`
-    /// says so, and the pen if `is_pen` knows neither any more. So a finger that has such an id and
-    /// also taps within one frame is taken for the pen and presses where it is.
+    /// says so, and the pen if `is_pen` gives no answer. So a finger that got such an id and has no
+    /// answer is taken for the pen and presses where it is.
     pub fn classify(&mut self, events: &[Event], is_pen: &dyn Fn(u64) -> Option<bool>) {
         const PENS_KEPT: usize = 8;
         for e in events {
@@ -2121,97 +2121,105 @@ mod tests {
         std::iter::once(Rig::touch(id, phase, at)).chain(pointer).collect()
     }
 
-    /// A frame in which the system knows touch 9 as a pen, or knows no touch if not `known`.
-    fn pen_frame(m: &mut TouchMouse, t: f64, events: Vec<Event>, known: bool) -> Vec<Event> {
-        m.classify(&events, &|id| known.then_some(id == 9));
+    /// A frame in which `is_pen` says that touch 9 is a pen's and any other a finger's.
+    fn pen_frame(m: &mut TouchMouse, t: f64, events: Vec<Event>) -> Vec<Event> {
+        m.classify(&events, &|id| Some(id == 9));
         native_frame(m, t, events)
     }
 
     #[test]
-    fn a_pen_and_a_finger_in_one_frame_are_told_apart() {
+    fn two_touches_in_one_frame_are_told_apart_by_is_pen() {
         let mut m = TouchMouse::native();
         let (at, tip) = (Pos2::new(100.0, 100.0), Pos2::new(600.0, 400.0));
         native_tap(&mut m, 1.0, at);
-        // The finger first: it has the crosshair, and the pen is no second finger.
+        // Touch 3 first: it has the crosshair, and touch 9 is no second finger.
         let both = [native_touch(3, TouchPhase::Start, at, true), native_touch(9, TouchPhase::Start, tip, false)].concat();
-        let ev = pen_frame(&mut m, 3.0, both, true);
+        let ev = pen_frame(&mut m, 3.0, both);
         assert!(presses(&ev).is_empty(), "{ev:?}");
         assert!(m.touching() && !m.passing() && !m.gesturing());
         let both = [native_touch(9, TouchPhase::End, tip, false), native_touch(3, TouchPhase::End, at, true)].concat();
-        let mut ev = pen_frame(&mut m, 3.1, both, true);
+        let mut ev = pen_frame(&mut m, 3.1, both);
         for i in 0..40 {
-            ev.extend(pen_frame(&mut m, 3.2 + 0.016 * f64::from(i), Vec::new(), true));
+            ev.extend(pen_frame(&mut m, 3.2 + 0.016 * f64::from(i), Vec::new()));
         }
-        assert_eq!(presses(&ev), vec![(true, CENTRE), (false, CENTRE)], "the finger's tap");
-        // The pen first: it has the pointer, and the finger leaves it there.
+        assert_eq!(presses(&ev), vec![(true, CENTRE), (false, CENTRE)], "touch 3's tap");
+        // Touch 9 first: it has the pointer, and touch 3 leaves it there.
         let both = [native_touch(9, TouchPhase::Start, tip, true), native_touch(3, TouchPhase::Start, at, false)].concat();
-        let mut ev = pen_frame(&mut m, 5.0, both, true);
-        ev.extend(pen_frame(&mut m, 5.1, native_touch(3, TouchPhase::End, at, false), true));
+        let mut ev = pen_frame(&mut m, 5.0, both);
+        ev.extend(pen_frame(&mut m, 5.1, native_touch(3, TouchPhase::End, at, false)));
         assert!(!ev.contains(&Event::PointerMoved(CENTRE)), "{ev:?}");
-        assert!(m.passing(), "the pen is still down");
-        ev.extend(pen_frame(&mut m, 5.2, native_touch(9, TouchPhase::End, tip, true), true));
+        assert!(m.passing(), "touch 9 is still down");
+        ev.extend(pen_frame(&mut m, 5.2, native_touch(9, TouchPhase::End, tip, true)));
         assert_eq!(presses(&ev), vec![(true, tip), (false, tip)]);
         assert!(!m.passing());
     }
 
-    #[test]
-    fn a_pen_seen_hovering_is_a_pen_when_its_tap_is_over_before_the_frame() {
+    /// The state and the presses after `frames` of touch 9, each with the answer `is_pen` gives in it.
+    /// They check the bookkeeping only: which events a pen sends, and when, is up to Windows.
+    fn sorted(frames: &[(&[TouchPhase], Option<bool>)]) -> (TouchMouse, Vec<(bool, Pos2)>) {
         let mut m = TouchMouse::native();
-        let tip = Pos2::new(600.0, 400.0);
-        pen_frame(&mut m, 1.0, native_touch(9, TouchPhase::Move, tip, true), true);
-        // It has left by this frame, so nothing says what it was.
-        let tap = [native_touch(9, TouchPhase::Start, tip, true), native_touch(9, TouchPhase::End, tip, true)].concat();
-        let mut ev = pen_frame(&mut m, 1.1, tap, false);
-        for i in 0..4 {
-            ev.extend(pen_frame(&mut m, 1.2 + 0.016 * f64::from(i), Vec::new(), false));
+        native_tap(&mut m, 1.0, AT);
+        let mut ev = Vec::new();
+        for (i, (phases, answer)) in frames.iter().enumerate() {
+            let events: Vec<Event> = phases.iter().flat_map(|p| native_touch(9, *p, AT, true)).collect();
+            m.classify(&events, &|_| *answer);
+            ev.extend(native_frame(&mut m, 3.0 + 0.1 * i as f64, events));
         }
-        assert_eq!(presses(&ev), vec![(true, tip), (false, tip)]);
+        (m, presses(&ev))
+    }
+
+    /// Where the touches of [`sorted`] are, away from the crosshair.
+    const AT: Pos2 = Pos2::new(100.0, 100.0);
+    /// A press where the touch is, not at the crosshair.
+    const TAPPED: [(bool, Pos2); 2] = [(true, AT), (false, AT)];
+
+    #[test]
+    fn a_touch_once_known_as_a_pens_stays_one_without_an_answer() {
+        use TouchPhase::{End, Move, Start};
+        let known = (&[Move][..], Some(true));
+        let (m, _) = sorted(&[known, (&[Start], None)]);
+        assert!(m.passing() && !m.touching());
+        let (m, pressed) = sorted(&[known, (&[Start, End], None), (&[], None)]);
+        assert_eq!(pressed, TAPPED);
+        assert!(m.pens.is_empty() && !m.passing(), "its lift ends what is known of it");
     }
 
     #[test]
-    fn a_pen_that_hovers_on_after_a_lift_in_the_same_frame_is_still_known() {
-        let mut m = TouchMouse::native();
-        let tip = Pos2::new(600.0, 400.0);
-        pen_frame(&mut m, 1.0, native_touch(9, TouchPhase::Start, tip, true), true);
-        pen_frame(&mut m, 1.05, [native_touch(9, TouchPhase::End, tip, true), native_touch(9, TouchPhase::Move, tip, true)].concat(), true);
-        assert!(!m.passing(), "it is up");
-        // Its second tap is over, and it has left, by the next frame.
-        let tap = [native_touch(9, TouchPhase::Start, tip, true), native_touch(9, TouchPhase::End, tip, true)].concat();
-        let mut ev = pen_frame(&mut m, 1.1, tap, false);
-        for i in 0..4 {
-            ev.extend(pen_frame(&mut m, 1.2 + 0.016 * f64::from(i), Vec::new(), false));
-        }
-        assert_eq!(presses(&ev), vec![(true, tip), (false, tip)]);
-        assert!(m.pens.is_empty(), "a lift with no hover after it ends the pen");
+    fn a_touch_known_as_a_pens_that_moves_after_its_lift_stays_known() {
+        use TouchPhase::{End, Move, Start};
+        let lifted = [(&[Start][..], Some(true)), (&[End, Move], None)];
+        let (m, pressed) = sorted(&lifted);
+        assert!(m.is_pen(TouchId(9)) && !m.passing(), "known, and up");
+        assert_eq!(pressed, TAPPED);
+        let (_, pressed) = sorted(&[lifted[0], lifted[1], (&[Start, End], None), (&[], None)]);
+        assert_eq!(pressed, [TAPPED, TAPPED].concat());
     }
 
     #[test]
-    fn a_finger_with_the_id_of_a_pen_that_only_hovered_is_a_finger() {
+    fn only_the_latest_pens_are_kept() {
         let mut m = TouchMouse::native();
-        let at = Pos2::new(100.0, 100.0);
-        native_tap(&mut m, 1.0, at);
-        // The pen leaves range without a touch, and the system gives its id to a finger.
-        pen_frame(&mut m, 3.0, native_touch(9, TouchPhase::Move, at, true), true);
-        let start = native_touch(9, TouchPhase::Start, at, true);
-        m.classify(&start, &|_| Some(false));
-        let mut ev = native_frame(&mut m, 4.0, start);
-        assert!(m.touching() && !m.passing(), "it drives the virtual mouse");
-        ev.extend(native_frame(&mut m, 4.05, native_touch(9, TouchPhase::End, at, true)));
-        assert!(!presses(&ev).contains(&(true, at)), "{ev:?}");
+        for id in 0..20 {
+            m.classify(&native_touch(id, TouchPhase::Move, AT, true), &|_| Some(true));
+        }
+        assert!(m.pens.len() < 20 && m.is_pen(TouchId(19)) && !m.is_pen(TouchId(0)));
     }
 
     #[test]
-    fn a_pen_that_came_and_went_within_a_frame_is_taken_for_a_finger() {
-        // The known limit: nothing said what it was while it was there.
-        let mut m = TouchMouse::native();
-        let (at, tip) = (Pos2::new(100.0, 100.0), Pos2::new(600.0, 400.0));
-        native_tap(&mut m, 1.0, at);
-        let tap = [native_touch(9, TouchPhase::Start, tip, true), native_touch(9, TouchPhase::End, tip, true)].concat();
-        let mut ev = pen_frame(&mut m, 3.0, tap, false);
-        for i in 0..40 {
-            ev.extend(pen_frame(&mut m, 3.1 + 0.016 * f64::from(i), Vec::new(), false));
+    fn an_answer_that_a_new_touch_is_a_fingers_replaces_an_earlier_one() {
+        use TouchPhase::{End, Move, Start};
+        let (m, _) = sorted(&[(&[Move], Some(true)), (&[Start], Some(false))]);
+        assert!(m.touching() && m.pens.is_empty(), "it drives the virtual mouse");
+        let (_, pressed) = sorted(&[(&[Move], Some(true)), (&[Start], Some(false)), (&[End], Some(false)), (&[], None)]);
+        assert!(pressed.is_empty(), "{pressed:?}");
+    }
+
+    #[test]
+    fn a_touch_without_an_answer_at_its_start_is_a_fingers_whatever_a_later_answer() {
+        use TouchPhase::{Move, Start};
+        for frames in [&[(&[Start][..], None)][..], &[(&[Start], None), (&[Move], Some(true))]] {
+            let (m, pressed) = sorted(frames);
+            assert!(m.touching() && m.pens.is_empty() && pressed.is_empty(), "{frames:?}");
         }
-        assert_eq!(presses(&ev), vec![(true, CENTRE), (false, CENTRE)], "it clicks at the crosshair");
     }
 
     #[test]

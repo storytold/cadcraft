@@ -291,7 +291,7 @@ pub struct Services {
     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
     /// Whether the touch with this id ([`egui::TouchId`]) is a pen's, where the backend reports
-    /// pens as touches; `None` when the system no longer knows the touch. A pen points where it is;
+    /// pens as touches; `None` when the system gives no answer. A pen points where it is;
     /// a finger drives the virtual mouse ([`touch`]).
     pub is_pen: Option<Box<dyn Fn(u64) -> Option<bool>>>,
     /// Show a folder in the system's file manager, creating it first if needed. `None` where
