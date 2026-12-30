@@ -1185,3 +1185,39 @@ fn saved_layout_offsets_match_a_line_drawn_in_place_on_every_output() {
         }
     }
 }
+
+/// The corners of a sheet that is not on screen are the sheet's, whichever way they are typed: the
+/// UCS of the Model tab neither moves nor turns them, `*` for the WCS included.
+#[test]
+fn corners_typed_for_a_sheet_off_screen_ignore_the_ucs() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-off-screen");
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
+    s.execute("ucs", &json!({ "origin": [100, 30] })).unwrap();
+    s.execute("ucs", &json!({ "option": "z", "angle": 30 })).unwrap();
+    let want = (json!("window"), json!([5.0, 5.0, 70.0, 50.0]));
+    for (i, corners) in ["5,5 70,50", "*5,5 *70,50", "5,5 @65,45", "*5,5 @*65,45", "70,50 @-65,-45"].iter().enumerate() {
+        let path = out(&dir, &format!("{i}.pdf"));
+        let plot = format!("-PLOT Y\nLayout1\nCADCraft PDF\n\nM P N\nW {corners}\nF 0,0 Y\n.\nY N N N\n{path}\nY Y\n");
+        for script in [plot, format!("-PAGESETUP\nLayout1\n\n\nM P N\nW {corners} 1=1 C Y\n.\nY N N N\n")] {
+            store_plot_area(&mut s, "Layout1", "layout", [0.0; 4]);
+            s.script(&script).unwrap();
+            assert!(s.current_prompt().is_none(), "{script}: the command ended: {:?}", s.current_prompt());
+            let p = page(&mut s, "Layout1");
+            assert_eq!((p["plotArea"].clone(), p["plotWindow"].clone()), want, "{script}");
+        }
+    }
+}
+
+/// Enter at both corners takes the stored window, also one as small as a file can hold.
+#[test]
+fn a_tiny_stored_window_is_kept_by_enter() {
+    let mut s = session();
+    store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 5e-10, 1.0]);
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\nW\n").unwrap();
+    s.cmdline("").unwrap();
+    let second = asked(&s);
+    s.cmdline("").unwrap();
+    assert_ne!(asked(&s), second, "the window is taken");
+    s.input(Input::Cancel).unwrap();
+}

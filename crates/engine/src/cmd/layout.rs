@@ -1205,18 +1205,13 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let space = match str_param(p, "layout") {
         Some(n) if n.eq_ignore_ascii_case("model") => Space::Model,
         Some(n) => Space::Paper(layout_name(cmd, s.doc()?, n)?),
-        // An image (PNG, JPEG, SVG) holds one render: a single `layouts` entry names the sheet to draw (the PDF
-        // path resolves `layouts` itself), not whatever space the session happens to show. A
-        // `twist` comes with a Model window, so that is read as Model's when Model is plotted.
+        // A single `layouts` entry names the sheet to draw, as `layout` does, not whatever space the
+        // session happens to show (the PDF path resolves "Model" itself). A `twist` comes with a Model
+        // window, so that is read as Model's when Model is plotted.
         None => match sheets.as_deref() {
             Some(names) if sent_twist(p).is_some() && names.iter().any(|n| n.eq_ignore_ascii_case("model")) => Space::Model,
-            Some([only]) if is_image => {
-                if only.eq_ignore_ascii_case("model") {
-                    Space::Model
-                } else {
-                    Space::Paper(only.clone())
-                }
-            }
+            Some([only]) if !only.eq_ignore_ascii_case("model") => Space::Paper(only.clone()),
+            Some([_]) if is_image => Space::Model,
             _ => s.space(),
         },
     };
@@ -1384,8 +1379,7 @@ fn sheet_corners(cmd: &str, p: &Value) -> Result<Bounds2> {
         Some(t) => t.as_f64().filter(|t| t.is_finite()).ok_or_else(|| bad(cmd, "`twist` must be a number of degrees"))?,
         None => 0.0,
     };
-    let w = super::plotters::sheet_window(a, b, super::plotters::window_twist(twist));
-    if super::plotters::has_area(&w, 0.0) { Ok(w) } else { Err(bad(cmd, "the plot area is empty")) }
+    super::plotters::sheet_area(a, b, super::plotters::window_twist(twist)).ok_or_else(|| bad(cmd, "the plot area is empty"))
 }
 
 /// The space a plot's `plotArea` is in: a sheet when only layouts are plotted, whatever tab is showing.

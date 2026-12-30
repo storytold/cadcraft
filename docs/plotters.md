@@ -152,7 +152,8 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
   also takes the device's orientation unless `landscape` is given. `device: "None"` clears it.
 - `plot {device?, paper?, …}` plots with `device`, or with the layout's page setup device.
   - The device sets the output and resolution.
-  - `paper` (one of the device's papers) sets the size and margins for this plot.
+  - `paper` (one of the device's papers) sets the size and margins for this plot; `margins` given with
+    it win over the paper's.
   - A model-space plot without `paper`, `width` and `height` uses the device's default paper and
     orientation.
   - For Model plots, `center` defaults to `true`, preserving the existing centered output. Set
@@ -165,7 +166,7 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     from the sheet corner, ignoring margins, centring and the call's offset. The move stays in
     millimetres at any scale. Quarter turns exchange the axes. The paper edge clips the result.
     Explicit `fit: true` still centres the fitted drawing. SVG places a saved window as above
-    and shows the unshifted sheet for Layout and saved extents. `previewOf: "svg"` with `output: "png"`
+    and shows the unshifted sheet for Layout and saved extents; a plot asked for `plotArea: "extents"` says so in its `warnings`. `previewOf: "svg"` with `output: "png"`
     draws a layout as its SVG plot has it; the Plot dialog's Preview asks for it on an SVG device.
   - For Model plots, `plotArea: "window"` with `window: [[x1, y1], [x2, y2]]` plots that rectangle.
     `twist` (degrees) is the twist of the view the window was picked in: the window is square to

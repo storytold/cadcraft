@@ -143,6 +143,10 @@ pub struct Prompt {
     /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub displacement: bool,
+    /// The point asked for is on a sheet that is not on screen: coordinates typed are the sheet's,
+    /// whatever UCS the space on screen has.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off_screen: bool,
 }
 
 /// Parse `@distance<angle` (relative polar), returning `(distance, angle in radians)`. The
@@ -225,6 +229,11 @@ impl Prompt {
     /// The point is a displacement vector (the `displacement` field).
     pub fn displacement(mut self) -> Self {
         self.displacement = true;
+        self
+    }
+    /// The point is on a sheet that may not be on screen (the `off_screen` field).
+    pub fn off_screen(mut self, on: bool) -> Self {
+        self.off_screen = on;
         self
     }
     pub fn kw(mut self, k: &[&str]) -> Self {

@@ -13,8 +13,8 @@ use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Map, Value, json};
 
 use super::super::plotters::{
-    custom_paper, device_names, device_paper, find_device, has_area, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
-    screen_twist, sheet_window,
+    custom_paper, device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
+    screen_twist, sheet_area,
 };
 use super::prompts::current_layout;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -578,11 +578,8 @@ impl PlotM {
     }
 
     /// The answer to a window corner question, Enter giving `default`.
-    fn corner(&self, s: &Session, i: &Input, default: Vec2) -> Result<Vec2> {
+    fn corner(i: &Input, default: Vec2) -> Result<Vec2> {
         match i {
-            // Typed for a sheet that is not on screen, the coordinates are the sheet's, whatever
-            // coordinate system the space on screen has.
-            Input::Point(p) if p.is_finite() && self.on_layout(s) && !self.sheet_shown(s) => Ok(s.input_ucs().to_ucs(*p)),
             Input::Point(p) if p.is_finite() => Ok(*p),
             Input::Enter => Ok(default),
             _ => Err(refuse("Requires a point.")),
@@ -951,10 +948,12 @@ impl Interactive for PlotM {
             }
             Ask::Area => Prompt::new("Which plot area?", KW).kw(&["Display", "Extents", "Limits", "View", "Window"]).default("Display"),
             Ask::WindowFirst => {
-                Prompt::new("Specify lower left corner of window", Accept::POINT).default(self.corner_text(s, self.default_corners(s)[0]))
+                let text = self.corner_text(s, self.default_corners(s)[0]);
+                Prompt::new("Specify lower left corner of window", Accept::POINT).default(text).off_screen(self.on_layout(s) && !self.sheet_shown(s))
             }
             Ask::WindowSecond(_) => {
-                Prompt::new("Specify upper right corner of window", Accept::POINT).default(self.corner_text(s, self.default_corners(s)[1]))
+                let text = self.corner_text(s, self.default_corners(s)[1]);
+                Prompt::new("Specify upper right corner of window", Accept::POINT).default(text).off_screen(self.on_layout(s) && !self.sheet_shown(s))
             }
             Ask::View => Prompt::new("Enter view name", Accept::TEXT),
             Ask::Scale => {
@@ -1098,21 +1097,19 @@ impl Interactive for PlotM {
                 }
             },
             Ask::WindowFirst => {
-                self.ask = Ask::WindowSecond(self.corner(s, &i, self.default_corners(s)[0])?);
+                self.ask = Ask::WindowSecond(Self::corner(&i, self.default_corners(s)[0])?);
                 return Ok(Step::Continue);
             }
             Ask::WindowSecond(a) if self.on_layout(s) => {
-                let b = self.corner(s, &i, self.default_corners(s)[1])?;
-                let w = sheet_window(a, b, if self.sheet_shown(s) { screen_twist(s) } else { 0.0 });
-                if !has_area(&w, 0.0) {
-                    return Err(refuse("The window needs a width and a height."));
-                }
+                let b = Self::corner(&i, self.default_corners(s)[1])?;
+                let twist = if self.sheet_shown(s) { screen_twist(s) } else { 0.0 };
+                let w = sheet_area(a, b, twist).ok_or_else(|| refuse("The window needs a width and a height."))?;
                 self.a.area = Some(Area::Window(w.min, w.max, 0.0));
             }
             Ask::WindowSecond(a) => {
                 // The picked corners and the twist of the view they were picked in, kept as they
                 // are: the window is square to that view, and `plot` rules on its area (#3401).
-                let (b, twist) = (self.corner(s, &i, Vec2::ZERO)?, screen_twist(s).to_degrees());
+                let (b, twist) = (Self::corner(&i, Vec2::ZERO)?, screen_twist(s).to_degrees());
                 let window = json!({ "plotArea": "window", "window": [[a.x, a.y], [b.x, b.y]], "twist": twist });
                 super::plot_window(s, &window, "plot", &Space::Model).map_err(|_| refuse("The window needs a width and a height."))?;
                 self.a.area = Some(Area::Window(a, b, twist));

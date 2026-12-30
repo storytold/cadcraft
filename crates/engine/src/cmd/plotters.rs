@@ -657,8 +657,11 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             Some(pg) => pg.landscape,
             None => dev.orientation == Orientation::Landscape,
         });
-        let [l, b, r, t] = pp.margins;
-        o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        // Margins given with the call win over the paper's, as in PAGESETUP.
+        if p.get("margins").and_then(Value::as_array).is_none_or(|m| m.len() != 4) {
+            let [l, b, r, t] = pp.margins;
+            o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        }
         if p.get("landscape").is_none() && layout.is_none() {
             o.insert("landscape".into(), json!(landscape));
         }
@@ -715,6 +718,15 @@ pub(crate) fn has_area(w: &Bounds2, twist: f64) -> bool {
     let size = w.min.x.abs().max(w.min.y.abs()).max(w.max.x.abs()).max(w.max.y.abs());
     let tol = if twist == 0.0 { 1e-9 } else { 1e-9_f64.max(4.0 * f64::EPSILON * size) };
     w.min.is_finite() && w.max.is_finite() && w.width() > tol && w.height() > tol && w.width().is_finite() && w.height().is_finite()
+}
+
+/// [`sheet_window`] when a plot can use it. A turned pick must have an area in its own view, where a
+/// flat one would be widened by the turn. An unturned window may be as small as one a file stores.
+pub(crate) fn sheet_area(a: Vec2, b: Vec2, twist: f64) -> Option<Bounds2> {
+    let w = sheet_window(a, b, twist);
+    let seen = twist == 0.0 || has_area(&Bounds2::new(a.rotate(twist), b.rotate(twist)), twist);
+    let sized = |v: f64| v.is_finite() && v > 0.0;
+    (seen && w.min.is_finite() && w.max.is_finite() && sized(w.width()) && sized(w.height())).then_some(w)
 }
 
 /// The rectangle of a layout's sheet around a window picked in a view turned by `twist` (radians).

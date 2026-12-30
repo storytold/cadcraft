@@ -254,7 +254,7 @@ impl Session {
                 // A point from LISP is in the current UCS, as typed coordinates are, and a 3D
                 // point keeps its Z, as a typed `x,y,z` does.
                 Some(p) => {
-                    let ucs = self.input_ucs();
+                    let (ucs, _) = self.typing_ucs();
                     let xy = ucs.to_wcs(Vec2::new(p[0], p[1]));
                     self.point_z = p.get(2).copied().filter(|z| z.is_finite()).map_or(0.0, |z| ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z);
                     let r = self.input(Input::Point(xy));

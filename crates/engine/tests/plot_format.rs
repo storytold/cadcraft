@@ -422,3 +422,47 @@ fn a_stored_layout_window_survives_dxf() {
     let page = &back.layout("Layout1").unwrap().page;
     assert_eq!((page.plot_area.as_str(), page.plot_window), ("window", [130.0, 90.0, 370.0, 210.0]));
 }
+
+/// One name in `layouts` plots as the same name in `layout`, whatever tab shows: the margins of the
+/// call are that sheet's, and the window is fitted to them.
+#[test]
+fn one_sheet_in_layouts_plots_as_layout_does() {
+    let mut s = three_viewports();
+    s.execute("pagesetup", &json!({ "layout": "Layout2", "paper": "A4", "landscape": false, "margins": [30, 40, 50, 60] })).unwrap();
+    let mut plot = |tab: &str, sheet: serde_json::Value, output: &str| {
+        s.execute("layout.set", &json!({ "name": tab })).unwrap();
+        let mut o = json!({ "output": output, "resolution": 60, "compress": false, "plotArea": "window", "window": [[10, 90], [130, 210]],
+            "fit": true, "margins": [15, 25, 35, 45] });
+        o.as_object_mut().unwrap().extend(sheet.as_object().unwrap().clone());
+        s.execute("plot", &o).unwrap()["data"].as_str().unwrap().to_string()
+    };
+    for output in ["pdf", "png", "svg"] {
+        let named = plot("Layout1", json!({ "layout": "Layout1" }), output);
+        for tab in ["Layout1", "Model", "Layout2"] {
+            assert!(plot(tab, json!({ "layouts": ["Layout1"] }), output) == named, "{output} from {tab}");
+        }
+    }
+}
+
+/// A window as small as a file can store is still one, and a turned pick without an area in its own
+/// view is none, though the turn widens it on the sheet.
+#[test]
+fn a_layout_window_is_measured_as_it_was_picked() {
+    let mut s = three_viewports();
+    for cmd in ["plot", "pagesetup"] {
+        for (window, twist, taken) in [
+            (json!([[0, 0], [5e-10, 1]]), 0, true),
+            (json!([[0, 0], [0, 1]]), 0, false),
+            (json!([[0, 0], [10, 10]]), 45, false),
+            (json!([[0, 0], [10, 10]]), -45, false),
+            (json!([[0, 0], [10, 10]]), 30, true),
+        ] {
+            let mut o = json!({ "layout": "Layout1", "plotArea": "window", "window": window });
+            if twist != 0 {
+                o["twist"] = json!(twist);
+            }
+            let r = s.execute(cmd, &o);
+            assert_eq!(r.is_ok(), taken, "{cmd} {o}: {:?}", r.err());
+        }
+    }
+}
