@@ -574,3 +574,114 @@ fn mirrored_shx_text_covers_the_mirror_image_of_its_ink() {
         assert!(same_box(ink(&copy), ink(&source), &m), "{justify}: {:?} from {:?}", ink(&copy), ink(&source));
     }
 }
+
+/// Aligned and fit text made by the TEXT command has both its points at the one place. It is drawn
+/// from its insertion point at its own size, so it is placed as text of one point: the copy fills
+/// the box of its mirror image, and the two points move together instead of making a fitted span.
+#[test]
+fn aligned_and_fit_text_without_a_second_point_is_placed_by_its_insertion_point() {
+    let m = Mat3::mirror(Vec2::ZERO, Vec2::new(0.0, 100.0));
+    for justify in ["A", "F"] {
+        let mut s = Session::new();
+        let source = handle(&s.execute("text", &json!({ "at": [10, 30], "text": "Room", "height": 5, "justify": justify })).unwrap());
+        let was = single_line(&s, &source).0;
+        assert!(was.align_pt.is_none_or(|p| p.xy().dist(was.insert.xy()) < 1e-12), "{justify}: {:?}", was.align_pt);
+        let copy = mirrored(&mut s, &source, VERTICAL.0, VERTICAL.1);
+        let t = single_line(&s, &copy).0;
+        assert_eq!((t.halign, t.backwards, t.upside_down), (was.halign, false, false), "{justify}");
+        assert!(t.align_pt.is_none_or(|p| p.xy().dist(t.insert.xy()) < 1e-12), "{justify}: {:?} and {:?}", t.insert, t.align_pt);
+        assert!(same_box(drawn(&s, &copy).1, drawn(&s, &source).1, &m), "{justify}: {:?}", drawn(&s, &copy).1);
+        let back = mirrored(&mut s, &copy, VERTICAL.0, VERTICAL.1);
+        assert!(same_placement(&single_line(&s, &back).0, &was), "{justify}: mirrored back to {:?}", single_line(&s, &back).0);
+    }
+}
+
+/// A vertical SHX line does not run along its angle: text of one point only has its points
+/// mirrored, whatever the offset a file keeps between its insertion and alignment points.
+#[test]
+fn mirrored_vertical_shx_text_keeps_its_mirrored_points() {
+    let font = "*0,4,cadcraft vertical mirror test\n6,2,2,0\n*67,12,UCC\n2,14,8,(0,-8),1,064,2,14,8,(0,-6),040,0\n";
+    cadcraft_fonts::shx::register("cadcraft-mirror-vertical.shx", &cadcraft_fonts::shx::compile(font).unwrap()).unwrap();
+    let (mut s, source) = text_session(0, "C", 0.0);
+    let style = cadcraft_doc::TextStyle { name: "Down".into(), font: "cadcraft-mirror-vertical.shx".into(), vertical: true, ..Default::default() };
+    s.doc_mut().unwrap().text_styles.push(style);
+    edit(&mut s, &source, |t| {
+        t.style = "Down".into();
+        t.value = "CC".into();
+        t.insert = Vec3::new(6.0, 30.0, 0.0);
+        t.align_pt = Some(Vec3::new(10.0, 30.0, 0.0));
+    });
+    for to in [VERTICAL.1, [100, 0]] {
+        let copy = mirrored(&mut s, &source, VERTICAL.0, to);
+        let m = Mat3::mirror(Vec2::ZERO, Vec2::new(f64::from(to[0]), f64::from(to[1])));
+        let (was, t) = (single_line(&s, &source).0, single_line(&s, &copy).0);
+        assert!(t.insert.xy().dist(m.apply(was.insert.xy())) < 1e-9, "{to:?}: insertion {:?}", t.insert);
+        assert!(t.align_pt.unwrap().xy().dist(m.apply(was.align_pt.unwrap().xy())) < 1e-9, "{to:?}: alignment {:?}", t.align_pt);
+    }
+}
+
+/// Annotative text at 1:1 and 1:50 with 1:50 current, whose grip moved it 3 units right at 1:50
+/// only: shared position (10, 0), shown at (13, 0) there.
+fn moved_at_one_scale() -> (Session, Handle) {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({ "name": "MIRRTEXT", "value": 0 })).unwrap();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    let h = Handle::parse_hex(&handle(&s.execute("text", &json!({ "at": [10, 0], "text": "NOTE", "height": 0.25 })).unwrap())).unwrap();
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:50" })).unwrap();
+    s.execute("objectscale", &json!({ "handles": [h.hex()], "add": "1:50" })).unwrap();
+    s.execute("grip.move", &json!({ "handle": h.hex(), "index": 0, "to": [13, 0] })).unwrap();
+    (s, h)
+}
+
+/// Where the text `h` is shown at the current annotation scale.
+fn shown_insert(s: &Session, h: Handle) -> Vec2 {
+    let d = s.doc().unwrap();
+    match d.anno_shown(d.entity(h).unwrap()) {
+        EntityKind::Text(t) => t.insert.xy(),
+        k => panic!("not a TEXT: {k:?}"),
+    }
+}
+
+/// An offset that places text at one scale is reflected with its shared position, by MIRROR, grip
+/// MIRROR and their previews alike: the copy shows where the mirror image of the shown text is.
+#[test]
+fn a_text_moved_at_one_scale_is_mirrored_where_it_shows() {
+    let want = Vec2::new(-13.0, 0.0);
+    for mirrtext in [0, 1] {
+        let near = |p: Vec2, what: &str| assert!(p.dist(want) < 1e-9, "MIRRTEXT {mirrtext}, {what}: {p:?}");
+        let (mut s, h) = moved_at_one_scale();
+        s.execute("setvar", &json!({ "name": "MIRRTEXT", "value": mirrtext })).unwrap();
+        let copy = Handle::parse_hex(&mirrored(&mut s, &h.hex(), VERTICAL.0, VERTICAL.1)).unwrap();
+        near(shown_insert(&s, copy), "MIRROR");
+        s.execute("grip.mirror", &json!({ "handles": [h.hex()], "base": [0, 0], "to": [0, 100] })).unwrap();
+        near(shown_insert(&s, h), "grip MIRROR");
+
+        // The previews, drawn as plain text where the object shows: MIRROR's, then a hot grip's.
+        let (mut s, h) = moved_at_one_scale();
+        s.execute("setvar", &json!({ "name": "MIRRTEXT", "value": mirrtext })).unwrap();
+        let previewed = |s: &Session, cursor: Vec2| {
+            s.preview(cursor).into_iter().find_map(|e| match e.kind {
+                EntityKind::Text(t) => Some(t),
+                _ => None,
+            })
+        };
+        s.set_selection(vec![h]);
+        s.cmdline("MIRROR").unwrap();
+        s.cmdline("0,0").unwrap();
+        let t = previewed(&s, Vec2::new(0.0, 100.0)).expect("the MIRROR preview shows the TEXT");
+        near(t.insert.xy(), "MIRROR preview");
+        assert!(t.height > 1.0, "MIRROR preview, at the shown size: {}", t.height);
+        s.cmdline("*Cancel*").unwrap();
+
+        // The hot grip is at (13, 0) where the text shows: the line through it keeps it there.
+        s.start_grip_edit(&[(h, 0)]).unwrap();
+        for _ in 0..4 {
+            s.cmdline("").unwrap();
+        }
+        assert!(s.prompt_text().contains("MIRROR"), "{}", s.prompt_text());
+        let t = previewed(&s, Vec2::new(13.0, 100.0)).expect("the grip preview shows the TEXT");
+        assert!(t.insert.xy().dist(Vec2::new(13.0, 0.0)) < 1e-9, "MIRRTEXT {mirrtext}, grip preview: {:?}", t.insert);
+        s.cmdline("13,100").unwrap();
+        assert!(shown_insert(&s, h).dist(Vec2::new(13.0, 0.0)) < 1e-9, "MIRRTEXT {mirrtext}, hot grip: {:?}", shown_insert(&s, h));
+    }
+}

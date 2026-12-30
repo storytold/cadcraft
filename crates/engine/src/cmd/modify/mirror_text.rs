@@ -13,6 +13,9 @@ pub(crate) enum TextMirror {
     /// MIRRTEXT 0: where the line starts and ends for justification, along the line from its
     /// baseline start ([`ends`]), to fill the box its mirror image would.
     Readable(f64, f64),
+    /// MIRRTEXT 0, vertical SHX text: its line does not run along its angle, so text placed by
+    /// one point only has its points mirrored. Aligned and fit text still swap their points.
+    Vertical,
     /// MIRRTEXT 1: the text is mirrored with its Backwards or Upside down flag.
     Reflected,
 }
@@ -23,22 +26,30 @@ pub(super) fn measure(d: &Drawing, t: &Text, shown: &str) -> TextMirror {
     if d.header.i64("MIRRTEXT", 0) != 0 {
         return TextMirror::Reflected;
     }
-    let (left, right) = ends(d, t, shown);
+    let font = cadcraft_render::style_font(&d.text_style(&t.style).cloned().unwrap_or_default());
+    if matches!(&font, TextFont::Shx(shx) if shx.vertical) {
+        return TextMirror::Vertical;
+    }
+    let (left, right) = ends(d, t, shown, &font);
     TextMirror::Readable(left, right)
 }
 
+/// The second point of an Aligned or Fit text, the one its line runs to from its insertion point.
+/// `None` for other text, and for Aligned or Fit text without a usable second point (missing or
+/// coincident with the insertion point), which is drawn from its insertion point at its own size
+/// like text placed by one point.
+pub(super) fn second_point(t: &Text) -> Option<Vec2> {
+    let two_points = matches!(t.halign, HAlign::Aligned | HAlign::Fit);
+    t.align_pt.map(|p| p.xy()).filter(|p| two_points && p.dist(t.insert.xy()) > 1e-12)
+}
+
 /// Where the line starts and ends as justification counts them: the edges of its ink in an SHX
-/// font, else 0 and its advance. Both 0 for a vertical SHX line, which does not run along its
-/// angle, so that only its points are mirrored.
-fn ends(d: &Drawing, t: &Text, shown: &str) -> (f64, f64) {
-    let font = cadcraft_render::style_font(&d.text_style(&t.style).cloned().unwrap_or_default());
-    if matches!(&font, TextFont::Shx(shx) if shx.vertical) {
-        return (0.0, 0.0);
-    }
+/// font, else 0 and its advance.
+fn ends(d: &Drawing, t: &Text, shown: &str, font: &TextFont) -> (f64, f64) {
     // How far the baseline start lies before the point the line is placed by.
     let before = |h| {
         let p = TextParams { h, width_factor: t.width_factor, oblique: t.oblique, ..TextParams::new(Vec2::ZERO, d.text_height(t)) };
-        -cadcraft_fonts::baseline_start(&font, shown, &p).x
+        -cadcraft_fonts::baseline_start(font, shown, &p).x
     };
     let right = before(Align::Right);
     (2.0 * before(Align::Center) - right, right)
@@ -47,8 +58,7 @@ fn ends(d: &Drawing, t: &Text, shown: &str) -> (f64, f64) {
 /// `t`, which the reflection `m` took from `was` with its points mirrored and its angle kept,
 /// placed as MIRROR places it.
 pub(super) fn place(t: &mut Text, was: &Text, m: &Mat3, how: TextMirror) {
-    let two_points = matches!(was.halign, HAlign::Aligned | HAlign::Fit);
-    let end = was.align_pt.map(|p| p.xy()).filter(|p| two_points && p.dist(was.insert.xy()) > 1e-12);
+    let end = second_point(was);
     let angle = end.map_or(was.rotation, |p| was.insert.xy().angle_to(p));
     let dir = Vec2::from_angle(angle);
     let mirrored = m.apply_vec(dir).normalized();
@@ -58,9 +68,8 @@ pub(super) fn place(t: &mut Text, was: &Text, m: &Mat3, how: TextMirror) {
         // Aligned and fit text read from their first point to their second: swap them when the
         // mirrored points run the other way. Backwards text runs away from its second point, so it
         // keeps the mirrored points.
-        TextMirror::Readable(..) if two_points => {
-            if end.is_some()
-                && !was.backwards
+        TextMirror::Readable(..) | TextMirror::Vertical if end.is_some() => {
+            if !was.backwards
                 && toward < -1e-9
                 && let Some(p) = &mut t.align_pt
             {
@@ -74,7 +83,7 @@ pub(super) fn place(t: &mut Text, was: &Text, m: &Mat3, how: TextMirror) {
             // line's normal, so mirroring again moves the text exactly back.
             shift_across(t, was, (dir - mirrored) * 0.5, left, right);
         }
-        TextMirror::Readable(..) => {}
+        TextMirror::Readable(..) | TextMirror::Vertical => {}
     }
 }
 
@@ -109,6 +118,14 @@ fn shift_across(t: &mut Text, was: &Text, dir: Vec2, left: f64, right: f64) {
     // Left text on its baseline is placed by its start, all other text by its alignment point.
     let by_start = was.halign == HAlign::Left && was.valign == VAlign::Baseline;
     match (&mut t.align_pt, was.align_pt) {
+        // Aligned or fit text without a usable second point is drawn from its insertion point:
+        // its points move together, so that the copy has no span between them to be fitted to.
+        (second, _) if matches!(was.halign, HAlign::Aligned | HAlign::Fit) => {
+            t.insert = t.insert + by;
+            if let Some(p) = second {
+                *p = *p + by;
+            }
+        }
         (Some(p), Some(was_at)) if !by_start => {
             *p = *p + by;
             // The insertion point keeps its offset from the alignment point, as it was stored.

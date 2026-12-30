@@ -1,4 +1,4 @@
-use cadcraft_doc::{Drawing, EntityKind, HAlign, MText};
+use cadcraft_doc::{Drawing, EntityKind, MText};
 use cadcraft_geom::Vec3;
 
 use super::mirror_attribs::{justified_left, keep_readable, turned_over_by};
@@ -221,6 +221,18 @@ pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, size: Opti
     }
 }
 
+/// `e`'s kind as a preview of a reflection draws it: a TEXT as it shows at the view's annotation
+/// scale and place (`view`, [`Drawing::anno_shown_in`]), which a preview in the current properties
+/// would lose; any other object as stored. Pass it to [`mirror_kind`] or
+/// [`transform_reading_forward`] with the [`mirror_size`] of `e` itself, which is what the
+/// command measures: the reflection moves a position offset with the shared position.
+pub(crate) fn previewed_kind(d: &Drawing, e: &Entity, view: Option<f64>) -> EntityKind {
+    match e.kind {
+        EntityKind::Text(_) => d.anno_shown_in(e, view),
+        _ => e.kind.clone(),
+    }
+}
+
 /// What a reflection has to know of an object's text as it is laid out.
 pub(crate) enum MirrorSize {
     /// The width of an MTEXT's columns ([`mtext_span`]), for [`keep_mirrored_mtext_box`].
@@ -243,7 +255,7 @@ pub(crate) fn mirror_size(d: &Drawing, e: &Entity, m: &Mat3) -> Option<MirrorSiz
         }
         EntityKind::Text(t) => {
             let how = mirror_text::measure(d, t, &t.value);
-            let one_point = !matches!(t.halign, HAlign::Aligned | HAlign::Fit);
+            let one_point = mirror_text::second_point(t).is_none();
             // Drawn unturned whatever its stored angle, which under MIRRTEXT 1 may be the copy's.
             let slanted = matches!(how, TextMirror::Reflected) && m.apply_vec(Vec2::new(1.0, 0.0)).y.abs() > 1e-9;
             let turned = e.common.matches_layout_orientation() && (t.rotation != 0.0 || slanted);
@@ -325,7 +337,12 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
     let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m, sizes.get(&e.handle)))
+    edit_entities(s, hs, copy, &pairs, |e| {
+        mirror_kind(&mut e.kind, m, sizes.get(&e.handle));
+        // The position an annotative object has at one scale only is reflected with the shared
+        // one, as grip MIRROR does ([`transform_entities_quiet`]).
+        e.common.transform_moves(m);
+    })
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
