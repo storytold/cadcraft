@@ -375,8 +375,16 @@ impl<'a> Author<'a> {
                 let o = d.foreign.objects.iter().find(|o| o.handle == g).ok_or("The block's evaluation graph is missing.")?;
                 let graph = Graph::read(o).ok_or("The block's evaluation graph can't be extended.")?;
                 let last = graph.nodes.iter().map(|n| n.id).max().unwrap_or(0).max(graph.last_id);
-                if i32::try_from(additional_nodes).ok().and_then(|n| last.checked_add(n)).is_none() {
+                // Imported graphs can have sparse indices even when the object counts are small.
+                let fits = |high: i32, count: usize| i32::try_from(count).ok().and_then(|n| high.checked_add(n)).is_some();
+                if !fits(last, additional_nodes) {
                     return Err("The block's evaluation graph has exhausted its node IDs.".into());
+                }
+                if !fits(graph.nodes.iter().map(|n| n.index).max().unwrap_or(-1), additional_nodes) {
+                    return Err("The block's evaluation graph has exhausted its node indices.".into());
+                }
+                if !fits(graph.edges.iter().map(|e| e.index).max().unwrap_or(-1), additional_edges) {
+                    return Err("The block's evaluation graph has exhausted its edge indices.".into());
                 }
                 if graph.nodes.len().saturating_add(additional_nodes) > MAX_NODES {
                     return Err("The block's evaluation graph has too many nodes.".into());
@@ -1101,6 +1109,24 @@ mod graph_capacity_tests {
         a.graph.last_id = i32::MAX - 2;
         a.finish();
         assert!(Author::open(&mut d, "B", 4, 3).is_err());
+    }
+
+    #[test]
+    fn sparse_indices_must_fit_the_entire_append() {
+        for (node, edge, fits) in
+            [(i32::MAX - 4, i32::MAX - 3, true), (i32::MAX - 3, 0, false), (0, i32::MAX - 2, false), (i32::MAX, 0, false), (0, i32::MAX, false)]
+        {
+            let mut d = drawing_with_graph(1, 1);
+            let mut a = Author::open(&mut d, "B", 0, 0).unwrap();
+            a.graph.nodes[0].index = node;
+            a.graph.edges[0].from = node;
+            a.graph.edges[0].to = node;
+            a.graph.edges[0].index = edge;
+            a.finish();
+            let before = d.foreign.clone();
+            assert_eq!(Author::open(&mut d, "B", 4, 3).is_ok(), fits, "node {node}, edge {edge}");
+            assert!(std::sync::Arc::ptr_eq(&before, &d.foreign));
+        }
     }
 
     #[test]

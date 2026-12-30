@@ -251,6 +251,9 @@ fn a_dynamic_block_from_another_program_says_its_parameters_are_kept() {
     s.open_drawing(d, "dynamic", None);
     s.execute("bedit", &json!({ "name": "Door" })).unwrap();
     assert!(s.log.iter().any(|l| l.contains("dynamic block")), "{:?}", s.log);
+    for keyword in ["BPARAMETER", "rotation", "BACTION", "scale", "rotate", "array"] {
+        assert!(s.log.iter().any(|l| l.contains(keyword)), "missing {keyword} in {:?}", s.log);
+    }
     // A plain block says nothing of the kind.
     s.execute("bclose", &json!({})).unwrap();
     let mut s = Session::new();
@@ -354,6 +357,10 @@ fn the_current_drawing_opens_in_the_block_editor() {
     assert_eq!(editor(&s).as_deref(), Some(CURRENT_DRAWING));
     assert_eq!(s.doc().unwrap().model.len(), 1);
     assert!(s.log.iter().any(|l| l.contains("dynamic block")), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.contains("named block")), "{:?}", s.log);
+    for command in ["BPARAMETER", "BACTION", "BVSTATE", "BVHIDE", "BVSHOW", "BLOOKUPTABLE"] {
+        assert!(!s.log.iter().any(|l| l.contains(command)), "unexpected {command} in {:?}", s.log);
+    }
     // A block of it can't be saved under another name here.
     assert!(s.execute("bsaveas", &json!({ "name": "Copy" })).is_err());
     // BCLOSE without saving puts the drawing back.
