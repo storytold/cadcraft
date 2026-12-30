@@ -6,13 +6,13 @@ pub(in crate::cmd) mod purge;
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, Handle, Insert};
+use cadcraft_doc::{Attrib, Block, Common, Drawing, Entity, EntityKind, Handle, Insert};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::helpers::v3;
 use super::machines::{SelOutcome, SelectPhase, number};
-use super::{CommandSpec, bad, bool_or, f64_or, find_command, ok, point_param, point_req, point_value, str_param, targets};
+use super::{CommandSpec, bad, bool_or, f64_or, find_command, ok, point_param, point_req, point_value, point3_value, str_param, targets};
 
 use super::has_doc;
 use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Origin, Prompt, Result, Session, Step};
@@ -47,7 +47,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("insert", "Block...", run_insert)
             .menu(&["Insert", "Block..."])
             .alias(&["i", "-insert", "ddinsert"])
-            .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
+            .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y] or [x,y,z], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
             .interactive(|s| Ok(Box::new(InsertM { person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
         roomtag::spec(),
         CommandSpec::new("blockspalette", "Blocks Palette", run_blockspalette)
@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(has_doc)
             .noundo(),
         CommandSpec::new("minsert", "Multiple Insert", run_minsert)
-            .params("{name, file?: DXF/DWG path (as INSERT), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y], attribs?: {TAG: value}, rows?: 1..32767 (default 1), columns?: 1..32767 (default 1), rowSpacing?, columnSpacing? (along the reference's own axes, not scaled with it)}")
+            .params("{name, file?: DXF/DWG path (as INSERT), at: [x,y] or [x,y,z], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y], attribs?: {TAG: value}, rows?: 1..32767 (default 1), columns?: 1..32767 (default 1), rowSpacing?, columnSpacing? (along the reference's own axes, not scaled with it)}")
             .interactive(|s| Ok(Box::new(InsertM { minsert: true, person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
         CommandSpec::new("attdef", "Define Attributes...", attdef::run_attdef)
             .menu(&["Draw", "Block", "Define Attributes..."])
@@ -142,6 +142,15 @@ pub(crate) fn object_attribs(e: &Entity) -> &[Attrib] {
         EntityKind::Insert(i) => &i.attribs,
         EntityKind::MLeader(m) => m.block.as_ref().map_or(&[][..], |b| b.attribs.as_slice()),
         _ => &[],
+    }
+}
+
+/// [`object_attribs`], to change them.
+pub(crate) fn object_attribs_mut(e: &mut Entity) -> Option<&mut Vec<Attrib>> {
+    match &mut e.kind {
+        EntityKind::Insert(i) => Some(&mut i.attribs),
+        EntityKind::MLeader(m) => m.block.as_mut().map(|b| &mut b.attribs),
+        _ => None,
     }
 }
 
@@ -275,15 +284,15 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
 
 /// Insert a block reference, filling attributes from `values` (else their defaults).
 pub(crate) fn insert(s: &mut Session, name: &str, at: Vec2, scale: f64, rotation: f64, values: &serde_json::Map<String, Value>) -> Result<Handle> {
-    insert_with(s, name, at, Vec2::new(scale, scale), rotation, None, values)
+    insert_with(s, name, at.to3(0.0), Vec2::new(scale, scale), rotation, None, values)
 }
 
 /// The block reference INSERT places: X/Y/Z scale factors, and an optional base point (in block
 /// coordinates) that lands on `at` instead of the block's own base point.
-fn insert_entity(blk: &Block, at: Vec2, scale: Vec3, rotation: f64, base: Option<Vec2>) -> Insert {
+fn insert_entity(blk: &Block, at: Vec3, scale: Vec3, rotation: f64, base: Option<Vec2>) -> Insert {
     let mut ins = Insert {
         block: blk.name.clone(),
-        insert: v3(at),
+        insert: at,
         scale,
         rotation,
         attribs: Vec::new(),
@@ -295,7 +304,7 @@ fn insert_entity(blk: &Block, at: Vec2, scale: Vec3, rotation: f64, base: Option
     };
     if let Some(b) = base {
         let landed = ins.transform(blk.base.xy()).apply(b);
-        ins.insert = v3(at + (at - landed));
+        ins.insert = (at.xy() + (at.xy() - landed)).to3(at.z);
     }
     ins
 }
@@ -332,7 +341,7 @@ impl Grid {
 pub(crate) fn insert_with(
     s: &mut Session,
     name: &str,
-    at: Vec2,
+    at: Vec3,
     scale: Vec2,
     rotation: f64,
     base: Option<Vec2>,
@@ -349,7 +358,7 @@ pub(crate) fn insert_with(
 fn insert_scaled(
     s: &mut Session,
     name: &str,
-    at: Vec2,
+    at: Vec3,
     scale: Vec3,
     rotation: f64,
     base: Option<Vec2>,
@@ -364,7 +373,7 @@ fn insert_scaled(
 /// The reference [`insert_scaled`] adds.
 fn new_reference(
     blk: &Block,
-    at: Vec2,
+    at: Vec3,
     scale: Vec3,
     rotation: f64,
     base: Option<Vec2>,
@@ -398,7 +407,26 @@ fn new_reference(
             });
         }
     }
+    raise_attributes(&Common::default(), &mut ins, blk.base.z);
     ins
+}
+
+/// Give a reference's attributes, just placed in plan from the definitions of a block with base
+/// point height `base_z`, the heights the reference draws the block at: that height lands on its
+/// Z, and heights from there are times its Z scale. A reference in a tilted or mirrored plane
+/// leaves them alone, as [`crate::snap::plan_z`] does.
+fn raise_attributes(common: &Common, ins: &mut Insert, base_z: f64) {
+    let Some((at, f)) = crate::snap::plan_z(common, ins, (0.0, 1.0)) else { return };
+    let raise = |p: &mut Vec3| p.z = at + (p.z - base_z) * f;
+    for a in &mut ins.attribs {
+        raise(&mut a.text.insert);
+        if let Some(p) = &mut a.text.align_pt {
+            raise(p);
+        }
+        if let Some(ml) = &mut a.multiline {
+            raise(&mut ml.mtext.insert);
+        }
+    }
 }
 
 fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
@@ -488,11 +516,12 @@ fn run_minsert(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// INSERT's and MINSERT's JSON form.
 fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Value> {
+    // Before `file` defines its block: a refused point or scale must leave the drawing as it was.
+    let at = p.get("at").map(|v| point3_value(cmd, "at", v)).transpose()?.flatten().ok_or_else(|| bad(cmd, "`at` ([x, y]) is required"))?;
+    let scale = scale_param(cmd, p)?;
     let (p, cleared) = insert_file::json_params(s, p)?;
     let p = &p;
     let name = str_param(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
-    let at = point_req(cmd, p, "at")?;
-    let scale = scale_param(cmd, p)?;
     let rot = f64_or(p, "rotation", 0.0).to_radians();
     let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
     let h = insert_scaled(s, &name, at, scale, rot, point_param(p, "basePoint"), &|_, ad| attedit::value_for(&vals, &ad.tag), grid)?;
@@ -926,6 +955,9 @@ struct InsertM {
     stage: InsStage,
     name: Option<String>,
     at: Option<Vec2>,
+    /// The height of `at`: the Z of the point given there. Later points (a corner, a rotation)
+    /// don't change it.
+    z: f64,
     base: Option<Vec2>,
     x_scale: Option<f64>,
     scale: Option<Vec2>,
@@ -1004,7 +1036,7 @@ impl InsertM {
             }
             let asked = &self.attdefs;
             let by_def = |i: usize, _: &Attrib| asked.iter().find(|a| a.def == i).and_then(|a| a.value.clone());
-            let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &by_def, self.grid())?;
+            let h = insert_scaled(s, &n, a.to3(self.z), self.scale3(sc), r, self.base, &by_def, self.grid())?;
             if self.explode {
                 insert_file::explode_insert(s, h)?;
             }
@@ -1039,7 +1071,7 @@ impl InsertM {
     fn reference_at(&self, b: &Block, c: Vec2) -> Insert {
         // Picking a new base point: the block sits at its definition position.
         if self.stage == InsStage::BasePoint {
-            return insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
+            return insert_entity(b, self.dropped.unwrap_or(b.base.xy()).to3(0.0), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
         }
         let at = self.at.unwrap_or(c);
         let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
@@ -1048,7 +1080,7 @@ impl InsertM {
             _ => Vec2::new(1.0, 1.0),
         });
         let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        let mut ins = insert_entity(b, at.to3(self.z), self.scale3(scale), rot, self.base);
         self.grid().apply(&mut ins);
         ins
     }
@@ -1297,6 +1329,7 @@ impl Interactive for InsertM {
             InsStage::Point => match i {
                 Input::Point(p) => {
                     self.at = Some(p);
+                    self.z = s.point_z();
                     return self.advance(s);
                 }
                 Input::Keyword(k) if k == "Basepoint" => {

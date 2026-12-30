@@ -2,6 +2,8 @@
 
 use std::rc::Rc;
 
+use crate::mtext_columns::{ColumnFlow, LineSpacing, ParagraphSpacing};
+
 /// Whether `c` is an East Asian wide character (CJK ideographs and punctuation, kana, Hangul,
 /// fullwidth forms): drawn in a square cell, like a big font's characters.
 pub fn is_wide(c: char) -> bool {
@@ -56,13 +58,13 @@ pub fn plain_mtext(s: &str) -> String {
 /// inline `\Q`, leans the ink past the ends of a line. Format codes past the renderer's limit are
 /// ignored, as it ignores them. No font is loaded: another TrueType glyph wider than `advance` (`@` or `W` in some fonts),
 /// or a wide one of a font whose cap height is under 0.625 em, can draw past the estimate.
-pub fn mtext_size(s: &str, setting: &MTextSetting) -> MTextSize {
+pub fn mtext_size(s: &str, setting: &MTextSetting<'_>) -> MTextSize {
     formatted_mtext(s, setting).size
 }
 
 /// What an MTEXT's text is measured by ([`mtext_size`]).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct MTextSetting {
+pub struct MTextSetting<'a> {
     /// The text height.
     pub height: f64,
     /// How far a character advances, in text heights.
@@ -75,6 +77,9 @@ pub struct MTextSetting {
     pub oblique: f64,
     /// The wrap width; 0 for none.
     pub column: f64,
+    /// The heights of dynamic columns, for a text with a wrap width; the last one repeats. Empty:
+    /// one column.
+    pub column_heights: &'a [f64],
 }
 
 /// The estimated size of an MTEXT's text: the widest line, the widest `word` (a wrapped text draws one
@@ -102,6 +107,9 @@ pub struct MTextSize {
     pub lean_right: f64,
     pub attached: bool,
     pub placed: Option<(f64, f64)>,
+    /// How many dynamic columns ([`MTextSetting::column_heights`]) the lines take, as many as the
+    /// renderer lays out or more; 1 without them.
+    pub columns: usize,
 }
 
 /// How far the deepest stroke-font descender reaches below the baseline, in text heights: 2 grid
@@ -172,6 +180,11 @@ pub fn wrap_advance(c: char) -> Option<f64> {
         'a'..='l' | 'n'..='v' | 'x'..='z' | '"' | '*' | '^' | '_' | '?' => 0.9,
         'M' | 'W' | '%' | '&' | '+' | '-' | '<' | '=' | '>' | '@' | '~' => 1.2,
         'A'..='Z' | '0'..='9' | 'w' | '#' | '$' | '/' => 1.0,
+        // The stroke font draws Latin accents with the spacing of the base letter.
+        'Ì'..='Ï' | 'ì'..='ï' => 0.6,
+        'à'..='å' | 'ç'..='ë' | 'ñ'..='ö' | 'ø'..='ý' | 'ÿ' => 0.9,
+        'À'..='Å' | 'Ç'..='Ë' | 'Ñ'..='Ö' | 'Ø'..='Ý' | 'Ÿ' => 1.0,
+        // Fallback fonts can advance Greek and Cyrillic letters by more than a cap height.
         _ => return None,
     })
 }
@@ -199,6 +212,7 @@ struct Paragraph {
     right: f64,
     tab: f64,
     align: Align,
+    spacing: ParagraphSpacing,
     codes: usize,
     open: Indents,
     /// The tab stops of the open paragraph, ascending.
@@ -266,10 +280,38 @@ impl Paragraph {
                                 Some(_) => self.align,
                             }
                         }
+                        'b' => self.spacing.before = parsed(rest).unwrap_or(self.spacing.before).max(0.0),
+                        'a' => self.spacing.after = parsed(rest).unwrap_or(self.spacing.after).max(0.0),
+                        's' => self.read_spacing(rest.trim()),
                         _ => {}
                     }
                 }
             }
+        }
+    }
+
+    /// Read an `s` item: the line spacing (`sm`, `se`, `sd`), or the room before or after (`sb`, `sa`).
+    fn read_spacing(&mut self, item: &str) {
+        let mut chars = item.chars();
+        let mode = chars.next();
+        let value = chars.as_str().trim();
+        let value = value.strip_suffix(['x', 'X']).unwrap_or(value).trim();
+        let number = value.parse::<f64>().ok().filter(|v| v.abs() <= MAX_UNITS);
+        match mode {
+            // Only the whole item `*` resets; the renderer ignores an item such as `*oops`.
+            None => self.spacing.lines = None,
+            Some('*') if item == "*" => self.spacing.lines = None,
+            Some('m' | 'e' | 'd') if value == "*" => self.spacing.lines = None,
+            Some(mode @ ('m' | 'e' | 'd')) => {
+                if let Some(factor) = number.filter(|v| *v > 0.0) {
+                    self.spacing.lines = Some(LineSpacing { factor: factor.clamp(0.25, 4.0), exact: mode == 'e', at_least: mode == 'd' });
+                }
+            }
+            Some('b') if value == "*" => self.spacing.before = 0.0,
+            Some('a') if value == "*" => self.spacing.after = 0.0,
+            Some('b') => self.spacing.before = number.unwrap_or(self.spacing.before).max(0.0),
+            Some('a') => self.spacing.after = number.unwrap_or(self.spacing.after).max(0.0),
+            _ => {}
         }
     }
 
@@ -418,7 +460,7 @@ impl Wrap {
 }
 
 /// The running size of the lines laid out so far, one line at a time, as the renderer lays them out.
-struct Lines {
+struct Lines<'a> {
     base: f64,
     advance: f64,
     spacing: f64,
@@ -464,9 +506,10 @@ struct Lines {
     /// Whether a line is drawn that no character of the plain text stands for.
     lines_drawn: bool,
     wrap: Wrap,
+    columns: ColumnFlow<'a>,
 }
 
-impl Lines {
+impl Lines<'_> {
     /// Room on the open line for a part of the open word.
     fn widen(&mut self, by: f64) {
         self.width += by;
@@ -528,10 +571,11 @@ impl Lines {
 
     /// Stack the last line of a paragraph, whose tallest two words are `last`, and note how far the
     /// paragraph's ink reaches.
-    fn lay_paragraph(&mut self, last: [f64; 2]) {
+    fn lay_paragraph(&mut self, last: [f64; 2], spacing: ParagraphSpacing) {
         let before = self.above;
         let own = last[0];
         self.lay_wrapped(last);
+        self.columns.paragraph(&self.words, spacing);
         self.above = self.lines;
         let wrapped = self.lines - before > 1;
         let tallest = self.tallest.max(own);
@@ -560,6 +604,12 @@ impl Lines {
         }
     }
 
+    /// Keep the widest-glyph allowance for non-ASCII text unless a height limit makes an
+    /// extra wrap add a whole column to the box.
+    fn wrap_width(&self, c: char) -> f64 {
+        if c.is_ascii() || self.columns.has_height_limit { wrap_advance(c).unwrap_or(self.advance) } else { self.advance }
+    }
+
     /// The character `c` (`None`: not one that is measured) at `height` and width `factor`.
     fn word_char(&mut self, c: Option<char>, height: f64, factor: f64) {
         if let Some(space) = self.pending_space.take() {
@@ -571,7 +621,7 @@ impl Lines {
             }
         }
         self.widen(height * factor * self.advance);
-        self.wrap.word += height * factor * c.and_then(wrap_advance).unwrap_or(self.advance);
+        self.wrap.word += height * factor * c.map_or(self.advance, |c| self.wrap_width(c));
         self.wrap.gap = height * factor * CHAR_GAP;
         self.wrap.word_tallest = self.wrap.word_tallest.max(height);
         self.tallest = self.tallest.max(height);
@@ -668,8 +718,8 @@ impl Lines {
         self.placed = Some(self.placed.map_or((low, high), |(a, b)| (a.min(low), b.max(high))));
     }
 
-    /// The end of a line at a line break in the format of `height`, in a paragraph aligned `align`.
-    fn end_line(&mut self, height: f64, align: Align) {
+    /// The end of a line at a line break in the format of `height`, in the open `paragraph`.
+    fn end_line(&mut self, height: f64, paragraph: &Paragraph) {
         self.last = height;
         self.end_word();
         // The lines wrapped off already left the height of the last one.
@@ -680,9 +730,9 @@ impl Lines {
         } else {
             [height, 0.0]
         };
-        self.lay_paragraph(last);
+        self.lay_paragraph(last, paragraph.spacing);
         if self.tallest > 0.0 {
-            self.place(align);
+            self.place(paragraph.align);
         }
         self.widest = self.widest.max(self.width);
         (self.width, self.tallest, self.pending_space) = (0.0, 0.0, None);
@@ -700,9 +750,9 @@ struct Walked {
 }
 
 /// The shared MTEXT walker: the plain text, and the size of its runs measured by `setting`.
-fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
+fn formatted_mtext(s: &str, setting: &MTextSetting<'_>) -> Walked {
     use craft_dxf::mtext_tokens::{StackMode, Token, Tokens, split_stack};
-    let MTextSetting { height: base, advance, line_spacing, line_spacing_exact: exact, width_factor, oblique, column } = *setting;
+    let MTextSetting { height: base, advance, line_spacing, line_spacing_exact: exact, width_factor, oblique, column, column_heights } = *setting;
     let base = if base.is_finite() && base > 0.0 { base } else { 1.0 };
     // Relative heights stay within a thousandth to a thousand times the base height.
     let (min_height, max_height) = (base * 1e-3, if (base * 1e3).is_finite() { base * 1e3 } else { f64::MAX });
@@ -715,6 +765,7 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
     let mut formats = 1;
     let mut paragraph = Paragraph::default();
     let spacing = if line_spacing.is_finite() && line_spacing > 0.0 { line_spacing.clamp(0.25, 4.0) } else { 1.0 };
+    let line_spacing = LineSpacing { factor: spacing, exact, at_least: false };
     let mut lines = Lines {
         base,
         advance,
@@ -745,11 +796,13 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
         lean_right: 0.0,
         lines_drawn: false,
         wrap: Wrap::default(),
+        columns: ColumnFlow::new(&[], base, line_spacing),
     };
     let s = craft_dxf::mtext::unescape_codes(s);
     let s = s.as_ref();
     if column.is_finite() && column > 0.0 {
         lines.wrap.column = column;
+        lines.columns = ColumnFlow::new(column_heights, base, line_spacing);
         if s.contains("\\p") {
             lines.wrap.shapes = paragraph_shapes(s);
             lines.wrap.next_paragraph();
@@ -758,9 +811,9 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
     let mut out = String::with_capacity(s.len());
     // The text-reading rules of the renderer: a line feed ends the line, a space is a space, a
     // carriage return is dropped and anything else is drawn.
-    let text = |lines: &mut Lines, c: char, format: Format, align: Align| match c {
+    let text = |lines: &mut Lines, c: char, format: Format, paragraph: &Paragraph| match c {
         '\r' => {}
-        '\n' => lines.end_line(format.height, align),
+        '\n' => lines.end_line(format.height, paragraph),
         ' ' => lines.space(format.height, format.spread()),
         '\t' => lines.tab(format.height),
         _ => lines.drawn_char(c, format),
@@ -769,17 +822,18 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
         // The format a code asks for; `None` when the token is no format code.
         let mut next = None;
         match token {
-            Token::Control('P' | 'N') => {
+            Token::Control(c @ ('P' | 'N')) => {
                 out.push('\n');
-                lines.end_line(format.height, paragraph.align);
+                lines.end_line(format.height, &paragraph);
+                lines.columns.force = c == 'N';
             }
             Token::Control('~') => {
                 out.push(' ');
-                text(&mut lines, '\u{a0}', format, paragraph.align);
+                text(&mut lines, '\u{a0}', format, &paragraph);
             }
             Token::Control(c @ ('\\' | '{' | '}')) => {
                 out.push(c);
-                text(&mut lines, c, format, paragraph.align);
+                text(&mut lines, c, format, &paragraph);
             }
             Token::Control(c @ ('L' | 'l')) => next = Some(Format { underline: c == 'L', ..format }),
             Token::Control(c @ ('O' | 'o')) => next = Some(Format { overline: c == 'O', ..format }),
@@ -799,7 +853,7 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
                 // Where the lines are wrapped, the two texts take their own room, at the stack's scale.
                 let (upper, lower, separator) = split_stack(raw);
                 let separator = separator.unwrap_or('/');
-                let [upper, lower] = [&upper, &lower].map(|text| text.chars().map(|c| wrap_advance(c).unwrap_or(advance)).sum::<f64>());
+                let [upper, lower] = [&upper, &lower].map(|text| text.chars().map(|c| lines.wrap_width(c)).sum::<f64>());
                 let room = if separator == '#' { upper + lower } else { upper.max(lower) };
                 lines.wrap.word = word + room * STACK_SCALE * format.height * format.factor;
                 lines.stack(format, separator);
@@ -808,16 +862,16 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
             // keep the backslash and read the code as text. A trailing lone backslash is dropped.
             Token::Unknown(c) => {
                 out.push('\\');
-                text(&mut lines, '\\', format, paragraph.align);
+                text(&mut lines, '\\', format, &paragraph);
                 if c != '\r' {
                     out.push(c);
                 }
-                text(&mut lines, c, format, paragraph.align);
+                text(&mut lines, c, format, &paragraph);
             }
             Token::Char('\r') => {}
             Token::Char(c) => {
                 out.push(c);
-                text(&mut lines, c, format, paragraph.align);
+                text(&mut lines, c, format, &paragraph);
             }
             Token::Argument(code @ ('H' | 'W' | 'T'), argument) => {
                 let argument = argument.trim();
@@ -879,7 +933,7 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
         }
     }
     // The last line is always laid out, even when empty; it takes the height of the latest run.
-    lines.end_line(lines.last, paragraph.align);
+    lines.end_line(lines.last, &paragraph);
     let size = MTextSize {
         width: lines.widest,
         word: lines.widest_word,
@@ -891,6 +945,7 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
         lean_right: lines.lean_right,
         attached: lines.attached,
         placed: lines.placed,
+        columns: lines.columns.count(),
     };
     Walked { text: out, size, lines_drawn: lines.lines_drawn }
 }
@@ -898,6 +953,44 @@ fn formatted_mtext(s: &str, setting: &MTextSetting) -> Walked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The columns the estimate counts for `s` in columns 5 wide and `heights` tall, with text 1 high.
+    fn columns(s: &str, heights: &[f64], line_spacing: f64, exact: bool) -> usize {
+        let setting = MTextSetting {
+            height: 1.0,
+            advance: 1.0,
+            line_spacing,
+            line_spacing_exact: exact,
+            width_factor: 1.0,
+            oblique: 0.0,
+            column: 5.0,
+            column_heights: heights,
+        };
+        mtext_size(s, &setting).columns
+    }
+
+    /// An unknown spacing item such as `*oops` changes nothing, as in the renderer: only a bare `*`
+    /// returns to the entity's spacing.
+    #[test]
+    fn a_spacing_item_resets_only_when_it_is_a_bare_star() {
+        let lines = "AAAAA ".repeat(9);
+        // Nine lines in columns 9 high: five fit at the entity's spacing, three at the doubled one.
+        assert_eq!(columns(&format!(r"\pxsm2;{lines}"), &[9.0], 1.0, false), 3);
+        assert_eq!(columns(&format!(r"\pxsm2;\pxs*oops;{lines}"), &[9.0], 1.0, false), 3);
+        assert_eq!(columns(&format!(r"\pxsm2;\pxs*;{lines}"), &[9.0], 1.0, false), 2);
+        assert_eq!(columns(&format!(r"\pxsm2;\pxs;{lines}"), &[9.0], 1.0, false), 2);
+    }
+
+    /// With exact spacing under the text height, a tall line that starts a column takes its full
+    /// height: the count after a paragraph of mixed heights stays at the columns the renderer needs.
+    #[test]
+    fn exact_spacing_under_the_text_height_keeps_the_columns_after_a_mixed_paragraph() {
+        let word = |height: f64, n: usize| format!(r"{{\H{height}x;{}}} ", "A".repeat(n));
+        let first: String = [(0.5, 8), (4.0, 1), (0.1, 40), (0.1, 40)].iter().map(|&(h, n)| word(h, n)).collect();
+        let next = word(4.0, 1).repeat(11);
+        // By the renderer's rules the second paragraph reaches the third column.
+        assert!(columns(&format!(r"{first}\P{next}"), &[5.0], 0.25, true) >= 3);
+    }
 
     /// Codes past the renderer's limit change no paragraph, so they take no copy of the tab stops: a
     /// long text of nothing but `\p` codes would otherwise hold one for each.

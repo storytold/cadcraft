@@ -1298,6 +1298,7 @@ menu	Modify	수정
 	Drawing list	도면 목록
 	Scroll tabs left	탭을 왼쪽으로 스크롤
 	Scroll tabs right	탭을 오른쪽으로 스크롤
+	Exit	종료
 
 # Restored and updated translations
 	3 Point	3점
@@ -1309,7 +1310,7 @@ menu	Modify	수정
 	Animation effects	애니메이션 효과
 	Associative	연관
 	Block to create or edit	작성 또는 편집할 블록
-	Bottom	저면
+	Bottom	아래쪽
 	Bottom left	왼쪽 아래
 	Bottom right	오른쪽 아래
 	Boundaries	경계
@@ -1392,7 +1393,7 @@ menu	Modify	수정
 	Tables	표
 	Text color	문자 색상
 	This drawing	이 도면
-	Top	상단
+	Top	위쪽
 	Top left	왼쪽 위
 	Top right	오른쪽 위
 	Underline	밑줄
@@ -1412,7 +1413,7 @@ menu	Modify	수정
 	contains authoring elements. Open in Block Editor?	작성 요소가 포함되어 있습니다. 블록 편집기에서 여시겠습니까?
 
 # Additional UI, dimension style, units, alias, and layout translations
-	<style overrides>	<스타일 재정의>
+	<style overrides>	<스타일 재지정>
 	A dimension style with this name already exists.	이 이름의 치수 스타일이 이미 있습니다.
 	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	지정한 단축키가 CADCraft 기본 단축키보다 우선 적용됩니다. 변경 사항은 즉시 적용되며 다음 실행 시에도 유지됩니다.
 	Above	위
@@ -1518,7 +1519,7 @@ menu	Modify	수정
 	Dim units	치수 단위
 	Dimension Style	치수 스타일
 	Dimension Style Manager	치수 스타일 관리자
-	Dimension Style Overrides	치수 스타일 재정의
+	Dimension Style Overrides	치수 스타일 재지정
 	Discard	버리기
 	Discard Changes	변경 사항 버리기
 	Don't Save	저장 안 함
@@ -1588,7 +1589,7 @@ menu	Modify	수정
 	Landscape	가로
 	Layout Areas	배치 영역
 	Layout Mode	배치 모드
-	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	배치 모드: 사각형을 클릭하여 선택하고, 그립을 클릭한 다음 배치할 위치를 선택하세요. 빈 영역을 두 번 클릭하면 배치가 추가되고, 두 번 클릭하면 열립니다
+	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	배치 모드: 사각형을 클릭하여 선택하고, 그립을 클릭한 다음 배치할 위치를 선택하세요. 빈 영역을 두 차례 클릭하면 배치가 추가되고, 더블 클릭하면 열립니다
 	Layouts	배치
 	Leader arrow	지시선 화살표
 	Leading	선행
@@ -1644,9 +1645,9 @@ menu	Modify	수정
 	Outside	외부
 	Over Ext Line 1	치수보조선 1 위
 	Over Ext Line 2	치수보조선 2 위
-	Override Current Style: {style}	현재 스타일 재정의: {style}
-	Override...	재정의...
-	Overrides the dimension style. Right-click to use the style's value.	치수 스타일을 재정의합니다. 스타일 값을 사용하려면 마우스 오른쪽 버튼을 클릭하세요.
+	Override Current Style: {style}	현재 스타일 재지정: {style}
+	Override...	재지정...
+	Overrides the dimension style. Right-click to use the style's value.	치수 스타일을 재지정합니다. 스타일 값을 사용하려면 마우스 오른쪽 버튼을 클릭하세요.
 	Paper size	용지 크기
 	Parsecs	파섹
 	Paste Table	표 붙여넣기
@@ -1661,12 +1662,12 @@ menu	Modify	수정
 	Prefix and suffix	접두어 및 접미어
 	Press the keys	키를 누르세요
 	Preview of: {style}	미리보기: {style}
-	Preview of: {style} (overrides)	미리보기: {style} (재정의)
+	Preview of: {style} (overrides)	미리보기: {style} (재지정)
 	Primary Units	기본 단위
 	Printer/plotter	프린터/플로터
 	Radians	라디안
 	Raster Images	래스터 이미지
-	Remove Style Overrides	스타일 재정의 제거
+	Remove Style Overrides	스타일 재지정 제거
 	Remove from Working Set	작업 세트에서 제거
 	Rename	이름 바꾸기
 	Repeat last command	마지막 명령 반복
@@ -1688,7 +1689,7 @@ menu	Modify	수정
 	Save changes to {name}?	{name}에 변경 사항을 저장하시겠습니까?
 	Save to current style	현재 스타일에 저장
 	Saving writes {file}	저장 시 {file}에 기록됩니다
-	Scientific	공학용
+	Scientific	과학적
 	Select all	모두 선택
 	Select boundaries to remove	제거할 경계 선택
 	Select objects first	먼저 객체 선택
@@ -1752,7 +1753,7 @@ menu	Modify	수정
 	Upper tolerance	상한 공차
 	Use the style's value	스타일 값 사용
 	Values typed at the command line work too	명령줄에 입력한 값도 작동합니다
-	Variable	가변
+	Variable	변수
 	While a command runs, a quick click is Enter and a longer click opens the shortcut menu.	명령 실행 중 짧게 클릭하면 Enter가 입력되고, 길게 클릭하면 바로가기 메뉴가 열립니다.
 	While a command runs:	명령 실행 중:
 	Who Has	사용자 확인
@@ -1770,12 +1771,12 @@ menu	Modify	수정
 	built-in	내장
 	locked	잠김
 	milliseconds	밀리초
-	overrides built-in	내장 단축키 재정의
+	overrides built-in	내장 별칭 재지정
 	{alias} is already defined; select it and use Edit.	{alias}은(는) 이미 정의되어 있습니다. 선택 후 편집을 사용하세요.
 	{command} is an unknown command.	{command}은(는) 알 수 없는 명령입니다.
 	{count} differences	{count}개 차이점
 	{n} in the working set	작업 세트에 {n}개
-	{n} layouts selected: a change applies to all of them	{n}개 배치가 선택됨: 변경 사항이 모두 적용됩니다
+	{n} layouts selected: a change applies to all of them	{n}개 배치가 선택됨: 변경 시 선택된 모든 배치에 적용됩니다
 	{n} more warnings; see the command line.	경고 {n}개 더 있음. 명령줄을 확인하세요.
 	{property}: that value can't be used here.	{property}: 이 값은 여기에서 사용할 수 없습니다.
 	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0은 문자를 배치할 때마다 높이를 묻고, 그 외의 값은 스타일의 모든 문자에 고정 높이가 사용됩니다.
@@ -1784,7 +1785,7 @@ menu	Modify	수정
 	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	이 컴퓨터에서 ArtCraft Launcher › 설정 › AI 에이전트를 사용할 수 있게 되면 AI 앱이 열린 CADCraft 창에 연결됩니다. 그전까지는 창 없이 CADCraft와 연동됩니다.
 	AI apps work with the desktop app; the web version has no connection for them.	AI 앱은 데스크톱 앱에서 작동하며, 웹 버전에서는 연결할 수 없습니다.
 	Add line family	선 패밀리 추가
-	Backwards	거꾸로
+	Backwards	좌우 반전
 	Base point	기준점
 	Become blocks	블록으로 변환
 	Become ordinary objects	일반 객체로 변환
@@ -1864,7 +1865,7 @@ menu	Modify	수정
 	The style {style} has been modified. Do you want to save your changes?	{style} 스타일이 수정되었습니다. 변경 사항을 저장하시겠습니까?
 	The width factor must be above 0 and at most 100.	폭 비율은 0보다 크고 100 이하여야 합니다.
 	Thicken	두께 주기
-	Upside down	거꾸로 뒤집기
+	Upside down	상하 반전
 	Use Big Font	큰 글꼴 사용
 	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	대시 사이에 공백을 사용하세요: 양수는 선 그리기, 음수는 건너뛰기, 0은 점을 표시합니다.
 	Vertical text isn't available yet.	수직 문자는 아직 사용할 수 없습니다.

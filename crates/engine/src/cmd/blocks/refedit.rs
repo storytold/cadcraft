@@ -1276,18 +1276,10 @@ fn same_definition(h: &Block, s: &Block, prefix: &str, uses: &mut Vec<(Sym, Stri
         })
 }
 
-/// Whether linetype `name` is defined by both the host and `src` with different dash patterns (a
-/// built-in name, an empty one and one only either defines are not).
-fn linetype_differs(host: &Drawing, src: &Drawing, name: &str) -> bool {
-    let builtin = ["ByLayer", "ByBlock", "Continuous"].iter().any(|n| n.eq_ignore_ascii_case(name));
-    !builtin && matches!((host.linetype(name), src.linetype(name)), (Some(h), Some(s)) if h.pattern != s.pattern)
-}
-
 /// Copy host symbol `name` of kind `sym` into `src` when `src` lacks it, queueing what it uses.
 /// Refused when `src` defines a block `name` differently from the host: the objects written would
-/// show the file's block, not the one they showed in the host. The same goes for a linetype a
-/// copied dimension style names (a style bound with XBIND names one of this drawing's by a name
-/// of its own).
+/// show the file's block, not the one they showed in the host. A linetype name `src` already
+/// defines keeps `src`'s dashes.
 fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name: &str, wanted: &mut Vec<(Sym, String)>) -> Result<()> {
     let name = name.to_string();
     {
@@ -1331,16 +1323,6 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                         if load::has_prefix(l, prefix) {
                             l.drain(..prefix.len());
                         } else {
-                            // The `Linetype` branch keeps a record the file has under that name:
-                            // the style would be drawn with the file's linetype, not this one's.
-                            if linetype_differs(host, src, l) {
-                                return Err(bad(
-                                    "refclose",
-                                    format!(
-                                        "dimension style \"{name}\" uses linetype \"{l}\" of this drawing, and the xref's drawing defines a different linetype of that name; rename it here (RENAME) or use REFCLOSE Discard"
-                                    ),
-                                ));
-                            }
                             wanted.push((Sym::Linetype, l.clone()));
                         }
                     }

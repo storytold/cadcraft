@@ -1,7 +1,6 @@
 //! Check multiline ATTRIB values, embedded geometry and legacy placement independently.
 //! Unchanged MTEXT rendering does not excuse corrupted attribute values or fallback TEXT
-//! justification (#2255). Full field preservation remains in `extended::multiline_attributes`;
-//! the legacy-placement test must reach its geometry assertion even while that check fails.
+//! justification (#2255). Full field preservation remains in `extended::multiline_attributes`.
 //! ODA's DWG specification §20.4.4 maps the R2018+ embedded object to DXF group 101.
 
 use super::super::cases::blocks;
@@ -134,7 +133,6 @@ fn saved_text_checks_reject_corruption_hidden_by_rendering() {
 }
 
 #[test]
-#[ignore = "Confirmed DXF placement loss (#2255): R2018 save changes subsequent legacy ATTRIB placement; existing reader fix #1942"]
 fn legacy_placement_is_independent_of_an_intermediate_modern_save() {
     for case in blocks::multiline_attributes() {
         for version in [Version::R2000, Version::R2004] {

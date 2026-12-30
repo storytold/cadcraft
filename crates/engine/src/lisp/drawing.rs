@@ -1322,8 +1322,9 @@ fn same_pattern_lines(listed: &[Tag], own: &[Tag]) -> bool {
 
 /// The groups of a MULTILEADER list with one of `wanted` (level, code), in order. A code means
 /// different things at each level of the record: 0 the entity, 1 `CONTEXT_DATA{`, 2 `LEADER{`,
-/// 3 `LEADER_LINE{`. None when a block is opened again while open, or is still open at the end:
-/// the levels of the groups after it can't be told.
+/// 3 `LEADER_LINE{`. None when a block is opened again while open, is closed without being open, or
+/// is still open at the end, and when the context has a 302 that opens no leader: the levels of the
+/// groups after it can't be told.
 fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Option<Vec<(u8, i32, String)>>, LispError> {
     let mut level = 0;
     let mut found = Vec::new();
@@ -1336,6 +1337,8 @@ fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Option<Vec<(u8, 
             (1.., 300) if value.trim_start().starts_with("CONTEXT_DATA") => return Ok(None),
             (2.., 302) if value.trim_start().starts_with("LEADER") => return Ok(None),
             (3, 304) if value.trim_start().starts_with("LEADER_LINE") => return Ok(None),
+            (0, 301 | 303 | 305) => return Ok(None),
+            (1, 302 | 303 | 305) | (2, 305) => return Ok(None),
             (3, 305) => 2,
             (2, 303) => 1,
             (1, 301) => 0,
@@ -1353,8 +1356,9 @@ fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Option<Vec<(u8, 
 /// Where the value read equals what the object's own `entget` list reads as, and the groups it
 /// is read from are the same in both lists, the caller changed nothing and the object's value
 /// stays. False when the change can't be made and is refused rather than dropped: `list` gives a
-/// style or block handle (340, 341, 343, 344) that `entget` did not, asks for block content
-/// without naming a block, or leaves one of its blocks unclosed.
+/// style or block handle (340, 341, 343, 344) or a block attribute's value (302) that `entget` did
+/// not, asks for block content without naming a block, or has a block of groups without its start
+/// or its end.
 fn keep_unlisted_mleader(
     ctx: &Ctx<'_>,
     list: &Value,
@@ -1368,11 +1372,11 @@ fn keep_unlisted_mleader(
     let mut items = vec![Value::cons(Value::Int(0), Value::str(&kind))];
     items.extend(groups_to_list(&tags));
     let own = Value::list(items);
-    const HANDLES: [(u8, i32); 5] = [(0, 340), (1, 340), (1, 341), (0, 343), (0, 344)];
-    let (Some(given), Some(listed)) = (mleader_groups(&own, &HANDLES)?, mleader_groups(list, &HANDLES)?) else {
+    const NOT_TAKEN: [(u8, i32); 6] = [(0, 340), (1, 340), (1, 341), (0, 343), (0, 344), (0, 302)];
+    let (Some(given), Some(listed)) = (mleader_groups(&own, &NOT_TAKEN)?, mleader_groups(list, &NOT_TAKEN)?) else {
         return Ok(false);
     };
-    if listed.iter().any(|h| !given.contains(h)) {
+    if listed.iter().any(|g| !given.contains(g)) {
         return Ok(false);
     }
     let (_, _, cadcraft_doc::EntityKind::MLeader(base), _) = entity_from_list(ctx, &own)? else { return Ok(false) };
