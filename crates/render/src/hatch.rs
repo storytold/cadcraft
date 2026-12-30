@@ -275,12 +275,18 @@ pub fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
 pub fn styled_loops_with_budget(h: &Hatch, tol: f64, keep_spent: bool) -> (Vec<(usize, Vec<Vec2>)>, bool, bool) {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
-    let roled = sample_loops(h, |p| Some(p.tessellate_within(tol, &mut budget))).unwrap_or_default();
-    if budget == 0 && !keep_spent {
+    let mut spent = false;
+    let roled = sample_loops(h, |p| {
+        let (pts, refused) = p.tessellate_within_noted(tol, &mut budget);
+        spent |= refused;
+        Some(pts)
+    })
+    .unwrap_or_default();
+    if spent && !keep_spent {
         return (Vec::new(), false, true);
     }
     let (loops, styled) = apply_style(h, roled);
-    (loops, styled, budget == 0)
+    (loops, styled, spent)
 }
 
 /// Apply the same deduplication and island-style rules as [`styled_loops`] for area measurement.
@@ -1411,5 +1417,59 @@ mod dedup_budget_tests {
         let mut loops = vec![a, b, tri.clone(), tri];
         dedup_polygons(&mut loops);
         assert_eq!(loops.len(), 3);
+    }
+
+    fn test_hatch(loops: Vec<cadcraft_doc::HatchLoop>) -> Hatch {
+        Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            loops,
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 1,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: Vec::new(),
+            pixel_size: None,
+        }
+    }
+
+    #[test]
+    fn preserving_arcs_dedups_unit_circle_across_arc_segmentations() {
+        let two_halves = vec![PolyVertex::with_bulge(Vec2::new(1.0, 0.0), 1.0), PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), 1.0)];
+        let step = std::f64::consts::TAU / 36.0;
+        let bulge = (step / 4.0).tan();
+        let thirty_six: Vec<PolyVertex> = (0..36)
+            .map(|i| {
+                let a = step * i as f64;
+                PolyVertex::with_bulge(Vec2::new(a.cos(), a.sin()), bulge)
+            })
+            .collect();
+        let h = test_hatch(vec![
+            cadcraft_doc::HatchLoop { vertices: two_halves, outer: true, boundary_flags: None, sources: Vec::new() },
+            cadcraft_doc::HatchLoop { vertices: thirty_six, outer: true, boundary_flags: None, sources: Vec::new() },
+        ]);
+        assert_eq!(styled_loops(&h, 1e-3).0.len(), 1, "drawing deduplicates the two circles");
+        assert_eq!(styled_loops_preserving_arcs(&h, 1e-3).unwrap().0.len(), 1, "preserving_arcs must also deduplicate the two circles");
+    }
+
+    #[test]
+    fn exact_budget_fit_without_refusal_is_not_reported_spent() {
+        // 2,000,000 straight segments consume 2 points each = exactly MAX_TESSELLATED_POINTS (4,000,000),
+        // without refusing a single segment.
+        let n = cadcraft_geom::MAX_TESSELLATED_POINTS / 2;
+        let mut vertices = Vec::with_capacity(n);
+        for i in 0..n - 1 {
+            vertices.push(PolyVertex::new(Vec2::new(i as f64, 0.0)));
+        }
+        vertices.push(PolyVertex::new(Vec2::new(0.0, 1.0)));
+        let h = test_hatch(vec![cadcraft_doc::HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }]);
+        let (loops, styled, spent) = styled_loops_with_budget(&h, 1e-3, false);
+        assert!(!spent, "exact fit without refusing a segment must not report spent");
+        assert!(styled);
+        assert_eq!(loops.len(), 1);
     }
 }

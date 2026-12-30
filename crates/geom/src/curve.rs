@@ -531,16 +531,28 @@ impl Polyline {
     /// output stays proportional to the input vertices. Each arc can sample thousands of points,
     /// so a compact polyline could otherwise expand into gigabytes (CWE-400).
     pub fn tessellate_within(&self, tol: f64, budget: &mut usize) -> Vec<Vec2> {
-        self.tessellate_segments(|s, pts| {
-            if *budget > 0 {
-                s.tessellate(tol, pts);
-                *budget = budget.saturating_sub(pts.len());
-            } else {
-                pts.extend([s.start(), s.end()]);
-            }
-            Some(())
-        })
-        .unwrap_or_default()
+        self.tessellate_within_noted(tol, budget).0
+    }
+
+    /// [`Self::tessellate_within`], also reporting whether any curved segment fell back to a chord
+    /// because `budget` was already zero before it was sampled.
+    pub fn tessellate_within_noted(&self, tol: f64, budget: &mut usize) -> (Vec<Vec2>, bool) {
+        let mut spent = false;
+        let pts = self
+            .tessellate_segments(|s, pts| {
+                if *budget > 0 {
+                    s.tessellate(tol, pts);
+                    *budget = budget.saturating_sub(pts.len());
+                } else {
+                    if matches!(s, Segment::Arc { .. }) {
+                        spent = true;
+                    }
+                    pts.extend([s.start(), s.end()]);
+                }
+                Some(())
+            })
+            .unwrap_or_default();
+        (pts, spent)
     }
 
     /// Sample each arc below its own rise so shallow arcs still contribute to nesting.
@@ -555,16 +567,20 @@ impl Polyline {
             if *budget == 0 {
                 return None;
             }
-            let tolerance = tol.min(arc.radius * (arc.sweep() * 0.25).sin().powi(2) * 0.25);
-            s.tessellate(tolerance, pts);
+            s.tessellate(tol, pts);
             if pts.len() == 2 {
-                // The sampler's relative tolerance floor can still flatten a very shallow arc.
-                pts.insert(1, s.at(0.5));
+                pts.clear();
+                let tolerance = tol.min(arc.radius * (arc.sweep() * 0.25).sin().powi(2) * 0.25);
+                s.tessellate(tolerance, pts);
+                if pts.len() == 2 {
+                    // The sampler's relative tolerance floor can still flatten a very shallow arc.
+                    pts.insert(1, s.at(0.5));
+                }
             }
             let a = pts[0];
             let chord = pts[pts.len() - 1] - a;
             let rise = (pts[pts.len() / 2] - a).cross(chord);
-            if rise == 0.0 || !rise.is_finite() {
+            if !rise.is_finite() {
                 return None;
             }
             *budget = budget.saturating_sub(pts.len());
