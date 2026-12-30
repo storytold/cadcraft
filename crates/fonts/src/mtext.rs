@@ -228,7 +228,9 @@ fn font_switch(a: &str, base: &TextFont) -> Option<TextFont> {
         }
     }
     // Autodesk's "About Substitute Fonts": the style's font replaces a missing one before FONTALT.
-    Some(if crate::ttf::available(name) { TextFont::resolve(name) } else { base.clone() })
+    // `\Ftxt,hztxt;` names an SHX font and its big font.
+    let (main, big) = if crate::ttf::available(name) { (name, "") } else { name.split_once(',').unwrap_or((name, "")) };
+    Some(if crate::ttf::available(main) { TextFont::resolve_style(main, big, false) } else { base.clone() })
 }
 
 /// Parse MTEXT contents into words, spaces and paragraph breaks with their formats.
