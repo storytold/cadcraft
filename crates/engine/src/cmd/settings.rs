@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, point_param, str_param};
+use super::{CommandSpec, always, bad, has_doc, point_param, str_param};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -62,7 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo()
             .transparent(),
-        CommandSpec::new("lwdisplay", "Show/Hide Lineweight", run_lwdisplay).params("{on?: bool}").enabled(always).transparent(),
+        CommandSpec::new("lwdisplay", "Show/Hide Lineweight", run_lwdisplay).params("{on?: bool}").enabled(has_doc).transparent(),
         CommandSpec::new("isodraft", "Isometric Drafting", iso::run_isodraft)
             .params("{on?: bool, plane?: \"left\"|\"top\"|\"right\"|\"orthographic\"} (neither: toggle)")
             .enabled(always)

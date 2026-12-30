@@ -41,3 +41,41 @@ fn lineweight_display_leaves_a_running_command_and_old_profiles_alone() {
     assert_eq!(shown(&mut s), json!(1));
     assert_eq!(s.doc().unwrap().model.len(), 2, "the toggle must not end the LINE command");
 }
+
+#[test]
+fn a_padded_name_in_an_old_profile_is_ignored_too() {
+    let mut s = Session::new();
+    cadcraft_engine::cmd::options::restore(&mut s, &json!({" lwdisplay ": 1}));
+    assert_eq!(shown(&mut s), json!(0));
+    assert!(!s.state().unwrap().is_dirty());
+}
+
+#[test]
+fn lineweight_display_is_unavailable_with_no_drawing() {
+    let s = Session::empty();
+    let spec = cadcraft_engine::cmd::find_command("lwdisplay").unwrap();
+    assert!((spec.enabled)(&s).is_err());
+}
+
+/// Loading does not repair constraints, so a display toggle must not solve them either.
+#[test]
+fn lineweight_display_moves_no_geometry_under_unsatisfied_constraints() {
+    let mut flat = Session::new();
+    flat.script("LINE 0,0 10,0\n\n").unwrap();
+    let line = flat.doc().unwrap().model.iter().next().unwrap().handle;
+    flat.execute("gchorizontal", &json!({"h1": line.hex()})).unwrap();
+    let mut sloped = Session::new();
+    sloped.script("LINE 0,0 10,3\n\n").unwrap();
+    let mut d = sloped.doc().unwrap().clone();
+    d.constraints = flat.doc().unwrap().constraints.clone();
+    assert!(!d.constraints.is_empty());
+    let model = d.model.clone();
+    let mut s = Session::empty();
+    s.open_drawing(d, "loaded", None);
+    s.execute("lwdisplay", &json!({})).unwrap();
+    assert!(s.doc().unwrap().model == model, "the command moved geometry");
+    s.execute("setvar", &json!({"name": "LWDISPLAY", "value": 0})).unwrap();
+    assert!(s.doc().unwrap().model == model, "SETVAR moved geometry");
+    s.cmdline("LWDISPLAY").unwrap();
+    assert!(s.doc().unwrap().model == model, "the typed command moved geometry");
+}

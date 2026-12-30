@@ -149,7 +149,7 @@ pub fn restore(s: &mut Session, saved: &Value) {
     let Some(obj) = saved.as_object() else { return };
     for (name, v) in obj.iter().take(MAX_ENTRIES) {
         // Profiles saved by older versions hold LWDISPLAY, which is now the drawing's own.
-        if is_profile_var(name) && !name.eq_ignore_ascii_case("LWDISPLAY") {
+        if is_profile_var(name) && !name.trim().eq_ignore_ascii_case("LWDISPLAY") {
             let before = s.settings.clone();
             if crate::sysvars::set(s, name, v).is_err() {
                 s.settings = before;

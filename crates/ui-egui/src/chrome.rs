@@ -558,19 +558,29 @@ fn draw_status_toggles(
     let mut toggle_cmd = None;
     for &(icon, on, cmd, tip) in toggles {
         let br = Rect::from_min_size(pos2(rx, rect.center().y - size / 2.0), vec2(size, size));
-        let resp = ui.interact(br, ui.scope_id().with(("tg", tip)), Sense::click());
+        // LWDISPLAY is saved in the drawing: with none open there is nothing to toggle.
+        let enabled = cmd != "lwdisplay" || app.session.state().is_ok();
+        let id = ui.scope_id().with(("tg", tip));
+        let resp = if enabled {
+            ui.interact(br, id, Sense::click())
+        } else {
+            // A child of just this button, so nothing else in the bar is disabled or covered.
+            let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(br));
+            cell.disable();
+            cell.interact(br, id, Sense::click())
+        };
         if on {
             painter.rect_filled(br, 3.0, t.toggle_on.gamma_multiply(0.35));
-        } else if resp.hovered() {
+        } else if enabled && resp.hovered() {
             painter.rect_filled(br, 3.0, t.control_hover.gamma_multiply(0.5));
         }
-        icons::paint(painter, br.shrink(2.5), icon, false);
+        icons::paint(painter, br.shrink(2.5), icon, !enabled);
         if on {
             // Re-tint the icon blue-ish by an underline.
             painter.hline(br.x_range().shrink(4.0), br.bottom() - 1.0, Stroke::new(1.5, t.toggle_on));
         }
         icons::describe_control(ui, &resp, tip, Some(on), false);
-        if resp.on_hover_text(crate::i18n::t(tip)).clicked() {
+        if resp.on_hover_text(crate::i18n::t(tip)).on_disabled_hover_text(crate::i18n::t(tip)).clicked() {
             toggle_cmd = Some(cmd);
         }
         rx += size + 4.0;
