@@ -242,7 +242,6 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
         let l = l.to_ascii_lowercase();
         bound_layers.contains_key(&l) && !renamed_layers.contains_key(&l)
     });
-    let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|st| st.layers.iter_mut())) {
         if let Some(n) = get(Sym::Linetype, &l.linetype) {
             l.linetype = n;
@@ -290,6 +289,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
         b.xref_status = XrefStatus::NotLoaded;
     }
     roomtag::check_transferred_blocks(d, "-xref", &bound_blocks)?;
+    // After clearing `xref_path` so the bound block itself passes the attached-xref filter.
+    let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
     notes.extend(crate::cmd::hatch::recheck_traced(d, &merged_layers));
     notes.extend(kept_own);
     Ok(notes)

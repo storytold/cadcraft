@@ -1409,3 +1409,55 @@ fn a_host_layer_change_leaves_the_hatches_of_the_xref_alone() {
         }
     }
 }
+
+/// A hatch drawn while editing an xref in place in a viewport that freezes one of its layers keeps
+/// the xref's qualified layer name. Binding the xref updates that record so moving the inner block
+/// inside the bound definition still traces the outer boundary, while another attached xref stays
+/// untouched.
+#[test]
+fn xref_bind_updates_a_hatch_drawn_while_the_xref_was_edited_in_place() {
+    hooks();
+    let dir = folder("bind-after-refedit-hatch");
+    let mut x = Session::new();
+    let outer = hx(x.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let inner = hx(x.execute("rectang", &json!({ "p1": [5, 5], "p2": [15, 15] })).unwrap());
+    x.execute("layer.new", &json!({ "name": "Hidden" })).unwrap();
+    x.execute("properties.set", &json!({ "handles": [inner], "layer": "Hidden" })).unwrap();
+    x.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [outer, inner] })).unwrap();
+    let file = dir.join("x.dxf");
+    save(x.doc().unwrap(), &file);
+
+    let (mut s, insert) = host_with(&dir, "x.dxf", "xr");
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    let view = r["viewports"].get(0).unwrap_or(&r["handle"]).clone();
+    s.execute("vplayer", &json!({ "handles": [view], "freeze": ["xr|Hidden"] })).unwrap();
+    s.execute("mspace", &json!({ "handle": view })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("hatch", &json!({ "points": [[110, 10]], "pattern": "ANSI31" })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+
+    // Another attached xref whose own file has a hatch naming "Hidden" stays untouched by Bind.
+    let other_dir = folder("bind-after-refedit-other");
+    let other_file = file_with_a_hidden_layer(&other_dir, false);
+    s.execute("xattach", &json!({ "path": other_file.to_string_lossy(), "name": "other", "at": [200, 0] })).unwrap();
+
+    s.execute("-xref", &json!({ "option": "bind", "names": "xr", "insert": false })).unwrap();
+    assert_eq!(traced_without(&s.doc().unwrap().block("xr").unwrap().entities), (true, vec!["xr$0$Hidden".to_string()]));
+    assert_eq!(traced_without(&s.doc().unwrap().block("other").unwrap().entities), (true, vec!["Hidden".to_string()]));
+
+    s.execute("bedit", &json!({ "name": "xr" })).unwrap();
+    let inner_ref = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle.hex();
+    s.execute("move", &json!({ "handles": [inner_ref], "from": [0, 0], "to": [100, 0] })).unwrap();
+    let hatch = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None })
+        .expect("hatch in bound block");
+    let bounds = cadcraft_engine::geom::Bounds2::from_points(hatch.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+    assert!(hatch.associative && hatch.loops.iter().all(|l| !l.sources.is_empty()), "hatch should stay linked");
+    assert_eq!((bounds.min.x.round(), bounds.width().round()), (100.0, 20.0), "hatch should keep the 20x20 outer fill");
+}
