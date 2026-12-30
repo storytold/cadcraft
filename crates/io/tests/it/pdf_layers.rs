@@ -605,6 +605,25 @@ fn a_layouts_origin_plots_at_the_printable_corner() {
     assert!(mm.dist(Vec2::new(20.0, 7.0)) < 0.01, "{mm:?}");
 }
 
+/// The `margins` of a plot bound every layout it lists, not only the current one.
+#[test]
+fn plot_margins_place_the_origin_of_every_listed_layout() {
+    let mut d = Drawing::new_metric();
+    for name in ["Layout1", "Layout2"] {
+        add_line(&mut d, &Space::Paper(name.into()), "0", (0.0, 0.0), (50.0, 0.0));
+    }
+    let o = raw(json!({"layouts": ["Layout1", "Layout2"], "margins": [20, 7, 5, 5]}));
+    for current in [Space::Model, Space::Paper("Layout1".into())] {
+        let doc = read(&plot(&d, &current, &o).unwrap());
+        assert_eq!(doc.pages.len(), 2);
+        for page in &doc.pages {
+            let mark = pdf_read::drawn(&page.content).into_iter().find(|op| op.op == "m").unwrap().nums;
+            let mm = Vec2::new(mark[0], mark[1]) * (25.4 / 72.0);
+            assert!(mm.dist(Vec2::new(20.0, 7.0)) < 0.01, "{current:?}: {mm:?}");
+        }
+    }
+}
+
 #[test]
 fn layout_offsets_follow_the_device_axes_in_the_finished_pdf() {
     let space = Space::Paper("Layout1".into());

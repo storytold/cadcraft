@@ -127,7 +127,7 @@ pub struct PdfOptions {
     /// always geometry.
     pub text_as_geometry: bool,
     /// Margins (left, bottom, right, top; mm) of the plot device's paper, bounding the printable
-    /// area of a model-space plot. `None` keeps the page setup's (none for model space).
+    /// area of each sheet. `None` keeps the page setup's (none for model space).
     pub margins: Option<[f64; 4]>,
     /// Entity hyperlinks read from a drawing file (`PE_URL` extended data) become link
     /// annotations too, after [`PdfOptions::links`]. Default on.
@@ -396,8 +396,8 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
     if let Some(t) = &o.plot_style_table {
         page.plot_style_table = t.clone();
     }
-    // The plot device's margins bound a model-space plot (a layout's come with its page setup).
-    if let (Space::Model, Some(m)) = (space, o.margins) {
+    // The plot's own margins, else a layout keeps those of its page setup.
+    if let Some(m) = o.margins {
         page.margins_mm = m;
     }
     // A model-space plot takes its units from the paper it was given; a layout keeps its page setup's.
