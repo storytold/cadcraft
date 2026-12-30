@@ -44,8 +44,14 @@ pub struct SvgOptions {
     /// and `height` in millimetres, no margin around the drawing, only the layers that plot.
     /// `None` writes a picture for the screen, 1600 px wide with a margin.
     pub true_size: Option<f64>,
+}
+
+/// [`SvgOptions`] and how the objects are grouped, for [`crate::write_framed_noted_with_layers`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgLayerOptions {
+    pub svg: SvgOptions,
     /// Write each layer's objects in one named group, for programs that give a layer its own
-    /// operation. Needs [`Self::true_size`].
+    /// operation. Needs [`SvgOptions::true_size`].
     pub layer_groups: bool,
 }
 
@@ -109,7 +115,7 @@ pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transp
 
 /// The export at its true size, `mm` millimetres per drawing unit ([`SvgOptions::true_size`]), or
 /// an error when the picture has no size or one that numbers can't hold.
-pub(super) fn render_true_size(d: &Drawing, space: &Space, window: Option<Bounds2>, options: SvgOptions, mm: f64) -> crate::Result<Output> {
+pub(super) fn render_true_size(d: &Drawing, space: &Space, window: Option<Bounds2>, options: SvgLayerOptions, mm: f64) -> crate::Result<Output> {
     /// 1000 km: no part is as large, and the numbers still hold a hundredth of a millimetre.
     const MAX_MM: f64 = 1e9;
     let window = window.filter(|w| !w.is_empty());
@@ -139,7 +145,7 @@ pub(super) fn render_true_size(d: &Drawing, space: &Space, window: Option<Bounds
         ));
     }
     let layers = options.layer_groups.then_some(d.layers.as_slice());
-    Ok(render_list(&list, Some(area), None, options.background, None, Some(mm), layers))
+    Ok(render_list(&list, Some(area), None, options.svg.background, None, Some(mm), layers))
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
@@ -205,7 +211,8 @@ pub(crate) fn export_plot_list(
 }
 
 /// The primitives of `list` with those of one layer together ([`cadcraft_render::DisplayList::prim_layers`]),
-/// the layers in the order they are first drawn. A layer that isn't in the table counts as 0.
+/// the layers in the order of their first primitive ([`render_list`] puts them in the order of the
+/// first that writes an element). A layer that isn't in the table counts as 0.
 fn by_layer<'a>(list: &cadcraft_render::DisplayList, layers: &'a [cadcraft_doc::Layer]) -> Vec<(&'a str, Vec<usize>)> {
     let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
     let mut places = std::collections::HashMap::new();
@@ -308,13 +315,14 @@ fn render_list(
     let mut pictures = Pictures::default();
     // Without layer groups: everything as one run, in drawing order.
     let groups = layers.map_or_else(|| vec![("0", (0..list.prims.len()).collect())], |layers| by_layer(list, layers));
-    let mut written = 0;
-    // The primitives that wrote an element, in the order of the file.
-    let mut drawn = Vec::new();
+    // With layer groups: for each layer that wrote an element, its name, the primitives that wrote
+    // one and the elements, to be put in the order of the first element written.
+    let mut layered = Vec::new();
     for (name, prims) in &groups {
         // A layer's elements are written apart first: one with none, such as a construction line
         // that misses the picture, gets no group.
         let page = layers.is_some().then(|| std::mem::replace(&mut writer, SvgWriter::fragment()));
+        let mut drawn = Vec::new();
         for (i, p) in prims.iter().filter_map(|i| Some((*i, list.prims.get(*i)?))) {
             let before = writer.len();
             let c = p.display_rgb(white).hex();
@@ -417,13 +425,21 @@ fn render_list(
         if let Some(page) = page {
             let elements = std::mem::replace(&mut writer, page);
             if !elements.is_empty() {
-                written += 1;
-                let tag = writer.tag("g").attr("id", format!("layer-{written}"));
-                tag.attr("inkscape:groupmode", "layer").attr("inkscape:label", *name).open();
-                writer.raw(elements.as_str());
-                writer.close();
+                layered.push((*name, drawn, elements));
             }
         }
+    }
+    // The groups in the order in which their layers first write an element, so that a layer whose
+    // first primitive writes nothing (a construction line off the picture) doesn't go first. A
+    // group's primitives are in drawing order, so the first of them is the layer's first.
+    layered.sort_by_key(|(_, drawn, _)| drawn.first().copied());
+    let mut drawn = Vec::new();
+    for (number, (name, prims, elements)) in layered.into_iter().enumerate() {
+        let tag = writer.tag("g").attr("id", format!("layer-{}", number + 1));
+        tag.attr("inkscape:groupmode", "layer").attr("inkscape:label", name).open();
+        writer.raw(elements.as_str());
+        writer.close();
+        drawn.extend(prims);
     }
     let has_geometry = geometry_bytes > 0;
     if clipped {
@@ -548,7 +564,15 @@ mod tests {
     }
 
     fn true_size(d: &Drawing, mm: f64) -> String {
-        render_true_size(d, &Space::Model, None, SvgOptions { background: SvgBackground::Transparent, ..SvgOptions::default() }, mm).unwrap().svg
+        render_true_size(
+            d,
+            &Space::Model,
+            None,
+            SvgLayerOptions { svg: SvgOptions { background: SvgBackground::Transparent, true_size: None }, ..SvgLayerOptions::default() },
+            mm,
+        )
+        .unwrap()
+        .svg
     }
 
     /// The numbers of the root's `width`, `height` (millimetres) and `viewBox` size.
@@ -581,7 +605,7 @@ mod tests {
 
     #[test]
     fn a_drawing_without_a_true_size_is_refused() {
-        let refused = |d: &Drawing, mm: f64| render_true_size(d, &Space::Model, None, SvgOptions::default(), mm).is_err();
+        let refused = |d: &Drawing, mm: f64| render_true_size(d, &Space::Model, None, SvgLayerOptions::default(), mm).is_err();
         assert!(refused(&Drawing::new_metric(), 1.0), "empty");
         assert!(refused(&drawing(), 3e19), "ten parsecs");
         let line = |y: f64, x: f64| {
@@ -602,7 +626,7 @@ mod tests {
             d.linetypes.push(cadcraft_doc::Linetype::simple("PERFORATED", "", &[2.0, -1.0]));
             let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(x, 0.0, 0.0) });
             d.add(&Space::Model, Common { linetype: "PERFORATED".into(), ..Common::default() }, line).unwrap();
-            render_true_size(&d, &Space::Model, None, SvgOptions::default(), 1.0)
+            render_true_size(&d, &Space::Model, None, SvgLayerOptions::default(), 1.0)
         };
         assert!(export(100.0).is_ok());
         assert!(export(3e7).is_err());
@@ -707,7 +731,7 @@ mod tests {
         let guide = cadcraft_doc::RayLine { base: Vec3::new(0.0, 1000.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) };
         d.add(&Space::Model, on("Guides"), EntityKind::XLine(guide)).unwrap();
         let export = |layer_groups| {
-            let o = SvgOptions { background: SvgBackground::Transparent, layer_groups, ..SvgOptions::default() };
+            let o = SvgLayerOptions { svg: SvgOptions { background: SvgBackground::Transparent, true_size: None }, layer_groups };
             render_true_size(&d, &Space::Model, None, o, 1.0).unwrap().svg
         };
         let svg = export(true);
@@ -737,7 +761,7 @@ mod tests {
                 let layer = if *layer == "outside" { "Cut" } else { layer };
                 d.add(&Space::Model, Common { layer: layer.into(), ..Common::default() }, kind).unwrap();
             }
-            let o = SvgOptions { layer_groups: true, ..SvgOptions::default() };
+            let o = SvgLayerOptions { layer_groups: true, ..SvgLayerOptions::default() };
             render_true_size(&d, &Space::Model, None, o, 1.0).unwrap().covers_moved
         };
         assert!(moved(&["Cut", "Fill", "Cut"]), "over a line that crossed it");
@@ -745,5 +769,25 @@ mod tests {
         assert!(!moved(&["Cut", "Fill"]));
         assert!(!moved(&["Cut", "Fold", "Cut"]), "lines cover nothing");
         assert!(!moved(&["Cut", "Fill", "outside"]), "a line outside the picture is not written");
+        assert!(!moved(&["outside", "Fill", "Cut"]), "the layer of a line not written does not go first");
+    }
+
+    /// The groups follow the first object written for each layer, not the first one drawn.
+    #[test]
+    fn layer_groups_start_with_the_first_object_written() {
+        let mut d = Drawing::new_metric();
+        for name in ["Cut", "Fill"] {
+            d.layers.push(cadcraft_doc::Layer::new(name));
+        }
+        let on = |layer: &str| Common { layer: layer.into(), ..Common::default() };
+        let outside = cadcraft_doc::RayLine { base: Vec3::new(0.0, 1000.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) };
+        d.add(&Space::Model, on("Cut"), EntityKind::XLine(outside)).unwrap();
+        let corners = [Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, 0.0), Vec3::new(10.0, 10.0, 0.0)];
+        d.add(&Space::Model, on("Fill"), EntityKind::Solid(cadcraft_doc::Solid { corners })).unwrap();
+        d.add(&Space::Model, on("Cut"), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(20.0, 20.0, 0.0) })).unwrap();
+        let o = SvgLayerOptions { layer_groups: true, ..SvgLayerOptions::default() };
+        let svg = render_true_size(&d, &Space::Model, None, o, 1.0).unwrap().svg;
+        let at = |label: &str| svg.find(&format!("inkscape:label=\"{label}\"")).unwrap_or_else(|| panic!("{label} in {svg}"));
+        assert!(at("Fill") < at("Cut"), "{svg}");
     }
 }

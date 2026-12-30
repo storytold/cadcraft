@@ -19,7 +19,7 @@ use cadcraft_render::paper::{self, Sheet};
 use cadcraft_render::raster::{RasterOptions, View};
 use serde_json::{Value, json};
 
-use super::file::{ImageBackground, ImageOptions};
+use super::file::{ImageBackground, ImageOptions, LayeredImageOptions};
 use super::file::{base64_decode, base64_encode, io};
 use super::{CommandSpec, bad, point_value, str_param};
 
@@ -166,13 +166,16 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if drawing_format && let Some(name) = state.edited_key() {
         crate::blockedit::copies::for_export(&mut d, name);
     }
-    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(&d)) } else { None }, layer_groups };
+    let image = LayeredImageOptions {
+        image: ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(&d)) } else { None } },
+        layer_groups,
+    };
     let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
         (w(&d, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, &d, &file, image).map_err(|e| bad("export", e))?
+        super::file::write_noted_layered(hooks, &d, &file, image).map_err(|e| bad("export", e))?
     };
     if true_size && d.header.i64("INSUNITS", 0) == 0 {
         notes.push("The drawing has no insertion unit, so one drawing unit was written as 1 mm. Set the unit with UNITS for another size.".into());

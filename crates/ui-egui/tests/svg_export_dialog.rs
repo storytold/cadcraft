@@ -3,7 +3,7 @@
 //! install stand-ins.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{ImageBackground, IoHooks, NotedIo, set_io, set_noted_io};
+use cadcraft_engine::cmd::file::{ImageBackground, IoHooks, NotedIo, set_io, set_layered_io, set_noted_io};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -22,10 +22,19 @@ fn harness(path: &std::path::Path) -> Harness<'static, CadApp> {
                 ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
                 ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
             };
-            let options = cadcraft_io::svg::SvgOptions { background, true_size: o.true_size, layer_groups: o.layer_groups };
+            let options = cadcraft_io::svg::SvgOptions { background, true_size: o.true_size };
             cadcraft_io::write_framed_noted_with_svg(d, name, None, options).map_err(|e| e.to_string())
         },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
+    });
+    set_layered_io(|d, name, o| {
+        let background = match o.image.background {
+            ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+            ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+        };
+        let svg = cadcraft_io::svg::SvgOptions { background, true_size: o.image.true_size };
+        let options = cadcraft_io::svg::SvgLayerOptions { svg, layer_groups: o.layer_groups };
+        cadcraft_io::write_framed_noted_with_layers(d, name, None, options).map_err(|e| e.to_string())
     });
     let path = path.to_string_lossy().into_owned();
     let services = Services { pick_save: Some(Box::new(move |_: &str| Some(path.clone()))), ..Services::default() };
