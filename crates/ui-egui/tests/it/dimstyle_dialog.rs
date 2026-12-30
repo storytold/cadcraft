@@ -305,6 +305,71 @@ fn set_current_compare_and_delete() {
     assert!(h.state().session.doc().unwrap().dim_style("Temp").is_none());
 }
 
+#[test]
+fn compare_lists_do_not_change_table_while_browsing_with_arrows() {
+    use egui::accesskit::Role;
+
+    let mut h = manager(|app| {
+        app.run("dimstyle", json!({ "name": "Plan", "DIMTXT": 0.3, "current": false })).unwrap();
+        app.run("dimstyle", json!({ "name": "Detail", "DIMTXT": 0.4, "DIMASZ": 0.5, "current": false })).unwrap();
+    });
+    click(&mut h, "Plan");
+    click(&mut h, "Compare...");
+    // Plan vs Standard starts with 1 difference (DIMTXT).
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Compare").value().as_deref(), Some("Plan"));
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "With").value().as_deref(), Some("Standard"));
+    h.get_by_label("1 differences");
+
+    // Browsing Compare with arrow keys leaves the table unchanged until committed.
+    h.get_by_role_and_label(Role::ComboBox, "Compare").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Detail").is_some(), "Compare list opens");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_label("1 differences");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Compare").value().as_deref(), Some("Plan"));
+    h.get_by_label("1 differences");
+
+    // Committing Detail updates Compare and the difference table (Detail vs Standard has 2 differences).
+    h.get_by_role_and_label(Role::ComboBox, "Compare").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_label("1 differences");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Compare").value().as_deref(), Some("Detail"));
+    h.get_by_label("2 differences");
+
+    // Browsing With with arrow keys also leaves the table unchanged until committed.
+    h.get_by_role_and_label(Role::ComboBox, "With").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_label("2 differences");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "With").value().as_deref(), Some("Standard"));
+    h.get_by_label("2 differences");
+
+    // Committing Detail in With shows all properties of Detail.
+    h.get_by_role_and_label(Role::ComboBox, "With").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_label("2 differences");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "With").value().as_deref(), Some("Detail"));
+    h.get_by_label("All properties of Detail");
+}
+
 /// Opens the shortcut menu of list entry `label`.
 fn right_click(h: &mut Harness<'static, CadApp>, label: &str) {
     h.get(by().label(label).role(egui::accesskit::Role::Button)).click_secondary();

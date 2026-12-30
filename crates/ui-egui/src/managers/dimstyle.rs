@@ -715,10 +715,16 @@ fn compare_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, current: &str, o
     Row::new().show(ui, |ui, _| {
         let compare_label = Text::new(crate::tl!("Compare")).show(ui);
         let choices = names.iter().map(|n| Entry::new(n.clone(), n.clone())).collect::<Vec<_>>();
-        let a = crate::framework::select(crate::tl!("Compare"), Bind::bound(&mut st.selected), &choices).show(ui);
+        let a = crate::framework::select(crate::tl!("Compare"), Bind::given(st.selected.clone()), &choices).show(ui);
+        if let Some(picked) = a.events.committed() {
+            st.selected = picked.clone();
+        }
         a.response.labelled_by(compare_label.id);
         let with_label = Text::new(crate::tl!("With")).show(ui);
-        let b = crate::framework::select(crate::tl!("With"), Bind::bound(&mut st.compare_with), &choices).show(ui);
+        let b = crate::framework::select(crate::tl!("With"), Bind::given(st.compare_with.clone()), &choices).show(ui);
+        if let Some(picked) = b.events.committed() {
+            st.compare_with = picked.clone();
+        }
         b.response.labelled_by(with_label.id);
     });
     let style = |n: &str| {

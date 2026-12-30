@@ -485,11 +485,12 @@ struct PaletteSelectState {
 }
 
 /// Shows a palette or status-bar [`Select`](craft::ui::pickers::Select), returning keyboard focus
-/// to the drawing both on a committed pick and when the popup closes without a pick (Escape,
-/// outside click, or toggling the face), without stealing focus if Tab or a click already moved it
-/// elsewhere. Bumps the caller's epoch salt on close so Craft's click-armed wheel state on the old
-/// id is disarmed and turning the wheel over the closed list scrolls the palette instead of
-/// stepping the unfocused property.
+/// to the drawing when its open popup closes (on a committed pick, Escape, outside click, or
+/// toggling the face), without stealing focus if Tab or a click already moved it elsewhere, and
+/// keeping focus on a closed list so repeated arrow keys keep stepping it. Bumps the caller's epoch
+/// salt when an open popup closes so Craft's click-armed wheel state on the old id is disarmed and
+/// turning the wheel over the closed list scrolls the palette instead of stepping the unfocused
+/// property.
 pub(crate) fn show_palette_select<T: craft::behavior::Value + 'static>(
     ui: &mut egui::Ui,
     slot: impl std::hash::Hash + std::fmt::Debug,
@@ -513,6 +514,7 @@ pub(crate) fn show_palette_select<T: craft::behavior::Value + 'static>(
         } else {
             open_in_prev
         };
+        let list_was_open = was_open || open_in_prev;
         let committed = out.events.committed().is_some();
         let closed_by_escape = out.escaped
             || (open_in_prev
@@ -520,7 +522,7 @@ pub(crate) fn show_palette_select<T: craft::behavior::Value + 'static>(
                 && !craft::ui::runtime::keys::escape_places(ctx).is_empty()
                 && craft::ui::runtime::pointer::press_state(ctx).buttons.is_empty());
         let closed_without_pick = closed_by_escape || (was_open && !shown_open_this_pass);
-        if committed || closed_without_pick {
+        if list_was_open && (committed || closed_without_pick) {
             release_focus_if_focused(ctx, out.response.id);
             state.epoch = state.epoch.wrapping_add(1);
             state.was_open = false;

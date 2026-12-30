@@ -143,3 +143,39 @@ fn escape_closes_layer_name_and_description_inline_editors_with_nothing_typed() 
     h.run_steps(3);
     assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none(), "Escape closes untouched layer description box");
 }
+
+#[test]
+fn closed_properties_layer_list_steps_with_down_arrow_more_than_once() {
+    use egui_kittest::kittest::by;
+
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layer.new", json!({ "name": "Alpha" })).unwrap();
+    app.run("layer.new", json!({ "name": "Beta" })).unwrap();
+    let line = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let handle = cadcraft_engine::doc::Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    app.run("select", json!({ "handles": [line["handles"][0].clone()] })).unwrap();
+
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    steps(&mut h, 5);
+
+    let layer_of = |h: &Harness<'_, CadApp>| h.state().session.doc().unwrap().entity(handle).unwrap().common.layer.clone();
+    assert_eq!(layer_of(&h), "0");
+
+    h.get(by().role(Role::ComboBox).label("Layer").value("0")).focus();
+    steps(&mut h, 2);
+    assert!(h.get(by().role(Role::ComboBox).label("Layer").value("0")).is_focused(), "Properties Layer list takes focus");
+
+    tap(&mut h, Key::ArrowDown);
+    assert_eq!(layer_of(&h), "Alpha", "first Down arrow steps closed Layer list to Alpha");
+    assert!(h.get(by().role(Role::ComboBox).label("Layer").value("Alpha")).is_focused(), "focus stays on closed Layer list after first Down");
+
+    tap(&mut h, Key::ArrowDown);
+    assert_eq!(layer_of(&h), "Beta", "second Down arrow steps closed Layer list to Beta");
+    assert!(h.get(by().role(Role::ComboBox).label("Layer").value("Beta")).is_focused(), "focus stays on closed Layer list after second Down");
+}

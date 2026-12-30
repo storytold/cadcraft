@@ -1067,9 +1067,22 @@ fn shown_builtin(s: &str) -> String {
 
 /// The label names the field. Uses a prebuilt slice of entries; only a committed choice runs a command.
 fn pick_menu_entries(ui: &mut egui::Ui, label: &str, current: &str, entries: &[Entry<String>]) -> Option<String> {
-    let pick = crate::framework::show_palette_select(ui, ("pick_menu", label), |ui, epoch| {
+    pick_menu_entries_keyed(ui, label, label, current, entries)
+}
+
+/// Like [`pick_menu_entries`], with a separate `key` for popup state and widget id so a dynamic
+/// block property whose name matches a General row (such as `Layer` or `Linetype`) does not collide
+/// with it.
+fn pick_menu_entries_keyed(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug + Copy,
+    label: &str,
+    current: &str,
+    entries: &[Entry<String>],
+) -> Option<String> {
+    let pick = crate::framework::show_palette_select(ui, ("pick_menu", key), |ui, epoch| {
         crate::framework::select(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), entries)
-            .id_salt(("pick_menu", label, epoch))
+            .id_salt(("pick_menu", key, epoch))
             .size(craft::theme::ControlSize::Sm)
             .sizing(Sizing::FillWidth)
             .list_width(190.0)
@@ -1082,6 +1095,17 @@ fn pick_menu_entries(ui: &mut egui::Ui, label: &str, current: &str, entries: &[E
 /// The label names the field. Drawing names are displayed as stored, while
 /// the built-in values are localized. Only a committed choice runs a command.
 fn pick_menu(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    pick_menu_keyed(ui, label, label, current, items)
+}
+
+/// Like [`pick_menu`], with a separate `key` for popup state and widget id.
+fn pick_menu_keyed(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug + Copy,
+    label: &str,
+    current: &str,
+    items: impl IntoIterator<Item = String>,
+) -> Option<String> {
     let entries = items
         .into_iter()
         .map(|it| {
@@ -1089,7 +1113,7 @@ fn pick_menu(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIter
             Entry::new(it, text)
         })
         .collect::<Vec<_>>();
-    pick_menu_entries(ui, label, current, &entries)
+    pick_menu_entries_keyed(ui, key, label, current, &entries)
 }
 
 const PALETTE_COLORS: [(&str, i16); 9] =
@@ -1964,7 +1988,9 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
                     for p in &props {
                         prop_row(ui, &p.name, |ui| {
                             let picked = match (p.editable, p.choices.is_empty()) {
-                                (true, false) => pick_menu(ui, &p.name, &p.value, p.choices.iter().cloned()),
+                                (true, false) => {
+                                    pick_menu_keyed(ui, ("dynprop", e.handle, p.name.as_str()), &p.name, &p.value, p.choices.iter().cloned())
+                                }
                                 (true, true) => edit_field(ui, &p.name, ui.scope_id().with(("dynprop", e.handle, &p.name)), p.value.clone()),
                                 (false, _) => {
                                     read_only(ui, &p.value);
@@ -2390,6 +2416,57 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Door"), "the dynamic block name shows; painted: {texts:?}");
         assert!(!texts.iter().any(|t| t == VARIES), "both references show the same name; painted: {texts:?}");
         assert!(!texts.iter().any(|t| t.starts_with("*U")), "no anonymous block name shows; painted: {texts:?}");
+    }
+
+    /// A dynamic block custom list property named `Layer` must not share an id with General's
+    /// `Layer` list: both remain in the accessibility tree and can be changed independently.
+    #[test]
+    fn dynamic_block_property_named_layer_keeps_general_layer_list() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable, by};
+
+        let src = include_str!("../../io/tests/data/dynblock_door.txt").replace("\r\n", "\n").replace("301 Visibility1", "301 Layer");
+        let d = cadcraft_io::read_dxf(dxf(&src).as_bytes()).expect("the Door fixture reads");
+        let mut s = Session::empty();
+        s.open_drawing(d, "door", None);
+        let inserted = s.execute("insert", &json!({ "name": "Door", "at": [0.0, 0.0] })).expect("Door inserts");
+        let handle_hex = inserted["handle"].as_str().unwrap().to_string();
+        let handle = cadcraft_doc::Handle::parse_hex(&handle_hex).unwrap();
+        s.execute("select", &json!({ "handles": [handle_hex] })).expect("Door selects");
+        let app = CadApp::new(s, Services::default());
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(400.0, 800.0))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(&ui.ctx().clone());
+                    properties_section(app, ui);
+                },
+                app,
+            );
+        h.run_steps(4);
+
+        let layer_combos: Vec<Option<String>> = h.query_all_by_role_and_label(Role::ComboBox, "Layer").map(|n| n.accesskit_node().value()).collect();
+        assert_eq!(layer_combos.len(), 2, "both General Layer and block property Layer stay in the accessibility tree: {layer_combos:?}");
+        assert!(layer_combos.iter().any(|v| v.as_deref() == Some("0")), "General Layer combo present: {layer_combos:?}");
+        assert!(layer_combos.iter().any(|v| v.as_deref() == Some("Open")), "block property Layer combo present: {layer_combos:?}");
+
+        // Changing the dynamic block property named Layer updates the block property without touching the entity's layer.
+        h.get(by().role(Role::ComboBox).label("Layer").value("Open")).click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ListBoxOption, "Closed").click();
+        h.run_steps(4);
+
+        let doc = h.state().session.doc().unwrap();
+        assert_eq!(doc.entity(handle).unwrap().common.layer, "0", "entity layer stays 0");
+        let (_, props) = cadcraft_engine::doc::dynblock::custom_properties(doc, handle).expect("custom properties");
+        let prop = props.iter().find(|p| p.name == "Layer").expect("Layer custom property");
+        assert_eq!(prop.value, "Closed", "dynamic block property Layer updated to Closed");
     }
 
     /// An attribute tag is the drawing's text: in Spanish `To` is still `To`, not `A`, while the

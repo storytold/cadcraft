@@ -440,6 +440,34 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             let _ = app.run("setvar", json!({ "name": name, "value": [after.x, after.y] }));
         }
     }
+    if !*open {
+        ctx.data_mut(|d| d.remove::<BadAngleList>(egui::Id::unique("dsettings_polaraddang_bad")));
+    }
+}
+
+/// Rejected text kept in the Drafting Settings Additional angles field so a typing error stays
+/// editable alongside its explanation instead of silently reverting to the saved list.
+#[derive(Clone)]
+struct BadAngleList {
+    saved: String,
+    text: String,
+    error: String,
+}
+
+/// Parses an Additional angles list (degrees separated by `;`, up to ten entries) into radians,
+/// returning a translated reason naming the first invalid entry or the ten-angle limit.
+fn parse_additional_angles(text: &str) -> Result<Vec<f64>, String> {
+    let mut angles = Vec::new();
+    for token in text.split(';').map(str::trim).filter(|t| !t.is_empty()) {
+        match token.parse::<f64>().ok().filter(|a| a.is_finite()) {
+            Some(deg) => angles.push(deg.to_radians()),
+            None => return Err(crate::tf!("{entry} is not a number.", entry = token)),
+        }
+    }
+    if angles.len() > 10 {
+        return Err(crate::tl!("Enter at most 10 angles.").to_string());
+    }
+    Ok(angles)
 }
 
 /// The polar and object snap tracking options of Drafting Settings: additional angles
@@ -459,22 +487,52 @@ fn tracking_options(ui: &mut egui::Ui, s: &mut cadcraft_engine::Settings) {
         *flags = if selected { *flags | bit } else { *flags & !bit };
     }
     let mut additional = s.polar_flags & polarmode::ADDITIONAL != 0;
+    let bad_id = egui::Id::unique("dsettings_polaraddang_bad");
+    let shown = cadcraft_engine::sysvars::format_angle_list(&s.polaraddang);
+    let mut bad = ui.data(|d| d.get_temp::<BadAngleList>(bad_id)).filter(|b| b.saved == shown);
     ui.horizontal(|ui| {
         let additional_label = Checkbox::new(Bind::bound(&mut additional)).label(crate::tl!("Additional angles")).show(ui).response;
         if additional_label.changed() {
             s.polar_flags ^= polarmode::ADDITIONAL;
         }
         // The list as typed (degrees separated by `;`), stored only when the edit is committed.
-        let shown = cadcraft_engine::sysvars::format_angle_list(&s.polaraddang);
+        let value = bad.as_ref().map_or_else(|| shown.clone(), |b| b.text.clone());
         let resp =
-            TextField::new(crate::tl!("Additional angles"), Bind::given(shown)).limit(None).width_chars(15).submits().enabled(additional).show(ui);
+            TextField::new(crate::tl!("Additional angles"), Bind::given(value)).limit(None).width_chars(15).submits().enabled(additional).show(ui);
+        let resp_id = resp.response.id;
         resp.response.labelled_by(additional_label.id);
-        if let Some(committed) = resp.events.committed()
-            && let Some(angles) = cadcraft_engine::sysvars::parse_angle_list(committed)
-        {
-            s.polaraddang = angles;
+        if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+            if let Some(committed) = resp.events.committed() {
+                match parse_additional_angles(committed) {
+                    Ok(angles) => {
+                        s.polaraddang = angles;
+                        if bad.take().is_some() {
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    Err(error) => {
+                        bad = Some(BadAngleList { saved: shown.clone(), text: committed.clone(), error });
+                        ui.ctx().request_repaint();
+                    }
+                }
+            } else if (resp.escaped || crate::framework::field_escaped(ui.ctx(), resp_id)) && bad.take().is_some() {
+                ui.ctx().request_repaint();
+            }
+            if !additional {
+                bad = None;
+            }
+            match &bad {
+                Some(b) => ui.data_mut(|d| {
+                    d.insert_temp(bad_id, b.clone());
+                }),
+                None => ui.data_mut(|d| d.remove::<BadAngleList>(bad_id)),
+            }
         }
     });
+    if let Some(b) = &bad {
+        let error = Text::new(b.error.clone()).tone(craft::theme::variant::Tone::Bad).show(ui);
+        ui.ctx().accesskit_node_builder(error.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
     flag(
         ui,
         &mut s.polar_flags,

@@ -268,11 +268,20 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
     // drawing). The widget stays every frame so its menu, once open, keeps its anchor.
     let rx_id = ui.scope_id().with("ucs_x");
     let ry_id = ui.scope_id().with("ucs_y");
+    let ctx = ui.ctx().clone();
+    let state_id = ui.scope_id().with("ucs_icon_menu_state");
+    let frame = ctx.cumulative_frame_nr();
+    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx);
+    let mut state = ui.data(|d| d.get_temp::<UcsIconMenuState>(state_id)).unwrap_or_default();
+    if state.shown && state.last_frame.saturating_add(1) < frame {
+        state.shown = false;
+    }
     let near = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| place.hit(p));
-    let had_focus = ui.ctx().memory(|m| m.has_focus(rx_id) || m.has_focus(ry_id));
+    let had_focus = ctx.memory(|m| m.has_focus(rx_id) || m.has_focus(ry_id));
+    let keep_focusable = had_focus || (state.shown && !state.at_pointer);
     let sense = if near {
         Sense::click_and_drag()
-    } else if had_focus {
+    } else if keep_focusable {
         Sense::focusable_noninteractive()
     } else {
         Sense::hover()
@@ -291,17 +300,9 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
         p.line_segment([o, o + place.x * ARM], st);
         p.line_segment([o, o + place.y * ARM], st);
     }
-    let ctx = ui.ctx().clone();
     if resp.enabled() {
         craft::ui::contract::overlay::offer_context_menu(&ctx, resp.id);
         ctx.accesskit_node_builder(resp.id, |node| node.add_action(egui::accesskit::Action::ShowContextMenu));
-    }
-    let state_id = ui.scope_id().with("ucs_icon_menu_state");
-    let frame = ctx.cumulative_frame_nr();
-    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx);
-    let mut state = ui.data(|d| d.get_temp::<UcsIconMenuState>(state_id)).unwrap_or_default();
-    if state.shown && state.last_frame.saturating_add(1) < frame {
-        state.shown = false;
     }
     if real {
         // The arms bound a rectangle of drawing as well: pointer clicks count only on an arm, and
@@ -322,6 +323,8 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
         let by_egui_context = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
         let by_accesskit_context = ui.input(|i| i.has_accesskit_action_request(resp.id, egui::accesskit::Action::ShowContextMenu));
         let by_key = by_key_click || by_key_activate || by_intent || by_egui_context || by_accesskit_context;
+        let was_shown = state.shown;
+        let was_at_pointer = state.at_pointer;
         if by_right {
             state.shown = true;
             state.epoch = state.epoch.wrapping_add(1);
@@ -331,6 +334,8 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
             if state.shown {
                 state.epoch = state.epoch.wrapping_add(1);
                 state.at_pointer = by_left;
+            } else if was_shown && was_at_pointer {
+                crate::framework::return_focus_to_drawing(&ctx);
             }
         }
         state.last_frame = frame;
@@ -349,6 +354,19 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
         }
         if real {
             state.shown = shown;
+            if !shown {
+                let icon_hidden = app.session.ucsicon_bits() & 1 == 0;
+                if state.at_pointer || icon_hidden {
+                    if !matches!(closed, Some(craft::ui::runtime::overlay::CloseReason::FocusLeft(_))) {
+                        crate::framework::return_focus_to_drawing(&ctx);
+                    }
+                } else if !matches!(
+                    closed,
+                    Some(craft::ui::runtime::overlay::CloseReason::FocusLeft(_) | craft::ui::runtime::overlay::CloseReason::Outside)
+                ) {
+                    ctx.memory_mut(|m| m.request_focus(resp.id));
+                }
+            }
             ui.data_mut(|d| d.insert_temp(state_id, state));
         }
     } else if real {
@@ -613,73 +631,108 @@ mod tests {
         assert!(!place.hit(drawing), "start is in the drawing, away from the icon");
         let m = egui::Modifiers::NONE;
         let ucs_menu_open = |h: &Harness<'_, CadApp>| h.query_by_role_and_label(Role::MenuItem, "Hide UCS Icon").is_some();
+        let steps = |h: &mut Harness<'_, CadApp>, n: usize| {
+            let ctx = h.ctx.clone();
+            for _ in 0..n {
+                let mut raw = std::mem::take(h.input_mut());
+                h.state_mut().raw_input_hook(&ctx, &mut raw);
+                h.state_mut().before_input(&ctx);
+                *h.input_mut() = raw;
+                h.run_steps(1);
+            }
+        };
+        let tap = |h: &mut Harness<'_, CadApp>, key: egui::Key, modifiers: egui::Modifiers| {
+            if modifiers != egui::Modifiers::NONE {
+                h.input_mut().events.push(egui::Event::ModifiersChanged(modifiers));
+            }
+            for pressed in [true, false] {
+                h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+            }
+            if modifiers != egui::Modifiers::NONE {
+                h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            }
+            steps(h, 3);
+        };
+        let verify_keyboard_returned_to_drawing = |h: &mut Harness<'_, CadApp>, opener: &str| {
+            h.event(egui::Event::PointerMoved(drawing));
+            steps(h, 2);
+            h.input_mut().events.push(egui::Event::Text("L".into()));
+            steps(h, 2);
+            assert_eq!(h.state().cmd.buffer, "L", "typing L after {opener} + Escape reaches the command line");
+            tap(h, egui::Key::Escape, m);
+            assert!(h.state().cmd.buffer.is_empty(), "Escape clears the command line after {opener}");
+            tap(h, egui::Key::Enter, m);
+            assert!(!ucs_menu_open(h), "Enter after {opener} + Escape does not reopen the UCS menu");
+        };
 
         // Right-button drag starting in the drawing and ending on an arm must not open the menu.
         h.event(egui::Event::PointerMoved(drawing));
-        h.run_steps(2);
+        steps(&mut h, 2);
         h.event(egui::Event::PointerButton { pos: drawing, button: egui::PointerButton::Secondary, pressed: true, modifiers: m });
-        h.run_steps(2);
+        steps(&mut h, 2);
         h.event(egui::Event::PointerMoved(arm));
-        h.run_steps(2);
+        steps(&mut h, 2);
         h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Secondary, pressed: false, modifiers: m });
-        h.run_steps(3);
+        steps(&mut h, 3);
         assert!(!ucs_menu_open(&h), "right-button drag ending on UCS icon must not open its menu");
 
-        // A genuine right-click on an arm still opens the menu.
+        // A genuine right-click on an arm still opens the menu, and Escape returns focus to the drawing.
         h.event(egui::Event::PointerMoved(arm));
-        h.run_steps(2);
+        steps(&mut h, 2);
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Secondary, pressed, modifiers: m });
-            h.run_steps(2);
+            steps(&mut h, 2);
         }
         assert!(ucs_menu_open(&h), "right-click on UCS icon opens its menu");
 
-        // Close with Escape, then left-click still opens the menu.
-        h.key_press(egui::Key::Escape);
-        h.run_steps(3);
-        assert!(!ucs_menu_open(&h), "Escape closes UCS icon menu");
+        tap(&mut h, egui::Key::Escape, m);
+        assert!(!ucs_menu_open(&h), "Escape closes right-clicked UCS icon menu");
+        verify_keyboard_returned_to_drawing(&mut h, "right-click");
 
+        // Left-click opens the menu, and Escape also returns focus to the drawing.
         h.event(egui::Event::PointerMoved(arm));
-        h.run_steps(2);
+        steps(&mut h, 2);
         for pressed in [true, false] {
             h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Primary, pressed, modifiers: m });
-            h.run_steps(2);
+            steps(&mut h, 2);
         }
         assert!(ucs_menu_open(&h), "left-click on UCS icon opens its menu");
 
-        // Close with Escape (leaving focus on the UCS icon), then keyboard Enter opens it again.
-        h.key_press(egui::Key::Escape);
-        h.run_steps(3);
+        tap(&mut h, egui::Key::Escape, m);
         assert!(!ucs_menu_open(&h), "Escape closes left-clicked UCS icon menu");
+        verify_keyboard_returned_to_drawing(&mut h, "left-click");
 
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
+        // Focus the UCS icon explicitly for keyboard activation: keyboard-opened menus keep focus on the icon.
+        h.event(egui::Event::PointerMoved(arm));
+        steps(&mut h, 2);
+        let [x_arm, _] = place.arms();
+        let x_rect = Rect::from_two_pos(x_arm[0], x_arm[1]).expand(HIT);
+        let ucs_icon_id = h
+            .ctx
+            .viewport(|v| {
+                v.prev_pass
+                    .widgets
+                    .layers()
+                    .flat_map(|(_, ws)| ws.iter())
+                    .find(|w| (w.rect.min - x_rect.min).length() < 1.0 && (w.rect.max - x_rect.max).length() < 1.0)
+                    .map(|w| w.id)
+            })
+            .expect("UCS icon X arm widget");
+        h.ctx.memory_mut(|mem| mem.request_focus(ucs_icon_id));
+        steps(&mut h, 2);
+        h.event(egui::Event::PointerMoved(drawing));
+        steps(&mut h, 2);
+        assert!(h.ctx.memory(|mem| mem.has_focus(ucs_icon_id)), "explicitly focused UCS icon keeps focus");
+
+        tap(&mut h, egui::Key::Enter, m);
         assert!(ucs_menu_open(&h), "keyboard Enter on focused UCS icon opens its menu");
 
-        // Close with Escape and verify Shift+F10 opens it too.
-        h.key_press(egui::Key::Escape);
-        h.run_steps(3);
+        // Close with Escape (keeping focus on the icon because keyboard opened it), then Shift+F10 opens it too.
+        tap(&mut h, egui::Key::Escape, m);
         assert!(!ucs_menu_open(&h), "Escape closes Enter-opened UCS icon menu");
+        assert!(h.ctx.memory(|mem| mem.has_focus(ucs_icon_id)), "Escape keeps focus on the icon after a keyboard-opened menu");
 
-        let ctx = h.ctx.clone();
-        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
-        for pressed in [true, false] {
-            h.input_mut().events.push(egui::Event::Key {
-                key: egui::Key::F10,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::SHIFT,
-            });
-        }
-        h.input_mut().events.push(egui::Event::ModifiersChanged(m));
-        for _ in 0..3 {
-            let mut raw = std::mem::take(h.input_mut());
-            h.state_mut().raw_input_hook(&ctx, &mut raw);
-            h.state_mut().before_input(&ctx);
-            *h.input_mut() = raw;
-            h.run_steps(1);
-        }
+        tap(&mut h, egui::Key::F10, egui::Modifiers::SHIFT);
         assert!(ucs_menu_open(&h), "Shift+F10 on focused UCS icon opens its menu");
     }
 }
