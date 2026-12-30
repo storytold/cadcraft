@@ -604,6 +604,11 @@ impl Interactive for OverrideM {
             }
             (Some(v), Input::Text(t)) => {
                 let val = t.trim().parse::<f64>().map(|x| json!(x)).unwrap_or_else(|_| json!(t.trim()));
+                // The value entered last is the one taken: it replaces one given before under
+                // another spelling (`arrowsize`, `DIMASZ`), which the map would otherwise keep
+                // and might prefer, being ordered by name.
+                let field = cadcraft_doc::DimStyle::field_name(&v);
+                self.vars.retain(|k, _| cadcraft_doc::DimStyle::field_name(k) != field);
                 self.vars.insert(v, val);
             }
             (Some(v), _) => self.var = Some(v),

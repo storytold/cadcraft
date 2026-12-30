@@ -102,7 +102,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimstyle.delete", "Delete Dimension Style", run_dimstyle_delete).params("{name} (not Standard, the current style or one in use)"),
         CommandSpec::new("dimstyle.current", "Set Current Dimension Style", run_dimstyle_current).params("{name}"),
         CommandSpec::new("dimstyle.override", "Dimension Style Override", dim_override)
-            .params("{handles?, <style fields or DIM* variables: values>, clear?: bool} (per-dimension overrides)"),
+            .params("{handles?, <style fields or DIM* variables: values>, clear?: bool} (per-dimension and per-leader overrides, as `dimoverride`)"),
         CommandSpec::new("tablestyle", "Table Style...", run_tablestyle)
             .menu(&["Format", "Table Style..."])
             .alias(&["ts"])
@@ -1010,16 +1010,22 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (hs, left_out) = LeftOut::split_dimensions_and_leaders(s, all)?;
     let clear = bool_or(p, "clear", false);
-    let fields: serde_json::Map<String, Value> = p
+    let mut fields: serde_json::Map<String, Value> = p
         .as_object()
         .map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "handles" | "handle" | "clear")).map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
+    // Whether a style is annotative is the style's alone: no object overrides it, as in
+    // `properties.set` and `dimstyle.overrides`.
+    let mut rejected: Vec<String> = fields.keys().filter(|k| cadcraft_doc::DimStyle::field_name(k) == Some("annotative")).cloned().collect();
+    fields.retain(|k, _| cadcraft_doc::DimStyle::field_name(k) != Some("annotative"));
     // Validate against a scratch style; store canonical field names.
     let mut scratch = cadcraft_doc::DimStyle::default();
-    let rejected = scratch.apply_fields(&fields);
+    rejected.extend(scratch.apply_fields(&fields));
+    // Looked up once per key: one variable may come in many spellings, all refused together.
+    let refused: std::collections::HashSet<&String> = rejected.iter().collect();
     let good: serde_json::Map<String, Value> = fields
         .iter()
-        .filter(|(k, _)| !rejected.contains(k))
+        .filter(|(k, _)| !refused.contains(k))
         .filter_map(|(k, v)| cadcraft_doc::DimStyle::field_name(k).map(|f| (f.to_string(), v.clone())))
         .collect();
     if !clear && good.is_empty() {

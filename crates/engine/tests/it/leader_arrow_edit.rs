@@ -151,3 +151,58 @@ fn properties_with_a_refused_spelling_keep_a_leaders_override() {
     assert_eq!(leader(&s, &h), before, "{r}");
     assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["DIMASZ", "arrowsize"])), "{r}");
 }
+
+/// A `clear` list that names no variable leaves the leader as it was: no object changed, no undo
+/// step, and Redo kept.
+#[test]
+fn properties_clear_naming_no_variable_keeps_redo() {
+    let (mut s, h) = with_leader();
+    let bigger = size(&s, &h) * 2.0;
+    s.execute("properties.set", &json!({ "handles": [h], "arrowSize": bigger })).unwrap();
+    s.undo().unwrap();
+    let steps = |s: &Session| {
+        let st = s.state().unwrap();
+        (st.undo.len(), st.redo.len())
+    };
+    let before = (steps(&s), leader(&s, &h));
+    assert!(before.0.1 > 0, "something to redo");
+    for clear in [json!([]), json!([null]), json!(["unknown"])] {
+        let r = s.execute("properties.set", &json!({ "handles": [h], "clear": clear })).unwrap();
+        assert_eq!(r["changed"], 0, "{clear}: {r}");
+        assert_eq!((steps(&s), leader(&s, &h)), before, "{clear}");
+    }
+}
+
+/// At the DIMOVERRIDE prompt the value entered last is the one taken, whatever the spelling of
+/// either, and it corrects one that would be refused.
+#[test]
+fn dimoverride_prompt_takes_the_value_entered_last() {
+    for (first, then) in [("arrowsize", "DIMASZ"), ("DIMASZ", "arrowsize")] {
+        for earlier in ["2", "-1"] {
+            let (mut s, h) = with_leader();
+            let wanted = size(&s, &h) * 3.0;
+            let last = wanted.to_string();
+            for t in ["DIMOVERRIDE", first, earlier, then, last.as_str(), "", "ALL", ""] {
+                s.cmdline(t).unwrap();
+            }
+            assert!(s.running.is_none(), "{first} {earlier}, then {then}: still running");
+            assert_eq!(size(&s, &h), wanted, "{first} {earlier}, then {then}");
+        }
+    }
+}
+
+/// Whether a style is annotative is the style's own: DIMOVERRIDE refuses it, alone or beside a
+/// variable it takes.
+#[test]
+fn dimoverride_refuses_annotative() {
+    let (mut s, h) = with_leader();
+    let plain = leader(&s, &h);
+    assert!(s.execute("dimoverride", &json!({ "handles": [h], "annotative": true })).is_err());
+    assert_eq!(leader(&s, &h), plain);
+
+    let wanted = size(&s, &h) * 2.0;
+    let r = s.execute("dimoverride", &json!({ "handles": [h], "annotative": true, "DIMASZ": wanted })).unwrap();
+    assert_eq!((&r["changed"], &r["ignored"]), (&json!(1), &json!(["annotative"])), "{r}");
+    assert_eq!(size(&s, &h), wanted);
+    assert!(!leader(&s, &h).overrides.keys().any(|k| k.eq_ignore_ascii_case("annotative")), "{:?}", leader(&s, &h).overrides);
+}

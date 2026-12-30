@@ -1,7 +1,7 @@
 //! `properties.set`: change properties of the selected objects, the way the Properties palette
 //! edits them. Keys that no selected object takes come back in `ignored`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
@@ -96,7 +96,8 @@ impl DimVars {
             };
             given.insert(k.clone(), v);
         }
-        let rejected = DimStyle::default().apply_fields(&given);
+        // Looked up once per key: one variable may come in many spellings, all refused together.
+        let rejected: HashSet<String> = DimStyle::default().apply_fields(&given).into_iter().collect();
         let mut out = DimVars { fields: Vec::new(), keys: Vec::new() };
         for (k, v) in given {
             if rejected.contains(&k) {
@@ -1199,11 +1200,13 @@ fn leader<'c>(l: &mut Leader, c: &'c Call<'_>, used: &mut Used<'c>) {
         l.overrides.clear();
         used.insert("clearOverrides");
     }
+    // Taken only when it names a variable: an empty or unknown list leaves the leader as it was,
+    // so the call makes no undo step and keeps Redo.
     if let Some(names) = c.p.get("clear").and_then(Value::as_array) {
         for f in names.iter().filter_map(Value::as_str).filter_map(DimStyle::field_name) {
             l.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+            used.insert("clear");
         }
-        used.insert("clear");
     }
     for ((field, v), key) in c.dim_vars.fields.iter().zip(&c.dim_vars.keys) {
         if *field == "arrowSize" {
