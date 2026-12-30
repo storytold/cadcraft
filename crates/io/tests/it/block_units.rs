@@ -44,6 +44,23 @@ fn block_units_survive_dwg_2004_saves() {
     }
 }
 
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn block_units_beside_other_acad_xdata_survive_dwg_2004_saves() {
+    use cadcraft_io::{SaveOptions, Version, read, write_with};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let options = SaveOptions { version: Some(Version::R2004), binary: false };
+    for group70 in ["", "70\n4\n"] {
+        let text = source(group70, &[1, 4]).replace("1001\nACAD\n", "1001\nACAD\n1000\nkept\n");
+        let mut d = read_dxf(text.as_bytes()).unwrap();
+        for pass in 1..=2 {
+            let bytes = write_with(&d, "units.dwg", &options).unwrap();
+            d = read(&bytes, "units.dwg").unwrap();
+            assert_eq!(units(&d), 4, "{group70:?}, save {pass}");
+        }
+    }
+}
+
 #[test]
 fn group_70_wins_and_saved_xdata_agrees() {
     use cadcraft_io::{SaveOptions, Version, write_with};
