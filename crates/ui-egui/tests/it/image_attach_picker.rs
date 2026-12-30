@@ -302,6 +302,19 @@ fn a_dropped_image_whose_name_a_drawing_cannot_keep_is_refused() {
     assert!(app.status.as_ref().is_some_and(|(why, _)| why.contains("file name")), "{:?}", app.status);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_non_unicode_image_in_a_mixed_drop_reports_the_skipped_files() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+    let mut h = drop_harness(app(None).0);
+    h.run_steps(3);
+    let image = Path::new(OsStr::from_bytes(b"bad\xff.png"));
+    drop_files(&mut h, &[image, Path::new("other.dxf")]);
+    let app = h.state();
+    assert!(app.session.running.is_none());
+    assert!(app.status.as_ref().is_some_and(|(msg, _)| msg.contains("Unicode") && msg.contains("other files")), "{:?}", app.status);
+}
+
 #[test]
 fn a_dropped_image_waits_for_the_text_editor_and_for_the_updater() {
     let mut typing = app(None).0;

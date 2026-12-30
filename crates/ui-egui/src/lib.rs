@@ -1170,15 +1170,19 @@ impl CadApp {
         if !(pdf || image) {
             return self.open_path(path);
         }
-        // Both commands take the path as text: a name that is not Unicode is refused as opening it is.
-        let Some(text) = path.to_str() else { return self.open_path(path) };
-        // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
-        // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
-        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some() || canvas::command_dialog_up(self);
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let refused = |why: String| {
             if others { tf!("{why} The other files were skipped.", why = why) } else { why }
         };
+        let Some(text) = path.to_str() else {
+            if image {
+                return self.set_status(refused(tf!("{name} was not attached: its name is not valid Unicode.", name = name)));
+            }
+            return self.open_path(path);
+        };
+        // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
+        // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
+        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some() || canvas::command_dialog_up(self);
         if image && (busy || self.framework_dialogs.shows_modal() || mtext_editor::editing(self).is_some() || line_editor::editing(self).is_some()) {
             return self.set_status(refused(tf!("{name} was not attached: close the open window or text editor first.", name = name)));
         }
