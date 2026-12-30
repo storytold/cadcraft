@@ -13,7 +13,7 @@ use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Map, Value, json};
 
 use super::super::plotters::{
-    custom_paper, device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
+    custom_paper, device_names, device_paper, find_device, named_device, path_refusal, plot_options, portrait_margins, turn_page,
 };
 use super::prompts::current_layout;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -387,12 +387,13 @@ impl PlotM {
     /// sheet: a page setup turns them with the sheet, so a plot does too. `None` when nothing
     /// turns or the paper is passed on (its margins then come with it).
     fn turned_margins(&self, s: &Session) -> Option<[f64; 4]> {
-        let page = self.page(s)?;
+        let mut page = self.page(s)?;
         let landscape = self.landscape(s);
         if landscape == page.landscape || self.paper_to_send(s).is_some() {
             return None;
         }
-        Some(if landscape { landscape_margins(page.margins_mm) } else { portrait_margins(page.margins_mm) })
+        turn_page(&mut page, landscape);
+        Some(page.margins_mm)
     }
 
     /// The paper units Enter takes: the layout's while it keeps its paper, else the paper's own

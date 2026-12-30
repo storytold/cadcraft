@@ -1192,7 +1192,7 @@ fn page_rows(
 /// its papers, orientation and printable areas. The dialog offers only listed devices, so it
 /// never waits for the system printers.
 fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
-    use cadcraft_engine::cmd::plotters::page_device_listed as page_device;
+    use cadcraft_engine::cmd::plotters::{page_device_listed as page_device, turn_page};
     match key {
         "device" => {
             let _ = page_device("plot", &json!({ "device": v }), page);
@@ -1210,10 +1210,10 @@ fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
         "size" => {
             let mm = |k: &str| v.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && (1.0..=cadcraft_doc::MAX_PAPER_MM).contains(v));
             if let (Some(w), Some(h)) = (mm("width"), mm("height")) {
-                cadcraft_engine::cmd::plotters::set_custom_size(page, w, h);
                 if let Some(l) = v.get("landscape").and_then(Value::as_bool) {
-                    turn(page, l);
+                    turn_page(page, l);
                 }
+                cadcraft_engine::cmd::plotters::set_custom_size(page, w, h);
             }
         }
         "plotStyleTable" => page.plot_style_table = v.as_str().unwrap_or_default().chars().take(260).collect(),
@@ -1222,7 +1222,7 @@ fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
         _ => {
             let b = v.as_bool().unwrap_or_default();
             match key {
-                "landscape" => turn(page, b),
+                "landscape" => turn_page(page, b),
                 "scaleToFit" => page.scale_to_fit = b,
                 "center" => page.center = b,
                 "lineweights" => page.lineweights = b,
@@ -1230,15 +1230,6 @@ fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
                 _ => {}
             }
         }
-    }
-}
-
-/// Set a dialog's page to `landscape`, its margins turning with the sheet as PAGESETUP turns them.
-fn turn(page: &mut cadcraft_doc::PageSetup, landscape: bool) {
-    use cadcraft_engine::cmd::plotters::{landscape_margins, portrait_margins};
-    if page.landscape != landscape {
-        page.margins_mm = if landscape { landscape_margins(page.margins_mm) } else { portrait_margins(page.margins_mm) };
-        page.landscape = landscape;
     }
 }
 
@@ -1432,12 +1423,17 @@ fn svg_at_one_note() -> &'static str {
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
 /// asks for a PNG at that resolution instead of the device's output, on the same sheet.
 fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
-    plot_params_for(st, preview_dpi, cadcraft_engine::cmd::plotters::find_device(&st.page.device).as_ref())
+    plot_params_for(st, preview_dpi, cadcraft_engine::cmd::plotters::find_device(&st.page.device).as_ref(), None)
 }
 
 /// [`plot_params`] for the page's device as `known` found it (`None`: not available here), so a
 /// caller that also decides by the device (printer or file) decides by the same lookup.
-fn plot_params_for(st: &PlotState, preview_dpi: Option<f64>, known: Option<&cadcraft_doc::PlotterConfig>) -> Value {
+fn plot_params_for(
+    st: &PlotState,
+    preview_dpi: Option<f64>,
+    known: Option<&cadcraft_doc::PlotterConfig>,
+    drawing: Option<&cadcraft_doc::Drawing>,
+) -> Value {
     let page = &st.page;
     let mut p = json!({
         "layout": st.target,
@@ -1468,7 +1464,9 @@ fn plot_params_for(st: &PlotState, preview_dpi: Option<f64>, known: Option<&cadc
             // A sheet of the user's own size goes by its size and margins: no paper has its name.
             None => {
                 o.insert("device".into(), json!(if device { page.device.as_str() } else { "None" }));
-                if cadcraft_engine::cmd::plotters::custom_paper(known, page) {
+                if drawing.is_some_and(|d| keeps_layout_sheet(d, st)) {
+                    o.insert("margins".into(), json!(page.margins_mm));
+                } else if cadcraft_engine::cmd::plotters::custom_paper(known, page) {
                     o.insert("width".into(), json!(page.width_mm));
                     o.insert("height".into(), json!(page.height_mm));
                     o.insert("margins".into(), json!(page.margins_mm));
@@ -1561,7 +1559,9 @@ fn apply_params(d: &cadcraft_doc::Drawing, st: &PlotState) -> Value {
         "plotStyleTable": style_label(page),
     });
     if let Some(o) = params.as_object_mut() {
-        if custom_sheet(page) {
+        if keeps_layout_sheet(d, st) {
+            o.insert("margins".into(), json!(page.margins_mm));
+        } else if custom_sheet(page) {
             // Its device, size and margins: no paper has its name. A device unknown here (another
             // program's `DWG To PDF.pc3`) is left out, so the layout keeps it: `pagesetup` refuses it.
             let label = device_label(page);
@@ -1583,6 +1583,14 @@ fn apply_params(d: &cadcraft_doc::Drawing, st: &PlotState) -> Value {
         }
     }
     params
+}
+
+/// Naming a retained paper again would take its device's default margins.
+/// Sending its sorted size would rename a wide medium as a portrait one.
+fn keeps_layout_sheet(d: &cadcraft_doc::Drawing, st: &PlotState) -> bool {
+    let Some(layout) = d.layout(&st.target) else { return false };
+    let (a, b) = (&layout.page, &st.page);
+    a.device == b.device && a.paper == b.paper && a.width_mm == b.width_mm && a.height_mm == b.height_mm
 }
 
 /// Whether the dialog's page is a sheet of the user's own size: no paper of its device (no
@@ -1923,7 +1931,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
         let mut params = match app.session.doc() {
             _ if several => sheets_params(sheets),
             Ok(d) if export => export_params(d, &st, None),
-            _ => plot_params_for(&st, None, found.as_ref()),
+            drawing => plot_params_for(&st, None, found.as_ref(), drawing.ok()),
         };
         let printer = !several && found.as_ref().is_some_and(|d| d.system);
         let ext = if several { "pdf" } else { found.as_ref().map_or("pdf", |d| d.output.as_str()) };
@@ -2170,9 +2178,9 @@ mod plot_dialog_tests {
         // The parameters follow the lookup they are given, not one of their own: OK decides
         // printer or file by that same lookup, so the two cannot disagree.
         let png = cadcraft_engine::cmd::plotters::find_device("CADCraft PNG").unwrap();
-        assert_eq!(plot_params_for(&st, None, Some(&png))["device"].as_str(), Some("DWG To PDF.pc3"));
+        assert_eq!(plot_params_for(&st, None, Some(&png), None)["device"].as_str(), Some("DWG To PDF.pc3"));
         st.page.device = "CADCraft PNG".into();
-        assert_eq!(plot_params_for(&st, None, None)["device"].as_str(), Some("None"));
+        assert_eq!(plot_params_for(&st, None, None, None)["device"].as_str(), Some("None"));
     }
 
     #[test]
@@ -2325,6 +2333,40 @@ mod plot_dialog_tests {
         let mut st = PlotState { export: true, page: start_page(&fitted(0.0), "Layout1", true), ..state("Layout1") };
         unfit(&mut st);
         assert_eq!(export_params(&fitted(0.0), &st, None)["scale"], json!(1.0));
+    }
+
+    #[test]
+    fn the_plot_dialog_turns_the_media_margins_of_a_wide_sheet() {
+        for setup in [
+            json!({"layout":"Layout1", "device":"CADCraft PDF", "width":420, "height":297, "landscape":true, "margins":[1,2,3,4]}),
+            json!({"layout":"Layout1", "device":"CADCraft PDF", "paper":"A4", "landscape":false, "margins":[1,2,3,4]}),
+        ] {
+            let mut s = Session::new();
+            s.execute("pagesetup", &setup).unwrap();
+            let original = plot_page(s.doc().unwrap(), "Layout1");
+            let mut st = state("Layout1");
+            for expected in [[4.0, 1.0, 2.0, 3.0], original.margins_mm] {
+                st.page = plot_page(s.doc().unwrap(), "Layout1");
+                let turned = !st.page.landscape;
+                apply_page_change(&mut st.page, "landscape", &json!(turned));
+                assert_eq!(plot_params(&st, Some(150.0))["margins"], json!(expected));
+                let apply = apply_params(s.doc().unwrap(), &st);
+                s.execute("pagesetup", &apply).unwrap();
+                let saved = plot_page(s.doc().unwrap(), "Layout1");
+                assert_eq!(saved.landscape, turned);
+                assert_eq!(saved.paper, original.paper);
+                assert_eq!(saved.margins_mm, expected);
+                // Plot after Apply still uses the layout, not its device's default margins.
+                let known = cadcraft_engine::cmd::plotters::find_device(&saved.device);
+                let printed = plot_params_for(&st, None, known.as_ref(), s.doc().ok());
+                assert!(printed.get("paper").is_none(), "{printed}");
+                assert_eq!(printed["margins"], json!(expected));
+                let repeat = apply_params(s.doc().unwrap(), &st);
+                s.execute("pagesetup", &repeat).unwrap();
+                let saved = plot_page(s.doc().unwrap(), "Layout1");
+                assert_eq!((saved.paper, saved.margins_mm), (original.paper.clone(), expected));
+            }
+        }
     }
 
     /// A sheet of the user's own size (a road strip) plots on the layout's device by its size and
