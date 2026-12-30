@@ -1114,9 +1114,11 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
         let te = part(w, EntityKind::MText(t.clone()));
         entity(w, d, &te, owner, paper, cx);
     }
-    // The lines ruled under the text (attachment types 5, 6 and 8), at the landing's elevation.
+    // The lines ruled under the text (attachment types 5, 6 and 8), at the landing's elevation,
+    // continuous as they are drawn whatever the multileader's or layer's linetype.
     for [a, b] in cadcraft_render::mleader_underlines(d, m) {
-        let le = part(w, EntityKind::Line(cadcraft_doc::Line { a: a.to3(m.landing.z), b: b.to3(m.landing.z) }));
+        let mut le = part(w, EntityKind::Line(cadcraft_doc::Line { a: a.to3(m.landing.z), b: b.to3(m.landing.z) }));
+        le.common.linetype = "Continuous".into();
         entity(w, d, &le, owner, paper, cx);
     }
     if let Some(ins) = &m.block {
