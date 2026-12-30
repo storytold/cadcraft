@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{BEHIND_FROM, IoHooks, set_io, set_write_as};
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, Point, Space};
+use cadcraft_engine::file_access::{AutomationRoots, confine};
 use cadcraft_engine::geom::Vec3;
 use serde_json::{Value, json};
 
@@ -307,11 +308,11 @@ fn a_save_as_sees_the_file_another_save_is_about_to_write() {
     let typed = target.with_extension("").to_string_lossy().into_owned();
     c.app.services.pick_save = Some(Box::new(move |_| Some(typed.clone())));
     let go = format!("{}.go", target.display());
+    assert!(!target.exists());
     let later = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
         std::fs::write(go, "").unwrap();
     });
-    assert!(!target.exists());
     let r = c.app.run("ui.saveas.pick", Value::Null);
     later.join().unwrap();
     assert!(r.as_ref().is_err_and(|e| e.contains("already exists")), "{r:?}");
@@ -340,6 +341,25 @@ fn a_typed_save_over_the_control_channel_returns_when_the_file_is_there_or_why_i
     call(&mut c, "qsave");
     assert!(!c.dirty());
     assert_eq!(c.on_disk(), format!("objects {}", LARGE + 1));
+    // Also when there is nothing to add to what is being written, and when a save already waits.
+    for later_edit in [false, true] {
+        let _ = std::fs::remove_file(format!("{}.go", c.path.display()));
+        c.draw();
+        c.save();
+        if later_edit {
+            c.draw();
+            c.save();
+        }
+        c.go();
+        call(&mut c, "qsave");
+        assert!(c.app.session.saving().is_none() && !c.dirty());
+        assert_eq!(c.on_disk(), format!("objects {}", c.app.session.docs[0].doc.model.len()));
+    }
+    c.app.session.execute("layer.new", &json!({ "name": "FAIL" })).unwrap();
+    c.save();
+    let r = call(&mut c, "qsave");
+    assert!(r["error"].as_str().is_some_and(|e| e.contains("the disk is full")), "{r}");
+    c.app.session.doc_mut().unwrap().layers.retain(|l| l.name != "FAIL");
     // Any other line does not wait.
     std::fs::remove_file(format!("{}.go", c.path.display())).unwrap();
     c.draw();
@@ -414,11 +434,62 @@ fn only_a_command_that_reads_a_file_waits_for_the_one_being_written() {
     c.app.session.execute("insert", &json!({ "file": file, "name": "Plan", "at": [0, 0] })).unwrap_err();
     assert!(c.app.session.saving().is_none());
     assert_ne!(c.on_disk().as_bytes(), ORIGINAL);
-    for (id, p) in [("import", json!({ "path": file })), ("layout.template", json!({ "path": file, "layouts": "*" }))] {
+    // A blank drawing reads no file.
+    c.draw();
+    c.save();
+    c.app.session.execute("new", &json!({ "metric": true })).unwrap();
+    assert!(c.app.session.saving().is_some());
+    c.app.session.active = 0;
+    c.app.session.finish_save();
+    for (id, p) in
+        [("new", json!({ "template": file })), ("import", json!({ "path": file })), ("layout.template", json!({ "path": file, "layouts": "*" }))]
+    {
         c.draw();
         c.save();
         assert!(c.app.session.saving().is_some());
         c.app.session.execute(id, &p).unwrap_err();
         assert!(c.app.session.saving().is_none(), "{id}");
     }
+}
+
+#[test]
+fn a_save_an_agent_leaves_for_later_stays_within_its_folders() {
+    for user_too in [false, true] {
+        let mut c = Case::new(if user_too { "agent-user" } else { "agent-later" }, LARGE, &["HOLD"]);
+        c.save();
+        c.draw();
+        let nowhere = AutomationRoots::none();
+        confine(Some(&nowhere), || c.save());
+        if user_too {
+            c.save();
+        }
+        c.go();
+        c.until("over", |a| a.session.saving().is_none());
+        for _ in 0..3 {
+            c.frame();
+        }
+        c.until("over", |a| a.session.saving().is_none());
+        assert_eq!(c.dirty(), !user_too, "written only when the user asked for it too");
+        assert_eq!(c.on_disk(), format!("objects {}", LARGE + usize::from(user_too)));
+    }
+}
+
+#[test]
+fn a_close_that_waits_stops_also_when_something_else_took_the_failure_in() {
+    let mut c = Case::new("fail-taken", LARGE, &["HOLD", "FAIL"]);
+    c.save();
+    c.app.request_close(None);
+    c.go();
+    // Save As waits for the file before it checks the name; this one is taken.
+    let taken = c.path.with_extension("").to_string_lossy().into_owned();
+    c.app.ui.save_format = cadcraft_ui_egui::SaveFormat::Dxf;
+    c.app.services.pick_save = Some(Box::new(move |_| Some(taken.clone())));
+    c.app.run("ui.saveas.pick", Value::Null).unwrap_err();
+    assert!(c.app.session.saving().is_none());
+    c.frame();
+    assert!(c.app.close_prompt().is_none() && c.app.session.docs.len() == 1);
+    assert!(c.status().contains("the disk is full"), "{}", c.status());
+    // It stops that close only.
+    c.app.request_close(None);
+    assert!(c.app.close_prompt().is_some());
 }
