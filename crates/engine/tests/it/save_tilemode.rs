@@ -439,6 +439,39 @@ fn last_on_a_reopened_layout_does_not_take_the_sheet_viewport() {
     }
 }
 
+/// AutoLISP's `(ssget "L")` goes by the newest handle, which a save can give the sheet viewport it
+/// adds: opened again, it takes the newest drawn object, also from the Model tab, and nothing in a
+/// drawing that holds none. The layout's other viewports are still taken.
+#[test]
+fn ssget_last_in_a_reopened_drawing_does_not_take_the_sheet_viewport() {
+    use cadcraft_engine::lisp::value::Value as Lisp;
+    let (mut taken, mut expected) = (Vec::new(), Vec::new());
+    let a = Space::Paper("A".into());
+    let line = EntityKind::Line(Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(4.0, 2.0, 0.0) });
+    let floating = EntityKind::Viewport(Viewport { width: 4.0, height: 3.0, view_height: 3.0, id: 2, ..Viewport::default() });
+    for (what, own) in [("empty", None), ("a line", Some(line)), ("a floating viewport", Some(floating))] {
+        let mut d = drawing();
+        let own = own.map(|kind| d.add(&a, Common::default(), kind).unwrap());
+        let view = View { center: Vec2::new(5.0, 6.0), height: 8.0, twist: 0.0 };
+        let (_, back) = saved(d, "A", view, None);
+        let layout = back.layouts.iter().find(|l| l.name == "A").unwrap();
+        let newest = layout.entities.iter().max_by_key(|e| e.handle).unwrap();
+        assert!(matches!(&newest.kind, EntityKind::Viewport(v) if v.is_sheet()), "{what}: the sheet viewport has the newest handle");
+        let mut s = reopened(back);
+        for tab in ["A", "Model"] {
+            s.execute("layout.set", &json!({ "name": tab })).unwrap();
+            let last = match s.lisp_eval("(ssget \"L\")", false, true, Vec::new()).unwrap() {
+                Some(Ok(Lisp::PickSet(set))) => set.items.lock().unwrap().clone(),
+                Some(Ok(Lisp::Nil)) => Vec::new(),
+                other => panic!("{what}, from {tab}: {other:?}"),
+            };
+            taken.push((what, tab, last));
+            expected.push((what, tab, Vec::from_iter(own)));
+        }
+    }
+    assert_eq!(taken, expected);
+}
+
 /// `BEDIT <Current Drawing>` edits the drawing itself and keeps its layouts. An export from there,
 /// entered from a layout, is of the drawing's own objects and opens on Model, and leaves the open
 /// drawing as it was.
