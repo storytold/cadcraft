@@ -7,7 +7,7 @@
 //! gone are dropped. Commands don't edit it, apart from RENAME re-keying what a renamed record
 //! carries ([`Foreign::rename`]) and renaming a kept material ([`Foreign::rename_material`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::{Handle, RawTag};
 
@@ -446,7 +446,8 @@ pub fn acis_dropped(d: &crate::Drawing, modern: bool) -> BTreeMap<String, usize>
 /// The entities a DXF file holds: model space, layouts and block definitions. The writer saves
 /// xrefs as references: their blocks (and `xref|` ones) hold nothing in the file.
 fn saved_entities(d: &crate::Drawing) -> impl Iterator<Item = &std::sync::Arc<crate::Entity>> {
-    let own_blocks = d.blocks.values().filter(|b| b.xref_path.is_none() && !xref_dependent(&b.name));
+    let xrefs = xref_names(d);
+    let own_blocks = d.blocks.values().filter(move |b| b.xref_path.is_none() && !from_xref(&xrefs, &b.name));
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(own_blocks.map(|b| &b.entities));
     stores.flat_map(|s| s.iter())
 }
@@ -577,10 +578,22 @@ fn material_name_group(tags: &[RawTag]) -> Option<usize> {
     names.next().is_none().then_some(name)
 }
 
-/// Whether a symbol name belongs to an attached xref (`xref|name`): the DXF writer leaves such
-/// symbols out, and the contents of xref blocks too ([`Block::xref_path`](crate::Block::xref_path)).
+/// Whether a symbol name is written as an xref's (`xref|name`). That the drawing has such an
+/// xref is another question ([`from_xref`]).
 pub fn xref_dependent(name: &str) -> bool {
     name.contains('|')
+}
+
+/// The names of the drawing's xref blocks, as [`from_xref`] compares them.
+pub fn xref_names(d: &crate::Drawing) -> HashSet<String> {
+    d.blocks.values().filter(|b| b.xref_path.is_some()).map(|b| b.name.to_lowercase()).collect()
+}
+
+/// Whether the symbol `name` comes with one of the `xrefs` ([`xref_names`]): what stands before
+/// one of its `|` is that xref's name. Loading the xref brings such a symbol back, so a file does
+/// not hold it; a `|` name without its xref is the drawing's own (#5528).
+pub fn from_xref(xrefs: &HashSet<String>, name: &str) -> bool {
+    name.match_indices('|').any(|(at, _)| name.get(..at).is_some_and(|xref| xrefs.contains(&xref.to_lowercase())))
 }
 
 /// The records of a data store section's groups: each starts at a `0` group and runs to the next

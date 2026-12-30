@@ -4,8 +4,9 @@
 //! cut (#1923, F-05; the DXF cap of #3482 lets 256 through).
 
 use std::io::Cursor;
+use std::sync::Arc;
 
-use cadcraft_doc::{DashElement, Drawing, Layer, Linetype};
+use cadcraft_doc::{Block, DashElement, Drawing, Layer, Linetype};
 use cadcraft_io::{DWG_MAX_LINETYPE_ELEMENTS as MAX, SaveOptions, Version, dwg_notes};
 
 /// Element `i`: a dash `(i + 1) / 100` long for even `i`, a gap that long for odd `i`.
@@ -65,6 +66,10 @@ fn one_note_counts_the_linetypes_a_dwg_cuts() {
 #[test]
 fn an_xref_linetype_the_file_leaves_out_is_not_counted() {
     let mut d = drawing(&[("SITE|LONG", 300)]);
+    // It is the xref's own only when the drawing has that xref (#5528).
+    let mut site = Block::new("SITE");
+    site.xref_path = Some("site.dxf".into());
+    d.blocks.insert("SITE".into(), Arc::new(site));
     assert_eq!(dwg_notes(&d, Version::R2018), Vec::<String>::new());
     d.layers.push(Layer { linetype: "SITE|LONG".into(), ..Layer::new("SITE|WALLS") });
     assert!(matches!(dwg_notes(&d, Version::R2018).as_slice(), [note] if note.contains("1 linetype ")), "{:?}", dwg_notes(&d, Version::R2018));
