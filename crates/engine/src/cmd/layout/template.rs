@@ -190,7 +190,7 @@ impl Source {
         }
         relink_blocks(&mut d, &src, &copied, &links);
         roomtag::relink(&mut d, &placed.iter().map(|(from, to)| (*from, *to)).collect::<Vec<_>>());
-        copy_groups(&mut d, &self.drawing, &placed);
+        let groups_left_out = copy_groups(&mut d, &self.drawing, &placed);
         let constraints = copy_constraints(&mut d, &src, &placed);
         let copies: Vec<(Handle, Handle)> = links.iter().map(|(from, to)| (*from, *to)).collect();
         modify::keep_read_records(&mut d, modify::read_records(&src.foreign, &copies));
@@ -208,6 +208,7 @@ impl Source {
         }
         notes.extend(elsewhere.into_iter().filter(|(path, _)| came.contains(path.as_str())).map(|(_, note)| note));
         notes.extend(renames.case_notes(&d));
+        notes.extend(groups::left_out_note(groups_left_out));
         if constraints > 0 {
             notes.push(format!("Dimensional constraints left out: {constraints}."));
         }
@@ -565,14 +566,20 @@ fn relink_tags(tags: &mut [RawTag], links: &BTreeMap<Handle, Handle>) {
 }
 
 /// The groups of `file` all of whose objects were copied. One whose name is taken becomes unnamed.
-fn copy_groups(d: &mut Drawing, file: &Drawing, placed: &BTreeMap<Handle, Handle>) {
+/// Returns how many the drawing's group limit left out.
+fn copy_groups(d: &mut Drawing, file: &Drawing, placed: &BTreeMap<Handle, Handle>) -> usize {
+    let mut left_out = 0;
     let mut used: BTreeSet<String> = d.groups.iter().map(|g| g.name.to_ascii_uppercase()).collect();
     let mut unnamed = 0usize;
     for g in &file.groups {
         // A file can list objects that are gone.
         let there = g.members.iter().filter(|h| file.entity(**h).is_some());
         let Some(members) = there.map(|h| placed.get(h).copied()).collect::<Option<Vec<_>>>() else { continue };
-        if members.is_empty() || d.groups.len() >= groups::MAX_GROUPS {
+        if members.is_empty() {
+            continue;
+        }
+        if d.groups.len() >= groups::MAX_GROUPS {
+            left_out += 1;
             continue;
         }
         let mut name = g.name.clone();
@@ -586,6 +593,7 @@ fn copy_groups(d: &mut Drawing, file: &Drawing, placed: &BTreeMap<Handle, Handle
         used.insert(name.to_ascii_uppercase());
         d.groups.push(Group { name, members, ..g.clone() });
     }
+    left_out
 }
 
 /// The geometric constraints among the copied objects. Dimensional ones are left out, as their

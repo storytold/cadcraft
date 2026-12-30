@@ -314,6 +314,10 @@ pub struct Session {
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
     /// Exact SCALE XY source geometry, consumed by the post-command pass.
     pub(crate) hatch_scale_xy: Option<assoc::HatchScaleXY>,
+    /// Groups the group limit kept from being copied with their objects, counted over all the
+    /// copies a command makes and reported once: when [`Session::execute`] returns, or after the
+    /// input that made the copies.
+    pub(crate) groups_left_out: usize,
     /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
@@ -414,6 +418,7 @@ impl Session {
             lisp_last: None,
             hatch_picks: None,
             hatch_scale_xy: None,
+            groups_left_out: 0,
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),

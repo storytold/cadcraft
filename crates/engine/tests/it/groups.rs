@@ -276,6 +276,94 @@ fn layout_and_grip_copies_require_room_for_all_their_groups() {
     assert_eq!(s.doc().unwrap().groups.len(), 100_000, "a copy that adds no group still works");
 }
 
+/// Fill the drawing with groups of `h` until it takes only `room` more.
+fn leave_room(s: &mut Session, h: Handle, room: usize) {
+    let d = s.doc_mut().unwrap();
+    let last = 100_000 - room;
+    d.groups.extend((d.groups.len()..last).map(|i| Group {
+        name: format!("Full{i}"),
+        description: String::new(),
+        selectable: true,
+        members: vec![h],
+    }));
+}
+
+/// The command line messages since `mark` about groups.
+fn said_of_groups(s: &Session, mark: u64) -> Vec<String> {
+    s.log_since(mark).iter().filter(|l| l.contains("group")).cloned().collect()
+}
+
+/// Three lines, the first two each in a group of its own, in a drawing with room for `room` more
+/// groups, and the handles of those two lines. They are on the clipboard too.
+fn two_groups_and_room_for(room: usize) -> (Session, Vec<String>) {
+    let (mut s, hs) = three_lines();
+    for h in &hs[..2] {
+        s.execute("group", &json!({ "handles": [h.hex()] })).unwrap();
+    }
+    s.execute("copyclip", &json!({ "handles": hex(&hs[..2]) })).unwrap();
+    leave_room(&mut s, hs[2], room);
+    (s, hex(&hs[..2]))
+}
+
+/// COPY still makes every object when the drawing has no room for all their groups, and says once,
+/// in the answer and on the command line, how many groups were left out.
+#[test]
+fn copy_reports_the_groups_there_was_no_room_for() {
+    // Each copy of the two objects takes two groups.
+    for (count, left_out) in [(1, 0), (2, 1), (4, 5)] {
+        let (mut s, picked) = two_groups_and_room_for(3);
+        let (objects, had, mark) = (s.doc().unwrap().model.len(), s.doc().unwrap().groups.len(), s.log_mark());
+        let r = s.execute("copy", &json!({ "handles": picked, "delta": [0, 20], "count": count })).unwrap();
+        let d = s.doc().unwrap();
+        assert_eq!(d.model.len(), objects + 2 * count, "{count}: every object is there");
+        assert_eq!(d.groups.len(), had + 2 * count - left_out, "{count}: with the groups that fit");
+        let said = said_of_groups(&s, mark);
+        if left_out == 0 {
+            assert!(r.get("warnings").is_none() && said.is_empty(), "{count}: {r}, {said:?}");
+        } else {
+            assert_eq!(r["warnings"], json!(said), "{count}");
+            assert!(said.len() == 1 && said[0].contains(&left_out.to_string()), "{count}: {said:?}");
+        }
+    }
+}
+
+#[test]
+fn paste_reports_the_groups_there_was_no_room_for() {
+    for (room, left_out) in [(2, 0), (1, 1), (0, 2)] {
+        let (mut s, _) = two_groups_and_room_for(room);
+        let mark = s.log_mark();
+        let r = s.execute("pasteclip", &json!({ "at": [50, 50] })).unwrap();
+        assert_eq!(r["handles"].as_array().unwrap().len(), 2, "every object is there");
+        let said = said_of_groups(&s, mark);
+        if left_out == 0 {
+            assert!(r.get("warnings").is_none() && said.is_empty(), "{r}, {said:?}");
+        } else {
+            assert_eq!(r["warnings"], json!(said));
+            assert!(said.len() == 1 && said[0].contains(&left_out.to_string()), "{said:?}");
+        }
+    }
+}
+
+/// Typed COPY says it at each placement that leaves groups out, and typed PASTECLIP when it pastes.
+#[test]
+fn typed_copy_and_paste_report_the_groups_there_was_no_room_for() {
+    let (mut s, picked) = two_groups_and_room_for(2);
+    s.set_selection(picked.iter().map(|h| Handle::parse_hex(h).unwrap()).collect());
+    s.cmdline("copy").unwrap();
+    s.cmdline("0,0").unwrap();
+    for (to, times) in [("0,30", 0), ("0,60", 1), ("0,90", 1)] {
+        let mark = s.log_mark();
+        s.cmdline(to).unwrap();
+        assert_eq!(said_of_groups(&s, mark).len(), times, "COPY to {to}");
+    }
+    let mark = s.log_mark();
+    s.cmdline("").unwrap();
+    assert!(said_of_groups(&s, mark).is_empty(), "not again when the command ends");
+    s.cmdline("pasteclip").unwrap();
+    s.cmdline("80,80").unwrap();
+    assert_eq!(said_of_groups(&s, mark).len(), 1, "PASTECLIP");
+}
+
 #[test]
 fn a_group_cut_and_pasted_is_still_a_group() {
     let (mut s, hs) = three_lines();
