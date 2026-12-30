@@ -175,7 +175,8 @@ pub struct CanvasState {
     /// Effective cursor point after snaps/ortho/polar.
     pub cursor: Option<Vec2>,
     /// While a TK run waits: the run's last point, the cursor last tracked, and the point before
-    /// the run held it on its axis (see [`CanvasState::before_run`]).
+    /// the run held it on its axis, where a locked Dynamic Input value holds it (see
+    /// [`CanvasState::before_run`]).
     off_run: Option<(Vec2, Vec2, Vec2)>,
     /// The polar or object snap tracking path(s) the cursor is on.
     pub track: Option<snap::tracking::Track>,
@@ -1597,6 +1598,9 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
             // At TK the lock applies to the point before the run holds it, so the free value
             // follows the pointer.
             eff = crate::dyninput::constrain(&e, &f, off_run.unwrap_or(eff), app.cmd.second_locked());
+            // Enter completes the entry from the point the lock holds, as it does without a run: a
+            // negative locked distance holds it on the other side of the base from the pointer.
+            off_run = off_run.map(|_| eff);
             // At TK the click carries the run along its axis, whatever angle is locked.
             if app.session.snap_override().is_none_or(|mode| mode == 0) {
                 eff = on_run(app, eff);

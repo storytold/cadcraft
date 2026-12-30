@@ -243,3 +243,18 @@ fn entmod_refuses_closing_groups_after_the_context() {
         assert_eq!(entmod_of_edited(&edit), (json!("0"), true), "{code}");
     }
 }
+
+#[test]
+fn entmod_refuses_a_closing_group_of_an_enclosing_section() {
+    // The group is added after the opener, so every section still has its own closing group.
+    for (opener, closer) in [("LEADER{", 301), ("LEADER_LINE{", 301), ("LEADER_LINE{", 303)] {
+        let edit = format!(
+            "(setq out nil added 0)
+            (foreach g e
+              (setq out (cons g out))
+              (if (equal (cdr g) \"{opener}\") (setq out (cons (cons {closer} \"}}\") out) added (1+ added))))
+            (setq e (if (= added 1) (reverse out)))"
+        );
+        assert_eq!(entmod_of_edited(&edit), (json!("0"), true), "{closer} after {opener}");
+    }
+}

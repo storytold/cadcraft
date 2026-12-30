@@ -100,13 +100,16 @@ enum Pop {
     Replace {
         name: String,
         text: String,
-        drawing: u64,
+        /// The drawing the question was asked in ([`crate::palettes::drawing_id`]): the Block
+        /// Editor's copy of a drawing keeps its ID, and its tables, until BCLOSE.
+        drawing: egui::Id,
         /// The drawing's table of that name when the question was asked: replacing a table that
         /// has changed since is not what was confirmed.
         existing: Option<cadcraft_doc::PlotStyleTable>,
     },
     Delete {
-        drawing: u64,
+        /// The drawing the question was asked in ([`crate::palettes::drawing_id`]).
+        drawing: egui::Id,
         name: String,
         folder: bool,
     },
@@ -201,7 +204,7 @@ fn finish(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool, mu
                             Pop::Replace {
                                 name: name.to_owned(),
                                 text: text.to_owned(),
-                                drawing: app.session.state().map_err(|e| e.to_string())?.uid,
+                                drawing: crate::palettes::drawing_id(app),
                                 existing: drawing_table(app, name),
                             },
                         );
@@ -306,8 +309,7 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
     }
     // Confirmation belongs to the drawing and table displayed when the prompt opened.
     if let Pop::Delete { drawing, .. } | Pop::Replace { drawing, .. } = &next
-        && (app.session.state().ok().map(|state| state.uid) != Some(*drawing)
-            || matches!(&next, Pop::Replace {name, existing, ..} if drawing_table(app, name) != *existing))
+        && (*drawing != here || matches!(&next, Pop::Replace { name, existing, .. } if drawing_table(app, name) != *existing))
     {
         set_temp(ctx, POP, Pop::None);
         return None;
@@ -605,9 +607,9 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                     set_temp(ctx, POP, Pop::Rename { drawing: Some(drawing), from: sel.clone(), to: sel.clone(), folder: in_folder, error: String::new() });
                 }
                 if Button::new(crate::tl!("Delete...")).enabled(!busy && (in_folder || in_drawing)).show(ui).clicked()
-                    && let Ok(state) = app.session.state()
+                    && app.session.state().is_ok()
                 {
-                    set_temp(ctx, POP, Pop::Delete { drawing: state.uid, name: sel.clone(), folder: in_folder });
+                    set_temp(ctx, POP, Pop::Delete { drawing, name: sel.clone(), folder: in_folder });
                 }
             });
             let where_text = if in_folder {

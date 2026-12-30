@@ -87,6 +87,7 @@ fn handle_field(key: &str) -> bool {
             | "line"
             | "arc"
             | "blocks"
+            | "polylines"
     )
 }
 
