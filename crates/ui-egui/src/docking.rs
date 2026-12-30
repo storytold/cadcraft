@@ -27,6 +27,7 @@ pub enum Panel {
     QuickCalc,
     PlotStyles,
     TextStyles,
+    Linetypes,
     Layers,
     Properties,
     #[serde(rename = "externalReferences")]
@@ -37,7 +38,7 @@ pub enum Panel {
 impl Panel {
     pub const ALL: &[Self] = &[Self::Canvas, Self::ToolSets, Self::Layers, Self::Properties, Self::ExternalRefs];
     /// Every panel, the ones opened on request included.
-    const EVERY: [Self; 9] = [
+    const EVERY: [Self; 10] = [
         Self::Canvas,
         Self::ToolSets,
         Self::QuickCalc,
@@ -47,6 +48,7 @@ impl Panel {
         Self::Blocks,
         Self::PlotStyles,
         Self::TextStyles,
+        Self::Linetypes,
     ];
     pub fn id(self) -> &'static str {
         match self {
@@ -55,6 +57,7 @@ impl Panel {
             Self::QuickCalc => "quickCalc",
             Self::PlotStyles => "plotStyles",
             Self::TextStyles => "textStyles",
+            Self::Linetypes => "linetypes",
             Self::Layers => "layers",
             Self::Properties => "properties",
             Self::ExternalRefs => "externalReferences",
@@ -68,6 +71,7 @@ impl Panel {
             Self::QuickCalc => "QuickCalc",
             Self::PlotStyles => "Plot Style Manager",
             Self::TextStyles => "Text Style Manager",
+            Self::Linetypes => "Linetype Manager",
             Self::Layers => "Layers",
             Self::Properties => "Properties",
             Self::ExternalRefs => "External References",
@@ -81,7 +85,7 @@ impl Panel {
             Self::Canvas => None,
             Self::ToolSets => Some(Icon::Switcher),
             Self::QuickCalc => Some(Icon::Table),
-            Self::PlotStyles | Self::TextStyles => Some(Icon::Table),
+            Self::PlotStyles | Self::TextStyles | Self::Linetypes => Some(Icon::Table),
             Self::Layers => Some(Icon::Layers),
             Self::Properties => Some(Icon::Properties),
             Self::ExternalRefs => Some(Icon::Attach),
@@ -89,7 +93,7 @@ impl Panel {
         }
     }
     /// Palettes outside the default arrangement, opened on request (QUICKCALC).
-    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::PlotStyles, Self::TextStyles];
+    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::PlotStyles, Self::TextStyles, Self::Linetypes];
 }
 
 /// The drawing view never moves, floats, closes or takes tabs; palettes dock beside it.
@@ -104,9 +108,13 @@ fn tabs(panel: Panel) -> Node<Panel> {
 /// The saved panel arrangement: craft-ui's workspace over CADCraft's panels.
 pub type Workspace = craft_behavior::dock::Workspace<Panel>;
 
-/// The saved panel identities changed with the Text Style Manager. Version 2 uses the
-/// same dock columns and can still be read; older versions used split frames.
-pub const LAYOUT_VERSION: u32 = 3;
+/// The version of the saved layout, and of the file or storage key it is saved under. A build
+/// drops the saved keys it does not know, so raise it for a new key too: older builds then write
+/// to a place of their own. Version 4 came with the command line's width, version 3 with the
+/// panel of the Text Style Manager. Both, and version 2, use the same dock columns and can still
+/// be read; older versions used split frames.
+/// Version 5 came with the panel of the Linetype Manager and uses the same dock columns.
+pub const LAYOUT_VERSION: u32 = 5;
 
 /// Layouts of older compatible versions can be migrated into the new storage slot.
 pub fn supports_layout_version(version: u64) -> bool {
@@ -184,7 +192,7 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
         Panel::ExternalRefs => &[(Panel::Properties, true), (Panel::Layers, true)],
         Panel::QuickCalc => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
         Panel::Blocks => &[(Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
-        Panel::PlotStyles | Panel::TextStyles => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
+        Panel::PlotStyles | Panel::TextStyles | Panel::Linetypes => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
     };
     if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour)) {
         return Some(found);
@@ -566,7 +574,7 @@ impl PanelGlyph {
         match panel {
             Panel::Canvas => None,
             Panel::ToolSets => Some(&TOOL_SETS),
-            Panel::QuickCalc | Panel::PlotStyles | Panel::TextStyles => Some(&QUICK_CALC),
+            Panel::QuickCalc | Panel::PlotStyles | Panel::TextStyles | Panel::Linetypes => Some(&QUICK_CALC),
             Panel::Layers => Some(&LAYERS),
             Panel::Properties => Some(&PROPERTIES),
             Panel::ExternalRefs => Some(&EXTERNAL_REFS),
@@ -702,6 +710,7 @@ impl DockPanels<Panel> for Panels<'_> {
             Panel::QuickCalc => crate::palettes::quickcalc::show(app, ui),
             Panel::PlotStyles => crate::plotstyles::panel(app, ui),
             Panel::TextStyles => crate::managers::textstyle::panel(app, ui, self.raised == Some(Panel::TextStyles)),
+            Panel::Linetypes => crate::managers::linetype::panel(app, ui, self.raised == Some(Panel::Linetypes)),
             Panel::Layers => {
                 egui::ScrollArea::vertical()
                     .id_salt("dock-layers")
@@ -759,6 +768,7 @@ fn panel_limits(panel: &Panel) -> SizeLimits {
         Panel::Blocks => (vec2(240.0, 260.0), 720.0),
         Panel::PlotStyles => (vec2(300.0, 220.0), SizeLimits::BOUND),
         Panel::TextStyles => (vec2(360.0, 260.0), SizeLimits::BOUND),
+        Panel::Linetypes => (vec2(360.0, 300.0), SizeLimits::BOUND),
     };
     SizeLimits::new(min, vec2(max_width, SizeLimits::BOUND))
 }

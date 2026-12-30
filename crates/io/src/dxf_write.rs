@@ -19,6 +19,7 @@ use craft_dxf::{Tag, Version};
 use crate::dxf_ext::{self, DimVal, K};
 
 mod assoc;
+mod block_names;
 mod blocks;
 mod common;
 #[cfg(test)]
@@ -299,10 +300,17 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 
 /// The R2000 DXF the DWG bridge converts to a `dwg` version DWG: its entity types are the DWG
 /// version's (MULTILEADER from 2007), and its linetypes have at most
-/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
+/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements, and no two of its blocks have names that differ only
+/// in case ([`block_names`]).
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
+    let renamed = block_names::apart(d);
+    let d = renamed.as_ref().unwrap_or(d);
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
     bridge_markers(&mut tags);
+    crate::dxf_table::table_json_to_bridge(&mut tags, dwg);
+    if dwg >= Version::R2013 {
+        action_param_markers(&mut tags);
+    }
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
@@ -361,23 +369,49 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
     fixed
 }
 
-/// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
-/// more dash elements than a DWG counts, which it saves with their first
-/// [`DWG_MAX_LINETYPE_ELEMENTS`]. Empty when the DWG keeps every linetype whole.
-pub fn dwg_notes(d: &Drawing) -> Vec<String> {
+/// What a DWG of `version` keeps of `d` otherwise than `d` has it, as notes for the user: one on the
+/// blocks it saves under another name ([`block_names`]), one counting the linetypes with more dash
+/// elements than a DWG counts, which it saves with their first [`DWG_MAX_LINETYPE_ELEMENTS`], and
+/// one naming the tables whose formulas and styles it leaves out. Empty when the DWG keeps every
+/// block name, every linetype and every table whole.
+pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
+    block_names::note(d).into_iter().chain(cut_data_notes(d, version)).collect()
+}
+
+/// The notes of [`dwg_notes`] on the linetypes and tables a DWG of `version` cuts.
+fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
     let max = DWG_MAX_LINETYPE_ELEMENTS;
-    if d.linetypes.iter().all(|l| l.pattern.len() <= max) {
+    let long_linetypes = d.linetypes.iter().any(|l| l.pattern.len() > max);
+    let large_tables = crate::dxf_raw::all_entities(d).any(|e| matches!(&e.kind, EntityKind::Table(t) if crate::dxf_table::may_exceed_dwg(t)));
+    if !long_linetypes && !large_tables {
         return Vec::new();
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
-    // them), so it does the counting; the LTYPE table is the same in every DWG version.
-    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true, true);
-    match cut {
+    // them) and which tables, so it does the counting.
+    let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+    crate::dxf_table::table_json_to_bridge(&mut tags, version);
+    let mut notes = match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
         n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
+    };
+    let tables = if large_tables { crate::dxf_table::tables_exceeding_dwg(&tags, version, &code_page(d, Version::R2000)) } else { Vec::new() };
+    if !tables.is_empty() {
+        let named = tables.iter().take(NAMED_TABLES).map(String::as_str).collect::<Vec<_>>().join(", ");
+        let more = match tables.len().saturating_sub(NAMED_TABLES) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        notes.push(format!(
+            "DWG: the formulas, the row and cell styles and the other CADCraft settings of these tables were not saved, as they take more than the {} bytes a DWG holds for one object (tables by handle): {named}{more}. Save the drawing as DXF to keep them.",
+            crate::dxf_table::DWG_MAX_XDATA
+        ));
     }
+    notes
 }
+
+/// Most tables a note names; the rest are counted.
+const NAMED_TABLES: usize = 5;
 
 /// Proxy type names and lookup-parameter subclass names must match the bridge reader's spelling.
 /// Ordinary DXF output retains source spellings.
@@ -404,6 +438,36 @@ fn bridge_markers(tags: &mut [Tag]) {
     }
 }
 
+/// The parameters of an associative array start with a marker (90) that is 1 in a DWG since 2013 and
+/// 0 before. The DWG library writes the 0 of an older file into a newer one, so it gets a 1 here
+/// (#4786); only for the layout of an older file, the marker and then the name (1). A library with
+/// storytold/acadrust#43 does this itself, and this can go.
+fn action_param_markers(tags: &mut [Tag]) {
+    // Not inside an application's `102 {NAME` group, whose text is its own.
+    let mut in_group = false;
+    let mut in_xrecord = false;
+    for i in 0..tags.len() {
+        let Some([t, marker, next]) = tags.get_mut(i..).and_then(|rest| rest.first_chunk_mut::<3>()) else { return };
+        match t.code {
+            0 => {
+                in_group = false;
+                in_xrecord = t.str().trim().eq_ignore_ascii_case("XRECORD");
+            }
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_xrecord
+                && !in_group
+                && t.str().trim() == "AcDbAssocActionParam"
+                && marker.code == 90
+                && marker.i64() == 0
+                && next.code == 1 =>
+            {
+                *marker = Tag::i(90, 1);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// One entity's DXF groups, as the writer stores them, without its `0` group: its type name
 /// and the groups of its record (an entity written as several records, a POLYLINE and its
 /// VERTEXes, gives its first). Handles of objects outside the entity (owner, styles) are left
@@ -423,7 +487,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
         reactors: HashMap::new(),
         xdicts: HashMap::new(),
     };
-    let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
+    let cx = Ctx { target: Version::R2018, legacy_columns: true, edge_fit_counts: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));
     entity(&mut w, d, e, "0", paper, &cx);
     let mut tags = w.t.into_iter();
