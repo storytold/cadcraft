@@ -745,14 +745,27 @@ fn keeps_new(s: &Session, r: &RefEdit, d: &Drawing) -> Option<&'static str> {
 /// unless [`keeps_new`] says why not.
 fn close(s: &mut Session, save: bool) -> Result<Value> {
     let mut r = active(s, "refclose")?;
+    // Neither Save nor Discard can remove working copies or unhide the reference while it sits in
+    // the parked model space or inside another named block definition.
+    if s.doc()?.entity(r.insert).is_none() {
+        if s.doc()?.blocks.get(crate::blockedit::OUTSIDE).is_some_and(|b| b.entities.contains(r.insert)) {
+            return Err(bad("refclose", "Close the Block Editor with BCLOSE before saving or discarding this drawing's reference edit."));
+        }
+        if let Some(holder) = s.doc()?.blocks.values().find(|b| b.entities.contains(r.insert)) {
+            return Err(bad(
+                "refclose",
+                format!(
+                    "The objects of this edit are in block \"{}\": open it with BEDIT before saving or discarding the reference edit.",
+                    holder.name
+                ),
+            ));
+        }
+    }
     // Work on a copy: the drawing changes only when everything went through.
     let mut nd: Drawing = s.doc()?.clone();
     let mut objects = 0;
     let mut written = None;
     if save {
-        if let Some(place) = crate::blockedit::edit_is_elsewhere(&nd, r.insert) {
-            return Err(bad("refclose", format!("The objects of this edit {place}; the edit stays open (REFCLOSE Discard ends it)")));
-        }
         // Purged with the block that held them, the edit's objects would pass for erased ones and leave the block empty.
         if nd.entity(r.insert).is_none() {
             return Err(bad(
