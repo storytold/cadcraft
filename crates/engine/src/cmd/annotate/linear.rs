@@ -170,6 +170,9 @@ impl LinearM {
 }
 
 impl Interactive for LinearM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty()
+    }
     fn exclusive_undo_batch(&self) -> bool {
         self.multiple
     }

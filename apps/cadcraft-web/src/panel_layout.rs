@@ -109,6 +109,26 @@ mod tests {
         );
     }
 
+    /// A build from before the command line's width saves the version 3 record without it (#5224).
+    #[test]
+    fn the_command_line_width_survives_an_older_build_saving_its_layout() {
+        let mut storage = std::collections::HashMap::new();
+        let old_record = || {
+            let mut record: Value = serde_json::from_str(&save(&UiState::default()).unwrap()).unwrap();
+            record["version"] = json!(3);
+            record.as_object_mut().unwrap().remove("cmdlineWidth");
+            (storage_key(3), record.to_string())
+        };
+        let mut ui = UiState::default();
+        ui.cmdline_width = Some(900.0);
+        storage.insert(storage_key(docking::LAYOUT_VERSION), save(&ui).unwrap());
+        storage.extend([old_record()]);
+        let saved = storage_keys(docking::LAYOUT_VERSION).find_map(|key| storage.get(&key)).unwrap();
+        let mut restored = UiState::default();
+        restore(&mut restored, saved).unwrap();
+        assert_eq!(restored.cmdline_width, ui.cmdline_width);
+    }
+
     #[test]
     fn version_two_panel_layout_is_imported_without_losing_placement() {
         let mut source = CadApp::new(Session::default(), Services::default());
@@ -122,6 +142,27 @@ mod tests {
         assert_eq!(restored.docking, source.ui.docking);
         assert_eq!(restored.show_toolsets, source.ui.show_toolsets);
         assert_eq!(restored.history_lines, original_height);
+    }
+
+    #[test]
+    fn linetype_manager_preserves_v3_panel_placement_and_round_trips() {
+        use cadcraft_ui_egui::docking::Panel;
+        let mut app = CadApp::new(Session::default(), Services::default());
+        app.run("ui.panel.textstyles", Value::Null).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"textStyles","rect":[120,90,340,410]})).unwrap();
+        let mut saved: Value = serde_json::from_str(&save(&app.ui).unwrap()).unwrap();
+        saved["version"] = json!(3);
+        let mut restored = UiState::default();
+        restore(&mut restored, &saved.to_string()).unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        app.ui = restored;
+        app.run("ui.panel.linetypes", Value::Null).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"linetypes","rect":[440,160,350,480]})).unwrap();
+        let mut restored = UiState::default();
+        restore(&mut restored, &save(&app.ui).unwrap()).unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        assert!(restored.docking.layout().contains(&Panel::Linetypes));
+        assert!(restored.docking.layout().contains(&Panel::TextStyles));
     }
 
     #[test]

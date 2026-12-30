@@ -194,6 +194,7 @@ use lengthen::{LengthenM, run_lengthen};
 use ncopy::{NcopyM, run_ncopy};
 pub(super) use patharray::PathArrayM;
 use patharray::run_arraypath;
+pub(super) use pedit::polylines;
 use pedit::{PPhase, PeditM, run_pedit};
 use selop::{SelKind, SelOp, run_chspace, run_flatten, run_reverse};
 use textedit::{TextEditM, run_textedit};

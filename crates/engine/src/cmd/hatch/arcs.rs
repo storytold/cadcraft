@@ -7,6 +7,8 @@
 //! nearby geometry: a run of edges on the same circular piece becomes one bulged vertex again,
 //! and the corners move onto the exact curves (where a line or another circle crosses).
 
+use std::collections::{BTreeSet, HashMap};
+
 use cadcraft_doc::{Entity, EntityKind, Prim};
 use cadcraft_geom::{Circle, Line, PolyVertex, Segment, Vec2, arc_to_bulge, circle_circle, line_circle, shoelace};
 
@@ -39,8 +41,59 @@ pub(crate) fn pieces_of(e: &Entity, n: usize) -> Vec<Option<Piece>> {
         .collect()
 }
 
-fn same_circle(a: &Circle, b: &Circle) -> bool {
-    a.center == b.center && a.radius == b.radius
+/// For each circle piece the traced edges use, one piece per circle: itself, or an earlier one on
+/// the same circle within `eps`. Two curves on one circle are each flattened at their own points,
+/// so their chords cross and a loop along them switches between the two; it is one arc only if
+/// they count as one. The circle kept is one of theirs, not a fit.
+#[expect(clippy::cast_possible_truncation, reason = "A cell number saturates, and a match is still checked against the circle itself.")]
+fn one_per_circle(edges: &[Option<usize>], pieces: &[Option<Piece>], eps: f64) -> HashMap<usize, (usize, Circle)> {
+    let used: BTreeSet<usize> = edges.iter().copied().flatten().collect();
+    // Kept circles by the cell of their centre and radius: a match is in the same cell or the next.
+    let cell = |v: f64| (v / eps).floor() as i64;
+    let mut kept: HashMap<(i64, i64, i64), Vec<(usize, Circle)>> = HashMap::new();
+    let mut out = HashMap::new();
+    for k in used {
+        let Some(Some(Piece::Circle(c))) = pieces.get(k).copied() else { continue };
+        let (x, y, r) = (cell(c.center.x), cell(c.center.y), cell(c.radius));
+        let near =
+            |o: &Circle| (o.center.x - c.center.x).abs() <= eps && (o.center.y - c.center.y).abs() <= eps && (o.radius - c.radius).abs() <= eps;
+        let found = (-1..=1).flat_map(|i| (-1..=1).flat_map(move |j| (-1..=1).map(move |l| (i, j, l)))).find_map(|(i, j, l)| {
+            let key = (x.saturating_add(i), y.saturating_add(j), r.saturating_add(l));
+            kept.get(&key)?.iter().find(|(_, o)| near(o)).copied()
+        });
+        let one = found.unwrap_or_else(|| {
+            kept.entry((x, y, r)).or_default().push((k, c));
+            (k, c)
+        });
+        out.insert(k, one);
+    }
+    out
+}
+
+/// Whether the closed loop `pts` goes once round `center`. A loop out along one arc and back along
+/// another of the same circle doesn't.
+fn goes_round(pts: &[Vec2], center: Vec2) -> bool {
+    let ends = pts.iter().skip(1).chain(pts.first());
+    let turn: f64 = pts.iter().zip(ends).map(|(a, b)| (*a - center, *b - center)).map(|(u, v)| u.cross(v).atan2(u.dot(v))).sum();
+    turn.abs() > std::f64::consts::PI
+}
+
+/// The vertices of a run from `p` that turns through `sweep` about the centre of `c`: one, or two
+/// half arcs when several curves (`joined`) make it go all the way round, as where a line joins a
+/// circle drawn as two arcs to the outline: one bulge can't say a full turn. A circle that is one
+/// object is taken out of the hatch as an island of its own, so its run stays one vertex.
+fn run_vertices(p: Vec2, sweep: f64, c: &Circle, joined: bool) -> Vec<PolyVertex> {
+    let vertex = |p: Vec2, sweep: f64| {
+        let bulge = arc_to_bulge(sweep);
+        PolyVertex::with_bulge(p, if bulge.is_finite() { bulge } else { 0.0 })
+    };
+    // A little short of a full turn too: the chord is so short there that an end slightly off the
+    // circle would tilt the whole arc.
+    if joined && sweep.abs() > std::f64::consts::TAU - 0.5 {
+        let half = sweep / 2.0;
+        return vec![vertex(p, half), vertex(Vec2::polar(c.center, c.radius, c.center.angle_to(p) + half), half)];
+    }
+    vec![vertex(p, sweep)]
 }
 
 /// The loop `pts` (edge `i` from `pts[i]` to the next vertex, closed) with its circular runs
@@ -59,12 +112,14 @@ pub(crate) fn with_arcs(pts: &[Vec2], edges: &[Option<usize>], pieces: &[Option<
     // chords cross may be a little further.
     let slack = tol * 4.0;
     let near_circle = |c: &Circle, q: Vec2| (c.center.dist(q) - c.radius).abs() <= slack;
+    // Curves are on one circle when they differ by rounding only: far below the flattening
+    // tolerance, so curves merely close to each other stay apart.
+    let circles = one_per_circle(edges, pieces, tol * 1e-4);
     // The circle each edge lies on: its piece is a circle and both ends and the middle are on
     // it (the middle, so a long chord across the circle doesn't pass for an arc).
     let circ: Vec<Option<(usize, Circle)>> = (0..n)
         .map(|i| {
-            let k = edges.get(i).copied().flatten()?;
-            let Some(Piece::Circle(c)) = piece(i) else { return None };
+            let (k, c) = edges.get(i).copied().flatten().and_then(|k| circles.get(&k).copied())?;
             let (a, b) = (at(i), at(i + 1));
             (c.radius.is_finite() && c.radius > slack && near_circle(&c, a) && near_circle(&c, b) && near_circle(&c, a.mid(b))).then_some((k, c))
         })
@@ -78,6 +133,9 @@ pub(crate) fn with_arcs(pts: &[Vec2], edges: &[Option<usize>], pieces: &[Option<
     if let Some(Some((k0, c))) = circ.first().copied()
         && (0..n).all(|i| key(i) == Some(k0))
     {
+        if !goes_round(pts, c.center) {
+            return plain();
+        }
         let b = if ccw { 1.0 } else { -1.0 };
         return vec![PolyVertex::with_bulge(c.center - Vec2::X * c.radius, b), PolyVertex::with_bulge(c.center + Vec2::X * c.radius, b)];
     }
@@ -97,7 +155,6 @@ pub(crate) fn with_arcs(pts: &[Vec2], edges: &[Option<usize>], pieces: &[Option<
         let p = at(i);
         let (prev, next) = (circ.get((i + n - 1) % n).copied().flatten(), circ.get(i % n).copied().flatten());
         let crossings: Vec<Vec2> = match (prev, next) {
-            (Some((_, a)), Some((_, b))) if same_circle(&a, &b) => return onto(&a, p),
             (Some((_, a)), Some((_, b))) => circle_circle(&a, &b),
             (Some((_, c)), None) => line_of(i).map(|l| line_circle(&l, &c).into_iter().map(|x| x.0).collect()).unwrap_or_default(),
             (None, Some((_, c))) => line_of(i + n - 1).map(|l| line_circle(&l, &c).into_iter().map(|x| x.0).collect()).unwrap_or_default(),
@@ -139,9 +196,66 @@ pub(crate) fn with_arcs(pts: &[Vec2], edges: &[Option<usize>], pieces: &[Option<
             a = b;
             j += 1;
         }
-        let bulge = arc_to_bulge(sweep);
-        out.push(PolyVertex::with_bulge(p, if bulge.is_finite() { bulge } else { 0.0 }));
+        let joined = (i..j).any(|x| edges.get((s + x) % n) != edges.get(e));
+        out.extend(run_vertices(p, sweep, &c, joined));
         i = j;
     }
     if out.len() < 2 { plain() } else { out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A circle of radius 10 traced as 16 chords that switch between two curves.
+    fn traced(second: Circle) -> Vec<PolyVertex> {
+        let n = 16;
+        let pts: Vec<Vec2> = (0..n)
+            .map(|i| {
+                let (sin, cos) = (std::f64::consts::TAU * f64::from(i) / f64::from(n)).sin_cos();
+                Vec2::new(cos, sin) * 10.0
+            })
+            .collect();
+        let edges: Vec<Option<usize>> = (0..n).map(|i| Some(usize::from(i % 2 == 1))).collect();
+        let pieces = [Some(Piece::Circle(Circle::new(Vec2::ZERO, 10.0))), Some(Piece::Circle(second))];
+        with_arcs(&pts, &edges, &pieces, 0.3)
+    }
+
+    #[test]
+    fn curves_that_differ_by_rounding_are_one_circle_and_keep_its_exact_centre_and_radius() {
+        let vs = traced(Circle::new(Vec2::new(1e-12, -1e-12), 10.0 + 1e-12));
+        let ends: Vec<(Vec2, f64)> = vs.iter().map(|v| (v.p, v.bulge)).collect();
+        assert_eq!(ends, [(Vec2::new(-10.0, 0.0), 1.0), (Vec2::new(10.0, 0.0), 1.0)]);
+    }
+
+    #[test]
+    fn a_loop_out_along_one_arc_and_back_along_another_is_no_circle() {
+        let on = |degrees: f64| Vec2::new(degrees.to_radians().cos(), degrees.to_radians().sin()) * 10.0;
+        let pts = [on(0.0), on(20.0), on(40.0), on(30.0), on(10.0)];
+        let edges = [Some(0), Some(0), Some(1), Some(1), Some(1)];
+        let pieces = [Some(Piece::Circle(Circle::new(Vec2::ZERO, 10.0))); 2];
+        let vs = with_arcs(&pts, &edges, &pieces, 0.3);
+        assert_eq!(vs.iter().map(|v| (v.p, v.bulge)).collect::<Vec<_>>(), pts.map(|p| (p, 0.0)));
+    }
+
+    #[test]
+    fn a_full_turn_over_two_curves_is_two_half_circles_and_over_one_curve_stays_one_vertex() {
+        let c = Circle::new(Vec2::ZERO, 10.0);
+        let p = Vec2::new(10.0, 0.0);
+        for (short, sign) in [(0.0, 1.0), (0.0, -1.0), (0.4, 1.0), (0.4, -1.0)] {
+            let sweep = sign * (std::f64::consts::TAU - short);
+            let [a, b] = run_vertices(p, sweep, &c, true)[..] else { panic!("two vertices") };
+            assert_eq!((a.p, a.bulge, b.bulge), (p, arc_to_bulge(sweep / 2.0), arc_to_bulge(sweep / 2.0)));
+            assert!(b.p.near(Vec2::from_angle(sweep / 2.0) * 10.0, 1e-9), "{b:?}");
+            assert_eq!(run_vertices(p, sweep, &c, false).len(), 1);
+        }
+        assert_eq!(run_vertices(p, 5.0, &c, true).len(), 1);
+    }
+
+    #[test]
+    fn curves_whose_radius_or_centre_differs_stay_apart() {
+        for second in [Circle::new(Vec2::ZERO, 10.001), Circle::new(Vec2::new(0.001, 0.0), 10.0), Circle::new(Vec2::new(0.0, 0.001), 10.0)] {
+            assert_eq!(traced(second).len(), 16, "{second:?}");
+        }
+    }
 }
