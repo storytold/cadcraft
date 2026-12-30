@@ -1,5 +1,5 @@
-//! The extensions' Objective-C side: a `QLThumbnailProvider` subclass ([`thumbnail`]), a data-based
-//! `QLPreviewProvider` subclass ([`preview`]) and the executables' entry point ([`run`]).
+//! The extensions' Objective-C side: a `QLThumbnailProvider` subclass ([`thumbnail`]), an
+//! `NSViewController` for the Space bar ([`preview`]) and the executables' entry point ([`run`]).
 //!
 //! Defining Objective-C classes and calling Quick Look's completion blocks needs `unsafe`, hence
 //! this module's allowance. The drawing is read and drawn in [`crate::picture`], under [`guarded`],
@@ -46,7 +46,7 @@ pub fn run(which: Extension) -> ExitCode {
     // Registers the class with the Objective-C runtime, where NSExtensionMain looks it up by name.
     let _ = match which {
         Extension::Thumbnail => thumbnail::ThumbnailProvider::class(),
-        Extension::Preview => preview::PreviewProvider::class(),
+        Extension::Preview => preview::PreviewController::class(),
     };
     let mut args: Vec<Vec<u8>> = std::env::args_os().filter_map(|arg| CString::new(arg.into_vec()).ok().map(CString::into_bytes_with_nul)).collect();
     let mut argv: Vec<*mut c_char> = args.iter_mut().map(|arg| arg.as_mut_ptr().cast()).collect();

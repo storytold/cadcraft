@@ -952,16 +952,16 @@ dependencies = [
  "cadcraft-geom",
  "cadcraft-io",
  "cadcraft-render",
+ "dispatch2",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-quick-look-thumbnailing",
  "objc2-quick-look-ui",
- "objc2-uniform-type-identifiers 0.3.2",
  "serde_json",
  "thiserror 2.0.21",
- "tiny-skia",
 ]
 
 [[package]]
@@ -5376,9 +5376,7 @@ checksum = "ef5bce23577f7bcbb88339d4f4fcba83bcc376ca6a7f556d1707e49e7986d329"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
- "objc2-core-foundation",
  "objc2-foundation 0.3.2",
- "objc2-uniform-type-identifiers 0.3.2",
 ]
 
 [[package]]

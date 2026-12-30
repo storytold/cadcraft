@@ -37,7 +37,6 @@ cadcraft-io = { workspace = true }
 cadcraft-render = { workspace = true }
 cadcraft-color = { workspace = true }
 thiserror = { workspace = true }
-tiny-skia = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
@@ -58,14 +57,27 @@ objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, fea
   "QLThumbnailReply",
   "QLThumbnailRequest",
 ] }
-objc2-quick-look-ui = { version = "0.3", default-features = false, features = [
+objc2-quick-look-ui = { version = "0.3", default-features = false, features = ["std", "block2", "QLPreviewingController"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std",
-  "block2",
   "objc2-core-foundation",
-  "objc2-uniform-type-identifiers",
-  "QLFilePreviewRequest",
-  "QLPreviewProvider",
-  "QLPreviewReply",
-  "QLPreviewingController",
+  "objc2-core-graphics",
+  "NSAccessibility",
+  "NSAccessibilityProtocols",
+  "NSActionCell",
+  "NSButton",
+  "NSCell",
+  "NSColor",
+  "NSControl",
+  "NSImage",
+  "NSImageCell",
+  "NSImageView",
+  "NSPopUpButton",
+  "NSResponder",
+  "NSScrollView",
+  "NSText",
+  "NSTextField",
+  "NSView",
+  "NSViewController",
 ] }
-objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "block2", "objc2"] }

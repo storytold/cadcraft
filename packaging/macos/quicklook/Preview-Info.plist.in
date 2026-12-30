@@ -25,7 +25,6 @@
   <string>@SHORT_VERSION@</string>
   <key>CFBundleSupportedPlatforms</key>
   <array><string>MacOSX</string></array>
-  <!-- Data-based previews (QLPreviewProvider) came with macOS 12; on 11 the extension is ignored. -->
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSHumanReadableCopyright</key>
@@ -36,7 +35,7 @@
     <string>com.apple.quicklook.preview</string>
     <!-- Defined in Rust (apps/cadcraft-quicklook/src/mac/preview.rs). -->
     <key>NSExtensionPrincipalClass</key>
-    <string>CADCraftPreviewProvider</string>
+    <string>CADCraftPreviewController</string>
     <key>NSExtensionAttributes</key>
     <dict>
       <!-- ../Info.plist.in's types and the ones other apps give .dwg and .dxf files: Quick Look
@@ -50,8 +49,9 @@
         <string>com.autodesk.dxf</string>
         <string>org.libreoffice.dxf-document</string>
       </array>
+      <!-- A view (NSViewController), so that a space of the drawing can be chosen in it. -->
       <key>QLIsDataBasedPreview</key>
-      <true/>
+      <false/>
       <key>QLSupportsSearchableItems</key>
       <false/>
     </dict>

@@ -58,7 +58,7 @@ fn reply(request: &QLFileThumbnailRequest) -> Result<Retained<QLThumbnailReply>>
 }
 
 /// `p` as an sRGB Core Graphics image.
-fn cg_image(p: &Picture) -> Option<CFRetained<CGImage>> {
+pub(super) fn cg_image(p: &Picture) -> Option<CFRetained<CGImage>> {
     let (w, h) = (usize::try_from(p.width).ok()?, usize::try_from(p.height).ok()?);
     if p.rgba.len() != w.checked_mul(h)?.checked_mul(4)? {
         return None;

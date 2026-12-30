@@ -8,10 +8,9 @@ use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, EntityKind, Space};
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{self, IoHooks};
-use cadcraft_geom::Bounds2;
-use cadcraft_render::Options;
+use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::raster::{self, RasterOptions, View};
-use tiny_skia::Pixmap;
+use cadcraft_render::{DisplayList, Options};
 
 /// The largest file drawn for a thumbnail: Finder asks for a whole folder's at once.
 pub const THUMBNAIL_LIMIT: u64 = 20_000_000;
@@ -21,6 +20,8 @@ pub const PREVIEW_LIMIT: u64 = 64_000_000;
 const PREVIEW_SIDE: f64 = 4096.0;
 /// The shorter side is at least this part of the longer one, so a single line still gets a picture.
 const MIN_ASPECT: f64 = 0.1;
+/// Objects are far off when they make a model this many times the size of where most of it is.
+const FAR_OFF: f64 = 50.0;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PictureError {
@@ -32,7 +33,7 @@ pub enum PictureError {
     Open(#[from] cadcraft_engine::EngineError),
     #[error("This drawing is {} MB, too large to preview here. Open it in CADCraft.", .0 / 1_000_000)]
     TooLarge(u64),
-    #[error("the drawing shows nothing")]
+    #[error("There is nothing to show here.")]
     Empty,
     #[error("{0}")]
     System(&'static str),
@@ -44,6 +45,8 @@ pub type Result<T> = std::result::Result<T, PictureError>;
 pub struct Picture {
     pub width: u32,
     pub height: u32,
+    /// The colour around the drawing.
+    pub background: [u8; 3],
     pub rgba: Vec<u8>,
 }
 
@@ -80,25 +83,49 @@ fn shown_space(d: &Drawing) -> Space {
         .map_or(Space::Model, |l| Space::Paper(l.name.clone()))
 }
 
-/// The drawing at `path` in its own shape, as large as fits `max` pixels: model space on the app's
-/// dark canvas, which its colours are chosen for, a layout on white paper.
-fn draw(path: &Path, limit: u64, max: (f64, f64)) -> Result<Pixmap> {
-    let (d, space) = open(path, limit)?;
-    let list = cadcraft_render::build(&d, &space, &Options { transparency: true, on_screen: true, ..Options::default() });
+/// `space` of `d` in its own shape, as large as fits `max` pixels: model space on the app's dark
+/// canvas, which its colours are chosen for, a layout on white paper.
+fn draw(d: &Drawing, space: &Space, max: (f64, f64)) -> Result<Picture> {
+    let list = cadcraft_render::build(d, space, &Options { transparency: true, on_screen: true, ..Options::default() });
     if list.prims.is_empty() || list.bounds.is_empty() {
         return Err(PictureError::Empty);
     }
-    let (w, h) = shape(&list.bounds);
+    let bounds = if space.is_paper() { list.bounds } else { main_bounds(&list) };
+    let (w, h) = shape(&bounds);
     let scale = (max.0 / w).min(max.1 / h);
     let side = |v: f64| (v * scale).round().clamp(1.0, PREVIEW_SIDE) as u32;
-    let view = View::fit(&list.bounds, side(w), side(h), 0.05);
+    let view = View::fit(&bounds, side(w), side(h), 0.05);
     let mut look = RasterOptions::default();
     if space.is_paper() {
         look.background = Rgb(255, 255, 255);
     }
     // A large picture is shown smaller than it is, which would fade one-pixel lines.
     look.hairline = (scale / 2048.0).max(1.0) as f32;
-    raster::render(&list, &view, &look).ok_or(PictureError::Empty)
+    let pixels = raster::render(&list, &view, &look).ok_or(PictureError::Empty)?;
+    let Rgb(r, g, b) = look.background;
+    // The background is opaque, so premultiplied and straight alpha are the same.
+    Ok(Picture { width: pixels.width(), height: pixels.height(), background: [r, g, b], rgba: pixels.take() })
+}
+
+/// The part of a model to show: all of it, or, when a few objects lie so far off that the rest would
+/// be a speck, where the rest is.
+fn main_bounds(list: &DisplayList) -> Bounds2 {
+    let boxes: Vec<Bounds2> = list.prims.iter().map(|p| Bounds2::from_points(list.points(p).iter().copied())).filter(|b| !b.is_empty()).collect();
+    let middle = |of: fn(&Bounds2) -> f64| {
+        let mut all: Vec<f64> = boxes.iter().map(of).collect();
+        all.sort_by(f64::total_cmp);
+        let end = all.len() / 10;
+        Some((*all.get(end)?, *all.get(all.len().checked_sub(end + 1)?)?))
+    };
+    let (Some((x0, x1)), Some((y0, y1))) = (middle(|b| b.center().x), middle(|b| b.center().y)) else { return list.bounds };
+    let most = Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1));
+    let size = most.width().max(most.height());
+    if list.bounds.width().max(list.bounds.height()) <= size * FAR_OFF {
+        return list.bounds;
+    }
+    let near = most.expand(size);
+    let main = boxes.iter().filter(|b| near.contains_box(b)).fold(Bounds2::EMPTY, |all, b| all.union(b));
+    if main.width().max(main.height()) > 0.0 { main } else { list.bounds }
 }
 
 /// The size of `b`'s shape with its longer side 1.
@@ -109,16 +136,38 @@ fn shape(b: &Bounds2) -> (f64, f64) {
 
 /// The drawing at `path` for a Finder thumbnail, within `max` pixels.
 pub fn thumbnail(path: &Path, max: (f64, f64)) -> Result<Picture> {
-    let pixels = draw(path, THUMBNAIL_LIMIT, max)?;
-    // The background is opaque, so premultiplied and straight alpha are the same.
-    Ok(Picture { width: pixels.width(), height: pixels.height(), rgba: pixels.take() })
+    let (d, space) = open(path, THUMBNAIL_LIMIT)?;
+    draw(&d, &space, max)
 }
 
-/// The drawing at `path` for the Space-bar preview: a PNG and its size in pixels.
-pub fn preview(path: &Path) -> Result<(Vec<u8>, u32, u32)> {
-    let pixels = draw(path, PREVIEW_LIMIT, (PREVIEW_SIDE, PREVIEW_SIDE))?;
-    let png = raster::encode_png(&pixels).ok_or(PictureError::System("unable to encode the preview"))?;
-    Ok((png, pixels.width(), pixels.height()))
+/// A drawing opened for the Space-bar preview, which shows one of its spaces at a time.
+pub struct Preview {
+    drawing: Arc<Drawing>,
+    /// Model space, then the layouts in the order of their tabs.
+    spaces: Vec<Space>,
+    /// The one of [`Preview::names`] shown first.
+    pub first: usize,
+}
+
+impl Preview {
+    pub fn open(path: &Path) -> Result<Preview> {
+        let (drawing, shown) = open(path, PREVIEW_LIMIT)?;
+        let mut layouts: Vec<_> = drawing.layouts.iter().collect();
+        layouts.sort_by_key(|l| l.tab_order);
+        let spaces: Vec<Space> = std::iter::once(Space::Model).chain(layouts.iter().map(|l| Space::Paper(l.name.clone()))).collect();
+        let first = spaces.iter().position(|s| *s == shown).unwrap_or(0);
+        Ok(Preview { drawing, spaces, first })
+    }
+
+    /// What the spaces are called, in the order of the app's tabs.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.spaces.iter().map(|s| s.layout().unwrap_or("Model"))
+    }
+
+    /// The space at `index` of [`Preview::names`], large enough to zoom into.
+    pub fn draw(&self, index: usize) -> Result<Picture> {
+        draw(&self.drawing, self.spaces.get(index).ok_or(PictureError::Empty)?, (PREVIEW_SIDE, PREVIEW_SIDE))
+    }
 }
 
 #[cfg(test)]
@@ -175,8 +224,11 @@ mod tests {
         let file = TestFile::with("layout.dxf", &d);
         assert!(open(&file.0, THUMBNAIL_LIMIT).unwrap().1.is_paper());
         assert!(inked(&thumbnail(&file.0, (128.0, 128.0)).unwrap()));
-        let (_, w, h) = preview(&file.0).unwrap();
-        assert!(w.max(h) > 128, "the preview is larger than a thumbnail");
+        let preview = Preview::open(&file.0).unwrap();
+        assert_ne!(preview.first, 0, "opens on the layout");
+        let sheet = preview.draw(preview.first).unwrap();
+        assert!(sheet.width.max(sheet.height) > 128, "the preview is larger than a thumbnail");
+        assert!(matches!(preview.draw(0), Err(PictureError::Empty)), "the empty model can be chosen too");
     }
 
     #[test]
@@ -191,10 +243,28 @@ mod tests {
         let (opened, space) = open(&host.0, THUMBNAIL_LIMIT).unwrap();
         assert_eq!(space, Space::Model);
         assert!(opened.blocks.values().any(|b| b.xref_status == cadcraft_doc::XrefStatus::Loaded && !b.entities.is_empty()));
-        d.layouts.last_mut().unwrap().entities = line(10.0, 10.0).model;
+        d.layouts.iter_mut().for_each(|l| l.entities = line(10.0, 10.0).model);
         d.header.set_i64("TILEMODE", 0);
         let host = TestFile::with("host.dxf", &d);
         assert!(open(&host.0, THUMBNAIL_LIMIT).unwrap().1.is_paper());
+        let preview = Preview::open(&host.0).unwrap();
+        assert_eq!(preview.names().next(), Some("Model"));
+        assert_ne!(preview.first, 0);
+        assert_ne!(preview.draw(0).unwrap().background, preview.draw(preview.first).unwrap().background, "canvas and paper");
+    }
+
+    #[test]
+    fn a_far_off_object_does_not_shrink_the_rest_to_a_speck() {
+        let mut dxf = String::from("0\nSECTION\n2\nENTITIES\n");
+        for i in 0..100 {
+            let far = if i == 99 { 1e7 } else { f64::from(i) };
+            dxf += &format!("0\nLINE\n8\n0\n10\n{far}\n20\n0\n11\n{far}\n21\n50\n");
+        }
+        let d = cadcraft_io::read_dxf((dxf + "0\nENDSEC\n0\nEOF\n").as_bytes()).unwrap();
+        let list = cadcraft_render::build(&d, &Space::Model, &Options::default());
+        assert!(list.bounds.width() > 1e6 && main_bounds(&list).width() < 1000.0);
+        let near = cadcraft_render::build(&line(200.0, 100.0), &Space::Model, &Options::default());
+        assert_eq!(main_bounds(&near), near.bounds, "all of an ordinary drawing is shown");
     }
 
     #[test]
@@ -203,7 +273,7 @@ mod tests {
         d.model = Default::default();
         let file = TestFile::with("empty.dxf", &d);
         assert!(matches!(thumbnail(&file.0, (64.0, 64.0)), Err(PictureError::Empty)));
-        assert!(matches!(preview(&file.0), Err(PictureError::Empty)));
+        assert!(matches!(Preview::open(&file.0).unwrap().draw(0), Err(PictureError::Empty)));
     }
 
     #[test]
@@ -213,8 +283,8 @@ mod tests {
         let handle = std::fs::File::create(&file.0).unwrap();
         handle.set_len(THUMBNAIL_LIMIT + 1).unwrap();
         assert!(matches!(thumbnail(&file.0, (64.0, 64.0)), Err(PictureError::TooLarge(_))));
-        assert!(!matches!(preview(&file.0), Err(PictureError::TooLarge(_))));
+        assert!(!matches!(Preview::open(&file.0), Err(PictureError::TooLarge(_))));
         handle.set_len(PREVIEW_LIMIT + 1).unwrap();
-        assert!(matches!(preview(&file.0), Err(PictureError::TooLarge(_))));
+        assert!(matches!(Preview::open(&file.0), Err(PictureError::TooLarge(_))));
     }
 }
