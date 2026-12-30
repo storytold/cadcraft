@@ -80,7 +80,13 @@ fn editing(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn active(s: &Session, cmd: &str) -> Result<RefEdit> {
-    s.doc()?.refedit.clone().ok_or_else(|| bad(cmd, "no block reference is being edited (REFEDIT)"))
+    let d = s.doc()?;
+    let mut r = d.refedit.clone().ok_or_else(|| bad(cmd, "no block reference is being edited (REFEDIT)"))?;
+    // A layout renamed during the edit still holds the reference.
+    if let Some(space) = d.space_of(r.insert) {
+        r.space = space;
+    }
+    Ok(r)
 }
 
 /// A block object as the drawing shows it through the edited reference. The copy keeps the
@@ -937,8 +943,18 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     let mut moved = Vec::new();
     let mut added = HashSet::new();
     let mut links = sources(r);
+    // Viewports stay on their layout, and so do the objects that clip them.
+    let clips: HashSet<Handle> = nd
+        .space(&r.space)
+        .into_iter()
+        .flat_map(EntityStore::iter)
+        .filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { v.clip } else { None })
+        .collect();
     for i in r.items.iter().filter(|i| i.source.is_none()) {
-        if nd.space_of(i.copy).as_ref() != Some(&r.space) {
+        if clips.contains(&i.copy)
+            || nd.space_of(i.copy).as_ref() != Some(&r.space)
+            || matches!(nd.entity(i.copy).map(|e| &e.kind), Some(EntityKind::Viewport(_)))
+        {
             continue;
         }
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
@@ -1527,13 +1543,7 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     // count what it keeps. What the drawing held when this edit began (what the command, or any
     // other, drew before it) is the drawing's, not the edit's.
     let new: Vec<Handle> = new_since(before, &st.doc)
-        .filter(|h| {
-            !ra.owns(*h)
-                && !ra.created.contains(h)
-                && !ra.originals.contains(*h)
-                && !on_new_layout(before, &st.doc, *h)
-                && !matches!(st.doc.entity(*h).map(|e| &e.kind), Some(EntityKind::Viewport(_)))
-        })
+        .filter(|h| !ra.owns(*h) && !ra.created.contains(h) && !ra.originals.contains(*h) && !on_new_layout(before, &st.doc, *h))
         .collect();
     if new.is_empty() {
         return None;

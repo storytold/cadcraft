@@ -1786,3 +1786,35 @@ fn refset_add_refuses_locked_cross_space_and_viewports() {
     assert_eq!(d.block("B").unwrap().entities.len(), block_count);
     assert_eq!(d.space_of(Handle::parse_hex(&model_line).unwrap()), Some(cadcraft_doc::Space::Model));
 }
+
+#[test]
+fn refclose_save_follows_a_renamed_layout_and_keeps_viewports_whole() {
+    let (mut s, _, _) = setup();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let old = h(&s.execute("line", &json!({ "points": [[5, 5], [15, 5]] })).unwrap());
+    let ins = h(&s.execute("insert", &json!({ "name": "B", "at": [0, 0] })).unwrap());
+    let edit = s.execute("refedit", &json!({ "handle": ins })).unwrap();
+    let count = s.doc().unwrap().block("B").unwrap().entities.len();
+    let drawn = h(&s.execute("line", &json!({ "points": [[1, 1], [2, 2]] })).unwrap());
+    let made = s.execute("mview", &json!({ "option": "polygonal", "points": [[10, 10], [60, 10], [60, 50], [10, 60]] })).unwrap();
+    let there = |s: &Session, h: &str| s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).is_some();
+
+    // A viewport made during the edit can still be changed in it.
+    s.execute("move", &json!({ "handles": [made["viewport"]], "from": [0, 0], "to": [5, 5] })).unwrap();
+
+    s.execute("layout.rename", &json!({ "from": "Layout1", "to": "Sheet" })).unwrap();
+    s.execute("refset", &json!({ "add": [old] })).unwrap();
+    s.execute("refset", &json!({ "remove": [handles(&edit)[0]] })).unwrap();
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+
+    assert_eq!(s.doc().unwrap().block("B").unwrap().entities.len(), count + 2, "the line drawn and the line added");
+    assert!(!there(&s, &drawn) && !there(&s, &old));
+    assert!(there(&s, made["viewport"].as_str().unwrap()));
+    assert!(there(&s, made["boundary"].as_str().unwrap()), "the viewport keeps its clip boundary");
+
+    // Discard takes a viewport made during the edit away with its boundary.
+    s.execute("refedit", &json!({ "handle": ins })).unwrap();
+    let made = s.execute("mview", &json!({ "option": "polygonal", "points": [[10, 10], [60, 10], [60, 50], [10, 60]] })).unwrap();
+    s.execute("refclose", &json!({ "save": false })).unwrap();
+    assert!(!there(&s, made["viewport"].as_str().unwrap()) && !there(&s, made["boundary"].as_str().unwrap()));
+}
