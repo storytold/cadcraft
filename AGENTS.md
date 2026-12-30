@@ -76,7 +76,7 @@ Headless column ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main
 
 Paths and conventions:
 
-- No crate allows `unsafe` (`unsafe_code = "forbid"` in the workspace).
+- No crate allows `unsafe` (`unsafe_code = "forbid"` in the workspace), except the Objective-C bindings of the Finder previews, `apps/cadcraft-quicklook/src/mac/`.
 - Attribution file: `ATTRIBUTION.md` (`cargo xtask assets`). Icons are drawn in `crates/ui-egui/src/icons.rs`, hatch patterns and linetypes are defined in `crates/doc/src/library.rs`, the drafting font is `crates/fonts/src/stroke.rs`. `docs/brand/` holds ArtCraft brand files under `docs/brand/LICENSE-brand.txt`.
 - Fonts: storytold/craft-fonts through the optional `CRAFT_FONTS_DIR` build input, embedded by `crates/fonts/build.rs`.
 - Test corpora: `storytold/cadcraft-corpus`.

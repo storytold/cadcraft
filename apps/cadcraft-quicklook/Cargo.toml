@@ -1,0 +1,67 @@
+[package]
+name = "cadcraft-quicklook"
+description = "CADCraft's macOS Quick Look extensions: Finder thumbnails and Space-bar previews of DWG and DXF drawings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The two app-extension executables (packaging/macos/quicklook/README.md). On other systems each is
+# a stub that says so and exits.
+[[bin]]
+name = "cadcraft-ql-thumbnail"
+path = "src/bin/thumbnail.rs"
+
+[[bin]]
+name = "cadcraft-ql-preview"
+path = "src/bin/preview.rs"
+
+# The workspace's lints, but `unsafe_code` is denied instead of forbidden: `src/mac` subclasses
+# Quick Look's Objective-C classes, which has no safe binding, and allows it for itself only.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+todo = "warn"
+type_complexity = "allow"
+
+[dependencies]
+cadcraft-doc = { workspace = true }
+cadcraft-geom = { workspace = true }
+cadcraft-io = { workspace = true }
+cadcraft-render = { workspace = true }
+cadcraft-color = { workspace = true }
+thiserror = { workspace = true }
+tiny-skia = { workspace = true }
+
+# Zlib OR Apache-2.0 OR MIT, the objc2 family the app already uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSString", "NSURL", "NSExtensionRequestHandling"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFData"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage"] }
+objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-core-foundation",
+  "objc2-core-graphics",
+  "QLThumbnailProvider",
+  "QLThumbnailReply",
+  "QLThumbnailRequest",
+] }
+objc2-quick-look-ui = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "objc2-core-foundation",
+  "objc2-uniform-type-identifiers",
+  "QLFilePreviewRequest",
+  "QLPreviewProvider",
+  "QLPreviewReply",
+  "QLPreviewingController",
+] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }
