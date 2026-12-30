@@ -127,3 +127,20 @@ fn mixed_block_selection_cannot_replace_a_definition() {
         assert!(std::sync::Arc::ptr_eq(&original, &s.doc().unwrap().blocks["Mix"]));
     }
 }
+
+#[test]
+fn block_prompts_leave_out_erased_objects_and_those_of_another_space() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("mview", &json!({ "p1": [10, 10], "p2": [100, 100] })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    line(&mut s, [0.0, 0.0], [1.0, 0.0]);
+    line(&mut s, [0.0, 5.0], [1.0, 5.0]);
+    s.set_selection(vec![]);
+    let sheets = s.doc().unwrap().layouts.clone();
+    // The set holds both lines and the layout's viewport; one line is erased before BLOCK.
+    s.cmdline("(progn (setq ss (ssget \"X\")) (entdel (entlast)) (command \"_.-BLOCK\" \"N\" \"0,0\" ss \"\"))").unwrap();
+    assert_eq!(contents(&s, "N"), ["line"]);
+    assert!(s.doc().unwrap().model.is_empty());
+    assert_eq!(s.doc().unwrap().layouts, sheets, "the layout keeps its viewport");
+}

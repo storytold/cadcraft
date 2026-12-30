@@ -783,6 +783,15 @@ impl BlockM {
         let (Some(name), Some(base)) = (self.name.clone(), self.base) else { return Ok(Step::Cancel) };
         // A definition that can't be made (e.g. one that would reference itself) ends the command.
         let keep = if self.dash { Keep::Delete } else { Keep::Convert };
+        // A previous selection or a LISP selection set can hold objects erased since, or objects of
+        // another space. They are left out, and the rest makes the block.
+        let st = s.state()?;
+        let store = st.doc.space(&st.edit_space());
+        let here: Vec<Handle> = hs.iter().copied().filter(|h| store.is_some_and(|st| st.get(*h).is_some())).collect();
+        if here.len() < hs.len() {
+            s.echo(format!("{} object(s) not in the current space were left out.", hs.len() - here.len()));
+        }
+        let hs = here.as_slice();
         if let Err(e) = make_block(s, &name, base, hs, keep, "") {
             s.echo(e.to_string());
             return Ok(Step::Done);
