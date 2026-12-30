@@ -620,8 +620,18 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         };
         let kept_75 = kept.tags.iter().find(|tag| tag.code == 75).map(Tag::i64).filter(|_| written);
         let stale_75 = (kept_75 == Some(0), kept_75.filter(|c| (1..=32).contains(c))) != (page.scale_to_fit, file_standard);
+        let differs = |code| current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code);
+        // The margins are written for the generated rotation. Where the file's own was read as
+        // another one (it had no paper size to go with it), a change to either writes the margins,
+        // paper size and rotation together; kept in part, they would turn the margins wrongly.
+        let rotation = |groups: &[Tag]| groups.iter().find(|tag| tag.code == 73).map(Tag::i64);
+        let file_rotation = rotation(&kept.tags);
+        let read_rotation = file_rotation.filter(|r| (0..=3).contains(r)).unwrap_or(0);
+        let new_turn = rotation(&baseline) != Some(read_rotation)
+            && (file_rotation.is_some_and(|r| r != read_rotation) || [40, 41, 42, 43, 73].into_iter().any(differs));
         let changed = |code| {
             (code == 1 && name.is_some())
+                || (matches!(code, 40..=45 | 73) && new_turn)
                 || (code == 70 && no_flags)
                 || (code == 75 && stale_75)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
@@ -637,7 +647,7 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                                 .find(|tag| tag.code == 72)
                                 .zip(current.iter().find(|tag| tag.code == 72))
                                 .is_some_and(|(old, now)| matches!(old.i64(), 0 | 1) && old.i64() != now.i64()))))
-                || current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code)
+                || differs(code)
         };
         // A group 70 written without a kept one (a named setup's, or any changed one) goes where
         // the written order has it: before the first kept group that comes after it there.
