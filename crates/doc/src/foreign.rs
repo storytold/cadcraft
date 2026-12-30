@@ -848,6 +848,16 @@ impl Foreign {
         self.classes.push(class.to_vec());
     }
 
+    /// Set the class number in a proxy's `tags` to 0 when it names no class here, as
+    /// [`clear_unnamed_proxy_classes`] does.
+    pub fn clear_unnamed_class(&self, tags: &mut [RawTag]) {
+        if let Some(at) = self.unnamed_class(tags)
+            && let Some(t) = tags.get_mut(at)
+        {
+            t.value = "0".to_string();
+        }
+    }
+
     /// Where the class number of a proxy with these `tags` is, when it names no class here.
     fn unnamed_class(&self, tags: &[RawTag]) -> Option<usize> {
         let at = class_group(tags.iter().map(|t| (t.code, t.value.as_str())))?;

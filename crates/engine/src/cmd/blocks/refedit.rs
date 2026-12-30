@@ -33,6 +33,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::{Foreign, clear_unnamed_proxy_classes, is_proxy};
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
 use cadcraft_geom::Mat3;
 use serde_json::{Value, json};
@@ -518,7 +519,6 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => None,
     };
-    let d = s.doc()?;
     let chosen: Option<HashSet<Handle>> = match p.get("objects") {
         None | Some(Value::Null) => None,
         Some(Value::String(a)) if a.eq_ignore_ascii_case("all") => None,
@@ -538,7 +538,12 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Some(v) => return Err(bad("refedit", format!("`objects` must be \"all\" or an array of handles, got {v}"))),
     };
-    let mut r = RefEdit::begin(d, s.refedit_instances + 1, edit.key.clone(), ih, space, to_world);
+    // INSERT and IMPORT of a file clear the class numbers that name no class. Done now, they have
+    // none to clear in this edit, where a command can change only the working set.
+    let doc = s.doc_mut()?;
+    clear_unnamed_proxy_classes(doc);
+    let blk = doc.blocks.get(&edit.key).cloned().unwrap_or(blk);
+    let mut r = RefEdit::begin(s.doc()?, s.refedit_instances + 1, edit.key.clone(), ih, space, to_world);
     r.path = path.clone();
     r.xref = xref;
     s.refedit_instances += 1;
@@ -1146,6 +1151,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
         .unwrap_or_default();
     let mut dropped = 0usize;
     let mut added = Vec::new();
+    let classes = ProxyClasses::new(nd, src);
     for e in blk.entities.iter() {
         let mut e = (**e).clone();
         let source = map.get(&e.handle).copied();
@@ -1157,6 +1163,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
             added.push(e.handle);
             super::roomtag::cut(&mut e);
         }
+        classes.number_in_source(&mut e, source.is_some(), src);
         rename_into_source(&mut e, &prefix, &mut wanted);
         if let EntityKind::Dimension(dm) = &mut e.kind {
             dm.assoc.clear();
@@ -1172,7 +1179,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
         follow_links(&mut e.kind, &file_handles);
         store.push(e);
     }
-    bring_symbols(nd, src, &prefix, wanted, MAX_SYMBOLS)?;
+    bring_symbols(nd, src, &prefix, &classes, wanted, MAX_SYMBOLS)?;
     match &x.block {
         None => src.model = store,
         Some(name) => {
@@ -1202,6 +1209,54 @@ fn still_leads_to(file: &std::path::Path, real: &std::path::Path) -> std::result
     Ok(())
 }
 
+/// The class numbers of the proxies an edit writes into the xref's drawing. A number is a place in
+/// one drawing's CLASSES: the host's for a proxy the host brought in (INSERT, IMPORT, REFSET), the
+/// file's for one of the file's own, or one out of a block of it (EXPLODE).
+struct ProxyClasses {
+    host: Arc<Foreign>,
+    /// The file's classes before any is added.
+    file: Arc<Foreign>,
+    /// The groups of the file's own proxies, which a copy of one keeps.
+    own: HashSet<Vec<(i32, String)>>,
+}
+
+impl ProxyClasses {
+    /// For a save of host `host` into `src`, whose numbers that name no class are cleared: one could
+    /// come to name a class added here.
+    fn new(host: &Drawing, src: &mut Drawing) -> Self {
+        let spaces = std::iter::once(&src.model).chain(src.layouts.iter().map(|l| &l.entities)).chain(src.blocks.values().map(|b| &b.entities));
+        let own = spaces.flat_map(EntityStore::iter).filter_map(|e| proxy_tags(e)).map(Self::groups).collect();
+        clear_unnamed_proxy_classes(src);
+        ProxyClasses { host: host.foreign.clone(), file: src.foreign.clone(), own }
+    }
+
+    fn groups(tags: &[cadcraft_doc::RawTag]) -> Vec<(i32, String)> {
+        tags.iter().map(|t| (t.code, t.value.clone())).collect()
+    }
+
+    /// Number the class of `e`, if it is a proxy, in `src`, adding the class when `src` lacks it.
+    /// `of_file` says that `e` is an object of the file.
+    fn number_in_source(&self, e: &mut Entity, of_file: bool, src: &mut Drawing) {
+        let EntityKind::Unknown(u) = &mut e.kind else { return };
+        if !is_proxy(&u.dxf_type) {
+            return;
+        }
+        if of_file || self.own.contains(&Self::groups(&u.tags)) {
+            self.file.clear_unnamed_class(&mut u.tags);
+        } else {
+            Arc::make_mut(&mut src.foreign).adopt_proxy_class(&self.host, &mut u.tags);
+        }
+    }
+}
+
+/// The groups of `e` when it is a proxy.
+fn proxy_tags(e: &Entity) -> Option<&[cadcraft_doc::RawTag]> {
+    match &e.kind {
+        EntityKind::Unknown(u) if is_proxy(&u.dxf_type) => Some(&u.tags),
+        _ => None,
+    }
+}
+
 /// Symbol names of a host object as the xref's drawing has them: `xref|name` loses its prefix;
 /// the host's own symbols keep their names and are noted in `wanted` (copied into the drawing).
 fn rename_into_source(e: &mut Entity, prefix: &str, wanted: &mut Vec<(Sym, String)>) {
@@ -1224,7 +1279,7 @@ const MAX_SYMBOLS: usize = 100_000;
 /// linetypes, text, dimension, multileader and table styles, and blocks with what they use in
 /// turn). Only distinct names count against `cap`; past it the save is refused rather than
 /// written with symbols missing.
-fn bring_symbols(host: &Drawing, src: &mut Drawing, prefix: &str, mut wanted: Vec<(Sym, String)>, cap: usize) -> Result<()> {
+fn bring_symbols(host: &Drawing, src: &mut Drawing, prefix: &str, classes: &ProxyClasses, mut wanted: Vec<(Sym, String)>, cap: usize) -> Result<()> {
     let mut seen: HashSet<(Sym, String)> = HashSet::new();
     let mut blocks: Vec<String> = Vec::new();
     while let Some((sym, name)) = wanted.pop() {
@@ -1237,7 +1292,7 @@ fn bring_symbols(host: &Drawing, src: &mut Drawing, prefix: &str, mut wanted: Ve
         if sym == Sym::Block {
             blocks.push(name.clone());
         }
-        bring_symbol(host, src, prefix, sym, &name, &mut wanted)?;
+        bring_symbol(host, src, prefix, classes, sym, &name, &mut wanted)?;
     }
     // A block the written objects name that the drawing still lacks (an xref of the host, added
     // with REFSET) would leave a reference to nothing in the file: refused, nothing written. Only
@@ -1293,7 +1348,15 @@ fn same_definition(h: &Block, s: &Block, prefix: &str, uses: &mut Vec<(Sym, Stri
 /// Refused when `src` defines a block `name` differently from the host: the objects written would
 /// show the file's block, not the one they showed in the host. A linetype name `src` already
 /// defines keeps `src`'s dashes.
-fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name: &str, wanted: &mut Vec<(Sym, String)>) -> Result<()> {
+fn bring_symbol(
+    host: &Drawing,
+    src: &mut Drawing,
+    prefix: &str,
+    classes: &ProxyClasses,
+    sym: Sym,
+    name: &str,
+    wanted: &mut Vec<(Sym, String)>,
+) -> Result<()> {
     let name = name.to_string();
     {
         match sym {
@@ -1367,6 +1430,7 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                     for e in b.entities.iter() {
                         let mut e = (**e).clone();
                         e.handle = src.new_handle();
+                        classes.number_in_source(&mut e, false, src);
                         rename_into_source(&mut e, prefix, wanted);
                         store.push(e);
                     }
@@ -1792,9 +1856,10 @@ mod tests {
         }
         // Distinct: ByLayer, 0, Added and its linetype.
         let mut src = Drawing::new_metric();
-        bring_symbols(&host, &mut src, "x|", wanted.clone(), 4).unwrap();
+        let classes = ProxyClasses::new(&host, &mut src);
+        bring_symbols(&host, &mut src, "x|", &classes, wanted.clone(), 4).unwrap();
         assert!(src.layer("Added").is_some(), "the layer queued first is copied");
         let mut src = Drawing::new_metric();
-        assert!(bring_symbols(&host, &mut src, "x|", wanted, 2).is_err(), "past the budget the save is refused");
+        assert!(bring_symbols(&host, &mut src, "x|", &classes, wanted, 2).is_err(), "past the budget the save is refused");
     }
 }
