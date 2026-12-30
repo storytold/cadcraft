@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Handle, RawTag};
 
+mod copies;
+pub use copies::follow_handles;
+
 /// What a file handle stood for when the object it named is one CADCraft writes itself (under a
 /// new handle on save): a kind and an upper-case name, e.g. `("LAYER", "WALLS")`,
 /// `("TABLE", "LAYER")`, `("BLOCK", "DOOR")`, `("NOD", "")` for the named object dictionary and
@@ -26,6 +29,15 @@ pub struct ForeignObject {
     pub kind: String,
     /// Its groups after the type, as read.
     pub tags: Vec<RawTag>,
+}
+
+/// Where a visual style that came in with a block is from ([`Foreign::style_sources`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StyleSource {
+    /// The `$ACADVER` of its file ([`Foreign::version`]), if known.
+    pub version: Option<String>,
+    /// It came from a file before 2013, whatever `version` says ([`Foreign::older_styles`]).
+    pub older: bool,
 }
 
 /// What an entity, table record or block carries beyond what CADCraft models.
@@ -114,6 +126,14 @@ pub struct Foreign {
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,
+    /// Blocks whose names differ only in case share a [`ForeignKey`]. Where only one of them came
+    /// with data for a key of [`Foreign::records`], its name as read: saving writes that data on
+    /// it alone, and RENAME moves it with it alone ([`Foreign::rename_block`]).
+    pub record_spellings: BTreeMap<ForeignKey, String>,
+    /// For a file handle in [`Foreign::targets`] under a key that such blocks shared in the file: the
+    /// name of the block whose record it was, followed through RENAME, so that saving and RENAME keep
+    /// a reference to it on that block.
+    pub target_spellings: BTreeMap<Handle, String>,
     /// The roles of the file handles the kept data refers to, for objects CADCraft rewrites.
     pub targets: BTreeMap<Handle, ForeignKey>,
     /// The upper-case names of the file's classes in its CLASSES order, kept when the file has
@@ -133,12 +153,44 @@ pub struct Foreign {
     /// The drawing's own `$ACADVER` is the version it is saved as, which SAVEAS changes, so a
     /// later save must not take it for this one (#2471).
     pub version: Option<String>,
+    /// The visual styles in the older layout ([`old_visual_style`]) came from a file before 2013,
+    /// though `version` is a later one: the drawing was opened from an autosave, which says so
+    /// (#4870).
+    pub older_styles: bool,
+    /// The visual styles in the older layout whose source is not this drawing's file (`version`,
+    /// `older_styles`), by handle: those that came in with a block (#4966).
+    pub style_sources: BTreeMap<Handle, StyleSource>,
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
+    /// Groups of MULTILEADER, HATCH and MTEXT entities that the model does not hold, by entity
+    /// handle (see [`KeptGroups`]). Not part of [`Foreign::is_empty`]: it is written only for
+    /// an entity that is still as read, and holds nothing for one that is not.
+    pub kept: BTreeMap<Handle, KeptGroups>,
+    /// The `$ACADVER` of the file whose groups are in [`Foreign::kept`]: hatch and multileader
+    /// ones, and an MTEXT's defined height, are written only to a version not older than it.
+    /// Separate from [`Foreign::version`], which the DWG writer reads as the version of every
+    /// kept object and is left as it was.
+    pub kept_version: Option<String>,
+}
+
+/// The groups of one entity that the model does not hold, as the file gave them. They are
+/// written back only while the entity is as it was read (`fingerprint` is a hash of the model
+/// fields they depend on, taken when the file was read); an edited entity is written from the
+/// model, as any other.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptGroups {
+    /// Hash of the model fields the groups in `parts` describe.
+    pub fingerprint: u64,
+    /// Groups that stay valid whatever is edited (an MTEXT's drawing direction).
+    pub always: Vec<RawTag>,
+    /// Groups of the parts of the entity that the fingerprint guards, each with its place (a
+    /// multileader's one part holds all its own groups; a hatch's parts are its boundary
+    /// loops, by index; an MTEXT's holds its defined height and extents).
+    pub parts: Vec<(usize, Vec<RawTag>)>,
 }
 
 /// A block reference as read: its insertion point, rotation (radians) and scale, and each of its
@@ -272,6 +324,74 @@ impl Foreign {
         }
     }
 
+    /// [`Foreign::rename_shared`] for a block renamed from `from` to `to`. With `twin`, another
+    /// block's name differs from `from` only in case and goes on using the shared keys: only the
+    /// data that came with `from` ([`Foreign::record_spellings`]) and the file handles that named
+    /// it ([`Foreign::target_spellings`]) move.
+    pub fn rename_block(this: &mut std::sync::Arc<Foreign>, from: &str, to: &str, twin: bool) {
+        if from == to {
+            return;
+        }
+        const KINDS: [&str; 3] = ["BLOCK_RECORD", "BLOCK", "ENDBLK"];
+        let key = |kind: &str, name: &str| (kind.to_string(), name.trim().to_ascii_uppercase());
+        if !twin {
+            let old = KINDS.map(|kind| key(kind, from));
+            let named = |h: &Handle| this.targets.get(h).is_some_and(|k| old.contains(k));
+            let handles: Vec<Handle> = this.target_spellings.keys().copied().filter(named).collect();
+            Foreign::rename_shared(this, &KINDS, from, to);
+            let keys: Vec<ForeignKey> = KINDS.iter().flat_map(|kind| [key(kind, from), key(kind, to)]).collect();
+            if !handles.is_empty() || keys.iter().any(|k| this.record_spellings.contains_key(k)) {
+                let f = std::sync::Arc::make_mut(this);
+                keys.iter().for_each(|k| {
+                    f.record_spellings.remove(k);
+                });
+                f.target_spellings.extend(handles.into_iter().map(|h| (h, to.to_string())));
+            }
+            return;
+        }
+        let record = this.record_spellings.get(&key("BLOCK_RECORD", from)).cloned();
+        for kind in KINDS {
+            let (old, new) = (key(kind, from), key(kind, to));
+            // A kind without data of its own goes with the block record.
+            let owner = this.record_spellings.get(&old).or_else(|| record.as_ref().filter(|_| !this.records.contains_key(&old))).cloned();
+            let data = owner.as_deref() == Some(from);
+            // A handle whose block is not known goes with the data.
+            let named = |h: &Handle| this.target_spellings.get(h).or(owner.as_ref()).is_some_and(|name| name == from);
+            let handles: Vec<Handle> = this.targets.iter().filter(|(h, k)| **k == old && named(h)).map(|(h, _)| *h).collect();
+            if !data && handles.is_empty() {
+                continue;
+            }
+            let f = std::sync::Arc::make_mut(this);
+            if data {
+                if let Some(extra) = f.records.remove(&old) {
+                    f.records.insert(new.clone(), extra);
+                }
+                f.record_spellings.remove(&old);
+            }
+            for h in handles {
+                f.targets.insert(h, new.clone());
+                if let Some(name) = f.target_spellings.get_mut(&h) {
+                    to.clone_into(name);
+                }
+            }
+        }
+    }
+
+    /// Forget what is kept under each of `kinds` for the records whose name (upper-case) `gone`
+    /// holds for, after they were deleted: a record that takes such a name later starts without it.
+    /// A kept reference to one names no record from then on, so saving clears it. The shared copy
+    /// is cloned only when it keeps something for one of them.
+    pub fn forget_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], gone: impl Fn(&str) -> bool) {
+        let hit = |k: &ForeignKey| kinds.contains(&k.0.as_str()) && gone(&k.1);
+        if this.records.keys().any(hit) || this.targets.values().any(hit) {
+            let f = std::sync::Arc::make_mut(this);
+            f.records.retain(|k, _| !hit(k));
+            // The role stays, with the empty name no written record has: without a role the handle
+            // would read as one that never named a record, and some of those are saved as they were.
+            f.targets.values_mut().filter(|k| hit(k)).for_each(|k| k.1.clear());
+        }
+    }
+
     /// The entities with a geometry record in the data store: an `ACDSRECORD` naming the entity
     /// (320) that holds its `ASM_Data`. A 320 without one doesn't keep an entity's geometry.
     pub fn data_store_entities(&self) -> std::collections::BTreeSet<Handle> {
@@ -344,14 +464,18 @@ pub fn is_proxy(kind: &str) -> bool {
 }
 
 /// Whether a proxy's groups (after its type) give it a separate string stream: a size above 0 in
-/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker. Before 2007 a proxy's
+/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker and outside the `102 {NAME` …
+/// `102 }` groups. Before 2007 a proxy's
 /// strings are part of its data, so a file of an earlier version has no form for one that keeps
 /// them apart (#3229).
 pub fn proxy_has_string_stream<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)>) -> bool {
     let mut own = false;
+    let mut in_group = false;
     for (code, value) in groups {
         let v = value.as_ref().trim();
         match code {
+            102 => in_group = v.starts_with('{'),
+            _ if in_group => {}
             100 => own = own || v.to_ascii_lowercase().starts_with("acdbproxy"),
             96 | 162 if own && v.parse::<i64>().is_ok_and(|n| n > 0) => return true,
             _ => {}
@@ -365,16 +489,30 @@ pub fn proxy_has_string_stream<S: AsRef<str>>(groups: impl IntoIterator<Item = (
 /// preset read from a DXF without its render module. The DWG writer (acadrust 0.6.9) keeps the
 /// format flag and writes none of those groups, and AutoCAD 2027 refuses the DWG (#4601).
 pub fn proxy_has_dxf_data<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)>) -> bool {
-    let marker = |code: i32, value: &S| code == 100 && value.as_ref().trim().to_ascii_lowercase().starts_with("acdbproxy");
-    let mut own = groups.into_iter().skip_while(|(code, value)| !marker(*code, value));
-    let format = own.find(|(code, _)| *code == 70).and_then(|(_, value)| value.as_ref().trim().parse::<i64>().ok());
-    if format.unwrap_or(0) == 0 {
+    let (mut own, mut in_group) = (false, false);
+    // The groups after the marker, without the applications' `102 {NAME` … `102 }` groups.
+    let mut data = groups
+        .into_iter()
+        .filter(|(code, value)| {
+            let v = value.as_ref().trim();
+            if *code == 102 {
+                in_group = v.starts_with('{');
+                return false;
+            }
+            let was_own = own;
+            own |= !in_group && *code == 100 && v.to_ascii_lowercase().starts_with("acdbproxy");
+            was_own && !in_group
+        })
+        .peekable();
+    let binary = |code: i32| matches!(code, 92 | 93 | 96 | 160..=162 | 310);
+    // Sizes or binary data before the 70 are the binary layout too.
+    let format = data.find(|(code, _)| *code == 70 || binary(*code)).filter(|(code, _)| *code == 70);
+    if format.and_then(|(_, value)| value.as_ref().trim().parse::<i64>().ok()).unwrap_or(0) == 0 {
         return false;
     }
     // A size or a 310 right after the 70 opens the binary layout; the object's own groups start with a 100.
-    let mut data = own.peekable();
-    let binary = matches!(data.peek(), Some((92 | 93 | 96 | 160..=162 | 310, _)));
-    !(binary && data.any(|(code, _)| code == 310))
+    let opens = data.peek().is_some_and(|(code, _)| binary(*code));
+    !(opens && data.any(|(code, _)| code == 310))
 }
 
 /// The proxies a DXF earlier than 2007 leaves out because they have a separate string stream
@@ -394,6 +532,36 @@ pub fn proxies_dropped_before_2007(d: &crate::Drawing) -> BTreeMap<String, usize
         count(&mut out, &o.kind);
     }
     out
+}
+
+/// Whether a kept object is a VISUALSTYLE in the older of its two layouts, where each property has
+/// a group code of its own (71 for the face lighting model, 72 for its quality…). In the newer one
+/// group 177 is 3 and the properties are a counted list of values with codes 90, 40, 62, 290 and 1.
+///
+/// The older groups are in Autodesk's DXF Reference (2010, pp. 208-210:
+/// <https://images.autodesk.com/adsk/files/acad_dxf1.pdf>), which lists the same ones in its later
+/// editions and has neither 176 nor 177. The newer layout is only known from files others published:
+/// `examples_dxf`, `exploration/acis` and `integration_tests/data` of
+/// <https://github.com/mozman/ezdxf> at 694b8d5a and `samples` of
+/// <https://github.com/DomCR/ACadSharp> at 7a10fa35 (both MIT). In those, 2007 and earlier files
+/// have the older layout without 177, 2010 files have it with 177 = 2, and 2013 and 2018 files have
+/// the newer one. As the reference allows the older layout in any version, this alone is no reason
+/// to leave a style out of a file.
+pub fn old_visual_style(o: &ForeignObject) -> bool {
+    if !o.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
+        return false;
+    }
+    let own = o.tags.iter().skip_while(|t| t.code != 100 || t.value.trim() != "AcDbVisualStyle").skip(1);
+    let mut fixed = false;
+    for t in own.take_while(|t| t.code != 100 && t.code < 1000) {
+        match t.code {
+            177 if t.value.trim().parse::<i64>().is_ok_and(|n| n >= 3) => return false,
+            // Codes the counted list never uses.
+            41..=44 | 63..=67 | 71..=79 | 91..=93 | 170 | 171 | 173..=175 => fixed = true,
+            _ => {}
+        }
+    }
+    fixed
 }
 
 /// The entries of a kept dictionary's groups: the place of each key (group 3) that a handle
@@ -514,6 +682,12 @@ pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
 }
 
 impl Foreign {
+    /// Where the kept visual style `style` is from: its own source, else this drawing's file.
+    pub fn style_source(&self, style: Handle) -> StyleSource {
+        let drawing = || StyleSource { version: self.version.clone(), older: self.older_styles };
+        self.style_sources.get(&style).cloned().unwrap_or_else(drawing)
+    }
+
     /// The kept objects by handle (the first of any that share one). A caller that copies several
     /// trees from one drawing builds it once and passes it to [`Foreign::tree_in`] and
     /// [`Foreign::adopt_linked_tree`].
@@ -604,31 +778,17 @@ impl Foreign {
                 }
             }
             kinds.push(c.kind.clone());
+            if old_visual_style(o) {
+                self.style_sources.insert(new, src.style_source(*h));
+            }
             self.objects.push(c);
         }
         // Only a tree that holds a field needs the field list (a block record's dictionary usually
         // holds none). Asked first: finding the list walks every kept object of both drawings.
-        let has_field = kinds.iter().any(|k| k.eq_ignore_ascii_case("FIELD"));
-        if has_field
-            && let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))
+        if kinds.iter().any(|k| k.eq_ignore_ascii_case("FIELD"))
+            && let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1))
         {
-            let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return cleared };
-            let mut c = list.clone();
-            c.handle = h;
-            for t in &mut c.tags {
-                match t.code {
-                    5 => t.value = h.hex(),
-                    330 => t.value = "0".to_string(),
-                    _ => {}
-                }
-            }
-            if let Some(t) = c.tags.iter_mut().find(|t| t.code == 330) {
-                t.value = nod.hex();
-            }
-            self.targets.insert(nod, ("NOD".to_string(), String::new()));
-            self.dictionary.push(("ACAD_FIELDLIST".to_string(), h));
-            kinds.push(c.kind.clone());
-            self.objects.push(c);
+            kinds.extend(self.adopt_field_list(src, h, nod));
         }
         for k in kinds {
             let named = |c: &Vec<RawTag>| c.iter().any(|t| t.code == 1 && t.value.eq_ignore_ascii_case(&k));
@@ -637,6 +797,28 @@ impl Foreign {
             }
         }
         cleared
+    }
+
+    /// Copy the field list of `src`, without its fields, when this one has none: under the handle
+    /// `h`, with `nod` for the named object dictionary. Returns its type when it was copied.
+    fn adopt_field_list(&mut self, src: &Foreign, h: Handle, nod: Handle) -> Option<String> {
+        let list = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))?;
+        let mut c = list.clone();
+        c.handle = h;
+        for t in &mut c.tags {
+            match t.code {
+                5 => t.value = h.hex(),
+                330 => t.value = "0".to_string(),
+                _ => {}
+            }
+        }
+        if let Some(t) = c.tags.iter_mut().find(|t| t.code == 330) {
+            t.value = nod.hex();
+        }
+        self.targets.insert(nod, ("NOD".to_string(), String::new()));
+        self.dictionary.push(("ACAD_FIELDLIST".to_string(), h));
+        self.objects.push(c);
+        Some(list.kind.clone())
     }
 }
 
@@ -686,6 +868,53 @@ mod tests {
 
     fn key(k: &str, n: &str) -> ForeignKey {
         (k.to_string(), n.to_string())
+    }
+
+    /// Group 70 says DXF, but a size or a 310 on either side of it makes the data binary (#4601).
+    /// What an application's own group holds is not the proxy's.
+    #[test]
+    fn a_proxy_with_sizes_before_its_format_has_no_dxf_data() {
+        let has = |groups: &[(i32, &'static str)]| proxy_has_dxf_data([&[(100, "AcDbProxyObject"), (91, "500")], groups].concat());
+        assert!(has(&[(70, "1"), (100, "AcDbWidget"), (90, "2")]) && has(&[(70, "1")]));
+        assert!(!has(&[(70, "0")]) && !has(&[]));
+        assert!(!has(&[(70, "1"), (161, "16"), (310, "00FF")]));
+        assert!(!has(&[(161, "16"), (310, "00FF"), (70, "1")]) && !has(&[(310, "00FF"), (70, "1")]));
+        assert!(has(&[(102, "{ACME"), (161, "16"), (310, "00FF"), (102, "}"), (70, "1")]));
+        assert!(!has(&[(102, "{ACME"), (70, "1"), (102, "}"), (70, "0"), (161, "16"), (310, "00FF")]));
+    }
+
+    /// A style keeps the version of the file it was read from through every copy, in a drawing of
+    /// another version or of none, and each copy has its own.
+    #[test]
+    fn a_copied_visual_style_keeps_the_version_of_its_file() {
+        let tag = |code, value: &str| RawTag { code, value: value.into() };
+        let file = |version: Option<&str>| Foreign {
+            objects: vec![ForeignObject {
+                handle: Handle(0x40),
+                kind: "VISUALSTYLE".into(),
+                tags: vec![tag(5, "40"), tag(330, "20"), tag(100, "AcDbVisualStyle"), tag(71, "1")],
+            }],
+            version: version.map(str::to_string),
+            ..Default::default()
+        };
+        let copy = |to: &mut Foreign, src: &Foreign, from: u64, at: u64| {
+            to.adopt_tree(src, &[Handle(from)], &[Handle(at), Handle(at + 1), Handle(at + 2)], Handle(0x20));
+        };
+        let mut between = Foreign::default();
+        for (n, version) in [Some("AC1024"), Some("AC1032"), None].into_iter().enumerate() {
+            let at = 0x100 * (n as u64 + 1);
+            copy(&mut between, &file(version), 0x40, at);
+            let mut last = file(Some("AC1027"));
+            copy(&mut last, &between, at, 0x90);
+            assert_eq!(last.style_source(Handle(0x90)).version.as_deref(), version);
+            assert_eq!(last.style_source(Handle(0x40)).version.as_deref(), Some("AC1027"), "the drawing's own style");
+        }
+    }
+
+    #[test]
+    fn an_applications_group_gives_a_proxy_no_string_stream() {
+        assert!(proxy_has_string_stream([(100, "AcDbProxyEntity"), (162, "8")]));
+        assert!(!proxy_has_string_stream([(100, "AcDbProxyEntity"), (102, "{ACME"), (162, "8"), (102, "}")]));
     }
 
     #[test]

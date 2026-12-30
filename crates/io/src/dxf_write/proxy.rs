@@ -26,6 +26,8 @@ use cadcraft_doc::foreign::{ForeignObject, is_proxy, proxy_has_dxf_data};
 use cadcraft_doc::{Drawing, EntityKind, Handle};
 use craft_dxf::{Tag, Version};
 
+use crate::dxf_raw::outside_groups;
+
 /// What a DXF of `version` leaves out of `d` because a file earlier than 2007 has no form for a
 /// proxy's separate string stream, counted by DXF type: those proxies, and the objects that go
 /// with them (their extension dictionary and its records) because nothing written owns them any
@@ -84,7 +86,7 @@ pub(super) fn lost_with_dxf_data(d: &Drawing, dwg: Version) -> BTreeMap<String, 
             o.tags.iter_mut().filter(|t| t.code == 70).for_each(|t| t.value = "0".into());
         }
     }
-    let kept = |d: &Drawing| super::sections::tags_kept_for(d, Version::R2000, dwg, false, true).1;
+    let kept = |d: &Drawing| super::sections::tags_kept_for(d, Version::R2000, dwg, false, true, true).1;
     let (all, written) = (kept(&without_rule), kept(&d));
     for o in d.foreign.objects.iter().filter(|o| all.contains(&o.handle) && !written.contains(&o.handle) && !left_out_for_dxf_data(o)) {
         let n: &mut usize = out.entry(o.kind.trim().to_ascii_uppercase()).or_default();
@@ -95,7 +97,7 @@ pub(super) fn lost_with_dxf_data(d: &Drawing, dwg: Version) -> BTreeMap<String, 
 
 /// The handles of the records in written `tags` (group 5, and 105 for a DIMSTYLE).
 fn written_handles(tags: &[Tag]) -> HashSet<Handle> {
-    tags.iter().filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(t.str().trim())).collect()
+    outside_groups(tags).filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(t.str().trim())).collect()
 }
 
 /// What a proxy group holds, whatever version's code it was read with.
@@ -152,26 +154,49 @@ pub(super) fn proxy_layout(tags: &mut Vec<Tag>, version: Version) {
     *tags = out;
 }
 
+/// Which groups of a record are inside an application's `102 {NAME` … `102 }` group (its opening
+/// `102` too): that data is the application's own, so it is neither a proxy field nor changed.
+fn in_app_groups(body: &[Tag]) -> Vec<bool> {
+    let mut open = false;
+    body.iter()
+        .map(|t| {
+            if t.code == 102 {
+                open = t.str().trim().starts_with('{');
+            }
+            open
+        })
+        .collect()
+}
+
 /// One proxy record's groups (after its type) in `version`'s layout. Only the groups after the
 /// proxy subclass marker change: before it, an entity's common groups have a 92 and a 160 of
-/// their own.
+/// their own. The groups inside an application's `102` group stay as they are and are not read
+/// as proxy fields.
 fn convert(body: &[Tag], version: Version, out: &mut Vec<Tag>) {
-    let marker = body.iter().position(|t| t.code == 100 && t.str().trim().to_ascii_lowercase().starts_with("acdbproxy"));
+    let grouped = in_app_groups(body);
+    let marker = body.iter().zip(&grouped).position(|(t, g)| !g && t.code == 100 && t.str().trim().to_ascii_lowercase().starts_with("acdbproxy"));
     let Some(marker) = marker else {
         out.extend_from_slice(body);
         return;
     };
     let (common, own) = body.split_at(marker.saturating_add(1));
     out.extend_from_slice(common);
-    let dxf_data = dxf_data_start(body, own);
+    let own_grouped = grouped.get(marker.saturating_add(1)..).unwrap_or(&[]);
+    let dxf_data = dxf_data_start(body, own, own_grouped);
     let (own, data) = own.split_at(dxf_data.unwrap_or(own.len()));
-    let format = drawing_format(own);
+    // The proxy's own groups, without the application's.
+    let free: Vec<Tag> = own.iter().zip(own_grouped).filter(|(_, g)| !**g).map(|(t, _)| t.clone()).collect();
+    let format = drawing_format(&free);
     let mut format_written = false;
     // R2010 and later require the graphics size (160) before the data size. A record that never
     // had one still opens when the size is the graphics stream's own length (#3972).
-    let mut need_graphics = version >= Version::R2010 && !own.iter().any(|t| field(t.code) == Some(Field::Graphics));
-    let graphics_bytes = graphics_stream_bytes(own);
-    for t in own {
+    let mut need_graphics = version >= Version::R2010 && !free.iter().any(|t| field(t.code) == Some(Field::Graphics));
+    let graphics_bytes = graphics_stream_bytes(&free);
+    for (t, &in_group) in own.iter().zip(own_grouped) {
+        if in_group {
+            out.push(t.clone());
+            continue;
+        }
         if matches!(t.code, 95 | 71 | 97) {
             // The drawing format goes where the first of its groups was, in this version's form.
             if !format_written && let Some(f) = format {
@@ -205,12 +230,13 @@ fn convert(body: &[Tag], version: Version, out: &mut Vec<Tag>) {
 }
 
 /// Where the object's own DXF groups start in `own`, the groups after the proxy marker of `body`:
-/// after the data format (70) when that is DXF and no size or binary data follows it.
-fn dxf_data_start(body: &[Tag], own: &[Tag]) -> Option<usize> {
+/// after the data format (70) when that is DXF and no size or binary data follows it. `grouped` says
+/// which of `own` are in an application's group ([`in_app_groups`]).
+fn dxf_data_start(body: &[Tag], own: &[Tag], grouped: &[bool]) -> Option<usize> {
     if !proxy_has_dxf_data(body.iter().map(|t| (t.code, t.str()))) {
         return None;
     }
-    let start = own.iter().position(|t| t.code == 70)?.saturating_add(1);
+    let start = own.iter().zip(grouped).position(|(t, g)| !g && t.code == 70)?.saturating_add(1);
     let binary = own.get(start).is_some_and(|t| t.code == 310 || field(t.code).is_some());
     (!binary).then_some(start)
 }
@@ -380,6 +406,34 @@ mod tests {
         let mut t = record(&[&head[..], &[(160, "0"), (161, "0"), (94, "0")]].concat());
         proxy_layout(&mut t, Version::R2000);
         assert_eq!(codes(&t).split_off(5), [s(92, "0"), s(93, "0"), s(94, "0")]);
+    }
+
+    #[test]
+    fn an_applications_102_group_is_not_read_as_proxy_fields() {
+        let mut t = record(&[
+            (0, "ACAD_PROXY_ENTITY"),
+            (100, "AcDbProxyEntity"),
+            (102, "{ACME"),
+            (92, "7"),
+            (95, "1"),
+            (96, "5"),
+            (310, "AABB"),
+            (161, "9"),
+            (102, "ACME}"),
+            (160, "2"),
+            (161, "16"),
+            (310, "CC"),
+            (95, "393245"),
+        ]);
+        proxy_layout(&mut t, Version::R2000);
+        let app = [s(102, "{ACME"), s(92, "7"), s(95, "1"), s(96, "5"), s(310, "AABB"), s(161, "9"), s(102, "ACME}")];
+        let got = codes(&t);
+        assert_eq!(got[2..9], app, "the group is written as read");
+        assert_eq!(got[9..], [s(92, "2"), s(93, "16"), s(310, "CC"), s(95, "393245")]);
+        // No graphics size of its own: the one written counts only the proxy's own 310 groups.
+        let mut t = record(&[(0, "ACAD_PROXY_ENTITY"), (100, "AcDbProxyEntity"), (102, "{ACME"), (310, "AABB"), (102, "}"), (161, "1"), (310, "CC")]);
+        proxy_layout(&mut t, Version::R2010);
+        assert_eq!(codes(&t)[2..], [s(102, "{ACME"), s(310, "AABB"), s(102, "}"), s(160, "0"), s(161, "1"), s(310, "CC")]);
     }
 
     #[test]

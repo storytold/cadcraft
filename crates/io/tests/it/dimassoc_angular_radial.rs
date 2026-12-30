@@ -2,8 +2,8 @@
 //! and ordinate dimensions already are, so AutoCAD follows their geometry. The standard objects
 //! alone (CADCraft xdata stripped) must associate the same points, in DXF and in DWG.
 
-use cadcraft_doc::{AssocSnap, Circle, Common, DimAssoc, DimKind, Dimension, Drawing, EntityKind, Handle, Line, Space};
-use cadcraft_geom::Vec3;
+use cadcraft_doc::{Arc, AssocSnap, Circle, Common, DimAssoc, DimKind, Dimension, Drawing, EntityKind, Handle, Line, Space};
+use cadcraft_geom::{Mat4, Vec3};
 use cadcraft_io::{Version, read, read_dxf, write_dxf};
 
 /// A dimension entity of the given kind with all its definition points and associations, for
@@ -336,4 +336,128 @@ fn a_self_referential_dimension_writes_its_reactor_once() {
     let start = dimension.iter().position(|(code, value)| *code == 102 && value == "{ACAD_REACTORS").expect("reactor group");
     let end = start + 1 + dimension.iter().skip(start + 1).position(|(code, value)| *code == 102 && value == "}").expect("reactor group end");
     assert_eq!(dimension[start + 1..end].iter().filter(|(code, value)| *code == 330 && value == reactor).count(), 1);
+}
+
+/// A file names an arc's ends as the arc runs in it: one facing down starts there at the end CADCraft
+/// holds, so a dimension on its start names the file's end (#4695).
+#[test]
+fn a_dimension_on_an_arc_facing_down_names_the_ends_as_the_file_has_them() {
+    for normal in [Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.1, 0.0, -1.0)] {
+        let mut d = Drawing::new_metric();
+        let common = Common { extrusion: normal, ..Common::default() };
+        let held = Arc { center: Vec3::new(30.0, 20.0, 0.0), radius: 10.0, start: 0.0, end: std::f64::consts::FRAC_PI_2 };
+        let arc = d.add(&Space::Model, common, EntityKind::Arc(held)).unwrap();
+        let links = vec![
+            DimAssoc { point: "p13".into(), handle: arc, snap: AssocSnap::Start },
+            DimAssoc { point: "p14".into(), handle: arc, snap: AssocSnap::End },
+        ];
+        let (start, end) = (Vec3::new(40.0, 20.0, 0.0), Vec3::new(30.0, 30.0, 0.0));
+        let dm = dim(DimKind::Aligned, Vec3::new(45.0, 35.0, 0.0), start, end, Vec3::ZERO, Vec3::ZERO, links.clone());
+        let h = d.add(&Space::Model, Common::default(), dm).unwrap();
+
+        let text = write_dxf(&d);
+        // The ends of the arc as the file draws it.
+        let rec = records(&text).into_iter().find(|r| r[0].1 == "ARC").expect("the arc");
+        let real = |code: i32| rec.iter().find(|(c, _)| *c == code).and_then(|(_, v)| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let plane = Mat4::ocs(Vec3::new(real(210), real(220), if rec.iter().any(|(c, _)| *c == 230) { real(230) } else { 1.0 }));
+        let at = |angle: f64| {
+            plane.apply(Vec3::new(real(10) + real(40) * angle.to_radians().cos(), real(20) + real(40) * angle.to_radians().sin(), real(30)))
+        };
+        let refs = point_refs(&dimassoc(&text, h).expect("a DIMASSOC"));
+        for ((r, held_at), held_angle) in refs.iter().zip([start, end]).zip([0.0, std::f64::consts::FRAC_PI_2]) {
+            let named_angle = if int(r, 72) == Some(13) { real(50) } else { real(51) };
+            // Facing down, the file's angles are the held ones seen from below: 180 degrees minus them.
+            let expected = cadcraft_geom::norm_angle(std::f64::consts::PI - held_angle).to_degrees();
+            assert!((named_angle - expected).abs() < 1e-9, "{normal:?}: {r:?} names the angle {named_angle}, the point is at {expected}");
+            // A plane of exactly 0,0,-1 holds the points where the file draws them; a tilted one holds
+            // its arc as the reader turned it, so only the angle above says which end it names.
+            if normal.x == 0.0 {
+                let named = at(named_angle);
+                assert!((named - held_at).len() < 1e-9, "{normal:?}: {r:?} is at {named:?}, the dimension at {held_at:?}");
+            }
+        }
+        assert_eq!(refs.len(), 2, "{normal:?}");
+
+        let back = read_dxf(without_cadcraft_xdata(&text).as_bytes()).expect("read");
+        assert_eq!(assoc_of(&back, h), links, "{normal:?}");
+        let EntityKind::Arc(a) = &back.entity(arc).unwrap().kind else { panic!("the arc") };
+        assert!((a.start - 0.0).abs() < 1e-9 && (a.end - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{normal:?}: {a:?}");
+    }
+}
+
+/// A dimension on the ends of a tilted arc facing down reads back, from DXF and through DWG, naming the
+/// same ends as held, and the arc keeps its angles and its plane.
+#[test]
+fn a_dimension_on_a_tilted_arc_facing_down_reads_back_the_same_in_dxf_and_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    for normal in [Vec3::new(0.1, 0.0, -1.0), Vec3::new(0.0, -0.6, -0.8)] {
+        let mut d = Drawing::new_metric();
+        let common = Common { extrusion: normal, ..Common::default() };
+        let held = Arc { center: Vec3::new(30.0, 20.0, 0.0), radius: 10.0, start: 0.2, end: 1.9 };
+        let (centre, radius) = (held.center, held.radius);
+        let arc = d.add(&Space::Model, common, EntityKind::Arc(held)).unwrap();
+        let links = vec![
+            DimAssoc { point: "p13".into(), handle: arc, snap: AssocSnap::Start },
+            DimAssoc { point: "p14".into(), handle: arc, snap: AssocSnap::End },
+        ];
+        let dm = dim(
+            DimKind::Aligned,
+            Vec3::new(45.0, 35.0, 0.0),
+            Vec3::new(40.0, 20.0, 0.0),
+            Vec3::new(30.0, 30.0, 0.0),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            links.clone(),
+        );
+        let h = d.add(&Space::Model, Common::default(), dm).unwrap();
+
+        let plain = without_cadcraft_xdata(&write_dxf(&d));
+        let dwg = craft_dwg::dxf_to_dwg_as(plain.as_bytes(), Version::R2018.code()).unwrap();
+        for (back, via) in [(read_dxf(plain.as_bytes()).expect("read"), "DXF"), (read(&dwg, "tilted.dwg").expect("read"), "DWG")] {
+            assert_eq!(assoc_of(&back, h), links, "{normal:?} {via}");
+            let EntityKind::Arc(a) = &back.entity(arc).unwrap().kind else { panic!("the arc") };
+            assert!((a.start - 0.2).abs() < 1e-9 && (a.end - 1.9).abs() < 1e-9, "{normal:?} {via}: {a:?}");
+            assert!((a.center - centre).len() < 1e-9 && (a.radius - radius).abs() < 1e-9, "{normal:?} {via}: {a:?}");
+            // The file holds the direction of the normal, not its length.
+            let n = back.entity(arc).unwrap().common.extrusion;
+            let unit = |v: Vec3| Vec3::new(v.x / v.len(), v.y / v.len(), v.z / v.len());
+            assert!((unit(n) - unit(normal)).len() < 1e-9, "{normal:?} {via}: {n:?}");
+        }
+    }
+}
+
+/// A nearest-point link on an arc gives its angle (group 40) as the arc is written: one facing down
+/// is written as seen from below, so the angle held (as seen from above) is turned the same way (#4695).
+#[test]
+fn a_nearest_point_link_on_an_arc_facing_down_is_written_at_the_angle_the_arc_has() {
+    for (normal, held_angle) in [(Vec3::Z, 0.3), (Vec3::new(0.0, 0.0, -1.0), 0.3), (Vec3::new(0.1, 0.0, -1.0), 1.2)] {
+        let mut d = Drawing::new_metric();
+        let common = Common { extrusion: normal, ..Common::default() };
+        let held = Arc { center: Vec3::new(30.0, 20.0, 0.0), radius: 10.0, start: 0.0, end: std::f64::consts::FRAC_PI_2 * 2.0 };
+        let arc = d.add(&Space::Model, common, EntityKind::Arc(held)).unwrap();
+        let links = vec![DimAssoc { point: "p13".into(), handle: arc, snap: AssocSnap::OnCircle { angle: held_angle } }];
+        let on = Vec3::new(30.0 + 10.0 * held_angle.cos(), 20.0 + 10.0 * held_angle.sin(), 0.0);
+        let dm = dim(DimKind::Aligned, Vec3::new(45.0, 35.0, 0.0), on, Vec3::new(30.0, 30.0, 0.0), Vec3::ZERO, Vec3::ZERO, links);
+        let h = d.add(&Space::Model, Common::default(), dm).unwrap();
+
+        let text = write_dxf(&d);
+        let rec = records(&text).into_iter().find(|r| r[0].1 == "ARC").expect("the arc");
+        let real = |code: i32| rec.iter().find(|(c, _)| *c == code).and_then(|(_, v)| v.parse::<f64>().ok()).unwrap_or(0.0);
+        let plane = Mat4::ocs(Vec3::new(real(210), real(220), if rec.iter().any(|(c, _)| *c == 230) { real(230) } else { 1.0 }));
+        let refs = point_refs(&dimassoc(&text, h).expect("a DIMASSOC"));
+        assert_eq!(refs.len(), 1, "{normal:?}");
+        let angle = string(&refs[0], 40).and_then(|v| v.parse::<f64>().ok()).expect("group 40");
+        // Facing down, the angle is the held one seen from below.
+        let expected = if normal.z < 0.0 { cadcraft_geom::norm_angle(std::f64::consts::PI - held_angle) } else { held_angle };
+        assert!((angle - expected).abs() < 1e-9, "{normal:?}: group 40 is {angle}, it should be {expected}");
+        let back = read_dxf(without_cadcraft_xdata(&text).as_bytes()).expect("read");
+        let back_links = assoc_of(&back, h);
+        let [DimAssoc { snap: AssocSnap::OnCircle { angle: back_angle }, .. }] = back_links.as_slice() else { panic!("{normal:?}: the link") };
+        assert!((back_angle - held_angle).abs() < 1e-9, "{normal:?}: the link came back at {back_angle}, it was {held_angle}");
+        // A plane of exactly 0,0,1 or 0,0,-1 holds the point where the file draws it.
+        if normal.x == 0.0 {
+            let named = plane.apply(Vec3::new(real(10) + real(40) * angle.cos(), real(20) + real(40) * angle.sin(), real(30)));
+            assert!((named - on).len() < 1e-9, "{normal:?}: group 40 {angle} is at {named:?}, the dimension at {on:?}");
+        }
+    }
 }
