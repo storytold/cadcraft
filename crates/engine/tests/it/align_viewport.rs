@@ -120,6 +120,25 @@ fn a_small_pan_at_large_model_coordinates_still_aligns_the_points() {
     }
 }
 
+/// A detail at survey coordinates: the rounding of the coordinates themselves, magnified by the
+/// scale, is far below what a sheet shows, and is no reason to refuse.
+#[test]
+fn a_small_detail_at_survey_coordinates_is_aligned() {
+    let (mut s, [h, _]) = session();
+    let (a, b) = (p(500_000.0, 5_000_000.0), p(500_001.0, 5_000_000.0));
+    for (view_height, length) in [(1.0, 60.0), (0.1, 600.0)] {
+        for count in [1, 2] {
+            change(&mut s, h, |v| (v.height, v.view_height, v.twist) = (60.0, view_height, 0.0));
+            let center = viewport(&s, h).center.xy();
+            let (pa, pb) = (center + p(-30.0, 20.0), center + p(length - 30.0, 20.0));
+            let model = &[[a.x, a.y], [b.x, b.y]][..count];
+            let paper = &[[pa.x, pa.y], [pb.x, pb.y]][..count];
+            s.execute("alignspace", &json!({ "handle": h.hex(), "model": model, "paper": paper })).unwrap();
+            assert!(viewport(&s, h).model_to_paper(a).near(pa, 1e-4), "{view_height} {count}");
+        }
+    }
+}
+
 #[test]
 fn a_pan_lost_to_rounding_is_refused_before_changing_the_view() {
     let (mut s, [h, _]) = session();
