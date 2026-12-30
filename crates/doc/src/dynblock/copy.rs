@@ -551,6 +551,9 @@ fn transfer_impl(
         let mut copy = o.clone();
         cleared += translate(&mut copy.tags);
         copy.handle = handles[&o.handle];
+        if crate::foreign::old_visual_style(o) {
+            f.style_sources.insert(copy.handle, src.foreign.style_source(o.handle));
+        }
         f.objects.push(copy);
     }
     if let Some((list, h, nod)) = field_list {
