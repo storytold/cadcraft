@@ -1233,8 +1233,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // A field keeps unconfirmed text under its id, and handles repeat across drawings: with the
     // drawing (and the block the Block Editor has open in it) in every id, text typed into one
     // drawing's field never reaches another's.
-    let drawing = app.session.state().ok().map(|st| (st.uid, st.block_edit.as_ref().map(|be| be.name.clone())));
-    ui.push_id(drawing, |ui| {
+    ui.push_id(drawing_id(app), |ui| {
         properties_header(app, ui);
         let typing = ui.scope_id().with("typing");
         let revision = |app: &CadApp| app.session.state().map_or(0, |st| st.revision);
@@ -1244,6 +1243,12 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             ui.data_mut(|d| d.insert_temp(typing, Typing { field, objects, revision: revision(app) }));
         }
     });
+}
+
+/// Stands for the drawing in front, or the block the Block Editor has open in it: part of the id a window or
+/// palette keeps unconfirmed input under.
+pub(crate) fn drawing_id(app: &CadApp) -> egui::Id {
+    egui::Id::unique(app.session.state().ok().map(|st| (st.uid, st.block_edit.as_ref().map(|be| &be.name))))
 }
 
 /// The attributes the block references `sel` have, one row per tag (in any case): the tag, the value they

@@ -144,10 +144,10 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     }
     let d = s.doc_mut()?;
     let mut b = d.blocks.remove(key).ok_or_else(|| bad("rename", "no such block"))?;
-    // Foreign records share a case-insensitive key. Keep it if a definition still uses it.
-    if d.block(key).is_none() {
-        Foreign::rename_shared(&mut d.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], key, &to);
-    }
+    // Retained records have a case-insensitive key. While another spelling remains, only what came
+    // with this one moves.
+    let twin = d.block(key).is_some();
+    Foreign::rename_block(&mut d.foreign, key, &to, twin);
     Arc::make_mut(&mut b).name = to.clone();
     d.blocks.insert(to.clone(), b);
     // Resolve aliases against the original table, before the rename changes their meaning.

@@ -13,12 +13,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, Space, XrefStatus};
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use self::load::{Outcome, Sym};
 use super::{InsStage, InsertM, insert_with, valid_block_name};
-use crate::cmd::{CommandSpec, bad, bool_or, f64_or, point_param, point_value, str_param};
+use crate::cmd::{CommandSpec, bad, bool_or, f64_or, point_value, point3_value, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -26,7 +26,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("xattach", "DWG Reference...", run_xattach)
             .menu(&["Insert", "DWG Reference..."])
             .alias(&["xa"])
-            .params("{path: DWG/DXF file (saved as given; a relative path is relative to this drawing's folder), name? (default: the file name), overlay?: bool, at?: [x,y] (default 0,0), scale?: number | [x, y], rotation? (degrees)} → {name, handle, file}")
+            .params("{path: DWG/DXF file (saved as given; a relative path is relative to this drawing's folder), name? (default: the file name), overlay?: bool, at?: [x,y] or [x,y,z] (default 0,0), scale?: number | [x, y], rotation? (degrees)} → {name, handle, file}")
             .interactive(|_| Ok(Box::new(XrefM::new("XATTACH", XStage::File { overlay: false })))),
         CommandSpec::new("xref", "Reference Manager", run_xref)
             .menu(&["Window", "Reference Manager"])
@@ -248,7 +248,7 @@ fn run_xattach(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("xattach", "`path` is required"))?.to_string();
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| stem(&path));
     let overlay = bool_or(p, "overlay", false) || str_param(p, "type").is_some_and(|t| t.eq_ignore_ascii_case("overlay"));
-    let at = point_param(p, "at").unwrap_or(Vec2::ZERO);
+    let at = p.get("at").map(|v| point3_value("xattach", "at", v)).transpose()?.flatten().unwrap_or(Vec3::ZERO);
     let scale = scale_param("xattach", p)?;
     let rotation = f64_or(p, "rotation", 0.0).to_radians();
     if !rotation.is_finite() {

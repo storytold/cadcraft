@@ -32,9 +32,9 @@ pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool)
         match l {
             // A run of several pieces (an arc, an open arrowhead) is one polyline whose linetype
             // runs along the whole of it, as it is drawn: a LINE for each piece would start the
-            // pattern anew. The text's marks stay LINEs, by which drawing the block finds where
-            // the text's background goes (`starts_text_marks`).
-            [_, _, _, ..] if !g.text_marks.contains(&i) => vec![entity(EntityKind::LwPolyline(LwPolyline {
+            // pattern anew. Drawing the block finds where the text's background goes by the
+            // text's marks among them (`starts_text_marks`).
+            [_, _, _, ..] => vec![entity(EntityKind::LwPolyline(LwPolyline {
                 vertices: l.iter().map(|p| PolyVertex::new(*p)).collect(),
                 closed: false,
                 const_width: 0.0,

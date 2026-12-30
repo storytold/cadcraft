@@ -8,6 +8,7 @@ const HEADER_VARS: &[(&str, i32)] = &[
     ("LIMMAX", -2),
     ("SNAPUNIT", -2),
     ("GRIDUNIT", -2),
+    ("TILEMODE", 70),
     ("ORTHOMODE", 70),
     ("FILLMODE", 70),
     ("MIRRTEXT", 70),
