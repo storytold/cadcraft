@@ -843,6 +843,7 @@ fn many_multileaders_among_many_styles_save_quickly() {
             arrow_size: 1.0,
             spline: false,
             block: None,
+            underline: None,
         })
     };
     for i in 0..N {
@@ -879,6 +880,7 @@ fn a_multileaders_entity_groups_have_its_styles_landing_gap() {
         arrow_size: 1.0,
         spline: false,
         block: None,
+        underline: None,
     };
     let h = d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
     let e = d.entity(h).unwrap().clone();
@@ -3749,6 +3751,7 @@ fn mleader_is_written_as_multileader() {
         arrow_size: 2.5,
         spline: false,
         block: None,
+        underline: None,
     };
     d.add(&Space::Model, Default::default(), EntityKind::MLeader(m.clone())).unwrap();
     // MULTILEADER is a 2007 entity (R2000/2004 files get LEADER + MTEXT).
@@ -5780,6 +5783,7 @@ fn class_applications_in_dxf_and_dwg_bridge() {
         arrow_size: 2.5,
         spline: false,
         block: None,
+        underline: None,
     };
     for kind in [EntityKind::Image(image), EntityKind::Wipeout(Wipeout { boundary }), EntityKind::MLeader(mleader)] {
         d.add(&Space::Model, Common::default(), kind).unwrap();

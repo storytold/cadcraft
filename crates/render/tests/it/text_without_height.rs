@@ -135,6 +135,7 @@ fn an_annotative_multileader_text_stored_without_a_height_takes_the_scaled_text_
             arrow_size: 0.0,
             spline: false,
             block: None,
+            underline: None,
         })
     };
     for stored in [0.0, 1e-9] {

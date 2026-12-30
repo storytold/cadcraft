@@ -3855,6 +3855,7 @@ fn mtext_background_mask_resolves_bylayer_byblock_and_nonfinite_rotation() {
                 background: Some(cadcraft_doc::MTextBackground { mask: 3, color: None, scale: 1.5 }),
             }),
             block: None,
+            underline: None,
         }),
     )
     .unwrap();
@@ -5344,4 +5345,57 @@ fn block_boxes_keep_every_block_one_pick_tests() {
         kept.trim(one, 100 * one);
     }
     assert_eq!(kept.bytes() / one, 1);
+}
+
+#[test]
+fn multileader_underline_attachments_draw_lines_under_their_text_lines() {
+    use cadcraft_doc::MLeaderUnderline as U;
+    // Two lines of letters without horizontal strokes, the landing level with the bottom of line 1.
+    let ruled = |underline| {
+        let mut d = Drawing::new_metric();
+        let text = cadcraft_doc::MText {
+            insert: Vec3::new(1.0, 1.0, 0.0),
+            height: 1.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "MMMMMM\\PMMMMMM".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        let m = cadcraft_doc::MLeader {
+            leaders: Vec::new(),
+            landing: Vec3::ZERO,
+            dogleg: 0.5,
+            text: Some(text),
+            style: "Standard".into(),
+            arrow_size: 0.2,
+            spline: false,
+            block: None,
+            underline,
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
+        let list = build(&d, &Space::Model, &Options::default());
+        // The heights of the horizontal strokes too long to belong to a letter or the dogleg.
+        let mut ys: Vec<f64> = list
+            .prims
+            .iter()
+            .filter(|p| p.kind == Kind::Polyline)
+            .flat_map(|p| list.points(p).windows(2).filter(|s| (s[0].y - s[1].y).abs() < 1e-9 && (s[0].x - s[1].x).abs() > 3.0).map(|s| s[0].y))
+            .collect();
+        ys.sort_by(f64::total_cmp);
+        ys
+    };
+    assert!(ruled(None).is_empty());
+    let top = ruled(Some(U::TopLine));
+    assert_eq!(top.len(), 1, "{top:?}");
+    assert!(top[0] < 0.5 && top[0] > -0.5, "under line 1, at the landing: {top:?}");
+    let bottom = ruled(Some(U::BottomLine));
+    assert_eq!(bottom.len(), 1, "{bottom:?}");
+    assert!(bottom[0] < top[0] - 1.0, "under line 2: {bottom:?}");
+    let all = ruled(Some(U::AllLines));
+    assert_eq!(all.len(), 2, "{all:?}");
 }

@@ -1,3 +1,5 @@
+use cadcraft_geom::Vec2;
+
 use super::{Bounds2, Builder, Color, Ctx, Drawing, Ink, Rgb, ink};
 
 /// The text style of an entity (Standard defaults when missing).
@@ -82,6 +84,42 @@ fn mtext_params(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextPa
         }),
         break_long_words: false,
     }
+}
+
+/// The lines a multileader rules under its text ([`cadcraft_doc::MLeader::underline`]), in world
+/// coordinates: each on a text line's baseline, as wide as the text's strokes. The one level
+/// with the landing reaches to the end of the dogleg.
+pub fn mleader_underlines(d: &Drawing, m: &cadcraft_doc::MLeader) -> Vec<[Vec2; 2]> {
+    let (Some(t), Some(underline)) = (&m.text, m.underline) else { return Vec::new() };
+    let l = layout_mtext_entity(d, t);
+    // Into the text's own frame (unrotated, about its insertion point) and back.
+    let insert = t.insert.xy();
+    let local = |q: Vec2| (q - insert).rotate(-t.rotation);
+    let world = |x: f64, y: f64| insert + Vec2::new(x, y).rotate(t.rotation);
+    let (left, right) = l.strokes.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| {
+        let x = local(*q).x;
+        (a.min(x), b.max(x))
+    });
+    if left > right {
+        return Vec::new();
+    }
+    let mut baselines = l.lines.iter().zip(&l.line_starts).filter(|(s, _)| !s.trim().is_empty()).map(|(_, at)| local(*at).y);
+    let ruled: Vec<f64> = match underline {
+        cadcraft_doc::MLeaderUnderline::TopLine => baselines.take(1).collect(),
+        cadcraft_doc::MLeaderUnderline::BottomLine => baselines.next_back().into_iter().collect(),
+        cadcraft_doc::MLeaderUnderline::AllLines => baselines.collect(),
+    };
+    let land = m.landing.xy();
+    let dir = if t.insert.x >= land.x { 1.0 } else { -1.0 };
+    let end = local(land + Vec2::new(m.dogleg * dir, 0.0));
+    let near = d.mtext_height(t) / 4.0;
+    ruled
+        .into_iter()
+        .map(|y| {
+            let (a, b) = if (end.y - y).abs() < near { (left.min(end.x), right.max(end.x)) } else { (left, right) };
+            [world(a, y), world(b, y)]
+        })
+        .collect()
 }
 
 /// The ink of an MTEXT run with inline colour `c`: `rgb` (the object's) when there is none,

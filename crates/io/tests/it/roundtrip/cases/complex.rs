@@ -63,6 +63,7 @@ pub(crate) fn mleaders() -> Vec<Case> {
                     arrow_size: 0.3,
                     spline,
                     block: None,
+                    underline: None,
                 }),
             )
         })

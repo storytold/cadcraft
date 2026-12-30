@@ -150,6 +150,7 @@ fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions
         arrow_size: 1.0,
         spline: false,
         block: Some(ins.clone()),
+        underline: None,
     };
     // A version with native multileaders: R2000 writes one as a leader and a block reference.
     let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2007), binary: false };

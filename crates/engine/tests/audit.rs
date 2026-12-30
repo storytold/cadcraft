@@ -245,6 +245,7 @@ fn many_objects_naming_missing_styles_audit_quickly() {
             arrow_size: 1.0,
             spline: false,
             block: None,
+            underline: None,
         })
     };
     let table = |style: String| EntityKind::Table(Table { style, ..Table::default() });

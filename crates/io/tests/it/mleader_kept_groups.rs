@@ -6,7 +6,8 @@
 use cadcraft_doc::*;
 use cadcraft_geom::Vec3;
 
-const ATTACHMENT: i64 = 6;
+/// Bottom of the top line, no underline: the model saves such a text as 0, so a 7 is from the kept groups.
+const ATTACHMENT: i64 = 7;
 const LANDING_GAP: f64 = 0.1234;
 
 fn save(d: &Drawing) -> String {
@@ -60,6 +61,7 @@ fn patched_source() -> String {
         arrow_size: 0.3,
         spline: false,
         block: None,
+        underline: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
     patch(&save(&d))
@@ -68,7 +70,7 @@ fn patched_source() -> String {
 /// A saved text with the multileader's attachments and landing gap set to values of their own.
 fn patch(text: &str) -> String {
     // Patch the MULTILEADER record: context left/right attachment (174/175) and entity-level
-    // attachment (173/95) to 6, the landing gap (145) to a value of its own.
+    // attachment (173/95) to [`ATTACHMENT`], the landing gap (145) to a value of its own.
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     // The entity's own record, not the class of the same name in the CLASSES section.
     let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
@@ -263,6 +265,7 @@ fn block_leader(base: Vec3) -> Drawing {
             row_spacing: 0.0,
             clip: None,
         }),
+        underline: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
     d

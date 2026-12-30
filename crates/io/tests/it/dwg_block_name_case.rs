@@ -108,6 +108,7 @@ fn what_else_names_the_second_block_follows_it() -> TestResult {
         arrow_size: 2.0,
         spline: false,
         block: Some(block),
+        underline: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(multileader))?;
     let array = ArrayParams {

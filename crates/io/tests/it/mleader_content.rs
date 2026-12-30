@@ -31,6 +31,7 @@ fn spline_leader_and_block_content_are_written() {
             row_spacing: 0.0,
             clip: None,
         }),
+        underline: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
     let bytes = cadcraft_io::write(&d, "a.dxf").unwrap();
@@ -100,6 +101,7 @@ fn balloon_attribute_index_counts_the_definitions_from_one() {
             row_spacing: 0.0,
             clip: None,
         }),
+        underline: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
     let dxf = String::from_utf8(cadcraft_io::write(&d, "a.dxf").unwrap()).unwrap();
