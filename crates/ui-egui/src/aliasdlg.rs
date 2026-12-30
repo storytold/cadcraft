@@ -336,9 +336,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 }
                 for id in without {
                     ui.allocate_space(egui::Vec2::ZERO);
-                    let row = ui.selectable_label(picked.as_deref() == Some(id), id.to_ascii_uppercase());
-                    ui.ctx().accesskit_node_builder(row.id, |node| node.set_description(crate::tl!("no alias")));
-                    if row.clicked() {
+                    let row = ToggleButton::new(id.to_ascii_uppercase(), Bind::given(picked.as_deref() == Some(id)))
+                        .description(crate::tl!("no alias"))
+                        .size(craft::theme::ControlSize::Sm);
+                    let row =
+                        if crate::theme::active() == egui::Theme::Light { row.active_look(craft::ui::buttons::ActiveLook::Accent) } else { row };
+                    if crate::dialogs::grid_cell(ui, row).clicks > 0 {
                         st.picked = Some(id.to_string());
                         st.selected = None;
                     }

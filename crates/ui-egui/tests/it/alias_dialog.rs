@@ -253,6 +253,23 @@ fn the_filter_finds_commands_without_an_alias() {
 }
 
 #[test]
+fn a_command_without_an_alias_can_be_picked_with_enter() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = harness(opened(), false);
+    h.state_mut().alias_dlg.as_mut().unwrap().filter = "_qdim".into();
+    h.run_steps(3);
+    let command = h.get_by_role_and_label(Role::Button, "QDIM");
+    assert_eq!(command.accesskit_node().description().as_deref(), Some("no alias"));
+    command.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("Add…").click();
+    h.run_steps(3);
+    assert_eq!(h.state().alias_dlg.as_ref().unwrap().form.as_ref().unwrap().command, "QDIM");
+}
+
+#[test]
 fn filtering_reclaims_space_and_the_keyboard_can_open_the_form() {
     use egui::accesskit::Role;
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
