@@ -2211,3 +2211,9 @@ menu	Dimension	Wymiarowanie
 	Scroll tabs left	Przewiń karty w lewo
 	Scroll tabs right	Przewiń karty w prawo
 	Exit	Zakończ
+	The drawing changed. Cancel and reopen the editor.	Rysunek się zmienił. Anuluj i ponownie otwórz edytor.
+	The definition changed. Cancel and reopen the editor.	Definicja się zmieniła. Anuluj i ponownie otwórz edytor.
+	Incomplete system clipboard DXF. Paste cancelled.	Niekompletne dane DXF w schowku systemowym. Anulowano wklejanie.
+	No objects selected	Nie zaznaczono żadnych obiektów
+	Center the plot	Wyśrodkuj wydruk
+	Dash pattern	Wzór kresek
