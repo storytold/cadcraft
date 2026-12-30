@@ -287,12 +287,12 @@ pub(super) fn show(
     linetypes: &[String],
     d: &Drawing,
     key: (u64, u64),
-    place: &str,
+    in_folder: bool,
     fixed_height: Option<f32>,
 ) -> Vec<Value> {
     let ctx = ui.ctx().clone();
     let named = !table.is_color_dependent();
-    let sel = format!("{}:{place}:{}", key.0, table.name);
+    let sel = format!("{}:{in_folder}:{}", key.0, table.name);
     let mut state =
         temp::<TableUiState>(&ctx, "pstyle_ui_state").filter(|s| s.table == sel).unwrap_or_else(|| TableUiState { table: sel, ..Default::default() });
     let mut action = Vec::new();

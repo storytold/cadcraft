@@ -182,3 +182,50 @@ fn an_unapplied_true_color_stays_out_of_the_other_drawing() {
     assert_ne!(f64::from(applied.0), typed, "Apply used the red typed in the other drawing");
     assert_eq!(color(&h, 1), None, "the drawing the red was typed in kept its style");
 }
+
+/// The first edit of a built-in table keeps a copy of it in the drawing. A value being typed then goes on into that
+/// copy, for every selected style.
+#[test]
+fn a_value_typed_into_a_built_in_table_is_not_cut_off_by_its_first_edit() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
+    let mut h = harness("stylesmanager", &[("pagesetup", json!({ "layout": "Model", "plotStyleTable": "default.ctb" }))]);
+    for style in ["Select Color_1", "Select Color_2"] {
+        h.get_by_label(style).click();
+        h.run_steps(2);
+    }
+    h.get_by_label("Screening Color_1").focus();
+    h.run_steps(2);
+    for digit in ["5", "0"] {
+        h.event(egui::Event::Text(digit.into()));
+        h.run_steps(3);
+    }
+    let tables = &h.state().session.docs[1].doc.plot_style_tables;
+    let table = tables.iter().find(|t| t.name == "default.ctb").expect("the edit kept a copy in the drawing");
+    for style in ["Color_1", "Color_2"] {
+        assert_eq!(table.styles.iter().find(|s| s.name == style).map(|s| s.screening), Some(50), "{style}");
+    }
+}
+
+/// Dragging a value leaves the Description field focused: what was typed there for a built-in table goes on into the
+/// copy the drag keeps in the drawing.
+#[test]
+fn a_typed_description_is_not_dropped_when_a_drag_first_edits_a_built_in_table() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
+    let mut h = harness("stylesmanager", &[("pagesetup", json!({ "layout": "Model", "plotStyleTable": "default.ctb" }))]);
+    h.get_by_role_and_label(Role::TextInput, "Description").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Description").type_text("typed");
+    h.run_steps(2);
+    let from = h.get_by_label("Screening Color_1").rect().center();
+    h.drag_at(from);
+    h.run_steps(2);
+    h.hover_at(from - vec2(50.0, 0.0));
+    h.run_steps(2);
+    h.drop_at(from - vec2(50.0, 0.0));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let tables = &h.state().session.docs[1].doc.plot_style_tables;
+    let table = tables.iter().find(|t| t.name == "default.ctb").expect("the drag kept a copy in the drawing");
+    assert!(table.description.contains("typed"), "{}", table.description);
+}
