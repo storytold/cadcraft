@@ -1704,6 +1704,22 @@ fn lisp_and_scripts_keep_the_same_text_in_utf8_and_windows_1252() {
 }
 
 #[test]
+fn a_file_with_lines_in_windows_1252_and_in_utf8_keeps_both() {
+    let path = std::env::temp_dir().join(format!("cadcraft-mixed-encoding-{}.lsp", std::process::id()));
+    let mut s = session();
+    // LISP appends UTF-8 to an older file.
+    std::fs::write(&path, b"caf\xe9\r\n").unwrap();
+    ok(&mut s, &format!(r#"(setq f (open {path:?} "a")) (write-line "Größe" f) (close f)"#));
+    let read = format!(r#"(setq f (open {path:?} "r") a (read-line f) b (read-line f) c (read-line f)) (close f) (list a b c)"#);
+    assert_eq!(ok(&mut s, &read), r#"("café" "Größe" nil)"#);
+    // One stray byte in a comment line, then a last line that begins as a byte order mark would.
+    let decode = |bytes| crate::cmd::file::decode_script(bytes).into_owned();
+    assert_eq!(decode(b"; f\xf6r\n(setq a \"Gr\xc3\xb6\xc3\x9fe\")\n".as_slice()), "; för\n(setq a \"Größe\")\n");
+    assert_eq!(decode(b"Gr\xc3\xb6\xc3\x9fe\n\xff\xfe".as_slice()), "Größe\nÿþ");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn appload_and_load() {
     let mut s = session();
     let r =

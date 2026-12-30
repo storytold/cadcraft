@@ -525,13 +525,24 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// Keep valid UTF-8 verbatim, including any leading byte order mark. For older
-/// scripts and Lisp files use the same decoder as linked tables.
+/// Keep valid UTF-8 verbatim, including any leading byte order mark. Older scripts and Lisp
+/// files go through the same decoder as linked tables, but only their lines that aren't UTF-8:
+/// one file can hold both, as when LISP appends to a Windows-1252 file.
 pub fn decode_script(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.into(),
-        Err(_) => craft_csv::decode_text(bytes).into(),
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.into();
     }
+    if [b"\xef\xbb\xbf".as_slice(), b"\xff\xfe", b"\xfe\xff"].iter().any(|bom| bytes.starts_with(bom)) {
+        return craft_csv::decode_text(bytes).into();
+    }
+    let lines = || bytes.split_inclusive(|b| *b == b'\n').map(|line| std::str::from_utf8(line).map_err(|_| line));
+    // One call for all of the older lines, as the choice of code page needs all of their text. The
+    // line break before them keeps a line from being taken for a byte order mark.
+    let mut old = vec![b'\n'];
+    lines().filter_map(std::result::Result::err).for_each(|line| old.extend_from_slice(line));
+    let old = craft_csv::decode_text(&old);
+    let mut old = old.split_inclusive('\n').skip(1);
+    lines().map(|line| line.unwrap_or_else(|_| old.next().unwrap_or_default())).collect::<String>().into()
 }
 
 /// SCRIPT: run the lines of a `.scr` file, or the lines given as `text`, through
