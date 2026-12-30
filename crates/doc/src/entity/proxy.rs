@@ -1036,10 +1036,13 @@ impl Decoder<'_> {
         // The text's baseline and up directions through the matrices: lengths along the baseline scale the width,
         // across it the height, and what the up direction leans along it the slant. A matrix that scales unevenly
         // changes the width factor and the oblique angle, not only the height.
-        let d = if dir.xy().len() > 1e-12 { dir.xy().normalized() } else { Vec2::new(1.0, 0.0) };
-        let (along, up) = (self.linear(d.to3(0.0)), self.linear(Vec2::new(-d.y, d.x).to3(0.0)));
+        // The baseline keeps its height out of the plane (a matrix can carry it into the plan) and is measured by its
+        // part in the plane, which is what the text draws along without a matrix.
+        let flat = dir.xy().len();
+        let (d, along) = if flat > 1e-12 { (dir.xy() / flat, dir * (1.0 / flat)) } else { (Vec2::new(1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)) };
+        let (along, up) = (self.linear(along), self.linear(Vec2::new(-d.y, d.x).to3(0.0)));
         let run = along.len();
-        if !run.is_finite() || run <= 1e-12 {
+        if !(run.is_finite() && run > 0.0) {
             return;
         }
         let across = along.cross(up).abs() / run;
@@ -1622,6 +1625,28 @@ mod tests {
         assert!(es.is_empty(), "{es:?}");
         // The same text without the matrix is drawn: the chunk itself is sound.
         assert_eq!(proxy_entities(&graphics(&[chunk(11, &text)]), &tables(), Handle(1)).len(), 1);
+    }
+
+    /// A text's baseline goes through a matrix whole, its rise out of the plane too, and a matrix that shrinks a large
+    /// text to a readable one keeps it.
+    #[test]
+    fn a_text_under_a_matrix_keeps_its_rise_and_its_small_scale() {
+        let drawn = |m: [f64; 16], dir: [f64; 3], height: f64| {
+            let doubles = |v: &[f64]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+            let text = [doubles(&[0.0, 0.0, 0.0, 0.0, 0.0, 1.0]), doubles(&dir), doubles(&[height, 1.0, 0.0]), b"A\0\0\0".to_vec()].concat();
+            match proxy_entities(&graphics(&[chunk(29, &doubles(&m)), chunk(10, &text)]), &tables(), Handle(1)).first().map(|e| &e.kind) {
+                Some(EntityKind::Text(t)) => t.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        // Lifted halfway out of the plan, the baseline is carried up as far as along by a matrix that adds z to y.
+        let lift = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let half = 0.5f64.sqrt();
+        assert!((drawn(lift, [half, 0.0, half], 1.0).rotation - std::f64::consts::FRAC_PI_4).abs() < 1e-9);
+        // A huge text shrunk as much is drawn, as tall as the two together make it.
+        let s = 1e-13;
+        let shrink = [s, 0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, s, 0.0, 0.0, 0.0, 0.0, 1.0];
+        assert!((drawn(shrink, [1.0, 0.0, 0.0], 1e13).height - 1.0).abs() < 1e-9);
     }
 
     #[test]
