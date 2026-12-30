@@ -225,9 +225,49 @@ pub(crate) struct GripHover {
     pub(crate) shown: Vec<(String, Rect)>,
 }
 
+/// One length of the preview and where it goes.
+struct Placed {
+    kind: GripDimKind,
+    text: String,
+    /// The fixed end it is measured from, on screen.
+    anchor: Pos2,
+    rect: Rect,
+    /// From the measured line to its dimension line.
+    off: egui::Vec2,
+}
+
+/// The boxes of the lengths `dims` of grip `g`, with the grip on screen: those that have a clear
+/// place in view. Empty when none has one, or the grip can't be found.
+fn lengths_around(app: &CadApp, p: &egui::Painter, xf: &crate::canvas::Xf, g: (Handle, usize), dims: &[GripDim]) -> (Pos2, Vec<Placed>) {
+    let Some(at) = app.session.state().ok().and_then(|st| {
+        let e = st.doc.entity(g.0)?;
+        cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view()).get(g.1).copied()
+    }) else {
+        return (Pos2::ZERO, Vec::new());
+    };
+    let font = crate::theme::small();
+    let units = crate::canvas::length_units(&app.session);
+    let grip = xf.to_screen(at);
+    // The grip's own box, and the room below it where its menu opens.
+    let half = app.session.settings.gripsize as f32 + 3.0;
+    let own = Rect::from_center_size(grip, egui::Vec2::splat(2.0 * half));
+    let mut avoid = vec![own, Rect::from_min_size(own.left_bottom(), MENU_ROOM)];
+    let mut placed = Vec::new();
+    for d in dims {
+        let text = format(d.kind, d.value(at), units);
+        let size = field_size(p.layout_no_wrap(text.clone(), font.clone(), Tokens::get().text).size(), false);
+        let anchor = xf.to_screen(d.anchor);
+        // No clear place, no box: the grip and the room for its menu stay uncovered.
+        let Some((rect, off)) = place(anchor, grip, size, &avoid, p.clip_rect()) else { continue };
+        avoid.push(rect);
+        placed.push(Placed { kind: d.kind, text, anchor, rect, off });
+    }
+    (grip, placed)
+}
+
 /// Show what a stretch of grip `under` (the one below the idle cursor) would change, once the
 /// cursor has rested there: read only. `true` when the lengths take the details card's place:
-/// during the wait on a grip that has some, then while any box is drawn.
+/// on a grip with a length that has a place in view, during the wait and while it shows.
 pub(crate) fn hover(app: &mut CadApp, ui: &egui::Ui, p: &egui::Painter, surface: crate::canvas::AidSurface, under: Option<(Handle, usize)>) -> bool {
     app.canvas.grip_hover.shown.clear();
     let dims = under.map(|(h, i)| hover_grip_dims(&app.session, h, i)).unwrap_or_default();
@@ -243,53 +283,38 @@ pub(crate) fn hover(app: &mut CadApp, ui: &egui::Ui, p: &egui::Painter, surface:
         _ => Rest { drawing, grip: g, from: pointer, since: now },
     };
     app.canvas.grip_hover.rest = Some(rest);
+    // Placed before the wait, so that the card is held back only for a length that can show.
+    let (grip, placed) = lengths_around(app, p, &xf, g, &dims);
+    if placed.is_empty() {
+        return false;
+    }
     let wait = rest.since + HOVER_DELAY - now;
     if wait > 0.0 {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
         return true;
     }
-    let Some(at) = app.session.state().ok().and_then(|st| {
-        let e = st.doc.entity(g.0)?;
-        cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view()).get(g.1).copied()
-    }) else {
-        return true;
-    };
     let t = Tokens::get();
     let font = crate::theme::small();
-    let units = crate::canvas::length_units(&app.session);
-    let grip = xf.to_screen(at);
-    // The grip's own box, and the room below it where its menu opens.
-    let half = app.session.settings.gripsize as f32 + 3.0;
-    let own = Rect::from_center_size(grip, egui::Vec2::splat(2.0 * half));
-    let mut avoid = vec![own, Rect::from_min_size(own.left_bottom(), MENU_ROOM)];
     let mut spoken = Vec::new();
-    for d in &dims {
-        let text = format(d.kind, d.value(at), units);
-        let size = field_size(p.layout_no_wrap(text.clone(), font.clone(), t.text).size(), false);
-        let a = xf.to_screen(d.anchor);
-        // No clear place, no box: the grip and the room for its menu stay uncovered.
-        let Some((r, off)) = place(a, grip, size, &avoid, p.clip_rect()) else { continue };
+    for Placed { kind, text, anchor: a, rect: r, off } in placed {
         surface.paint(p, &t, |p, (ink, faint)| {
             p.line_segment([a + off, grip + off], Stroke::new(1.0, ink));
             p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, faint));
             p.line_segment([grip + off * 0.2, grip + off * 1.1], Stroke::new(1.0, faint));
         });
         field(p, r.center(), &text, &font, false, false, false);
-        avoid.push(r);
-        let name = if d.kind == GripDimKind::Radius { crate::tl!("Radius") } else { crate::tl!("Length") };
+        let name = if kind == GripDimKind::Radius { crate::tl!("Radius") } else { crate::tl!("Length") };
         spoken.push(format!("{name}: {text}"));
         app.canvas.grip_hover.shown.push((text, r));
     }
     // Painted, so give assistive technology the same text, announced politely when it appears.
     let spoken = spoken.join(", ");
-    if !spoken.is_empty() {
-        ui.ctx().accesskit_node_builder(egui::Id::unique("cadcraft-grip-hover-lengths"), |node| {
-            node.set_role(egui::accesskit::Role::Tooltip);
-            node.set_label(spoken);
-            node.set_live(egui::accesskit::Live::Polite);
-        });
-    }
-    !app.canvas.grip_hover.shown.is_empty()
+    ui.ctx().accesskit_node_builder(egui::Id::unique("cadcraft-grip-hover-lengths"), |node| {
+        node.set_role(egui::accesskit::Role::Tooltip);
+        node.set_label(spoken);
+        node.set_live(egui::accesskit::Live::Polite);
+    });
+    true
 }
 
 /// The room left free below a grip for its menu, in screen points.
@@ -297,8 +322,12 @@ const MENU_ROOM: egui::Vec2 = vec2(190.0, 100.0);
 
 /// Where the box of the length from `a` to `g` goes, and the offset of its dimension line: beside
 /// the line's middle, on the upper or left side first, clear of `avoid` and inside `clip`; farther
-/// out when the line is short. `None` when no place tried in view is clear.
+/// out when the line is short. `None` when no place tried in view is clear, or the box is wider or
+/// taller than the view (a narrow tiled viewport), which would cut its value off.
 fn place(a: Pos2, g: Pos2, size: egui::Vec2, avoid: &[Rect], clip: Rect) -> Option<(Rect, egui::Vec2)> {
+    if size.x > clip.width() || size.y > clip.height() {
+        return None;
+    }
     let along = g - a;
     let mut n = if along.length() > 1e-3 { vec2(-along.y, along.x) / along.length() } else { vec2(0.0, -1.0) };
     if n.x > 1e-3 || (n.x.abs() <= 1e-3 && n.y > 0.0) {
@@ -409,6 +438,25 @@ mod tests {
         let own = Rect::from_center_size(grip, egui::Vec2::splat(16.0));
         let avoid = [own, Rect::from_min_size(own.left_bottom(), MENU_ROOM)];
         assert_eq!(place(egui::pos2(10.0, 25.0), grip, vec2(40.0, 20.0), &avoid, clip), None);
+    }
+
+    /// A tiled viewport can be narrower than the field: its value would be cut off.
+    #[test]
+    fn a_view_narrower_or_lower_than_the_box_gets_no_box() {
+        let size = vec2(40.0, 20.0);
+        for view in [vec2(18.0, 700.0), vec2(1280.0, 18.0)] {
+            let clip = Rect::from_min_size(Pos2::ZERO, view);
+            let grip = clip.center();
+            let own = Rect::from_center_size(grip, egui::Vec2::splat(16.0));
+            let avoid = [own, Rect::from_min_size(own.left_bottom(), MENU_ROOM)];
+            assert_eq!(place(grip - vec2(0.0, 200.0), grip, size, &avoid, clip), None, "{view:?}");
+        }
+        // Exactly as wide as the view still fits.
+        let clip = Rect::from_min_size(Pos2::ZERO, vec2(size.x, 700.0));
+        let grip = clip.center();
+        let own = Rect::from_center_size(grip, egui::Vec2::splat(16.0));
+        let (r, _) = place(grip - vec2(0.0, 200.0), grip, size, &[own], clip).expect("a clear place");
+        assert!(clip.contains_rect(r), "{r:?}");
     }
 
     /// Zoomed in on a long segment, every place beside it is out of view; pushed back into the

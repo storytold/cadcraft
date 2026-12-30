@@ -841,7 +841,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             }
             let now = ui.input(|i| i.time);
             let world = app.canvas.xf.map(|xf| xf.to_world(hp));
-            // On a grip with lengths to show, they take the place of the details card.
+            // On a grip with lengths that can show, they take the place of the details card.
             let surface = AidSurface { model: t.canvas, paper: paper_for_aids };
             let under = grip_to_measure(app, ui, &xf, hp);
             if crate::grip_dyn::hover(app, ui, painter, surface, under) {

@@ -129,6 +129,9 @@ fn a_grip_with_no_clear_place_keeps_the_details_card() {
     let all = session.doc().unwrap().model.handles();
     session.set_selection(all);
     h.run_steps(5);
+    // Past the card's own delay, short of it added to the lengths' wait.
+    rest(&mut h, a.x, a.y, 0.7);
+    assert!(h.state().canvas.hover_details().is_some(), "the card does not wait for lengths that cannot show");
     rest(&mut h, a.x, a.y, 2.0);
     assert!(shown(&h).is_empty());
     assert!(h.state().canvas.hover_details().is_some());
@@ -176,7 +179,26 @@ fn dyndivis_chooses_as_during_a_stretch() {
     let mut h = open_polyline();
     h.state_mut().session.settings.dyndivis = 0;
     rest(&mut h, 50.0, 50.0, 1.0);
-    assert_eq!(shown(&h).len(), 1);
+    assert_eq!(shown(&h), written(&h, &[30.0]), "the first neighbour, as a stretch starts with");
+}
+
+/// GROUPDISPLAYMODE 1 shows one grip for a whole group, so its members' grips are not there to
+/// rest on, and do not hide the grip of another object at the same point.
+#[test]
+fn a_boxed_groups_hidden_grips_show_no_lengths() {
+    let mut h = harness(&[("line", json!({ "points": [[20, 50], [50, 50]] })), ("line", json!({ "points": [[50, 50], [50, 10]] }))]);
+    let session = &mut h.state_mut().session;
+    session.settings.groupdisplaymode = 1;
+    let first = session.doc().unwrap().model.handles()[0];
+    session.execute("group", &json!({ "name": "G", "handles": [first.hex()] })).unwrap();
+    let all = session.doc().unwrap().model.handles();
+    session.set_selection(all);
+    h.run_steps(5);
+    rest(&mut h, 20.0, 50.0, 1.0);
+    assert!(shown(&h).is_empty(), "no grip is shown there");
+    assert!(h.state().canvas.hover_details().is_some());
+    rest(&mut h, 50.0, 50.0, 1.0);
+    assert_eq!(shown(&h), written(&h, &[40.0]), "the ungrouped line's grip");
 }
 
 #[test]
