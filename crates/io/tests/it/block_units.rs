@@ -92,6 +92,31 @@ fn group_70_wins_and_saved_xdata_agrees() {
 }
 
 #[test]
+fn layout_block_units_lists_are_kept() {
+    use cadcraft_io::{SaveOptions, Version, write_with};
+    // Model and paper space records hold a units list too; the writer has no units of its own for
+    // them, so the list read is written back.
+    let record = |handle: &str, name: &str| {
+        format!(
+            "0\nBLOCK_RECORD\n5\n{handle}\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n{name}\n\
+             1001\nACAD\n1000\nDesignCenter Data\n1002\n{{\n1070\n1\n1070\n4\n1002\n}}\n"
+        )
+    };
+    let spaces = record("1F", "*Model_Space") + &record("1B", "*Paper_Space");
+    let text = source("", &[1, 4]).replace("0\nBLOCK_RECORD\n5\n30\n", &(spaces + "0\nBLOCK_RECORD\n5\n30\n"));
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let options = SaveOptions { version: Some(Version::R2004), binary: false };
+    let saved = String::from_utf8(write_with(&d, "units.dxf", &options).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let tags: Vec<(&str, &str)> = lines.as_chunks::<2>().0.iter().map(|[code, value]| (*code, *value)).collect();
+    for name in ["*Model_Space", "*Paper_Space", "PART"] {
+        let record: Vec<(&str, &str)> = tags.iter().copied().skip_while(|tag| *tag != ("2", name)).take_while(|tag| tag.0 != "0").collect();
+        let list: Vec<&str> = record.iter().skip_while(|tag| tag.1 != "DesignCenter Data").filter(|tag| tag.0 == "1070").map(|tag| tag.1).collect();
+        assert_eq!(list.get(1), Some(&"4"), "{name}: {record:?}");
+    }
+}
+
+#[test]
 fn malformed_design_center_units_are_unitless() {
     for values in [&[1][..], &[1, 99], &[1, -1], &[]] {
         let d = read_dxf(source("", values).as_bytes()).unwrap();

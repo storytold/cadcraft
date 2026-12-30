@@ -404,11 +404,12 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         let app = first.str_ref().map(up).unwrap_or_default();
         let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "DIMSTYLE"));
         // A leader's DSTYLE list is modelled (its overrides), and an MTEXT's columns unless they
-        // are MTEXTs of their own, and a block record's insertion units; the rest of the `ACAD`
-        // run is kept.
+        // are MTEXTs of their own, and a block record's insertion units unless it is model or
+        // paper space's (the writer writes none for those); the rest of the `ACAD` run is kept.
         let modelled = app == "ACAD"
             && match kind {
-                "LEADER" | "BLOCK_RECORD" => true,
+                "LEADER" => true,
+                "BLOCK_RECORD" => !space_record(tags),
                 "MTEXT" => *columns.get_or_insert_with(|| mtext_dxf::read_columns(tags).is_some()),
                 _ => false,
             };
@@ -435,6 +436,12 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         }
     }
     out
+}
+
+/// Whether a BLOCK_RECORD's tags are model or paper space's (`*Model_Space`, `*Paper_Space…`).
+fn space_record(tags: &[Tag]) -> bool {
+    let name = tags.iter().take_while(|t| t.code != 1001).find(|t| t.code == 2).and_then(Tag::str_ref).map(|n| up(n.trim()));
+    name.is_some_and(|n| n.starts_with("*MODEL_SPACE") || n.starts_with("*PAPER_SPACE"))
 }
 
 /// What [`entity_extras`] keeps of one entity record: its xdata, which belongs to the entity
