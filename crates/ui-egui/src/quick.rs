@@ -368,26 +368,30 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                 ui.end_row();
                 Text::new(crate::tl!("Layer")).shade(Shade::Muted).show(ui);
                 let (rect, _) = ui.allocate_exact_size(vec2(150.0, ui.spacing().interact_size.y), egui::Sense::hover());
-                let pick = crate::framework::select(crate::tl!("Layer"), Bind::given(layer.clone()), &lists.layers)
-                    .unlisted_label(layer.clone())
-                    .show_at(ui, rect);
-                if let Some(picked) = pick.events.committed() {
-                    crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
-                    if picked != &layer {
-                        set = Some(("layer".into(), json!(picked)));
-                    }
+                let pick = crate::framework::show_palette_select(ui, "qp_layer", |ui, epoch| {
+                    crate::framework::select(crate::tl!("Layer"), Bind::given(layer.clone()), &lists.layers)
+                        .id_salt(("qp_layer", epoch))
+                        .unlisted_label(layer.clone())
+                        .show_at(ui, rect)
+                });
+                if let Some(picked) = pick.events.committed()
+                    && picked != &layer
+                {
+                    set = Some(("layer".into(), json!(picked)));
                 }
                 ui.end_row();
                 Text::new(crate::tl!("Linetype")).shade(Shade::Muted).show(ui);
                 let (rect, _) = ui.allocate_exact_size(vec2(150.0, ui.spacing().interact_size.y), egui::Sense::hover());
-                let pick = crate::framework::select(crate::tl!("Linetype"), Bind::given(linetype.clone()), &lists.linetypes)
-                    .unlisted_label(linetype.clone())
-                    .show_at(ui, rect);
-                if let Some(picked) = pick.events.committed() {
-                    crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
-                    if picked != &linetype {
-                        set = Some(("linetype".into(), json!(picked)));
-                    }
+                let pick = crate::framework::show_palette_select(ui, "qp_linetype", |ui, epoch| {
+                    crate::framework::select(crate::tl!("Linetype"), Bind::given(linetype.clone()), &lists.linetypes)
+                        .id_salt(("qp_linetype", epoch))
+                        .unlisted_label(linetype.clone())
+                        .show_at(ui, rect)
+                });
+                if let Some(picked) = pick.events.committed()
+                    && picked != &linetype
+                {
+                    set = Some(("linetype".into(), json!(picked)));
                 }
                 ui.end_row();
                 let id = |k: &str| egui::Id::unique(("qp", &drawing, k, &ids));

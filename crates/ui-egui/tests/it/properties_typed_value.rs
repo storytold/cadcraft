@@ -275,3 +275,64 @@ fn typing_a_command_reaches_the_command_line_after_properties_commit_pick_or_too
     h.run_steps(3);
     assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("circle"), "CIRCLE starts after toolbar click");
 }
+
+#[test]
+fn closing_palette_list_without_pick_returns_focus_and_ignores_wheel() {
+    let mut handle = String::new();
+    let mut h = window(|app| {
+        app.run("layer.new", json!({ "name": "LayerA" })).unwrap();
+        app.run("layer.new", json!({ "name": "LayerB" })).unwrap();
+        handle = line(app, 0.0);
+        vec![handle.clone()]
+    });
+    let entity_layer = |h: &Harness<'static, CadApp>| {
+        let id = Handle(u64::from_str_radix(&handle, 16).unwrap());
+        h.state().session.doc().unwrap().entity(id).unwrap().common.layer.clone()
+    };
+    let wheel_over = |h: &mut Harness<'static, CadApp>, pos: egui::Pos2, dy: f32| {
+        h.event(Event::PointerMoved(pos));
+        h.run_steps(2);
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(4);
+    };
+
+    // 1. Open Layer list in Properties, close with Escape, and scroll wheel over the closed list.
+    let layer_rect = h.get_by_role_and_label(Role::ComboBox, "Layer").rect();
+    h.get_by_role_and_label(Role::ComboBox, "Layer").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "LayerA").is_some(), "Layer list opened");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "LayerA").is_none(), "Escape closed Layer list");
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Layer").is_focused(), "focus left Layer after Escape");
+    wheel_over(&mut h, layer_rect.center(), -1.0);
+    assert_eq!(entity_layer(&h), "0", "wheel down after Escape must not change the object's layer");
+    wheel_over(&mut h, layer_rect.center(), 1.0);
+    assert_eq!(entity_layer(&h), "0", "wheel up after Escape must not change the object's layer");
+
+    // Focus returned to the drawing: typing a command starts it immediately.
+    h.event(Event::Text("LINE".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "LINE starts after closing Layer list with Escape");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    // 2. Reaching Layer by keyboard focus (e.g. Tab) without opening it: wheel must not change layer.
+    h.state_mut().run("select", json!({ "handles": [handle.clone()] })).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Layer").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Layer").is_focused());
+    wheel_over(&mut h, layer_rect.center(), -1.0);
+    assert_eq!(entity_layer(&h), "0", "wheel down over focused Layer list must not change the object's layer");
+    wheel_over(&mut h, layer_rect.center(), 1.0);
+    assert_eq!(entity_layer(&h), "0", "wheel up over focused Layer list must not change the object's layer");
+}

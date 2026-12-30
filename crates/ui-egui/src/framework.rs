@@ -271,7 +271,7 @@ pub(crate) fn select<'a, T: craft::behavior::Value + 'static>(
     value: craft::ui::contract::Bind<'a, T>,
     entries: &'a [craft::ui::contract::Entry<T>],
 ) -> craft::ui::pickers::Select<'a, T> {
-    craft::ui::pickers::Select::new(label, value, entries).look(craft::ui::pickers::SelectLook::Filled)
+    craft::ui::pickers::Select::new(label, value, entries).look(craft::ui::pickers::SelectLook::Filled).no_wheel_when_focused()
 }
 
 fn cad_root() -> RootEnv {
@@ -474,6 +474,51 @@ pub(crate) fn release_focus_if_focused(ctx: &egui::Context, id: egui::Id) {
     if craft::ui::runtime::focus::is_focused(ctx, id) {
         return_focus_to_drawing(ctx);
     }
+}
+
+/// Per-control state for [`show_palette_select`].
+#[derive(Clone, Copy, Default)]
+struct PaletteSelectState {
+    epoch: u64,
+    was_open: bool,
+    last_frame: u64,
+}
+
+/// Shows a palette or status-bar [`Select`](craft::ui::pickers::Select), returning keyboard focus
+/// to the drawing both on a committed pick and when the popup closes without a pick (Escape,
+/// outside click, or toggling the face), without stealing focus if Tab or a click already moved it
+/// elsewhere. Bumps the caller's epoch salt on close so Craft's click-armed wheel state on the old
+/// id is disarmed and turning the wheel over the closed list scrolls the palette instead of
+/// stepping the unfocused property.
+pub(crate) fn show_palette_select<T: craft::behavior::Value + 'static>(
+    ui: &mut egui::Ui,
+    slot: impl egui::AsIdSalt,
+    show: impl FnOnce(&mut egui::Ui, u64) -> craft::ui::contract::EditResponse<T>,
+) -> craft::ui::contract::EditResponse<T> {
+    let state_id = ui.make_persistent_id(("cc_palette_select", slot));
+    let mut state = ui.data(|d| d.get_temp::<PaletteSelectState>(state_id)).unwrap_or_default();
+    let out = show(ui, state.epoch);
+    if !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx()) {
+        let ctx = ui.ctx();
+        let frame = ctx.cumulative_frame_nr();
+        let was_open = state.was_open && state.last_frame.saturating_add(1) >= frame;
+        let popup_id = craft::ui::runtime::memory::sub(out.response.id, ("popup", "list"));
+        let is_open = overlay::open_popups(ctx).iter().any(|(open, _, _)| *open == popup_id);
+        let committed = out.events.committed().is_some();
+        let closed_without_pick = was_open && !is_open;
+        if committed || closed_without_pick {
+            release_focus_if_focused(ctx, out.response.id);
+            state.epoch = state.epoch.wrapping_add(1);
+            state.was_open = false;
+            state.last_frame = frame;
+            ctx.request_repaint();
+        } else {
+            state.was_open = is_open;
+            state.last_frame = frame;
+        }
+        ui.data_mut(|d| d.insert_temp(state_id, state));
+    }
+    out
 }
 
 /// Whether Escape was pressed in this pass while the Craft field `id` held focus (including when no

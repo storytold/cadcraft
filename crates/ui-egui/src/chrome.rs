@@ -594,11 +594,8 @@ pub(crate) fn scale_at(ui: &mut egui::Ui, select: Select<'_, usize>, label: &str
     let mut select = select.size(ControlSize::Sm).look(SelectLook::Fitted).no_wheel_when_focused();
     let width = select.measure_in(ui, Proposal::Ideal).x.min(182.0);
     let rect = Rect::from_min_size(pos2(right - width, cy - 9.0), vec2(width, 18.0));
-    let out = select.show_at(ui, rect);
+    let out = crate::framework::show_palette_select(ui, label, |ui, epoch| select.id_salt((label, epoch)).show_at(ui, rect));
     let picked = out.events.committed().copied();
-    if picked.is_some() {
-        crate::framework::release_focus_if_focused(ui.ctx(), out.response.id);
-    }
     crate::control::record_widget(ui, &out.response, label, "button", None);
     (rect.left(), picked)
 }

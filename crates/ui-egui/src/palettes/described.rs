@@ -213,23 +213,24 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                 // current entry and stays untouched when the list is dismissed.
                 let current = if row.varies { Value::Null } else { row.value.clone() };
                 let choices = property_choices(row, lists);
-                let picker = crate::framework::select(label.to_owned(), Bind::given(current), &choices)
-                    .id(id)
-                    .size(craft::theme::ControlSize::Sm)
-                    .sizing(Sizing::FillWidth)
-                    .list_width(190.0)
-                    .unlisted_label(shown)
-                    .show(ui);
-                if let Some(value) = picker.events.committed() {
-                    crate::framework::release_focus_if_focused(ui.ctx(), picker.response.id);
-                    if row.varies || *value != row.value {
-                        // Colors are displayed by name, but properties.set takes the index.
-                        picked = if row.kind == Kind::Color {
-                            super::PALETTE_COLORS.iter().find(|(n, _)| Some(*n) == value.as_str()).map(|(_, index)| json!(index))
-                        } else {
-                            Some(value.clone())
-                        };
-                    }
+                let picker = crate::framework::show_palette_select(ui, id, |ui, epoch| {
+                    crate::framework::select(label.to_owned(), Bind::given(current), &choices)
+                        .id(id.with(epoch))
+                        .size(craft::theme::ControlSize::Sm)
+                        .sizing(Sizing::FillWidth)
+                        .list_width(190.0)
+                        .unlisted_label(shown)
+                        .show(ui)
+                });
+                if let Some(value) = picker.events.committed()
+                    && (row.varies || *value != row.value)
+                {
+                    // Colors are displayed by name, but properties.set takes the index.
+                    picked = if row.kind == Kind::Color {
+                        super::PALETTE_COLORS.iter().find(|(n, _)| Some(*n) == value.as_str()).map(|(_, index)| json!(index))
+                    } else {
+                        Some(value.clone())
+                    };
                 }
             }
             // General's own kinds (layer, lineweight, transparency) aren't in the typed groups.

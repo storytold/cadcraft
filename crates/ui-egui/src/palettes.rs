@@ -1067,17 +1067,16 @@ fn shown_builtin(s: &str) -> String {
 
 /// The label names the field. Uses a prebuilt slice of entries; only a committed choice runs a command.
 fn pick_menu_entries(ui: &mut egui::Ui, label: &str, current: &str, entries: &[Entry<String>]) -> Option<String> {
-    let pick = crate::framework::select(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), entries)
-        .size(craft::theme::ControlSize::Sm)
-        .sizing(Sizing::FillWidth)
-        .list_width(190.0)
-        .unlisted_label(shown_builtin(current))
-        .show(ui);
-    if let Some(picked) = pick.events.committed() {
-        crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
-        return Some(picked.clone());
-    }
-    None
+    let pick = crate::framework::show_palette_select(ui, ("pick_menu", label), |ui, epoch| {
+        crate::framework::select(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), entries)
+            .id_salt(("pick_menu", label, epoch))
+            .size(craft::theme::ControlSize::Sm)
+            .sizing(Sizing::FillWidth)
+            .list_width(190.0)
+            .unlisted_label(shown_builtin(current))
+            .show(ui)
+    });
+    pick.events.committed().cloned()
 }
 
 /// The label names the field. Drawing names are displayed as stored, while
@@ -1104,14 +1103,14 @@ fn lineweight_menu(ui: &mut egui::Ui, current: &str, choices: &[Entry<Option<cad
         .into_iter()
         .chain(Lineweight::STANDARD.map(Lineweight::Mm100))
         .find(|weight| weight.name() == current);
-    let pick = crate::framework::select(crate::tl!("Lineweight"), Bind::given(selected), choices)
-        .size(craft::theme::ControlSize::Sm)
-        .sizing(Sizing::FillWidth)
-        .unlisted_label(crate::i18n::t(current).to_owned())
-        .show(ui);
-    if pick.events.committed().is_some() {
-        crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
-    }
+    let pick = crate::framework::show_palette_select(ui, "lineweight", |ui, epoch| {
+        crate::framework::select(crate::tl!("Lineweight"), Bind::given(selected), choices)
+            .id_salt(("lineweight", epoch))
+            .size(craft::theme::ControlSize::Sm)
+            .sizing(Sizing::FillWidth)
+            .unlisted_label(crate::i18n::t(current).to_owned())
+            .show(ui)
+    });
     pick.events.committed().copied().flatten().map(|weight| match weight {
         Lineweight::Mm100(v) => json!(f64::from(v) / 100.0),
         _ => json!(weight.name()),
@@ -1134,16 +1133,15 @@ fn closed_menu(ui: &mut egui::Ui, closed: &str, ids: &[String], set: &mut Option
 /// them was picked (#3691).
 fn pick_menu_index(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<usize> {
     let entries = items.into_iter().enumerate().map(|(index, label)| Entry::new(index, label)).collect::<Vec<_>>();
-    let pick = crate::framework::select(label.to_owned(), Bind::given(usize::MAX), &entries)
-        .size(craft::theme::ControlSize::Sm)
-        .sizing(Sizing::FillWidth)
-        .unlisted_label(current.to_owned())
-        .show(ui);
-    if let Some(&picked) = pick.events.committed() {
-        crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
-        return Some(picked);
-    }
-    None
+    let pick = crate::framework::show_palette_select(ui, ("pick_menu_index", label), |ui, epoch| {
+        crate::framework::select(label.to_owned(), Bind::given(usize::MAX), &entries)
+            .id_salt(("pick_menu_index", label, epoch))
+            .size(craft::theme::ControlSize::Sm)
+            .sizing(Sizing::FillWidth)
+            .unlisted_label(current.to_owned())
+            .show(ui)
+    });
+    pick.events.committed().copied()
 }
 
 /// A greyed value with no command behind it yet: visibly inert, never a silent dead button.
@@ -1256,14 +1254,16 @@ fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
         let w = (ui.available_width() - 88.0).max(60.0);
         let current = (entries.len() == 1).then_some(0);
         ui.allocate_ui(vec2(w, 20.0), |ui| {
-            let kind = crate::framework::select(crate::tl!("Object type"), Bind::given(current), entries)
-                .size(craft::theme::ControlSize::Sm)
-                .sizing(Sizing::FillWidth)
-                .enabled(count > 0)
-                .unlisted_label(header)
-                .show(ui);
+            let kind = crate::framework::show_palette_select(ui, "properties_object_type", |ui, epoch| {
+                crate::framework::select(crate::tl!("Object type"), Bind::given(current), entries)
+                    .id_salt(("properties_object_type", epoch))
+                    .size(craft::theme::ControlSize::Sm)
+                    .sizing(Sizing::FillWidth)
+                    .enabled(count > 0)
+                    .unlisted_label(header)
+                    .show(ui)
+            });
             if let Some(Some(i)) = kind.events.committed() {
-                crate::framework::release_focus_if_focused(ui.ctx(), kind.response.id);
                 let handles: Vec<_> = types[*i].1.iter().map(|h| h.hex()).collect();
                 run = Some(("select", json!({ "handles": handles })));
             }
@@ -1389,22 +1389,23 @@ fn plot_style_table_row(
         let entries = plot_style_table_entries(ui.ctx(), uid, revision, d);
         let width = (ui.available_width() - 65.0).max(40.0);
         ui.allocate_ui(vec2(width, 20.0), |ui| {
-            let table = crate::framework::select(crate::tl!("Plot style table"), Bind::given(shown.clone()), &entries)
-                .id_salt(("properties_plot_table", sheet))
-                .unlisted_label(shown)
-                .size(craft::theme::ControlSize::Sm)
-                .sizing(Sizing::FillWidth)
-                .list_width(190.0)
-                .list_actions(|ui, _| {
-                    let create = Button::new(crate::tl!("New...")).sizing(Sizing::FillWidth).show(ui).clicked();
-                    if create {
-                        manager = Some((None, Some(crate::plotstyles::Assign::Page(sheet.to_string()))));
-                    }
-                    create
-                })
-                .show(ui);
+            let table = crate::framework::show_palette_select(ui, ("properties_plot_table", sheet), |ui, epoch| {
+                crate::framework::select(crate::tl!("Plot style table"), Bind::given(shown.clone()), &entries)
+                    .id_salt(("properties_plot_table", sheet, epoch))
+                    .unlisted_label(shown)
+                    .size(craft::theme::ControlSize::Sm)
+                    .sizing(Sizing::FillWidth)
+                    .list_width(190.0)
+                    .list_actions(|ui, _| {
+                        let create = Button::new(crate::tl!("New...")).sizing(Sizing::FillWidth).show(ui).clicked();
+                        if create {
+                            manager = Some((None, Some(crate::plotstyles::Assign::Page(sheet.to_string()))));
+                        }
+                        create
+                    })
+                    .show(ui)
+            });
             if let Some(name) = table.events.committed() {
-                crate::framework::release_focus_if_focused(ui.ctx(), table.response.id);
                 act("pagesetup", json!({"layout":sheet,"plotStyleTable":name}));
             }
         });
@@ -1614,13 +1615,15 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
         prop_row(ui, "Color", |ui| {
             let color = h.i64("CECOLOR", 256) as i16;
             let entries = PALETTE_COLORS.map(|(name, index)| Entry::new(index, crate::i18n::t(name).to_owned()));
-            let pick = crate::framework::select(crate::tl!("Color"), Bind::given(color), &entries)
-                .unlisted_label(Color::from_aci(color).name())
-                .size(craft::theme::ControlSize::Sm)
-                .sizing(Sizing::FillWidth)
-                .show(ui);
+            let pick = crate::framework::show_palette_select(ui, "properties_color", |ui, epoch| {
+                crate::framework::select(crate::tl!("Color"), Bind::given(color), &entries)
+                    .id_salt(("properties_color", epoch))
+                    .unlisted_label(Color::from_aci(color).name())
+                    .size(craft::theme::ControlSize::Sm)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui)
+            });
             if let Some(value) = pick.events.committed() {
-                crate::framework::release_focus_if_focused(ui.ctx(), pick.response.id);
                 act("color", json!({ "color": value }));
             }
         });

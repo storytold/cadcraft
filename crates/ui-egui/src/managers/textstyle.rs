@@ -884,7 +884,11 @@ fn main_page(
             let styles = UiText::new(crate::tl!("Styles")).role(TypeRole::BodyStrong).show(ui);
             let focus_target = style_list(ui, d, st, current, used, actions, &mut pending);
             let filters = [Entry::new(false, crate::tl!("All styles")), Entry::new(true, crate::tl!("Styles in use"))];
-            let filter = Select::new(crate::tl!("Styles"), Bind::bound(&mut st.in_use_only), &filters).show(ui).response.labelled_by(styles.id);
+            let filter = Select::new(crate::tl!("Styles"), Bind::bound(&mut st.in_use_only), &filters)
+                .no_wheel_when_focused()
+                .show(ui)
+                .response
+                .labelled_by(styles.id);
             // The dialog opens on the chosen style, so a keyboard user starts there rather than in
             // the document behind it; the filter takes the focus when it hides every style.
             if st.take_focus {
@@ -1118,6 +1122,7 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
             .searchable()
             .search_label(crate::tl!("Search fonts"))
             .unlisted_label(shown)
+            .no_wheel_when_focused()
             .show(ui);
         // A closed search popup can leave the dock without a focused child.
         if st.in_panel
@@ -1160,6 +1165,7 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
         let style = Select::new(crate::tl!("Font Style"), Bind::given(face.as_ref().map(|f| f.file.clone()).unwrap_or_default()), &styles)
             .enabled(face.is_some())
             .unlisted_label(crate::tl!("Regular"))
+            .no_wheel_when_focused()
             .show(ui);
         style.response.labelled_by(style_label.id);
         if let Some(file) = style.events.committed() {
