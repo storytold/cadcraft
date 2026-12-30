@@ -514,3 +514,58 @@ fn the_ai_agents_tab_shows_the_launchers_switch() {
     }
     assert!(!text.contains("Allow Agent Control"), "the launcher's switch decides: {text}");
 }
+
+#[test]
+fn browsing_options_and_language_lists_with_arrows_does_not_apply_until_commit() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut a = app();
+    a.ui.dialog = Some("options:display".into());
+    let initial_scale = a.options.interface_scale;
+    let initial_theme = a.ui.theme;
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(5);
+
+    // Open Interface scale, step with Down arrow, verify scale did NOT apply before commit, then Escape.
+    h.get_by_role_and_label(Role::ComboBox, "Interface scale").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().options.interface_scale, initial_scale, "Down arrow in open scale list must not apply yet");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().options.interface_scale, initial_scale, "Escape keeps original scale");
+
+    // Open Interface theme (default Dark, last of [System, Light, Dark]), step Up, verify theme
+    // did NOT apply before commit, then commit with Enter.
+    h.get_by_role_and_label(Role::ComboBox, "Interface theme").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.theme, initial_theme, "Up arrow in open theme list must not apply yet");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_ne!(h.state().ui.theme, initial_theme, "Enter commits the highlighted theme");
+
+    // Standalone Interface Language window: Down arrow while open must not switch language before commit.
+    let initial_lang = h.state().ui.interface_language;
+    h.state_mut().ui.dialog = Some("language".into());
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::ComboBox, "Interface language").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.interface_language, initial_lang, "Down arrow in Interface Language window must not apply yet");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.interface_language, initial_lang, "Escape keeps original language");
+}

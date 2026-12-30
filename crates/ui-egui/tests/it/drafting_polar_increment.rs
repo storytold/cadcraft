@@ -40,3 +40,42 @@ fn a_finer_polar_increment_is_shown_rounded_and_kept() {
     assert_eq!(shown, "12.345679");
     assert_eq!(after, stored, "opening the dialog must not round POLARANG");
 }
+
+#[test]
+fn browsing_increment_angle_with_arrows_does_not_change_polarang_until_commit() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("setvar", json!({"name": "POLARANG", "value": 90.0})).unwrap();
+    let before = app.session.settings.polarang;
+    app.ui.dialog = Some("dsettings".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1200.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::ComboBox, "Increment angle").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "45").is_some(), "first click opens list");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.polarang, before, "Down arrow in open list must not change POLARANG");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.polarang, before, "Escape leaves POLARANG unchanged");
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "45").is_none(), "Escape closes list");
+
+    // Enter commits the newly highlighted angle.
+    h.get_by_role_and_label(Role::ComboBox, "Increment angle").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "45").is_some(), "second click opens list");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    let shown = h.get_by_role_and_label(Role::ComboBox, "Increment angle").value();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let deg = h.state().session.settings.polarang.to_degrees();
+    assert!((deg - 45.0).abs() < 1e-6, "Enter commits 45°, got {deg} (shown before Enter: {shown:?})");
+}

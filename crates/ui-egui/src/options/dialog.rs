@@ -287,21 +287,21 @@ fn preview_square(ui: &mut egui::Ui, side: f32, color: Color32) {
 fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     grid(ui, "options_display", |ui| {
         let theme_caption = Text::new(crate::tl!("Interface theme")).show(ui);
-        let mut theme = app.ui.theme;
+        let current = app.ui.theme;
         let entries = ThemePref::ALL.map(|t| Entry::new(t, theme_label(t)));
-        let theme_combo = crate::framework::select(crate::tl!("Interface theme"), Bind::bound(&mut theme), &entries).show(ui);
+        let theme_combo = crate::framework::select(crate::tl!("Interface theme"), Bind::given(current), &entries).show(ui);
         theme_combo.response.labelled_by(theme_caption.id);
-        if theme != app.ui.theme {
+        if let Some(&theme) = theme_combo.events.committed().filter(|&&t| t != current) {
             changes.insert("theme".into(), json!(theme.as_str()));
         }
         ui.end_row();
 
         let animations_caption = Text::new(crate::tl!("Animation effects")).show(ui);
-        let mut animations = app.ui.animations;
+        let current = app.ui.animations;
         let entries = AnimationPref::ALL.map(|a| Entry::new(a, animations_label(a)));
-        let animations_combo = crate::framework::select(crate::tl!("Animation effects"), Bind::bound(&mut animations), &entries).show(ui);
+        let animations_combo = crate::framework::select(crate::tl!("Animation effects"), Bind::given(current), &entries).show(ui);
         animations_combo.response.labelled_by(animations_caption.id);
-        if animations != app.ui.animations {
+        if let Some(&animations) = animations_combo.events.committed().filter(|&&a| a != current) {
             changes.insert("animations".into(), json!(animations.as_str()));
         }
         ui.end_row();
@@ -310,10 +310,9 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         let scale = app.options.interface_scale;
         let percent = |s: f32| format!("{} %", (s * 100.0).round());
         let entries = [75u16, 100, 125, 150, 175, 200, 250, 300].map(|n| Entry::new(f32::from(n) / 100.0, format!("{n} %")));
-        let mut selected = scale;
         let scale_combo =
-            crate::framework::select(crate::tl!("Interface scale"), Bind::bound(&mut selected), &entries).unlisted_label(percent(scale)).show(ui);
-        if (scale - selected).abs() >= 1e-4 {
+            crate::framework::select(crate::tl!("Interface scale"), Bind::given(scale), &entries).unlisted_label(percent(scale)).show(ui);
+        if let Some(&selected) = scale_combo.events.committed().filter(|&&s| (scale - s).abs() >= 1e-4) {
             changes.insert("interfaceScale".into(), json!(selected));
         }
         scale_combo.response.labelled_by(scale_caption.id);
@@ -501,11 +500,10 @@ fn save_format_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Va
 fn save_version_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
     let version_caption = Text::new(crate::tl!("Default save version")).show(ui);
     let current = crate::SaveVersion::parse(&app.ui.save_version).unwrap_or_default();
-    let mut version = current;
     let entries = crate::SaveVersion::ALL.map(|v| Entry::new(v, v.year()));
-    let version_combo = crate::framework::select(crate::tl!("Default save version"), Bind::bound(&mut version), &entries).show(ui);
+    let version_combo = crate::framework::select(crate::tl!("Default save version"), Bind::given(current), &entries).show(ui);
     version_combo.response.labelled_by(version_caption.id);
-    if version != current {
+    if let Some(&version) = version_combo.events.committed().filter(|&&v| v != current) {
         changes.insert("saveVersion".into(), json!(version.year()));
     }
 }
@@ -905,11 +903,11 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
     let mut right_click = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(RIGHT_CLICK)).unwrap_or(false));
     grid(ui, "options_preferences", |ui| {
         let language_caption = Text::new(crate::tl!("Interface language")).show(ui);
-        let mut lang = app.ui.interface_language;
+        let current = app.ui.interface_language;
         let entries = crate::i18n::Preference::for_picker().into_iter().map(|p| Entry::new(p, p.name())).collect::<Vec<_>>();
-        let language_combo = crate::framework::select(crate::tl!("Interface language"), Bind::bound(&mut lang), &entries).show(ui);
+        let language_combo = crate::framework::select(crate::tl!("Interface language"), Bind::given(current), &entries).show(ui);
         language_combo.response.labelled_by(language_caption.id);
-        if lang != app.ui.interface_language {
+        if let Some(&lang) = language_combo.events.committed().filter(|&&l| l != current) {
             changes.insert("interfaceLanguage".into(), json!(lang.code()));
         }
         ui.end_row();

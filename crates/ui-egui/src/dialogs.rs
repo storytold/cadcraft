@@ -371,16 +371,19 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             // POLARANG is held in radians and 15 or 30 come back as 14.999999999999998: round like
             // the additional angles, and write back only a newly picked angle.
             let current = (s.polarang.to_degrees() * 1e6).round() / 1e6;
-            let mut deg = current;
+            let mut picked = None;
             Row::new().show(ui, |ui, _| {
                 let label = Text::new(crate::tl!("Increment angle")).show(ui);
                 let angles = [90.0, 45.0, 30.0, 22.5, 18.0, 15.0, 10.0, 5.0].map(|a| Entry::new(a, format!("{a}")));
-                let combo = crate::framework::select(crate::tl!("Increment angle"), Bind::bound(&mut deg), &angles)
+                let combo = crate::framework::select(crate::tl!("Increment angle"), Bind::given(current), &angles)
                     .unlisted_label(format!("{current}"))
                     .show(ui);
                 combo.response.labelled_by(label.id);
+                if let Some(&deg) = combo.events.committed().filter(|&&deg| deg != current) {
+                    picked = Some(deg);
+                }
             });
-            if deg != current {
+            if let Some(deg) = picked {
                 s.polarang = deg.to_radians();
             }
             tracking_options(ui, s);
@@ -721,9 +724,9 @@ fn language(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         Dialog::new(crate::tl!("Interface Language")).opened(Bind::bound(open)),
         |ui| {
             let entries = crate::i18n::Preference::for_picker().into_iter().map(|p| Entry::new(p, p.name())).collect::<Vec<_>>();
-            let mut preference = app.ui.interface_language;
-            crate::framework::select(crate::tl!("Interface language"), Bind::bound(&mut preference), &entries).show(ui);
-            if preference != app.ui.interface_language {
+            let current = app.ui.interface_language;
+            let combo = crate::framework::select(crate::tl!("Interface language"), Bind::given(current), &entries).show(ui);
+            if let Some(&preference) = combo.events.committed().filter(|&&p| p != current) {
                 let _ = app.run("ui.language", serde_json::json!({"lang": preference.code()}));
                 ui.ctx().request_repaint();
             }
