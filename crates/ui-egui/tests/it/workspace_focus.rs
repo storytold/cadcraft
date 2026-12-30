@@ -542,3 +542,99 @@ fn enter_and_space_leave_the_drawings_menus_open() {
         assert!(drawing_popup(&h) && h.query_all_by_label("Lengthen").count() > others, "{key:?} with the grip menu open");
     }
 }
+
+/// A right-click leaves typing with the drawing until the user enters a submenu.
+#[test]
+fn typing_with_a_pointer_opened_menu_still_drives_the_command_line() {
+    let mut h = harness();
+    h.state_mut().options.time_sensitive_right_click = false;
+    let empty = at(&h, -150.0, -120.0);
+    right_click(&mut h, empty, Modifiers::NONE);
+    assert!(craft_context_menu(&h));
+    assert_eq!(focused(&h), drawing());
+    for key in [Key::Enter, Key::Space] {
+        enter_or_space(&mut h, key);
+        assert!(craft_context_menu(&h), "{key:?} with the shortcut menu open");
+    }
+    type_text(&mut h, "LINE");
+    enter_or_space(&mut h, Key::Space);
+    assert_eq!(running(&h), Some("line"));
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    steps(&mut h, 3);
+    for key in [Key::Enter, Key::Space] {
+        right_click(&mut h, empty, Modifiers::SHIFT);
+        assert_eq!(focused(&h), drawing());
+        enter_or_space(&mut h, key);
+        assert_eq!((running(&h), craft_context_menu(&h)), (Some("line"), true), "{key:?} with the object snap menu open");
+        tap(&mut h, Key::Escape, Modifiers::NONE);
+        steps(&mut h, 3);
+        assert_eq!((running(&h), craft_context_menu(&h)), (None, false));
+    }
+}
+
+fn popup_click(h: &mut Harness<'_, CadApp>, at: egui::Pos2, button: egui::PointerButton) {
+    move_to(h, at);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE });
+        steps(h, 2);
+    }
+    steps(h, 2);
+}
+
+fn choose_row(h: &mut Harness<'_, CadApp>, label: &str) {
+    let center = h.get_by_role_and_label(Role::MenuItem, label).rect().center();
+    click(h, center);
+    steps(h, 2);
+}
+
+#[test]
+fn submenu_click_in_drawing_repeats_recent_command() {
+    let mut h = harness();
+    h.state_mut().options.time_sensitive_right_click = false;
+    h.state_mut().cmdline("CIRCLE 0,0 2");
+    let place = at(&h, -120.0, -130.0);
+    popup_click(&mut h, place, egui::PointerButton::Secondary);
+    choose_row(&mut h, "Recent Commands");
+    choose_row(&mut h, "CIRCLE");
+    assert_eq!(running(&h), Some("circle"));
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Recent Commands").is_none());
+}
+
+#[test]
+fn submenu_click_on_command_line_sets_history_height() {
+    let mut h = harness();
+    let place = h.state().cmd.ime_rect.unwrap().0.center();
+    popup_click(&mut h, place, egui::PointerButton::Secondary);
+    choose_row(&mut h, "Lines of Command History");
+    choose_row(&mut h, "8");
+    assert_eq!(h.state().ui.history_lines, 8);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Lines of Command History").is_none());
+}
+
+fn pick_point_filter(button: egui::PointerButton) {
+    let mut h = harness();
+    h.state_mut().options.time_sensitive_right_click = false;
+    h.state_mut().cmdline("MBUTTONPAN 0");
+    h.state_mut().cmdline("LINE 0,0");
+    steps(&mut h, 3);
+    let place = at(&h, -120.0, -130.0);
+    popup_click(&mut h, place, button);
+    if button == egui::PointerButton::Secondary {
+        choose_row(&mut h, "Snap Overrides");
+    }
+    choose_row(&mut h, "Point Filters");
+    choose_row(&mut h, ".X");
+    assert!(h.state().session.prompt_text().contains(".X of"));
+    assert!(h.state().session.doc().unwrap().model.is_empty());
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Point Filters").is_none());
+}
+
+#[test]
+fn submenu_click_on_middle_button_menu_sets_filter() {
+    pick_point_filter(egui::PointerButton::Middle);
+}
+
+#[test]
+fn submenu_click_on_command_menu_sets_filter_two_levels_down() {
+    pick_point_filter(egui::PointerButton::Secondary);
+}
