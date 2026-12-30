@@ -626,6 +626,15 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
         if *h == r.insert || r.is_working(*h) || r.ghosts.iter().any(|(g, _)| g == h) {
             continue;
         }
+        if d.space_of(*h).as_ref() != Some(&r.space) {
+            return Err(bad("refset", format!("object {} is not in the same space as the edited reference", h.hex())));
+        }
+        if matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Viewport(_))) {
+            return Err(bad("refset", "viewports can't be added to a block"));
+        }
+        if d.entity(*h).is_some_and(|e| d.layer(&e.common.layer).is_some_and(|l| l.locked)) {
+            return Err(bad("refset", format!("object {} is on a locked layer", h.hex())));
+        }
         if d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e)) {
             locked.push(*h);
         }
@@ -810,6 +819,11 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
             kept = Some((n, format!("{n} object(s) made during the edit were kept: {why}.")));
         }
     }
+    if save {
+        // Objects committed to the block were already removed by `commit_block`; anything else
+        // created during the edit (such as objects drawn on another layout) stays in its space.
+        r.created.clear();
+    }
     nd.end_refedit_discard(&r);
     let mut notes: Vec<String> = Vec::new();
     if let (Some(x), Some(_)) = (&r.xref, &written) {
@@ -924,6 +938,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     let mut added = HashSet::new();
     let mut links = sources(r);
     for i in r.items.iter().filter(|i| i.source.is_none()) {
+        if nd.space_of(i.copy).as_ref() != Some(&r.space) {
+            continue;
+        }
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
             let h = nd.new_handle();
             ents.push(to_block(&inv, &c, h));
@@ -1510,7 +1527,13 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
     // count what it keeps. What the drawing held when this edit began (what the command, or any
     // other, drew before it) is the drawing's, not the edit's.
     let new: Vec<Handle> = new_since(before, &st.doc)
-        .filter(|h| !ra.owns(*h) && !ra.created.contains(h) && !ra.originals.contains(*h) && !on_new_layout(before, &st.doc, *h))
+        .filter(|h| {
+            !ra.owns(*h)
+                && !ra.created.contains(h)
+                && !ra.originals.contains(*h)
+                && !on_new_layout(before, &st.doc, *h)
+                && !matches!(st.doc.entity(*h).map(|e| &e.kind), Some(EntityKind::Viewport(_)))
+        })
         .collect();
     if new.is_empty() {
         return None;

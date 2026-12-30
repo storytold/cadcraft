@@ -1739,3 +1739,50 @@ fn document_bytes_stays_blocked_when_a_second_refedit_starts_before_bsave() {
     let reopened = cadcraft_io::read(&bytes, "drawing.dxf").unwrap();
     assert_eq!(block_lines(&reopened, "B"), moved);
 }
+
+#[test]
+fn refset_add_refuses_locked_cross_space_and_viewports() {
+    let (mut s, a, _) = setup();
+    s.execute("layer.new", &json!({ "name": "L_LOCK", "locked": true })).unwrap();
+    let locked = h(&s.execute("line", &json!({ "points": [[0, 20], [10, 20]] })).unwrap());
+    s.execute("properties.set", &json!({ "handles": [locked], "layer": "L_LOCK" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let paper_line = h(&s.execute("line", &json!({ "points": [[5, 5], [15, 5]] })).unwrap());
+    let paper_vp = s.execute("mview", &json!({ "p1": [10, 10], "p2": [100, 80] })).unwrap()["viewports"][0].as_str().unwrap().to_string();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    assert!(s.execute("refset", &json!({ "add": [locked] })).is_err());
+    assert!(s.execute("refset", &json!({ "add": [paper_line] })).is_err());
+    assert!(s.execute("refset", &json!({ "add": [paper_vp] })).is_err());
+
+    // A line and a viewport drawn on Layout1 during a Model-space REFEDIT must stay on Layout1
+    // when saving and not enter the block.
+    let block_count = s.doc().unwrap().block("B").unwrap().entities.len();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let drawn_line = h(&s.execute("line", &json!({ "points": [[20, 10], [80, 10]] })).unwrap());
+    let drawn_vp = s.execute("mview", &json!({ "p1": [20, 20], "p2": [80, 60] })).unwrap()["viewports"][0].as_str().unwrap().to_string();
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+
+    let d = s.doc().unwrap();
+    assert_eq!(d.block("B").unwrap().entities.len(), block_count);
+    assert!(d.block("B").unwrap().entities.iter().all(|e| !matches!(e.kind, EntityKind::Viewport(_))));
+    assert!(d.entity(Handle::parse_hex(&locked).unwrap()).is_some());
+    assert!(d.entity(Handle::parse_hex(&paper_line).unwrap()).is_some());
+    assert!(d.entity(Handle::parse_hex(&paper_vp).unwrap()).is_some());
+    assert_eq!(d.space_of(Handle::parse_hex(&drawn_line).unwrap()), Some(cadcraft_doc::Space::Paper("Layout1".into())));
+    assert!(d.entity(Handle::parse_hex(&drawn_vp).unwrap()).is_some());
+
+    // Also refuse adding a viewport in a Paper-space REFEDIT (same space as the viewport), and
+    // leave objects drawn in Model space in Model space on Save.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let paper_ins = s.execute("insert", &json!({ "name": "B", "at": [0, 0] })).unwrap()["handle"].as_str().unwrap().to_string();
+    s.execute("refedit", &json!({ "handle": paper_ins })).unwrap();
+    assert!(s.execute("refset", &json!({ "add": [paper_vp] })).is_err());
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    let model_line = h(&s.execute("line", &json!({ "points": [[50, 50], [60, 50]] })).unwrap());
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.block("B").unwrap().entities.len(), block_count);
+    assert_eq!(d.space_of(Handle::parse_hex(&model_line).unwrap()), Some(cadcraft_doc::Space::Model));
+}
