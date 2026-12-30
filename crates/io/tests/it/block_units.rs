@@ -117,6 +117,25 @@ fn layout_block_units_lists_are_kept() {
 }
 
 #[test]
+fn a_layout_record_with_its_own_name_keeps_its_units_list() {
+    use cadcraft_io::{SaveOptions, Version, write_with};
+    // Only the LAYOUT's pointer says that `SHEET_BLOCK` is a paper space record.
+    let record = "0\nBLOCK_RECORD\n5\n1B\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\nSHEET_BLOCK\n\
+                  1001\nACAD\n1000\nDesignCenter Data\n1002\n{\n1070\n1\n1070\n5\n1002\n}\n";
+    let layout = "0\nSECTION\n2\nOBJECTS\n0\nLAYOUT\n5\n40\n100\nAcDbLayout\n1\nSheet\n71\n1\n330\n1B\n0\nENDSEC\n0\nEOF\n";
+    let text = source("", &[1, 4]).replace("0\nBLOCK_RECORD\n5\n30\n", &format!("{record}0\nBLOCK_RECORD\n5\n30\n")).replace("0\nEOF\n", layout);
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let options = SaveOptions { version: Some(Version::R2004), binary: false };
+    let saved = String::from_utf8(write_with(&d, "units.dxf", &options).unwrap()).unwrap();
+    // The active layout's record is saved as `*Paper_Space`.
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let tags: Vec<(&str, &str)> = lines.as_chunks::<2>().0.iter().map(|[code, value]| (*code, *value)).collect();
+    let record: Vec<(&str, &str)> = tags.iter().copied().skip_while(|tag| *tag != ("2", "*Paper_Space")).take_while(|tag| tag.0 != "0").collect();
+    let list: Vec<&str> = record.iter().skip_while(|tag| tag.1 != "DesignCenter Data").filter(|tag| tag.0 == "1070").map(|tag| tag.1).collect();
+    assert_eq!(list.get(1), Some(&"5"), "{record:?}");
+}
+
+#[test]
 fn malformed_design_center_units_are_unitless() {
     for values in [&[1][..], &[1, 99], &[1, -1], &[]] {
         let d = read_dxf(source("", values).as_bytes()).unwrap();

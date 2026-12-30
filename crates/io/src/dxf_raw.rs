@@ -601,13 +601,19 @@ fn keep_record_extras(
     ids: &HashMap<String, ForeignKey>,
     kept: &HashSet<String>,
 ) -> HashSet<String> {
+    let layout_records: HashSet<String> = d.layouts.iter().filter_map(|l| l.block_name.as_deref()).map(up).collect();
     let mut seen = HashSet::new();
     let twins: HashSet<String> = d.blocks.keys().map(|n| up(n)).filter(|n| !seen.insert(n.clone())).collect();
     // For such a key, the block that came with data for it; `None` once a second one did.
     let mut came_with: BTreeMap<ForeignKey, Option<String>> = BTreeMap::new();
     for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
         let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
-        let x = extra(kind, t, *kind == "BLOCK", false, kept);
+        let mut x = extra(kind, t, *kind == "BLOCK", false, kept);
+        // A layout's record under a name of its own keeps its units list too: the writer writes no
+        // units for it. Read as no particular kind of record, nothing in its `ACAD` run is modelled.
+        if *kind == "BLOCK_RECORD" && val(t, 2).is_some_and(|n| layout_records.contains(&up(&n))) {
+            x.xdata = foreign_xdata("", t);
+        }
         if !x.is_empty() {
             if matches!(key.0.as_str(), "BLOCK_RECORD" | "BLOCK") && twins.contains(&key.1) {
                 let name = val(t, 2).filter(|n| d.blocks.contains_key(n));
