@@ -244,8 +244,9 @@ fn services(dialogs: &dialogs::FileDialogs) -> Services {
         // PDFIMPORT: PDF files first.
         pick_pdf: Some(Box::new(|| file_dialog(&Pick::Pdf).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
-        // Non-blocking native file dialogs through `craft-dialogs` on every desktop platform.
+        // Windows and macOS use this queue. Linux and the BSDs install their worker in main.
         start_pick: Some(dialogs.start_pick()),
+        raise_pick: Some(dialogs.raise_pick()),
         // APPLOAD: AutoLISP routines only, starting where the last one was loaded from.
         pick_lisp: Some(Box::new(|dir: &str| file_dialog(&Pick::Lisp(dir.into())).pick_file().map(|p| p.to_string_lossy().to_string()))),
         // IMAGEATTACH: raster images.
@@ -283,7 +284,7 @@ fn open_folder(dir: &str) -> Result<(), OpenFolderError> {
 }
 
 /// The file types `pick` offers: (label, extensions). Shared by `craft-dialogs` and the
-/// synchronous fallback pickers.
+/// threaded and synchronous `rfd` pickers.
 fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
     match pick {
         Pick::Open => vec![
@@ -306,9 +307,38 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
     }
 }
 
+/// `Services::start_pick` for Linux and the BSDs: the blocking dialog runs on a thread of its
+/// own, so the window keeps answering the desktop while the dialog is open; `ui` is woken when
+/// it answers. If the thread cannot start, `done` is dropped unanswered and the app says the
+/// dialog could not be shown.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
+    Box::new(move |pick, done| {
+        let ui = ui.clone();
+        // Here, not on the thread: the interface language is this thread's
+        // (`i18n::with_language`), and the filter labels are translated.
+        let filters = filters(&pick);
+        let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+            let dialog = file_dialog_with(&pick, &filters);
+            let picked = if matches!(pick, Pick::Save(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
+            done(picked.map(|p| p.to_string_lossy().to_string()));
+            ui.request_repaint();
+        });
+        if let Err(e) = spawned {
+            log::warn!("file dialog: {e}");
+        }
+    })
+}
+
 /// Synchronous fallback file dialog for callers that invoke `Services::pick_*` directly.
 fn file_dialog(pick: &Pick) -> rfd::FileDialog {
-    let dialog = filters(pick).iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
+    file_dialog_with(pick, &filters(pick))
+}
+
+/// [`file_dialog`] offering `filters`, the file types of `pick` ([`filters`]) as the caller's
+/// thread names them.
+fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) -> rfd::FileDialog {
+    let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
         Pick::Save(name) | Pick::PlotStyleSave(name) => dialog.set_file_name(name),
         Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
@@ -765,6 +795,13 @@ fn main() -> eframe::Result {
             app.services.at_exit = Some(Box::new(move || nightly_session::finish_once(&exit_watch, previous_unclean)));
             if previous_unclean {
                 app.set_status("CADCraft Nightly ended unexpectedly last time; your drawings were recovered where autosave had them.");
+            }
+            // Give the portal the complete suggested name, including the extension, so it
+            // checks the actual destination for overwrite. Wait off the event loop.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                app.services.start_pick = Some(start_pick(cc.egui_ctx.clone()));
+                app.services.raise_pick = None;
             }
             if let Some(ui) = restored {
                 app.ui = ui;

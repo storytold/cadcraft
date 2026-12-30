@@ -277,6 +277,8 @@ pub struct Services {
     /// inside the window's event handler gets the window events of its own resizing sent back
     /// into that handler, and winit aborts the app (#1527).
     pub start_pick: Option<StartPick>,
+    /// Bring the pending file dialog to the front when a second request is refused.
+    pub raise_pick: Option<Box<dyn Fn()>>,
     /// Pick a `.lsp` file for APPLOAD, starting in the given folder (empty for the default one).
     /// `None` where there is no native file dialog: the desktop without one asks for the name,
     /// and the web (no file system) says to drop the file (`no_file_system`).
@@ -334,6 +336,8 @@ struct PendingPick {
     /// ([`closing`]).
     for_close: bool,
     then: PickDone,
+    /// Run when the dialog is cancelled or cannot be shown, or when `then` fails.
+    not_done: Option<Box<dyn FnOnce(&mut CadApp)>>,
 }
 
 /// The LISP files a launch named, until they are loaded ([`CadApp::open_lisp_files_after_reads`]).
@@ -689,7 +693,7 @@ impl CadApp {
             return None;
         }
         if self.pending_pick.is_some() {
-            return Some(Err(self.refuse_pick("A file dialog is already open; answer it first.".into())));
+            return Some(Err(self.refuse_second_pick()));
         }
         // A bound answer must not land on a drawing created or opened while the dialog is up.
         let doc = match (bound, self.session.state()) {
@@ -708,7 +712,7 @@ impl CadApp {
                     let _ = tx.send(path);
                 }),
             );
-            self.pending_pick = Some(PendingPick { answer, doc, for_close: false, then });
+            self.pending_pick = Some(PendingPick { answer, doc, for_close: false, then, not_done: None });
             return Some(Ok(Value::Null));
         }
         let path = match &pick {
@@ -727,6 +731,13 @@ impl CadApp {
             Some(path) => then(self, path),
             None => Ok(Value::Null),
         })
+    }
+
+    fn refuse_second_pick(&mut self) -> String {
+        if let Some(raise) = &self.services.raise_pick {
+            raise();
+        }
+        self.refuse_pick("A file dialog is already open; answer it first.".into())
     }
 
     /// A file dialog that is not shown: the reason goes to the status bar too, since a typed or
@@ -753,21 +764,31 @@ impl CadApp {
         let Some(pending) = &self.pending_pick else { return };
         match pending.answer.try_recv() {
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
-            Ok(None) => self.pending_pick = None,
+            Ok(None) => self.drop_pick(),
             // The host dropped the answer without giving one: the dialog never opened (its
             // thread could not start) or failed.
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.pending_pick = None;
+                self.drop_pick();
                 self.set_status("The file dialog could not be shown.");
             }
             Ok(Some(path)) => {
-                if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
+                if let Some(PendingPick { doc, then, not_done, .. }) = self.pending_pick.take()
                     && let Err(e) = i18n::with_language(self.language(), || self.make_active(doc, &path).and_then(|()| then(self, path)))
                 {
+                    if let Some(not_done) = not_done {
+                        not_done(self);
+                    }
                     self.set_status(e);
                 }
                 ctx.request_repaint();
             }
+        }
+    }
+
+    /// End the file dialog that gave no answer.
+    fn drop_pick(&mut self) {
+        if let Some(not_done) = self.pending_pick.take().and_then(|p| p.not_done) {
+            not_done(self);
         }
     }
 

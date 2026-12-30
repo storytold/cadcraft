@@ -1,14 +1,14 @@
-//! Non-blocking native file dialogs through `craft-dialogs`.
+//! Non-blocking native file dialogs through `craft-dialogs` on Windows and macOS.
 //!
-//! File dialogs never block winit's event loop on any desktop platform: [`FileDialogs::start_pick`]
-//! queues a [`craft_dialogs::FileDialog`] on the UI thread, [`FileDialogs::show_pending`] starts
-//! the next queued dialog at the end of the frame with the window as its parent, and
+//! [`FileDialogs::start_pick`] queues a [`craft_dialogs::FileDialog`] on the UI thread.
+//! [`FileDialogs::show_pending`] starts the next queued dialog at the end of the frame
+//! with the window as its parent, and
 //! [`FileDialogs::deliver_answers`] forwards completed answers back to `CadApp` on a later frame.
 //!
 //! On Windows, `craft-dialogs` runs the dialog via `rfd::AsyncFileDialog` owned by the window on a
 //! worker thread so the window keeps repainting while the dialog is open. On macOS, Open shows as a
-//! free-standing panel and Save shows as a sheet with a Format menu. On Linux and the BSDs, Save
-//! asks the desktop portal directly and Open retries without a parent if the portal closes at once.
+//! free-standing panel and Save shows as a sheet with a Format menu. Linux and the BSDs use
+//! the threaded `rfd` picker in `main.rs` to preserve the full suggested file name.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -42,6 +42,12 @@ impl FileDialogs {
             let dialog = file_dialog(&pick);
             dialogs.borrow_mut().ask(dialog, done);
         })
+    }
+
+    /// Bring a free-standing Open panel back in front when a second request is refused.
+    pub(crate) fn raise_pick(&self) -> Box<dyn Fn()> {
+        let dialogs = Rc::clone(&self.dialogs);
+        Box::new(move || dialogs.borrow().raise())
     }
 
     /// Hands every completed answer to its waiting `CadApp` continuation.
@@ -194,7 +200,7 @@ mod tests {
         })));
 
         let services = crate::services(&dialogs);
-        assert!(services.start_pick.is_some(), "desktop services always wire non-blocking craft-dialogs");
+        assert!(services.start_pick.is_some(), "the queue must accept deferred picks");
         let mut app = CadApp::new(Session::new(), services);
 
         let picked_open: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
@@ -205,6 +211,9 @@ mod tests {
         });
         assert!(matches!(result, Some(Ok(_))), "start_pick returns immediately without blocking");
         assert!(picked_open.borrow().is_none(), "dialog has not been shown yet");
+        // Even before the first frame shows the panel, raising it must leave the request intact.
+        let second = app.pick_then_open(Pick::Open, |_, _| Ok(serde_json::Value::Null));
+        assert!(matches!(second, Some(Err(_))));
 
         dialogs.show_pending(None::<&NoWindow>);
         app.logic(&ctx);
