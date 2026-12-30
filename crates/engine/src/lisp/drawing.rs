@@ -1041,6 +1041,15 @@ fn asks_unsettable(tags: &[Tag]) -> bool {
     tags.iter().any(|t| matches!(t.code, 284 | 347 | 390 | 430))
 }
 
+/// Whether a common group (linetype, layer, linetype scale, visibility, colour, plot style,
+/// lineweight, transparency) stands after an embedded object's marker (101), as in a multiline
+/// attribute's list with a layer appended (#5499). The reader stops at the marker, as the
+/// embedded object's groups follow it, so such a group is never applied: `entmod` refuses the
+/// list rather than answer success and leave the property as it was.
+fn common_group_after_embedded_object(tags: &[Tag]) -> bool {
+    tags.iter().skip_while(|t| t.code != 101).any(|t| matches!(t.code, 6 | 8 | 48 | 60 | 62 | 370 | 380 | 420 | 440))
+}
+
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
     let Some(list) = a.first().filter(|v| !v.is_nil()) else { return Ok(Flow::Value(Value::Nil)) };
@@ -1431,7 +1440,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // The list is read once: its groups are checked for what a list cannot set, then made into
     // the entity.
     let Ok((listed_kind, listed_tags)) = list_to_groups(list) else { return Ok(Flow::Value(Value::Nil)) };
-    if asks_unsettable(&listed_tags) {
+    if asks_unsettable(&listed_tags) || common_group_after_embedded_object(&listed_tags) {
         return Ok(Flow::Value(Value::Nil));
     }
     let (kind_name, mut common, mut kind, xdata) = match entity_from_groups_of(ctx, list, listed_kind, listed_tags.clone()) {

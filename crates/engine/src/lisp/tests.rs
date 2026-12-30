@@ -1031,6 +1031,25 @@ fn entmod_refuses_common_groups_it_cannot_apply() {
     }
 }
 
+/// A common group appended after a multiline attribute's embedded text (101) is never read, so
+/// `entmod` refuses it rather than answer success and leave the property (#5499); the list as
+/// `entget` gives it is still taken.
+#[test]
+fn entmod_refuses_common_groups_after_an_embedded_object() {
+    let mut s = session();
+    ok(
+        &mut s,
+        r#"(entmake '((0 . "ATTDEF") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbText") (10 0.0 0.0 0.0) (40 . 2.5) (1 . "A") (100 . "AcDbAttributeDefinition") (3 . "P") (2 . "TAG") (70 . 0) (71 . 4) (72 . 0) (11 0.0 0.0 0.0) (101 . "Embedded Object") (10 0.0 0.0 0.0) (40 . 2.5) (41 . 20.0) (46 . 0.0) (71 . 1) (72 . 5) (1 . "A\\Pb") (7 . "Standard") (73 . 1) (44 . 1.0)))"#,
+    );
+    ok(&mut s, "(setq d (entget (entlast)))");
+    assert_ne!(ok(&mut s, "(assoc 101 d)"), "nil", "the attribute's list holds an embedded object");
+    assert_ne!(ok(&mut s, "(entmod d)"), "nil");
+    for group in [r#"(8 . "Walls")"#, "(62 . 3)", "(60 . 1)"] {
+        assert_eq!(ok(&mut s, &format!("(entmod (append d '({group})))")), "nil", "{group}");
+        assert_eq!(ok(&mut s, "(equal d (entget (entlast)))"), "T", "{group}");
+    }
+}
+
 /// `entmake` makes the entity without the properties a list cannot set.
 #[test]
 fn entmake_makes_an_entity_without_the_groups_it_cannot_apply() {
