@@ -29,4 +29,9 @@ pluginkit -m -v -A -D | grep cadcraft   # both extensions, at this path
 qlmanage -p examples/apartment.dxf      # the preview
 ```
 
-Afterwards, `pluginkit -r "$app"/Contents/PlugIns/*.appex` and `lsregister -u "$app"`.
+Afterwards:
+
+```sh
+pluginkit -r "$app"/Contents/PlugIns/*.appex
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app"
+```
