@@ -21,6 +21,7 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
 pub mod agents;
 pub mod aliasdlg;
 pub mod animation;
+pub mod apploaddlg;
 pub mod attdefdlg;
 pub mod attedit;
 pub mod attentry;
@@ -489,6 +490,8 @@ pub struct CadApp {
     pub qleader_dlg: Option<qleaderdlg::QLeaderDlgState>,
     /// The Command Aliases dialog while open ([`aliasdlg`]).
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
+    /// The Load Application / Startup Suite dialog while open ([`apploaddlg`]).
+    pub appload_dlg: Option<apploaddlg::ApploadDlgState>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
     rename_dlg: Option<renamedlg::State>,
@@ -629,6 +632,7 @@ impl CadApp {
             autosave_notice: None,
             qleader_dlg: None,
             alias_dlg: None,
+            appload_dlg: None,
             hatch_dlg: None,
             rename_dlg: None,
             array_dlg: None,

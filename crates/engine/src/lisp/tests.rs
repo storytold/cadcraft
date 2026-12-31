@@ -3985,3 +3985,319 @@ fn an_unreadable_load_registers_nothing() {
     assert!(s.lisp_load("unread.lsp", "(setq x", false).is_err());
     assert!(s.lisp_file("unread").is_none(), "a source that did not read stayed registered");
 }
+
+#[test]
+fn startup_suite_persists_and_loads_in_every_drawing_before_s_startup() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-startup-suite-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let first = dir.join("first.lsp");
+    let second = dir.join("second.lsp");
+    let suite_file = dir.join(crate::lisp::STARTUP_SUITE_FILE);
+    std::fs::write(&first, "(setq order (list \"first\")) (defun c:suitecmd () (princ \"from-suite\") (princ))").unwrap();
+    std::fs::write(&second, "(setq order (append order (list \"second\"))) (defun S::STARTUP () (setq order (append order (list \"s-startup\"))))")
+        .unwrap();
+
+    // Manage the list via headless JSON `appload {startup: ...}` API.
+    let mut s = session();
+    s.set_lisp_startup_file(Some(suite_file.clone()));
+    assert_eq!(s.execute("appload", &serde_json::json!({"startup": "list"})).unwrap()["startup"], serde_json::json!([]));
+
+    let first_s = first.to_string_lossy().to_string();
+    let second_s = second.to_string_lossy().to_string();
+    let r = s.execute("appload", &serde_json::json!({"startup": "add", "path": &first_s})).unwrap();
+    assert_eq!(r["added"], serde_json::json!(true));
+    // Adding the same file twice deduplicates instead of duplicating.
+    let r2 = s.execute("appload", &serde_json::json!({"startup": "add", "path": &first_s})).unwrap();
+    assert_eq!(r2["added"], serde_json::json!(false));
+    s.execute("appload", &serde_json::json!({"startup": "add", "path": &second_s})).unwrap();
+    assert_eq!(s.lisp_startup_suite(), &[first_s.clone(), second_s.clone()]);
+
+    // A fresh session reading the same startup-suite.json loads both routines into every drawing.
+    let mut s2 = session();
+    s2.set_lisp_startup_file(Some(suite_file.clone()));
+    s2.lisp_tick();
+    assert_eq!(to_text(&s2.lisp_var("ORDER"), true), "(\"first\" \"second\" \"s-startup\")");
+    s2.cmdline("SUITECMD").unwrap();
+    assert_eq!(s2.log.last().map(String::as_str), Some("from-suite"));
+
+    // Opening a second drawing loads the Startup Suite there too.
+    s2.new_drawing(true);
+    s2.lisp_tick();
+    assert_eq!(to_text(&s2.lisp_var("ORDER"), true), "(\"first\" \"second\" \"s-startup\")");
+
+    // Remove and clear persist back to disk.
+    let rm = s2.execute("appload", &serde_json::json!({"startup": "remove", "path": &first_s})).unwrap();
+    assert_eq!(rm["removed"], serde_json::json!(true));
+    assert_eq!(rm["startup"], serde_json::json!([second_s]));
+    let clr = s2.execute("appload", &serde_json::json!({"startup": "clear"})).unwrap();
+    assert_eq!(clr["removed"], serde_json::json!(1));
+    assert_eq!(clr["startup"], serde_json::json!([]));
+
+    let mut s3 = session();
+    s3.set_lisp_startup_file(Some(suite_file));
+    assert!(s3.lisp_startup_suite().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn startup_suite_handles_missing_broken_corrupt_and_compiled_files_safely() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-startup-safety-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("missing.lsp");
+    let broken = dir.join("broken.lsp");
+    let good = dir.join("good.lsp");
+    let compiled = dir.join("plugin.fas");
+    std::fs::write(&broken, "(setq oops (").unwrap();
+    std::fs::write(&good, "(setq survived 42)").unwrap();
+    std::fs::write(&compiled, b"binary").unwrap();
+
+    let mut s = session();
+    // Compiled add-ons get an explicit explanation and are rejected from both APPLOAD and Startup Suite.
+    let e = s.execute("appload", &serde_json::json!({"path": compiled.to_string_lossy()})).unwrap_err().to_string();
+    assert!(e.contains("compiled add-ons") && e.contains(".lsp"), "{e}");
+    let e2 = s.execute("appload", &serde_json::json!({"startup": "add", "path": compiled.to_string_lossy()})).unwrap_err().to_string();
+    assert!(e2.contains("compiled add-ons") && e2.contains(".lsp"), "{e2}");
+
+    // A missing or broken Startup Suite file is reported but does not block subsequent routines.
+    s.add_lisp_startup_file(&missing.to_string_lossy()).unwrap();
+    s.add_lisp_startup_file(&broken.to_string_lossy()).unwrap();
+    s.add_lisp_startup_file(&good.to_string_lossy()).unwrap();
+    s.lisp_tick();
+    assert_eq!(to_text(&s.lisp_var("SURVIVED"), true), "42");
+    assert!(s.log.iter().any(|l| l.contains("missing.lsp: can't read")), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.contains("broken.lsp:")), "{:?}", s.log);
+
+    // An unreadable/corrupt startup-suite.json is never overwritten.
+    let corrupt_file = dir.join("corrupt.json");
+    std::fs::write(&corrupt_file, b"{not valid json").unwrap();
+    let mut s2 = session();
+    s2.set_lisp_startup_file(Some(corrupt_file.clone()));
+    assert!(s2.lisp_startup_suite_error().is_some());
+    assert!(s2.add_lisp_startup_file(&good.to_string_lossy()).is_err());
+    assert_eq!(std::fs::read(&corrupt_file).unwrap(), b"{not valid json");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn startup_suite_respects_automation_roots() {
+    let base = std::env::temp_dir().join(format!("cadcraft-startup-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (inside, outside) = (base.join("in"), base.join("out"));
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let in_lsp = inside.join("ok.lsp");
+    let out_lsp = outside.join("secret.lsp");
+    std::fs::write(&in_lsp, "(setq inside-ok 1)").unwrap();
+    std::fs::write(&out_lsp, "(setq escaped 1)").unwrap();
+
+    let roots = crate::file_access::AutomationRoots::new(Some(&inside), Some(&inside)).unwrap();
+    crate::file_access::confine(roots.as_ref(), || {
+        let mut s = session();
+        s.set_lisp_startup_file(Some(inside.join(crate::lisp::STARTUP_SUITE_FILE)));
+        let err = s.execute("appload", &serde_json::json!({"startup": "add", "path": out_lsp.to_string_lossy()})).unwrap_err().to_string();
+        assert!(err.contains("automation"), "{err}");
+        assert!(s.execute("appload", &serde_json::json!({"startup": "add", "path": in_lsp.to_string_lossy()})).is_ok());
+        s.lisp_tick();
+        assert_eq!(to_text(&s.lisp_var("INSIDE-OK"), true), "1");
+        // A startup-suite.json outside the roots is refused on `list` as well as `add`.
+        let mut s_out = session();
+        s_out.set_lisp_startup_file(Some(outside.join(crate::lisp::STARTUP_SUITE_FILE)));
+        let list_err = s_out.execute("appload", &serde_json::json!({"startup": "list"})).unwrap_err().to_string();
+        assert!(list_err.contains("automation"), "{list_err}");
+    });
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn startup_suite_does_not_load_relative_modules_from_working_dir() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-startup-cwe427-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let suite_lsp = dir.join("runner.lsp");
+    // Even without a support_dir configured, a Startup Suite file calling `(load "helper")` must
+    // not fall back to the process working directory (CWE-427).
+    let cwd = std::env::current_dir().unwrap();
+    let probe_name = format!("cadcraft_cwe427_probe_{}", std::process::id());
+    let cwd_probe = cwd.join(format!("{probe_name}.lsp"));
+    std::fs::write(&cwd_probe, "(setq cwe427-leaked 1)").unwrap();
+    std::fs::write(&suite_lsp, format!("(load \"{probe_name}\" 'blocked) (setq after-load 1)")).unwrap();
+
+    let mut s = session();
+    s.add_lisp_startup_file(&suite_lsp.to_string_lossy()).unwrap();
+    s.lisp_tick();
+    let _ = std::fs::remove_file(&cwd_probe);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(to_text(&s.lisp_var("AFTER-LOAD"), true), "1");
+    assert_eq!(to_text(&s.lisp_var("CWE427-LEAKED"), true), "nil", "relative load must not read from CWD during startup");
+}
+
+#[test]
+fn startup_suite_list_reports_corrupt_file_and_revalidates_before_write() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-startup-corrupt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let suite_file = dir.join(crate::lisp::STARTUP_SUITE_FILE);
+    let a = dir.join("a.lsp");
+    let b = dir.join("b.lsp");
+    std::fs::write(&a, "(setq a 1)").unwrap();
+    std::fs::write(&b, "(setq b 1)").unwrap();
+
+    let mut s = session();
+    s.set_lisp_startup_file(Some(suite_file.clone()));
+    s.execute("appload", &serde_json::json!({"startup": "add", "path": a.to_string_lossy()})).unwrap();
+
+    // Corrupt the file on disk AFTER the session already loaded it.
+    std::fs::write(&suite_file, b"{corrupt after load").unwrap();
+    let err = s.execute("appload", &serde_json::json!({"startup": "add", "path": b.to_string_lossy()})).unwrap_err().to_string();
+    assert!(err.contains("cannot be read"), "{err}");
+    assert_eq!(std::fs::read(&suite_file).unwrap(), b"{corrupt after load");
+
+    // Listing a corrupt suite also reports the error instead of returning an empty list.
+    let list_err = s.execute("appload", &serde_json::json!({"startup": "list"})).unwrap_err().to_string();
+    assert!(list_err.contains("cannot be read"), "{list_err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn startup_suite_resolves_relative_paths_against_current_dir() {
+    let mut s = session();
+    let (stored, added) = s.add_lisp_startup_file("relative_tool.lsp").unwrap();
+    assert!(added);
+    assert!(std::path::Path::new(&stored).is_absolute(), "relative path resolved before storing: {stored}");
+    assert!(stored.ends_with("relative_tool.lsp"), "{stored}");
+    // `./` spelling normalizes to the same absolute path and deduplicates.
+    let (_, added_again) = s.add_lisp_startup_file("./relative_tool.lsp").unwrap();
+    assert!(!added_again, "./relative_tool.lsp should deduplicate with relative_tool.lsp");
+    // Removing by either relative or stored spelling removes the entry.
+    assert!(s.remove_lisp_startup_file("relative_tool.lsp").unwrap());
+    assert!(s.lisp_startup_suite().is_empty());
+}
+
+#[test]
+fn startup_suite_runtime_error_names_file_and_corrupt_file_reports_once_and_recovers() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-startup-runtime-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad_rt = dir.join("boom.lsp");
+    let ok_rt = dir.join("ok.lsp");
+    let suite_file = dir.join(crate::lisp::STARTUP_SUITE_FILE);
+    std::fs::write(&bad_rt, "(no-such-fn-xyz)").unwrap();
+    std::fs::write(&ok_rt, "(setq ok-loaded 1)").unwrap();
+
+    // Runtime error includes the routine's file name and does not stop subsequent routines.
+    let mut s = session();
+    s.set_lisp_startup_file(Some(suite_file.clone()));
+    s.add_lisp_startup_file(&bad_rt.to_string_lossy()).unwrap();
+    s.add_lisp_startup_file(&ok_rt.to_string_lossy()).unwrap();
+    s.lisp_tick();
+    assert_eq!(to_text(&s.lisp_var("OK-LOADED"), true), "1");
+    assert!(s.log.iter().any(|l| l.starts_with("boom.lsp:")), "runtime error names file: {:?}", s.log);
+
+    // Lexical `..` normalization deduplicates `/dir/sub/../ok.lsp` with `/dir/ok.lsp`.
+    let with_parent = dir.join("sub").join("..").join("ok.lsp");
+    let (_, added_dup) = s.add_lisp_startup_file(&with_parent.to_string_lossy()).unwrap();
+    assert!(!added_dup, "lexical .. path must deduplicate");
+
+    // Deleting startup-suite.json clears the cached list before the next add so deleted entries do
+    // not come back.
+    std::fs::remove_file(&suite_file).unwrap();
+    s.add_lisp_startup_file(&ok_rt.to_string_lossy()).unwrap();
+    assert_eq!(s.lisp_startup_suite().len(), 1, "deleted entries must not resurrect");
+
+    // A corrupt startup-suite.json is reported once during autoload, and repairing it allows
+    // mutations to succeed again without restarting.
+    std::fs::write(&suite_file, b"{broken").unwrap();
+    let mut s2 = session();
+    s2.set_lisp_startup_file(Some(suite_file.clone()));
+    s2.lisp_tick();
+    let warns = s2.log.iter().filter(|l| l.contains("Startup Suite: cannot read list")).count();
+    assert_eq!(warns, 1, "corrupt list reported once on startup: {:?}", s2.log);
+    s2.new_drawing(true);
+    s2.lisp_tick();
+    assert_eq!(s2.log.iter().filter(|l| l.contains("Startup Suite: cannot read list")).count(), 1);
+    std::fs::write(&suite_file, b"[]").unwrap();
+    let (_, added_after_repair) = s2.add_lisp_startup_file(&ok_rt.to_string_lossy()).unwrap();
+    assert!(added_after_repair, "repaired startup-suite.json recovers on next mutation");
+
+    // Session::script("NEW") also autoloads the newly created final drawing before returning.
+    s2.script("NEW").unwrap();
+    assert_eq!(to_text(&s2.lisp_var("OK-LOADED"), true), "1", "final drawing of script autoloaded");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn startup_suite_stops_loop_on_drawing_switch_and_normalizes_on_read() {
+    let tmp = crate::temp_dir::TempDir::new("startup-switch");
+    let dir: &std::path::Path = &tmp;
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let a = dir.join("a.lsp");
+    let b = dir.join("b.lsp");
+    let suite_file = dir.join(crate::lisp::STARTUP_SUITE_FILE);
+    // Switch drawing only from Drawing1 so Drawing2 runs its own Startup Suite to completion.
+    std::fs::write(&a, r#"(if (= (getvar "DWGNAME") "Drawing1") (command "NEW"))"#).unwrap();
+    std::fs::write(&b, "(setq b-count (1+ (if b-count b-count 0)))").unwrap();
+
+    // Hand-edited startup-suite.json ignores relative entries and collapses duplicate `..` entries on read.
+    let dup = dir.join("sub").join("..").join("b.lsp");
+    std::fs::write(
+        &suite_file,
+        serde_json::to_vec(&vec![
+            "relative/evil.lsp".to_string(),
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+            dup.to_string_lossy().into_owned(),
+        ])
+        .unwrap(),
+    )
+    .unwrap();
+    let mut s = session();
+    s.set_lisp_startup_file(Some(suite_file.clone()));
+    assert_eq!(s.lisp_startup_suite().len(), 2, "relative entries ignored and duplicate .. collapsed: {:?}", s.lisp_startup_suite());
+
+    // When `a.lsp` creates a new drawing mid-autoload, `b.lsp` does not run in the new drawing during Drawing1's loop.
+    s.lisp_tick();
+    assert_eq!(s.docs.len(), 2);
+    assert_eq!(to_text(&s.lisp_var("B-COUNT"), true), "nil", "b.lsp stopped after drawing switch");
+    s.lisp_tick();
+    assert_eq!(to_text(&s.lisp_var("B-COUNT"), true), "1", "new drawing runs b.lsp once on its own autoload");
+
+    // Denied startup-suite.json refusal omits the host settings path.
+    let roots = crate::file_access::AutomationRoots::new(Some(&dir.join("sub")), Some(&dir.join("sub"))).unwrap();
+    crate::file_access::confine(roots.as_ref(), || {
+        let mut s2 = session();
+        s2.set_lisp_startup_file(Some(suite_file.clone()));
+        let err = s2.lisp_startup_suite_visible().unwrap_err();
+        assert!(err.contains("automation"), "{err}");
+        assert!(!err.contains(&suite_file.to_string_lossy().to_string()), "host path must not leak: {err}");
+    });
+
+    #[cfg(unix)]
+    {
+        let other = dir.join("other");
+        std::fs::create_dir_all(other.join("nested")).unwrap();
+        let target_tool = other.join("tool.lsp");
+        let base_tool = dir.join("tool.lsp");
+        std::fs::write(&target_tool, "(setq which \"other\")").unwrap();
+        std::fs::write(&base_tool, "(setq which \"base\")").unwrap();
+        std::os::unix::fs::symlink(other.join("nested"), dir.join("link")).unwrap();
+        let via_link = dir.join("link").join("..").join("tool.lsp");
+        let mut s3 = session();
+        let (stored, _) = s3.add_lisp_startup_file(&via_link.to_string_lossy()).unwrap();
+        assert_eq!(
+            std::path::Path::new(&stored),
+            std::fs::canonicalize(&target_tool).unwrap().as_path(),
+            "symlink parent normalization preserves target identity"
+        );
+        // Non-existent intermediate directory + `..` still peels back to `link/..` -> `other/`.
+        let via_missing = dir.join("link").join("..").join("missing").join("..").join("future.lsp");
+        let (stored_future, _) = s3.add_lisp_startup_file(&via_missing.to_string_lossy()).unwrap();
+        assert_eq!(
+            std::path::Path::new(&stored_future),
+            std::fs::canonicalize(&other).unwrap().join("future.lsp").as_path(),
+            "missing tail with .. still follows symlink ancestor"
+        );
+    }
+}

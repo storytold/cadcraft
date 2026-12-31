@@ -17,6 +17,8 @@ mod macro_expr;
 mod objects;
 pub mod read;
 mod startup;
+pub use startup::STARTUP_SUITE_FILE;
+pub(crate) use startup::{is_lisp_path, non_lisp_error};
 mod system;
 pub mod value;
 
@@ -160,10 +162,20 @@ pub struct LispState {
     confined_env: HashMap<String, String>,
     /// Where startup files are read from (see `startup.rs`).
     support_dir: Option<std::path::PathBuf>,
+    /// Ordered `.lsp` files in the APPLOAD Startup Suite, loaded into every drawing.
+    startup_suite: Vec<String>,
+    /// Optional backing file (`<settings>/startup-suite.json`) for persisting `startup_suite`.
+    startup_suite_file: Option<std::path::PathBuf>,
+    /// Why `startup_suite_file` could not be read when it existed: never overwritten while set.
+    startup_suite_unreadable: Option<String>,
+    /// Whether `startup_suite_unreadable` has already been echoed during autoload this session.
+    startup_suite_error_reported: bool,
     /// Drawings that had their startup files.
     autoloaded: std::collections::HashSet<u64>,
     /// `acad.lsp` was loaded this session.
     acad_loaded: bool,
+    /// Currently evaluating a startup file (`acad.lsp`, `acaddoc.lsp`, or Startup Suite).
+    in_startup: bool,
     /// A drawing whose startup files wait ([`Session::hold_lisp_startup`]).
     startup_held: Option<u64>,
     /// Memory caps (lowered by tests).
@@ -239,6 +251,7 @@ pub(crate) struct InputTarget {
 
 /// A routine on its way: the machine, what it waits for, and its undo step.
 struct Run {
+    token: u64,
     machine: Machine,
     /// The drawing it runs in.
     uid: u64,
@@ -409,7 +422,9 @@ impl Session {
         // What an earlier routine left when it ended in a later frame or at a later input, where
         // no call was waiting for it, is not this one's.
         self.lisp_last = None;
+        let token = self.next_prompt_token();
         self.lisp.run = Some(Box::new(Run {
+            token,
             machine,
             uid,
             waiting: None,
@@ -449,6 +464,7 @@ impl Session {
         // Called every frame, outside any command: a panic in it ends the routine with an error
         // instead of taking down the app.
         if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.lisp_tick_unguarded())) {
+            self.lisp.in_startup = false;
             self.lisp_internal_error(&crate::guard::message(&*p));
         }
     }
@@ -804,6 +820,7 @@ impl Session {
     /// A panic escaped the LISP machinery outside a routine's steps: end the routine, if any,
     /// with an error, so the session stays usable.
     fn lisp_internal_error(&mut self, msg: &str) {
+        self.lisp.in_startup = false;
         let msg = format!("internal error: {msg}");
         if self.lisp.run.is_some() {
             if let Some(r) = self.lisp.run.as_mut() {
@@ -858,6 +875,12 @@ impl Session {
             Need::Get(req) => Some(req.prompt(&self.input_ucs())),
             _ => None,
         }
+    }
+
+    /// Monotonic token of the currently waiting LISP `get…` prompt, if any.
+    pub(crate) fn lisp_prompt_token(&self) -> Option<u64> {
+        let run = self.lisp.run.as_ref()?;
+        matches!(run.waiting.as_ref(), Some(Need::Get(_))).then_some(run.token)
     }
 
     /// The rubber band of a waiting `get…` function: a rectangle from `getcorner`'s corner, a

@@ -86,15 +86,18 @@ impl Session {
         let guarded = guard::Guarded::wrap(machine);
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
+        let (doc_uid, drawing) = (st.uid, st.shown_drawing_id);
         let started = before.clone();
+        let token = self.next_prompt_token();
         self.running = Some(Running {
+            token,
             id: id.to_string(),
             machine: guarded,
             before,
             started,
             selection_before,
-            doc_uid: st.uid,
-            drawing: st.shown_drawing_id,
+            doc_uid,
+            drawing,
             points_in: None,
             mods_in: None,
         });
@@ -421,7 +424,9 @@ impl Session {
                     self.suspended = self.running.take();
                     self.suspended_input = self.take_pending_input(spec.id);
                 }
+                let token = self.next_prompt_token();
                 self.running = Some(Running {
+                    token,
                     id: spec.id.to_string(),
                     machine,
                     before,
@@ -1182,6 +1187,18 @@ impl Session {
         entry.drawing = self.docs.get(self.active).map_or(0, |d| d.uid);
         entry.command = self.commands_started;
         Some(entry)
+    }
+
+    pub(crate) fn next_prompt_token(&mut self) -> u64 {
+        self.prompt_seq += 1;
+        self.prompt_seq
+    }
+
+    /// Monotonic token identifying the currently active command or waiting LISP prompt, or `None`
+    /// when idle. Non-modal dialogs such as `APPLOAD` record this on open so they can distinguish
+    /// the prior prompt from a new command started meanwhile.
+    pub fn prompt_token(&self) -> Option<u64> {
+        self.lisp_prompt_token().or_else(|| self.running.as_ref().map(|r| r.token))
     }
 
     pub fn current_prompt(&self) -> Option<Prompt> {

@@ -841,16 +841,38 @@ mod tests {
     /// running; APPLOAD is refused and says to run it again.
     #[test]
     fn appload_does_not_cancel_a_command_started_meanwhile() {
-        let (mut app, asked, answer) = deferred_app();
-        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("cadcraft-appload-concurrent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let routine = dir.join("routine.lsp");
+        std::fs::write(&routine, "(setq ran 1)").unwrap();
+        let (mut app, _asked, _answer) = deferred_app();
         app.start("appload");
-        assert!(matches!(asked.borrow().as_slice(), [Pick::Lisp(_)]));
+        assert_eq!(app.ui.dialog.as_deref(), Some("appload"));
+        if let Some(st) = app.appload_dlg.as_mut() {
+            st.path = routine.to_string_lossy().to_string();
+        }
+        // Start LINE while the APPLOAD dialog is open, then click Load inside the dialog.
         app.start("line");
         assert!(app.session.prompting());
-        answer.borrow_mut().take().unwrap()(Some("routine.lsp".into()));
-        app.finish_pick(&ctx);
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(2);
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("Load").click();
+        h.run_steps(2);
+        let app = h.state();
         assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "LINE was not cancelled");
-        assert!(status(&app).starts_with("APPLOAD: another command started"), "{:?}", app.status);
+        assert!(status(app).starts_with("APPLOAD: another command started"), "{:?}", app.status);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

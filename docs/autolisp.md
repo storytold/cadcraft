@@ -5,13 +5,14 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
 
 ## Loading and running
 
-- **APPLOAD** (Tools > Load Application…, alias `AP`) opens a file browser filtered to `.lsp`
-  files, starting in the folder the last one came from (kept in the preferences), and runs the
-  chosen file. Cancelling the browser does nothing. A picked file loads as a typed name does, so a
-  routine it starts that asks for a point waits for it. A desktop without a file browser asks for
-  the name on the command line; the web has no file system, so it says to drop the `.lsp` file on
-  the window and loads it from its contents. Only `.lsp` files are loaded; anything else is
-  refused.
+- **APPLOAD** (Tools > Load Application…, alias `AP`) opens the Load Application dialog to load a
+  `.lsp` file (with a file browser starting in the last-used folder, kept in preferences), inspect
+  the `c:` commands defined in the active drawing, and manage the **Startup Suite**. With
+  `FILEDIA` set to 0, or via **`-APPLOAD`**, it prompts for the file path on the command line. A
+  loaded file runs interactively so a routine that asks for a point waits for it. The web has no
+  file system, so APPLOAD says to drop the `.lsp` file on the window and loads it from its
+  contents. Only plain-text `.lsp` files are loaded; compiled add-ons (`.fas`, `.vlx`, `.arx`,
+  `.dll`) and other formats are refused with an explanation.
 - **`(load "name")`** loads a file by path, with `.lsp` added when the name has none. A file
   APPLOAD loaded is found again by its name, also on the web where there is no file system.
 - **`(defun c:NAME …)`** defines a command: type `NAME` at the command line. Built-in commands
@@ -30,6 +31,10 @@ CADCraft runs AutoLISP routines (`.lsp` files). What is here and what is not yet
   comes after its value. Without a window (scripts, MCP, the CLI) it runs to its end first.
 - **Programmatically** (scripts, the control channel, MCP, the CLI): `lisp {code, inputs?}` and
   `appload {path} | {name, text | data}` run to the end and return `{value, output, error?}`.
+  `appload {startup: "list" | "add" | "remove" | "clear", path?}` manages the Startup Suite
+  headlessly (persisted to `<settings>/startup-suite.json` in the desktop app and `cadcraft-cli
+  run` when a settings folder is active; in-memory only when no settings folder is attached, such
+  as `--config-dir=` or an isolated headless `cadcraft-cli mcp` session).
   `appload` also returns `commands`, the `c:` commands the file defined, and a JSON call never
   opens a file dialog. `inputs` answer `get…` calls in order (numbers, strings, `[x, y]` points);
   a call with none left gets nil. `getangle` and `getorient` read an input as the same answer at
@@ -47,7 +52,12 @@ Linux `~/.config/cadcraft/support`; created at first start):
 - `acad.lsp` once per session, into the first drawing; with `ACADLSPASDOC` set to 1, into every
   drawing;
 - `acaddoc.lsp` into every drawing opened or created;
-- then `S::STARTUP`, when they define it.
+- every `.lsp` file listed in the **Startup Suite** (`<settings>/startup-suite.json`), in list
+  order, into every drawing opened or created (in the desktop app and in headless `cadcraft-cli
+  run` when a settings folder is active; pass `--config-dir=` to `cadcraft-cli run` to disable it,
+  and note that `cadcraft-cli run` loads only the Startup Suite, not `acad.lsp`/`acaddoc.lsp`, so
+  relative `(load ...)` calls in user scripts continue to resolve from the working folder);
+- then `S::STARTUP`, when any of them define it.
 
 They wait while a command is waiting for input, and LISP files named at launch wait with them. When
 CADCraft is started with a drawing, the startup files wait for it: they load into that drawing once it

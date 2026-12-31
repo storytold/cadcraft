@@ -434,15 +434,18 @@ pub(crate) mod tests {
         let machine = Guarded::create("panictest", factory, s)?;
         let st = s.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
+        let (doc_uid, drawing) = (st.uid, st.shown_drawing_id);
         let started = before.clone();
+        let token = s.next_prompt_token();
         s.running = Some(Running {
+            token,
             id: "panictest".into(),
             machine,
             before,
             started,
             selection_before,
-            doc_uid: st.uid,
-            drawing: st.shown_drawing_id,
+            doc_uid,
+            drawing,
             points_in: None,
             mods_in: None,
         });

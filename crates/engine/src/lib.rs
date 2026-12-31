@@ -163,6 +163,8 @@ pub struct Session {
     pub settings: Settings,
     room_label_defaults: cmd::blocks::roomtag::Defaults,
     pub running: Option<Running>,
+    /// Monotonic token assigned to each started interactive command or LISP run.
+    prompt_seq: u64,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
     /// How many commands a person started ([`Origin::Person`], transparent ones left out): a
@@ -356,6 +358,7 @@ impl Session {
             settings: Settings::default(),
             room_label_defaults: Default::default(),
             running: None,
+            prompt_seq: 0,
             commands_started: 0,
             person_starts: 0,
             person_last: None,

@@ -1,5 +1,5 @@
-//! AutoLISP commands: APPLOAD loads a `.lsp` file; `lisp` evaluates LISP for programmatic
-//! callers (scripts, the control channel, MCP, the CLI).
+//! AutoLISP commands: APPLOAD loads a `.lsp` file and manages the Startup Suite; `lisp`
+//! evaluates LISP for programmatic callers (scripts, the control channel, MCP, the CLI).
 
 use serde_json::{Value, json};
 
@@ -12,6 +12,12 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("appload", "Load Application...", run_appload)
             .menu(&["Tools", "Load Application..."])
             .alias(&["ap"])
+            .params(
+                "{path: .lsp file} | {name, data: base64 | text} | {startup: list | add | remove | clear, path?} → {value?, commands?, startup?, error?}",
+            )
+            .noundo()
+            .interactive(|_| Ok(Box::new(ApploadM))),
+        CommandSpec::new("-appload", "Load Application...", run_appload)
             .params("{path: .lsp file} | {name, data: base64 | text} → {value?, commands: [commands the file defined], error?}")
             .noundo()
             .interactive(|_| Ok(Box::new(ApploadM))),
@@ -21,11 +27,6 @@ pub fn specs() -> Vec<CommandSpec> {
             )
             .noundo(),
     ]
-}
-
-/// Whether `path` names an AutoLISP routine: APPLOAD loads `.lsp` files only, in any case.
-fn is_lisp_path(path: &str) -> bool {
-    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("lsp"))
 }
 
 /// The text of a LISP file from `{path}` or `{name, data | text}`, and its name.
@@ -42,8 +43,8 @@ fn source(p: &Value) -> Result<(String, String)> {
     let path = str_param(p, "path")
         .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| bad("appload", "`path`, or `name` with `data` (base64) or `text`, is required"))?;
-    if !is_lisp_path(path) {
-        return Err(bad("appload", format!("{path}: not an AutoLISP file (APPLOAD loads .lsp files)")));
+    if !crate::lisp::is_lisp_path(path) {
+        return Err(bad("appload", crate::lisp::non_lisp_error(path)));
     }
     let text = crate::lisp::builtins::read_text_file(path).ok_or_else(|| bad("appload", format!("{path}: can't read the file")))?;
     Ok((path.to_string(), text))
@@ -59,7 +60,37 @@ fn report(s: &Session, from_log: u64, r: Option<std::result::Result<Lv, String>>
     }
 }
 
+fn run_startup_op(s: &mut Session, op: &str, p: &Value) -> Result<Value> {
+    match op {
+        "list" => {
+            let list = s.lisp_startup_suite_visible().map_err(|m| bad("appload", m))?;
+            Ok(json!({ "startup": list }))
+        }
+        "add" => {
+            let path = str_param(p, "path").filter(|p| !p.trim().is_empty()).ok_or_else(|| bad("appload", "`path` is required"))?;
+            let (stored, added) = s.add_lisp_startup_file(path).map_err(|m| bad("appload", m))?;
+            let list = s.lisp_startup_suite_visible().map_err(|m| bad("appload", m))?;
+            Ok(json!({ "startup": list, "path": stored, "added": added }))
+        }
+        "remove" => {
+            let path = str_param(p, "path").filter(|p| !p.trim().is_empty()).ok_or_else(|| bad("appload", "`path` is required"))?;
+            let removed = s.remove_lisp_startup_file(path).map_err(|m| bad("appload", m))?;
+            let list = s.lisp_startup_suite_visible().map_err(|m| bad("appload", m))?;
+            Ok(json!({ "startup": list, "removed": removed }))
+        }
+        "clear" => {
+            let removed = s.clear_lisp_startup_suite().map_err(|m| bad("appload", m))?;
+            let list = s.lisp_startup_suite_visible().map_err(|m| bad("appload", m))?;
+            Ok(json!({ "startup": list, "removed": removed }))
+        }
+        other => Err(bad("appload", format!("unknown startup op \"{other}\""))),
+    }
+}
+
 fn run_appload(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(op) = str_param(p, "startup") {
+        return run_startup_op(s, op, p);
+    }
     let (name, text) = source(p)?;
     let before = s.lisp_commands();
     let from = s.log_mark();
@@ -90,7 +121,7 @@ fn run_lisp(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(report(s, from, r))
 }
 
-/// APPLOAD typed or chosen from the menu: asks for the file by name.
+/// APPLOAD / -APPLOAD at the command line: asks for the file by name.
 struct ApploadM;
 
 impl Interactive for ApploadM {

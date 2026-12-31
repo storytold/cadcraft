@@ -868,6 +868,7 @@ fn main() -> eframe::Result {
                     log::warn!("no LISP support folder {}: {e}", support.display());
                 }
                 app.session.set_lisp_support_dir(Some(support));
+                app.session.set_lisp_startup_file(Some(dir.join(cadcraft_engine::lisp::STARTUP_SUITE_FILE)));
             }
             app.integrated_titlebar = cadcraft_ui_egui::framework::draws_title_row(frame.as_ref());
             if let Some(title_bar) = title_bar {

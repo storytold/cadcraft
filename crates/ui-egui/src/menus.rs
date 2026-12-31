@@ -545,6 +545,30 @@ fn run_typed_dialog_command(app: &mut CadApp, id: &str, params: &Value) -> Optio
     Some(r)
 }
 
+/// Handle `APPLOAD` / `AP` / `-APPLOAD` UI dispatch (dialog on desktop, drop hint on web,
+/// command-line fallback when `FILEDIA = 0` or `-APPLOAD` on desktop).
+fn run_appload_ui(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if !params.is_null() {
+        return None;
+    }
+    match id {
+        "-appload" | "appload" | "ap" if app.services.no_file_system => {
+            let hint = "APPLOAD: there is no file system here; drop a .lsp file on the window to load it";
+            app.session.echo(hint.to_string());
+            app.set_status(hint);
+            Some(Ok(Value::Null))
+        }
+        "appload" | "ap" => {
+            if !app.session.settings.filedia {
+                return None;
+            }
+            crate::apploaddlg::open(app);
+            Some(Ok(Value::Null))
+        }
+        _ => None,
+    }
+}
+
 fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if let Some(result) = route_ui_subsystems(app, id, params) {
         return Some(result);
@@ -562,6 +586,9 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
     if let Some(result) = run_provider_file_command(app, id, params, no_path) {
         return Some(result);
     }
+    if let Some(result) = run_appload_ui(app, id, params) {
+        return Some(result);
+    }
     // FIND typed, or chosen from Edit ▸ Find..., opens the window; a JSON call carries `find`
     // and falls through to the engine, so scripts, LISP and the MCP server keep their answer.
     if id == "find" && params.is_null() {
@@ -575,28 +602,6 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
                 Ok(Value::Null)
             })
             .unwrap_or(Ok(Value::Null)),
-        // APPLOAD typed or chosen from a menu: the `.lsp` file picker, starting where the last
-        // one came from. JSON calls carry `path` and never open one. A picked file is loaded as a
-        // typed name is, through the interactive command, so a routine it starts that asks for a
-        // point waits for it; on the web (no file system) it says to drop the file instead.
-        "appload" | "ap" if params.is_null() => {
-            if app.services.no_file_system {
-                let hint = "APPLOAD: there is no file system here; drop a .lsp file on the window to load it";
-                app.session.echo(hint.to_string());
-                app.set_status(hint);
-                return Some(Ok(Value::Null));
-            }
-            let dir = app.ui.last_lisp_dir.clone().unwrap_or_default();
-            let was_prompting = app.session.prompting();
-            return app.pick_then(Pick::Lisp(dir), move |app, path| {
-                if let Some(dir) = std::path::Path::new(&path).parent().and_then(std::path::Path::to_str).filter(|d| !d.is_empty()) {
-                    app.ui.last_lisp_dir = Some(dir.to_string());
-                }
-                app.start_after_pick("appload", was_prompting)?;
-                app.cmdline(&path);
-                Ok(Value::Null)
-            });
-        }
         // Pick a template (.dwt or .dxf) and start a new drawing from it.
         "ui.newtemplate" => app
             .pick_then_open(Pick::Open, |app, p| app.session.execute("new", &json!({ "template": p })).map_err(|e| e.to_string()))

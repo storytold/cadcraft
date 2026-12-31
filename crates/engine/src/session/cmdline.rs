@@ -53,6 +53,7 @@ impl Session {
             // A script's next input goes to what the routine an earlier one started waits for, or
             // comes after that routine: carry it on first, as the window's frames would.
             if script {
+                self.lisp_autoload();
                 self.lisp_run_until_input();
             } else {
                 self.lisp_settle_answer();
@@ -285,8 +286,9 @@ impl Session {
         let program_input = std::mem::replace(&mut self.program_input, false);
         let r = self.script_lines(text);
         self.program_input = program_input;
-        // The routine the last input started or answered runs on too: with no window, nothing
-        // would carry it on once the script returns.
+        // Initialize any drawing the last script input created/activated, and carry on any
+        // routine it started: with no window, nothing would run it once the script returns.
+        self.lisp_autoload();
         self.lisp_run_until_input();
         self.in_script = false;
         r

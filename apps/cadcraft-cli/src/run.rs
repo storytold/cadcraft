@@ -284,6 +284,12 @@ fn params_load_error(path: &Path, e: LoadError) -> CliError {
     }
 }
 
+fn init_lisp_startup(s: &mut Session) {
+    let Some(dir) = cadcraft_engine::settings_dir::current() else { return };
+    s.set_lisp_startup_file(Some(dir.join(cadcraft_engine::lisp::STARTUP_SUITE_FILE)));
+    s.lisp_tick();
+}
+
 pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     // Parse and validate --params-file and --commands before opening any drawing or running any
     // step, so a bad file never leaves a half-run drawing or a written output (RFC-0018). A file
@@ -330,6 +336,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     if s.docs.is_empty() {
         s.new_drawing(false);
     }
+    init_lisp_startup(&mut s);
     let before = model_views(&s);
     let mut last_handle: Option<Handle> = None;
     let mut bindings: Bindings = Bindings::new();
@@ -352,6 +359,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     last_handle = None;
                     bindings.clear();
                     binding_budget = Budget::default();
+                    s.lisp_tick();
                 }
             }
             Ready::Cmd(cmd) => {
@@ -363,6 +371,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     last_handle = None;
                     bindings.clear();
                     binding_budget = Budget::default();
+                    s.lisp_tick();
                 }
                 if !only_reports(&id, &params)
                     && let Some(h) = returned_handle(&s, &r)
@@ -383,6 +392,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     last_handle = None;
                     bindings.clear();
                     binding_budget = Budget::default();
+                    s.lisp_tick();
                 }
                 // Publish a successful engine result before any binding failure: a command such
                 // as SAVEAS may already have committed, and the caller needs its JSON line even

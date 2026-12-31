@@ -2,6 +2,7 @@ use super::{Arc, Drawing, Handle, Interactive, Serialize, Vec2};
 
 /// An interactive command in progress.
 pub struct Running {
+    pub(crate) token: u64,
     pub id: String,
     pub machine: Box<dyn Interactive>,
     /// Undo baseline. A programmatic edit while this command waits moves it forward, so finishing
