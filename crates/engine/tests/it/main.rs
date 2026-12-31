@@ -259,6 +259,7 @@ mod polyface_explode;
 mod post_command_passes;
 mod prompt_keywords;
 mod prompt_or_once;
+mod prompt_units;
 mod properties_describe;
 mod properties_polyline3d;
 mod properties_set_locked;
