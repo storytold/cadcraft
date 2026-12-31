@@ -144,8 +144,8 @@ fn referred_names(d: &cadcraft_doc::Drawing) -> HashSet<String> {
             EntityKind::Leader(l) => leader_override_arrows(l).collect(),
             _ => Vec::new(),
         };
-        // A dimension kept as read is saved with the name of its block.
-        let kept = if let EntityKind::Unknown(u) = &e.kind { u.dimension_block().map(str::to_string) } else { None };
+        // A dimension or drawing view kept as read is saved with the name of its block.
+        let kept = if let EntityKind::Unknown(u) = &e.kind { u.drawn_block().map(str::to_string) } else { None };
         names.extend(crate::cmd::blocks::referenced_block(e).into_iter().chain(kept).chain(arrows).map(|n| n.to_ascii_uppercase()));
     }
     names.retain(|n| n.starts_with("*E"));

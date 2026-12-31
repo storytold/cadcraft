@@ -371,6 +371,7 @@ mod undo_layout_tab;
 mod undo_noop_settings;
 mod units_bearing;
 mod usage;
+mod view_reference;
 mod view_twist;
 mod viewport_clip;
 mod viewport_frozen_block_parts;

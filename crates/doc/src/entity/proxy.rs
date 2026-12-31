@@ -95,18 +95,35 @@ impl Unknown {
 }
 
 impl Unknown {
-    /// The `*D` block a dimension CADCraft keeps as read names (group 2 of its `AcDbDimension`
-    /// part): a LARGE_RADIAL_DIMENSION or an ARC_DIMENSION. AutoCAD draws a dimension from that
-    /// block, so CADCraft draws it from there too, and saving keeps it (#3438, #1161). `None`
-    /// for other records.
-    pub fn dimension_block(&self) -> Option<&str> {
-        self.dimension_block_tag().map(|i| self.tags[i].value.trim())
+    /// Whether this is a drawing view of the kind Autodesk Inventor saves: a block reference of
+    /// another class, carrying the groups of `AcDbBlockReference` (#5428).
+    pub fn is_view_reference(&self) -> bool {
+        self.dxf_type.eq_ignore_ascii_case("ACDBVIEWREPBLOCKREFERENCE")
     }
 
-    /// Give the block of a dimension CADCraft keeps as read ([`Unknown::dimension_block`]) its new
-    /// name `name`, also in the reference to it that draws the dimension.
-    pub fn set_dimension_block(&mut self, name: &str) {
-        let Some(i) = self.dimension_block_tag() else { return };
+    /// The block an entity CADCraft keeps as read is drawn from: the `*D` block of a
+    /// LARGE_RADIAL_DIMENSION or an ARC_DIMENSION (group 2 of its `AcDbDimension` part; AutoCAD
+    /// draws a dimension from that block, so CADCraft does too, #3438, #1161), or the block of a
+    /// drawing view (group 2 of its `AcDbBlockReference` part, #5428). Saving keeps the block.
+    /// `None` for other records.
+    pub fn drawn_block(&self) -> Option<&str> {
+        self.drawn_block_tag().map(|i| self.tags[i].value.trim())
+    }
+
+    /// The groups of the subclass that names the drawn block: from its marker to the next one.
+    pub fn drawn_block_part(&self) -> Option<&[RawTag]> {
+        let marker = if self.is_view_reference() { "AcDbBlockReference" } else { "AcDbDimension" };
+        let start = self.tags.iter().position(|t| t.code == 100 && t.value.trim() == marker)? + 1;
+        let part = self.tags.get(start..)?;
+        // Extended data (1000 and up) follows the last subclass.
+        let end = part.iter().position(|t| t.code == 100 || t.code >= 1000).unwrap_or(part.len());
+        part.get(..end)
+    }
+
+    /// Give the block of an entity CADCraft keeps as read ([`Unknown::drawn_block`]) its new
+    /// name `name`, also in the reference to it that draws the entity.
+    pub fn set_drawn_block(&mut self, name: &str) {
+        let Some(i) = self.drawn_block_tag() else { return };
         let old = std::mem::replace(&mut self.tags[i].value, name.to_string());
         for g in &mut self.graphics {
             if let EntityKind::Insert(r) = &mut g.kind
@@ -117,10 +134,11 @@ impl Unknown {
         }
     }
 
-    fn dimension_block_tag(&self) -> Option<usize> {
-        let m = self.tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbDimension")?;
-        let part = self.tags.iter().enumerate().skip(m + 1).take_while(|(_, t)| t.code != 100);
-        part.into_iter().find(|(_, t)| t.code == 2).filter(|(_, t)| !t.value.trim().is_empty()).map(|(i, _)| i)
+    fn drawn_block_tag(&self) -> Option<usize> {
+        let part = self.drawn_block_part()?;
+        let at = part.iter().position(|t| t.code == 2).filter(|&i| part.get(i).is_some_and(|t| !t.value.trim().is_empty()))?;
+        let marker = if self.is_view_reference() { "AcDbBlockReference" } else { "AcDbDimension" };
+        Some(self.tags.iter().position(|t| t.code == 100 && t.value.trim() == marker)? + 1 + at)
     }
 
     /// Where the proxy graphics size group (92, or 160 in newer files) is, and the size it gives

@@ -132,6 +132,8 @@ pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
         EntityKind::Insert(i) => Some(i.block.clone()),
         EntityKind::Dimension(dm) => dm.block.clone(),
         EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.block.clone()),
+        // A drawing view kept as read is a reference to its block (#5428).
+        EntityKind::Unknown(u) if u.is_view_reference() => u.drawn_block().map(str::to_string),
         _ => None,
     }
 }

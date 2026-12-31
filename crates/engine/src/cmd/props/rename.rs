@@ -171,12 +171,14 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         EntityKind::Insert(i) => belongs(&i.block),
         EntityKind::Dimension(dm) => dm.block.as_deref().is_some_and(belongs),
         EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| belongs(&b.block)),
+        EntityKind::Unknown(u) => u.drawn_block().is_some_and(belongs),
         _ => false,
     };
     let fix = |k: &mut EntityKind| match k {
         EntityKind::Insert(i) => i.block = to.clone(),
         EntityKind::Dimension(dm) => dm.block = Some(to.clone()),
         EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| b.block = to.clone()),
+        EntityKind::Unknown(u) => u.set_drawn_block(&to),
         _ => {}
     };
     repoint(d, &uses, &fix)?;
