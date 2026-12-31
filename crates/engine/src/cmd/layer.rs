@@ -191,15 +191,51 @@ pub(crate) fn drop_xdata_respellings(d: &mut cadcraft_doc::Drawing, before: usiz
 /// saved file takes the two for one, and PURGE, rename and delete then find it. Call it once the
 /// objects carrying `names` are in the drawing.
 pub(crate) fn respell_xdata_layers<'a>(d: &mut cadcraft_doc::Drawing, names: impl IntoIterator<Item = &'a str>) {
-    // Each name once: one spelled otherwise than its layer is looked for through the whole table.
+    respell_with(d, &mut LayerKeys::default(), names);
+}
+
+/// [`respell_xdata_layers`] asking `keys` (which must know the layers of `d`) instead of scanning
+/// the layer table for each name.
+fn respell_with<'a>(d: &mut cadcraft_doc::Drawing, keys: &mut LayerKeys, names: impl IntoIterator<Item = &'a str>) {
+    // Each name once.
     let names: std::collections::HashSet<&str> = names.into_iter().collect();
     let to: std::collections::HashMap<String, String> = names
         .into_iter()
         .filter(|n| d.layer(n).is_none())
-        .filter_map(|n| Some((n.to_ascii_lowercase(), d.layers.colliding(n)?.name.clone())))
+        .filter_map(|n| Some((n.to_ascii_lowercase(), keys.colliding(d, n)?.to_string())))
         .collect();
     if !to.is_empty() {
         d.rename_xdata_layers(|n| to.get(&n.to_ascii_lowercase()).cloned());
+    }
+}
+
+/// The layers of a drawing by [`cadcraft_doc::name_key`], for asking many names whether a layer
+/// has them without a scan of the whole table for each (which a name no layer has costs, as
+/// `colliding` falls back to one). Built when first asked, so an operation that asks for no
+/// missing name pays nothing; it must not be kept past a change to the layer table other than
+/// through [`LayerKeys::note`].
+#[derive(Default)]
+pub(crate) struct LayerKeys(Option<std::collections::HashMap<String, String>>);
+
+impl LayerKeys {
+    /// The first layer of `d` (in table order) that has the name `name` or differs from it only in
+    /// the case of letters: the layer a new one by that name would collide with.
+    pub(crate) fn colliding<'a>(&'a mut self, d: &cadcraft_doc::Drawing, name: &str) -> Option<&'a str> {
+        let keys = self.0.get_or_insert_with(|| {
+            let mut keys = std::collections::HashMap::new();
+            for l in d.layers.iter() {
+                keys.entry(cadcraft_doc::name_key(&l.name)).or_insert_with(|| l.name.clone());
+            }
+            keys
+        });
+        keys.get(&cadcraft_doc::name_key(name)).map(String::as_str)
+    }
+
+    /// Record that the layer `name` was added to the table.
+    fn note(&mut self, name: &str) {
+        if let Some(keys) = &mut self.0 {
+            keys.entry(cadcraft_doc::name_key(name)).or_insert_with(|| name.to_string());
+        }
     }
 }
 
@@ -218,18 +254,45 @@ pub(crate) fn can_make(name: &str) -> bool {
 /// the object is in the drawing: a name spelled otherwise than its layer is respelled, unless the
 /// object already carried it (`had`).
 pub(crate) fn ensure_xdata_layers(d: &mut cadcraft_doc::Drawing, xdata: &[cadcraft_doc::RawTag], had: &[cadcraft_doc::RawTag]) {
+    let mut keys = LayerKeys::default();
     for name in cadcraft_doc::xdata_layer_names(xdata).filter(|n| can_make(n)) {
-        make_xdata_layer(d, name);
+        make_xdata_layer(d, &mut keys, name);
     }
     let had: std::collections::HashSet<&str> = cadcraft_doc::xdata_layer_names(had).collect();
-    respell_xdata_layers(d, cadcraft_doc::xdata_layer_names(xdata).filter(|n| !had.contains(n)));
+    respell_with(d, &mut keys, cadcraft_doc::xdata_layer_names(xdata).filter(|n| !had.contains(n)));
 }
 
 /// Make the layer `name`, unless the drawing has it, possibly spelled with letters of another case:
 /// a file takes `Étage` and `étage` for one name, so a second layer is never made beside it.
-fn make_xdata_layer(d: &mut cadcraft_doc::Drawing, name: &str) {
-    if d.layers.colliding(name).is_none() {
-        d.ensure_layer(name);
+fn make_xdata_layer(d: &mut cadcraft_doc::Drawing, keys: &mut LayerKeys, name: &str) {
+    if keys.colliding(d, name).is_none() {
+        d.layers.push(Layer::new(name));
+        keys.note(name);
+    }
+}
+
+/// Make the layers that XDATA anywhere in `d` names and `d` lacks, in the spelling written (the
+/// first of two spellings of one name, in name order, makes the layer), and give every reference
+/// the name of the layer it then finds ([`respell_xdata_layers`]). No layer is made for a name no
+/// layer can have.
+pub(crate) fn ensure_drawing_xdata_layers(d: &mut cadcraft_doc::Drawing) {
+    let names = d.xdata_layer_spellings();
+    let mut keys = LayerKeys::default();
+    for name in names.iter().filter(|n| can_make(n)) {
+        make_xdata_layer(d, &mut keys, name);
+    }
+    respell_with(d, &mut keys, names.iter().map(String::as_str));
+}
+
+/// Give the XDATA layer references of an object that is coming back (OOPS, `entdel`) which name a
+/// layer of a detached xref that the drawing no longer has the layer 0, as detaching gives it to
+/// the objects still in the drawing. No such layer can be made again: `|` is not allowed in a
+/// layer's name. A drawing that has the layer again (UNDO of the detach) keeps the reference.
+pub(crate) fn free_detached_xdata_layers(d: &cadcraft_doc::Drawing, xdata: &mut [cadcraft_doc::RawTag]) {
+    for name in cadcraft_doc::xdata_layer_names_mut(xdata) {
+        if name.contains('|') && d.layer(name).is_none() {
+            *name = "0".to_string();
+        }
     }
 }
 
@@ -240,22 +303,29 @@ pub(crate) fn ensure_kept_xdata_layers(d: &mut cadcraft_doc::Drawing, handles: &
         return;
     }
     let names: std::collections::BTreeSet<String> = d.kept_xdata(handles).flat_map(cadcraft_doc::xdata_layer_names).map(str::to_string).collect();
+    let mut keys = LayerKeys::default();
     for name in names.iter().filter(|n| can_make(n)) {
-        make_xdata_layer(d, name);
+        make_xdata_layer(d, &mut keys, name);
     }
-    respell_xdata_layers(d, names.iter().map(String::as_str));
+    respell_with(d, &mut keys, names.iter().map(String::as_str));
 }
 
 /// The first layer name in the XDATA `xdata` that the drawing lacks and no layer can be made for:
-/// not a layer name, or a layer the drawing has in letters of another case.
-/// A name the object already carries (`had`, as a file can hold one) is let be.
+/// not a layer name (an empty one included), or a layer the drawing has in letters of another case.
+/// A name the object already carries (`had`, as a file can hold one) is let be. `keys` answers the
+/// case question: share one across the objects of a command.
 pub(crate) fn unusable_xdata_layer<'a>(
     d: &cadcraft_doc::Drawing,
+    keys: &mut LayerKeys,
     xdata: &'a [cadcraft_doc::RawTag],
     had: &[cadcraft_doc::RawTag],
 ) -> Option<&'a str> {
-    cadcraft_doc::xdata_layer_names(xdata)
-        .find(|n| d.layer(n).is_none() && (!can_make(n) || d.layers.colliding(n).is_some()) && !cadcraft_doc::xdata_layer_names(had).any(|h| h == *n))
+    // Not through `xdata_layer_names`, which leaves an empty name out.
+    xdata
+        .iter()
+        .filter(|t| t.code == 1003)
+        .map(|t| t.value.as_str())
+        .find(|n| d.layer(n).is_none() && (!can_make(n) || keys.colliding(d, n).is_some()) && !had.iter().any(|h| h.code == 1003 && h.value == *n))
 }
 
 pub(super) fn parse_lw(v: &Value) -> Option<Lineweight> {

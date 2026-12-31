@@ -1510,3 +1510,38 @@ fn links_into_inserted_blocks_follow_the_exact_definition() {
         }
     }
 }
+
+/// A block's member can name a layer that neither drawing has: the copy of the block keeps the
+/// name, so the export makes the layer, and none beside one that spells it in other letters.
+#[test]
+fn a_layer_is_made_for_an_xdata_reference_in_a_copied_block() {
+    let mut s = Session::new();
+    let mut cur = Drawing::new_metric();
+    cur.ensure_layer("Étage");
+    let mut cb = Block::new("CB");
+    let h = cur.new_handle();
+    let xdata = [(1001, "DEMOAPP"), (1003, "Missing"), (1003, "étage"), (1003, "a/b")];
+    let xdata: Vec<RawTag> = xdata.iter().map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect();
+    cb.entities.push(Entity { handle: h, common: Common { xdata, ..Common::default() }, kind: line(3.0) });
+    cur.blocks.insert("CB".into(), Arc::new(cb));
+    cur.add(&Space::Model, Common::default(), EntityKind::Insert(insert("CB"))).unwrap();
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.open_drawing(Drawing::new_metric(), "Other.dxf", None);
+    s.execute("document.switch", &json!({"index": 1})).unwrap();
+    s.execute("compare", &json!({"document": "Other.dxf"})).unwrap();
+    s.execute("compareexport", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    let names: Vec<&String> = d.layers.iter().map(|l| &l.name).collect();
+    assert!(d.layer("Missing").is_some(), "{names:?}");
+    assert!(d.layer("a/b").is_none(), "{names:?}");
+    assert!(d.layer("Étage").is_some() && d.layers.iter().filter(|l| l.name.to_lowercase() == "étage").count() == 1, "{names:?}");
+    let in_blocks: Vec<&str> = d
+        .blocks
+        .values()
+        .flat_map(|b| b.entities.iter())
+        .flat_map(|e| e.common.xdata.iter())
+        .filter(|t| t.code == 1003)
+        .map(|t| t.value.as_str())
+        .collect();
+    assert!(in_blocks.contains(&"Missing") && in_blocks.contains(&"Étage") && !in_blocks.contains(&"étage"), "{in_blocks:?}");
+}

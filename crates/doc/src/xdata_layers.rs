@@ -37,11 +37,22 @@ impl Drawing {
     /// written). Every other kept object counts, even one whose owner was erased, so a layer can
     /// be kept longer than needed. A layer record's own XDATA naming itself doesn't count.
     pub fn xdata_layers(&self) -> HashSet<String> {
+        self.xdata_layer_names_with(str::to_ascii_lowercase)
+    }
+
+    /// The layers [`Drawing::xdata_layers`] finds, with each name as written (a name spelled in
+    /// two ways is both).
+    pub fn xdata_layer_spellings(&self) -> std::collections::BTreeSet<String> {
+        self.xdata_layer_names_with(str::to_string).into_iter().collect()
+    }
+
+    /// The names [`Drawing::xdata_layers`] describes, each through `spell`.
+    fn xdata_layer_names_with(&self, spell: impl Fn(&str) -> String) -> HashSet<String> {
         let mut out = HashSet::new();
         let mut note = |xdata: &[RawTag], own: Option<&str>| {
             for name in xdata_layer_names(xdata) {
                 if !own.is_some_and(|own| name.eq_ignore_ascii_case(own)) {
-                    out.insert(name.to_ascii_lowercase());
+                    out.insert(spell(name));
                 }
             }
         };

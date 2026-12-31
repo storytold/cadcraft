@@ -1041,7 +1041,7 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
-    if ctx.s.doc().is_ok_and(|d| crate::cmd::unusable_xdata_layer(d, &common.xdata, &[]).is_some()) {
+    if ctx.s.doc().is_ok_and(|d| crate::cmd::unusable_xdata_layer(d, &mut Default::default(), &common.xdata, &[]).is_some()) {
         return Ok(Flow::Value(Value::Nil));
     }
     // A hatch's list does not hold the objects its loops were made from (`entget` shows
@@ -1442,6 +1442,9 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // Xdata stays unless the list has a -3 group, which replaces the data of the applications it
     // names (one with no groups removes it) and leaves the others alone, as in AutoCAD.
     common.xdata = old.common.xdata.clone();
+    // What the list leaves in the applications it names: one given twice, or given and then
+    // removed, in other letters leaves only the last, and only that can name a layer to make.
+    let mut given: Vec<cadcraft_doc::RawTag> = Vec::new();
     if let Some(apps) = &xdata {
         // The position lock is the picture's own data, and this list is raw xdata: a call that
         // would add or remove it is refused whole, as the lock command is the only writer. A
@@ -1451,6 +1454,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
         for (app, groups) in apps {
             cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
+            cadcraft_doc::set_xdata_app(&mut given, app, Some(groups));
         }
         if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS || crate::cmd::hatch::changes_record(&old, &common.xdata) {
             return Ok(Flow::Value(Value::Nil));
@@ -1488,7 +1492,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
     }
-    if ctx.s.doc().is_ok_and(|d| crate::cmd::unusable_xdata_layer(d, &common.xdata, &old.common.xdata).is_some()) {
+    if ctx.s.doc().is_ok_and(|d| crate::cmd::unusable_xdata_layer(d, &mut Default::default(), &common.xdata, &old.common.xdata).is_some()) {
         return Ok(Flow::Value(Value::Nil));
     }
     // A hatch's list holds its pattern lines as they are drawn: at the hatch's scale and angle.
@@ -1554,7 +1558,6 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
-    let given: Vec<cadcraft_doc::RawTag> = xdata.iter().flatten().flat_map(|(_, groups)| groups.iter().cloned()).collect();
     let ok = d
         .modify_entity(h, |e| {
             e.common = common;
@@ -1617,7 +1620,11 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     let Some(t) = ctx.env.deleted.remove(&h) else { return Ok(Flow::Value(Value::Nil)) };
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
-    let restored = d.space_mut(&t.space).map(|store| store.push(Entity::clone(&t.entity))).is_some();
+    // A layer of an xref detached since can't be made again: the reference takes layer 0, as
+    // the detach gave it to the objects that stayed.
+    let mut entity = Entity::clone(&t.entity);
+    crate::cmd::free_detached_xdata_layers(d, &mut entity.common.xdata);
+    let restored = d.space_mut(&t.space).map(|store| store.push(entity)).is_some();
     // A layer only its XDATA named may have been purged since.
     if restored {
         crate::cmd::ensure_xdata_layers(d, &t.entity.common.xdata, &[]);

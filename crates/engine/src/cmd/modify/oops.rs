@@ -221,9 +221,13 @@ fn restore(d: &mut Drawing, taken: &[Taken], back: &[bool]) -> usize {
 /// those are gone, directly under the nearest one that was above it; else on top.
 fn put_back(d: &mut Drawing, taken: &[Taken], index: &HashMap<Handle, usize>, i: usize) -> bool {
     let t = &taken[i];
+    // A layer of an xref detached since can't be made again: the reference takes layer 0, as the
+    // detach gave it to the objects that stayed.
+    let mut entity = Entity::clone(&t.entity);
+    crate::cmd::free_detached_xdata_layers(d, &mut entity.common.xdata);
     let Some(store) = d.space_mut(&t.space) else { return false };
     let h = t.entity.handle;
-    store.push(Entity::clone(&t.entity));
+    store.push(entity);
     match nearest(store, taken, index, t.below, |t| t.below) {
         Some(Some(b)) => {
             store.move_next_to(h, b, true);

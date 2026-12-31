@@ -943,3 +943,132 @@ fn saving_an_edited_xref_leaves_the_spellings_the_file_had() {
     let back = cadcraft_io::read(&std::fs::read(&site).unwrap(), &site).unwrap();
     assert_eq!(values(&back, 1003), ["étage"]);
 }
+
+#[test]
+fn an_application_written_over_in_other_letters_names_no_layer_and_changes_no_other_object() {
+    codec();
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    line(&mut s);
+    let handle = s.doc().unwrap().model.iter().next().unwrap().handle;
+    // As a file can hold it: a spelling of the layer that is not its own.
+    s.doc_mut().unwrap().modify_entity(handle, |e| e.common.xdata = vec![tag(1001, "OTHER"), tag(1003, "étage")]).unwrap();
+    let h = line(&mut s);
+    // The first application is replaced by the second, which removes it: nothing is named.
+    let given = json!({ "handles": [h], "xdata": { "APP": [[1003, "étage"], [1003, "Ghost"]], "app": null } });
+    s.execute("properties.set", &given).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(values(d, 1003), ["étage"], "the other object is untouched");
+    assert!(!has_layer(d, "Ghost"), "no layer for a value the call leaves nowhere");
+    assert_eq!(floors(d), ["Étage"]);
+
+    for code in [
+        r#"(entmod (append (entget (entlast)) '((-3 ("APP" (1003 . "étage") (1003 . "Ghost")) ("app")))))"#,
+        r#"(entmod (append (entget (entlast)) '((-3 ("APP" (1003 . "Ghost")) ("app" (1003 . "Étage"))))))"#,
+    ] {
+        s.execute("lisp", &json!({ "code": code })).unwrap();
+        let d = s.doc().unwrap();
+        assert!(!has_layer(d, "Ghost"), "{code}");
+        assert_eq!(floors(d), ["Étage"], "{code}");
+        assert!(values(d, 1003).iter().all(|n| n == "étage" || n == "Étage"), "{code}: {:?}", values(d, 1003));
+    }
+    // Written the other way round, the value that stays is the one used.
+    s.execute("properties.set", &json!({ "handles": [h], "xdata": { "APP": [[1003, "Ghost"]] } })).unwrap();
+    assert!(has_layer(s.doc().unwrap(), "Ghost"));
+}
+
+#[test]
+fn an_empty_layer_name_is_refused_by_every_write_unless_the_object_carries_it() {
+    codec();
+    let mut s = Session::new();
+    let h = line(&mut s);
+    assert!(s.execute("properties.set", &json!({ "handles": [h], "xdata": { "DEMOAPP": [[1003, ""]] } })).is_err());
+    s.execute("lisp", &json!({ "code": r#"(entmake '((0 . "LINE") (10 0 0 0) (11 5 0 0) (-3 ("DEMOAPP" (1003 . "")))))"# })).unwrap();
+    s.execute("lisp", &json!({ "code": r#"(entmod (append (entget (entlast)) '((-3 ("DEMOAPP" (1003 . ""))))))"# })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.model.iter().count() == 1 && d.model.iter().all(|e| e.common.xdata.is_empty()), "nothing was written");
+
+    // As a file can hold it: the object may keep what it carries.
+    let handle = d.model.iter().next().unwrap().handle;
+    s.doc_mut().unwrap().modify_entity(handle, |e| e.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "")]).unwrap();
+    s.execute("properties.set", &json!({ "handles": [h], "xdata": { "DEMOAPP": [[1003, ""], [1000, "note"]] } })).unwrap();
+    assert_eq!(values(s.doc().unwrap(), 1003), [""]);
+    assert_eq!(values(s.doc().unwrap(), 1000), ["note"]);
+}
+
+#[test]
+fn one_call_names_the_same_missing_layers_on_many_objects() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+    let hs: Vec<String> = (0..4).map(|_| line(&mut s)).collect();
+    let refs: Vec<Value> = ["One", "Two", "étage", "ONE"].iter().map(|n| json!([1003, n])).collect();
+    // Refused whole when one name collides with a layer: nothing is made for the others.
+    let r = s.execute("properties.set", &json!({ "handles": hs, "xdata": { "DEMOAPP": refs } }));
+    assert!(r.is_err());
+    assert!(!has_layer(s.doc().unwrap(), "One"));
+    let refs: Vec<Value> = ["One", "Two", "Étage", "ONE"].iter().map(|n| json!([1003, n])).collect();
+    s.execute("properties.set", &json!({ "handles": hs, "xdata": { "DEMOAPP": refs } })).unwrap();
+    let d = s.doc().unwrap();
+    let mut layers: Vec<&str> = d.layers.iter().map(|l| l.name.as_str()).filter(|n| !["0", "Defpoints"].contains(n)).collect();
+    layers.sort_unstable();
+    assert_eq!(layers, ["One", "Two", "Étage"]);
+    assert_eq!(values(d, 1003).len(), 16);
+    assert_no_dangling(d, "many objects");
+}
+
+#[test]
+fn an_erased_object_that_names_a_detached_xrefs_layer_comes_back_on_layer_0() {
+    crate::refedit_xref::hooks();
+    for restore in ["oops", "entdel"] {
+        let dir = folder(restore);
+        let mut source = Session::new();
+        source.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+        line(&mut source);
+        std::fs::write(dir.0.join("site.dxf"), cadcraft_io::write(source.doc().unwrap(), "site.dxf").unwrap()).unwrap();
+        let host = dir.0.join("host.dxf");
+        std::fs::write(&host, cadcraft_io::write(&Drawing::new_metric(), &host).unwrap()).unwrap();
+
+        let mut s = Session::new();
+        s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+        s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+        let h = line(&mut s);
+        name_layer(&mut s, &h, "site|Walls");
+        let mine = s.doc().unwrap().model.iter().find(|e| e.handle.hex() == h).unwrap().handle;
+        let back = |s: &mut Session| {
+            if restore == "oops" {
+                s.execute("oops", &json!({})).unwrap();
+            } else {
+                s.execute("lisp", &json!({ "code": "(entdel e)" })).unwrap();
+            }
+        };
+        let erase = |s: &mut Session| {
+            if restore == "oops" {
+                s.execute("erase", &json!({ "handles": [h] })).unwrap();
+            } else {
+                s.execute("lisp", &json!({ "code": "(setq e (entlast)) (entdel e)" })).unwrap();
+            }
+        };
+        erase(&mut s);
+        s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+        back(&mut s);
+        let d = s.doc().unwrap();
+        assert!(d.entity(mine).is_some(), "{restore}: back");
+        assert_eq!(values(d, 1003), ["0"], "{restore}");
+        assert_eq!(values(d, 1000), ["site|Walls"], "{restore}: text is not a reference");
+        assert_no_dangling(d, restore);
+
+        // UNDO of the detach brings the layer back; what is erased then keeps naming it.
+        let mut s = Session::new();
+        s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+        s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+        let h2 = line(&mut s);
+        name_layer(&mut s, &h2, "site|Walls");
+        erase(&mut s);
+        s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+        back(&mut s);
+        let d = s.doc().unwrap();
+        assert_eq!(values(d, 1003), ["site|Walls"], "{restore}: after UNDO of the detach");
+        assert_no_dangling(d, restore);
+    }
+}
