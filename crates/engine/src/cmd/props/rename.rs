@@ -1,5 +1,6 @@
 //! RENAME for blocks and the remaining named tables, and -RENAME's prompts.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
@@ -8,7 +9,7 @@ use serde_json::json;
 
 use super::super::bad;
 use crate::cmd::blocks::block_entry;
-use crate::cmd::blocks::purge::{DIM_LINETYPE_VARS, is_linetype_override, override_name};
+use crate::cmd::blocks::purge::{DIM_LINETYPE_VARS, is_arrow_override, is_linetype_override, leader_override_arrows, override_arrows, override_name};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn valid_name(n: &str) -> bool {
@@ -121,8 +122,20 @@ pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()>
     repoint_entities(d, &uses, &repoint)
 }
 
+/// The objects REFSET Remove took out of the working set of a block's REFEDIT: copies apart from
+/// the drawing, which REFCLOSE Save writes into the block. None for an xref's edit: the names in
+/// them can be its file's own.
+fn released(d: &mut Drawing) -> &mut [Entity] {
+    match &mut d.refedit {
+        Some(r) if r.xref.is_none() => &mut r.released,
+        _ => &mut [],
+    }
+}
+
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes
-/// included), associative arrays, INSNAME and dimension-style arrowheads follow.
+/// included), associative arrays, INSNAME and the arrowheads of dimension styles, dimensions,
+/// leaders and the dimension variables follow, and so do the objects REFSET Remove took out of
+/// a block's REFEDIT. Variables inherited from the current xref style keep their names.
 pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let to = to.trim().to_string();
     if !valid_name(&to) {
@@ -165,6 +178,35 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         _ => {}
     };
     repoint(d, &uses, &fix)?;
+    released(d).iter_mut().filter(|e| uses(&e.kind)).for_each(|e| fix(&mut e.kind));
+    // Built-in heads are rendering instructions too. A user block named _DOT can
+    // be renamed, but its arrow uses still need the dot symbol.
+    let builtin = cadcraft_render::Arrowhead::parse(key) != cadcraft_render::Arrowhead::ClosedFilled;
+    let arrow = |name: &str| !builtin && belongs(name.trim());
+    // Not in an xref: a name there can be a block of the xref's own file, and REFCLOSE writes the
+    // working set of an xref edited in place to that file.
+    let edited = before.refedit.as_ref().filter(|r| r.xref.is_some());
+    let copies: HashSet<Handle> = edited.map(|r| r.items.iter().map(|i| i.copy).collect()).unwrap_or_default();
+    let uses = |e: &Entity| match &e.kind {
+        _ if copies.contains(&e.handle) => false,
+        EntityKind::Dimension(dm) => override_arrows(dm).any(|n| arrow(&n)),
+        EntityKind::Leader(l) => leader_override_arrows(l).any(|n| arrow(&n)),
+        _ => false,
+    };
+    let fix = |e: &mut Entity| {
+        let overrides = match &mut e.kind {
+            EntityKind::Dimension(dm) => &mut dm.overrides,
+            EntityKind::Leader(l) => &mut l.overrides,
+            _ => return,
+        };
+        for (_, v) in overrides.iter_mut().filter(|(k, _)| is_arrow_override(k)) {
+            if override_name(v).is_some_and(|n| arrow(&n)) {
+                *v = json!(to);
+            }
+        }
+    };
+    repoint_entities_in(d, &uses, &fix, true)?;
+    released(d).iter_mut().filter(|e| uses(e)).for_each(fix);
     for b in d.blocks.values_mut() {
         let named = |a: &ArrayParams| belongs(&a.source) || a.replaced.iter().any(|r| belongs(&r.block));
         if b.array.as_ref().is_some_and(named)
@@ -187,9 +229,25 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if belongs(&d.header.str("INSNAME", "")) {
         d.header.set_str("INSNAME", &to);
     }
+    // Keep arrowheads inherited from an xref's style, which keeps its own names below.
+    // Compare the pre-rename values the same way new dimensions identify overrides.
+    let xref_overrides = before
+        .dim_style(&before.header.str("DIMSTYLE", "Standard"))
+        .filter(|ds| cadcraft_doc::foreign::xref_dependent(&ds.name))
+        .map(|_| before.dim_overrides());
+    for &(var, field) in cadcraft_doc::DIMVARS.iter().filter(|(var, _)| matches!(*var, "DIMBLK" | "DIMBLK1" | "DIMBLK2" | "DIMLDRBLK")) {
+        if xref_overrides.as_ref().is_none_or(|o| o.contains_key(field))
+            && d.header.get(var).and_then(|v| override_name(&json!(v))).is_some_and(|n| arrow(&n))
+        {
+            d.header.set_str(var, &to);
+        }
+    }
     for ds in &mut d.dim_styles {
-        for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2] {
-            if belongs(a) {
+        if cadcraft_doc::foreign::xref_dependent(&ds.name) {
+            continue;
+        }
+        for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2, &mut ds.leader_arrow_block] {
+            if arrow(a) {
                 *a = to.clone();
             }
         }

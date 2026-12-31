@@ -155,7 +155,8 @@ fn still_named<'a>(
 }
 
 /// PASTEBLOCK: the clipboard becomes a new block (named `A$C…`, base point = the clipboard's), and
-/// a reference to it is inserted at `at`. Returns the block reference.
+/// a reference to it is inserted at `at`. The name is one no block has and nothing in this drawing
+/// or on the clipboard refers to. Returns the block reference.
 pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let ents = &s.clipboard;
     if ents.is_empty() {
@@ -165,9 +166,13 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let (mut d, renames, in_blocks) = paste_definitions(s, "pasteblock")?;
     let mut links = in_blocks.clone();
     let seed = d.handseed;
+    // A reference to a missing block of this name would start drawing the new one, or make it
+    // hold itself.
+    let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone()).unwrap_or_default();
+    let avoid = crate::cmd::merge::reserved_names(&d, &defs, ents);
     let name = (0..1_000_000u64)
         .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
-        .find(|n| d.block(n).is_none())
+        .find(|n| d.block(n).is_none() && !avoid.contains(n))
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
@@ -438,7 +443,7 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
     let mut copies = Vec::new();
     // `defs` holds every spelling of a name `ents` use ([`defs_for`]): copy only those they need.
     let need = super::blocks::insert_file::needed_blocks(defs, ents.iter());
-    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, None, None, |n| need.contains(n)));
+    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, ents, None, None, |n| need.contains(n)));
     crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     for (from, to) in &renames.exact {
         let Some(b) = defs.blocks.get(from) else { continue };

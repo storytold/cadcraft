@@ -144,3 +144,49 @@ fn a_new_or_renamed_plot_style_table_stays_out_of_the_other_drawing() {
         }
     }
 }
+
+/// The Plot Style Manager's Delete and Replace questions asked in the Block Editor go with it: BCLOSE brings back the
+/// drawing behind it, which has the editor's drawing ID and the same table of that name.
+#[test]
+fn a_plot_style_question_asked_in_the_block_editor_ends_with_it() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
+    let table = [
+        ("stylesmanager", json!({ "action": "new", "name": "T.ctb", "kind": "colorDependent", "where": "drawing", "description": "file" })),
+        ("pagesetup", json!({ "layout": "Model", "plotStyleTable": "T.ctb" })),
+    ];
+    let description = |h: &Harness<'_, CadApp>| -> Option<String> {
+        h.state().session.doc().ok()?.plot_style_tables.iter().find(|t| t.name.eq_ignore_ascii_case("T.ctb")).map(|t| t.description.clone())
+    };
+    for (n, (opener, answer)) in [("Delete...", "Delete"), ("Import JSON into drawing...", "Replace")].into_iter().enumerate() {
+        for close in [false, true] {
+            let mut h = harness("stylesmanager", &table);
+            // A file of the table as it was, for Import to offer to replace the drawing's table with.
+            let saved = h.state_mut().run("stylesmanager", json!({ "action": "save", "name": "T.ctb", "where": "drawing" })).unwrap();
+            let file = std::env::temp_dir().join(format!("cadcraft-bclose-question-{}-{n}-{close}.json", std::process::id()));
+            std::fs::write(&file, saved["text"].as_str().unwrap()).unwrap();
+            let path = file.to_string_lossy().into_owned();
+            h.state_mut().services.pick_plot_style_open = Some(Box::new(move || Some(path.clone())));
+            h.state_mut().run("stylesmanager", json!({ "action": "set", "name": "T.ctb", "description": "drawing" })).unwrap();
+            h.state_mut().run("bedit", json!({ "name": "B", "create": true })).unwrap();
+            h.run_steps(3);
+            h.get_by_label(opener).click();
+            h.run_steps(3);
+            assert!(h.query_by_role_and_label(Role::Button, answer).is_some(), "{answer} asks first");
+            if close {
+                h.state_mut().run("bclose", json!({ "save": false })).unwrap();
+                h.run_steps(3);
+            }
+            if let Some(button) = h.query_by_role_and_label(Role::Button, answer) {
+                button.click();
+            }
+            h.run_steps(3);
+            let _ = std::fs::remove_file(&file);
+            let after = description(&h);
+            if close {
+                assert_eq!(after.as_deref(), Some("drawing"), "{answer} reached the drawing behind the Block Editor");
+            } else {
+                assert_ne!(after.as_deref(), Some("drawing"), "{answer} works in the Block Editor");
+            }
+        }
+    }
+}
