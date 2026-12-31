@@ -62,25 +62,20 @@ pub fn dimension_past_its_box(d: &Drawing, e: &Entity, shown: impl FnOnce() -> E
     Some(dm)
 }
 
-/// The box of what `e` draws of dimensions past the document's box: of itself when it is one that
-/// [`dimension_past_its_box`] names, or of those in the block it refers to ([`dimension_room`]).
-/// Empty for any other object. A screen build leaves nothing out by a box without it. `e` is
-/// measured as it is stored, not at the view's annotation scale.
-pub(crate) fn dimensions_past_the_box(d: &Drawing, e: &Entity, paper: bool, room: &mut DimensionRoom) -> cadcraft_geom::Bounds2 {
-    match &e.kind {
-        EntityKind::Dimension(_) => {
-            dimension_past_its_box(d, e, || e.kind.clone()).map_or(cadcraft_geom::Bounds2::EMPTY, |dm| drawn_box(d, &dm, paper))
-        }
-        EntityKind::Insert(ins) => dimension_room(d, ins, paper, room),
-        _ => cadcraft_geom::Bounds2::EMPTY,
+/// The box of what dimension `e`, drawn from its definition in model space, may draw past the
+/// document's box: all of it when it is one that [`dimension_past_its_box`] names or has a
+/// background behind its text, which reaches past the text by the gap of `style` (its own, with
+/// its overrides). Empty for any other.
+pub(crate) fn drawn_past_box(d: &Drawing, e: &Entity, style: &cadcraft_doc::DimStyle) -> cadcraft_geom::Bounds2 {
+    use cadcraft_geom::Bounds2;
+    let EntityKind::Dimension(dm) = &e.kind else { return Bounds2::EMPTY };
+    if style.text_fill == 0 && dimension_past_its_box(d, e, || e.kind.clone()).is_none() {
+        return Bounds2::EMPTY;
     }
-}
-
-/// The box of what the dimension `dm` draws from its definition.
-fn drawn_box(d: &Drawing, dm: &cadcraft_doc::Dimension, paper: bool) -> cadcraft_geom::Bounds2 {
-    let g = dimension_in_space(d, dm, paper);
-    let drawn = g.lines.iter().chain(&g.text).chain(g.text_glyphs.iter().flatten()).flatten();
-    cadcraft_geom::Bounds2::from_points(drawn.copied().filter(|p| p.is_finite()))
+    // The outline of a letter holds its filled inside, which takes far longer to work out.
+    let g = styled_dimension(d, dm, style.clone(), false, false);
+    let drawn = g.lines.iter().chain(&g.text).chain(g.text_glyphs.iter().flatten()).chain(&g.fills).flatten().chain(&g.text_fill);
+    Bounds2::from_points(drawn.copied().filter(|p| p.is_finite()))
 }
 
 /// The room the dimensions of block definitions take past the boxes the document gives them
@@ -144,7 +139,9 @@ fn block_room(d: &Drawing, blk: &cadcraft_doc::Block, depth: usize, paper: bool,
                 // In a block a dimension draws as it is stored: only a top-level one is scaled
                 // for annotation.
                 if let Some(dm) = (!hidden).then(|| dimension_past_its_box(d, be, || be.kind.clone())).flatten() {
-                    b = b.union(&drawn_box(d, &dm, paper));
+                    let g = dimension_in_space(d, &dm, paper);
+                    let drawn = g.lines.iter().chain(&g.text).chain(g.text_glyphs.iter().flatten()).flatten();
+                    b = b.union(&Bounds2::from_points(drawn.copied().filter(|p| p.is_finite())));
                 }
             }
             EntityKind::Insert(nested) => b = b.union(&reference_room(d, nested, depth + 1, paper, room)),
