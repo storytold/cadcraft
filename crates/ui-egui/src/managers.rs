@@ -126,7 +126,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
             && !ignored.is_empty()
         {
             let names: Vec<_> = ignored.iter().filter_map(Value::as_str).collect();
-            set_temp(ctx, &format!("{cmd}_err"), Some(format!("Ignored invalid value for: {}", names.join(", "))));
+            set_temp(ctx, &format!("{cmd}_err"), Some(StyleError::Ignored(names.join(", "))));
         }
     }
 }
@@ -444,6 +444,29 @@ struct Style {
     fields: Vec<Field>,
 }
 
+/// Why a style manager left a typed value out, kept between passes in English and translated
+/// where it is drawn, so it follows a change of the UI language.
+#[derive(Clone)]
+enum StyleError {
+    /// The command ignored these parameters.
+    Ignored(String),
+    /// The field with this label got something other than a number.
+    NotANumber(&'static str),
+    /// The field with this label got a number its rule refuses, and why.
+    Refused(&'static str, &'static str),
+}
+
+impl StyleError {
+    /// The message in the UI language.
+    fn text(&self) -> String {
+        match self {
+            StyleError::Ignored(names) => format!("Ignored invalid value for: {names}"),
+            StyleError::NotANumber(label) => crate::tf!("{label}: Enter a valid number", label = crate::i18n::t(label)),
+            StyleError::Refused(label, why) => format!("{}: {}", crate::i18n::t(label), crate::i18n::t(why)),
+        }
+    }
+}
+
 fn table_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let Ok(d) = app.session.doc() else {
         no_drawing(ctx, "Table Style", open);
@@ -507,7 +530,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
     let err_key = format!("{cmd}_err");
     let mut sel = temp::<String>(ctx, &sel_key).filter(|s| styles.iter().any(|x| x.name == *s)).unwrap_or_else(|| current.to_string());
     let mut new_name = temp::<String>(ctx, &new_key).unwrap_or_default();
-    let mut err_msg = temp::<Option<String>>(ctx, &err_key).flatten().or_else(|| temp::<String>(ctx, &err_key));
+    let mut err_msg = temp::<Option<StyleError>>(ctx, &err_key).flatten();
     let mut action = None;
     crate::dialogs::tool(
         ctx,
@@ -552,7 +575,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                 });
                 Text::new(crate::tf!("Properties of {name}", name = sel)).role(TypeRole::BodyStrong).show(right);
                 if let Some(err) = &err_msg {
-                    Text::new(err.to_string()).tone(Tone::Warn).show(right);
+                    Text::new(err.text()).tone(Tone::Warn).show(right);
                 }
                 let Some(style) = styles.iter().find(|s| s.name == sel) else { return };
                 egui::ScrollArea::vertical().id_salt((cmd, "props_scroll")).max_height(200.0).auto_shrink([false, true]).show(right, |right| {
@@ -569,12 +592,12 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                                                     Some((*key, json!(valid)))
                                                 }
                                                 Err(why) => {
-                                                    err_msg = Some(format!("{}: {}", crate::i18n::t(label), crate::i18n::t(why)));
+                                                    err_msg = Some(StyleError::Refused(label, why));
                                                     None
                                                 }
                                             },
                                             Err(()) => {
-                                                err_msg = Some(crate::tf!("{label}: Enter a valid number", label = crate::i18n::t(label)));
+                                                err_msg = Some(StyleError::NotANumber(label));
                                                 None
                                             }
                                         }
@@ -2661,6 +2684,20 @@ mod plot_dialog_tests {
         assert_eq!(NumRule::Positive.validate(0.1), Ok(0.1));
         assert!(NumRule::Positive.validate(0.0).is_err());
         assert!(NumRule::Positive.validate(-1.0).is_err());
+    }
+
+    /// A kept field error is drawn in the language of the pass that draws it.
+    #[test]
+    fn a_style_error_follows_the_ui_language() {
+        let not_a_number = StyleError::NotANumber("Text height");
+        let refused = StyleError::Refused("Text height", "must be greater than 0");
+        assert_eq!(not_a_number.text(), "Text height: Enter a valid number");
+        assert_eq!(refused.text(), "Text height: must be greater than 0");
+        assert_eq!(StyleError::Ignored("margin, title".into()).text(), "Ignored invalid value for: margin, title");
+        crate::i18n::with_language("ru", || {
+            assert_eq!(not_a_number.text(), "Высота текста: введите допустимое число");
+            assert_eq!(refused.text(), "Высота текста: значение должно быть больше 0");
+        });
     }
 }
 
