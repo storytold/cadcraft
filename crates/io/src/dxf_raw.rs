@@ -258,6 +258,81 @@ fn modelled_key(key: &str) -> bool {
     k.starts_with("CADCRAFT") || MODELLED_KEYS.contains(&k.as_str())
 }
 
+/// The block records, BLOCKs and ENDBLKs: each one's type, its block's name as written and its handle.
+fn block_handles<'r, 'a: 'r>(tables: &'r Recs<'a>, blocks: &'r Recs<'a>) -> impl Iterator<Item = (&'a str, String, String)> + 'r {
+    let mut block = String::new();
+    tables.iter().chain(blocks).filter_map(move |&(kind, _, t)| {
+        let name = match kind {
+            "BLOCK_RECORD" => val(t, 2)?,
+            "BLOCK" => {
+                block = val(t, 2).unwrap_or_default();
+                block.clone()
+            }
+            "ENDBLK" => block.clone(),
+            _ => return None,
+        };
+        Some((kind, name, head(t).handle?))
+    })
+}
+
+/// Under a key that blocks whose names differ only in case share: the block that each file handle in
+/// [`Foreign::targets`] was a record of.
+fn target_spellings(f: &Foreign, d: &Drawing, twins: &HashSet<String>, tables: &Recs, blocks: &Recs) -> BTreeMap<Handle, String> {
+    if twins.is_empty() {
+        return BTreeMap::new();
+    }
+    block_handles(tables, blocks)
+        .filter(|(_, name, _)| twins.contains(&up(name)) && d.blocks.contains_key(name))
+        .filter_map(|(_, name, h)| Some((handle(&h).filter(|h| f.targets.contains_key(h))?, name)))
+        .collect()
+}
+
+/// The (kind, name) of the blocks that get no kept data under the key they share: it came with
+/// another of them ([`Foreign::record_spellings`]).
+fn other_spellings<'d>(f: &Foreign, d: &'d Drawing) -> HashSet<(&'static str, &'d str)> {
+    let mut others = HashSet::new();
+    if f.record_spellings.is_empty() {
+        return others;
+    }
+    for name in d.blocks.keys() {
+        for kind in ["BLOCK_RECORD", "BLOCK"] {
+            let came_with = f.record_spellings.get(&(kind.to_string(), up(name)));
+            if came_with.is_some_and(|other| other != name && d.blocks.contains_key(other)) {
+                others.insert((kind, name.as_str()));
+            }
+        }
+    }
+    others
+}
+
+/// Point what refers to a shared key at the block it named: the role at the block with the data (the
+/// dictionary's owner among them), and each file handle whose block is known. Returns the latter,
+/// by file handle.
+fn point_at_spellings(f: &Foreign, tables: &Recs, blocks: &Recs, roles: &mut HashMap<ForeignKey, String>) -> HashMap<Handle, String> {
+    let mut spelled = HashMap::new();
+    if f.record_spellings.is_empty() && f.target_spellings.is_empty() {
+        return spelled;
+    }
+    let mut named: HashMap<(&str, String), String> = HashMap::new();
+    for (kind, name, h) in block_handles(tables, blocks) {
+        named.entry((kind, name)).or_insert(h);
+    }
+    for (key, name) in &f.record_spellings {
+        if let Some(h) = named.get(&(key.0.as_str(), name.clone())) {
+            roles.insert(key.clone(), h.clone());
+        }
+    }
+    for (h, name) in &f.target_spellings {
+        if let Some((kind, upper)) = f.targets.get(h)
+            && *upper == up(name)
+            && let Some(written) = named.get(&(kind.as_str(), name.clone()))
+        {
+            spelled.insert(*h, written.clone());
+        }
+    }
+    spelled
+}
+
 /// The roles of a file's handles (see [`ForeignKey`]): table records and tables by type and
 /// name, blocks by name, the named object dictionary, its entries, and their entries.
 fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> HashMap<String, ForeignKey> {
@@ -482,7 +557,7 @@ fn vertex_ids(tags: &[Tag]) -> Vec<VertexId> {
 }
 
 /// Every entity of the drawing (model space, layouts, blocks).
-fn all_entities(d: &Drawing) -> impl Iterator<Item = &Entity> {
+pub(crate) fn all_entities(d: &Drawing) -> impl Iterator<Item = &Entity> {
     std::iter::once(&d.model)
         .chain(d.layouts.iter().map(|l| &l.entities))
         .chain(d.blocks.values().map(|b| &b.entities))
@@ -507,8 +582,36 @@ fn put_xdata(d: &mut Drawing, mut xdata: HashMap<Handle, Vec<RawTag>>) {
     }
 }
 
+/// Keep the extras of tables, table records and blocks. Returns the names, upper-cased, that several
+/// blocks have in different cases: they share their keys.
+fn keep_record_extras(
+    f: &mut Foreign,
+    d: &Drawing,
+    (tables, blocks): (&Recs, &Recs),
+    ids: &HashMap<String, ForeignKey>,
+    kept: &HashSet<String>,
+) -> HashSet<String> {
+    let mut seen = HashSet::new();
+    let twins: HashSet<String> = d.blocks.keys().map(|n| up(n)).filter(|n| !seen.insert(n.clone())).collect();
+    // For such a key, the block that came with data for it; `None` once a second one did.
+    let mut came_with: BTreeMap<ForeignKey, Option<String>> = BTreeMap::new();
+    for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
+        let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
+        let x = extra(kind, t, *kind == "BLOCK", false, kept);
+        if !x.is_empty() {
+            if matches!(key.0.as_str(), "BLOCK_RECORD" | "BLOCK") && twins.contains(&key.1) {
+                let name = val(t, 2).filter(|n| d.blocks.contains_key(n));
+                came_with.entry(key.clone()).and_modify(|n| *n = None).or_insert(name);
+            }
+            f.records.entry(key).or_insert(x);
+        }
+    }
+    f.record_spellings = came_with.into_iter().filter_map(|(key, name)| Some((key, name?))).collect();
+    twins
+}
+
 /// Keep what `secs` holds that the reader did not model in `d.foreign`.
-pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
+pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMap<Handle, usize>) {
     let get = |name: &str| secs.iter().find(|s| s.name == name).map(|s| split(s.tags)).unwrap_or_default();
     let (classes, tables, blocks, entities, objects) = (get("CLASSES"), get("TABLES"), get("BLOCKS"), get("ENTITIES"), get("OBJECTS"));
     // The drawing's entities by handle: whether each is of a type CADCraft doesn't model.
@@ -557,7 +660,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         kept.insert(h.hex());
         f.objects.push(ForeignObject { handle: h, kind: kind.to_string(), tags });
     }
-    // Extras of entities, tables, table records and blocks.
+    // Extras of entities, then of tables, table records and blocks.
     let mut xdata_of: HashMap<Handle, Vec<RawTag>> = HashMap::new();
     let records: Vec<&ReadRec<'_>> = blocks.iter().chain(&entities).filter(|(kind, _, _)| !matches!(*kind, "BLOCK" | "ENDBLK")).collect();
     for EntityExtra { handle: hh, xdata: xd, rest } in entity_extras(&records, &ents, &kept) {
@@ -571,14 +674,11 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
     put_xdata(d, xdata_of);
     keep_attrib_dictionaries(&mut f, (&blocks, &entities), &kept);
-    for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
-        let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
-        let x = extra(kind, t, *kind == "BLOCK", false, &kept);
-        if !x.is_empty() {
-            f.records.entry(key).or_insert(x);
-        }
-    }
+    let twins = keep_record_extras(&mut f, d, (&tables, &blocks), &ids, &kept);
     keep_placements(&mut f, d);
+    // Every ENTITIES and BLOCKS section, as the entity reader takes them.
+    let sections: Vec<Recs> = secs.iter().filter(|s| matches!(s.name, "ENTITIES" | "BLOCKS")).map(|s| split(s.tags)).collect();
+    keep_groups(&mut f, d, records_of, sections.iter().flatten(), secs);
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
     types.extend(all_entities(d).filter_map(|e| match &e.kind {
@@ -631,11 +731,18 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             note(&u.tags);
         }
     }
+    // A multileader's kept groups name the style, text style, linetype and block it used.
+    for k in f.kept.values() {
+        for (_, tags) in &k.parts {
+            note(tags);
+        }
+    }
     for r in &refs {
         if let (Some(h), Some(k), false) = (handle(r), ids.get(r), kept.contains(r)) {
             f.targets.insert(h, k.clone());
         }
     }
+    f.target_spellings = target_spellings(&f, d, &twins, &tables, &blocks);
     // The data store (ACDSDATA): the ACIS geometry of solids, regions and bodies from 2013 on.
     if let Some(ds) = secs.iter().find(|s| s.name.eq_ignore_ascii_case("ACDSDATA")) {
         f.data_store = ds.tags.iter().take(MAX_DATA_STORE_GROUPS).map(raw).collect();
@@ -655,7 +762,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         .map(|(h, k)| (h, k.clone()))
         .take(MAX_OBJECTS)
         .collect();
-    if !f.is_empty() || !f.handles.is_empty() {
+    if !f.is_empty() || !f.handles.is_empty() || !f.kept.is_empty() {
         d.foreign = Arc::new(f);
     }
 }
@@ -705,6 +812,44 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
         if xdict.is_some() || !xdata.is_empty() {
             f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict, xdata, ..ForeignExtra::default() });
         }
+    }
+}
+
+/// Keep the groups the model does not hold of each HATCH, MTEXT and MULTILEADER, from the record
+/// the reader made the entity from (`records_of`, see the reader's `Rx`). An entity the reader
+/// noted no record for keeps none.
+fn keep_groups<'a>(
+    f: &mut Foreign,
+    d: &Drawing,
+    records_of: &HashMap<Handle, usize>,
+    records: impl Iterator<Item = &'a ReadRec<'a>>,
+    secs: &[SectionRef<'_>],
+) {
+    let at: HashMap<usize, (&str, &[Tag])> = records
+        .filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH" | "MULTILEADER"))
+        .map(|(kind, _, t)| (t.as_ptr().addr(), (*kind, *t)))
+        .collect();
+    let mut versioned = false;
+    for e in all_entities(d) {
+        let Some((kind, tags)) = records_of.get(&e.handle).and_then(|record| at.get(record)) else { continue };
+        // The model holds an annotative object at paper size, the record at a scale's size: the
+        // written values stand.
+        if cadcraft_doc::is_annotative(e) && matches!(e.kind, EntityKind::MText(_) | EntityKind::MLeader(_)) {
+            continue;
+        }
+        let kept = match (&e.kind, *kind) {
+            (EntityKind::MText(t), "MTEXT") => crate::dxf_kept::mtext_groups(tags, t, d.text_styles.by_name(&t.style)),
+            (EntityKind::Hatch(h), "HATCH") => crate::dxf_kept::hatch_groups(tags, h),
+            (EntityKind::MLeader(m), "MULTILEADER") => crate::dxf_kept::mleader_groups(tags, d, m),
+            _ => None,
+        };
+        if let Some(k) = kept {
+            versioned = true;
+            f.kept.entry(e.handle).or_insert(k);
+        }
+    }
+    if versioned {
+        f.kept_version = file_version(secs);
     }
 }
 
@@ -1525,15 +1670,29 @@ fn reconcile(
 /// names the scale the contexts are written at ([`Drawing::current_anno_scale`]), 1:1 when the
 /// drawing's names none of its scales. `None` when the file had none.
 fn current_scale(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
+    drawing_variable(f, "CANNOSCALE", d.current_anno_scale().name, false)
+}
+
+/// The current table style, kept beside `CANNOSCALE`, brought up to date the same way: a DWG has
+/// it nowhere else. A record that another variable of the dictionary names too is left as it is,
+/// so the style never takes the value of another setting.
+fn current_table_style(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
+    drawing_variable(f, "CTABLESTYLE", d.header.str("CTABLESTYLE", "Standard"), true)
+}
+
+/// The variable `name` of the kept variable dictionary with the value `to`, by its handle; with
+/// `alone`, only when no other entry of the dictionary names the same record.
+fn drawing_variable(f: &Foreign, name: &str, to: String, alone: bool) -> Option<(String, ForeignObject)> {
     let vars = f.dictionary.iter().find(|(k, _)| k.trim().eq_ignore_ascii_case("AcDbVariableDictionary"))?.1;
     let object = |h: &str| f.objects.iter().find(|o| o.handle.hex() == norm(h));
     let dict = object(&vars.hex())?;
-    let at = dict.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case("CANNOSCALE"))?;
+    let at = dict.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(name))?;
     let var = dict.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360))?;
+    if alone && dict.tags.iter().filter(|t| matches!(t.code, 350 | 360) && norm(&t.value) == norm(&var.value)).count() > 1 {
+        return None;
+    }
     let mut o = object(&var.value)?.clone();
-    let name = d.current_anno_scale().name;
-    let value = o.tags.iter_mut().find(|t| t.code == 1)?;
-    value.value = name;
+    o.tags.iter_mut().find(|t| t.code == 1)?.value = to;
     Some((o.handle.hex(), o))
 }
 
@@ -1706,6 +1865,8 @@ fn refreshed_contexts(
     let mut contexts = block_contexts(f, d, owners);
     let attribute = attribute_contexts(f, d, owners, &contexts);
     contexts.extend(attribute);
+    contexts.extend(current_table_style(f, d));
+    // Last: in a file that has one record for both, the scale is the one kept up to date before.
     contexts.extend(current_scale(f, d));
     let rec = reconcile(f, d, owners, roles, &mut contexts, seed(tags).max(max_handle(tags)));
     for o in &rec.added {
@@ -1718,7 +1879,8 @@ fn refreshed_contexts(
 
 /// The kept annotation scale contexts as [`finish`] writes them: brought up to date
 /// ([`refreshed_contexts`]), or for the DWG bridge, which doesn't carry them into a DWG yet
-/// (storytold/craft-libs#2005), all of them dropped, as before they were kept.
+/// (storytold/craft-libs#2005), all of them dropped, as before they were kept. The current table
+/// style comes along either way.
 fn contexts_for(
     f: &Foreign,
     d: &Drawing,
@@ -1728,7 +1890,7 @@ fn contexts_for(
     bridge: bool,
 ) -> (HashMap<String, ForeignObject>, Reconciled) {
     if bridge {
-        return (HashMap::new(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() });
+        return (current_table_style(f, d).into_iter().collect(), Reconciled { dropped: kept_context_objects(f, own), ..Reconciled::default() });
     }
     refreshed_contexts(f, d, owners, roles, tags)
 }
@@ -1969,6 +2131,11 @@ struct Map<'a> {
     raw: HashSet<String>,
     /// Role → handle in the written file.
     roles: HashMap<ForeignKey, String>,
+    /// File handle → handle in the written file, where the role is shared by blocks whose names
+    /// differ only in case ([`Foreign::target_spellings`]).
+    spelled: HashMap<Handle, String>,
+    /// Kept dictionary → its written owner, where that is not the one it was read with ([`adopters`]).
+    adopted: HashMap<Handle, String>,
     /// Entities in the written file.
     entities: HashSet<String>,
     /// Stand-in handles of the scales new contexts name ([`Reconciled::scales`]).
@@ -1999,6 +2166,9 @@ impl Map<'_> {
             return self.roles.get(role).cloned();
         }
         let h = handle(&v)?;
+        if let Some(written) = self.spelled.get(&h) {
+            return Some(written.clone());
+        }
         if let Some(role) = self.f.targets.get(&h) {
             return self.roles.get(role).cloned();
         }
@@ -2007,8 +2177,10 @@ impl Map<'_> {
 
     /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
     /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
-    /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
-    /// below the seed, where a new object could take it, now or once the file is reopened.
+    /// unless it was a kept object's (renumbered here) or a table record's or block's that is not
+    /// written (a purged layer's; an attribute, an annotation scale or a dictionary entry that is gone
+    /// stays as read), a written record holds it now, or it is not below the seed, where a new object
+    /// could take it, now or once the file is reopened.
     ///
     /// An arbitrary handle (320–329) is one the DXF reference says is taken as is, so one to no object
     /// of the file stays as read, even above the seed, unless it named a kept object or a record that
@@ -2024,15 +2196,26 @@ impl Map<'_> {
             if matches!(r.code, 320..=329) && !named && !self.taken.contains(&v) {
                 return r.value.clone();
             }
-            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
+            // Only a table record or a block can be dropped by PURGE or WBLOCK. An attribute, an
+            // annotation scale or an entry of the named object dictionary is an object: a link to one
+            // that is gone stays as read.
+            let gone_record = handle(&v)
+                .and_then(|h| self.f.targets.get(&h))
+                .is_some_and(|k| !matches!(k.0.as_str(), "ATTRIB" | "SCALE") && !k.0.starts_with("NOD"));
+            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !gone_record && !self.taken.contains(&v);
             if r.code == 1005 && free { v } else { "0".into() }
         });
         Tag::s(r.code, mapped)
     }
 
-    /// A `102 {NAME` group of the handles that still exist (nothing if none does).
-    fn handle_group(&self, out: &mut Vec<Tag>, name: &str, code: i32, handles: &[String]) {
-        let live: Vec<String> = handles.iter().filter_map(|h| self.get(h)).filter(|h| h != "0").collect();
+    /// A `102 {NAME` group of the handles that still exist (nothing if none does). `adopted`: the
+    /// file's handle of a former owner, and the written one of the record that owns the object now.
+    fn handle_group(&self, out: &mut Vec<Tag>, name: &str, code: i32, handles: &[String], adopted: Option<(&str, &str)>) {
+        let written = |h: &String| match adopted {
+            Some((former, owner)) if norm(h) == norm(former) => Some(owner.to_string()),
+            _ => self.get(h),
+        };
+        let live: Vec<String> = handles.iter().filter_map(written).filter(|h| h != "0").collect();
         if live.is_empty() {
             return;
         }
@@ -2046,6 +2229,7 @@ impl Map<'_> {
         out.push(Tag::s(0, o.kind.clone()));
         let dict = is_dictionary(&o.kind);
         let list = assoc_action_list(&o.tags);
+        let adopter = self.adopted.get(&o.handle).and_then(|owner| Some((owner_at(&o.tags)?, owner)));
         let mut i = 0;
         while let Some(r) = o.tags.get(i) {
             i += 1;
@@ -2079,7 +2263,9 @@ impl Map<'_> {
                     hs.push(n.value.clone());
                     i += 1;
                 }
-                self.handle_group(out, &name, code, &hs);
+                // The owner a dictionary is given to reacts to it; another program's group keeps the block it named.
+                let reactors = adopter.filter(|_| name == "ACAD_REACTORS");
+                self.handle_group(out, &name, code, &hs, reactors.map(|(at, owner)| (o.tags[at].value.as_str(), owner.as_str())));
                 continue;
             }
             if dict && r.code == 3 && o.tags.get(i).is_some_and(|n| matches!(n.code, 350 | 360)) {
@@ -2105,9 +2291,40 @@ impl Map<'_> {
                 out.push(Tag::s(5, self.get(&r.value).unwrap_or_else(|| "0".into())));
                 continue;
             }
-            out.push(self.group(r));
+            out.push(match adopter {
+                Some((at, owner)) if at == i - 1 => Tag::s(330, owner.clone()),
+                _ => self.group(r),
+            });
         }
     }
+}
+
+/// Where a kept object names its owner: its first group 330 outside a `102 {NAME` group.
+fn owner_at(tags: &[RawTag]) -> Option<usize> {
+    let mut in_group = false;
+    tags.iter().position(|t| {
+        if t.code == 102 {
+            in_group = t.value.trim().starts_with('{');
+        }
+        t.code == 330 && !in_group
+    })
+}
+
+/// A kept dictionary goes on every block record of the key it is kept under, and where blocks shared
+/// that key, RENAME may have moved its owner's handle on to a block without it. As such dictionary →
+/// the first written record that carries it, which owns it then.
+fn adopters(map: &Map, own: &HashMap<String, Option<String>>, carriers: HashMap<String, Vec<String>>) -> HashMap<Handle, String> {
+    carriers
+        .into_iter()
+        .filter_map(|(dictionary, on)| {
+            let owner = own.get(&dictionary)?.as_deref()?;
+            let shared = handle(owner).is_some_and(|h| map.f.target_spellings.contains_key(&h));
+            if !shared || map.get(owner).is_some_and(|written| on.contains(&written)) {
+                return None;
+            }
+            Some((handle(&dictionary)?, on.into_iter().next()?))
+        })
+        .collect()
 }
 
 /// The extras of a written record, if the drawing keeps any for it.
@@ -2146,6 +2363,16 @@ struct RenamedSource<'a> {
     out: &'a HashMap<String, String>,
     src: &'a HashSet<String>,
     layout: &'a HashMap<String, String>,
+    /// (kind, name) of the blocks that get no kept data: it came with another spelling of the name
+    /// ([`Foreign::record_spellings`]).
+    others: &'a HashSet<(&'a str, &'a str)>,
+}
+
+impl RenamedSource<'_> {
+    /// Whether the written `kind` record with `body` is such a block's.
+    fn is_other(&self, kind: &str, body: &[Tag]) -> bool {
+        !self.others.is_empty() && val(body, 2).is_some_and(|name| self.others.contains(&(kind, name.as_str())))
+    }
 }
 
 fn extra_for<'a>(
@@ -2158,11 +2385,13 @@ fn extra_for<'a>(
     renamed: RenamedSource,
 ) -> Option<Cow<'a, ForeignExtra>> {
     match (rec.sec.as_str(), rec.kind.as_str()) {
+        ("BLOCKS", "BLOCK") if renamed.is_other("BLOCK", body) => None,
+        ("TABLES", "BLOCK_RECORD") if renamed.is_other("BLOCK_RECORD", body) => None,
         ("BLOCKS", "BLOCK") => f.records.get(&("BLOCK".to_string(), block.to_string())).map(Cow::Borrowed),
         ("BLOCKS", "ENDBLK") => None,
         // An attribute by its reference and tag (its handle is new).
         ("ENTITIES" | "BLOCKS", "ATTRIB") => f.records.get(&("ATTRIB".to_string(), attribs.get(&rec.start)?.clone())).map(Cow::Borrowed),
-        ("ENTITIES" | "BLOCKS", _) => entity_extra(f, xd, handle(&head(body).handle?)?),
+        ("ENTITIES" | "BLOCKS", _) => entity_extra(f, xd, record_handle(body)?),
         ("TABLES", kind) => {
             let name = up(&val(body, 2).unwrap_or_default());
             // A BLOCK_RECORD's extras are keyed by the source block name, like
@@ -2306,7 +2535,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         }
         (inv, srcs)
     };
-    let renamed = RenamedSource { out: &renamed_out, src: &renamed_src, layout: layout_src };
+    let others = other_spellings(f, d);
+    let renamed = RenamedSource { out: &renamed_out, src: &renamed_src, layout: layout_src, others: &others };
     let recs = written_records(tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
@@ -2322,6 +2552,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // original name) may also be, for another record (a layout that kept it).
     let written_roles = roles.clone();
     add_source_roles(&mut roles, d, &renames, layout_src);
+    let spelled = point_at_spellings(f, &tables, &blocks, &mut roles);
     // Group 5 of the header is `$HANDSEED`, the next free handle, not a record's.
     let mut written: HashSet<String> = recs.iter().filter(|r| r.sec != "HEADER").filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
@@ -2383,7 +2614,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
     let attribs = written_attribs(&recs, tags);
-    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed);
+    let (mut attached, merged, carriers) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed);
     for (_, t) in planned.values().flatten() {
         let x = head(t.get(1..).unwrap_or(&[])).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
         attached.extend(x.and_then(|x| x.xdict).map(Handle::hex));
@@ -2478,17 +2709,20 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     }
     let merged_into: HashMap<String, &ForeignObject> = merged.iter().filter_map(|(kept, own)| Some((own.clone(), *objs.get(kept)?))).collect();
     let taken = written.iter().chain(alive.values()).cloned().collect();
-    let map = Map {
+    let mut map = Map {
         f,
         alive,
         raw: objs.keys().cloned().collect(),
         roles,
+        spelled,
+        adopted: HashMap::new(),
         entities,
         scales: &rec.scales,
         taken,
         seed: seed(tags).min(d.handseed).min(cadcraft_doc::HANDLE_LIMIT),
         columns_from_xdata,
     };
+    map.adopted = adopters(&map, &own, carriers);
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {
@@ -2587,7 +2821,8 @@ fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, rename
 
 /// Kept extension dictionaries of written records: those that go on a record without its own,
 /// and those whose entries join the one the writer gave a table (the LAYER table's, holding the
-/// layer states) as kept dictionary → the written one.
+/// layer states) as kept dictionary → the written one; and for each that goes on block records, the
+/// written handles of those.
 fn kept_dictionaries(
     f: &Foreign,
     xd: &XdataOf,
@@ -2595,11 +2830,12 @@ fn kept_dictionaries(
     recs: &[Rec],
     tags: &[Tag],
     renamed: RenamedSource<'_>,
-) -> (HashSet<String>, HashMap<String, String>) {
+) -> (HashSet<String>, HashMap<String, String>, HashMap<String, Vec<String>>) {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let mut block = String::new();
     let mut attached: HashSet<String> = HashSet::new();
     let mut merged: HashMap<String, String> = HashMap::new();
+    let mut carriers: HashMap<String, Vec<String>> = HashMap::new();
     for r in recs {
         if r.kind == "BLOCK" {
             block = up(&val(body(r), 2).unwrap_or_default());
@@ -2610,8 +2846,12 @@ fn kept_dictionaries(
             extra_for(f, xd, attribs, r, body(r), &block, renamed)
         };
         let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
-        match head(body(r)).xdict {
+        let header = head(body(r));
+        match header.xdict {
             None => {
+                if matches!(r.kind.as_str(), "BLOCK_RECORD" | "BLOCK") {
+                    carriers.entry(kept.hex()).or_default().extend(header.handle);
+                }
                 attached.insert(kept.hex());
             }
             Some(own) if r.sec == "TABLES" => {
@@ -2620,7 +2860,7 @@ fn kept_dictionaries(
             Some(_) => {}
         }
     }
-    (attached, merged)
+    (attached, merged, carriers)
 }
 
 /// Complete source tables keep positional identities even when names repeat.
@@ -2697,6 +2937,10 @@ fn plan_unknown(
     target_modern: bool,
     renames: BlockRenames,
 ) -> HashMap<usize, Vec<(String, Vec<Tag>)>> {
+    // Without one there is nothing to place, and the search for each block's end is slow (#1077).
+    if !all_entities(d).any(|e| matches!(e.kind, EntityKind::Unknown(_))) {
+        return HashMap::new();
+    }
     let stored = d.foreign.data_store_entities();
     let mut out: HashMap<usize, Vec<(String, Vec<Tag>)>> = HashMap::new();
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
@@ -2873,7 +3117,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
             && h.xdict.is_none()
             && let Some(xd) = x.xdict
         {
-            map.handle_group(out, "ACAD_XDICTIONARY", 360, &[xd.hex()]);
+            map.handle_group(out, "ACAD_XDICTIONARY", 360, &[xd.hex()], None);
         }
     }
     if join_at == Some(b.len()) {

@@ -240,22 +240,22 @@ fn viewport_highlight_is_tessellated_once_per_selection_and_zoom_band() {
     let st = cadcraft_engine::DocState::new(d, "highlight", None);
     let points = |l: &DisplayList| l.prims.iter().map(|p| l.points(p).len()).sum::<usize>();
     let (mut sel, mut hover) = (VpHighlight::default(), VpHighlight::default());
-    sel.update(&st, &[a], 10.0);
+    sel.update(&st, &st.doc, &[a], 10.0);
     let (first, segments) = (sel.list_gen, points(&sel.list));
     assert!(!sel.list.prims.is_empty());
     // Every frame of a pan, zooming within the 2x band, and the hover moving: the same list.
-    sel.update(&st, &[a], 10.0);
-    sel.update(&st, &[a], 12.0);
-    hover.update(&st, &[b], 12.0);
-    hover.update(&st, &[a], 12.0);
+    sel.update(&st, &st.doc, &[a], 10.0);
+    sel.update(&st, &st.doc, &[a], 12.0);
+    hover.update(&st, &st.doc, &[b], 12.0);
+    hover.update(&st, &st.doc, &[a], 12.0);
     assert_eq!(sel.list_gen, first);
     // Zooming in past the band tessellates finer.
-    sel.update(&st, &[a], 40.0);
+    sel.update(&st, &st.doc, &[a], 40.0);
     assert_ne!(sel.list_gen, first);
     assert!(points(&sel.list) > segments);
     // A different selection is rebuilt.
     let zoomed = sel.list_gen;
-    sel.update(&st, &[a, b], 40.0);
+    sel.update(&st, &st.doc, &[a, b], 40.0);
     assert_ne!(sel.list_gen, zoomed);
     assert_eq!(sel.list.prims.iter().map(|p| p.handle).collect::<std::collections::BTreeSet<_>>().len(), 2);
 }
@@ -347,6 +347,26 @@ fn a_wheel_notch_zooms_whole_in_its_own_frame() {
     assert!(smoothed < raw, "egui's smoothed delta lags behind: {smoothed} of {raw}");
 }
 
+/// A click with `button` on the drawing area, `60` points in from its left edge and halfway down
+/// (beside a dialog centred on the window), on a new context, after a frame that moves the pointer there.
+pub(crate) fn click_drawing(app: &mut CadApp, button: egui::PointerButton) {
+    let canvas = app.canvas.rect.unwrap();
+    let at = egui::pos2(canvas.left() + 60.0, canvas.center().y);
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)));
+    let m = egui::Modifiers::NONE;
+    for events in [
+        vec![egui::Event::PointerMoved(at)],
+        vec![egui::Event::PointerButton { pos: at, button, pressed: true, modifiers: m }],
+        vec![egui::Event::PointerButton { pos: at, button, pressed: false, modifiers: m }],
+        vec![],
+    ] {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: screen, events, ..Default::default() }, |ui| app.ui(ui));
+        output.textures_delta.clear();
+    }
+}
+
 /// While the wheel turns, the highlight stays as it was: the object under the pointer is picked
 /// again once the wheel has rested, or at once when the pointer moves.
 #[test]
@@ -413,6 +433,13 @@ fn painted_text_with(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modif
             _ => {}
         }
     }
+    let out = painted_frame(app, ctx, pointer, modifiers);
+    let mut text = String::new();
+    out.shapes.iter().for_each(|s| collect(&s.shape, &mut text));
+    text
+}
+
+fn painted_frame(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modifiers: egui::Modifiers) -> egui::FullOutput {
     let raw = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
         events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(pointer)],
@@ -423,9 +450,7 @@ fn painted_text_with(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modif
         app.ui(ui);
     });
     out.textures_delta.clear();
-    let mut text = String::new();
-    out.shapes.iter().for_each(|s| collect(&s.shape, &mut text));
-    text
+    out
 }
 
 /// The Dynamic Input distance box shows the cursor's live distance in the drawing's length
@@ -630,7 +655,7 @@ fn the_viewport_highlight_leaves_out_objects_the_viewport_does_not_draw() {
     let (mut app, shown, hidden, a, b) = lines_in_two_viewports();
     /// The objects `highlight` outlines for the selection of both lines.
     fn outlined(app: &CadApp, highlight: &mut VpHighlight, both: [Handle; 2]) -> Vec<Handle> {
-        highlight.update(app.session.state().unwrap(), &both, 10.0);
+        highlight.update(app.session.state().unwrap(), &app.session.shown_doc().unwrap(), &both, 10.0);
         highlight.list.prims.iter().map(|p| p.handle).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
     }
     let both = [shown, hidden];
@@ -647,6 +672,12 @@ fn the_viewport_highlight_leaves_out_objects_the_viewport_does_not_draw() {
     app.session.execute("vplayer", &serde_json::json!({ "handles": [b], "freeze": ["Hidden"] })).unwrap();
     assert_eq!(outlined(&app, &mut highlight, both), [shown]);
     app.session.execute("vplayer", &serde_json::json!({ "handles": [b], "thaw": ["Hidden"] })).unwrap();
+    assert_eq!(outlined(&app, &mut highlight, both), both);
+    // LAYWALK shows only some layers in the drawing area: nothing else is outlined meanwhile.
+    app.session.cmdline("-LAYWALK").unwrap();
+    app.session.cmdline("Hidden").unwrap();
+    assert_eq!(outlined(&app, &mut highlight, both), [hidden]);
+    app.session.cancel();
     assert_eq!(outlined(&app, &mut highlight, both), both);
 }
 
@@ -669,7 +700,7 @@ fn the_viewport_highlight_of_a_reference_leaves_out_the_parts_the_viewport_does_
     assert_eq!(app.session.doc().unwrap().model.handles(), [reference], "the reference must be the one object in model space");
     /// The heights at which `highlight` draws something for the reference.
     fn heights(app: &CadApp, highlight: &mut VpHighlight, reference: Handle) -> Vec<f64> {
-        highlight.update(app.session.state().unwrap(), &[reference], 10.0);
+        highlight.update(app.session.state().unwrap(), &app.session.shown_doc().unwrap(), &[reference], 10.0);
         let mut ys: Vec<f64> = highlight.list.prims.iter().map(|p| highlight.list.points(p)[0].y).collect();
         ys.sort_by(f64::total_cmp);
         ys
@@ -809,6 +840,48 @@ fn trim_shift_flips_the_cached_crossing_highlight_with_a_steady_prompt() {
     let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
     assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
 }
+
+/// #4211: with just the stem of a T picked, moving across the bar draws the
+/// corner on the hovered side. Look at the geometry the canvas actually paints.
+#[test]
+fn corner_preview_changes_sides_on_the_canvas_before_the_second_click() {
+    fn connects(s: &Shape, a: Pos2, b: Pos2, arc: bool) -> bool {
+        let points: &[Pos2] = match s {
+            Shape::Vec(items) => return items.iter().any(|s| connects(s, a, b, arc)),
+            Shape::LineSegment { points, .. } if !arc => points,
+            Shape::Path(p) if arc && p.points.len() > 2 => &p.points,
+            _ => return false,
+        };
+        let (Some(x), Some(y)) = (points.first(), points.last()) else { return false };
+        (x.distance(a) < 0.5 && y.distance(b) < 0.5) || (x.distance(b) < 0.5 && y.distance(a) < 0.5)
+    }
+
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for points in [[[0, 0], [0, 10]], [[-10, 0], [10, 0]]] {
+        app.run("line", serde_json::json!({ "points": points })).unwrap();
+    }
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    app.session.zoom_extents().unwrap();
+    for (command, arc) in [("FILLET R 2 0,5", true), ("CHAMFER D 2 2 0,5", false)] {
+        app.session.script(&format!("{command}\n")).unwrap();
+        painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+        for side in [-1.0, 1.0] {
+            let xf = app.canvas.xf.unwrap();
+            let pointer = xf.to_screen(Vec2::new(5.0 * side, 0.0));
+            let out = painted_frame(&mut app, &ctx, pointer, egui::Modifiers::NONE);
+            let corner = |x| {
+                let a = xf.to_screen(Vec2::new(0.0, 2.0));
+                let b = xf.to_screen(Vec2::new(x, 0.0));
+                out.shapes.iter().any(|s| connects(&s.shape, a, b, arc))
+            };
+            assert!(corner(2.0 * side) && !corner(-2.0 * side), "{command}, side {side}");
+        }
+        app.session.cancel();
+    }
+}
+
 /// #1118: pressing and releasing Shift through the UI (an `egui::Event::ModifiersChanged`
 /// in the frame's events) flips the TRIM rollover preview to the opposite edit and back, at a resting
 /// cursor: `canvas.rs` reads `p.mods.shift` into `session.shift_down`.
@@ -839,6 +912,78 @@ fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
     assert!(!app.session.shift_down, "shift released: shift is up again");
     let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
     assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
+}
+
+/// Edit Attributes (INSERT with ATTDIA 1) is modal like Leader Settings: a quick right-click on the
+/// drawing beside it is no Enter, which would take the first value's default and close the dialog.
+/// (A left click there is no answer anyway: INSERT ignores a point at a value prompt.)
+#[test]
+fn the_drawing_takes_no_right_click_while_edit_attributes_is_up() {
+    use serde_json::json;
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.run("setvar", json!({ "name": "ATTDIA", "value": 1 })).unwrap();
+    let a = app.run("attdef", json!({ "tag": "A", "prompt": "Room", "default": "101", "at": [0, 2] })).unwrap();
+    app.run("block", json!({ "name": "T", "base": [0, 0], "handles": [a["handle"]], "keep": "delete" })).unwrap();
+    app.start("insert");
+    app.cmdline("T");
+    for i in [Input::Point(Vec2::new(50.0, 0.0)), Input::Enter, Input::Enter, Input::Enter] {
+        app.session.input(i).unwrap();
+    }
+    assert!(app.session.attribute_entry().is_some());
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), ..Default::default() };
+    for _ in 0..4 {
+        let mut output = ctx.run_ui(input.clone(), |ui| app.ui(ui));
+        output.textures_delta.clear();
+    }
+    click_drawing(&mut app, egui::PointerButton::Secondary);
+    assert!(app.session.attribute_entry().is_some());
+}
+
+/// A press on a line's grip with no command running, held while QLEADER and its Settings are typed:
+/// releasing it beside Leader Settings is no grip click, which would cancel QLEADER for a grip edit
+/// and lose the dialog's draft.
+#[test]
+fn a_press_held_from_before_a_command_dialog_is_no_click_on_release() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.run("line", serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.handles()[0];
+    // The grip at (0, 0) well left of the dialog, which is centred on the window.
+    app.session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(100.0, 0.0), height: 200.0, twist: 0.0 });
+    app.session.set_selection(vec![line]);
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)));
+    let frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: screen, events, ..Default::default() }, |ui| app.ui(ui));
+        output.textures_delta.clear();
+    };
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    let grip = app.canvas.xf.unwrap().to_screen(Vec2::new(0.0, 0.0));
+    let m = egui::Modifiers::NONE;
+    // The pointer comes from beside the grip and goes down on it in one frame.
+    frame(&mut app, vec![egui::Event::PointerMoved(grip + vec2(40.0, 40.0))]);
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(grip),
+            egui::Event::PointerButton { pos: grip, button: egui::PointerButton::Primary, pressed: true, modifiers: m },
+        ],
+    );
+    assert!(app.canvas.press.as_ref().is_some_and(press::Press::is_on_grip), "the press is on the grip");
+    app.cmdline("qleader");
+    app.cmdline("s");
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    app.qleader_dlg.as_mut().unwrap().draft.underline = true;
+    frame(&mut app, vec![egui::Event::PointerButton { pos: grip, button: egui::PointerButton::Primary, pressed: false, modifiers: m }]);
+    frame(&mut app, vec![]);
+    assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline));
+    assert_eq!(app.session.settings_dialog(), Some("qleader"));
 }
 
 /// The hovered object follows what is under a resting pointer: another drawing made active, or
@@ -883,13 +1028,13 @@ fn grid_snap_holds_the_crosshair_on_the_grid_at_a_point_prompt() {
     assert!(app.session.current_prompt().is_some_and(|p| cadcraft_engine::pointmod::accepts(&p)), "RECTANG asks for its first corner");
 
     app.session.settings.snapmode = true;
-    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None);
+    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None, false);
     let at = crosshair_at(&app, &xf, hover);
     assert!(at.distance(hover) > 1.0, "the crosshair left the pointer for the grid: {at:?} {hover:?}");
     assert!(xf.to_world(at).near(grid_pt, 1e-6 * unit.x), "the crosshair sits on the grid point the pick lands on");
 
     app.session.settings.snapmode = false;
-    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None);
+    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None, false);
     assert_eq!(crosshair_at(&app, &xf, hover), hover, "with snap off the crosshair follows the pointer");
 }
 
@@ -983,7 +1128,7 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     let hover = xf.to_screen(grid_pt + unit * 0.3);
     app.start("rectang");
     app.session.settings.snapmode = true;
-    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None);
+    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None, false);
     let at = crosshair_at(&app, &xf, hover);
     // The sheet's edge runs between the grid point and the pointer.
     let edge = (at.x + hover.x) / 2.0;
@@ -1083,7 +1228,7 @@ fn enter_on_a_locked_displacement_prompt_moves_the_drawing_by_the_same_vector() 
     let ctx = egui::Context::default();
     let world = Vec2::new(80.0, 99.0);
     let frame = crate::cmdline::entry_frame(&app);
-    track_cursor(&mut app, Some(world), &xf, &ctx, frame);
+    track_cursor(&mut app, Some(world), &xf, &ctx, frame, false);
     crate::cmdline::submit(&mut app);
     assert!(app.session.running.is_none(), "Enter completed STRETCH: {:?}", app.session.prompt_text());
     let (start, end) = line_ends(&app, line);
@@ -1192,4 +1337,155 @@ fn regen_draws_what_an_erase_made_room_for() {
         painted_text(&mut app, &ctx, pos2(700.0, 450.0));
         assert_eq!(listed(&app), (true, all));
     }
+}
+
+/// Both clicks of a Shift+double-click in one egui pass: egui reports a double-click per frame,
+/// and a slow frame can hold both releases. (The framework's input hook keeps one pointer press
+/// per pass, so this drives the canvas pass directly.) The first release places LINE's first
+/// point; the last release, the double-click, places none and Zoom Previous runs.
+#[test]
+fn both_clicks_of_a_shift_double_click_in_one_pass_place_the_first_point_and_zoom_previous() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.settings.osmode = 0;
+    app.session.settings.snapmode = false;
+    app.session.settings.orthomode = false;
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    app.canvas.rect = Some(rect);
+    app.canvas.xf = Some(xf);
+    app.session.execute("view.set", &serde_json::json!({"center": [0.0, 0.0], "height": 30.0})).unwrap();
+    let height = |app: &CadApp| app.session.state().map(|s| s.view().height).unwrap_or(f64::NAN);
+    let start = height(&app);
+    app.run("zoom", serde_json::json!({"mode": "in"})).unwrap();
+    let zoomed = height(&app);
+    assert!(zoomed < start, "zoom in must shrink the view height (start={start}, in={zoomed})");
+    app.start("line");
+    let first_prompt = app.session.prompt_text();
+
+    let ctx = egui::Context::default(); // a bare context: no framework input hook to split the clicks
+    let center = rect.center();
+    let next = center + vec2(3.0, 0.0);
+    let s = egui::Modifiers::SHIFT;
+    let raw = egui::RawInput {
+        screen_rect: Some(rect),
+        time: Some(1.0),
+        events: vec![
+            egui::Event::ModifiersChanged(s),
+            egui::Event::PointerMoved(center),
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: true, modifiers: s },
+            egui::Event::PointerButton { pos: center, button: egui::PointerButton::Primary, pressed: false, modifiers: s },
+            egui::Event::PointerButton { pos: next, button: egui::PointerButton::Primary, pressed: true, modifiers: s },
+            egui::Event::PointerButton { pos: next, button: egui::PointerButton::Primary, pressed: false, modifiers: s },
+        ],
+        ..Default::default()
+    };
+    // A first frame gives the drawing its widget, as the app has before any click: hover and the
+    // hit test read the previous pass.
+    let id = crate::framework::drawing_id();
+    let mut warm = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), time: Some(0.9), ..Default::default() }, |ui| {
+        let _ = ui.interact(rect, id, Sense::click_and_drag());
+    });
+    warm.textures_delta.clear();
+    let mut dbl = false;
+    let mut click_used = false;
+    let mut out = ctx.run_ui(raw, |ui| {
+        dbl = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let pointer = PointerInput {
+            hover_pos: ui.input(|i| i.pointer.hover_pos()),
+            scroll: egui::Vec2::ZERO,
+            mods: ui.input(|i| i.modifiers),
+            middle_down: false,
+            pressed_primary: ui.input(|i| i.pointer.primary_clicked()),
+            pressed_secondary: false,
+            dbl_middle: false,
+            dbl_primary: dbl,
+        };
+        let nav = Navigation { rect, tiles: &[], response: &response, xf, pointer };
+        let _ = navigate_canvas(&mut app, ui, &nav);
+        click_used = handle_presses(
+            &mut app,
+            ui,
+            &PressContext { rect, xf, inside: true, middle_down: false, mods: s, grip_clicks: true, layout_mode: false },
+        );
+    });
+    out.textures_delta.clear();
+
+    assert!(dbl, "egui reports the double-click of the frame");
+    assert!(click_used, "the canvas took the first release as a click");
+    assert!(app.session.running.is_some(), "the zoom gesture must not cancel the running LINE");
+    assert_ne!(app.session.prompt_text(), first_prompt, "the first release placed LINE's first point");
+    assert!(
+        !app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))),
+        "the last release (the double-click) placed no point"
+    );
+    let back = height(&app);
+    assert!((back - start).abs() < 1e-6, "a Shift+double-click must restore the previous view (start={start}, back={back})");
+}
+
+/// With no command running, a Shift+double-click on a grip is Zoom Previous and nothing else:
+/// the first click makes the grip hot, and the second must not click a grip in the view it just
+/// brought back and toggle it cold again.
+#[test]
+fn a_shift_double_click_on_a_grip_toggles_it_only_once() {
+    fn step(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>, time: f64) {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0));
+        let mut raw = egui::RawInput { screen_rect: Some(rect), time: Some(time), events, ..Default::default() };
+        app.raw_input_hook(ctx, &mut raw);
+        app.before_input(ctx);
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    }
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.canvas.zoom_pending = false;
+    app.session.execute("line", &serde_json::json!({ "points": [[0.0, 0.0], [10.0, 0.0]] })).unwrap();
+    // The UCS icon would sit at its origin, under the pointer at the view centre, and its click
+    // menu would take the second click before the drawing sees it.
+    app.session.execute("ucsicon", &serde_json::json!({ "on": false })).unwrap();
+    app.session.execute("view.set", &serde_json::json!({ "center": [0.0, 0.0], "height": 30.0 })).unwrap();
+    let line = app.session.doc().unwrap().model.handles()[0];
+    app.session.set_selection(vec![line]);
+    for i in 0..4 {
+        step(&mut app, &ctx, Vec::new(), 0.05 * f64::from(i));
+    }
+    let height = |app: &CadApp| app.session.state().map(|s| s.view().height).unwrap_or(f64::NAN);
+    let start = height(&app);
+    app.run("zoom", serde_json::json!({ "mode": "in" })).unwrap();
+    assert!(height(&app) < start, "zoom in must shrink the view height (start={start}, in={})", height(&app));
+
+    // The line's start grip is at the view centre in both views, and so is the pointer.
+    let at = app.canvas.rect.expect("the drawing area is laid out").center();
+    let s = egui::Modifiers::SHIFT;
+    let click = |app: &mut CadApp, t: f64| {
+        step(
+            app,
+            &ctx,
+            vec![
+                egui::Event::ModifiersChanged(s),
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: s },
+            ],
+            t,
+        );
+        step(
+            app,
+            &ctx,
+            vec![
+                egui::Event::ModifiersChanged(s),
+                egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: s },
+            ],
+            t + 0.05,
+        );
+    };
+    click(&mut app, 1.0);
+    assert_eq!(app.canvas.hot_grips, vec![(line, 0)], "the first click makes the grip hot");
+    click(&mut app, 1.1);
+    let back = height(&app);
+    assert!((back - start).abs() < 1e-6, "the second click is Zoom Previous (start={start}, back={back})");
+    assert_eq!(app.canvas.hot_grips, vec![(line, 0)], "the second click must not toggle the grip in the restored view");
 }

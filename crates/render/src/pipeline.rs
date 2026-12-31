@@ -32,12 +32,14 @@ pub struct Options {
     /// Plot style table to draw with. When `None`, [`build`] of a layout whose page setup has
     /// "Display plot styles" on uses the layout's table; [`build_plot`] uses none.
     pub plot_style_table: Option<std::sync::Arc<cadcraft_doc::PlotStyleTable>>,
-    /// Paper units per drawing unit when a layout is plotted at a scale (1 = full size, as on
-    /// screen). The layout's pens are drawn for it, so they keep their width on paper.
+    /// Paper units per drawing unit when a layout is plotted at a scale (1 = full size); on screen,
+    /// the scale its page setup saves. The layout's pens are drawn for it, so they keep their width
+    /// on paper.
     pub plot_scale: f64,
     /// The area being looked at (world units of the space being built), for on-screen builds:
-    /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, most picks;
-    /// a pick near a point of a huge block reference sets it, [`build_entities_near`]).
+    /// hatch patterns are only generated inside it. `None` = everywhere (non-window plots, exports,
+    /// most picks; a pick near a point of a huge block reference sets it, [`build_entities_near`]);
+    /// a PDF window plot passes the window.
     pub view: Option<Bounds2>,
     /// Draw objects with their transparency ([`DPrim::transparency`]). Off by default: the screen
     /// follows TRANSPARENCYDISPLAY, plots the page setup's "Plot transparency".
@@ -61,6 +63,10 @@ pub struct Options {
     pub view_twist: f64,
     /// Centre of the view-twist rotation, in the space being built.
     pub view_center: Vec2,
+    /// Plots only: draw stroke-font text (SHX too) with only the points this chord tolerance needs
+    /// (world units; curves follow `tolerance`). For a picture shown at the scale it was chosen
+    /// for; `None`, the default, keeps every point.
+    pub thin_text: Option<f64>,
 }
 
 impl Options {
@@ -91,6 +97,7 @@ impl Default for Options {
             clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
+            thin_text: None,
         }
     }
 }
@@ -169,6 +176,7 @@ pub(crate) fn build_space_within(
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -182,6 +190,7 @@ pub(crate) fn build_space_within(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points,
         prims: &prims,
         max_prims,
@@ -237,6 +246,7 @@ pub(crate) fn build_space_within(
         pen::apply_within(&mut b.list, sheet.unit_mm * opts.plot_scale, b.max_points);
     }
     twist_view(&mut b.list, opts);
+    b.list.thinned = thinned.load(std::sync::atomic::Ordering::Relaxed) > 0;
     if *space == Space::Model {
         b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
     }
@@ -445,22 +455,30 @@ struct Measure<'d> {
     known: Option<std::sync::Arc<BoundsMemo>>,
     cache: cadcraft_doc::BlockBoundsCache<'d>,
     estimated: std::collections::HashMap<String, bool>,
+    room: super::DimensionRoom,
 }
 
 impl<'d> Measure<'d> {
     /// `context`: the [`bounds_context`] of `d`.
     fn new(d: &'d Drawing, context: u64) -> Self {
         let known = BOUNDS_MEMO.lock().ok().and_then(|m| m.clone()).filter(|m| m.context == context && m.same_blocks(d));
-        Measure { known, cache: Default::default(), estimated: Default::default() }
+        Measure { known, cache: Default::default(), estimated: Default::default(), room: Default::default() }
     }
 
     /// The bounds of `e`, and whether they are only an estimate.
     fn bounds(&mut self, d: &'d Drawing, e: &std::sync::Arc<Entity>) -> (Bounds2, bool) {
         let known = self.known.as_ref().and_then(|m| m.by_entity.get(&(std::sync::Arc::as_ptr(e) as usize)));
-        known.map_or_else(
-            || (cadcraft_doc::entity_bounds_cached(d, e, 0, &mut self.cache), super::blocks::estimated(d, e, &mut self.estimated, 0)),
-            |(_, b, est)| (*b, *est),
-        )
+        if let Some((_, b, est)) = known {
+            return (*b, *est);
+        }
+        let b = cadcraft_doc::entity_bounds_cached(d, e, 0, &mut self.cache);
+        let est = super::blocks::estimated(d, e, &mut self.estimated, 0);
+        if est || b.is_empty() {
+            return (b, est);
+        }
+        let past = super::dim_draw::dimensions_past_the_box(d, e, false, &mut self.room);
+        // An annotative one is drawn at a size of its own.
+        (b.union(&past), !past.is_empty() && cadcraft_doc::is_annotative(e))
     }
 }
 
@@ -499,8 +517,21 @@ pub(crate) const PARALLEL_CHUNK: usize = 256;
 fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]) {
     use rayon::prelude::*;
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, bounds_context, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.bounds_context, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, bounds_context, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) = (
+        b.opts,
+        b.plotting,
+        b.bounds_context,
+        b.straight,
+        b.points,
+        b.thinned,
+        b.max_points,
+        b.prims,
+        b.max_prims,
+        b.dashes,
+        b.max_dashes,
+        b.loops,
+        b.fade,
+    );
     // Left to the entities near the view, a site plan's heavy block references sit
     // side by side and a few 256-entity chunks would hold nearly all the work; chunks of about a
     // sixteenth of each core's share let the cores even it out between them.
@@ -519,6 +550,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]
                 transparency: 0,
                 own_transparency: 0,
                 points,
+                thinned,
                 max_points,
                 prims,
                 max_prims,
@@ -548,6 +580,7 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
     let opts = &with_point_view(d, &Space::Model, opts);
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -561,6 +594,7 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims: MAX_DISPLAY_PRIMS,
@@ -682,6 +716,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     };
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -695,6 +730,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims: MAX_DISPLAY_PRIMS,

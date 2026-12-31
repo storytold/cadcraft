@@ -156,7 +156,7 @@ impl Source {
         let shown: BTreeSet<String> = src.blocks.iter().filter(|(_, b)| used.contains(&std::ptr::from_ref(*b))).map(|(n, _)| n.clone()).collect();
         let folded: BTreeSet<String> = shown.iter().map(|n| n.to_ascii_uppercase()).collect();
         let need = |n: &str| shown.contains(n) || !folded.contains(&n.to_ascii_uppercase());
-        let renames = Renames::new(block_renames_of(&d, &src, None, None, need));
+        let renames = Renames::new(block_renames_of(&d, &src, &[], None, None, need));
         keep_xref_layers(&mut src, &self.drawing, &renames);
         merge_tables(&mut d, &src);
         rename_style_arrows(&mut d, &own_dim_styles, &renames);
@@ -223,7 +223,8 @@ impl Source {
         notes.extend(xref::load::load_each(&mut d, &xrefs, host.as_deref(), false).iter().map(xref::load::Outcome::message));
         notes.extend(image::load_added(&mut d, &images, host.as_deref()));
         let layouts: Vec<Value> = added.iter().map(|(from, to)| json!({ "name": to, "from": from.name })).collect();
-        *s.doc_mut()? = d;
+        let had = std::mem::replace(s.doc_mut()?, d).groups.len();
+        groups::tell_added(s, had);
         Ok(json!({ "file": self.name, "layouts": layouts, "clearedReferences": cleared, "notes": notes }))
     }
 
@@ -416,6 +417,7 @@ fn copy_layout(d: &mut Drawing, src: &Drawing, l: &Layout, name: &str, renames: 
     d.layouts.push(Layout {
         name: name.to_string(),
         tab_order,
+        tab_identity: Default::default(),
         page,
         entities,
         view: l.view,

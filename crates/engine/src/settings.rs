@@ -27,6 +27,8 @@ pub struct Settings {
     pub zoomfactor: u32,
     /// ZOOMWHEEL: `false` (0, the default) a forward wheel turn zooms in; `true` (1) it zooms out.
     pub zoomwheel: bool,
+    /// ZOOMONOPEN: fit the Model tab to its extents even if the file has a saved view.
+    pub zoom_on_open: bool,
     /// MEASUREINIT: the units of a new drawing made without a template (NEW, QNEW and the first
     /// drawing at startup): `false` (0, the default) imperial, `true` (1) metric.
     pub measureinit: bool,
@@ -95,6 +97,9 @@ pub struct Settings {
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
+    /// MBUTTONPAN: the middle button pans the view and a double middle click zooms to the
+    /// extents (1); off (0), a middle click opens the object snap menu at the cursor instead.
+    pub mbuttonpan: bool,
     /// PICKDESELECT: with no command running and objects selected, a click on empty space clears
     /// the selection (true, 1) instead of starting a selection window (false, 0). CADCraft only.
     pub pickdeselect: bool,
@@ -187,6 +192,7 @@ impl Default for Settings {
             gridmajor: 5,
             zoomfactor: 60,
             zoomwheel: false,
+            zoom_on_open: false,
             measureinit: false,
             qnewtemplate: String::new(),
             dimlayer: String::new(),
@@ -215,6 +221,7 @@ impl Default for Settings {
             copymode: false,
             proxy_objects_import: 0,
             pickdrag: true,
+            mbuttonpan: true,
             pickdeselect: false,
             pickstyle: 1,
             groupdisplaymode: 2,

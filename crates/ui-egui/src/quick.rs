@@ -410,7 +410,8 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     }
                     Some(EntityKind::Text(tx)) => {
                         let label = ui.label(RichText::new(crate::tl!("Contents")).color(Tokens::get().text_dim));
-                        if let Some(v) = crate::parametric::expr_field(ui, id("txt"), &tx.value, Some(label.id)) {
+                        // Blank, the text would be left in the drawing with nothing to see or pick.
+                        if let Some(v) = crate::parametric::text_commit(ui, id("txt"), &tx.value, Some(label.id)).filter(|v| !v.trim().is_empty()) {
                             set = Some(("text".into(), json!(v)));
                         }
                         ui.end_row();
@@ -419,7 +420,8 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     }
                     Some(EntityKind::MText(tx)) => {
                         let label = ui.label(RichText::new(crate::tl!("Contents")).color(Tokens::get().text_dim));
-                        if let Some(v) = crate::parametric::expr_field(ui, id("mtxt"), &tx.contents, Some(label.id)) {
+                        if let Some(v) = crate::parametric::text_commit(ui, id("mtxt"), &tx.contents, Some(label.id)).filter(|v| !v.trim().is_empty())
+                        {
                             set = Some(("text".into(), json!(v)));
                         }
                         ui.end_row();
@@ -432,7 +434,8 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     }
                     Some(EntityKind::Dimension(dm)) => {
                         let label = ui.label(RichText::new(crate::tl!("Text override")).color(Tokens::get().text_dim));
-                        if let Some(v) = crate::parametric::expr_field(ui, id("dt"), &dm.text, Some(label.id)) {
+                        // Emptied, the dimension shows its measurement again.
+                        if let Some(v) = crate::parametric::text_commit(ui, id("dt"), &dm.text, Some(label.id)) {
                             set = Some(("textOverride".into(), json!(v)));
                         }
                         ui.end_row();
