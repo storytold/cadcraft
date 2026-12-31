@@ -153,6 +153,10 @@ fn unreadable_coordinates_keep_the_line_and_raise_one_note() {
     let groups = "0 SECTION\n2 ENTITIES\n0 LINE\n10 9,5\n20 bad\n11 3\n21 4\n0 ENDSEC\n0 EOF";
     let d = cadcraft_io::read_dxf(&dxf(groups)).unwrap();
     let EntityKind::Line(line) = &d.model.iter().next().unwrap().kind else { panic!("missing line") };
-    assert!(matches!(d.read_notes.as_slice(), [note] if note.contains("2") && note.contains("group 10")), "{line:?}: {:?}", d.read_notes);
+    assert_eq!(
+        d.read_notes,
+        ["The DXF file had 2 unreadable numbers, starting at group 10 (tag 4). Some values may have been read as zero."],
+        "{line:?}"
+    );
     assert!(d.skipped_records.is_empty());
 }
