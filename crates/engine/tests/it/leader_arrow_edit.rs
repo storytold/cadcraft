@@ -206,3 +206,42 @@ fn dimoverride_refuses_annotative() {
     assert_eq!(size(&s, &h), wanted);
     assert!(!leader(&s, &h).overrides.keys().any(|k| k.eq_ignore_ascii_case("annotative")), "{:?}", leader(&s, &h).overrides);
 }
+
+/// `dimstyle.override` is for dimensions: a leader among its targets keeps its overrides, cleared
+/// or not, while DIMOVERRIDE and its clear take it.
+#[test]
+fn dimstyle_override_leaves_a_leader_that_dimoverride_takes() {
+    let (mut s, h) = with_leader();
+    s.execute("dimlinear", &json!({ "p1": [0, 20], "p2": [10, 20], "at": [5, 23] })).unwrap();
+    let dim = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle.hex();
+    let both = json!([h, dim]);
+    let kept = size(&s, &h) * 2.0;
+    s.execute("dimoverride", &json!({ "handles": [h], "DIMASZ": kept })).unwrap();
+    let before = leader(&s, &h);
+
+    let r = s.execute("dimstyle.override", &json!({ "handles": both, "clear": true })).unwrap();
+    assert_eq!(r["changed"], 1, "only the dimension: {r}");
+    assert_eq!(leader(&s, &h), before);
+    let r = s.execute("dimstyle.override", &json!({ "handles": both, "DIMASZ": kept * 2.0 })).unwrap();
+    assert_eq!(r["changed"], 1, "only the dimension: {r}");
+    assert_eq!(leader(&s, &h), before);
+
+    let r = s.execute("dimoverride.clear", &json!({ "handles": both })).unwrap();
+    assert_eq!(r["changed"], 2, "{r}");
+    assert!(leader(&s, &h).overrides.is_empty());
+}
+
+/// At the DIMOVERRIDE prompt a value that is refused is named, beside what was changed.
+#[test]
+fn dimoverride_prompt_names_a_refused_value() {
+    let (mut s, h) = with_leader();
+    let styled = size(&s, &h);
+    let gap = (styled * 3.0).to_string();
+    for t in ["DIMOVERRIDE", "DIMASZ", "-1", "DIMGAP", gap.as_str(), "", "ALL", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none());
+    assert!(s.log.iter().any(|l| l.contains("1 object(s) changed")), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.contains("DIMASZ")), "{:?}", s.log);
+    assert_eq!(size(&s, &h), styled, "the refused size is not taken");
+}

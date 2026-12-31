@@ -31,7 +31,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn run_clear(s: &mut Session, p: &Value) -> Result<Value> {
     let hs: Vec<String> = targets(s, p)?.iter().map(|h| h.hex()).collect();
-    super::props::dim_override(s, &json!({ "handles": hs, "clear": true }))
+    super::props::dim_and_leader_override(s, &json!({ "handles": hs, "clear": true }))
 }
 
 fn is_dim(s: &Session, h: Handle) -> bool {

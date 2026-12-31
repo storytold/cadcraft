@@ -102,7 +102,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimstyle.delete", "Delete Dimension Style", run_dimstyle_delete).params("{name} (not Standard, the current style or one in use)"),
         CommandSpec::new("dimstyle.current", "Set Current Dimension Style", run_dimstyle_current).params("{name}"),
         CommandSpec::new("dimstyle.override", "Dimension Style Override", dim_override)
-            .params("{handles?, <style fields or DIM* variables: values>, clear?: bool} (per-dimension and per-leader overrides, as `dimoverride`)"),
+            .params("{handles?, <style fields or DIM* variables: values>, clear?: bool} (per-dimension overrides; `dimoverride` also takes leaders)"),
         CommandSpec::new("tablestyle", "Table Style...", run_tablestyle)
             .menu(&["Format", "Table Style..."])
             .alias(&["ts"])
@@ -1091,18 +1091,28 @@ fn dim_overrides(p: &Value) -> Result<serde_json::Map<String, Value>> {
     Ok(o)
 }
 
-/// Per-dimension and per-leader style overrides (DIMOVERRIDE): merge fields, or `clear` them. One on a
-/// locked layer, or outside the working set of a reference edited in place, is left as it is and
-/// counted in `locked`.
+/// Per-dimension style overrides (`dimstyle.override`): merge fields, or `clear` them. A dimension
+/// on a locked layer, or outside the working set of a reference edited in place, is left as it is
+/// and counted in `locked`. Leaders among the targets are passed over and not counted.
 pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
+    override_styles(s, p, false)
+}
+
+/// [`dim_override`] for DIMOVERRIDE and its clear, which take leaders too: they have a dimension
+/// style and overrides of their own.
+pub(super) fn dim_and_leader_override(s: &mut Session, p: &Value) -> Result<Value> {
+    override_styles(s, p, true)
+}
+
+fn override_styles(s: &mut Session, p: &Value, leaders: bool) -> Result<Value> {
     let all = targets(s, p)?;
     // A handle that names no object is an error here, as it was when every target was written to
-    // (`split_dimensions_and_leaders` passes over what is neither, and would pass over this too).
+    // (the split passes over what is no dimension, or leader, and would pass over this too).
     let d = s.doc()?;
     if let Some(h) = all.iter().copied().find(|h| d.entity(*h).is_none()) {
         return Err(cadcraft_doc::DocError::NoEntity(h).into());
     }
-    let (hs, left_out) = LeftOut::split_dimensions_and_leaders(s, all)?;
+    let (hs, left_out) = if leaders { LeftOut::split_dimensions_and_leaders(s, all)? } else { LeftOut::split_dimensions(s, all)? };
     let clear = bool_or(p, "clear", false);
     let mut fields: serde_json::Map<String, Value> = p
         .as_object()

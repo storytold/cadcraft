@@ -36,7 +36,7 @@ pub(super) fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
 /// text of the dimensions.
 pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("text").is_none() {
-        return crate::cmd::props::dim_override(s, p);
+        return crate::cmd::props::dim_and_leader_override(s, p);
     }
     // The dimensions it may not change are left out here, for the text and the variables alike.
     let all = targets(s, p)?;
@@ -56,12 +56,12 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
         // too, and refuse a handle that names no object, as they did.
         left_out = LeftOut::split_dimensions_and_leaders(s, all.clone())?.1;
         rest.insert("handles".into(), json!(all.iter().map(|h| h.hex()).collect::<Vec<_>>()));
-        let r = crate::cmd::props::dim_override(s, &Value::Object(rest))?;
+        let r = crate::cmd::props::dim_and_leader_override(s, &Value::Object(rest))?;
         overridden = r["changed"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
         ignored = r.get("ignored").cloned().unwrap_or(Value::Null);
     }
     // The dimensions that took the text: an object among the targets that is no dimension is
-    // left as it is and not counted, as for the variables (`dim_override`). With none to change
+    // left as it is and not counted, as for the variables (`dim_and_leader_override`). With none to change
     // the drawing is not touched, so no undo step is made.
     let mut changed = 0;
     if !hs.is_empty() {
@@ -550,8 +550,13 @@ impl OverrideM {
         if self.clear {
             p.insert("clear".into(), json!(true));
         }
-        let r = crate::cmd::props::dim_override(s, &Value::Object(p))?;
+        let r = crate::cmd::props::dim_and_leader_override(s, &Value::Object(p))?;
         s.echo(format!("{} object(s) changed.", r.get("changed").and_then(Value::as_u64).unwrap_or(0)));
+        // A variable it refused (an unusable value) is named, not left to look as taken.
+        let ignored: Vec<&str> = r.get("ignored").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        if !ignored.is_empty() {
+            s.echo(format!("Not taken: {}.", ignored.join(", ")));
+        }
         if let Some(m) = r.get("message").and_then(Value::as_str) {
             s.echo(m.to_string());
         }
