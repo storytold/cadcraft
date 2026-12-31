@@ -24,6 +24,7 @@ mod hover_details;
 mod list;
 mod pick;
 mod press;
+mod scroll;
 mod viewport;
 mod widgets;
 
@@ -43,6 +44,7 @@ use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebui
 #[cfg(test)]
 use list::{preview_options, prims_of};
 use pick::{array_at, edit_text_at, hatch_at, image_at, wheel_zoom_points};
+pub(crate) use scroll::note_scroll;
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -184,9 +186,8 @@ pub struct CanvasState {
     /// drawn (object snaps, tracking and ortho move the rubber band, not the crosshair).
     pub grid: Option<Vec2>,
     pan_last: Option<Pos2>,
-    /// True when the latest scroll came from a trackpad (or other precise-scrolling device):
-    /// scrolling then pans and pinch zooms. A notched mouse wheel clears it so the wheel zooms.
-    scroll_pans: bool,
+    /// What this frame's scroll does, and what it takes over from the frames before.
+    scroll: scroll::Scroll,
     /// Hot grips (object, grip index): the ones Shift+clicked while idle, then the ones the
     /// running GRIP edit works on (the engine's grip modes take them from there).
     pub hot_grips: Vec<(Handle, usize)>,
@@ -403,7 +404,6 @@ pub struct SnapCycle {
 #[derive(Clone, Copy)]
 struct PointerInput {
     hover_pos: Option<Pos2>,
-    scroll: egui::Vec2,
     mods: egui::Modifiers,
     middle_down: bool,
     pressed_primary: bool,
@@ -430,13 +430,6 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     }
     app.session.ctrl_down = p.mods.ctrl;
     app.session.shift_down = p.mods.shift;
-    ui.input(|i| {
-        for event in &i.raw.events {
-            if let egui::Event::MouseWheel { unit, .. } = event {
-                app.canvas.scroll_pans = cfg!(target_os = "macos") && *unit == egui::MouseWheelUnit::Point;
-            }
-        }
-    });
     handle_scroll_zoom(app, ui, nav, inside);
     handle_button_navigation(app, nav, inside);
     // Shift+left over the drawing area is a zoom modifier, with or without a command running: a
@@ -500,36 +493,35 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
 
 fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>, inside: bool) {
     let p = nav.pointer;
+    let opts = ui.ctx().options(|o| o.input_options);
+    let (pan, scrolled) = app.canvas.scroll.take();
+    let mut panned = Vec2::default();
     if inside
-        && app.canvas.scroll_pans
-        && p.scroll != egui::Vec2::ZERO
+        && pan != egui::Vec2::ZERO
         && let Ok(st) = app.session.state_mut()
     {
+        panned = nav.xf.screen_delta_to_world(pan);
         let view = st.view();
-        st.set_view_quiet(cadcraft_engine::View {
-            center: view.center - nav.xf.screen_delta_to_world(p.scroll),
-            height: view.height,
-            twist: view.twist,
-        });
+        st.set_view_quiet(cadcraft_engine::View { center: view.center - panned, height: view.height, twist: view.twist });
     }
-    let opts = ui.ctx().options(|o| o.input_options);
-    let wheel = ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, nav.rect.height()));
+    // The point under the pointer once the view has panned: a zoom in the same frame holds it there.
+    let under = p.hover_pos.map(|at| nav.xf.to_world(at) - panned);
+    let wheel = wheel_zoom_points(&scrolled, &opts, nav.rect.height());
     if inside
-        && !app.canvas.scroll_pans
         && wheel != 0.0
-        && let Some(at) = p.hover_pos
+        && let Some(about) = under
     {
         let factor = app.session.wheel_zoom_factor(f64::from(wheel));
-        let about = nav.xf.to_world(at);
         let _ = app.session.zoom_about(factor, about);
         app.canvas.zoomed_at = Some(ui.input(|i| i.time));
     }
+    // A pinch, or a ⌘ or Ctrl scroll: egui decides how long the key holds after it is let go.
     let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
     if inside
         && (pinch - 1.0).abs() > 1e-4
-        && let Some(at) = p.hover_pos
+        && let Some(about) = under
     {
-        let _ = app.session.zoom_about(f64::from(pinch), nav.xf.to_world(at));
+        let _ = app.session.zoom_about(f64::from(pinch), about);
         app.canvas.zoomed_at = Some(ui.input(|i| i.time));
     }
 }
@@ -1398,7 +1390,6 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // ---------- input ----------
     let pointer = ui.input(|i| PointerInput {
         hover_pos: i.pointer.hover_pos(),
-        scroll: i.smooth_scroll_delta,
         mods: i.modifiers,
         middle_down: i.pointer.middle_down(),
         pressed_primary: i.pointer.primary_clicked(),
