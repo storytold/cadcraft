@@ -2,6 +2,9 @@
 
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services, icons, theme};
+use craft::ui::runtime::env::Env;
+use craft::ui::style::rgba_color;
+use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, PointerButton, Response, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -18,10 +21,16 @@ struct ButtonState {
     disabled: bool,
     clicks: usize,
     response: Option<Response>,
+    selected_fill: egui::Color32,
+    focus_stroke: egui::Stroke,
 }
 
 fn button_frame(ctx: &egui::Context, state: &mut ButtonState, events: Vec<Event>) -> egui::FullOutput {
     let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+        let env = Env::of(ui);
+        let tokens = env.tokens.tokens();
+        state.selected_fill = rgba_color(tokens.color.accent.soft);
+        state.focus_stroke = egui::Stroke::new(tokens.stroke.focus, rgba_color(tokens.color.line.focus));
         let response = ui.add_enabled_ui(!state.disabled, |ui| icons::button(ui, icons::Icon::Line, 40.0, "Draw line", state.selected)).inner;
         state.clicks += usize::from(response.clicked());
         state.response = Some(response);
@@ -48,12 +57,11 @@ fn drafting_button_preserves_multicolor_selection_and_accessibility() {
     let center = state.response.as_ref().unwrap().rect.center();
     let out = button_frame(&ctx, &mut state, vec![Event::PointerMoved(center), pointer(center, true)]);
     let t = theme::Tokens::get();
-    assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == t.tab_active)));
+    assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect.contains(center) && r.fill == state.selected_fill)));
     assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == t.icon_accent)));
     assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill == t.icon_point)));
     let update = out.platform_output.accesskit_update.unwrap();
-    let node = &update.nodes.iter().find(|(_, n)| n.label() == Some("Draw line")).unwrap().1;
-    assert_eq!(node.role(), egui::accesskit::Role::Button);
+    let node = &update.nodes.iter().find(|(_, n)| n.role() == Role::Button && n.label() == Some("Draw line")).unwrap().1;
     assert_eq!(node.toggled(), Some(egui::accesskit::Toggled::True));
     button_frame(&ctx, &mut state, vec![pointer(center, false)]);
     assert_eq!(state.clicks, 1);
@@ -70,10 +78,12 @@ fn drafting_button_keyboard_disabled_state_and_click_cancellation() {
         button_frame(&ctx, &mut state, vec![]);
         button_frame(&ctx, &mut state, vec![]);
         let response = state.response.clone().unwrap();
-        ctx.memory_mut(|m| m.request_focus(response.id));
+        // Craft exposes the focus ring for keyboard traversal.
+        button_frame(&ctx, &mut state, vec![key(Key::Tab, true), key(Key::Tab, false)]);
         let out = button_frame(&ctx, &mut state, vec![]);
+        assert!(state.response.as_ref().unwrap().has_focus());
         assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
-            if r.rect == response.rect.shrink(2.0) && r.stroke.color == theme::Tokens::get().accent)));
+            if r.rect == response.rect && r.stroke == state.focus_stroke)));
         button_frame(&ctx, &mut state, vec![key(key_code, true)]);
         button_frame(&ctx, &mut state, vec![key(key_code, false)]);
         assert_eq!(state.clicks, 1);
@@ -101,14 +111,14 @@ fn drafting_palette_pointer_and_keyboard_start_the_same_commands() {
         app(),
     );
     h.run_steps(5);
-    h.get_by_label("Line").click();
+    h.get_by_role_and_label(Role::Button, "Line").click();
     h.run_steps(3);
     assert_eq!(h.state().session.running.as_ref().unwrap().id, "line");
     h.state_mut().session.cancel();
     for key in [Key::Enter, Key::Space] {
-        h.get_by_label("Circle").focus();
+        h.get_by_role_and_label(Role::Button, "Circle").focus();
         h.run_steps(2);
-        assert!(h.get_by_label("Circle").is_focused());
+        assert!(h.get_by_role_and_label(Role::Button, "Circle").is_focused());
         h.key_press(key);
         h.run_steps(3);
         assert_eq!(h.state().session.running.as_ref().unwrap().id, "circle");
@@ -120,13 +130,19 @@ fn drafting_palette_pointer_and_keyboard_start_the_same_commands() {
 fn right_palettes_collapse_arrow_hides_menu() {
     // Install the production font chain before the first pass; the fixture draws the palette
     // directly and would otherwise fall back to egui's fonts instead of the app's chain.
-    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_context_setup(|ctx| theme::install_fonts(ctx, "en")).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
-            cadcraft_ui_egui::palettes::right_palettes(app, ui);
-        },
-        app(),
-    );
+    let mut h = Harness::builder()
+        .with_size(vec2(1600.0, 1000.0))
+        .with_context_setup(|ctx| {
+            cadcraft_ui_egui::framework::install_headless(ctx);
+            theme::install_fonts(ctx, "en");
+        })
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                cadcraft_ui_egui::palettes::right_palettes(app, ui);
+            },
+            app(),
+        );
     h.run_steps(5);
     assert!(h.state().ui.show_palettes);
 
@@ -138,13 +154,19 @@ fn right_palettes_collapse_arrow_hides_menu() {
 
 #[test]
 fn toolsets_collapse_arrow_hides_menu() {
-    let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
-            cadcraft_ui_egui::palettes::toolsets(app, ui);
-        },
-        app(),
-    );
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            cadcraft_ui_egui::framework::install_headless(ctx);
+            theme::install_fonts(ctx, "en");
+        })
+        .with_size(vec2(1600.0, 1000.0))
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                cadcraft_ui_egui::palettes::toolsets(app, ui);
+            },
+            app(),
+        );
     h.run_steps(5);
     assert!(h.state().ui.show_toolsets);
 
@@ -176,24 +198,29 @@ fn shared_controls_visuals() {
             h.run_steps(6);
             h.render().unwrap().save(directory.join(format!("cadcraft-{name}-dark-{scale}x.png"))).unwrap();
         }
-        let mut controls = Harness::builder().with_size(vec2(340.0, 150.0)).with_pixels_per_point(scale).wgpu().build_ui_state(
-            |ui, rects: &mut Vec<egui::Rect>| {
-                theme::apply(ui.ctx(), egui::Theme::Dark, false);
-                rects.clear();
-                for enabled in [true, false] {
-                    ui.add_enabled_ui(enabled, |ui| {
-                        ui.horizontal(|ui| {
-                            for selected in [false, true] {
-                                for icon in [icons::Icon::Line, icons::Icon::Circle, icons::Icon::Move] {
-                                    rects.push(icons::button(ui, icon, 40.0, "Drafting control", selected).rect);
+        let mut controls = Harness::builder()
+            .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+            .with_size(vec2(340.0, 150.0))
+            .with_pixels_per_point(scale)
+            .wgpu()
+            .build_ui_state(
+                |ui, rects: &mut Vec<egui::Rect>| {
+                    theme::apply(ui.ctx(), egui::Theme::Dark, false);
+                    rects.clear();
+                    for enabled in [true, false] {
+                        ui.add_enabled_ui(enabled, |ui| {
+                            ui.horizontal(|ui| {
+                                for selected in [false, true] {
+                                    for icon in [icons::Icon::Line, icons::Icon::Circle, icons::Icon::Move] {
+                                        rects.push(icons::button(ui, icon, 40.0, "Drafting control", selected).rect);
+                                    }
                                 }
-                            }
+                            });
                         });
-                    });
-                }
-            },
-            Vec::new(),
-        );
+                    }
+                },
+                Vec::new(),
+            );
         controls.run_steps(4);
         controls.render().unwrap().save(directory.join(format!("cadcraft-controls-dark-{scale}x.png"))).unwrap();
         for (name, index, pressed) in [("hover", 0, false), ("selected-hover", 3, false), ("disabled-hover", 6, false), ("pressed", 0, true)] {

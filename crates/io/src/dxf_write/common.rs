@@ -147,6 +147,7 @@ pub(super) fn annotative_xdata(w: &mut W) {
 /// of them can be written.
 pub(super) fn dstyle_xdata(w: &mut W, overrides: &serde_json::Map<String, serde_json::Value>, cx: &Ctx) {
     let mut ov = W {
+        dwg_text: None,
         t: Vec::new(),
         next: 0,
         used: std::collections::HashSet::new(),
@@ -565,6 +566,42 @@ fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_
     same.then_some(original.height * scale)
 }
 
+/// Resolve only an emitted record's DWG anchor; do not mutate the drawing or DXF's optional
+/// point. Aligned/Fit need an authored endpoint: inventing one changes subsequent value edits.
+/// An error names `handle`, the object to correct: for an attribute, its block reference.
+fn dwg_alignment_point(t: &Text, handle: cadcraft_doc::Handle) -> crate::Result<Option<Vec3>> {
+    if t.align_pt.is_some() || (t.halign == HAlign::Left && t.valign == VAlign::Baseline) {
+        return Ok(t.align_pt);
+    }
+    if matches!(t.halign, HAlign::Aligned | HAlign::Fit) {
+        return Err(crate::IoError::Format(format!("DWG export: {:?} text requires a second alignment point (handle {})", t.halign, handle.hex())));
+    }
+    if !t.insert.x.is_finite() || !t.insert.y.is_finite() || !t.insert.z.is_finite() {
+        return Err(crate::IoError::Format(format!("DWG export: implicit text alignment point must be finite (handle {})", handle.hex())));
+    }
+    Ok(Some(t.insert))
+}
+
+/// `t` as this output writes it: for a DWG, with its implicit anchor made explicit before anything
+/// is measured from it, so that its baseline start, and whether it is as it was read, are judged
+/// by the point the DWG holds. `None` once a DWG can't hold a text: the first error is kept in
+/// [`W::dwg_text`] and nothing more is written of any text.
+fn anchored<'t>(w: &mut W, t: &'t Text, handle: cadcraft_doc::Handle) -> Option<std::borrow::Cow<'t, Text>> {
+    use std::borrow::Cow;
+    let Some(result) = w.dwg_text.as_deref_mut() else { return Some(Cow::Borrowed(t)) };
+    if result.is_err() {
+        return None;
+    }
+    match dwg_alignment_point(t, handle) {
+        Ok(align_pt) if t.align_pt.is_none() && align_pt.is_some() => Some(Cow::Owned(Text { align_pt, ..t.clone() })),
+        Ok(_) => Some(Cow::Borrowed(t)),
+        Err(error) => {
+            *result = Err(error);
+            None
+        }
+    }
+}
+
 /// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.
 pub(super) fn text_tags(
     w: &mut W,
@@ -575,6 +612,8 @@ pub(super) fn text_tags(
     source: (cadcraft_doc::Handle, usize),
     layout_orientation: bool,
 ) {
+    let Some(t) = anchored(w, t, source.0) else { return };
+    let t = t.as_ref();
     // Standalone TEXT the layout orientation turns is drawn unrotated, so its
     // computed baseline follows that rotation; attributes and definitions keep
     // their stored rotation, as the renderer draws them. Group 50 below still

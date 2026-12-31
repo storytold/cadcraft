@@ -199,6 +199,9 @@ impl Session {
         }
         if prompt.accept.point {
             self.note_tilted_ucs();
+            // `x,y` names no Z. A relative point has the last point's and `*x,y` is on the world's
+            // plane, also when that Z is 0.
+            let has_z = tt.trim_start().starts_with(['@', '*']) || tt.split(',').count() == 3;
             // A displacement is typed as the vector, not as a place the UCS origin is added to.
             if prompt.displacement
                 && self.point_mods.is_empty()
@@ -206,18 +209,25 @@ impl Session {
             {
                 let at = self.parse_typed_point3(tt, self.last_point3());
                 self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
-                self.point_z = at.map_or(PointHeight::default(), |p| typed_z(tt, p.z, self.last_height()));
+                self.point_z = at.filter(|p| has_z || p.z != 0.0).map(|p| typed_z(tt, p.z, self.last_height()));
                 let r = self.input(Input::Point(v));
-                self.point_z = PointHeight::default();
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
-            if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
+            let mut last = self.last_point3();
+            // An offset to the second point of `getdist` is level with the first, which isn't LASTPOINT.
+            // `@` alone is no offset: it is LASTPOINT itself, with its own Z.
+            let offset = tt.chars().any(|c| !matches!(c, '@' | '*') && !c.is_whitespace());
+            if let Some(z) = self.lisp_dist_z().filter(|_| offset) {
+                last.z = z;
+            }
+            if let Some(p) = self.parse_typed_point3(tt, last) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                self.point_z = typed_z(tt, p.z, self.last_height());
+                self.point_z = (has_z || p.z != 0.0).then(|| typed_z(tt, p.z, self.last_height()));
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
-                self.point_z = PointHeight::default();
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
@@ -261,21 +271,17 @@ impl Session {
         }
     }
 
-    /// Feed a UCS point from a LISP list. `as_point` fills in zero for 2D lists, so the caller
-    /// checks arity on the original list. A 2D list keeps the converted numeric Z of its UCS plane
-    /// but names no height (`point_height` is `None`).
+    /// Give the running command a point from LISP. It is in the current UCS, as typed coordinates
+    /// are, and keeps its Z, as a typed `x,y,z` does. `as_point` fills in zero for a list of two
+    /// numbers, so the caller says whether the list had a third (`has_z`): without it the point is
+    /// on the UCS plane but names no height ([`Session::point_height`] is `None`).
     pub(crate) fn input_lisp_point(&mut self, [x, y, z]: [f64; 3], has_z: bool) -> Result<()> {
         let ucs = self.input_ucs();
-        let xy = ucs.to_wcs(Vec2::new(x, y));
-        let z = ucs.to_wcs3(Vec3::new(x, y, z)).z;
-        // A list of two numbers keeps the converted numeric Z (the UCS plane it lies on) for the
-        // commands that read it, but names no height of its own: `given` is false then.
-        let height =
-            PointHeight { entered: EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given: has_z && z.is_finite() }, snap_fallback: false };
-        let previous = std::mem::replace(&mut self.point_z, height);
-        let result = self.input(Input::Point(xy));
-        self.point_z = previous;
-        result
+        let z = Some(ucs.to_wcs3(Vec3::new(x, y, z)).z).filter(|z| z.is_finite());
+        self.point_z = z.map(|z| PointHeight { entered: EnteredZ { z, given: has_z }, snap_fallback: false });
+        let r = self.input(Input::Point(ucs.to_wcs(Vec2::new(x, y))));
+        self.point_z = None;
+        r
     }
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty

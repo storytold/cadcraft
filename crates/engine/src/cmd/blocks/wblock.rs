@@ -1,8 +1,9 @@
 //! WBLOCK (its JSON form) and -WBLOCK at the command line: objects, a block or the whole drawing
 //! written to a drawing file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use cadcraft_doc::foreign::ForeignKey;
 use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
@@ -101,9 +102,11 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     // and the block's base point for a block.
     let d = match what {
         Source::Whole => {
-            // The written drawing is a drawing of its own.
+            // The written drawing is a drawing of its own, and opens on Model: from a layout too,
+            // and whatever $TILEMODE the drawing was read with.
             let mut d = src.clone();
             d.detach_floor();
+            d.header.set_i64("TILEMODE", 1);
             d.blocks.remove(crate::blockedit::OUTSIDE);
             d
         }
@@ -150,7 +153,7 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     // The written drawing's own version: the writer is given no other.
     let version = own_version(&d, path);
     let lost = lost_writing(&d, path, version);
-    let notes = if drops_unknown(path) { dwg_notes(&d) } else { Vec::new() };
+    let notes = if drops_unknown(path) { dwg_notes(&d, version) } else { Vec::new() };
     Ok((d.model.len(), bytes.len(), lost, version, notes))
 }
 
@@ -171,6 +174,8 @@ fn echo_not_saved(s: &mut Session, path: &str, version: Version, lost: &BTreeMap
 fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
+    // Its objects are all in model space: it opens there, whatever tab the drawing was saved on.
+    d.header.set_i64("TILEMODE", 1);
     d.layers = src.layers.clone();
     d.linetypes = src.linetypes.clone();
     d.text_styles = src.text_styles.clone();
@@ -218,13 +223,33 @@ fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     links.extend(copies);
     // A layer or another record saving writes itself is still named by its handle in the source: it
     // gives it the new one. A handle of anything else becomes 0: here it can be another object's.
-    let foreign = d.foreign.clone();
-    let record = |links: &BTreeMap<Handle, Handle>, h: Handle| foreign.targets.contains_key(&h) && !links.contains_key(&h);
+    let records = records(&d, &in_blocks);
+    let record = |links: &BTreeMap<Handle, Handle>, h: Handle| records.contains(&h) && !links.contains_key(&h);
     crate::cmd::xdata_links::follow(&mut d.model, &links, |h| record(&links, h));
     links.extend(in_blocks);
     let blocks: Vec<String> = d.blocks.keys().cloned().collect();
     crate::cmd::xdata_links::follow_in_blocks(&mut d, &blocks, &links, |h| record(&links, h));
     d
+}
+
+/// The handles in the source of the records that the written drawing `d` can still have: saving gives
+/// each its new one, or clears it when it is a layer's or another table record's and that was purged.
+/// A group, a style or a layout that `d` is without, and an attribute of a reference not `in_blocks`,
+/// are not among them: saving would keep their handles as read.
+fn records(d: &Drawing, in_blocks: &BTreeMap<Handle, Handle>) -> BTreeSet<Handle> {
+    let mut here: HashSet<ForeignKey> = HashSet::from([("NOD/ACAD_LAYOUT".into(), "MODEL".into())]);
+    let mut add = |kind: &str, name: &str| here.insert((kind.into(), name.trim().to_ascii_uppercase()));
+    d.groups.iter().for_each(|g| _ = add("NOD/ACAD_GROUP", &g.name));
+    d.table_styles.iter().for_each(|t| _ = add("NOD/ACAD_TABLESTYLE", &t.name));
+    d.mleader_styles.iter().for_each(|t| _ = add("NOD/ACAD_MLEADERSTYLE", &t.name));
+    d.mline_styles.iter().for_each(|t| _ = add("NOD/ACAD_MLINESTYLE", &t.name));
+    d.layouts.iter().for_each(|l| _ = add("NOD/ACAD_LAYOUT", &l.name));
+    let kept = |key: &ForeignKey| match key.0.as_str() {
+        "ATTRIB" => key.1.split_once('/').and_then(|(h, _)| Handle::parse_hex(h)).is_some_and(|h| in_blocks.contains_key(&h)),
+        "NOD/ACAD_GROUP" | "NOD/ACAD_TABLESTYLE" | "NOD/ACAD_MLEADERSTYLE" | "NOD/ACAD_MLINESTYLE" | "NOD/ACAD_LAYOUT" => here.contains(key),
+        _ => true,
+    };
+    d.foreign.targets.iter().filter(|(_, key)| kept(key)).map(|(h, _)| *h).collect()
 }
 
 /// Give `ents` new handles of `d`, their links to each other following ([`relink`]). Returns the
