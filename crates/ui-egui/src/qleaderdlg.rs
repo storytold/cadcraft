@@ -6,11 +6,22 @@
 //! answers Enter alone. The draft belongs to the drawing and command that opened the dialog.
 
 use cadcraft_engine::{Input, QLeaderAnnotation, QLeaderAttach, QLeaderReuse, QLeaderSettings};
-use egui::{RichText, vec2};
+use craft::behavior::ColumnWidth;
+use craft::theme::ControlSize;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::{ActiveLook, Button, ToggleButton};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{Bind, Entry, Gap, MemoProps, MemoView, Outbox, Props, Show, ShowContainer, Sizing};
+use craft::ui::contract::{LabelKind, SideLabel};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::Text;
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row, Stack};
+use craft::ui::style::TypeRole;
+use craft::ui::text::NumberField;
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// The dialog's draft while it is open.
 #[derive(Clone, Debug)]
@@ -24,6 +35,10 @@ pub struct QLeaderDlgState {
     /// When this owner's dialog appeared ([`egui::InputState::time`]): it takes no answer before
     /// it has been drawn, as the attribute entry dialog.
     pub shown_at: f64,
+    /// The size HostStyle will report when the dialog next measures its body.
+    last_body: Option<egui::Vec2>,
+    /// Incremented after an arrowhead pick so Craft's click-armed wheel state on the old id is disarmed.
+    arrowhead_epoch: u64,
 }
 
 const TABS: [&str; 3] = ["Annotation", "Leader Line & Arrow", "Attachment"];
@@ -44,7 +59,15 @@ pub fn sync(app: &mut CadApp, now: f64) -> bool {
         // Nothing queued for a dialog this one replaces (a click or key in the app's synthetic
         // input) is this one's.
         app.synthetic.clear();
-        app.qleader_dlg = Some(QLeaderDlgState { draft: app.session.last_used.qleader.clone(), tab: 0, owner: who, error: None, shown_at: now });
+        app.qleader_dlg = Some(QLeaderDlgState {
+            draft: app.session.last_used.qleader.clone(),
+            tab: 0,
+            owner: who,
+            error: None,
+            shown_at: now,
+            last_body: None,
+            arrowhead_epoch: 0,
+        });
     }
     true
 }
@@ -143,55 +166,41 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // leaves Enter to the dialog while it is up).
     // Keys pressed while a shortcut is being recorded are the recorder's.
     let recording = crate::keys::recording(ctx);
-    let enter = !modal && !recording && ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !crate::framework::widget_has_keyboard(ctx);
+    // Opening the arrowhead list gives it the next Enter or Escape, even on the frame it closes.
+    let takes_keys = !modal && !recording && !crate::framework::overlay_open(app, ctx);
+    let enter = takes_keys && ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !crate::framework::widget_has_keyboard(ctx);
+    let escaping = takes_keys && (crate::framework::escape_pressed(ctx) || !craft::ui::runtime::keys::escape_places(ctx).is_empty());
     let blocks: Vec<String> = app
         .session
         .doc()
         .map(|d| d.blocks.values().filter(|b| !b.anonymous && !b.name.starts_with('*')).map(|b| b.name.clone()).collect())
         .unwrap_or_default();
-    let t = Tokens::get();
-    let mut done = Done::No;
+    let language = app.language();
+    let mut answers = Vec::new();
     let Some(st) = app.qleader_dlg.as_mut() else { return };
-    egui::Window::new(crate::tl!("Leader Settings"))
-        .id(egui::Id::unique(("Leader Settings", st.owner.0, st.owner.1)))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (i, label) in TABS.iter().enumerate() {
-                    // The Attachment tab is for multiline text only.
-                    let enabled = i != 2 || st.draft.annotation == QLeaderAnnotation::MText;
-                    ui.add_enabled_ui(enabled, |ui| ui.selectable_value(&mut st.tab, i, crate::i18n::t(label)));
-                }
-            });
-            if st.tab == 2 && st.draft.annotation != QLeaderAnnotation::MText {
-                st.tab = 0;
-            }
-            ui.separator();
-            match st.tab {
-                0 => annotation_tab(ui, &mut st.draft),
-                1 => leader_tab(ui, &mut st.draft, &blocks),
-                _ => attachment_tab(ui, &mut st.draft),
-            }
-            if let Some(e) = &st.error {
-                ui.separator();
-                ui.label(RichText::new(e).color(t.warn));
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                // A button focused by Tab is clicked by Enter, which a modal over the dialog takes.
-                if ui.button(crate::tl!("OK")).clicked() && !modal {
-                    done = Done::Ok;
-                }
-                if ui.button(crate::tl!("Cancel")).clicked() && !modal {
-                    done = Done::Cancel;
-                }
-            });
-        });
-    if !modal && !recording && crate::framework::escape_pressed(ctx) {
-        done = Done::Cancel;
-    } else if enter && matches!(done, Done::No) {
+    let id = egui::Id::unique(("Leader Settings", st.owner.0, st.owner.1));
+    let (mut host, placement) = crate::dialogs::ToolPlacement::mount(ctx, id);
+    let form = SettingsForm {
+        placement,
+        shown: (st.tab, params(&st.draft).to_string(), st.error.clone(), st.last_body, st.arrowhead_epoch),
+        st,
+        language,
+        modal,
+        takes_keys,
+        escaping,
+        blocks: &blocks,
+        answers: Outbox::new(&mut answers),
+    };
+    let _ = MemoView::new(id, form, |form, host| {
+        let dialog = Dialog::new(crate::tl!("Leader Settings")).opened(Bind::given(true)).closable(false);
+        let window = form.placement.show(host, dialog, |ui| show_form(form, ui));
+        if form.takes_keys && window.escaped {
+            form.answers.send(Done::Cancel);
+        }
+    })
+    .show(&mut host);
+    let mut done = answers.pop().unwrap_or(Done::No);
+    if enter && matches!(done, Done::No) {
         done = Done::Ok;
     }
     // No answer before the dialog has been drawn for this command.
@@ -207,32 +216,97 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
-fn annotation_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings) {
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(crate::tl!("Annotation Type")).strong());
-            for (v, label) in [
-                (QLeaderAnnotation::MText, "MText"),
-                (QLeaderAnnotation::Copy, "Copy an Object"),
-                (QLeaderAnnotation::Tolerance, "Tolerance"),
-                (QLeaderAnnotation::Block, "Block Reference"),
-                (QLeaderAnnotation::None, "None"),
-            ] {
-                ui.radio_value(&mut q.annotation, v, crate::i18n::t(label));
+/// Let the framework replay the settled form during drawing repaints. The command input,
+/// page and error are the complete display state. Only real interactions send an answer.
+#[derive(MemoProps)]
+struct SettingsForm<'a> {
+    placement: crate::dialogs::ToolPlacement,
+    shown: (usize, String, Option<String>, Option<egui::Vec2>, u64),
+    #[memo_props(covered_by = "shown", reason = "the page, draft, error, last measured size and arrowhead id epoch cover all form inputs")]
+    st: &'a mut QLeaderDlgState,
+    language: &'static str,
+    modal: bool,
+    takes_keys: bool,
+    escaping: bool,
+    blocks: &'a [String],
+    answers: Outbox<'a, Done>,
+}
+
+fn show_form(form: &mut SettingsForm<'_>, ui: &mut egui::Ui) {
+    let st = &mut *form.st;
+    let mtext = st.draft.annotation == QLeaderAnnotation::MText;
+    if st.tab == 2 && !mtext {
+        st.tab = 0;
+    }
+    Row::new().theme(crate::framework::dialog_controls()).show(ui, |ui, _| {
+        for (i, label) in TABS.into_iter().enumerate() {
+            let tab = ToggleButton::new(crate::i18n::t(label), Bind::given(st.tab == i)).enabled(i != 2 || mtext).sizing(Sizing::Content);
+            // Keep the ordinary tab padding in both modes. Only the light theme has
+            // dark ink on a pale selection in place of the default solid active face.
+            let tab = if crate::theme::active() == egui::Theme::Light { tab.active_look(ActiveLook::Pressed) } else { tab };
+            let tab = tab.show(ui);
+            if tab.clicks > 0 {
+                st.tab = i;
             }
-        });
-        ui.add_space(16.0);
-        ui.vertical(|ui| {
-            ui.label(RichText::new(crate::tl!("MText options")).strong());
-            ui.add_enabled_ui(q.annotation == QLeaderAnnotation::MText, |ui| {
-                ui.checkbox(&mut q.prompt_width, crate::tl!("Prompt for width"));
-                ui.checkbox(&mut q.left_justify, crate::tl!("Always left justify"));
+        }
+    });
+    crate::dialogs::rule(ui);
+    match st.tab {
+        0 => annotation_tab(ui, &mut st.draft),
+        1 => leader_tab(ui, &mut st.draft, &mut st.arrowhead_epoch, form.blocks),
+        _ => attachment_tab(ui, &mut st.draft),
+    }
+    if let Some(e) = &st.error {
+        crate::dialogs::rule(ui);
+        Text::new(e.clone()).tone(Tone::Warn).show(ui);
+    }
+    crate::dialogs::rule(ui);
+    Row::new().show(ui, |ui, _| {
+        // A button focused by Tab is clicked by Enter, which a modal over the dialog takes.
+        if Button::new(crate::tl!("OK")).show(ui).clicked() && !form.modal {
+            form.answers.send(Done::Ok);
+        }
+        if Button::new(crate::tl!("Cancel")).show(ui).clicked() && !form.modal {
+            form.answers.send(Done::Cancel);
+        }
+    });
+    // HostStyle measures from the previous pass. After a change of page, language
+    // or error, replay only once the dialog has measured the new body.
+    let size = ui.min_rect().size();
+    if st.last_body.replace(size) != Some(size) {
+        craft::ui::runtime::frame::request_repaint(ui.ctx());
+    }
+}
+
+fn annotation_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings) {
+    Row::new().theme(crate::framework::dialog_controls()).gap(Gap::CardColumn).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            let title = crate::tl!("Annotation Type");
+            Text::new(title).role(TypeRole::BodyStrong).show(ui);
+            RadioGroup::new(title, Bind::bound(&mut q.annotation)).show(ui, |ui, _| {
+                for (v, label) in [
+                    (QLeaderAnnotation::MText, "MText"),
+                    (QLeaderAnnotation::Copy, "Copy an Object"),
+                    (QLeaderAnnotation::Tolerance, "Tolerance"),
+                    (QLeaderAnnotation::Block, "Block Reference"),
+                    (QLeaderAnnotation::None, "None"),
+                ] {
+                    Radio::new(v).size(ControlSize::Sm).label(crate::i18n::t(label)).show(ui);
+                }
             });
-            ui.add_space(8.0);
-            ui.label(RichText::new(crate::tl!("Annotation Reuse")).strong());
-            ui.radio_value(&mut q.reuse, QLeaderReuse::None, crate::tl!("None"));
-            ui.radio_value(&mut q.reuse, QLeaderReuse::Next, crate::tl!("Reuse Next"));
-            ui.radio_value(&mut q.reuse, QLeaderReuse::Current, crate::tl!("Reuse Current"));
+        });
+        Stack::new().show(ui, |ui, _| {
+            Text::new(crate::tl!("MText options")).role(TypeRole::BodyStrong).show(ui);
+            let mtext = q.annotation == QLeaderAnnotation::MText;
+            Checkbox::new(Bind::bound(&mut q.prompt_width)).size(ControlSize::Sm).label(crate::tl!("Prompt for width")).enabled(mtext).show(ui);
+            Checkbox::new(Bind::bound(&mut q.left_justify)).size(ControlSize::Sm).label(crate::tl!("Always left justify")).enabled(mtext).show(ui);
+            let title = crate::tl!("Annotation Reuse");
+            Text::new(title).role(TypeRole::BodyStrong).show(ui);
+            RadioGroup::new(title, Bind::bound(&mut q.reuse)).show(ui, |ui, _| {
+                Radio::new(QLeaderReuse::None).size(ControlSize::Sm).label(crate::tl!("None")).show(ui);
+                Radio::new(QLeaderReuse::Next).size(ControlSize::Sm).label(crate::tl!("Reuse Next")).show(ui);
+                Radio::new(QLeaderReuse::Current).size(ControlSize::Sm).label(crate::tl!("Reuse Current")).show(ui);
+            });
         });
     });
 }
@@ -248,78 +322,121 @@ fn arrow_label(v: Option<&str>) -> String {
     }
 }
 
-fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, blocks: &[String]) {
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(crate::tl!("Leader Line")).strong());
-            ui.radio_value(&mut q.spline, false, crate::tl!("Straight"));
-            ui.radio_value(&mut q.spline, true, crate::tl!("Spline"));
-            ui.add_space(8.0);
-            ui.label(RichText::new(crate::tl!("Number of Points")).strong());
+fn leader_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings, arrowhead_epoch: &mut u64, blocks: &[String]) {
+    Row::new().theme(crate::framework::dialog_controls()).gap(Gap::CardColumn).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            let title = crate::tl!("Leader Line");
+            Text::new(title).role(TypeRole::BodyStrong).show(ui);
+            RadioGroup::new(title, Bind::bound(&mut q.spline)).show(ui, |ui, _| {
+                Radio::new(false).size(ControlSize::Sm).label(crate::tl!("Straight")).show(ui);
+                Radio::new(true).size(ControlSize::Sm).label(crate::tl!("Spline")).show(ui);
+            });
+            Text::new(crate::tl!("Number of Points")).role(TypeRole::BodyStrong).show(ui);
             let mut no_limit = q.max_points.is_none();
-            if ui.checkbox(&mut no_limit, crate::tl!("No limit")).changed() {
+            if Checkbox::new(Bind::bound(&mut no_limit)).size(ControlSize::Sm).label(crate::tl!("No limit")).show(ui).response.changed() {
                 q.max_points = if no_limit { None } else { Some(3) };
             }
-            ui.add_enabled_ui(!no_limit, |ui| {
-                ui.horizontal(|ui| {
-                    let mut n = q.max_points.unwrap_or(3);
-                    let label = ui.label(crate::tl!("Maximum"));
-                    if ui.add(egui::DragValue::new(&mut n).range(2..=64)).labelled_by(label.id).changed() && !no_limit {
-                        q.max_points = Some(n);
-                    }
-                });
+            Row::new().show(ui, |ui, _| {
+                let label = crate::tl!("Maximum");
+                Text::new(label).enabled(!no_limit).show(ui);
+                let field = NumberField::named(label, Bind::given(q.max_points.unwrap_or(3) as f64))
+                    .enabled(!no_limit)
+                    .range(2.0..=64.0)
+                    .whole_only(true)
+                    .max_decimals(0)
+                    .sizing(Sizing::Content)
+                    .show(ui)
+                    .edit;
+                if let Some(value) = field.events.landed()
+                    && !no_limit
+                {
+                    q.max_points = Some(*value as usize);
+                }
+                if field.submitted {
+                    crate::framework::release_focus_if_focused(ui.ctx(), field.response.id);
+                }
             });
         });
-        ui.add_space(16.0);
-        ui.vertical(|ui| {
-            ui.label(RichText::new(crate::tl!("Arrowhead")).strong());
-            let mut choice = q.arrowhead.clone();
-            egui::ComboBox::from_id_salt("qleader_arrowhead").selected_text(arrow_label(choice.as_deref())).width(200.0).show_ui(ui, |ui| {
-                ui.selectable_value(&mut choice, None, arrow_label(None));
-                for (name, label) in cadcraft_engine::properties::ARROWHEADS {
-                    ui.selectable_value(&mut choice, Some((*name).to_string()), crate::i18n::t(label));
-                }
-                if !blocks.is_empty() {
-                    ui.separator();
-                    for b in blocks {
-                        ui.selectable_value(&mut choice, Some(b.clone()), b.as_str());
+        Stack::new().show(ui, |ui, _| {
+            let title = crate::tl!("Arrowhead");
+            Text::new(title).role(TypeRole::BodyStrong).show(ui);
+            let mut entries = vec![Entry::new(None, arrow_label(None))];
+            entries.extend(
+                cadcraft_engine::properties::ARROWHEADS.iter().map(|(name, label)| Entry::new(Some((*name).to_owned()), crate::i18n::t(label))),
+            );
+            if !blocks.is_empty() {
+                entries.push(Entry::separator());
+                entries.extend(blocks.iter().map(|b| Entry::new(Some(b.clone()), b.clone())));
+            }
+            let shown = arrow_label(q.arrowhead.as_deref());
+            let arrow = crate::framework::select(title, Bind::given(q.arrowhead.clone()), &entries)
+                .id_salt(("qleader_arrowhead", *arrowhead_epoch))
+                .unlisted_label(shown)
+                .show(ui);
+            if let Some(picked) = arrow.events.committed() {
+                q.arrowhead.clone_from(picked);
+                crate::framework::release_focus_if_focused(ui.ctx(), arrow.response.id);
+                *arrowhead_epoch = arrowhead_epoch.wrapping_add(1);
+                craft::ui::runtime::frame::request_repaint(ui.ctx());
+            }
+            Text::new(crate::tl!("Angle Constraints")).role(TypeRole::BodyStrong).show(ui);
+            Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("qleader_angles").show(ui, |ui, _| {
+                for (angle, label) in q.angles.iter_mut().zip(["First segment", "Second segment"]) {
+                    let label = crate::i18n::t(label);
+                    Text::new(label).show(ui);
+                    let deg = (angle.to_degrees() * 1e6).round() / 1e6;
+                    let field = NumberField::named(label, Bind::given(deg))
+                        .unit("°")
+                        .range(0.0..=360.0)
+                        .max_decimals(6)
+                        .step(1.0)
+                        .step_keeps_decimals()
+                        .sizing(Sizing::Content)
+                        .show(ui)
+                        .edit;
+                    if let Some(value) = field.events.landed() {
+                        *angle = value.to_radians();
+                    }
+                    if field.submitted {
+                        crate::framework::release_focus_if_focused(ui.ctx(), field.response.id);
                     }
                 }
             });
-            q.arrowhead = choice;
-            ui.add_space(8.0);
-            ui.label(RichText::new(crate::tl!("Angle Constraints")).strong());
-            egui::Grid::new("qleader_angles").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-                for (i, label) in ["First segment", "Second segment"].into_iter().enumerate() {
-                    let l = ui.label(crate::i18n::t(label));
-                    let mut deg = (q.angles[i].to_degrees() * 1e6).round() / 1e6;
-                    let r = ui.add(egui::DragValue::new(&mut deg).range(0.0..=360.0).suffix("°")).labelled_by(l.id);
-                    if r.changed() {
-                        q.angles[i] = deg.to_radians();
-                    }
-                    ui.end_row();
-                }
-            });
-            ui.label(RichText::new(crate::tl!("0 is any angle")).small());
+            Text::new(crate::tl!("0 is any angle")).role(TypeRole::Caption).show(ui);
         });
     });
 }
 
 fn attachment_tab(ui: &mut egui::Ui, q: &mut QLeaderSettings) {
-    let labels = ["Top of top line", "Middle of top line", "Middle of multi-line text", "Middle of bottom line", "Bottom of bottom line"];
-    egui::Grid::new("qleader_attach").num_columns(3).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
-        ui.label(RichText::new(crate::tl!("Text on left side")).strong());
-        ui.label("");
-        ui.label(RichText::new(crate::tl!("Text on right side")).strong());
-        ui.end_row();
-        for (a, label) in QLeaderAttach::ALL.into_iter().zip(labels) {
-            ui.radio_value(&mut q.attach_left, a, "").on_hover_text(crate::i18n::t(label));
-            ui.label(crate::i18n::t(label));
-            ui.radio_value(&mut q.attach_right, a, "").on_hover_text(crate::i18n::t(label));
-            ui.end_row();
+    let labels =
+        ["Top of top line", "Middle of top line", "Middle of multi-line text", "Middle of bottom line", "Bottom of bottom line"].map(crate::i18n::t);
+    let left = crate::tl!("Text on left side");
+    let right = crate::tl!("Text on right side");
+    // Each side has its own keyboard group. Keep each description in its radio's grid row
+    // so the shared text stays aligned when the font or the control height changes.
+    Row::new().theme(crate::framework::dialog_controls()).gap(Gap::CardColumn).show(ui, |ui, _| {
+        for (title, value, captions) in [(left, &mut q.attach_left, true), (right, &mut q.attach_right, false)] {
+            RadioGroup::new(title, Bind::bound(value)).show(ui, |ui, _| {
+                let columns: &'static [_] = if captions { &[ColumnWidth::Content; 2] } else { &[ColumnWidth::Content] };
+                Grid::new(columns).fit(GridFit::Fixed).show(ui, |ui, grid| {
+                    Text::new(title).role(TypeRole::BodyStrong).show(ui);
+                    if captions {
+                        Text::new("").show(ui);
+                    }
+                    for (i, (a, label)) in QLeaderAttach::ALL.into_iter().zip(labels).enumerate() {
+                        let radio = Radio::new(a).size(ControlSize::Sm).tooltip(label);
+                        grid.labelled(ui, i, label.into(), SideLabel::new().kind(LabelKind::Hidden), radio);
+                        if captions {
+                            Text::new(label).show(ui);
+                        }
+                    }
+                });
+            });
         }
     });
-    ui.checkbox(&mut q.underline, crate::tl!("Underline bottom line"));
+    Row::new().theme(crate::framework::dialog_controls()).show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut q.underline)).size(ControlSize::Sm).label(crate::tl!("Underline bottom line")).show(ui);
+    });
 }
 
 #[cfg(test)]

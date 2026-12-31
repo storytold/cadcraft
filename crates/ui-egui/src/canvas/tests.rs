@@ -1393,7 +1393,6 @@ fn both_clicks_of_a_shift_double_click_in_one_pass_place_the_first_point_and_zoo
         let response = ui.interact(rect, id, Sense::click_and_drag());
         let pointer = PointerInput {
             hover_pos: ui.input(|i| i.pointer.hover_pos()),
-            scroll: egui::Vec2::ZERO,
             mods: ui.input(|i| i.modifiers),
             middle_down: false,
             pressed_primary: ui.input(|i| i.pointer.primary_clicked()),

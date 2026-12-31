@@ -13,11 +13,18 @@
 //! ([`failed_alert`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use cadcraft_engine::cmd::file::{ReadFile, read_file_with};
 use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
+use cadcraft_engine::file_access::{AutomationRoots, confine, current};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Pad, Props, Show, ShowContainer};
+use craft::ui::display::{Progress, Spinner, StatusCard, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::style::{SurfaceKind, TypeRole};
 use egui::{RichText, vec2};
 
 use crate::CadApp;
@@ -54,6 +61,19 @@ struct Job {
     control: ReadControl,
     /// Asked for by an agent only: a failure queues no alert.
     unattended: bool,
+    /// The agent folders in force when the open was asked for. They hold for the read and for what
+    /// the drawing refers to, which later frames load.
+    roots: Option<Arc<AutomationRoots>>,
+}
+
+/// A finished read.
+pub(crate) struct Finished {
+    pub path: PathBuf,
+    pub outcome: Outcome,
+    /// Only an agent waits for it. One path can have two reads, an agent's and the user's.
+    pub unattended: bool,
+    /// The agent folders its open is held to.
+    pub roots: Option<Arc<AutomationRoots>>,
 }
 
 /// The files being read in the background, oldest first.
@@ -101,8 +121,10 @@ impl Opening {
 
     /// [`Self::start`] with the reader `read`.
     pub(crate) fn start_with(&mut self, path: &Path, read: Reader) {
-        // Repeated events can arrive before the first background read completes.
-        if let Some(job) = self.jobs.iter_mut().find(|j| same_path(&j.path, path)) {
+        let roots = current();
+        // Repeated events can arrive before the first background read completes. The user's own open
+        // doesn't join one held to an agent's folders, which leaves out xrefs and images outside them.
+        if let Some(job) = self.jobs.iter_mut().find(|j| (j.roots.is_none() || roots.is_some()) && same_path(&j.path, path)) {
             // The user asking for a file an agent asked for is told when it fails.
             job.unattended &= self.unattended;
             return;
@@ -112,28 +134,25 @@ impl Opening {
         let (tx, rx) = channel();
         let p = path.to_path_buf();
         let reader = control.clone();
+        // The folders are kept per thread, so the worker is given them.
+        let held = roots.clone();
         let spawned = std::thread::Builder::new().name("cadcraft-open".into()).spawn(move || {
             // Nobody listens any more once the open was cancelled: the result is dropped here.
-            let _ = tx.send(read(&p, &reader));
+            let _ = tx.send(confine(held.as_ref(), || read(&p, &reader)));
         });
         if spawned.is_err() {
             // No thread to read on: report it like any other failed open.
             let (tx, rx2) = channel();
             let _ = tx.send(Err(format!("open: {}: could not start a reader thread", path.display())));
-            self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control, unattended: self.unattended });
+            self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control, unattended: self.unattended, roots });
             return;
         }
-        self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx, control, unattended: self.unattended });
+        self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx, control, unattended: self.unattended, roots });
     }
 
     /// Whether any file is still being read.
     pub fn busy(&self) -> bool {
         !self.jobs.is_empty()
-    }
-
-    /// The reads only an agent waits for.
-    pub(crate) fn unattended_paths(&self) -> Vec<PathBuf> {
-        self.jobs.iter().filter(|j| j.unattended).map(|j| j.path.clone()).collect()
     }
 
     /// Drop the alert and what it listed.
@@ -165,17 +184,18 @@ impl Opening {
         self.cancelled = Some((message, Instant::now()));
     }
 
-    /// The finished reads, as (path, result). A reader that died without answering is an error.
-    pub fn poll(&mut self) -> Vec<(PathBuf, Outcome)> {
+    /// The finished reads. A reader that died without answering is an error.
+    pub(crate) fn poll(&mut self) -> Vec<Finished> {
         let mut done = Vec::new();
+        let finished = |j: &Job, outcome| Finished { path: j.path.clone(), outcome, unattended: j.unattended, roots: j.roots.clone() };
         self.jobs.retain(|j| match j.rx.try_recv() {
             Ok(r) => {
-                done.push((j.path.clone(), r));
+                done.push(finished(j, r));
                 false
             }
             Err(TryRecvError::Empty) => true,
             Err(TryRecvError::Disconnected) => {
-                done.push((j.path.clone(), Err(format!("open: {}: the file could not be read", j.path.display()))));
+                done.push(finished(j, Err(format!("open: {}: the file could not be read", j.path.display()))));
                 false
             }
         });
@@ -232,52 +252,38 @@ fn stage_text(stage: ReadStage) -> &'static str {
     }
 }
 
-/// Where the card, or a cancel's notice, stands: in the middle of the window, above the rest.
-fn card_area() -> egui::Area {
-    egui::Area::new(egui::Id::unique("cc_opening")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-}
-
-/// The card's frame.
-fn card_frame() -> egui::Frame {
-    let t = Tokens::get();
-    egui::Frame::NONE.fill(t.panel).stroke(egui::Stroke::new(1.0, t.accent)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(18, 12))
-}
-
-/// The card: a spinner, `label`, the `stage` line with a bar named by it when the stage has a
-/// `fraction`, and a Cancel button. `Some` when Cancel was pressed, with whether it had the
-/// keyboard.
+/// The card stays above the drawing without blocking commands. Cancel gives focus back to the
+/// drawing only when invoked by keyboard. The progress indicator is named by the current stage.
 fn card(ctx: &egui::Context, label: &str, stage: &str, fraction: Option<f32>) -> Option<bool> {
-    let t = Tokens::get();
     let mut pressed = None;
-    card_area().show(ctx, |ui| {
-        card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().color(t.accent));
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(label).color(t.text));
-                    let stage_line = ui.label(egui::RichText::new(stage).color(t.text));
-                    if let Some(f) = fraction {
-                        ui.add(egui::ProgressBar::new(f).desired_width(240.0)).labelled_by(stage_line.id);
+    egui::Area::new(egui::Id::unique("cc_opening")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(
+        ctx,
+        |ui| {
+            Stack::new().pad(Pad::Roomy).surface(SurfaceKind::Dialog).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    Spinner::new().show(ui);
+                    Stack::new().show(ui, |ui, _| {
+                        Text::new(label.to_owned()).show(ui);
+                        Text::new(stage.to_owned()).show(ui);
+                        if let Some(f) = fraction {
+                            Progress::new(f).label(stage.to_owned()).show(ui);
+                        }
+                    });
+                    let cancel = Button::new(crate::tl!("Cancel")).show(ui);
+                    if cancel.clicked() {
+                        pressed = Some(cancel.has_focus() && !cancel.hover.clicked);
                     }
                 });
-                let cancel = ui.button(crate::tl!("Cancel"));
-                pressed = cancel.clicked().then(|| cancel.has_focus());
             });
-        });
-    });
+        },
+    );
     pressed
 }
 
-/// A cancel's notice in the card's place, a polite live region: a screen reader says what became
-/// of the card. It takes no clicks.
+/// A hosted status card announces the result politely and takes no input.
 fn notice(ctx: &egui::Context, message: &str) {
-    let t = Tokens::get();
-    card_area().interactable(false).show(ctx, |ui| {
-        card_frame().show(ui, |ui| {
-            let shown = ui.label(egui::RichText::new(message).color(t.text));
-            ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
-        });
-    });
+    let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("cc_open_cancelled"), egui::UiBuilder::new());
+    StatusCard::new(message.to_owned()).role(TypeRole::Body).show_over(&mut ui, ctx.content_rect(), egui::Align2::CENTER_CENTER);
 }
 
 /// Escape is the alert's while it is the top modal, read before anything is drawn: several of the
@@ -341,6 +347,7 @@ mod tests {
 
     use cadcraft_engine::Session;
     use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
+    use cadcraft_engine::file_access::{AutomationRoots, confine, current};
     use egui::vec2;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -512,6 +519,52 @@ mod tests {
         assert!(app.shows_modal(), "the person chose that file");
     }
 
+    /// The same with the agent held to its folders: the user's read is one of its own then, and the
+    /// agent's doesn't keep its failure quiet.
+    #[test]
+    fn a_failed_open_of_the_users_is_reported_beside_an_agents_held_one() {
+        let dir = temp("held-alert");
+        let roots = AutomationRoots::new(Some(&dir), None).unwrap();
+        let missing = dir.join("missing.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.opening.unattended = true;
+        confine(roots.as_ref(), || app.open_path(&missing));
+        app.opening.unattended = false;
+        app.open_path(&missing);
+        assert_eq!(app.opening.paths().len(), 2, "one read each");
+        // Both are ready for the first look.
+        std::thread::sleep(Duration::from_millis(50));
+        let t = Instant::now();
+        while app.opening.busy() && t.elapsed() < Duration::from_secs(10) {
+            app.finish_opening();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.shows_modal(), "the user is told");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reader runs on a thread of its own with the agent folders its open was asked under, and
+    /// the finished read still carries them; an open asked without any has none.
+    #[test]
+    fn the_reader_is_held_to_the_folders_of_its_open() {
+        let dir = temp("held-reader");
+        let roots = AutomationRoots::new(Some(&dir), None).unwrap();
+        let report: super::Reader = |_, _| Err(if current().is_some() { "held".into() } else { "free".into() });
+        for (roots, want) in [(roots, "held"), (None, "free")] {
+            let mut o = super::Opening::default();
+            confine(roots.as_ref(), || o.start_with(&dir.join("a.dxf"), report));
+            let t = Instant::now();
+            let mut done = Vec::new();
+            while done.is_empty() && t.elapsed() < Duration::from_secs(10) {
+                done = o.poll();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(done[0].outcome.as_ref().err().map(String::as_str), Some(want));
+            assert_eq!(done[0].roots.is_some(), roots.is_some());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A deep path with no spaces wraps inside the alert instead of widening it off the screen.
     #[test]
     fn a_long_path_wraps_inside_the_alert() {
@@ -538,11 +591,10 @@ mod tests {
         let refused = "open: big.dxf: the drawing has more than 50000000 group codes";
         app.open_failed(refused);
         // Drawn in the order the app draws them.
-        let mut h = Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 600.0)).build_ui_state(
             |ui, app: &mut CadApp| {
-                let ctx = ui.ctx().clone();
-                crate::closing::prompt(app, &ctx);
-                super::failed_alert(app, &ctx);
+                crate::closing::prompt(app, ui);
+                super::failed_alert(app, ui.ctx());
             },
             app,
         );
@@ -636,7 +688,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(done.len(), 1);
-        assert!(done[0].1.as_ref().err().is_some_and(|e| e.contains("second read")), "{:?}", done[0].1.as_ref().err());
+        assert!(done[0].outcome.as_ref().err().is_some_and(|e| e.contains("second read")), "{:?}", done[0].outcome.as_ref().err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -655,8 +707,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(done.len(), 1);
-        assert_eq!(done[0].0, a);
-        assert!(done[0].1.as_ref().err().is_some_and(|e| e.contains("stand-in read")));
+        assert_eq!(done[0].path, a);
+        assert!(done[0].outcome.as_ref().err().is_some_and(|e| e.contains("stand-in read")));
         assert_eq!(seen(&a), Some(false));
         assert!(!o.busy());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1034,10 +1086,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The Esc that closes a menu is the menu's, though egui closes the menu before the command
+    /// The Esc that closes a menu is the menu's, though Craft closes the menu before the command
     /// line reads the key: the open keeps going. The next Esc, the app's own, cancels it.
     #[test]
     fn the_escape_that_closes_a_menu_does_not_cancel_the_open() {
+        use craft::ui::runtime::overlay::{OpenFilter, any_open};
         use egui_kittest::kittest::Queryable;
         let dir = temp("esc-menu");
         let a = dir.join("a.dxf");
@@ -1048,10 +1101,10 @@ mod tests {
         h.run_steps(2);
         h.get_by_label(crate::i18n::menu("File")).click();
         h.run_steps(2);
-        assert!(egui::Popup::is_any_open(&h.ctx), "the File menu is open");
+        assert!(any_open(&h.ctx, OpenFilter::Keys), "the File menu is open");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
-        assert!(!egui::Popup::is_any_open(&h.ctx), "the Esc closed the menu");
+        assert!(!any_open(&h.ctx, OpenFilter::Keys), "the Esc closed the menu");
         assert!(h.state().opening.busy(), "the menu's Esc left the open running");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
@@ -1060,12 +1113,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The Esc that leaves a text field is the field's, though egui takes the focus away before the
+    /// The Esc that leaves a text field is the field's, though Craft takes the focus away before the
     /// command line reads the key: the open keeps going, over a drawing and on the Start page. The
     /// next Esc cancels it, with the dialog still up (Find leaves Esc to the drawing).
     #[test]
     fn the_escape_that_leaves_a_text_field_does_not_cancel_the_open() {
-        use egui_kittest::kittest::Queryable;
+        use egui_kittest::kittest::{NodeT, Queryable, by};
         for start_page in [false, true] {
             esc_leaves_a_text_field(start_page);
         }
@@ -1078,7 +1131,10 @@ mod tests {
             app.opening.start_with(&a, slow);
             let mut h = app_harness(app);
             h.run_steps(2);
-            h.get_all_by_role(egui::accesskit::Role::TextInput).next().expect("the Find field").focus();
+            h.get_all(by().role(egui::accesskit::Role::TextInput).label(crate::tl!("Find what:")))
+                .find(|node| !node.accesskit_node().is_hidden())
+                .expect("the Find field")
+                .focus();
             h.run_steps(2);
             assert!(h.ctx.memory(|m| m.focused().is_some()), "the field has the keyboard");
             h.key_press(egui::Key::Escape);
@@ -1099,7 +1155,7 @@ mod tests {
         use egui_kittest::Harness;
         use egui_kittest::kittest::{NodeT, Queryable};
         let stage = "Reading objects 25 %";
-        let mut h = Harness::builder().with_size(egui::vec2(600., 300.)).build_ui(|ui| {
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(600., 300.)).build_ui(|ui| {
             let _ = super::card(ui.ctx(), "Opening a.dxf... 1 s", stage, Some(0.25));
         });
         h.run_steps(2);
@@ -1127,8 +1183,10 @@ mod tests {
         assert!(h.ctx.memory(|m| m.has_focus(crate::framework::drawing_id())), "the drawing has the keyboard");
         let status = h.state().status.clone().unwrap_or_default().0;
         assert!(status.contains("a.dxf"), "{status}");
-        let said = h.get_by_label(&status);
-        assert_eq!(said.accesskit_node().live(), egui::accesskit::Live::Polite, "announced");
+        // The status bar also shows this message. Only the card should announce it.
+        let announcements: Vec<_> =
+            h.get_all_by_label(&status).map(|node| node.accesskit_node().live()).filter(|live| *live != egui::accesskit::Live::Off).collect();
+        assert_eq!(announcements, [egui::accesskit::Live::Polite], "announced once");
         assert_eq!(seen(&a), Some(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1163,7 +1221,7 @@ mod tests {
     #[test]
     fn the_cards_cancel_button_reports_the_press() {
         use egui_kittest::{Harness, kittest::Queryable};
-        let mut h = Harness::builder().with_size(egui::vec2(600., 300.)).build_ui_state(
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(600., 300.)).build_ui_state(
             |ui, pressed: &mut Option<bool>| {
                 if let Some(had_keyboard) = super::card(ui.ctx(), "Opening a.dxf... 1 s", "Reading objects 25 %", Some(0.25)) {
                     *pressed = Some(had_keyboard);

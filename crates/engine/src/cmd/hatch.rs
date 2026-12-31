@@ -1176,6 +1176,21 @@ const MAX_FILL_TEST_WORK: usize = 50_000_000;
 /// to be applied.
 const MAX_TOL_GROWTHS: usize = 4;
 
+/// Retry when a curved boundary cannot be sampled within the point budget. Each arc limits its
+/// own tolerance. The style work limit alone leaves all the boundaries for the usual nesting pass.
+pub(super) fn area_loops(h: &Hatch, mut tol: f64) -> Option<(Vec<(usize, Vec<Vec2>)>, bool)> {
+    if !matches!(h.style, 1 | 2) {
+        return Some((cadcraft_render::hatch_fill_loop_indices(h, tol), true));
+    }
+    for _ in 0..=MAX_TOL_GROWTHS {
+        if let Some(loops) = cadcraft_render::hatch_styled_loops_preserving_arcs(h, tol) {
+            return Some(loops);
+        }
+        tol *= 4.0;
+    }
+    None
+}
+
 /// The area a hatch fills, without the islands its style leaves empty.
 struct FillArea {
     /// The edges of all the loops, curved ones as they are.
@@ -1208,12 +1223,10 @@ impl FillArea {
         // islands could be too many points to apply the island style to: coarser ones are fewer.
         let mut growths = 0;
         let (kept, exact) = loop {
-            let spent = tol > 0.0 && spends_budget(h, tol);
-            if !spent || growths == MAX_TOL_GROWTHS {
-                let (kept, styled) = cadcraft_render::hatch_styled_loops(h, tol);
-                if styled || growths == MAX_TOL_GROWTHS {
-                    break (kept, styled && !spent);
-                }
+            let last = growths == MAX_TOL_GROWTHS || tol == 0.;
+            let (kept, styled, spent) = cadcraft_render::hatch_styled_loops_with_budget(h, tol, last);
+            if (styled && !spent) || last {
+                break (kept, styled && !spent);
             }
             growths += 1;
             tol *= 4.0;
@@ -1457,17 +1470,6 @@ impl FillEdge {
         let within = if dot > 0.0 { both + dot < bulge * cross } else { cross < bulge * (both - dot) };
         chord != (arc_side && within)
     }
-}
-
-/// Whether tessellating the loops of `h` within `tol`, one after the other, spends the point budget
-/// the fill loops share ([`cadcraft_geom::MAX_TESSELLATED_POINTS`]). Duplicates of a loop spend it
-/// here too, though the fill loops tessellate them once: a coarser tolerance is the safe side.
-fn spends_budget(h: &Hatch, tol: f64) -> bool {
-    let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
-    h.loops.iter().any(|l| {
-        Polyline { vertices: l.vertices.clone(), closed: true }.tessellate_within(tol, &mut budget);
-        budget == 0
-    })
 }
 
 fn run_hatch(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2219,18 +2221,189 @@ mod tests {
         assert!(!fill.reaches(&Bounds2 { min: Vec2::new(0.4, 0.4), max: Vec2::new(0.5, 0.5) }));
     }
 
+    fn ignored_round_islands(count: i32) -> Hatch {
+        let at = |x: f64, y: f64| PolyVertex::new(Vec2::new(x, y));
+        let end = 3.0 * f64::from(count);
+        let mut h = hatch_of_circles(&(0..count).map(|i| (Vec2::new(3.0 * f64::from(i), 0.0), 1.0)).collect::<Vec<_>>());
+        let outline = vec![at(-5.0, -5.0), at(end, -5.0), at(end, 5.0), at(-5.0, 5.0)];
+        h.loops.push(HatchLoop { vertices: outline, outer: true, boundary_flags: None, sources: Vec::new() });
+        h.style = 2;
+        h
+    }
+
+    #[test]
+    fn area_ignores_many_round_islands() {
+        let mut h = ignored_round_islands(550);
+        let measured = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        h.loops.retain(|l| l.vertices.len() > 2);
+        assert_eq!(measured, crate::cmd::hatch_area(&h, usize::MAX).unwrap());
+    }
+
+    #[test]
+    fn area_filters_many_nested_islands() {
+        let mut h = ignored_round_islands(2500);
+        for square in [false, true] {
+            if square {
+                for l in &mut h.loops[..2500] {
+                    let x = l.vertices[0].p.x;
+                    l.vertices = [(x, -1.), (x + 2., -1.), (x + 2., 1.), (x, 1.)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+                }
+            }
+            h.loops.extend(hatch_of_circles(&[(Vec2::ZERO, 0.25)]).loops);
+            let (area, length) = if square { (4., 8.) } else { (std::f64::consts::PI, std::f64::consts::TAU) };
+            for style in [1, 2] {
+                h.style = style;
+                let (a, p) = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+                let holes = if style == 1 { 2500. } else { 0. };
+                assert!((a - (75050. - holes * area)).abs() < 1e-6);
+                assert!((p - (15030. + holes * length)).abs() < 1e-6);
+            }
+            h.loops.pop();
+        }
+    }
+
+    #[test]
+    fn area_counts_a_repeated_boundary_once() {
+        let mut h = hatch_of_circles(&[(Vec2::ZERO, 1e6)]);
+        let expected = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        h.loops.resize(3000, h.loops[0].clone());
+        for style in [1, 2] {
+            h.style = style;
+            assert_eq!(crate::cmd::hatch_area(&h, usize::MAX), Some(expected));
+        }
+    }
+
+    #[test]
+    fn area_checks_work_before_filtering_islands() {
+        let h = ignored_round_islands(2500);
+        assert!(crate::cmd::hatch_area(&h, 100_000_000).is_none());
+    }
+
+    #[test]
+    fn area_preserves_even_odd_fill_for_a_double_wound_circle() {
+        let mut h = ignored_round_islands(600);
+        h.loops.pop();
+        let mut circle = hatch_of_circles(&[(Vec2::new(-30., 0.), 10.)]).loops.remove(0);
+        circle.vertices.extend_from_within(..);
+        h.loops.push(circle);
+        let (a, _) = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        h.style = 0;
+        assert_eq!(a, crate::cmd::hatch_area(&h, usize::MAX).unwrap().0);
+    }
+
+    #[test]
+    fn area_does_not_count_collapsed_round_islands() {
+        for (count, radius) in [(2000, 1000.0), (2500, 0.2)] {
+            let mut h = ignored_round_islands(count);
+            for l in &mut h.loops {
+                for v in &mut l.vertices {
+                    v.p = v.p * radius + Vec2::Y * 10.0;
+                }
+            }
+            if radius > 1.0 {
+                assert!(cadcraft_render::hatch_styled_loops_preserving_arcs(&h, 1e-3).is_none());
+                h.loops.extend(hatch_of_circles(&[(Vec2::new(1500.0, 10.0), 0.2)]).loops);
+            }
+            let measured = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+            h.loops.retain(|l| l.vertices.len() > 2);
+            assert_eq!(measured, crate::cmd::hatch_area(&h, usize::MAX).unwrap());
+        }
+    }
+
+    /// Flat arcs collapse at a tolerance far below their radius.
+    #[test]
+    fn area_does_not_count_collapsed_flat_islands() {
+        let mut h = ignored_round_islands(500);
+        for v in h.loops.iter_mut().flat_map(|l| &mut l.vertices) {
+            v.p = v.p * 100.0;
+        }
+        let lens = [-10.0, 10.0].map(|x| PolyVertex { bulge: 0.01, ..PolyVertex::new(Vec2::new(150.0 + x, 0.0)) });
+        h.loops.push(HatchLoop { vertices: lens.to_vec(), outer: false, boundary_flags: None, sources: Vec::new() });
+        let measured = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        h.loops.retain(|l| l.vertices.len() > 2);
+        assert_eq!(measured, crate::cmd::hatch_area(&h, usize::MAX).unwrap());
+    }
+
+    #[test]
+    fn area_ignores_a_shallow_lens_when_using_fallback_depths() {
+        let mut h = ignored_round_islands(550);
+        let expected = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        let vertices = [300.0, 1300.0].map(|x| PolyVertex::with_bulge(Vec2::new(x, 2.0), 1e-6)).to_vec();
+        h.loops.push(HatchLoop { vertices, outer: false, boundary_flags: None, sources: Vec::new() });
+        assert!(!area_loops(&h, 1e-3).unwrap().1);
+        assert_eq!(crate::cmd::hatch_area(&h, usize::MAX), Some(expected));
+    }
+
+    #[test]
+    fn area_measures_a_straight_outline_over_the_point_budget() {
+        let width = u32::try_from(cadcraft_geom::MAX_TESSELLATED_POINTS / 2).unwrap();
+        let mut vertices: Vec<_> = (0..=width).map(|x| PolyVertex::new(Vec2::new(f64::from(x), 0.0))).collect();
+        let width = f64::from(width);
+        vertices.extend([PolyVertex::new(Vec2::new(width, 2.0)), PolyVertex::new(Vec2::new(0.0, 2.0))]);
+        let mut h = hatch_of_circles(&[]);
+        h.style = 1;
+        h.loops.push(HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() });
+        assert_eq!(crate::cmd::hatch_area(&h, usize::MAX), Some((2.0 * width, 2.0 * width + 4.0)));
+    }
+
+    fn large_islands() -> Hatch {
+        let mut h = ignored_round_islands(2000);
+        for v in h.loops.iter_mut().flat_map(|l| &mut l.vertices) {
+            v.p = v.p * 1000.0;
+        }
+        h
+    }
+
+    #[test]
+    fn area_measures_large_outer_islands_with_a_tiny_circle() {
+        let mut h = large_islands();
+        h.style = 1;
+        let tiny_radius = 0.001;
+        h.loops.extend(hatch_of_circles(&[(Vec2::new(1500., 0.), tiny_radius)]).loops);
+        assert!(cadcraft_render::hatch_styled_loops_preserving_arcs(&h, 1e-3).is_none());
+        let (area, perimeter) = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        let expected_area = 60_050_000_000.0 - std::f64::consts::PI * (2000.0 * 1000.0_f64.powi(2) + tiny_radius.powi(2));
+        let expected_perimeter = 12_030_000.0 + std::f64::consts::TAU * (2000.0 * 1000.0 + tiny_radius);
+        assert!((area - expected_area).abs() < 0.01);
+        assert!((perimeter - expected_perimeter).abs() < 1e-4);
+    }
+
+    #[test]
+    fn area_measures_an_outline_with_a_tiny_fillet() {
+        let mut h = ignored_round_islands(550);
+        h.style = 1;
+        let outline = &mut h.loops.last_mut().unwrap().vertices;
+        let corner = outline[0].p;
+        outline[0] = PolyVertex { bulge: 0.4, ..PolyVertex::new(corner + Vec2::Y * 1e-3) };
+        outline.insert(1, PolyVertex::new(corner + Vec2::X * 1e-3));
+        let (area, _) = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        assert!((area - (16550.0 - 550.0 * std::f64::consts::PI)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn area_object_reports_unclassified_islands() {
+        for commands in [&["area"][..], &["measuregeom", "ar"]] {
+            let mut s = Session::new();
+            let mut h = large_islands();
+            // Even the coarsest retry spends the arc budget at this scale.
+            for v in h.loops.iter_mut().flat_map(|l| &mut l.vertices) {
+                v.p = v.p * 1000.0;
+            }
+            s.doc_mut().unwrap().add(&Space::Model, Default::default(), EntityKind::Hatch(h)).unwrap();
+            for cmd in commands.iter().copied().chain(["o", "-5000000,-5000000"]) {
+                s.cmdline(cmd).unwrap();
+            }
+            assert!(s.log.iter().any(|line| line.contains("Too many hatch islands")), "{:?}", s.log);
+        }
+    }
+
     /// Ignore leaves one outline with many round islands filled whole. At the first tolerance they
     /// are too many points to apply the style to.
     #[test]
     fn fill_area_applies_the_island_style_to_many_round_islands() {
         // (islands, the style can be applied at a coarser tolerance)
         for (count, applied) in [(400, true), (2000, false)] {
-            let at = |x: f64, y: f64| PolyVertex::new(Vec2::new(x, y));
-            let end = 3.0 * f64::from(count);
-            let mut h = hatch_of_circles(&(0..count).map(|i| (Vec2::new(3.0 * f64::from(i), 0.0), 1.0)).collect::<Vec<_>>());
-            let outline = vec![at(-5.0, -5.0), at(end, -5.0), at(end, 5.0), at(-5.0, 5.0)];
-            h.loops.push(HatchLoop { vertices: outline, outer: true, boundary_flags: None, sources: Vec::new() });
-            h.style = 2;
+            let h = ignored_round_islands(count);
             let fill = FillArea::of(&h);
             assert_eq!(fill.exact, applied, "{count} islands");
             // In the first island.

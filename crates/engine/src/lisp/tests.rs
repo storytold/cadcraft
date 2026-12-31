@@ -1031,6 +1031,25 @@ fn entmod_refuses_common_groups_it_cannot_apply() {
     }
 }
 
+/// A common group appended after a multiline attribute's embedded text (101) is never read, so
+/// `entmod` refuses it rather than answer success and leave the property (#5499); the list as
+/// `entget` gives it is still taken.
+#[test]
+fn entmod_refuses_common_groups_after_an_embedded_object() {
+    let mut s = session();
+    ok(
+        &mut s,
+        r#"(entmake '((0 . "ATTDEF") (100 . "AcDbEntity") (8 . "0") (100 . "AcDbText") (10 0.0 0.0 0.0) (40 . 2.5) (1 . "A") (100 . "AcDbAttributeDefinition") (3 . "P") (2 . "TAG") (70 . 0) (71 . 4) (72 . 0) (11 0.0 0.0 0.0) (101 . "Embedded Object") (10 0.0 0.0 0.0) (40 . 2.5) (41 . 20.0) (46 . 0.0) (71 . 1) (72 . 5) (1 . "A\\Pb") (7 . "Standard") (73 . 1) (44 . 1.0)))"#,
+    );
+    ok(&mut s, "(setq d (entget (entlast)))");
+    assert_ne!(ok(&mut s, "(assoc 101 d)"), "nil", "the attribute's list holds an embedded object");
+    assert_ne!(ok(&mut s, "(entmod d)"), "nil");
+    for group in [r#"(8 . "Walls")"#, "(62 . 3)", "(60 . 1)"] {
+        assert_eq!(ok(&mut s, &format!("(entmod (append d '({group})))")), "nil", "{group}");
+        assert_eq!(ok(&mut s, "(equal d (entget (entlast)))"), "T", "{group}");
+    }
+}
+
 /// `entmake` makes the entity without the properties a list cannot set.
 #[test]
 fn entmake_makes_an_entity_without_the_groups_it_cannot_apply() {
@@ -1571,6 +1590,16 @@ fn walking_a_selection_copies_at_most_linearly_many_handles() {
 }
 
 #[test]
+fn ssget_filters_by_the_applications_on_each_entity() {
+    let mut s = session();
+    ok(&mut s, r#"(entmake '((0 . "POINT") (10 0 0 0) (-3 ("OTHER" (1000 . "APP")))))"#);
+    ok(&mut s, r#"(entmake '((0 . "POINT") (10 1 0 0) (-3 ("APP" (1070 . 1)) ("TAG" (1070 . 2)))))"#);
+    assert_eq!(ok(&mut s, r#"(sslength (ssget "X" '((-3 ("APP")))))"#), "1");
+    assert_eq!(ok(&mut s, r#"(eq (entlast) (ssname (ssget "X" '((-3 ("ap*") ("TAG")))) 0))"#), "T");
+    assert_eq!(ok(&mut s, r#"(ssget "X" '((-3 ("APP") ("OTHER"))))"#), "nil");
+}
+
+#[test]
 fn selection_sets_and_filters() {
     let mut s = session();
     ok(&mut s, "(command \"_.CIRCLE\" '(0 0) 1) (command \"_.CIRCLE\" '(10 0) 2) (command \"_.LINE\" '(0 5) '(20 5) \"\")");
@@ -1773,6 +1802,44 @@ fn getvar_and_setvar_take_angle_variables_in_radians() {
     assert_eq!(crate::sysvars::get(&s, "DIMSCALE").and_then(|v| v.as_f64()), Some(1.0));
     // Other variables are as they were.
     assert_eq!(ok(&mut s, "(getvar \"ANGDIR\")"), "0");
+}
+
+#[test]
+fn lisp_and_scripts_keep_the_same_text_in_utf8_and_windows_1252() {
+    let path = std::env::temp_dir().join(format!("cadcraft-encoding-{}.lsp", std::process::id()));
+    let source = r#"(setq label "Größe €")"#;
+    let mut s = session();
+    for bytes in [b"(setq label \"Gr\xf6\xdfe \x80\")".as_slice(), source.as_bytes()] {
+        std::fs::write(&path, bytes).unwrap();
+        let read = format!(r#"(setq f (open {:?} "r") line (read-line f)) (close f) line"#, path);
+        assert_eq!(ok(&mut s, &read), format!("{source:?}"));
+        for command in ["appload", "script"] {
+            for params in [json!({"path": path}), json!({"data": crate::cmd::file::base64_encode(bytes)})] {
+                ok(&mut s, "(setq label nil)");
+                s.execute(command, &params).unwrap();
+                assert_eq!(ok(&mut s, "label"), r#""Größe €""#, "{command}: {params}");
+            }
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_file_with_lines_in_windows_1252_and_in_utf8_keeps_both() {
+    let path = std::env::temp_dir().join(format!("cadcraft-mixed-encoding-{}.lsp", std::process::id()));
+    let mut s = session();
+    // LISP appends UTF-8 to an older file.
+    std::fs::write(&path, b"caf\xe9\r\n").unwrap();
+    ok(&mut s, &format!(r#"(setq f (open {path:?} "a")) (write-line "Größe" f) (close f)"#));
+    let read = format!(r#"(setq f (open {path:?} "r") a (read-line f) b (read-line f) c (read-line f)) (close f) (list a b c)"#);
+    assert_eq!(ok(&mut s, &read), r#"("café" "Größe" nil)"#);
+    // One stray byte in a comment line, then a last line that begins as a byte order mark would.
+    let decode = |bytes| crate::cmd::file::decode_script(bytes).into_owned();
+    assert_eq!(decode(b"; f\xf6r\n(setq a \"Gr\xc3\xb6\xc3\x9fe\")\n".as_slice()), "; för\n(setq a \"Größe\")\n");
+    assert_eq!(decode(b"Gr\xc3\xb6\xc3\x9fe\n\xff\xfe".as_slice()), "Größe\nÿþ");
+    // A byte order mark changes nothing for the lines after it, nor for its own line.
+    assert_eq!(decode(b"\xef\xbb\xbf; f\xf6r\nGr\xc3\xb6\xc3\x9fe\ncaf\xe9\n".as_slice()), "\u{feff}; för\nGröße\ncafé\n");
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
