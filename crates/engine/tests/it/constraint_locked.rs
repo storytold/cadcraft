@@ -45,20 +45,60 @@ fn geometric_constraints_leave_objects_on_locked_layers() {
     assert!(s.doc().unwrap().constraints.is_empty());
 }
 
-/// A constraint between unlocked objects is refused when solving it would move a locked object
-/// that an existing constraint ties to one of them.
+/// C is tied to A, then A is locked; B is free.
+fn tied_to_locked(s: &mut Session) -> (Handle, Handle, Handle) {
+    let a = line(s, [0.0, 0.0], [10.0, 0.0]);
+    let c = line(s, [10.0, 0.0], [20.0, 3.0]);
+    let b = line(s, [0.0, 10.0], [10.0, 13.1]);
+    s.execute("gccoincident", &json!({"h1": a.hex(), "p1": "end", "h2": c.hex(), "p2": "start"})).unwrap();
+    lock(s, a);
+    (a, b, c)
+}
+
+/// A constraint between unlocked objects is accepted when it can hold with the locked object,
+/// tied to one of them by an existing constraint, staying where it is.
+fn accepted_beside_locked(cmd: &str, p: impl Fn(String, String) -> Value) {
+    let mut s = Session::new();
+    let (a, b, c) = tied_to_locked(&mut s);
+    let before = kind(&s, a);
+    s.execute(cmd, &p(b.hex(), c.hex())).unwrap();
+    assert_eq!(kind(&s, a), before, "{cmd}");
+    assert_eq!(s.doc().unwrap().constraints.len(), 2, "{cmd}");
+}
+
+#[test]
+fn geometric_constraint_holds_a_locked_object_tied_to_an_unlocked_one() {
+    accepted_beside_locked("gcparallel", |b, c| json!({"h1": b, "h2": c}));
+}
+
+#[test]
+fn autoconstrain_holds_a_locked_object_tied_to_an_unlocked_one() {
+    accepted_beside_locked("autoconstrain", |b, c| json!({"handles": [b, c], "types": ["parallel"]}));
+}
+
+/// A constraint between unlocked objects is refused when it can only hold by moving a locked
+/// object that an existing constraint ties to one of them.
 #[test]
 fn constraints_do_not_drag_a_locked_object_through_an_existing_one() {
     let mut s = Session::new();
-    let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
-    let c = line(&mut s, [10.0, 0.0], [20.0, 3.0]);
-    let b = line(&mut s, [12.0, 8.0], [15.0, 9.0]);
-    s.execute("gccoincident", &json!({"h1": a.hex(), "p1": "end", "h2": c.hex(), "p2": "start"})).unwrap();
-    lock(&mut s, a);
+    let (a, b, c) = tied_to_locked(&mut s);
+    s.execute("gcfix", &json!({"h1": b.hex(), "p1": "start"})).unwrap();
     let before = kind(&s, a);
     refused(&mut s, "gccoincident", json!({"h1": b.hex(), "p1": "start", "h2": c.hex(), "p2": "start"}));
     assert_eq!(kind(&s, a), before);
-    assert_eq!(s.doc().unwrap().constraints.len(), 1);
+    assert_eq!(s.doc().unwrap().constraints.len(), 2);
+}
+
+/// Setting a dimensional constraint's parameter does not resize a locked object.
+#[test]
+fn parameters_leave_objects_on_locked_layers() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    s.execute("dcaligned", &json!({"h1": a.hex(), "name": "d1"})).unwrap();
+    lock(&mut s, a);
+    let before = kind(&s, a);
+    refused(&mut s, "parameters", json!({"name": "d1", "expr": "20"}));
+    assert_eq!(kind(&s, a), before);
 }
 
 /// AUTOCONSTRAIN passes over an object on a locked layer and says how many it left out.

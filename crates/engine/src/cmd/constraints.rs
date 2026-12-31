@@ -339,19 +339,49 @@ fn moved_locked(before: &Drawing, after: &Drawing) -> bool {
     })
 }
 
+/// The constrained objects on locked layers, each to be held whole while solving.
+fn hold_locked(d: &Drawing) -> Vec<GeomRef> {
+    d.constraints
+        .iter()
+        .flat_map(|c| c.refs.iter().map(|r| r.handle))
+        .filter(|&h| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked))
+        .map(|h| GeomRef::new(h, Sub::Whole))
+        .collect()
+}
+
+/// Run `solve` on a copy of `d` with the objects on locked layers held. Refused as locked when it
+/// only works with them free to move.
+fn solve_holding<T>(
+    d: &Drawing,
+    mut opts: cs::SolveOptions,
+    solve: impl Fn(&mut Drawing, &cs::SolveOptions) -> std::result::Result<T, cs::SolveError>,
+) -> Result<(Drawing, T)> {
+    opts.hold = hold_locked(d);
+    let mut held = d.clone();
+    match solve(&mut held, &opts) {
+        Ok(v) if !moved_locked(d, &held) => Ok((held, v)),
+        Ok(_) => Err(EngineError::Other(LOCKED.into())),
+        Err(e) if opts.hold.is_empty() => Err(err(e)),
+        Err(_) => {
+            opts.hold.clear();
+            match solve(&mut d.clone(), &opts) {
+                Ok(_) => Err(EngineError::Other(LOCKED.into())),
+                Err(e) => Err(err(e)),
+            }
+        }
+    }
+}
+
 /// Add a constraint to the active drawing; the drawing changes only on success. Refused when it
-/// names an object on a locked layer, or when solving it would move one.
+/// names an object on a locked layer, or when it cannot hold without moving one.
 fn add_constraint(s: &mut Session, c: Constraint) -> Result<u32> {
     let keep: Vec<Handle> = c.refs.first().map(|r| r.handle).into_iter().collect();
     let prefer_move: Vec<Handle> = c.refs.iter().skip(1).map(|r| r.handle).filter(|h| !keep.contains(h)).collect();
     if c.refs.iter().any(|r| on_locked_layer(s, r.handle)) {
         return Err(EngineError::Other(LOCKED.into()));
     }
-    let mut d = s.doc()?.clone();
-    let id = cs::add(&mut d, c, &cs::SolveOptions { keep, prefer_move, ..Default::default() }).map_err(err)?;
-    if moved_locked(s.doc()?, &d) {
-        return Err(EngineError::Other(LOCKED.into()));
-    }
+    let opts = cs::SolveOptions { keep, prefer_move, ..Default::default() };
+    let (d, id) = solve_holding(s.doc()?, opts, |d, o| cs::add(d, c.clone(), o))?;
     *s.doc_mut()? = d;
     Ok(id)
 }
@@ -854,7 +884,9 @@ fn run_autoconstrain(s: &mut Session, p: &Value) -> Result<Value> {
         o.types = t.iter().filter_map(Value::as_str).map(|n| kind_from_name(n).map_or_else(|| n.to_string(), |k| k.name().to_string())).collect();
     }
     let mut d = s.doc()?.clone();
-    let ids = cs::autoconstrain(&mut d, &hs, &o);
+    // As `cs::autoconstrain`, holding locked objects: a candidate that needs one to move is skipped.
+    let solve = cs::SolveOptions { hold: hold_locked(&d), ..Default::default() };
+    let ids: Vec<u32> = cs::infer(&d, &hs, &o).into_iter().filter_map(|c| cs::add(&mut d, c, &solve).ok()).collect();
     if !ids.is_empty() {
         if moved_locked(s.doc()?, &d) {
             return Err(EngineError::Other(LOCKED.into()));
@@ -924,8 +956,7 @@ fn run_parameters(s: &mut Session, p: &Value) -> Result<Value> {
             (None, Some(v)) if v.is_finite() => cs::format_value(v),
             _ => return Err(bad("parameters", "`expr` or `value` is required")),
         };
-        let mut d = s.doc()?.clone();
-        cs::set_parameter(&mut d, name.trim(), &expr, &cs::SolveOptions::default()).map_err(err)?;
+        let (mut d, _) = solve_holding(s.doc()?, cs::SolveOptions::default(), |d, o| cs::set_parameter(d, name.trim(), &expr, o))?;
         if let Some(desc) = str_param(p, "description")
             && let Some(q) = d.parametric.parameters.iter_mut().find(|q| q.name == name.trim())
         {
