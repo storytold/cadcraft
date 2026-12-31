@@ -615,7 +615,7 @@ impl Interactive for LimitsM {
             None => {
                 if from_enter {
                     // Enter accepts the corner, so relative input next resolves from it (as a
-                    // typed `x,y` already does), with Z 0.
+                    // typed `x,y` already does), with the same Z.
                     s.set_last_point(p);
                 }
                 self.lower = Some(p);

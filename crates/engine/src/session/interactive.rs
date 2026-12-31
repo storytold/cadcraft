@@ -85,6 +85,7 @@ impl Session {
         }
         self.echo(format!("Command: {}", id.to_ascii_uppercase()));
         let guarded = guard::Guarded::wrap(machine);
+        self.lisp_command = self.program_input;
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
@@ -424,6 +425,8 @@ impl Session {
                 if nested {
                     self.suspended = self.running.take();
                     self.suspended_input = self.take_pending_input(spec.id);
+                } else {
+                    self.lisp_command = self.program_input;
                 }
                 self.running = Some(Running {
                     id: spec.id.to_string(),
@@ -471,19 +474,24 @@ impl Session {
         self.lisp_settle_answer();
         let source = hit.viewport.filter(|_| self.point_mods.iter().all(|f| matches!(f, pointmod::Frame::Snap { mode } if *mode != 0)));
         let previous = std::mem::replace(&mut self.picked_viewport, source);
-        // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
-        // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
-        // picked through a layout viewport stays at z = 0.
-        self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { 0.0 };
+        self.point_z = self.hit_z(&hit);
         let result = self.input(hit.input());
-        self.point_z = 0.0;
+        self.point_z = None;
         self.picked_viewport = previous;
         result
     }
 
+    /// The Z that comes with a pick. An object snap gives the Z of what it snapped to, as in
+    /// AutoCAD: a survey point's level, a contour's elevation (OSNAPZ 1 uses the current elevation
+    /// instead). A point picked through a layout viewport is on the sheet, at z = 0, also in a
+    /// raised UCS. `None` for a plain pick, which names no Z ([`Self::point_z`]).
+    pub(crate) fn hit_z(&self, hit: &snap::SnapHit) -> Option<f64> {
+        if hit.viewport.is_some() { Some(0.0) } else { (hit.mode != 0).then(|| self.snap_z(hit)) }
+    }
+
     /// The Z an object snap gives a point: the Z of the object it snapped to at that point (of
     /// the object found there, [`cmd::inquiry::z_at`], when the snap doesn't say), or ELEVATION
-    /// with OSNAPZ on.
+    /// above [`Self::plane_z`] with OSNAPZ on.
     pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> f64 {
         let elevation = self.doc().map(|d| d.header.f64("ELEVATION", 0.0)).unwrap_or(0.0);
         let on_source = || {
@@ -499,15 +507,15 @@ impl Session {
             };
             z.filter(|z| z.is_finite())
         };
-        let z = if self.settings.osnapz { elevation } else { on_source().unwrap_or_else(|| cmd::inquiry::z_at(self, hit.point)) };
+        let z = if self.settings.osnapz { self.plane_z() + elevation } else { on_source().unwrap_or_else(|| cmd::inquiry::z_at(self, hit.point)) };
         if z.is_finite() { z } else { 0.0 }
     }
 
-    /// Make `p` LASTPOINT with Z 0, as a typed `x,y` at a prompt does: for a command that accepts
-    /// a point without it being fed in (a default taken with Enter).
+    /// Make `p` LASTPOINT with the Z a typed `x,y` at a prompt has ([`Session::point_z`]): for a
+    /// command that accepts a point without it being fed in (a default taken with Enter).
     pub fn set_last_point(&mut self, p: Vec2) {
         self.last_point = p;
-        self.last_point_z = (p, 0.0);
+        self.last_point_z = (p, self.point_z());
     }
 
     /// Run `f`, whose points a person did not give, and put LASTPOINT back as it was, its Z
@@ -528,8 +536,22 @@ impl Session {
     /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
+    /// A point given without a Z is at [`Self::plane_z`].
     pub fn point_z(&self) -> f64 {
-        self.point_z
+        self.point_z.unwrap_or_else(|| self.plane_z())
+    }
+
+    /// The Z of a point given without one: 0. While a LISP routine runs, and then until the
+    /// command it left running ends, it is that of the current UCS's XY plane, where the routine's
+    /// point lists are, so that the points of one command agree.
+    pub(crate) fn plane_z(&self) -> f64 {
+        if self.lisp_groups_undo() || self.lisp_command { self.input_ucs().origin.z } else { 0.0 }
+    }
+
+    /// The Z of the point being given as LISP sees it, measured from the current UCS's XY plane:
+    /// a point given without a Z lies on that plane.
+    pub(crate) fn lisp_point_z(&self, p: Vec2) -> f64 {
+        self.point_z.map_or(0.0, |z| self.input_ucs().to_ucs3(p.to3(z)).z)
     }
 
     /// Give an input to the running command. With no command running, `Enter` repeats the last
@@ -857,7 +879,7 @@ impl Session {
                         if self.suspended.is_none() {
                             self.last_point_vec = typed.map(|(v, place)| (place, v));
                         }
-                        self.last_point_z = (*p, self.point_z);
+                        self.last_point_z = (*p, self.point_z());
                     }
                     if self.suspended.is_none()
                         && let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12)
@@ -1107,6 +1129,9 @@ impl Session {
             self.pending_window = pending.window;
             self.select_mode = pending.select_mode;
             self.select_single = pending.select_single;
+        } else if self.running.is_none() {
+            // Every way out of a command comes here; the one that ended may have started another.
+            self.lisp_command = false;
         }
     }
 

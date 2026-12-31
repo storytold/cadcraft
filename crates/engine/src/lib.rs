@@ -196,6 +196,10 @@ pub struct Session {
     /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
     /// restored around each slice of a routine, so nesting keeps the outer answer.
     program_input: bool,
+    /// A LISP routine started the command running now, which may outlive the routine: the points
+    /// given to it without a Z stay on the UCS plane ([`Session::point_z`]). A transparent command
+    /// run inside it goes by it too.
+    lisp_command: bool,
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
@@ -232,8 +236,9 @@ pub struct Session {
     /// (whatever sets `last_point` without a Z puts it back on z = 0). See [`Session::last_point3`].
     last_point_z: (Vec2, f64),
     /// The Z of the point being entered: the third number of a typed point
-    /// ([`prompt::parse_point3_with`]), 0 for a picked one. See [`Session::point_z`].
-    point_z: f64,
+    /// ([`prompt::parse_point3_with`]) or an object snap's, in world coordinates; `None` for a
+    /// point given without one (typed `x,y`, or picked). See [`Session::point_z`].
+    point_z: Option<f64>,
     /// How the point being entered was typed, `(vector, place)`: the numbers typed as a world
     /// vector ([`Session::parse_typed_displacement`]) and the point they name (what LASTPOINT
     /// gets). Set by the command line around the input; `None` for a picked point.
@@ -376,6 +381,7 @@ impl Session {
             attached_xref: None,
             in_script: false,
             program_input: false,
+            lisp_command: false,
             suspended: None,
             suspended_input: session::PendingInput::default(),
             cal_answer: None,
@@ -390,7 +396,7 @@ impl Session {
             last_paste_image: None,
             last_point: Vec2::ZERO,
             last_point_z: (Vec2::ZERO, 0.0),
-            point_z: 0.0,
+            point_z: None,
             point_typed: None,
             feed_typed: None,
             last_point_vec: None,
