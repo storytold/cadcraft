@@ -201,18 +201,14 @@ pub(super) fn grip_to_measure(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, at: Pos2
     // As `click_grip` prunes them: a hot grip left by an object no longer selected or shown
     // would not be stretched.
     let hot: Vec<_> = app.canvas.hot_grips.iter().filter(|(h, _)| selected.contains(h) && st.doc.entity(*h).is_some_and(|e| st.shows(e))).collect();
-    let hidden = hidden_members(app, &st.doc, &selected);
-    let grip = grip_at_except(app, xf, Some(at), &hidden).filter(|g| !(hot.len() > 1 && hot.contains(&g)))?;
+    let grip = grip_at(app, xf, Some(at)).filter(|g| !(hot.len() > 1 && hot.contains(&g)))?;
     crate::dyngrips::at(app, xf, Some(at)).is_none().then_some(grip)
 }
 
-/// The grip of a selected object under the cursor, if any: (object, grip index).
+/// The grip of a selected object under the cursor, if any: (object, grip index). Passes over
+/// the members of a boxed group whose own grips are not shown (GROUPDISPLAYMODE 1), as the
+/// drawing of the grips does, so a click and a resting cursor find the same grip.
 pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Handle, usize)> {
-    grip_at_except(app, xf, hover, &Default::default())
-}
-
-/// [`grip_at`], passing over the grips of the objects in `except`.
-fn grip_at_except(app: &CadApp, xf: &Xf, hover: Option<Pos2>, except: &std::collections::HashSet<Handle>) -> Option<(Handle, usize)> {
     let hp = hover?;
     let st = app.session.state().ok()?;
     let gs = app.session.settings.gripsize as f32;
@@ -220,9 +216,10 @@ fn grip_at_except(app: &CadApp, xf: &Xf, hover: Option<Pos2>, except: &std::coll
     if !app.session.shows_grips(sel.len()) {
         return None;
     }
+    let hidden = hidden_members(app, &st.doc, &sel);
     for h in sel.iter().take(200) {
         let e = st.doc.entity(*h)?;
-        if except.contains(h) || !st.shows(e) || st.doc.layer(&e.common.layer).is_some_and(|l| l.locked) {
+        if hidden.contains(h) || !st.shows(e) || st.doc.layer(&e.common.layer).is_some_and(|l| l.locked) {
             continue;
         }
         let grips = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view());

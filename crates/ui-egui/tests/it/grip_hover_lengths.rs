@@ -201,6 +201,29 @@ fn a_boxed_groups_hidden_grips_show_no_lengths() {
     assert_eq!(shown(&h), written(&h, &[40.0]), "the ungrouped line's grip");
 }
 
+/// With the endpoints a few points apart, the hidden grip of the grouped line must not win for
+/// a click either: the click and the resting cursor find the same, visible grip.
+#[test]
+fn a_click_and_a_rest_find_the_same_grip_beside_a_hidden_one() {
+    let mut h = harness(&[("line", json!({ "points": [[20, 50], [50, 50]] })), ("line", json!({ "points": [[50.4, 50], [50.4, 10]] }))]);
+    let session = &mut h.state_mut().session;
+    session.settings.groupdisplaymode = 1;
+    let handles = session.doc().unwrap().model.handles();
+    let (grouped, ungrouped) = (handles[0], handles[1]);
+    session.execute("group", &json!({ "name": "G", "handles": [grouped.hex()] })).unwrap();
+    // The grouped line first in the selection, as the hidden grip would win the hit test.
+    session.set_selection(vec![grouped, ungrouped]);
+    h.run_steps(5);
+    let at = screen(&h, 50.4, 50.0);
+    h.event(Event::PointerMoved(at));
+    h.run_steps(25);
+    assert_eq!(shown(&h), written(&h, &[40.0]), "the ungrouped line's grip is previewed");
+    h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().canvas.hot_grips.first().map(|g| g.0), Some(ungrouped), "the click takes the same grip");
+}
+
 #[test]
 fn hovering_changes_nothing() {
     let mut h = open_polyline();
