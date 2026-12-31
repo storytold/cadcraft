@@ -74,6 +74,14 @@ fn rect_size(p: &Value, a: Vec2, rot: f64, centered: bool, fillet: f64, chamfer:
 /// Draws a rectangle from the JSON form: `p1` is a corner, or the centre when `center` is
 /// true, and the size comes from `p2`, `dimensions` or `area` plus `length`/`breadth`.
 pub(crate) fn run_rectang2(s: &mut Session, p: &Value) -> Result<Value> {
+    const KEYS: [&str; 13] =
+        ["p1", "p2", "center", "dimensions", "area", "length", "breadth", "rotation", "fillet", "chamfer", "width", "elevation", "thickness"];
+    // A misspelt option would otherwise be dropped and the rectangle drawn without it.
+    if let Some(obj) = p.as_object()
+        && let Some(k) = obj.keys().find(|k| !KEYS.contains(&k.as_str()))
+    {
+        return Err(bad("rectang", format!("unknown parameter `{k}`; the parameters are {}", KEYS.join(", "))));
+    }
     let a = point_req("rectang", p, "p1")?;
     // Centre mode: `p1` is the rectangle's centre, so the rectangle spans it evenly.
     let centered = bool_or(p, "center", false);
@@ -124,9 +132,11 @@ enum RAsk {
 #[derive(Default)]
 pub(crate) struct RectM2 {
     first: Option<Vec2>,
-    /// The Z of the first point ([`Session::point_z`]). Unless it is 0, this rectangle lies at it
-    /// rather than at `elevation`, which stays as set for the next one.
+    /// The Z of the first point ([`Session::point_z`]), and that of a point given without one
+    /// ([`Session::plane_z`]). Unless they are the same, this rectangle lies at the first rather
+    /// than at `elevation` above the second, which stays as set for the next one.
     first_z: f64,
+    plane_z: f64,
     /// The first point is the rectangle's centre (the `Center` option), not a corner.
     center: bool,
     fillet: f64,
@@ -213,7 +223,7 @@ impl RectM2 {
         }
         let dir = self.direction(s);
         let first = self.origin(w, h, dir).unwrap_or(a);
-        let elevation = if self.first_z == 0.0 { self.elevation } else { self.first_z };
+        let elevation = if self.first_z == self.plane_z { self.plane_z + self.elevation } else { self.first_z };
         let hd = s.add_entity(rect_kind(first, (w, h), dir, self.fillet, self.chamfer, self.width, elevation))?;
         // A rectangle has its own thickness option and does not take THICKNESS.
         let t = self.thickness;
@@ -412,7 +422,7 @@ impl Interactive for RectM2 {
             Input::Point(p) => match self.first {
                 None => {
                     self.first = Some(p);
-                    self.first_z = s.point_z();
+                    (self.first_z, self.plane_z) = (s.point_z(), s.plane_z());
                     Ok(Step::Continue)
                 }
                 Some(_) => {
