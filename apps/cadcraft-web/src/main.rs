@@ -37,19 +37,22 @@ mod web {
     /// host page (`?host=parent`, or `data-host="page"` on the canvas), the browser's
     /// `prefers-reduced-motion` (it stays
     /// live, so View ▸ Accessibility ▸ Animation Effects ▸ Use System Setting follows a change),
-    /// and the document title last written to the page.
-    struct Shell(CadApp, crate::upload::Inbox, Option<crate::host::Bridge>, Option<web_sys::MediaQueryList>, Option<String>);
+    /// the document title last written to the page, and optional host-served fonts from
+    /// `fonts/manifest.txt`.
+    struct Shell(CadApp, crate::upload::Inbox, Option<crate::host::Bridge>, Option<web_sys::MediaQueryList>, Option<String>, crate::fonts::HostFonts);
 
     impl eframe::App for Shell {
         /// Runs one frame: takes in files dropped on or picked for the page, drains the background
-        /// uploads, follows the browser's reduced-motion setting, runs the app, writes the browser
-        /// document title when it changed (so the tab and an embedding page name the open
-        /// drawing), and reports unsaved changes and failed opens to that page.
+        /// uploads, installs arrived host-served fonts, follows the browser's reduced-motion
+        /// setting, runs the app, writes the browser document title when it changed (so the tab
+        /// and an embedding page name the open drawing), and reports unsaved changes and failed
+        /// opens to that page.
         fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
             // Background reads are consume-based and run on hidden ticks too. Dropped files are
             // input and are read from `ui` only.
             let bridge = self.2.as_ref();
             self.1.drain(&mut self.0, |app| report_open_error(app, bridge));
+            self.5.poll(ctx, self.0.language());
             self.0.system_animations = self.3.as_ref().map(|reduced| !reduced.matches());
             self.0.logic(ctx);
             report_open_error(&mut self.0, self.2.as_ref());
@@ -89,6 +92,7 @@ mod web {
                 self.1.take_dropped(ui.ctx());
             }
             self.0.ui(ui);
+            self.5.poll(ui.ctx(), self.0.language());
             report_open_error(&mut self.0, self.2.as_ref());
             crate::file_providers::publish(&self.0.file_providers);
         }
@@ -255,7 +259,8 @@ mod web {
                             bridge.post_ready();
                         });
                         let reduced_motion = web_sys::window().and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten());
-                        Ok(Box::new(Shell(app, inbox, host, reduced_motion, None)))
+                        let host_fonts = crate::fonts::HostFonts::start(&cc.egui_ctx, app.language(), &app.system_languages);
+                        Ok(Box::new(Shell(app, inbox, host, reduced_motion, None, host_fonts)))
                     }),
                 )
                 .await;

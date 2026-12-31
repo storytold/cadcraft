@@ -70,9 +70,16 @@ pub fn installed_fonts() -> Vec<FontEntry> {
         out
     });
     let mut all: Vec<FontEntry> = installed.iter().filter(|e| !overrides.contains(&super::key(&e.file))).cloned().collect();
+    let mut covered_stems: std::collections::HashSet<String> = all.iter().map(|e| super::key(&e.file)).collect();
     for (stem, bytes) in registered {
         if let Some((family, style)) = memory_names(&bytes) {
+            covered_stems.insert(stem.clone());
             all.push(FontEntry { family, style, file: format!("{stem}.ttf") });
+        }
+    }
+    for (stem, entry) in crate::served::font_entries() {
+        if !covered_stems.contains(&stem) {
+            all.push(entry);
         }
     }
     sorted(all)

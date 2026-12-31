@@ -904,6 +904,53 @@ pub fn register(name: &str, bytes: Vec<u8>) {
     changed();
 }
 
+/// Validate and register downloaded font bytes under `name` (served web fonts). Rejects empty,
+/// oversized, or unparseable payloads (such as an HTML fallback page) without disturbing the font
+/// table, and returns the registered faces' family names on success.
+pub fn register_checked(name: &str, bytes: Vec<u8>) -> Option<Vec<String>> {
+    /// Same per-file bound as disk font reads.
+    const MAX_REGISTERED_BYTES: usize = 96 << 20;
+    if bytes.is_empty() || bytes.len() > MAX_REGISTERED_BYTES {
+        return None;
+    }
+    let bytes = Arc::new(bytes);
+    let parsed = faces(&bytes);
+    if parsed.is_empty() {
+        return None;
+    }
+    let mut families: Vec<String> = Vec::new();
+    for face in &parsed {
+        if let Some(fam) = face.family_name()
+            && !families.contains(&fam)
+        {
+            families.push(fam);
+        }
+    }
+    let mut g = lock();
+    let k = key(name);
+    let current_bytes: usize = g.registered.iter().filter(|rk| *rk != &k).filter_map(|rk| g.files.get(rk)).map(|b| b.len()).sum();
+    if current_bytes.saturating_add(bytes.len()) > MAX_LOADED_BYTES {
+        return None;
+    }
+    g.files.insert(k.clone(), bytes);
+    g.registered.insert(k);
+    g.resolved.clear();
+    g.fallback = Fallback::default();
+    drop(g);
+    changed();
+    Some(families)
+}
+
+/// Clear cached lookups and bump the font generation after the served manifest catalog changes,
+/// so font pickers refresh and open drawings request any newly-available served fonts.
+pub(crate) fn notify_served_changed() {
+    let mut g = lock();
+    g.resolved.clear();
+    g.fallback = Fallback::default();
+    drop(g);
+    changed();
+}
+
 /// Register font bytes that live for the whole process under a name; they are copied only when
 /// the font is first used, the way the embedded craft-fonts fonts are listed.
 #[cfg(test)]
@@ -919,7 +966,7 @@ pub(crate) fn register_static(name: &str, bytes: &'static [u8]) {
 }
 
 /// Normalise a style font name ("arial.ttf", "Arial", "ARIALBD.TTF") to a lookup key.
-fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     let n = name.trim().to_ascii_lowercase();
     n.trim_end_matches(".ttf").trim_end_matches(".otf").trim_end_matches(".ttc").trim_end_matches(".otc").to_string()
 }
@@ -1042,15 +1089,22 @@ fn find_shared(name: &str) -> Option<Face> {
     if is_stroke_name(&k) {
         return None;
     }
-    let mut g = lock();
-    if let Some(r) = g.resolved.get(&k) {
-        return r.clone();
+    let served_stem = crate::served::stem_for_key(&k);
+    let r = {
+        let mut g = lock();
+        if let Some(r) = g.resolved.get(&k) {
+            return r.clone();
+        }
+        let r = g.lookup(&k).or_else(|| served_stem.as_deref().and_then(|stem| g.file(stem).and_then(|b| faces(&b).into_iter().next())));
+        if g.resolved.len() >= MAX_CACHED_NAMES {
+            g.resolved.clear();
+        }
+        g.resolved.insert(k.clone(), r.clone());
+        r
+    };
+    if r.is_none() {
+        crate::served::request_for_key(&k);
     }
-    let r = g.lookup(&k);
-    if g.resolved.len() >= MAX_CACHED_NAMES {
-        g.resolved.clear();
-    }
-    g.resolved.insert(k, r.clone());
     r
 }
 
@@ -1199,6 +1253,29 @@ fn fallback_shared(c: char) -> Option<Face> {
     };
     if let Some(f) = list.iter().filter_map(|n| find(n)).chain(std::iter::once_with(|| find_alt(&alt)).flatten()).find(|f| f.has_glyph(c)) {
         return Some(f);
+    }
+    if let Some((family, stems)) = crate::served::fallback_for_char(c) {
+        let (loaded_any, face) = {
+            let g = lock();
+            let mut loaded_any = false;
+            let mut matched = None;
+            for stem in &stems {
+                if let Some(bytes) = g.files.get(stem) {
+                    loaded_any = true;
+                    if let Some(face) = faces(bytes).into_iter().find(|f| f.has_glyph(c)) {
+                        matched = Some(face);
+                        break;
+                    }
+                }
+            }
+            (loaded_any, matched)
+        };
+        if let Some(face) = face {
+            return Some(face);
+        }
+        if !loaded_any {
+            crate::served::request(&family);
+        }
     }
     let mut g = lock();
     let i = g.search_fallback(c)?;

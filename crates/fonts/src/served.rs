@@ -1,0 +1,720 @@
+//! Fonts a host serves next to the web app, fetched on demand (`fonts/manifest.txt`).
+//!
+//! The host lists them in `fonts/manifest.txt` next to `index.html`, in craft-fonts' manifest
+//! format (`family | style | file | scripts | licence | licence file | sha256 | source`, with
+//! `file` relative to the site root), so a craft-fonts checkout's `fonts/` folder works as it is
+//! and any extra font needs one line.
+//!
+//! This module is the platform-independent part: parsing the manifest, validating relative paths
+//! and SHA-256 Subresource Integrity values, keeping the catalog of served families/faces so font
+//! menus list them straight away, and queueing families to fetch when a text style, MTEXT run,
+//! script fallback or browser language asks for them. The web shell (`apps/cadcraft-web`) fetches
+//! the files and registers them with [`crate::ttf::register_checked`].
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::ttf::FontEntry;
+
+/// Maximum number of served font entries kept from a manifest (matches `ttf::list::MAX_ENTRIES`).
+const MAX_SERVED_ENTRIES: usize = 5000;
+/// Longest family or style name accepted from a manifest line.
+const MAX_NAME_CHARS: usize = 128;
+
+/// One font file listed in a host's `fonts/manifest.txt`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServedFont {
+    /// The family name (as in the font's naming table: `name` ID 16, else ID 1).
+    pub family: String,
+    /// The style within the family (`"Regular"`, `"Bold"`, …).
+    pub style: String,
+    /// Path relative to the site root, e.g. `fonts/vazirmatn/Vazirmatn-Regular.ttf`.
+    pub file: String,
+    /// ISO 15924 scripts the manifest lists for the file (`Arab`, `Jpan`, …); empty when absent.
+    pub scripts: Vec<String>,
+    /// Subresource Integrity value (`sha256-<base64>`) from the manifest's SHA-256 column, when
+    /// present and valid: the browser rejects any other bytes.
+    pub integrity: Option<String>,
+}
+
+impl ServedFont {
+    /// Canonical font-table lookup key, matching [`crate::CraftFont::stem`]:
+    /// `Vazirmatn` `Regular` → `vazirmatn-regular`.
+    pub fn stem(&self) -> String {
+        format!("{}-{}", self.family, self.style).chars().filter(|c| *c != ' ').flat_map(char::to_lowercase).collect()
+    }
+
+    /// The file name stored in a text style and listed in font pickers (`vazirmatn-regular.ttf`),
+    /// matching registered faces in [`crate::ttf::installed_fonts`].
+    pub fn entry_file(&self) -> String {
+        format!("{}.ttf", self.stem())
+    }
+
+    /// Lower-case stem of the manifest's own `file` basename, e.g. `vazirmatn[wght]` for
+    /// `fonts/vazirmatn/Vazirmatn[wght].ttf`.
+    fn raw_file_stem(&self) -> Option<String> {
+        let base = self.file.rsplit('/').next()?;
+        let lower = base.to_ascii_lowercase();
+        let stem = [".ttf", ".otf", ".ttc", ".otc"].iter().find_map(|ext| lower.strip_suffix(ext)).unwrap_or(&lower);
+        (!stem.is_empty()).then(|| stem.to_string())
+    }
+}
+
+/// Reads a manifest in craft-fonts' format: one font file per line, fields separated by ` | `
+/// (`family | style | file | scripts | licence | licence file | sha256 | source`); `#` comments
+/// and blank lines are ignored. Only family, style and file are required, so a line needs at
+/// least `family | style | file` (an empty style defaults to `"Regular"`). Returns the accepted
+/// fonts and, for each skipped line, a diagnostic reason.
+pub fn parse_manifest(text: &str) -> (Vec<ServedFont>, Vec<String>) {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut fonts = Vec::new();
+    let mut skipped = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let raw_fields: Vec<&str> = trimmed.split(" | ").collect();
+        let f: Vec<&str> = raw_fields.iter().map(|s| s.trim()).collect();
+        let raw_file = raw_fields.get(2).copied().unwrap_or("");
+        let valid_file = raw_file == f.get(2).copied().unwrap_or("") && is_relative_path(raw_file);
+        match f.as_slice() {
+            [family, style, file, rest @ ..] if valid_name(family) && valid_style(style) && valid_file => {
+                if fonts.len() >= MAX_SERVED_ENTRIES {
+                    skipped.push(format!("{trimmed}: manifest entry limit ({MAX_SERVED_ENTRIES}) reached"));
+                    continue;
+                }
+                let style = if style.is_empty() { "Regular" } else { *style };
+                let scripts =
+                    rest.first().map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+                let integrity = rest.get(3).and_then(|sha| sri(sha));
+                fonts.push(ServedFont { family: (*family).to_string(), style: style.to_string(), file: (*file).to_string(), scripts, integrity });
+            }
+            [_, _, _, ..] if !valid_file => skipped.push(format!("{trimmed}: the file must be a relative path inside the site")),
+            _ => skipped.push(format!("{trimmed}: expected `family | style | file | …`")),
+        }
+    }
+    (fonts, skipped)
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().count() <= MAX_NAME_CHARS && !name.chars().any(char::is_control)
+}
+
+fn valid_style(style: &str) -> bool {
+    style.chars().count() <= MAX_NAME_CHARS && !style.chars().any(char::is_control)
+}
+
+/// A relative path that stays inside the site: no scheme, no leading `/`, no `..` segment, no
+/// query or fragment, no ASCII control characters or whitespace, and no percent-encoded control,
+/// whitespace or separator characters.
+pub fn is_relative_path(p: &str) -> bool {
+    if p.is_empty()
+        || p.starts_with('/')
+        || p.bytes().any(|b| b <= b' ' || b == 0x7f || matches!(b, b'\\' | b'?' | b'#' | b':'))
+        || !p.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != "..")
+    {
+        return false;
+    }
+    let b = p.as_bytes();
+    let mut decoded = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let Some(hex) = p.get(i + 1..i + 3) else { return false };
+            let Ok(byte) = u8::from_str_radix(hex, 16) else { return false };
+            // Never allow encoded path syntax (including '%' for a second decode), ASCII
+            // separators, or controls. High bytes are allowed only as valid UTF-8 below.
+            if byte <= b' ' || byte == 0x7f || matches!(byte, b'%' | b'/' | b'\\' | b'.' | b'?' | b'#' | b':') {
+                return false;
+            }
+            decoded.push(byte);
+            i = i.saturating_add(2);
+        } else {
+            let Some(&byte) = b.get(i) else { return false };
+            decoded.push(byte);
+        }
+        i = i.saturating_add(1);
+    }
+    std::str::from_utf8(&decoded).is_ok()
+}
+
+/// Canonical ISO 15924 script code if `script` is a fallback script served fonts can cover (those
+/// outside the built-in Latin/Greek/Cyrillic coverage). Maps craft-fonts aliases (`Hang` → `Kore`,
+/// `Hant-HK` → `Hant`).
+fn canonical_fallback_script(script: &str) -> Option<&'static str> {
+    match script {
+        "Arab" => Some("Arab"),
+        "Hebr" => Some("Hebr"),
+        "Deva" => Some("Deva"),
+        "Beng" => Some("Beng"),
+        "Guru" => Some("Guru"),
+        "Gujr" => Some("Gujr"),
+        "Orya" => Some("Orya"),
+        "Taml" => Some("Taml"),
+        "Telu" => Some("Telu"),
+        "Knda" => Some("Knda"),
+        "Mlym" => Some("Mlym"),
+        "Sinh" => Some("Sinh"),
+        "Thai" => Some("Thai"),
+        "Khmr" => Some("Khmr"),
+        "Laoo" => Some("Laoo"),
+        "Mymr" => Some("Mymr"),
+        "Geor" => Some("Geor"),
+        "Armn" => Some("Armn"),
+        "Ethi" => Some("Ethi"),
+        "Tibt" => Some("Tibt"),
+        "Jpan" => Some("Jpan"),
+        "Hans" => Some("Hans"),
+        "Hant" | "Hant-HK" => Some("Hant"),
+        "Kore" | "Hang" => Some("Kore"),
+        _ => None,
+    }
+}
+
+/// The script fallbacks in `fonts`: for each non-Latin fallback script, the first family in
+/// manifest order that lists it, as `(script, family)` in order of first appearance.
+pub fn script_fallbacks(fonts: &[ServedFont]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for f in fonts {
+        for s in &f.scripts {
+            if let Some(code) = canonical_fallback_script(s)
+                && !out.iter().any(|(have, _)| have == code)
+            {
+                out.push((code.to_string(), f.family.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Preferred CJK script order for shared Han ideographs, derived from the active UI locale.
+pub fn han_order_for_language(language: &str) -> [&'static str; 4] {
+    match language_script(language) {
+        Some("Hans") => ["Hans", "Hant", "Jpan", "Kore"],
+        Some("Hant") => ["Hant", "Hans", "Jpan", "Kore"],
+        Some("Kore") => ["Kore", "Jpan", "Hans", "Hant"],
+        _ => ["Jpan", "Hans", "Hant", "Kore"],
+    }
+}
+
+/// Whether `c` is a shared Han (CJK Unified Ideograph) character.
+fn is_han(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2EBEF | 0x2F800..=0x2FA1F | 0x30000..=0x323AF
+    )
+}
+
+/// The fallback script of `c`, or `None` for characters the built-in fonts cover. Shared Han
+/// ideographs take the first script in `han_order`.
+pub fn script_of(c: char, han_order: &[&'static str; 4]) -> Option<&'static str> {
+    if is_han(c) {
+        return Some(han_order[0]);
+    }
+    Some(match c as u32 {
+        0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => "Jpan",
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7AF | 0xD7B0..=0xD7FF => "Kore",
+        0x3100..=0x312F | 0x31A0..=0x31BF => "Hant",
+        0x0530..=0x058F | 0xFB13..=0xFB17 => "Armn",
+        0x0590..=0x05FF | 0xFB1D..=0xFB4F => "Hebr",
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x0870..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF | 0x1EE00..=0x1EEFF => "Arab",
+        0x0900..=0x097F | 0xA8E0..=0xA8FF => "Deva",
+        0x0980..=0x09FF => "Beng",
+        0x0A00..=0x0A7F => "Guru",
+        0x0A80..=0x0AFF => "Gujr",
+        0x0B00..=0x0B7F => "Orya",
+        0x0B80..=0x0BFF => "Taml",
+        0x0C00..=0x0C7F => "Telu",
+        0x0C80..=0x0CFF => "Knda",
+        0x0D00..=0x0D7F => "Mlym",
+        0x0D80..=0x0DFF => "Sinh",
+        0x0E00..=0x0E7F => "Thai",
+        0x0E80..=0x0EFF => "Laoo",
+        0x0F00..=0x0FFF => "Tibt",
+        0x1000..=0x109F | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F => "Mymr",
+        0x10A0..=0x10FF | 0x1C90..=0x1CBF | 0x2D00..=0x2D2F => "Geor",
+        0x1200..=0x139F | 0x2D80..=0x2DDF | 0xAB00..=0xAB2F => "Ethi",
+        0x1780..=0x17FF | 0x19E0..=0x19FF => "Khmr",
+        _ => return None,
+    })
+}
+
+/// The fallback script a BCP 47 language tag (`ar-EG`, `fa-IR`, `zh-Hant-TW`, …) is written in,
+/// if any.
+pub fn language_script(tag: &str) -> Option<&'static str> {
+    let tag = tag.trim().to_ascii_lowercase().replace('_', "-");
+    let mut parts = tag.split('-');
+    let lang = parts.next()?;
+    // RFC 5646: a singleton starts extensions/private use; their values do not choose the script.
+    let rest: Vec<&str> = parts.take_while(|part| part.len() != 1).collect();
+    Some(match lang {
+        "ar" | "fa" | "ur" | "ps" | "ckb" | "sd" | "ug" => "Arab",
+        "he" | "iw" | "yi" => "Hebr",
+        "hi" | "mr" | "ne" | "sa" => "Deva",
+        "bn" | "as" => "Beng",
+        "pa" if rest.contains(&"arab") => "Arab",
+        "pa" => "Guru",
+        "gu" => "Gujr",
+        "or" => "Orya",
+        "ta" => "Taml",
+        "te" => "Telu",
+        "kn" => "Knda",
+        "ml" => "Mlym",
+        "si" => "Sinh",
+        "th" => "Thai",
+        "km" => "Khmr",
+        "lo" => "Laoo",
+        "my" => "Mymr",
+        "ka" => "Geor",
+        "hy" => "Armn",
+        "am" | "ti" => "Ethi",
+        "bo" | "dz" => "Tibt",
+        "ja" => "Jpan",
+        "ko" => "Kore",
+        // An explicit script takes precedence over regional defaults.
+        "zh" if rest.contains(&"hans") => "Hans",
+        "zh" if rest.iter().any(|r| matches!(*r, "hant" | "tw" | "hk" | "mo")) => "Hant",
+        "zh" => "Hans",
+        _ => return None,
+    })
+}
+
+/// The Subresource Integrity value (`sha256-<base64>`) for a 64-digit hex SHA-256.
+fn sri(hex: &str) -> Option<String> {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0u8; 32];
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        let pair = hex.get(2 * i..2 * i + 2)?;
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(format!("sha256-{}", base64_standard(&bytes)))
+}
+
+/// Standard RFC 4648 base64 encoding with `=` padding.
+fn base64_standard(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let Some(&b0) = chunk.first() else { continue };
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Lower-case, without spaces, hyphens and underscores (matches `ttf::norm`).
+fn norm(s: &str) -> String {
+    s.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect()
+}
+
+struct Entry {
+    family: String,
+    style: String,
+    stem: String,
+    entry_file: String,
+    norm_family: String,
+    norm_stem: String,
+    raw_file_stem: Option<String>,
+}
+
+struct State {
+    entries: Vec<Entry>,
+    /// Families the host can serve, in order of first appearance.
+    families: Vec<String>,
+    /// Script fallbacks `(script, family)`: first served family per script wins.
+    fallbacks: Vec<(String, String)>,
+    /// Families requested and not yet taken by [`take_requests`].
+    requested: Vec<String>,
+    /// Preferred CJK script order for shared Han ideographs.
+    han_order: [&'static str; 4],
+}
+
+static HAS_SERVED: AtomicBool = AtomicBool::new(false);
+
+static STATE: Mutex<State> = Mutex::new(State {
+    entries: Vec::new(),
+    families: Vec::new(),
+    fallbacks: Vec::new(),
+    requested: Vec::new(),
+    han_order: ["Jpan", "Hans", "Hant", "Kore"],
+});
+
+fn state() -> MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Fast lock-free check used on the hot font-lookup paths when no host manifest has been loaded.
+pub(crate) fn has_any() -> bool {
+    HAS_SERVED.load(Ordering::Acquire)
+}
+
+/// Adds fonts parsed from a host's `fonts/manifest.txt`: lists their families and styles in font
+/// menus straight away, records their script fallbacks, and invalidates cached font lookups so
+/// already-open drawings request any served fonts they use.
+pub fn add_fonts(fonts: &[ServedFont]) {
+    let changed = {
+        let mut s = state();
+        let before_entries = s.entries.len();
+        let before_fallbacks = s.fallbacks.len();
+        for f in fonts {
+            let stem = f.stem();
+            if !s.families.contains(&f.family) {
+                s.families.push(f.family.clone());
+            }
+            if !s.entries.iter().any(|e| e.stem == stem) {
+                let entry_file = f.entry_file();
+                let norm_family = norm(&f.family);
+                let norm_stem = norm(&stem);
+                let raw_file_stem = f.raw_file_stem();
+                s.entries.push(Entry { family: f.family.clone(), style: f.style.clone(), stem, entry_file, norm_family, norm_stem, raw_file_stem });
+            }
+        }
+        for pair in script_fallbacks(fonts) {
+            if !s.fallbacks.iter().any(|(script, _)| script == &pair.0) {
+                s.fallbacks.push(pair);
+            }
+        }
+        let any = !s.entries.is_empty();
+        HAS_SERVED.store(any, Ordering::Release);
+        s.entries.len() != before_entries || s.fallbacks.len() != before_fallbacks
+    };
+    if changed {
+        crate::ttf::notify_served_changed();
+    }
+}
+
+/// Updates the CJK Han script preference from the active UI language (`"zh"`, `"zh-TW"`, `"ko"`, …).
+pub fn set_ui_language(language: &str) {
+    let next = han_order_for_language(language);
+    let changed = {
+        let mut s = state();
+        if s.han_order == next {
+            false
+        } else {
+            s.han_order = next;
+            !s.entries.is_empty()
+        }
+    };
+    if changed {
+        crate::ttf::notify_served_changed();
+    }
+}
+
+/// Families the host can serve, downloaded or not.
+pub fn families() -> Vec<String> {
+    if !has_any() {
+        return Vec::new();
+    }
+    state().families.clone()
+}
+
+/// Font menu entries for every face in the served catalog (`(stem, FontEntry)`).
+pub(crate) fn font_entries() -> Vec<(String, FontEntry)> {
+    if !has_any() {
+        return Vec::new();
+    }
+    state()
+        .entries
+        .iter()
+        .map(|e| (e.stem.clone(), FontEntry { family: e.family.clone(), style: e.style.clone(), file: e.entry_file.clone() }))
+        .collect()
+}
+
+/// Matches a normalised font lookup key (`ttf::key(name)`) to a served entry, preferring the exact
+/// stem or file stem over a family-level match (and Regular when matching by family).
+fn find_entry<'a>(entries: &'a [Entry], k: &str) -> Option<&'a Entry> {
+    let want = norm(k);
+    if want.is_empty() {
+        return None;
+    }
+    entries.iter().find(|e| e.stem == k || e.norm_stem == want || e.raw_file_stem.as_deref() == Some(k)).or_else(|| {
+        entries
+            .iter()
+            .filter(|e| e.norm_family == want || format!("{}regular", e.norm_family) == want)
+            .min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular"))
+    })
+}
+
+/// Whether `name` matches any served font by family, `family style`, or file stem.
+pub(crate) fn has_name(name: &str) -> bool {
+    if !has_any() {
+        return false;
+    }
+    let k = crate::ttf::key(name);
+    find_entry(&state().entries, &k).is_some()
+}
+
+/// Canonical registered stem for a lookup key `k` when `k` names a served face (including its
+/// original manifest file stem such as `vazirmatn[wght]`).
+pub(crate) fn stem_for_key(k: &str) -> Option<String> {
+    if !has_any() {
+        return None;
+    }
+    find_entry(&state().entries, k).map(|e| e.stem.clone())
+}
+
+/// Queues the served family matching lookup key `k` (`ttf::key(name)`), if any.
+pub(crate) fn request_for_key(k: &str) {
+    if !has_any() {
+        return;
+    }
+    let mut s = state();
+    let Some(family) = find_entry(&s.entries, k).map(|e| e.family.clone()) else {
+        return;
+    };
+    if !s.requested.contains(&family) {
+        s.requested.push(family);
+    }
+}
+
+/// Asks for `family` to be fetched. Unknown families are ignored; repeated requests before
+/// [`take_requests`] are deduplicated.
+pub fn request(family: &str) {
+    if !has_any() {
+        return;
+    }
+    let mut s = state();
+    if s.families.iter().any(|f| f == family) && !s.requested.iter().any(|f| f == family) {
+        s.requested.push(family.to_string());
+    }
+}
+
+/// The served script fallback for `c`: `(family, stems)` with Regular style stems ordered first,
+/// if the host serves a fallback for `c`'s script.
+pub(crate) fn fallback_for_char(c: char) -> Option<(String, Vec<String>)> {
+    if !has_any() {
+        return None;
+    }
+    let s = state();
+    if s.fallbacks.is_empty() {
+        return None;
+    }
+    let family = if is_han(c) {
+        s.han_order.iter().find_map(|script| s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.clone()))?
+    } else {
+        let script = script_of(c, &s.han_order)?;
+        s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.clone())?
+    };
+    let mut stems: Vec<(bool, String)> =
+        s.entries.iter().filter(|e| e.family == family).map(|e| (!e.style.eq_ignore_ascii_case("Regular"), e.stem.clone())).collect();
+    stems.sort();
+    Some((family, stems.into_iter().map(|(_, stem)| stem).collect()))
+}
+
+/// Asks up front for the fallback families of the scripts `languages` (the browser's
+/// `navigator.languages` and the interface language) are written in.
+pub fn request_for_languages<'a>(languages: impl IntoIterator<Item = &'a str>) {
+    if !has_any() {
+        return;
+    }
+    let mut s = state();
+    if s.fallbacks.is_empty() {
+        return;
+    }
+    let families: Vec<String> = languages
+        .into_iter()
+        .filter_map(language_script)
+        .filter_map(|script| s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.clone()))
+        .collect();
+    for family in families {
+        if !s.requested.contains(&family) {
+            s.requested.push(family);
+        }
+    }
+}
+
+/// The families requested since the last call (the web shell fetches each family once).
+pub fn take_requests() -> Vec<String> {
+    if !has_any() {
+        return Vec::new();
+    }
+    std::mem::take(&mut state().requested)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_craft_fonts_manifest_lines() {
+        let text = "\u{feff}# Font manifest for the Crafting Apps.\n\
+            \n\
+            BIZ UDPGothic | Regular | fonts/biz-ud-pgothic/BIZUDPGothic-Regular.ttf | Jpan,Latn | OFL-1.1 | fonts/biz-ud-pgothic/OFL.txt | 258d | https://example.org\n\
+            Open Sans | Regular | fonts/open-sans/OpenSans[wdth,wght].ttf\n\
+            Vazirmatn |  | fonts/vazirmatn/Vazirmatn-Regular.ttf | Arab\n";
+        let (fonts, skipped) = parse_manifest(text);
+        assert_eq!(
+            fonts,
+            [
+                ServedFont {
+                    family: "BIZ UDPGothic".into(),
+                    style: "Regular".into(),
+                    file: "fonts/biz-ud-pgothic/BIZUDPGothic-Regular.ttf".into(),
+                    scripts: vec!["Jpan".into(), "Latn".into()],
+                    integrity: None, // "258d" is not a 64-hex SHA-256
+                },
+                ServedFont {
+                    family: "Open Sans".into(),
+                    style: "Regular".into(),
+                    file: "fonts/open-sans/OpenSans[wdth,wght].ttf".into(),
+                    scripts: vec![],
+                    integrity: None,
+                },
+                ServedFont {
+                    family: "Vazirmatn".into(),
+                    style: "Regular".into(),
+                    file: "fonts/vazirmatn/Vazirmatn-Regular.ttf".into(),
+                    scripts: vec!["Arab".into()],
+                    integrity: None,
+                },
+            ]
+        );
+        assert!(skipped.is_empty(), "{skipped:?}");
+    }
+
+    #[test]
+    fn skips_malformed_lines_and_paths_outside_the_site() {
+        let text = "Lato | Regular\n\
+            | Regular | fonts/x.ttf\n\
+            A | Regular | /fonts/a.ttf\n\
+            B | Regular | ../b.ttf\n\
+            C | Regular | fonts/../../c.ttf\n\
+            D | Regular | https://example.org/d.ttf\n\
+            E | Regular | fonts//e.ttf\n\
+            F | Regular | fonts\\f.ttf\n\
+            G | Regular | fonts/g.ttf?v=1\n\
+            H | Regular | fonts/h.ttf#frag\n\
+            Lato | Bold | fonts/lato/Lato-Bold.ttf\n";
+        let (fonts, skipped) = parse_manifest(text);
+        assert_eq!(
+            fonts,
+            [ServedFont { family: "Lato".into(), style: "Bold".into(), file: "fonts/lato/Lato-Bold.ttf".into(), scripts: vec![], integrity: None }]
+        );
+        assert_eq!(skipped.len(), 10, "{skipped:?}");
+    }
+
+    #[test]
+    fn rejects_encoded_path_separators_and_malformed_escapes() {
+        for path in [
+            "fonts/%2e%2e/private.ttf",
+            "fonts%2fprivate.ttf",
+            "fonts%5cprivate.ttf",
+            "fonts/%00.ttf",
+            "fonts/a%7F.ttf",
+            "fonts/%20.ttf",
+            "fonts/%zz.ttf",
+            "fonts/%2.ttf",
+            "fonts/%C0%AF.ttf",
+            "fonts/%25%32%65%25%32%65/private.ttf",
+            "fonts/%C3%28.ttf",
+        ] {
+            assert!(!is_relative_path(path), "accepted {path}");
+        }
+        for path in ["fonts/OpenSans[wdth,wght].ttf", "fonts/é.ttf", "fonts/%C3%A9.ttf"] {
+            assert!(is_relative_path(path), "rejected {path}");
+        }
+    }
+
+    #[test]
+    fn manifest_scripts_and_sha256_become_scripts_and_integrity() {
+        // SHA-256 of empty bytes: well-known RFC 4648 / SRI test vector.
+        let sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        let (fonts, _) = parse_manifest(&format!("Vazirmatn | Regular | fonts/v/V.ttf | Arab,Latn | OFL-1.1 | fonts/v/OFL.txt | {sha} | src\n"));
+        assert_eq!(fonts[0].scripts, ["Arab", "Latn"]);
+        assert_eq!(fonts[0].integrity.as_deref(), Some("sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="));
+        // Upper-case hex works too; non-hex is rejected.
+        assert_eq!(sri(&sha.to_ascii_uppercase()).as_deref(), Some("sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="));
+        assert!(sri(&format!("+f{}", "0".repeat(62))).is_none());
+        assert!(sri(&"0".repeat(63)).is_none());
+    }
+
+    #[test]
+    fn first_served_family_per_script_is_its_fallback() {
+        let text = "Vazirmatn | Regular | fonts/v/Vazirmatn-Regular.ttf | Arab,Latn\n\
+            Cairo | Regular | fonts/c/Cairo-Regular.ttf | Arab,Latn\n\
+            Open Sans | Regular | fonts/o/OpenSans.ttf | Latn,Cyrl\n\
+            BIZ UDPGothic | Regular | fonts/b/BIZ.ttf | Jpan,Latn\n\
+            Noto Sans KR | Regular | fonts/k/KR.ttf | Hang\n";
+        let (fonts, _) = parse_manifest(text);
+        assert_eq!(
+            script_fallbacks(&fonts),
+            [
+                ("Arab".to_string(), "Vazirmatn".to_string()),
+                ("Jpan".to_string(), "BIZ UDPGothic".to_string()),
+                ("Kore".to_string(), "Noto Sans KR".to_string()),
+            ],
+            "Latin and Cyrillic are built-in; Hang maps to Kore"
+        );
+    }
+
+    #[test]
+    fn characters_and_browser_languages_map_to_scripts() {
+        let ja = han_order_for_language("ja-JP");
+        let zh = han_order_for_language("zh-CN");
+        let tw = han_order_for_language("zh-TW");
+        for (c, want) in [
+            ('ب', Some("Arab")),
+            ('پ', Some("Arab")),
+            ('ش', Some("Arab")),
+            ('ש', Some("Hebr")),
+            ('क', Some("Deva")),
+            ('অ', Some("Beng")),
+            ('ਅ', Some("Guru")),
+            ('ગ', Some("Gujr")),
+            ('ଓ', Some("Orya")),
+            ('த', Some("Taml")),
+            ('అ', Some("Telu")),
+            ('ಕ', Some("Knda")),
+            ('മ', Some("Mlym")),
+            ('අ', Some("Sinh")),
+            ('ก', Some("Thai")),
+            ('ខ', Some("Khmr")),
+            ('ລ', Some("Laoo")),
+            ('မ', Some("Mymr")),
+            ('ა', Some("Geor")),
+            ('Ա', Some("Armn")),
+            ('ሀ', Some("Ethi")),
+            ('ཀ', Some("Tibt")),
+            ('あ', Some("Jpan")),
+            ('한', Some("Kore")),
+            ('ㄅ', Some("Hant")),
+        ] {
+            assert_eq!(script_of(c, &ja), want, "{c}");
+        }
+        for c in ['a', 'Ж', 'Ω', '1', ' ', '€'] {
+            assert_eq!(script_of(c, &ja), None, "{c}: covered without served fallback");
+        }
+        assert_eq!(script_of('漢', &ja), Some("Jpan"));
+        assert_eq!(script_of('漢', &zh), Some("Hans"));
+        assert_eq!(script_of('漢', &tw), Some("Hant"));
+
+        for (tag, want) in [
+            ("fa-IR", Some("Arab")),
+            ("ar-EG", Some("Arab")),
+            ("he-IL", Some("Hebr")),
+            ("hi-IN", Some("Deva")),
+            ("pa-IN", Some("Guru")),
+            ("pa-Arab-PK", Some("Arab")),
+            ("ta-IN", Some("Taml")),
+            ("zh-CN", Some("Hans")),
+            ("zh-TW", Some("Hant")),
+            ("zh-Hans-TW", Some("Hans")),
+            ("zh-Hant-TW-u-nu-hans", Some("Hant")),
+            ("zh-TW-x-hans", Some("Hant")),
+            ("ja-JP", Some("Jpan")),
+            ("ko-KR", Some("Kore")),
+            ("en-US", None),
+            ("ru", None),
+        ] {
+            assert_eq!(language_script(tag), want, "{tag}");
+        }
+    }
+}
