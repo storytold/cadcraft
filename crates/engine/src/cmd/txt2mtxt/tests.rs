@@ -704,3 +704,85 @@ fn paragraph_indent_stops_at_the_next_source() {
     let layout = cadcraft_render::layout_mtext_rows_entity(s.doc().unwrap(), m);
     assert!(layout.line_starts[0].x > layout.line_starts[1].x);
 }
+
+/// Aligned and Fit text is drawn with its baseline below or above the insertion point by the
+/// vertical alignment, at the height it is fitted to.
+#[test]
+fn the_baseline_of_two_point_text_follows_its_vertical_alignment() {
+    use cadcraft_doc::{HAlign, VAlign};
+    for halign in [HAlign::Fit, HAlign::Aligned] {
+        for upside_down in [false, true] {
+            let drawn = |valign: VAlign| {
+                let mut s = Session::new();
+                let r = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "Text"})).unwrap();
+                let h = cadcraft_doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+                let set = |e: &mut cadcraft_doc::Entity| {
+                    let EntityKind::Text(t) = &mut e.kind else { panic!("a TEXT") };
+                    (t.halign, t.valign, t.upside_down, t.align_pt) = (halign, valign, upside_down, Some(cadcraft_geom::Vec3::new(3.0, 0.0, 0.0)));
+                };
+                s.doc_mut().unwrap().modify_entity(h, set).unwrap();
+                let d = s.doc().unwrap();
+                let EntityKind::Text(t) = &d.entity(h).unwrap().kind else { panic!("a TEXT") };
+                crate::cmd::text_justify::text_drawn(d, t)
+            };
+            let sign = if upside_down { -1.0 } else { 1.0 };
+            let (base, height, ..) = drawn(VAlign::Baseline);
+            assert!(base.near(cadcraft_geom::Vec2::ZERO, 1e-9), "{halign:?}");
+            // The aligned text is fitted to a height other than the stored one.
+            assert_eq!(height < 2.0, halign == HAlign::Aligned, "{halign:?}: {height}");
+            for (valign, up) in [(VAlign::Top, -1.0), (VAlign::Middle, -0.5)] {
+                let (start, h, ..) = drawn(valign);
+                assert!((start.y - sign * up * h).abs() < 1e-9 && start.x.abs() < 1e-9, "{halign:?} {valign:?} {start:?}");
+            }
+            let (bottom, h, ..) = drawn(VAlign::Bottom);
+            assert!(bottom.y * sign > 0.0 && bottom.y.abs() < h, "{halign:?} {bottom:?}");
+        }
+    }
+}
+
+/// The indexed check of which texts share a line gives what comparing every pair gives, for bands
+/// of mixed heights.
+#[test]
+fn the_row_index_agrees_with_comparing_every_pair() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    for _ in 0..200 {
+        let mut bands: Vec<(f64, f64)> = (0..12).map(|_| (next(24) as f64 * 0.25, (next(8) + 1) as f64 * 0.5)).collect();
+        bands.sort_by(|a, b| (b.0 + b.1 / 2.0).total_cmp(&(a.0 + a.1 / 2.0)));
+        let beside = |a: (f64, f64), b: (f64, f64)| (a.0 + a.1).min(b.0 + b.1) - a.0.max(b.0) >= a.1.min(b.1) / 2.0;
+        let (mut row, mut members) = (super::Row::default(), Vec::<(f64, f64)>::new());
+        for band in bands {
+            let every = members.iter().all(|m| beside(*m, band));
+            assert_eq!(row.accepts(band.0, band.1, 0.0), every, "{members:?} then {band:?}");
+            if !every {
+                row.0.clear();
+                members.clear();
+            }
+            row.add(band.0 + band.1 / 2.0, band.0);
+            members.push(band);
+        }
+    }
+}
+
+/// An MTEXT turned like the texts around it is ordered along its own direction, whichever side it
+/// is attached by.
+#[test]
+fn a_turned_mtext_reads_in_the_order_of_its_first_line() {
+    for attach in ["TL", "TR"] {
+        let mut s = Session::new();
+        let turn = 37.0_f64;
+        let at = |x: f64, y: f64| {
+            let p = cadcraft_geom::Vec2::new(x, y).rotate(turn.to_radians());
+            [p.x, p.y]
+        };
+        let right = s.execute("text", &json!({"at": at(20.0, -0.8), "text": "right", "height": 1, "rotation": turn})).unwrap();
+        let mtext = json!({"at": at(0.0, 0.0), "text": "mid", "height": 1, "rotation": turn, "justify": attach});
+        let mid = s.execute("mtext", &mtext).unwrap();
+        let above = s.execute("text", &json!({"at": at(0.0, 5.0), "text": "above", "height": 1, "rotation": turn})).unwrap();
+        s.execute("txt2mtxt", &json!({"handles": [right["handle"], mid["handle"], above["handle"]]})).unwrap();
+        assert_eq!(mtexts(&s)[0].1.contents, "above\\Pmid\\Pright", "{attach}");
+    }
+}
