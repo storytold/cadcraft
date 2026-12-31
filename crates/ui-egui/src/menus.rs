@@ -501,6 +501,36 @@ fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String>
     Ok(Value::Null)
 }
 
+/// Drafting Settings scrolled to Object Snap, for OSNAP or one of its aliases typed by hand
+/// (`'OSNAP` too, which leaves the running command alone). `false` for any other name, and during
+/// LAYWALK. F3, the
+/// status bar, calls with parameters, scripts and LISP do not come here: they keep toggling or
+/// setting object snap in the engine.
+pub(crate) fn open_typed_osnap(app: &mut CadApp, word: &str) -> bool {
+    let name = word.trim_start_matches(['\'', '_', '.']);
+    // `'` leaves the running command alone and `.` asks for the built-in command.
+    let plain = !word.strip_suffix(name).is_some_and(|prefix| prefix.contains(['\'', '.']));
+    let name = cadcraft_engine::keyboard::latin_keys(name)
+        .filter(|_| !app.session.greek_word_is_a_command(name))
+        .unwrap_or_else(|| name.to_ascii_lowercase());
+    // A `c:` command of the drawing beats the alias, as in the engine.
+    if plain && app.session.lisp_command_beats_alias(&name) {
+        return false;
+    }
+    let command = cadcraft_engine::cmd::file::user_alias_command(&name).unwrap_or_else(|| cadcraft_engine::cmd::resolve_alias(&name));
+    if command != "osnap" {
+        return false;
+    }
+    // LAYWALK ends when another window takes the place of its own: during a walk OSNAP stays on
+    // the command line.
+    if app.session.layer_walk().is_some() || app.session.suspended.as_ref().is_some_and(|r| r.id == "laywalk") {
+        return false;
+    }
+    app.ui.dialog = Some("dsettings:osnap".into());
+    app.scroll_to_osnap = true;
+    true
+}
+
 /// Typed or menu-invoked (no parameters), these open or close their dialogs; with parameters they
 /// are not handled here, and the engine runs the command.
 fn run_typed_dialog_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -762,7 +792,8 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             crate::hatchdlg::open_edit(app);
             Ok(Value::Null)
         }
-        "properties" | "pr" | "props" | "ch" if params.is_null() => {
+        // A user's own alias of one of these names keeps its command, also with inputs after it.
+        "properties" | "pr" | "props" | "ch" | "mo" if params.is_null() && cadcraft_engine::cmd::resolve_alias(id) == "properties" => {
             crate::docking::command(app, false, &json!({"operation":"open", "panel":"properties"}))
         }
         _ => return run_typed_dialog_command(app, id, params),
