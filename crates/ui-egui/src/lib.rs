@@ -1194,6 +1194,11 @@ impl CadApp {
             }
             return;
         }
+        // Checked before anything else uses the path: a refused one is never opened, and on Windows
+        // a network path is refused before its host is contacted.
+        if let Err(e) = cadcraft_engine::file_access::check_read(path) {
+            return self.open_failed(format!("open: {e}"));
+        }
         if self.select_open_drawing(path) {
             return;
         }
@@ -1279,7 +1284,9 @@ impl CadApp {
             }
             first = false;
             let f = self.launch_lisp.files.remove(0);
-            self.open_path(&f);
+            // The person named it at launch: a frame that carries the agent folders (input an
+            // agent queued is still waiting) does not hold its loading to them.
+            cadcraft_engine::file_access::confine(None, || self.open_path(&f));
         }
         if self.launch_lisp.files.is_empty() {
             self.launch_lisp = LaunchLisp::default();
@@ -1337,9 +1344,8 @@ impl CadApp {
     /// OPEN is reported. Called every frame. Once no read is left, it loads the LISP files that
     /// waited for them ([`Self::open_lisp_files_after_reads`]).
     pub fn finish_opening(&mut self) {
-        let unattended = self.opening.unattended_paths();
-        for (path, outcome) in self.opening.poll() {
-            self.opening.unattended = unattended.contains(&path);
+        for opening::Finished { path, outcome, unattended, roots } in self.opening.poll() {
+            self.opening.unattended = unattended;
             // Asked before anything below changes what is active.
             let spare = self.unused_stand_in(&path);
             // A drawing may have been opened or saved at this path while the read was pending.
@@ -1356,7 +1362,8 @@ impl CadApp {
                 self.ui.recent_files.retain(|p| *p != path);
             }
             let r = match outcome {
-                Ok(f) => self.session.finish_open(f).map_err(|e| e.to_string()),
+                // Its xrefs and images are read here, held to the folders the open was.
+                Ok(f) => cadcraft_engine::file_access::confine(roots.as_ref(), || self.session.finish_open(f)).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             };
             if let Err(e) = &r {
@@ -2219,6 +2226,56 @@ mod tests {
         assert!(reply.is_ok(), "the window took the request: {reply:?}");
         assert!(a.session.log.iter().any(|l| l.contains("agent-routine-done")), "the routine ran past its file attempt: {:?}", a.session.log);
         assert!(!outside.exists(), "the routine wrote outside the agent folders");
+        drop(a);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A function an agent's request defines in a drawing it creates is not called by the app's
+    /// startup step outside the agent folders. The file it names is in the temp folder, outside them.
+    #[test]
+    fn an_agents_startup_function_is_held_to_the_agent_folders() {
+        use craft_automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
+        let dir = std::env::temp_dir().join(format!("cadcraft-lisp-startup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("agents");
+        let support = dir.join("support");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&support).unwrap();
+        let outside = dir.join("outside.txt");
+        std::fs::write(&outside, "only-outside").unwrap();
+        let mut a = app();
+        a.session.set_lisp_support_dir(Some(support));
+        a.session.new_drawing(false);
+        let link = AgentLink::new(Some(dir.clone()), "CADCraft test");
+        a.agents = agents::Agents::new(link, AgentSwitch::fixed(true, true), Some(dir.clone())).with_default_folder(Some(folder));
+        let ctx = egui::Context::default();
+        a.logic(&ctx);
+        let port = a.agents.status().port.unwrap();
+        let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).unwrap().trim().to_string();
+        let path = outside.to_string_lossy().replace('\\', "/");
+        let text = format!(
+            "new\n(defun S::STARTUP () (setq f (open \"{path}\" \"r\")) (if f (progn (setq got (read-line f)) (close f))) (prompt \"agent-startup-done\"))\n"
+        );
+        let agent = std::thread::spawn(move || {
+            craft_automation::client::ControlClient::connect(([127, 0, 0, 1], port).into(), &token)
+                .map_err(|e| format!("{e:?}"))?
+                .call("cmdline.script", json!({"text": text}))
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut after = 0;
+        while after < 10 {
+            assert!(std::time::Instant::now() < deadline, "the request never ended");
+            a.logic(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            if agent.is_finished() {
+                after += 1;
+            }
+        }
+        let reply = agent.join().expect("the agent thread");
+        assert!(reply.is_ok(), "the window took the request: {reply:?}");
+        assert_eq!(a.session.docs.len(), 2, "the script made a drawing: {:?}", a.session.log);
+        let got = a.session.execute("lisp", &json!({"code": "got"})).unwrap();
+        assert!(!got.to_string().contains("only-outside"), "read outside the agent folders: {got} {:?}", a.session.log);
         drop(a);
         let _ = std::fs::remove_dir_all(dir);
     }
