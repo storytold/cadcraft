@@ -26,6 +26,12 @@ fn book_names(d: &Drawing) -> usize {
     String::from_utf8_lossy(&dxf).matches("MY BOOK").count()
 }
 
+/// The colours of the fixture's line, of its line in the block and of its layer, where `d` has them.
+fn colours(d: &Drawing) -> Vec<Color> {
+    let block = d.blocks.get("TAG").into_iter().flat_map(|b| b.entities.iter());
+    d.model.iter().chain(block).map(|e| e.common.color).chain(d.layer("PAINT").map(|l| l.color)).collect()
+}
+
 #[test]
 fn a_dwg_2000_save_leaves_colour_book_names_out_and_says_so() {
     cadcraft_io::dwg_worker::allow_in_process();
@@ -43,7 +49,13 @@ fn a_dwg_2000_save_leaves_colour_book_names_out_and_says_so() {
             assert_eq!(book_names(&back), 3);
             assert!(!notes.iter().any(|n| n.contains("colour book")), "{notes:?}");
         }
-        assert!(back.model.iter().all(|e| e.common.layer != "PAINT" || e.common.color != Color::ByLayer), "{version:?}");
+        // The line, the line in the block and the layer are all there, each with a colour of its own.
+        let kept = colours(&back);
+        assert_eq!(kept.len(), 3, "{version:?}: {kept:?}");
+        assert!(kept.iter().all(|c| matches!(c, Color::Index(_) | Color::True(_))), "{version:?}: {kept:?}");
+        if version >= Version::R2004 {
+            assert_eq!(kept, colours(&d), "{version:?}");
+        }
     }
     assert_eq!(book_names(&d), 3, "the open drawing is unchanged");
 }
