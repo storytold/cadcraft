@@ -4,8 +4,8 @@
 //! resize here. The resize goes through the framework (`WindowAction::StartResize`), which gives the button release
 //! back after the desktop's grab.
 
-use craft_ui::runtime::windows::{ResizeEdge, WindowAction, WindowHost};
-use craft_window::policy::Frame;
+use craft::ui::runtime::windows::{ResizeEdge, WindowAction, WindowHost};
+use craft::window::policy::Frame;
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2, ViewportId};
 
 /// How far into the window an edge resizes it.
