@@ -192,6 +192,7 @@ mod lisp_without_drawing;
 mod locked_find_layer_match;
 mod locked_move_undo;
 mod loops;
+mod lwdisplay;
 mod malformed_handles;
 mod matchprop;
 mod mbuttonpan;

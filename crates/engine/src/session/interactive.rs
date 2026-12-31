@@ -1074,6 +1074,9 @@ impl Session {
         let scale_xy = self.hatch_scale_xy.take();
         #[cfg(test)]
         crate::guard::tests::panic_if_armed();
+        if before.is_some_and(|b| self.state().is_ok_and(|st| only_lineweight_display_changed(b, &st.doc))) {
+            return;
+        }
         cmd::groups::after_command(self, before);
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
@@ -1497,4 +1500,19 @@ impl Session {
         self.feed(Some(Input::Keyword("eXit".into())))?;
         Ok(self.running.is_none())
     }
+}
+
+/// Whether LWDISPLAY is all that differs. It only changes what is shown, so no pass after a command
+/// may answer it by changing the drawing, such as by solving constraints that were loaded unmet.
+fn only_lineweight_display_changed(before: &Drawing, after: &Drawing) -> bool {
+    let was = before.header.vars.get("LWDISPLAY");
+    if was == after.header.vars.get("LWDISPLAY") {
+        return false;
+    }
+    let mut same = after.clone();
+    match was {
+        Some(v) => same.header.vars.insert("LWDISPLAY".into(), v.clone()),
+        None => same.header.vars.remove("LWDISPLAY"),
+    };
+    same == *before
 }

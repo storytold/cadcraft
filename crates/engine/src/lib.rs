@@ -460,12 +460,17 @@ impl Session {
         st.revision += 1;
         Ok(Arc::make_mut(&mut st.doc))
     }
+    /// LWDISPLAY, which the drawing keeps in its header; the session's value with none open.
+    pub fn lwdisplay(&self) -> bool {
+        self.try_doc().map_or(self.settings.lwdisplay, |d| d.header.i64("LWDISPLAY", 0) != 0)
+    }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
         let mut settings = self.settings.clone();
         if let Ok(d) = self.doc() {
             settings.snapunit = d.header.snap_unit();
             settings.gridunit = d.header.grid_unit();
+            settings.lwdisplay = self.lwdisplay();
         }
         let a = self.input_ucs().rotation();
         settings.ucs_angle = if a.is_finite() { a } else { 0.0 };
