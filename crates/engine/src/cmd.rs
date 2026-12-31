@@ -215,6 +215,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
     SPECS.get_or_init(|| {
         let mut v = Vec::new();
         v.extend(file::specs());
+        v.extend(file::template_specs());
         v.extend(file::alias_specs());
         v.extend(audit::specs());
         v.extend(edit::specs());

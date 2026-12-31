@@ -62,6 +62,7 @@ pub const PROFILE_VARS: &[&str] = &[
     "MEASUREINIT",
     "PROXYOBJECTSIMPORT",
     "QNEWTEMPLATE",
+    "TEMPLATEPATH",
     "DIMLAYER",
 ];
 
@@ -210,6 +211,7 @@ pub fn reset(s: &mut Session) {
     st.measureinit = d.measureinit;
     st.proxy_objects_import = d.proxy_objects_import;
     st.qnewtemplate = d.qnewtemplate;
+    st.templatepath = d.templatepath;
     st.dimlayer = d.dimlayer;
 }
 

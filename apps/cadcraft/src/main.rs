@@ -902,7 +902,7 @@ fn main() -> eframe::Result {
             };
             #[cfg(target_os = "macos")]
             let launch_lisp: Vec<&std::path::Path> = launch_lisp.into_iter().chain(from_finder.iter().map(std::path::Path::new)).collect();
-            first_drawing(&mut app, defaults_error.take());
+            first_drawing(&mut app, defaults_error.take(), !launch_lisp.is_empty());
             // With a drawing still being read they wait for it: a routine belongs to the drawing
             // that is active when it loads, and the stand-in is not the drawing the launch asked for.
             app.open_lisp_files_after_reads(launch_lisp.into_iter().map(std::path::Path::to_path_buf));
@@ -954,7 +954,17 @@ fn main() -> eframe::Result {
 /// would keep the window from appearing, and the file is the drawing the launch asked for. The
 /// blank drawing in the units the profile asks for (MEASUREINIT) stands in until it arrives, and
 /// is closed then unless it was used.
-fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<String>) {
+///
+/// With "Always open to Start" on there is no drawing: the Start page is shown. A LISP file named
+/// on the launch line (`for_lisp`) still gets a drawing, since a routine is loaded into one.
+fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<String>, for_lisp: bool) {
+    if app.options.open_to_start && !for_lisp && app.session.docs.is_empty() && !app.opening.busy() {
+        app.ui.start_tab = true;
+        if let Some(e) = defaults_error {
+            app.set_status(e);
+        }
+        return;
+    }
     if app.session.docs.is_empty()
         && !app.opening.busy()
         && let Err(e) = app.session.execute("new", &serde_json::json!({}))
@@ -1192,7 +1202,7 @@ mod first_drawing_tests {
         let mut app = app_with_a_missing_template();
         app.open_path(std::path::Path::new("no-such-folder/launch.dwg"));
         assert!(app.opening.busy(), "the launch file is being read");
-        first_drawing(&mut app, None);
+        first_drawing(&mut app, None, false);
         assert_eq!(app.session.docs.len(), 1, "a blank drawing stands in until the file arrives");
         assert!(app.status.is_none(), "the template was not tried: {:?}", app.status);
     }
@@ -1200,9 +1210,29 @@ mod first_drawing_tests {
     #[test]
     fn a_start_with_no_file_still_begins_from_the_template_and_says_when_it_cannot() {
         let mut app = app_with_a_missing_template();
-        first_drawing(&mut app, None);
+        first_drawing(&mut app, None, false);
         assert_eq!(app.session.docs.len(), 1, "a blank drawing when the template cannot be read");
         assert!(app.status.is_some(), "the unreadable template is reported");
+    }
+
+    /// "Always open to Start", kept in the profile: no drawing is made, unless a file was asked for.
+    #[test]
+    fn always_open_to_start_shows_the_start_page_without_a_drawing() {
+        let mut before = CadApp::new(Session::empty(), Services::default());
+        before.run("options", serde_json::json!({ "openToStart": true })).unwrap();
+        let mut app = app_with_a_missing_template();
+        app.load_profile(&before.profile_json());
+        first_drawing(&mut app, None, false);
+        assert!(app.session.docs.is_empty() && app.ui.start_tab);
+        app.ui.start_tab = false;
+        first_drawing(&mut app, None, true);
+        assert!(app.session.docs.len() == 1 && !app.ui.start_tab, "a routine named at launch has a drawing to load into");
+
+        let mut app = CadApp::new(Session::empty(), Services::default());
+        app.load_profile(&before.profile_json());
+        app.open_path(std::path::Path::new("no-such-folder/launch.dwg"));
+        first_drawing(&mut app, None, false);
+        assert!(app.session.docs.len() == 1 && !app.ui.start_tab);
     }
 }
 
@@ -1239,7 +1269,7 @@ mod stand_in_tests {
     fn launched(file: &Path) -> CadApp {
         let mut app = CadApp::new(Session::empty(), Services::default());
         app.open_path(file);
-        first_drawing(&mut app, None);
+        first_drawing(&mut app, None, false);
         assert_eq!(app.session.docs.len(), 1, "the stand-in");
         app
     }

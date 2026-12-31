@@ -21,7 +21,8 @@ pub use pgp::{
     MAX_ALIAS_PROFILE_BYTES, MAX_ALIASES, alias_name, alias_profile, command_id, restore_aliases, user_alias_command, user_aliases_starting_with,
 };
 pub(crate) use pgp::{greek_alias, specs as alias_specs, user_alias};
-pub use template::clean_template;
+pub(crate) use template::specs as template_specs;
+pub use template::{clean_template, templates};
 
 /// Largest drawing accepted from a local path, matching the per-file xref limit. A path naming an
 /// endless device must be rejected before it exhausts memory (CWE-400), so native opens read
@@ -546,7 +547,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["File", "New Drawing..."])
             .key("Cmd+N")
             .alias(&["qnew"])
-            .params("{metric?: bool (default MEASUREINIT), template?: path to a .dwt/.dxf template (\".\" for none; default QNEWTEMPLATE)}")
+            .params("{metric?: bool (default MEASUREINIT), template?: Imperial, Metric or path to a .dwt/.dxf template (\".\" for none; default QNEWTEMPLATE, else the built-in one of MEASUREINIT)}")
             .enabled(always)
             .noundo(),
         CommandSpec::new("open", "Open...", run_open)

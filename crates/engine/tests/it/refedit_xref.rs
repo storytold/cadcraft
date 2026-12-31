@@ -309,7 +309,7 @@ fn nested_block_references_are_picked_through_their_parents() {
 
 /// A symbolic link at `link` to `target`; `None` where the system doesn't let a test make one
 /// (Windows without the privilege), and the test is skipped there. CI runs it on Linux.
-fn symlink(target: &Path, link: &Path) -> Option<()> {
+pub fn symlink(target: &Path, link: &Path) -> Option<()> {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(target, link);
     #[cfg(windows)]
