@@ -5,7 +5,8 @@
 //! typed QSAVE, Save As onto the drawing's own file, Save in the close prompt, and Save Anyway in
 //! the lossy-save warning ([`crate::save_loss`], which asks first). The choices are Save As... /
 //! Cancel / Overwrite. The answer covers that one save to the file the question names: the next
-//! save compares again, and Overwrite saves nothing if the drawing's file changed meanwhile.
+//! save compares again, Overwrite saves nothing if the drawing is saved to another file meanwhile,
+//! and it asks about content the save would lose that the user has not agreed to lose.
 //!
 //! Save in the close prompt stops closing while this asks, as it does for the lossy-save warning:
 //! the drawing stays open with its changes, and closing again after the answer goes on.
@@ -91,15 +92,9 @@ impl CadApp {
                 self.activate_doc(i);
                 let _ = match save {
                     Save::Qsave => {
-                        // QSAVE writes to the drawing's file as it is now. A save under another name
-                        // while the question was up (the control channel, a script) moved it, and
-                        // the answer was about the file the question named: save nothing.
-                        let now = self.session.state().ok().and_then(|st| st.path.clone());
-                        if now.as_deref() != Some(path.as_str()) {
-                            self.session.echo(crate::tf!(
-                                "Save cancelled: the drawing is no longer saved to {path}. Save again to check the file it uses now.",
-                                path = path
-                            ));
+                        // The answer was about the file the question named, and not about content
+                        // the save would lose since then: that is asked first.
+                        if !self.still_saved_to(&path) || self.hold_lossy_save() {
                             return;
                         }
                         self.run("qsave", json!({ "overwrite": true }))

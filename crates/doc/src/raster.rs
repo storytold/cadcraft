@@ -74,6 +74,10 @@ pub struct Rasters {
 }
 
 impl Rasters {
+    /// Whether both hold the very same set of loaded images and OLE pictures (`==` is always true).
+    pub fn same_as(&self, other: &Rasters) -> bool {
+        Arc::ptr_eq(&self.files, &other.files) && Arc::ptr_eq(&self.ole, &other.ole)
+    }
     pub fn get(&self, path: &str) -> Option<&Arc<Raster>> {
         self.files.get(path)
     }
@@ -101,6 +105,11 @@ impl Rasters {
     /// Whether any OLE picture is loaded: without one, no object needs its key (a hash of the whole object) made.
     pub fn has_ole(&self) -> bool {
         !self.ole.is_empty()
+    }
+    /// The objects whose OLE pictures are loaded, by key, in order: an OLE frame with a picture is
+    /// measured by its frame, one without by its proxy graphics.
+    pub fn ole_keys(&self) -> impl Iterator<Item = OleKey> + '_ {
+        self.ole.keys().copied()
     }
     pub fn len(&self) -> usize {
         self.files.len() + self.ole.len()

@@ -29,7 +29,7 @@ const SHOWN: usize = 10;
 /// Columns ATTOUT writes that are not attribute tags.
 const NOT_TAGS: &[&str] = &["Count", "Name", "Handle", "Layer", "Position X", "Position Y", "Rotation"];
 
-const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it (UTF-8, or UTF-16 with its byte order mark) | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{handle, tags}], locked?: [handle], constantTags?: [{handle, tags}]}";
+const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it (UTF-8, or UTF-16 with its byte order mark) | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{reference, tags}], locked?: [handle], constantTags?: [{reference, tags}], lineBreakTags?: [{reference, tags}] (left unchanged: a single-line attribute does not take a line break)}";
 
 pub(super) fn attin_spec() -> CommandSpec {
     CommandSpec::new("attin", "Import Attribute Values...", run).params(PARAMS).interactive(|_| Ok(Box::new(AttinM)))
@@ -236,7 +236,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let (handle_col, tags) = columns(header).map_err(|why| bad("attin", why))?;
     let mut seen: HashSet<Handle> = HashSet::new();
     let (mut not_found, mut not_refs, mut locked) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut unknown, mut constant) = (Vec::new(), Vec::new());
+    let (mut unknown, mut constant, mut broken) = (Vec::new(), Vec::new(), Vec::new());
     let mut changes: Vec<Change> = Vec::new();
     let d = s.doc()?;
     for Row { fields: row, at } in rows {
@@ -258,13 +258,15 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         };
         let defs = d.block(&ins.block);
-        let (mut values, mut lacks, mut fixed) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut values, mut lacks, mut fixed, mut lines) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (col, tag) in &tags {
             let value = row.get(*col).map_or("", String::as_str);
             // The attribute ATTOUT shows for the tag: the reference's first with it.
             match ins.attribs.iter().enumerate().find(|(_, a)| a.tag.eq_ignore_ascii_case(tag)) {
                 Some((_, a)) if a.text.value == value => {}
                 Some((_, a)) if a.constant => fixed.push(a.tag.clone()),
+                // A drawing file has no line break in a single-line attribute: saving would make it a space.
+                Some((_, a)) if !super::attedit::keeps_lines(a) && value.contains(['\n', '\r']) => lines.push(a.tag.clone()),
                 Some((k, _)) => values.push((k, value.to_string())),
                 None => {
                     let def = defs.and_then(|b| {
@@ -283,11 +285,15 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
+        // Not `handle`: that key marks what a command returns to act on next (`{last}` in `cadcraft-cli run`).
         if !lacks.is_empty() {
-            unknown.push(json!({"handle": h.hex(), "tags": lacks}));
+            unknown.push(json!({"reference": h.hex(), "tags": lacks}));
         }
         if !fixed.is_empty() {
-            constant.push(json!({"handle": h.hex(), "tags": fixed}));
+            constant.push(json!({"reference": h.hex(), "tags": fixed}));
+        }
+        if !lines.is_empty() {
+            broken.push(json!({"reference": h.hex(), "tags": lines}));
         }
         if values.is_empty() {
             continue;
@@ -317,7 +323,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             out[key] = json!(list);
         }
     }
-    for (key, list) in [("unknownTags", unknown), ("constantTags", constant)] {
+    for (key, list) in [("unknownTags", unknown), ("constantTags", constant), ("lineBreakTags", broken)] {
         if !list.is_empty() {
             out[key] = json!(list);
         }
@@ -325,30 +331,32 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// Handles for the command line, the first [`SHOWN`] of them, each with the tags it is listed
+/// for (`{handle, tags}` or `{reference, tags}`): "1A (PART, QTY)".
+pub(super) fn listed(list: &[Value], between: &str) -> String {
+    let entry = |v: &Value| match (v["handle"].as_str().or(v["reference"].as_str()), v["tags"].as_array()) {
+        (Some(h), Some(tags)) => format!("{h} ({})", tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
+        _ => v.as_str().unwrap_or("").to_string(),
+    };
+    let more = if list.len() > SHOWN { format!(" (and {} more)", list.len() - SHOWN) } else { String::new() };
+    format!("{}{more}", list.iter().take(SHOWN).map(entry).collect::<Vec<_>>().join(between))
+}
+
 /// The report at the command line: what changed, then each kind of row left alone.
 fn echo_report(s: &mut Session, r: &Value) {
     let n = |k: &str| r[k].as_u64().unwrap_or(0);
     s.echo(format!("{} attribute values changed in {} block references.", n("changed"), n("references")));
-    // A handle, with the tags it is listed for: "1A (PART, QTY)".
-    let entry = |v: &Value| match (v["handle"].as_str(), v["tags"].as_array()) {
-        (Some(h), Some(tags)) => format!("{h} ({})", tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
-        _ => v.as_str().unwrap_or("").to_string(),
-    };
-    let list = |k: &str| -> Vec<String> { r[k].as_array().map(|a| a.iter().map(entry).collect()).unwrap_or_default() };
     for (key, what) in [
         ("notFound", "Handles not found"),
         ("notBlockReferences", "Not block references"),
         ("locked", "On locked layers, left unchanged"),
         ("unknownTags", "Values for tags the reference does not have, ignored"),
         ("constantTags", "Constant attributes, left unchanged"),
+        ("lineBreakTags", "Values with a line break for single-line attributes, left unchanged"),
     ] {
-        let hs = list(key);
-        if hs.is_empty() {
-            continue;
-        }
-        let more = if hs.len() > SHOWN { format!(" (and {} more)", hs.len() - SHOWN) } else { String::new() };
+        let Some(hs) = r[key].as_array().filter(|a| !a.is_empty()) else { continue };
         let between = if key.ends_with("Tags") { "; " } else { ", " };
-        s.echo(format!("{what}: {}{more}", hs.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(between)));
+        s.echo(format!("{what}: {}", listed(hs, between)));
     }
 }
 

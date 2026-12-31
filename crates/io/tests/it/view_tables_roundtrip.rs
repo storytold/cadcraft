@@ -3,7 +3,7 @@
 //! configurations (#463).
 
 use cadcraft_doc::geom::Vec2;
-use cadcraft_doc::{Common, Drawing, EntityKind, NamedView, RawTag, Space, Table, TableCell, Unknown, VportConfig, VportTile};
+use cadcraft_doc::{Common, Drawing, EntityKind, Line, NamedView, RawTag, Space, Table, TableCell, Unknown, VportConfig, VportTile};
 use cadcraft_io::{read_dxf, write_dxf};
 
 fn round_trip(d: &Drawing) -> Drawing {
@@ -73,6 +73,94 @@ fn foreign_paper_view_and_hostile_twist() {
     assert_eq!(again.views, d.views);
 }
 
+/// The groups of a twisted, off-centre 3D view with perspective and front clipping, as another
+/// program writes them.
+const ISO: &[(i32, &str)] = &[
+    (40, "60"),
+    (10, "5"),
+    (20, "6"),
+    (41, "90"),
+    (11, "1"),
+    (21, "-1"),
+    (31, "0.5"),
+    (12, "100"),
+    (22, "200"),
+    (32, "30"),
+    (42, "35"),
+    (43, "12"),
+    (44, "-7"),
+    (50, "30"),
+    (71, "3"),
+];
+
+/// A drawing whose one view has the groups of [`ISO`], with those in `changed` replaced.
+fn iso_view(changed: &[(i32, &str)]) -> Drawing {
+    let mut dxf = String::from("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nVIEW\n0\nVIEW\n2\nISO\n70\n0\n");
+    for (code, value) in ISO {
+        let value = changed.iter().find(|(c, _)| c == code).map_or(*value, |(_, v)| *v);
+        dxf.push_str(&format!("{code}\n{value}\n"));
+    }
+    dxf.push_str("0\nENDTAB\n0\nENDSEC\n0\nEOF\n");
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    assert_eq!(d.views.len(), 1, "{changed:?}");
+    d
+}
+
+/// The numbers of the first VIEW record of `d` saved as DXF, for the codes of [`ISO`].
+fn saved_view(d: &Drawing) -> Vec<f64> {
+    let dxf = write_dxf(d);
+    let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect();
+    let start = pairs.iter().position(|p| *p == ("0", "VIEW")).expect("a VIEW record");
+    let record: Vec<_> = pairs[start + 1..].iter().take_while(|(code, _)| *code != "0").collect();
+    let value = |code: i32| record.iter().find(|(c, _)| *c == code.to_string()).and_then(|(_, v)| v.parse().ok());
+    ISO.iter().map(|(code, _)| value(*code).unwrap_or_else(|| panic!("group {code}"))).collect()
+}
+
+/// Checks that `d` saves the groups of [`ISO`], with those in `changed` replaced.
+fn assert_iso(d: &Drawing, changed: &[(i32, &str)], format: &str) {
+    for ((code, value), got) in ISO.iter().zip(saved_view(d)) {
+        let want = changed.iter().find(|(c, _)| c == code).map_or(*value, |(_, v)| *v);
+        assert!((got - want.parse::<f64>().unwrap()).abs() < 1e-9, "{format}: group {code} is {got}, not {want}");
+    }
+}
+
+#[test]
+fn a_3d_view_is_saved_as_the_file_gave_it() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    // Perspective and front clipping; then also back clipping (4) and front clip not at the eye (16).
+    for mode in ["3", "23"] {
+        let changed = [(71, mode)];
+        let d = iso_view(&changed);
+        assert_iso(&d, &changed, "DXF");
+        let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+        assert_iso(&cadcraft_io::read(&dwg, "x.dwg").unwrap(), &changed, "DWG");
+    }
+    let d = iso_view(&[]);
+    // On screen it is still the plan view of the same record.
+    let plan = iso_view(&[(11, "0"), (21, "0"), (31, "1")]);
+    assert_eq!((d.views[0].center, d.views[0].twist), (plan.views[0].center, plan.views[0].twist));
+}
+
+/// A direction that is no 3D view (straight down at any length, zero or not a number), or one
+/// whose target is not a number, is saved as a plan view.
+#[test]
+fn a_view_without_a_usable_3d_direction_is_saved_as_a_plan_view() {
+    let plan = [(11, "0"), (21, "0"), (31, "1")];
+    let want = saved_view(&iso_view(&plan));
+    for direction in [["0", "0", "5"], ["0", "0", "0"], ["nan", "1", "1"], ["1", "1e999", "1"]] {
+        let changed = [(11, direction[0]), (21, direction[1]), (31, direction[2])];
+        assert_eq!(saved_view(&iso_view(&changed)), want, "{direction:?}");
+    }
+    let target = [(32, "inf")];
+    assert_eq!(saved_view(&iso_view(&target)), want);
+    // A perspective without a lens keeps the direction only.
+    let flat = saved_view(&iso_view(&[(42, "0")]));
+    let group = |code: i32| ISO.iter().position(|(c, _)| *c == code).map(|i| flat[i]).unwrap();
+    assert_eq!((group(11), group(71)), (1.0, 0.0));
+    assert!(group(42) > 0.0);
+}
+
 fn tile(min: (f64, f64), max: (f64, f64), center: (f64, f64), height: f64) -> VportTile {
     VportTile { min: Vec2::new(min.0, min.1), max: Vec2::new(max.0, max.1), center: Vec2::new(center.0, center.1), height, aspect: 0.75, twist: 0.0 }
 }
@@ -103,6 +191,99 @@ fn tiled_viewports_and_saved_configurations_round_trip() {
     let mut single = Drawing::new_imperial();
     single.vports = vec![VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile((0.0, 0.0), (1.0, 1.0), (0.0, 0.0), 1.0)] }];
     assert!(round_trip(&single).vports.is_empty());
+    // But the record written for it keeps the stored tile's display aspect
+    // (group 41) instead of the synthesized fit aspect.
+    let text = write_dxf(&single);
+    let pairs: Vec<&str> = text.lines().collect();
+    let from = pairs.iter().position(|l| l.trim() == "*Active").expect("*Active record");
+    let at = from + pairs[from..].iter().position(|l| l.trim() == "41").expect("aspect group");
+    assert_eq!(pairs[at + 1].trim(), "0.75", "the single tile's aspect survives: {:?}", &pairs[at.saturating_sub(6)..at + 2]);
+}
+
+/// With drawing content but no saved view, the extents fallback fits height
+/// through the stored tile's aspect (0.75 here), untwisted and twisted alike:
+/// a 100x10 drawing fits to 146.67 tall untwisted (100/0.75*1.1) and, turned
+/// 45 degrees, to 114.08 tall — not the 68.75/85.56 the fixed 1.6 would give.
+#[test]
+fn extents_fallback_fits_through_the_stored_aspect() {
+    let height_of = |text: &str| -> f64 {
+        let pairs: Vec<&str> = text.lines().map(str::trim).collect();
+        let from = pairs.iter().position(|l| *l == "*Active").expect("*Active record");
+        let at = from + pairs[from..].iter().position(|l| *l == "40").expect("height group");
+        pairs[at + 1].parse().unwrap()
+    };
+    let aspect_of = |text: &str| -> f64 {
+        let pairs: Vec<&str> = text.lines().map(str::trim).collect();
+        let from = pairs.iter().position(|l| *l == "*Active").expect("*Active record");
+        let at = from + pairs[from..].iter().position(|l| *l == "41").expect("aspect group");
+        pairs[at + 1].parse().unwrap()
+    };
+    let drawing = |twist: f64| {
+        let mut d = Drawing::new_imperial();
+        d.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(100.0, 10.0, 0.0) }),
+        )
+        .unwrap();
+        let tile = VportTile { twist, ..tile((0.0, 0.0), (1.0, 1.0), (0.0, 0.0), 1.0) };
+        d.vports = vec![VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] }];
+        d
+    };
+    let untwisted = height_of(&write_dxf(&drawing(0.0)));
+    assert!((untwisted - 146.6667).abs() < 0.01, "untwisted fit through 0.75: {untwisted}");
+    // At 45 degrees the rotated box is 77.78 x 77.78: fitting through 0.75 gives
+    // 114.08 tall where the old fixed 1.6 would give 85.56, so this case
+    // discriminates the aspect (a quarter turn would not: both give 110).
+    let twisted = height_of(&write_dxf(&drawing(std::f64::consts::FRAC_PI_4)));
+    assert!((twisted - 114.08).abs() < 0.01, "45-degree fit through 0.75: {twisted}");
+    // A stored aspect too tiny to fit through (1e-307: a normal number that still
+    // overflows) retries the fit with the normal fallback aspect and writes that
+    // same aspect, not an infinite height or a height of 9 beside an unusable
+    // aspect. (A subnormal 1e-320 is unusable before the fit; see
+    // `empty_extents_ignore_a_subnormal_stored_aspect`.)
+    let mut tiny = drawing(0.0);
+    tiny.vports[0].tiles[0].aspect = 1e-307;
+    let tiny_text = write_dxf(&tiny);
+    let fallback = height_of(&tiny_text);
+    let fallback_aspect = aspect_of(&tiny_text);
+    assert_eq!(fallback_aspect, 1.6, "the overflow fallback writes the normal aspect: {fallback_aspect}");
+    assert!((fallback - 68.75).abs() < 0.01, "the fit retries through 1.6: {fallback}");
+    let mut tiny_twisted = drawing(std::f64::consts::FRAC_PI_4);
+    tiny_twisted.vports[0].tiles[0].aspect = 1e-307;
+    let tiny_twisted_text = write_dxf(&tiny_twisted);
+    let twisted_fallback = height_of(&tiny_twisted_text);
+    let twisted_fallback_aspect = aspect_of(&tiny_twisted_text);
+    assert_eq!(twisted_fallback_aspect, 1.6, "the twisted overflow fallback writes the normal aspect: {twisted_fallback_aspect}");
+    assert!((twisted_fallback - 85.56).abs() < 0.01, "the twisted fit retries through 1.6: {twisted_fallback}");
+}
+
+/// An empty drawing with no saved view and a stored aspect too tiny to use
+/// (subnormal 1e-320) writes the normal fallback aspect with height 9,
+/// instead of height 9 beside the unusable aspect.
+#[test]
+fn empty_extents_ignore_a_subnormal_stored_aspect() {
+    let mut d = Drawing::new_imperial();
+    d.vports = vec![VportConfig {
+        name: VportConfig::ACTIVE.into(),
+        tiles: vec![VportTile { aspect: 1e-320, ..tile((0.0, 0.0), (1.0, 1.0), (0.0, 0.0), 1.0) }],
+    }];
+    let groups = |text: &str| -> (f64, f64) {
+        let pairs: Vec<&str> = text.lines().map(str::trim).collect();
+        let from = pairs.iter().position(|l| *l == "*Active").expect("*Active record");
+        let group = |code: &str| -> f64 {
+            let at = from + pairs[from..].iter().position(|l| *l == code).expect("group");
+            pairs[at + 1].parse().unwrap()
+        };
+        (group("40"), group("41"))
+    };
+    let (height, aspect) = groups(&write_dxf(&d));
+    assert_eq!(height, 9.0, "empty extents height");
+    assert_eq!(aspect, 1.6, "a subnormal stored aspect falls back to the normal aspect");
+    // A normal stored aspect is still kept on an empty drawing.
+    d.vports[0].tiles[0].aspect = 0.75;
+    let (height, aspect) = groups(&write_dxf(&d));
+    assert_eq!((height, aspect), (9.0, 0.75), "a normal stored aspect is kept");
 }
 
 /// VPORT records with corners outside 0..1, no area (or turned around), or an unusable view
