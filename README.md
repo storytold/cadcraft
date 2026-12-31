@@ -94,21 +94,21 @@ A modified version aimed at ease of use: lightweight, and helpful for opening ol
 - Arabic and English font support.
 - **Side by Side** view for comparing drawings.
 
-> تنبيه: الصور التالية رسوم توضيحية للواجهة.
+> تنبيه: الصور التالية لقطات فعلية من CADCraft Pixel Fix18 على Windows.
 >
-> Note: The images below are illustrative diagrams of the interface.
+> Note: The images below are actual screenshots of CADCraft Pixel Fix18 on Windows.
 
-![General view](docs/elec-screenshots/01-general-view-home.png)
+![General view — actual CADCraft Pixel Fix18 screenshot on Windows](docs/elec-screenshots/01-general-view.jpg)
 
-![Electrical tab](docs/elec-screenshots/02-electrical-tab.png)
+![Electrical ribbon — actual CADCraft Pixel Fix18 screenshot on Windows](docs/elec-screenshots/02-electrical-ribbon.jpg)
 
-![Application menu](docs/elec-screenshots/03-application-menu.png)
+![Library menu — actual CADCraft Pixel Fix18 screenshot on Windows](docs/elec-screenshots/03-library-menu.jpg)
 
-![Properties and DIMSTYLE](docs/elec-screenshots/04-properties-dimstyle.png)
 
-![Cleanup, coordinates and lighting tools](docs/elec-screenshots/05-tools-cleanup-coords-lighting.png)
 
-![Side by Side](docs/elec-screenshots/06-side-by-side.png)
+
+
+
   <i>By the ArtCraft team.</i>
 </p>
 
