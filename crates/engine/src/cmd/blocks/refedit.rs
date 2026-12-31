@@ -714,6 +714,10 @@ fn run_refclose(s: &mut Session, p: &Value) -> Result<Value> {
         Some(o) => return Err(bad("refclose", format!("unknown option \"{o}\" (save or discard)"))),
         None => bool_or(p, "save", true),
     };
+    if save {
+        // The edit may go back into the file being written.
+        s.finish_save();
+    }
     close(s, save)
 }
 
