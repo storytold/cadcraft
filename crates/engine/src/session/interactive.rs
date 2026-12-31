@@ -70,6 +70,7 @@ impl Session {
         if self.running.is_some() {
             self.cancel();
         }
+        self.lisp_autoload_before("command")?;
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
         enabled(self).map_err(|m| EngineError::Disabled(id.into(), m))?;
@@ -386,6 +387,9 @@ impl Session {
             if let Some(target) = history_target {
                 self.require_history_target(target, spec.id)?;
             }
+            // The drawing's startup LISP runs before the first command waits in it, not at an
+            // expression typed at that command's prompt.
+            self.lisp_autoload_before("command")?;
             self.commands_started = self.commands_started.wrapping_add(1);
             self.command_origin = origin;
         }
@@ -504,6 +508,15 @@ impl Session {
     pub fn set_last_point(&mut self, p: Vec2) {
         self.last_point = p;
         self.last_point_z = (p, 0.0);
+    }
+
+    /// Run `f`, whose points a person did not give, and put LASTPOINT back as it was, its Z
+    /// included.
+    pub fn keeping_last_point<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let (point, z, vec, segment) = (self.last_point, self.last_point_z, self.last_point_vec, self.last_segment);
+        let r = f(self);
+        (self.last_point, self.last_point_z, self.last_point_vec, self.last_segment) = (point, z, vec, segment);
+        r
     }
 
     /// LASTPOINT with its Z (z = 0 unless the last point was typed with one, or relative to one).
@@ -869,6 +882,13 @@ impl Session {
                 run.machine.begin(self)
             }
         };
+        // An internal error puts the drawing back, so no copies are left to report on.
+        let left_out = std::mem::take(&mut self.groups_left_out);
+        if !matches!(step, Err(EngineError::Internal(..)))
+            && let Some(note) = cmd::groups::left_out_note(left_out)
+        {
+            self.echo(note);
+        }
         // Redraw what the command has added so far (LINE adds a segment per point), not only when it ends.
         if let Ok(st) = self.state_mut()
             && !Arc::ptr_eq(&run.before, &st.doc)
@@ -1054,6 +1074,9 @@ impl Session {
         let scale_xy = self.hatch_scale_xy.take();
         #[cfg(test)]
         crate::guard::tests::panic_if_armed();
+        if before.is_some_and(|b| self.state().is_ok_and(|st| only_lineweight_display_changed(b, &st.doc))) {
+            return;
+        }
         cmd::groups::after_command(self, before);
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
@@ -1477,4 +1500,19 @@ impl Session {
         self.feed(Some(Input::Keyword("eXit".into())))?;
         Ok(self.running.is_none())
     }
+}
+
+/// Whether LWDISPLAY is all that differs. It only changes what is shown, so no pass after a command
+/// may answer it by changing the drawing, such as by solving constraints that were loaded unmet.
+fn only_lineweight_display_changed(before: &Drawing, after: &Drawing) -> bool {
+    let was = before.header.vars.get("LWDISPLAY");
+    if was == after.header.vars.get("LWDISPLAY") {
+        return false;
+    }
+    let mut same = after.clone();
+    match was {
+        Some(v) => same.header.vars.insert("LWDISPLAY".into(), v.clone()),
+        None => same.header.vars.remove("LWDISPLAY"),
+    };
+    same == *before
 }

@@ -74,6 +74,14 @@ fn rect_size(p: &Value, a: Vec2, rot: f64, centered: bool, fillet: f64, chamfer:
 /// Draws a rectangle from the JSON form: `p1` is a corner, or the centre when `center` is
 /// true, and the size comes from `p2`, `dimensions` or `area` plus `length`/`breadth`.
 pub(crate) fn run_rectang2(s: &mut Session, p: &Value) -> Result<Value> {
+    const KEYS: [&str; 13] =
+        ["p1", "p2", "center", "dimensions", "area", "length", "breadth", "rotation", "fillet", "chamfer", "width", "elevation", "thickness"];
+    // A misspelt option would otherwise be dropped and the rectangle drawn without it.
+    if let Some(obj) = p.as_object()
+        && let Some(k) = obj.keys().find(|k| !KEYS.contains(&k.as_str()))
+    {
+        return Err(bad("rectang", format!("unknown parameter `{k}`; the parameters are {}", KEYS.join(", "))));
+    }
     let a = point_req("rectang", p, "p1")?;
     // Centre mode: `p1` is the rectangle's centre, so the rectangle spans it evenly.
     let centered = bool_or(p, "center", false);

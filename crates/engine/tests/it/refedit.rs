@@ -52,6 +52,40 @@ fn model_len(s: &Session) -> usize {
     s.doc().unwrap().model.len()
 }
 
+/// REFCLOSE finishes the edit on the editor's copy. Until BSAVE, writing the host would lose the move.
+#[test]
+fn save_after_refclose_in_block_editor_waits_for_bsave() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("refclose-save");
+    let path = dir.path_str("host.dxf");
+    let (mut s, a, _) = setup();
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let work = handles(&s.execute("refedit", &json!({ "handle": a })).unwrap());
+    s.execute("move", &json!({ "handles": work, "delta": [0, 5] })).unwrap();
+    s.execute("bedit", &json!({ "name": "<Current Drawing>" })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+
+    let st = s.state().unwrap();
+    let (editor, host) = (st.doc.clone(), st.drawing().clone());
+    let moved = block_lines(&editor, "B");
+    assert_ne!(moved, block_lines(&host, "B"));
+    let err = s.execute("qsave", &json!({})).unwrap_err();
+    assert!(err.to_string().contains("BSAVE"), "{err}");
+    for (cmd, params) in [("document.bytes", json!({})), ("layout.saveas", json!({ "path": dir.path_str("sheet.dwt") }))] {
+        let err = s.execute(cmd, &params).unwrap_err();
+        assert!(err.to_string().contains("BSAVE"), "{err}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let st = s.state().unwrap();
+    assert!(Arc::ptr_eq(&editor, &st.doc) && Arc::ptr_eq(&host, st.drawing()));
+
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("qsave", &json!({})).unwrap();
+    let reopened = cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap();
+    assert_eq!(block_lines(&reopened, "B"), moved);
+}
+
 #[test]
 fn edit_and_save_updates_every_reference() {
     let (mut s, a, c) = setup();
@@ -1605,4 +1639,103 @@ fn a_definition_changed_beside_its_objects_counts_as_changed() {
     assert!(!untouched(reverse, ""), "the order of the objects, as of attributes");
     assert!(untouched(|b| b.description = "other".into(), "B"));
     assert!(!untouched(reverse, "B"));
+}
+
+#[test]
+fn discard_in_another_block_waits_for_bclose() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("refclose-outside");
+    let path = dir.path_str("host.dxf");
+    let (mut s, a, _) = setup();
+    let line = h(&s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap());
+    s.execute("block", &json!({ "name": "Other", "base": [0, 0], "handles": [line], "keep": "delete" })).unwrap();
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    let original = block_lines(s.doc().unwrap(), "B");
+    let work = handles(&s.execute("refedit", &json!({ "handle": a })).unwrap());
+    s.execute("move", &json!({ "handles": work, "delta": [0, 5] })).unwrap();
+    s.execute("bedit", &json!({ "name": "Other" })).unwrap();
+    for option in ["save", "discard"] {
+        let err = s.execute("refclose", &json!({ "option": option })).unwrap_err();
+        assert!(err.to_string().contains("BCLOSE"), "{err}");
+    }
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    s.execute("qsave", &json!({})).unwrap();
+    let reopened = cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap();
+    assert_eq!(block_lines(&reopened, "B"), original);
+    assert_eq!(reopened.model.len(), 2);
+    assert!(reopened.model.iter().all(|e| e.common.visible && matches!(e.kind, EntityKind::Insert(_))));
+}
+
+/// Discarding a reference edit whose hidden reference and working copies live in another named
+/// block must be refused until that block is opened with BEDIT; otherwise Discard would clear
+/// `refedit` while leaving the block corrupted with a hidden insert and loose working copies.
+#[test]
+fn discard_for_reference_inside_another_named_block_waits_for_bedit() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("refclose-named-block");
+    let path = dir.path_str("host.dxf");
+    let (mut s, a, _) = setup();
+    let holder_line = h(&s.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap());
+    s.execute("block", &json!({ "name": "Holder", "base": [0, 0], "handles": [a, holder_line], "keep": "delete" })).unwrap();
+    let other_line = h(&s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap());
+    s.execute("block", &json!({ "name": "Other", "base": [0, 0], "handles": [other_line], "keep": "delete" })).unwrap();
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+
+    s.execute("bedit", &json!({ "name": "Holder" })).unwrap();
+    let inner_insert = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle.hex();
+    s.execute("refedit", &json!({ "handle": inner_insert })).unwrap();
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+
+    // From another named block open in the Block Editor: both Save and Discard must wait for BEDIT Holder.
+    s.execute("bedit", &json!({ "name": "Other" })).unwrap();
+    for option in ["save", "discard"] {
+        let err = s.execute("refclose", &json!({ "option": option })).unwrap_err().to_string();
+        assert!(err.contains("Holder") && err.contains("BEDIT"), "{option}: {err}");
+    }
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+
+    // From Model space outside the Block Editor: Discard must still wait for BEDIT Holder.
+    let err = s.execute("refclose", &json!({ "option": "discard" })).unwrap_err().to_string();
+    assert!(err.contains("Holder") && err.contains("BEDIT"), "model discard: {err}");
+
+    // Reopening Holder lets Discard clean up its working copies and unhide the reference.
+    s.execute("bedit", &json!({ "name": "Holder" })).unwrap();
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+    s.execute("qsave", &json!({})).unwrap();
+
+    let reopened = cadcraft_io::read(&std::fs::read(&path).unwrap(), &path).unwrap();
+    let holder = reopened.block("Holder").unwrap();
+    assert_eq!(holder.entities.len(), 2, "Holder must not keep loose working copies");
+    let inserts: Vec<_> = holder.entities.iter().filter(|e| matches!(e.kind, EntityKind::Insert(_))).collect();
+    assert_eq!(inserts.len(), 1);
+    assert!(inserts[0].common.visible, "Holder's inner reference must be visible after Discard");
+}
+
+/// Starting a second REFEDIT in the Block Editor before BSAVE must not let `document.bytes`
+/// bypass the pending host reference edit and serialize stale pre-REFCLOSE geometry.
+#[test]
+fn document_bytes_stays_blocked_when_a_second_refedit_starts_before_bsave() {
+    crate::refedit_xref::hooks();
+    let (mut s, a, _) = setup();
+    let work = handles(&s.execute("refedit", &json!({ "handle": a })).unwrap());
+    s.execute("move", &json!({ "handles": work, "delta": [0, 5] })).unwrap();
+    s.execute("bedit", &json!({ "name": "<Current Drawing>" })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let moved = block_lines(s.doc().unwrap(), "B");
+
+    // Start a second REFEDIT before BSAVE: host still holds the first edit open.
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    let err = s.execute("document.bytes", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("REFCLOSE") || err.contains("BSAVE"), "{err}");
+
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    s.execute("bsave", &json!({})).unwrap();
+    let r = s.execute("document.bytes", &json!({})).unwrap();
+    let bytes = cadcraft_engine::cmd::file::base64_decode(r["data"].as_str().unwrap()).unwrap();
+    let reopened = cadcraft_io::read(&bytes, "drawing.dxf").unwrap();
+    assert_eq!(block_lines(&reopened, "B"), moved);
 }

@@ -1476,7 +1476,7 @@ fn krilla_failure(e: KrillaError) -> Failure {
 }
 
 /// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
-/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, the lineweights
+/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, attributes, layers, the lineweights
 /// layout viewports set for layers, styles and `LWDEFAULT` are all scanned, so the view margin follows the drawing's own lineweights rather
 /// than one fixed width; pen-style fills use this full width even though PDF strokes are clamped
 /// separately by [`stroke_width_pt`] at [`MAX_STROKE_PT`].
@@ -1509,6 +1509,14 @@ fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadc
         for e in store.iter() {
             if let cadcraft_doc::Lineweight::Mm100(v) = e.common.lineweight {
                 *max = max.max(f64::from(v) / 100.0);
+            }
+            // An attribute can have a lineweight of its own.
+            if let cadcraft_doc::EntityKind::Insert(ins) = &e.kind {
+                for a in &ins.attribs {
+                    if let Some(cadcraft_doc::Lineweight::Mm100(v)) = a.props.lineweight {
+                        *max = max.max(f64::from(v) / 100.0);
+                    }
+                }
             }
         }
     };
@@ -2392,6 +2400,34 @@ mod saved_setup_tests {
         assert!((max_plotted_lineweight_mm(&d, true, None) - 5.0).abs() < 1e-12);
         d.layers[0].lineweight = Lineweight::Mm100(10000);
         assert!((max_plotted_lineweight_mm(&d, true, None) - 100.0).abs() < 1e-12);
+    }
+
+    /// An attribute's own lineweight counts, on a reference in a block too.
+    #[test]
+    fn the_widest_plotted_lineweight_counts_attributes() {
+        let mut d = Drawing::new_metric();
+        let attribute = serde_json::json!({
+            "tag": "A",
+            "text": { "insert": [0.0, 0.0, 0.0], "height": 1.0, "value": "A" },
+        });
+        let mut attribute: cadcraft_doc::Attrib = serde_json::from_value(attribute).unwrap();
+        attribute.props.lineweight = Some(Lineweight::Mm100(211));
+        let reference = cadcraft_doc::Insert {
+            block: "B".into(),
+            insert: Vec3::ZERO,
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: vec![attribute],
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        };
+        let mut blk = cadcraft_doc::Block::new("OUTER");
+        blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), EntityKind::Insert(reference)));
+        d.blocks.insert("OUTER".into(), std::sync::Arc::new(blk));
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 2.11).abs() < 1e-12);
     }
 
     /// A layer lineweight a layout viewport overrides widens the hatch-generation margin too: the

@@ -2,7 +2,7 @@
 //! open drawing with their page setup, objects and the named objects they use, read from real DXF
 //! and DWG files.
 
-use cadcraft_engine::doc::{Drawing, Entity, EntityKind, Layout, PlotStyleTable, RawTag, Space, Ucs, Viewport};
+use cadcraft_engine::doc::{Drawing, Entity, EntityKind, Handle, Layout, PlotStyleTable, RawTag, Space, Ucs, Viewport};
 use cadcraft_engine::{Input, Session};
 use cadcraft_geom::Vec3;
 use serde_json::{Value, json};
@@ -648,13 +648,39 @@ fn a_file_shown_instead_is_not_reported_for_a_block_nothing_shows() {
     assert!(!reported(&r), "{r}");
 }
 
+/// A drawing with no room for the layout's group gets the layout without it, and is told so.
+#[test]
+fn a_group_there_is_no_room_for_is_reported() {
+    use cadcraft_engine::doc::Group;
+    hooks();
+    let dir = TempDir::new("layout-template");
+    let path = save(&mut office(), &dir, "office.dxf");
+    let mut s = Session::new();
+    let own = run(&mut s, "line", json!({ "points": [[0, 0], [1, 0]] }))["handles"][0].clone();
+    let own = cadcraft_engine::doc::Handle::parse_hex(own.as_str().unwrap()).unwrap();
+    let group = |i| Group { name: format!("Full{i}"), description: String::new(), selectable: true, members: vec![own] };
+    s.doc_mut().unwrap().groups.extend((0..100_000).map(group));
+
+    let mark = s.log_mark();
+    let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": ["A1 Sheet"] }));
+    assert!(s.doc().unwrap().layout("A1 Sheet").is_some(), "the layout comes all the same");
+    // Only SCREWS: the file's other group reaches into model space, so it never comes along.
+    let notes = r["notes"].as_array().unwrap();
+    assert!(notes.len() == 1 && notes[0].as_str().unwrap().contains("1 group"), "{notes:?}");
+    assert!(s.log_since(mark).iter().any(|l| notes[0] == l.as_str()), "said on the command line too");
+
+    // A layout without groups has nothing to report.
+    let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": ["A3 Sheet"] }));
+    assert_eq!(r["notes"], json!([]));
+}
+
 /// A text and an attribute whose value a program keeps up to date (a field) keep the field, and
 /// the geometric constraints among the layout's objects come too. Dimensional ones, whose
 /// parameters are the file's, are left out and reported.
 #[test]
 fn fields_and_geometric_constraints_come_along() {
+    use cadcraft_engine::doc::ConstraintKind;
     use cadcraft_engine::doc::foreign::{ForeignExtra, ForeignObject};
-    use cadcraft_engine::doc::{ConstraintKind, Handle};
     hooks();
     let mut office = office();
     run(&mut office, "layout.set", json!({ "name": "A3 Sheet" }));
@@ -727,4 +753,92 @@ fn fields_and_geometric_constraints_come_along() {
     }
     let left_out = r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("Dimensional constraints left out: 1"));
     assert!(left_out, "{r}");
+}
+
+/// A table that shows a field brings its content object (a second copy of its cells) along for it,
+/// and an edit of the copied table reaches that object.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn the_content_of_a_table_with_a_field_follows_its_copy() {
+    let (mut d, copy) = copied_table_with_a_field(["today", "beta"], cadcraft_io::Version::R2018);
+    let has = |d: &Drawing, text: &str| table_content(d).iter().any(|t| t.code == 1 && t.value == text);
+    assert!(has(&d, "beta"));
+    let again = saved_with(&mut d, copy, ["today", "NEW"]);
+    assert!(has(&again, "NEW") && has(&again, "today") && !has(&again, "beta"));
+}
+
+/// A text written into the object of a table from an older template has the form of that file, not
+/// that of the drawing the table is in now.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn the_content_of_a_table_from_an_older_template_keeps_its_form() {
+    use cadcraft_io::Version;
+    // The groups of the value, up to its end mark.
+    let forms: [(Version, &[(i32, &str)]); 2] =
+        [(Version::R2004, &[(90, "4"), (1, "NEW")]), (Version::R2018, &[(93, "0"), (90, "4"), (1, "NEW"), (94, "0"), (300, ""), (302, "")])];
+    for (version, form) in forms {
+        let (mut d, copy) = copied_table_with_a_field(["", ""], version);
+        assert!(!table_content(&d).iter().any(|t| t.code == 300 && t.value == "VALUE"));
+        let again = saved_with(&mut d, copy, ["", "NEW"]);
+        let content = table_content(&again);
+        let value = content.iter().position(|t| t.code == 300 && t.value == "VALUE").expect("the new text");
+        let groups: Vec<(i32, &str)> = content[value + 1..].iter().take_while(|t| t.code != 304).map(|t| (t.code, t.value.as_str())).collect();
+        assert_eq!(groups, form, "{version:?}");
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn table_content(d: &Drawing) -> &[RawTag] {
+    &d.foreign.objects.iter().find(|o| o.kind == "TABLECONTENT").expect("a content object").tags
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn set_texts(d: &mut Drawing, table: Handle, texts: [&str; 2]) {
+    d.modify_entity(table, |e| {
+        if let EntityKind::Table(t) = &mut e.kind {
+            t.cells[0].iter_mut().zip(texts).for_each(|(c, text)| c.text = text.into());
+        }
+    })
+    .unwrap();
+}
+
+/// The drawing saved and opened again with `texts` in the row of `table`.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn saved_with(d: &mut Drawing, table: Handle, texts: [&str; 2]) -> Drawing {
+    set_texts(d, table, texts);
+    cadcraft_io::read(&cadcraft_io::write(d, "job.dxf").unwrap(), "job.dxf").unwrap()
+}
+
+/// A new drawing with the sheet of a template saved as `version`, and the table on it: one row of
+/// `texts` and a field.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn copied_table_with_a_field(texts: [&str; 2], version: cadcraft_io::Version) -> (Drawing, Handle) {
+    use cadcraft_engine::doc::foreign::ForeignObject;
+    use cadcraft_engine::doc::{Common, Table, TableCell};
+    hooks();
+    let cell = |text: &str| TableCell { text: text.into(), ..TableCell::default() };
+    let mut src = office().doc().unwrap().clone();
+    let table = Table { row_heights: vec![5.0], col_widths: vec![20.0; 2], cells: vec![vec![cell("today"), cell("beta")]], ..Table::default() };
+    src.add(&Space::Paper("A3 Sheet".into()), Common::default(), EntityKind::Table(table)).unwrap();
+    // A table has the object once it was in a DWG.
+    let mut src = cadcraft_io::read(&cadcraft_io::write(&src, "t.dwg").unwrap(), "t.dwg").unwrap();
+    let f = std::sync::Arc::make_mut(&mut src.foreign);
+    let content = f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").expect("a content object");
+    let list = content.tags.iter().position(|t| t.value == "AcDbFormattedTableData").unwrap();
+    let tag = |code, value: &str| RawTag { code, value: value.into() };
+    content.tags.splice(list - 1..list, [tag(92, "1"), tag(360, "F0001")]);
+    let tags = vec![tag(5, "F0001"), tag(330, &content.handle.hex()), tag(100, "AcDbField"), tag(1, "_text"), tag(2, "AcVar Date")];
+    f.objects.push(ForeignObject { handle: Handle(0xF0001), kind: "FIELD".into(), tags });
+
+    let table = src.layout("A3 Sheet").unwrap().entities.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle;
+    set_texts(&mut src, table, texts);
+
+    let dir = TempDir::new("layout-template-table");
+    let opts = cadcraft_io::SaveOptions { version: Some(version), ..cadcraft_io::SaveOptions::default() };
+    let path = dir.file("table.dxf", cadcraft_io::write_with(&src, "table.dxf", &opts).unwrap());
+    let mut s = Session::new();
+    run(&mut s, "layout.template", json!({ "path": path, "layouts": ["A3 Sheet"] }));
+    let d = s.doc().unwrap().clone();
+    let copy = of_kind(d.layout("A3 Sheet").unwrap(), |k| matches!(k, EntityKind::Table(_)))[0].handle;
+    (d, copy)
 }

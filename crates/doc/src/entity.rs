@@ -443,9 +443,10 @@ impl EntityKind {
                 // (`rot` is twice that line's angle), so a reflection maps `a` to `rot - a`.
                 let turned = |a: f64| if mirror { rot - a } else { a + rot };
                 h.angle = cadcraft_geom::norm_angle(turned(h.angle));
-                // The gradient fill's direction is its own angle: it follows the hatch.
+                // The gradient fill's direction is its own angle: it follows the hatch, reflecting
+                // its highlight side when mirrored so radial shapes stay on the mirrored side.
                 if let Some(g) = &mut h.gradient {
-                    g.angle = cadcraft_geom::norm_angle(turned(g.angle));
+                    g.angle = if mirror { g.mirrored_angle(rot) } else { cadcraft_geom::norm_angle(g.angle + rot) };
                 }
                 // A file-defined line family turns with the hatch by itself, as its angle and
                 // offset are kept from the hatch's. A mirror reflects each family in the hatch's
