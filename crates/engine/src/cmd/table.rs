@@ -17,6 +17,7 @@ use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 use super::helpers::v3;
+use super::props::LeftOut;
 use super::{CommandSpec, bad, point_req, size_param, str_param};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -240,6 +241,7 @@ fn table_handle(s: &Session, p: &Value, id: &str) -> Result<Handle> {
 /// refitting.
 fn edit(s: &mut Session, p: &Value, id: &str, f: impl FnOnce(&mut Table) -> std::result::Result<Vec<usize>, String>) -> Result<Value> {
     let h = table_handle(s, p, id)?;
+    LeftOut::refuse(s, h)?;
     let mut t = match s.doc()?.entity(h).map(|e| &e.kind) {
         Some(EntityKind::Table(t)) => t.clone(),
         _ => return Err(bad(id, "object is not a table")),
