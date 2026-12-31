@@ -226,6 +226,8 @@ impl Interactive for LayoutM {
             }
             Stage::TemplateFile => {
                 let path = name.ok_or_else(|| EngineError::Other("Requires a file name.".into()))?;
+                // The template may be the file being written.
+                s.finish_save();
                 self.stage = Stage::TemplateLayouts(Source::open(&path).map_err(retry)?);
                 Ok(Step::Continue)
             }
