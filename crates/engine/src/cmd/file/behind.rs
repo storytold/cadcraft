@@ -31,10 +31,10 @@ use crate::{Result, Session};
 pub const BEHIND_FROM: usize = 5_000;
 
 /// Commands that read or write drawing files, or drop a drawing: they wait for the save under way,
-/// so each finds what it would have found when saving was one step. (INSERT, MINSERT, NEW, REFCLOSE
+/// so each finds what it would have found when saving was one step; at their prompts too. (INSERT, MINSERT, NEW, REFCLOSE
 /// and the prompts of LAYOUT wait only once they come to a file: most insert a block the drawing
 /// has, start a blank drawing, or need no file.)
-const WAITS: [&str; 20] = [
+const WAITS: [&str; 21] = [
     "qsave",
     "saveas",
     "close",
@@ -48,6 +48,7 @@ const WAITS: [&str; 20] = [
     "xopen",
     "refedit",
     "wblock",
+    "-wblock",
     "export",
     "blocklibrary",
     "blocklibimport",
