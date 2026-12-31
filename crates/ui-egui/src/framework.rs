@@ -228,6 +228,7 @@ pub(crate) fn context_menu(
             state.epoch = state.epoch.wrapping_add(1);
             state.at_pointer = by_pointer;
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_context_menu_opened_frame"), frame));
+            note_popup_opened_in_frame(&ctx, frame);
         }
         state.last_frame = frame;
     }
@@ -260,6 +261,18 @@ pub(crate) fn context_menu(
     }
     if real {
         state.shown = shown;
+        if !shown
+            && state.at_pointer
+            && !matches!(out.output.closed, Some(overlay::CloseReason::FocusLeft(_)))
+            && !overlay::any_open(&ctx, OpenFilter::Modal)
+            && !popup_opened_in_frame(&ctx, frame)
+        {
+            let own_family = overlay::family(&ctx, menu_id);
+            let other_popup_open = overlay::open_popups(&ctx).iter().any(|(id, _, _)| *id != menu_id && !own_family.contains(id));
+            if !other_popup_open {
+                return_focus_to_drawing(&ctx);
+            }
+        }
         ui.data_mut(|d| d.insert_temp(state_id, state));
     }
     shown
@@ -456,6 +469,17 @@ pub(crate) fn overlay_open(app: &CadApp, ctx: &egui::Context) -> bool {
 /// gives child context menus priority.
 pub(crate) fn context_menu_opened_in_frame(ctx: &egui::Context, frame: u64) -> bool {
     ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("cc_context_menu_opened_frame"))) == Some(frame)
+}
+
+/// Records that a menu or popover opened during `frame`, so another menu closing in the same
+/// pass does not pull focus away from the newly opened one.
+pub(crate) fn note_popup_opened_in_frame(ctx: &egui::Context, frame: u64) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_popup_opened_frame"), frame));
+}
+
+/// Whether another menu or popover opened during `frame`.
+pub(crate) fn popup_opened_in_frame(ctx: &egui::Context, frame: u64) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("cc_popup_opened_frame"))) == Some(frame)
 }
 
 /// Whether the Craft text field `id` currently holds editing focus, including while its shared

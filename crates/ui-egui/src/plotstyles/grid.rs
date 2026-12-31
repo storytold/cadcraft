@@ -460,7 +460,9 @@ pub(super) fn show(
                         5 => Some(crate::tl!("Use object lineweight")),
                         _ => None,
                     };
-                    let reserve = if help.is_some() { 18.0 } else { 0.0 };
+                    let mut help_text = help.map(|_| Text::new("?"));
+                    let help_size = help_text.as_mut().map(|text| text.measure_in(ui, Proposal::Ideal));
+                    let reserve = help_size.map_or(0.0, |size| size.x + ui.spacing().item_spacing.x + 2.0);
                     let mut button = Button::new(label);
                     let ideal = button.measure_in(ui, Proposal::Ideal);
                     let width = ideal.x.min((ui.available_width() - reserve).max(0.0));
@@ -479,8 +481,9 @@ pub(super) fn show(
                             state.secondary = None;
                         }
                     }
-                    if let Some(tip) = help {
-                        Text::new("?").show(ui).on_hover_text(tip);
+                    if let (Some(text), Some(size), Some(tip)) = (help_text, help_size, help) {
+                        let (_, help_rect) = ui.allocate_space(size);
+                        text.show_at(ui, help_rect).on_hover_text(tip);
                     }
                 });
                 resize_handle(ui, rect, i, widths[i], &mut columns, fitted[i]);

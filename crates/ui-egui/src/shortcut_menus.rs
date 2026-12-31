@@ -380,6 +380,7 @@ pub fn attach_region(app: &mut CadApp, ui: &mut egui::Ui, background: &egui::Res
             opened_here = true;
             let menu_id = egui::Id::unique((state_id, state.epoch));
             ctx.data_mut(|d| d.insert_temp(region_id, RegionMenu { id: menu_id, frame }));
+            crate::framework::note_popup_opened_in_frame(&ctx, frame);
         }
         state.last_frame = frame;
     }
@@ -425,6 +426,19 @@ pub fn attach_region(app: &mut CadApp, ui: &mut egui::Ui, background: &egui::Res
     }
     if real {
         state.shown = shown;
+        let active_region = ctx.data(|d| d.get_temp::<RegionMenu>(region_id));
+        if !shown
+            && !matches!(out.output.closed, Some(craft::ui::runtime::overlay::CloseReason::FocusLeft(_)))
+            && !craft::ui::runtime::overlay::any_open(&ctx, craft::ui::runtime::overlay::OpenFilter::Modal)
+            && !crate::framework::popup_opened_in_frame(&ctx, frame)
+            && active_region.is_none_or(|active| active.id == menu_id)
+        {
+            let own_family = craft::ui::runtime::overlay::family(&ctx, menu_id);
+            let other_popup_open = craft::ui::runtime::overlay::open_popups(&ctx).iter().any(|(id, _, _)| *id != menu_id && !own_family.contains(id));
+            if !other_popup_open {
+                crate::framework::return_focus_to_drawing(&ctx);
+            }
+        }
         ui.data_mut(|d| d.insert_temp(state_id, state));
     }
     if let Some(id) = clicked {

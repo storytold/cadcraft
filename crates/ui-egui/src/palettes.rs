@@ -154,6 +154,13 @@ fn command_known(id: &str) -> bool {
     cadcraft_engine::find_command(id).is_some() || crate::menus::is_ui_command(id)
 }
 
+#[derive(Clone, Copy, Default)]
+struct GearPopoverState {
+    was_open: bool,
+    by_pointer: bool,
+    last_frame: u64,
+}
+
 /// Tool Sets strip with Drafting/Modeling tabs, their command buttons and the collapse control.
 pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
@@ -221,16 +228,24 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
                     let gresp = ui.interact(gear, ui.scope_id().with(("ts_gear", name)), Sense::click());
                     icons::paint(pp, Rect::from_center_size(gear.center(), vec2(11.0, 11.0)), Icon::Gear, false);
                     icons::describe_control(ui, &hresp, name, Some(!collapsed), false);
-                    icons::describe_control(ui, &gresp, &format!("{name} options"), None, false);
+                    let gear_label = crate::tf!("{name} options", name = crate::i18n::t(name));
+                    icons::describe_control(ui, &gresp, &gear_label, None, false);
                     let gresp = gresp.on_hover_text(crate::tl!("Show and hide the tools of this category"));
                     if hresp.clicked() {
                         toggle_group = Some(name.to_string());
                     }
                     let hidden = |cmd: &str| app.ui.hidden_tools.iter().any(|h| h == cmd);
-                    Popover::new(format!("{name} options"), Bind::kept())
+                    let gear_state_id = ui.scope_id().with(("ts_gear_state", name));
+                    let frame = ui.ctx().cumulative_frame_nr();
+                    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
+                    let mut gear_state = ui.data(|d| d.get_temp::<GearPopoverState>(gear_state_id)).unwrap_or_default();
+                    if gear_state.was_open && gear_state.last_frame.saturating_add(1) < frame {
+                        gear_state.was_open = false;
+                    }
+                    let popover = Popover::new(gear_label, Bind::kept())
                         .id_salt(("ts_gear_popup", name))
                         .overlay(|o| o.opened_by(&gresp, Trigger::Click))
-                        .show(ui, |ui, _| {
+                        .show(ui, |ui, cx| {
                             Text::new(crate::tl!("Show in Tool Sets")).show(ui);
                             for (_, cmd, tip) in large.iter().chain(small.iter()) {
                                 let mut shown = !hidden(cmd);
@@ -240,8 +255,33 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
                             }
                             if Button::new(crate::tl!("Show All")).show(ui).clicked() {
                                 restore = large.iter().chain(small.iter()).map(|(_, cmd, _)| cmd.to_string()).collect();
+                                cx.request_close();
                             }
                         });
+                    if real {
+                        let open = craft::ui::contract::overlay::opened_from(ui.ctx(), gresp.id);
+                        let closed = popover.output.closed;
+                        if !gear_state.was_open && open {
+                            gear_state.by_pointer = !gresp.flags.contains(egui::response::Flags::FAKE_PRIMARY_CLICKED)
+                                && (ui.input(|i| i.pointer.primary_pressed())
+                                    || gresp.is_pointer_button_down_on()
+                                    || gresp.interact_pointer_pos().is_some());
+                            crate::framework::note_popup_opened_in_frame(ui.ctx(), frame);
+                        }
+                        if (gear_state.was_open && !open) || closed.is_some() {
+                            if gear_state.by_pointer
+                                && !matches!(closed, Some(craft::ui::runtime::overlay::CloseReason::FocusLeft(_)))
+                                && !craft::ui::runtime::overlay::any_open(ui.ctx(), craft::ui::runtime::overlay::OpenFilter::Modal)
+                                && !crate::framework::popup_opened_in_frame(ui.ctx(), frame)
+                            {
+                                crate::framework::return_focus_to_drawing(ui.ctx());
+                            }
+                            gear_state.by_pointer = false;
+                        }
+                        gear_state.was_open = open;
+                        gear_state.last_frame = frame;
+                        ui.data_mut(|d| d.insert_temp(gear_state_id, gear_state));
+                    }
                     if !collapsed {
                         ui.add_space(4.0);
                         // Large icons.
@@ -2937,5 +2977,39 @@ mod tests {
         assert_eq!(rows.remove(0).0, "0", "the combo above the list shows the current layer");
         let order: Vec<&str> = rows.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(order, names, "the list runs from top to bottom by name");
+    }
+
+    #[test]
+    fn toolsets_gear_exposes_translated_options_name() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        const TEMPLATE: &str = "{name} options";
+        const GERMAN_TEMPLATE: &str = "{name}-Optionen";
+        crate::i18n::with_test_translation("de", TEMPLATE, GERMAN_TEMPLATE, || {
+            let mut app = CadApp::new(Session::default(), Services::default());
+            app.ui.in_window_menu = false;
+            app.integrated_titlebar = true;
+            app.ui.interface_language = crate::i18n::Preference::German;
+            let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 760.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(5);
+
+            let draw_de = crate::i18n::tr("de", "Draw");
+            assert_ne!(draw_de, "Draw");
+            let expected = format!("{draw_de}-Optionen");
+            assert!(h.query_by_role_and_label(Role::Button, &expected).is_some(), "gear button is named {expected:?}");
+            assert!(h.query_by_role_and_label(Role::Button, "Draw options").is_none(), "gear button must not stay untranslated English");
+            h.get_by_role_and_label(Role::Button, &expected).click();
+            h.run_steps(5);
+            assert!(h.query_by_role_and_label(Role::Dialog, &expected).is_some(), "gear popover is named {expected:?}");
+            assert!(h.query_by_role_and_label(Role::Dialog, "Draw options").is_none(), "gear popover must not stay untranslated English");
+        });
     }
 }

@@ -358,9 +358,9 @@ fn right_button_drag_does_not_open_canvas_or_viewcube_context_menus() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
 
-    // 3. Keyboard context menu request (Shift+F10): closing ViewCube's menu with Escape returned
-    // focus to ViewCube, so Shift+F10 opens ViewCube's menu; after focusing the drawing, Shift+F10
-    // opens the drawing's shortcut menu.
+    // 3. Pointer-opened ViewCube menu returns focus to the drawing on Escape, so Shift+F10 opens
+    // the drawing's shortcut menu. Focusing ViewCube and opening via Shift+F10 returns focus to
+    // ViewCube on Escape so a second Shift+F10 still opens ViewCube's menu.
     let send_shift_f10 = |h: &mut egui_kittest::Harness<'_, CadApp>| {
         let ctx = h.ctx.clone();
         h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
@@ -383,17 +383,41 @@ fn right_button_drag_does_not_open_canvas_or_viewcube_context_menus() {
         }
     };
     assert!(h.query_all_by_role(Role::Menu).next().is_none());
+    assert_eq!(
+        h.ctx.memory(|m| m.focused()),
+        Some(egui::Id::unique("cadcraft-drawing")),
+        "Escape from pointer-opened ViewCube menu returns focus to the drawing"
+    );
+    send_shift_f10(&mut h);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Clipboard").is_some(), "Shift+F10 on focused drawing opens shortcut menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_all_by_role(Role::Menu).next().is_none());
+
+    // Keyboard-opened ViewCube menu (Shift+F10 on focused ViewCube) keeps focus on ViewCube on Escape.
+    let viewcube_id = h
+        .ctx
+        .viewport(|v| {
+            v.prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, ws)| ws.iter())
+                .find(|w| (w.rect.min - cube.bounds.min).length() < 1.0 && (w.rect.max - cube.bounds.max).length() < 1.0)
+                .map(|w| w.id)
+        })
+        .expect("ViewCube widget");
+    h.ctx.memory_mut(|m| m.request_focus(viewcube_id));
+    h.run_steps(2);
     send_shift_f10(&mut h);
     assert!(h.query_by_role_and_label(Role::MenuItem, "Hide ViewCube").is_some(), "Shift+F10 on focused ViewCube opens its menu");
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(h.query_all_by_role(Role::Menu).next().is_none());
-
-    // Focus the drawing again, then Shift+F10 opens the drawing shortcut menu.
-    h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("cadcraft-drawing")));
-    h.run_steps(2);
     send_shift_f10(&mut h);
-    assert!(h.query_by_role_and_label(Role::MenuItem, "Clipboard").is_some(), "Shift+F10 on focused drawing opens shortcut menu");
+    assert!(
+        h.query_by_role_and_label(Role::MenuItem, "Hide ViewCube").is_some(),
+        "Escape from keyboard-opened ViewCube menu keeps focus on ViewCube"
+    );
 }
 
 #[test]

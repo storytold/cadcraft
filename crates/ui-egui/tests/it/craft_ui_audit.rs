@@ -46,6 +46,20 @@ fn tap(h: &mut Harness<'_, CadApp>, key: Key) {
     steps(h, 2);
 }
 
+fn tap_with(h: &mut Harness<'_, CadApp>, key: Key, modifiers: Modifiers) {
+    h.input_mut().events.push(Event::ModifiersChanged(modifiers));
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+    }
+    h.input_mut().events.push(Event::ModifiersChanged(Modifiers::NONE));
+    steps(h, 3);
+}
+
+fn type_into_cmdline(h: &mut Harness<'_, CadApp>, text: &str) {
+    h.input_mut().events.push(Event::Text(text.into()));
+    steps(h, 2);
+}
+
 fn click_at(h: &mut Harness<'_, CadApp>, pos: Pos2, button: PointerButton) {
     h.event(Event::PointerMoved(pos));
     steps(h, 2);
@@ -106,13 +120,57 @@ fn toolsets_gear_show_all_answers_enter() {
     let mut h = harness(app);
     steps(&mut h, 5);
 
-    h.get_by_label("Draw options").click();
+    let show_all_visible =
+        |h: &Harness<'_, CadApp>| h.query_by_role_and_label(Role::Button, "Show All").is_some_and(|n| !n.accesskit_node().is_hidden());
+
+    // 1. Pointer-opened gear popover closed by Enter on Show All returns focus to the drawing.
+    h.get_by_role_and_label(Role::Button, "Draw options").click();
     steps(&mut h, 4);
     h.get_by_role_and_label(Role::Button, "Show All").focus();
     steps(&mut h, 2);
     tap(&mut h, Key::Enter);
     steps(&mut h, 3);
     assert!(h.state().ui.hidden_tools.is_empty(), "Enter on Show All restores hidden tools");
+    assert!(!show_all_visible(&h), "Show All closes gear popover");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Show All in pointer-opened gear popover reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 2. Pointer-opened gear popover closed by Escape returns focus to the drawing.
+    h.get_by_role_and_label(Role::Button, "Draw options").click();
+    steps(&mut h, 4);
+    assert!(show_all_visible(&h), "gear popover reopened");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(!show_all_visible(&h), "Escape closed gear popover");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Escape in pointer-opened gear popover reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 3. Pointer-opened gear popover closed by clicking the drawing returns focus to the drawing.
+    let drawing_pt = h.state().canvas.rect.expect("canvas rect").center();
+    h.get_by_role_and_label(Role::Button, "Draw options").click();
+    steps(&mut h, 4);
+    assert!(show_all_visible(&h), "gear popover opened before drawing click");
+    click_at(&mut h, drawing_pt, PointerButton::Primary);
+    assert!(!show_all_visible(&h), "clicking drawing closed gear popover");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after clicking drawing to close gear popover reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 4. Keyboard-opened gear popover keeps focus on the gear button when closed with Escape.
+    h.get_by_role_and_label(Role::Button, "Draw options").focus();
+    steps(&mut h, 2);
+    tap(&mut h, Key::Enter);
+    steps(&mut h, 3);
+    assert!(show_all_visible(&h), "Enter on focused gear button opens popover");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(!show_all_visible(&h), "Escape closes keyboard-opened gear popover");
+    assert!(h.get_by_role_and_label(Role::Button, "Draw options").is_focused(), "Escape returns focus to gear button when opened by keyboard");
 }
 
 #[test]
@@ -123,6 +181,7 @@ fn region_shortcut_menu_answers_arrow_and_enter() {
     let mut h = harness(app);
     steps(&mut h, 6);
 
+    // 1. Right-click layer -> ArrowDown + Enter on Set Current -> typing reaches command line.
     h.get_by_role_and_label(Role::Button, "Center").click_secondary();
     steps(&mut h, 4);
     assert!(h.query_by_role_and_label(Role::MenuItem, "Set Current").is_some(), "layer shortcut menu opened");
@@ -130,6 +189,32 @@ fn region_shortcut_menu_answers_arrow_and_enter() {
     tap(&mut h, Key::Enter);
     steps(&mut h, 4);
     assert_eq!(h.state().session.doc().unwrap().header.str("CLAYER", "0"), "Center", "Enter activates Set Current in region shortcut menu");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Set Current in layer menu reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 2. Right-click layer -> Escape -> typing reaches command line.
+    h.get_by_role_and_label(Role::Button, "Center").click_secondary();
+    steps(&mut h, 4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Set Current").is_some(), "layer shortcut menu reopened");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Set Current").is_none(), "Escape closes layer shortcut menu");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Escape in layer menu reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 3. Right-click layer -> click on drawing -> typing reaches command line.
+    let drawing_pt = h.state().canvas.rect.expect("canvas rect").center();
+    h.get_by_role_and_label(Role::Button, "Center").click_secondary();
+    steps(&mut h, 4);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Set Current").is_some(), "layer shortcut menu opened before drawing click");
+    click_at(&mut h, drawing_pt, PointerButton::Primary);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Set Current").is_none(), "clicking drawing closes layer shortcut menu");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after clicking drawing to close layer menu reaches command line");
 }
 
 #[test]
@@ -147,6 +232,8 @@ fn show_menu_bar_context_menu_answers_enter() {
     tap(&mut h, Key::Enter);
     steps(&mut h, 3);
     assert!(h.state().ui.in_window_menu, "Enter on Show Menu Bar restores the menu bar");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Show Menu Bar reaches command line");
 }
 
 #[test]
@@ -163,6 +250,7 @@ fn blocks_palette_context_menu_answers_arrow_and_enter() {
     let mut h = harness(app);
     steps(&mut h, 6);
 
+    // 1. Right-click Door -> ArrowDown + Enter on Insert -> type 5,5 arrives in cmd.buffer.
     let door = h.get_by_role_and_label(Role::Button, "Door").rect().center();
     click_at(&mut h, door, PointerButton::Secondary);
     assert!(h.query_by_role_and_label(Role::MenuItem, "Insert").is_some(), "Blocks palette context menu opened");
@@ -171,6 +259,52 @@ fn blocks_palette_context_menu_answers_arrow_and_enter() {
     steps(&mut h, 3);
     let prompt = h.state().session.prompt_text();
     assert!(prompt.starts_with("INSERT Specify insertion point"), "Enter on Insert starts INSERT (got {prompt:?})");
+    type_into_cmdline(&mut h, "5,5");
+    assert_eq!(h.state().cmd.buffer, "5,5", "typing coordinates after Blocks palette Insert reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+
+    // 2. Right-click Door -> pointer click on Insert -> type 5,5 arrives in cmd.buffer.
+    click_at(&mut h, door, PointerButton::Secondary);
+    let insert_pos = h.get_by_role_and_label(Role::MenuItem, "Insert").rect().center();
+    click_at(&mut h, insert_pos, PointerButton::Primary);
+    assert!(h.state().session.prompt_text().starts_with("INSERT Specify insertion point"), "clicking Insert starts INSERT");
+    type_into_cmdline(&mut h, "5,5");
+    assert_eq!(h.state().cmd.buffer, "5,5", "typing after pointer-clicking Insert reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+
+    // 3. Right-click Door -> Escape -> typing reaches command line.
+    click_at(&mut h, door, PointerButton::Secondary);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Insert").is_some(), "Blocks palette context menu reopened");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Insert").is_none(), "Escape closes Blocks palette context menu");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Escape in Blocks palette menu reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 4. Right-click Door -> click on drawing -> typing reaches command line.
+    let drawing_pt = h.state().canvas.rect.expect("canvas rect").center();
+    click_at(&mut h, door, PointerButton::Secondary);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Insert").is_some(), "Blocks palette context menu opened before drawing click");
+    click_at(&mut h, drawing_pt, PointerButton::Primary);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Insert").is_none(), "clicking drawing closes Blocks palette context menu");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after clicking drawing to close Blocks palette menu reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 5. Keyboard-opened menu (Shift+F10 on focused Door) still returns focus to Door on Escape.
+    h.get_by_role_and_label(Role::Button, "Door").focus();
+    steps(&mut h, 2);
+    tap_with(&mut h, Key::F10, Modifiers::SHIFT);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Insert").is_some(), "Shift+F10 on focused Door opens its context menu");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Insert").is_none(), "Escape closes keyboard-opened Blocks palette menu");
+    assert!(h.get_by_role_and_label(Role::Button, "Door").is_focused(), "Escape returns focus to Door when opened by keyboard");
 }
 
 #[test]
@@ -253,6 +387,8 @@ fn lpm_row_context_menu_answers_enter() {
         "Walls",
         "Enter on Set Current in LPM row context menu makes layer current"
     );
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Set Current in LPM row context menu reaches command line");
 }
 
 #[test]
@@ -462,18 +598,44 @@ fn selectable_text_copies_without_stealing_cad_shortcuts_or_command_line() {
 
 #[test]
 fn plot_style_narrow_column_header_elides_and_keeps_help_visible() {
+    fn collect_texts(h: &Harness<'_, CadApp>) -> Vec<(String, egui::Rect, egui::Rect)> {
+        fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect(), clip)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, clip, out)),
+                _ => {}
+            }
+        }
+        let mut painted = Vec::new();
+        for s in &h.output().shapes {
+            collect(&s.shape, s.clip_rect, &mut painted);
+        }
+        painted
+    }
+
     let mut app = CadApp::new(Session::new(), Services::default());
     app.run("stylesmanager", json!({ "action": "new", "name": "narrow.ctb", "where": "drawing" })).unwrap();
     app.ui.dialog = Some("stylesmanager".into());
     let mut h = harness(app);
     steps(&mut h, 6);
 
-    // Drag the Linetype column's right border (column 4) left so the column becomes narrow (~48 pt).
-    // Lineweight's button starts COLUMN_GAP (8) + CELL_PADDING (7) = 15 pt right of Linetype's border.
+    // Measure the initial Linetype header, its '?' help mark, and the next column's button so the
+    // narrowed target width adapts to whatever UI font is installed on Linux, macOS, or Windows.
     let lt_btn = h.get_by_role_and_label(Role::Button, "Linetype").rect();
     let lw_btn = h.get_by_role_and_label(Role::Button, "Lineweight").rect();
+    let before = collect_texts(&h);
+    let help_before = before
+        .iter()
+        .find(|(text, rect, _)| text == "?" && rect.left() >= lt_btn.right() && rect.right() <= lw_btn.left())
+        .map(|(_, rect, _)| *rect)
+        .expect("initial Linetype '?' help mark painted");
+    let help_room = (help_before.right() - lt_btn.right()).ceil().max(16.0);
+    let target_button_w = (lt_btn.width() * 0.6).max(28.0).min(lt_btn.width() - 8.0);
+
+    // Lineweight's button starts COLUMN_GAP (8) + CELL_PADDING (7) = 15 pt right of Linetype's border.
     let drag_start = egui::pos2(lw_btn.left() - 15.0, lt_btn.center().y);
-    let drag_end = egui::pos2(lt_btn.left() + 42.0, lt_btn.center().y);
+    let drag_end = egui::pos2(lt_btn.left() + target_button_w + help_room + 4.0, lt_btn.center().y);
+    assert!(drag_end.x < drag_start.x, "target width narrows Linetype column: start={drag_start:?}, end={drag_end:?}");
     h.event(Event::PointerMoved(drag_start));
     steps(&mut h, 2);
     h.event(Event::PointerButton { pos: drag_start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
@@ -485,20 +647,11 @@ fn plot_style_narrow_column_header_elides_and_keeps_help_visible() {
 
     let lt_after = h.get_by_role_and_label(Role::Button, "Linetype").rect();
     let lw_after = h.get_by_role_and_label(Role::Button, "Lineweight").rect();
-    assert!(lw_after.left() < lw_btn.left() - 20.0, "column drag narrowed Linetype: before={lw_btn:?}, after={lw_after:?}");
+    assert!(lw_after.left() < lw_btn.left(), "column drag narrowed Linetype: before={lw_btn:?}, after={lw_after:?}");
+    assert!(lt_after.width() < lt_btn.width(), "narrowing shrank Linetype button: before={lt_btn:?}, after={lt_after:?}");
     assert!(lt_after.right() < lw_after.left(), "narrowed Linetype button stays clear of Lineweight column");
 
-    let mut painted = Vec::new();
-    fn collect(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, egui::Rect)>) {
-        match shape {
-            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect(), clip)),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, clip, out)),
-            _ => {}
-        }
-    }
-    for s in &h.output().shapes {
-        collect(&s.shape, s.clip_rect, &mut painted);
-    }
+    let painted = collect_texts(&h);
     assert!(
         painted.iter().any(|(text, rect, _)| text.contains('…') && lt_after.intersects(*rect)),
         "narrowed Linetype header elides with ellipsis: {painted:?}"
@@ -507,6 +660,6 @@ fn plot_style_narrow_column_header_elides_and_keeps_help_visible() {
         painted
             .iter()
             .any(|(text, rect, clip)| text == "?" && rect.left() >= lt_after.right() && rect.right() <= lw_after.left() && clip.contains_rect(*rect)),
-        "Linetype '?' help remains visible inside the narrowed column: lt={lt_after:?}, lw={lw_after:?}"
+        "Linetype '?' help remains visible inside the narrowed column: lt={lt_after:?}, lw={lw_after:?}, painted={painted:?}"
     );
 }
