@@ -12,7 +12,7 @@
 // No save starts one on the web.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use cadcraft_doc::Drawing;
@@ -30,10 +30,11 @@ use crate::{Result, Session};
 /// before the next frame is due, and gains nothing from it.
 pub const BEHIND_FROM: usize = 5_000;
 
-/// Commands that read drawing files, save, or drop a drawing: they wait for the save under way, so
-/// each finds what it would have found when saving was one step. (INSERT, MINSERT and NEW wait only
-/// once they read a file: most insert a block the drawing has, or start a blank drawing.)
-const WAITS: [&str; 17] = [
+/// Commands that read or write drawing files, or drop a drawing: they wait for the save under way,
+/// so each finds what it would have found when saving was one step. (INSERT, MINSERT, NEW, REFCLOSE
+/// and the prompts of LAYOUT wait only once they come to a file: most insert a block the drawing
+/// has, start a blank drawing, or need no file.)
+const WAITS: [&str; 20] = [
     "qsave",
     "saveas",
     "close",
@@ -47,6 +48,9 @@ const WAITS: [&str; 17] = [
     "xopen",
     "refedit",
     "wblock",
+    "export",
+    "blocklibrary",
+    "blocklibimport",
     "compare",
     "script",
     "import",
@@ -59,8 +63,9 @@ pub(crate) struct Behind {
     /// The host takes the result later: a save run now may go to a worker.
     allowed: bool,
     under_way: Option<UnderWay>,
-    /// What the last one came to, until the host takes it.
-    done: Option<Finished>,
+    /// What those that are over came to, in their order, until the host takes them: a command can
+    /// wait for one and the next start before the host comes back.
+    done: VecDeque<Finished>,
 }
 
 /// A save that has finished.
@@ -137,12 +142,13 @@ impl Session {
         self.behind.under_way.as_ref().is_some_and(|u| self.try_state().is_some_and(|st| st.uid == u.uid && Arc::ptr_eq(st.drawing(), &u.from)))
     }
 
-    /// What the save on a worker thread came to, once it is over. Marks the drawing saved.
+    /// What a save on a worker thread came to, once it is over. Marks the drawing saved. More than
+    /// one can be over: the host asks until there is none.
     pub fn take_finished_save(&mut self) -> Option<Finished> {
         if self.behind.under_way.as_ref().is_some_and(|u| u.worker.as_ref().is_none_or(|w| w.is_finished())) {
             self.finish_save();
         }
-        self.behind.done.take()
+        self.behind.done.pop_front()
     }
 
     /// Wait for the save under way, if any, and take it in.
@@ -154,7 +160,7 @@ impl Session {
         if let Err(e) = &result {
             self.echo(e.to_string());
         }
-        self.behind.done = Some(Finished { uid: u.uid, path: u.path.clone(), result });
+        self.behind.done.push_back(Finished { uid: u.uid, path: u.path.clone(), result });
     }
 
     /// Mark the drawing saved and report what the save came to, as [`save_reporting`] does.
@@ -210,7 +216,6 @@ pub(super) fn start(s: &mut Session, cmd: &'static str, path: &str, opts: &SaveA
     let Ok(worker) = worker else { return Ok(None) };
     // A BEgin group still open when the drawing is saved ends there.
     s.state_mut()?.end_undo_group();
-    s.behind.done = None;
     s.behind.under_way = Some(UnderWay { uid, path: path.to_string(), cmd, opts: *opts, from, folder, version, worker: Some(worker) });
     Ok(Some(serde_json::json!({ "path": path, "saving": true })))
 }
