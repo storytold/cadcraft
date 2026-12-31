@@ -13,7 +13,9 @@ use cadcraft_doc::{Constraint, ConstraintKind as K, DistAxis, Drawing, EntityKin
 use cadcraft_geom::{Line, Vec2};
 use serde_json::{Value, json};
 
+use super::curves::on_locked_layer;
 use super::machines::{SelOutcome, SelectPhase};
+use super::props::LeftOut;
 use super::{CommandSpec, bad, bool_or, f64_or, point_value, str_param, targets};
 
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -327,12 +329,29 @@ fn build_refs(s: &Session, kind: K, picks: &[(Handle, Hint)]) -> std::result::Re
     Ok(refs)
 }
 
-/// Add a constraint to the active drawing; the drawing changes only on success.
+const LOCKED: &str = "An object is on a locked layer.";
+
+/// Did solving move a constrained object that is on a locked layer?
+fn moved_locked(before: &Drawing, after: &Drawing) -> bool {
+    after.constraints.iter().flat_map(|c| c.refs.iter().map(|r| r.handle)).any(|h| match (before.entity(h), after.entity(h)) {
+        (Some(a), Some(b)) => !Arc::ptr_eq(a, b) && a != b && before.layer(&a.common.layer).is_some_and(|l| l.locked),
+        _ => false,
+    })
+}
+
+/// Add a constraint to the active drawing; the drawing changes only on success. Refused when it
+/// names an object on a locked layer, or when solving it would move one.
 fn add_constraint(s: &mut Session, c: Constraint) -> Result<u32> {
     let keep: Vec<Handle> = c.refs.first().map(|r| r.handle).into_iter().collect();
     let prefer_move: Vec<Handle> = c.refs.iter().skip(1).map(|r| r.handle).filter(|h| !keep.contains(h)).collect();
+    if c.refs.iter().any(|r| on_locked_layer(s, r.handle)) {
+        return Err(EngineError::Other(LOCKED.into()));
+    }
     let mut d = s.doc()?.clone();
     let id = cs::add(&mut d, c, &cs::SolveOptions { keep, prefer_move, ..Default::default() }).map_err(err)?;
+    if moved_locked(s.doc()?, &d) {
+        return Err(EngineError::Other(LOCKED.into()));
+    }
     *s.doc_mut()? = d;
     Ok(id)
 }
@@ -826,6 +845,7 @@ fn run_autoconstrain(s: &mut Session, p: &Value) -> Result<Value> {
     if hs.is_empty() {
         return Err(bad("autoconstrain", "select objects (or pass `handles`)"));
     }
+    let (hs, left_out) = LeftOut::split(s, hs)?;
     let set = &s.doc()?.parametric.settings;
     let mut o = cs::InferOptions { distance_tolerance: set.distance_tolerance, angle_tolerance: set.angle_tolerance, types: set.auto_types.clone() };
     o.distance_tolerance = f64_or(p, "tolerance", o.distance_tolerance);
@@ -836,9 +856,14 @@ fn run_autoconstrain(s: &mut Session, p: &Value) -> Result<Value> {
     let mut d = s.doc()?.clone();
     let ids = cs::autoconstrain(&mut d, &hs, &o);
     if !ids.is_empty() {
+        if moved_locked(s.doc()?, &d) {
+            return Err(EngineError::Other(LOCKED.into()));
+        }
         *s.doc_mut()? = d;
     }
-    Ok(json!({ "added": ids.len(), "ids": ids, "message": format!("{} constraint(s) applied to {} object(s)", ids.len(), hs.len()) }))
+    let mut r = json!({ "added": ids.len(), "ids": ids, "message": format!("{} constraint(s) applied to {} object(s)", ids.len(), hs.len()) });
+    left_out.add_to(&mut r, ids.len());
+    Ok(r)
 }
 
 fn run_delconstraint(s: &mut Session, p: &Value) -> Result<Value> {
