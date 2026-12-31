@@ -200,6 +200,36 @@ fn lock_position_count_skips_xrefs_and_the_dialog_does_not_ask() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #5528: a "|" block is an xref's only when the drawing has that xref, so the attributes of one
+/// without it are saved and their lost flags counted.
+#[test]
+fn lock_position_count_takes_in_a_pipe_block_whose_xref_is_gone() {
+    install();
+    let dir = std::env::temp_dir().join(format!("cadcraft-save-lockpos-orphan-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "PN", "default": "AB-1", "at": [0, 0], "height": 1})).unwrap();
+    s.execute("selectall", &json!({})).unwrap();
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "keep": "delete"})).unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut b = d.blocks.remove("B").unwrap();
+        let block = std::sync::Arc::make_mut(&mut b);
+        block.name = "GONE|B".into();
+        let dh = block.entities.iter().next().unwrap().handle;
+        block.entities.modify(dh, |e| {
+            if let cadcraft_doc::EntityKind::AttDef(a) = &mut e.kind {
+                a.modes.lock_position = true;
+            }
+        });
+        d.blocks.insert("GONE|B".into(), b);
+    }
+    let path = dir.join("old.dxf").to_string_lossy().to_string();
+    let r = s.execute("saveas", &json!({"path": path, "version": 2000})).unwrap();
+    assert_eq!(r["notSaved"]["attribute lock position"], 1, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn soft_insulation_saves_warn_about_the_external_shape_even_when_unused() {
     install();

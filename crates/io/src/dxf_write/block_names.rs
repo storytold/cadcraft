@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, ForeignKey, is_handle_group};
+use cadcraft_doc::foreign::{Foreign, ForeignKey, from_xref, is_handle_group, xref_names};
 use cadcraft_doc::{DimStyle, Drawing, EntityKind, Handle, Layer, Layout, Linetype};
 use serde_json::Value;
 
@@ -40,7 +40,8 @@ pub(super) fn renames(d: &Drawing) -> BTreeMap<String, String> {
     let mut taken = HashSet::new();
     let mut second = Vec::new();
     let is_xref = |name: &&String| d.blocks.get(*name).is_some_and(|b| b.xref_path.is_some());
-    let (xrefs, others): (Vec<_>, Vec<_>) = d.blocks.keys().filter(|n| !crate::dxf_xref::dependent(n)).partition(is_xref);
+    let attached = xref_names(d);
+    let (xrefs, others): (Vec<_>, Vec<_>) = d.blocks.keys().filter(|n| !from_xref(&attached, n)).partition(is_xref);
     for name in xrefs.into_iter().chain(others) {
         let key = folded(name);
         if !key.starts_with("*PAPER_SPACE") && !taken.insert(key) {
@@ -53,7 +54,7 @@ pub(super) fn renames(d: &Drawing) -> BTreeMap<String, String> {
     // The block of a layout has a name too, which no new name may take.
     taken.extend(Layout::block_record_names(&d.paper_space_layouts()).iter().map(|n| folded(n)));
     // Nor may one take the layers and linetypes an xref had that is gone (`site_2|WALLS`).
-    let symbols = d.layers.iter().map(|l| &l.name).chain(d.linetypes.iter().map(|t| &t.name));
+    let symbols = d.layers.iter().map(|l| &l.name).chain(d.linetypes.iter().map(|t| &t.name)).chain(d.blocks.keys());
     taken.extend(symbols.filter_map(|n| Some(folded(n.split_once('|')?.0))));
     // Nor one that an object names and no block has: the object would draw this one.
     let named = RefCell::new(HashSet::new());
@@ -157,7 +158,8 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
         }
     }
     // The xrefs that still have their layers under their own names.
-    let mut xrefs: Vec<&String> = d.blocks.iter().filter(|(n, b)| b.xref_path.is_some() && !crate::dxf_xref::dependent(n)).map(|(n, _)| n).collect();
+    let attached = xref_names(d);
+    let mut xrefs: Vec<&String> = d.blocks.iter().filter(|(n, b)| b.xref_path.is_some() && !from_xref(&attached, n)).map(|(n, _)| n).collect();
     for (from, to) in &names {
         if d.blocks.get(from).is_some_and(|b| b.xref_path.is_some()) {
             xrefs.retain(|n| *n != from);
