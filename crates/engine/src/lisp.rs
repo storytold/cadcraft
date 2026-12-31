@@ -685,7 +685,7 @@ impl Session {
     }
 
     /// End a routine whose drawing is no longer current: nothing more of it runs, `*error*`
-    /// included, which would run in the other drawing. It is not a failure: NEW or OPEN as the
+    /// included, which would run in the other drawing. It is not a failure: NEW as the
     /// last step of a routine or a loaded file is ordinary use.
     fn lisp_leave(&mut self) {
         let Some(mut run) = self.lisp.run.take() else { return };
