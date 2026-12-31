@@ -217,6 +217,7 @@ mod modify_curves;
 mod move_copy_deferred_base;
 mod mtext_box_holds_ink;
 mod mtext_columns;
+mod mtext_frame_select;
 mod mtext_options;
 mod mtext_ortho;
 mod multiline_attributes;

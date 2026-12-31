@@ -126,3 +126,50 @@ fn mtext_background_custom_aci_and_truecolor_before_columns_roundtrips() {
     let r45 = tags_rgb.iter().position(|(c, v)| *c == 45 && v.parse::<f64>().ok() == Some(2.0)).expect("group 45=2.0");
     assert!(r90 < col_pos_rgb && r63 < col_pos_rgb && r421 < col_pos_rgb && r45 < col_pos_rgb, "truecolor background tags must precede columns");
 }
+
+#[test]
+fn mtext_text_frame_is_kept_alone_and_with_a_fill() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    // 16 is the frame; 17, 18 and 19 add the kinds of fill.
+    for mask in [16u8, 17, 18, 19] {
+        let color = (mask == 17).then_some(Color::Index(3));
+        let bg = MTextBackground { mask, color, scale: 2.0 };
+        let (back, dxf) = round_trip(make_mtext(Some(bg.clone()), None));
+        assert_eq!(back.background, Some(bg.clone()), "DXF, mask {mask}");
+        let tags = mtext_entity_tags(&dxf);
+        assert!(tags.iter().any(|(c, v)| *c == 90 && v == &mask.to_string()), "expected group 90={mask}: {tags:?}");
+        if mask == 16 {
+            assert!(!tags.iter().any(|(c, _)| [63, 421, 441].contains(c)), "a frame alone has no fill colour: {tags:?}");
+        }
+
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::MText(make_mtext(Some(bg), None))).unwrap();
+        let dwg = cadcraft_io::write(&d, "frame.dwg").unwrap();
+        let back = cadcraft_io::read(&dwg, "frame.dwg").unwrap();
+        let kept = back.model.iter().find_map(|e| match &e.kind {
+            EntityKind::MText(m) => m.background.as_ref(),
+            _ => None,
+        });
+        // The DWG library keeps the border offset with a fill colour (bit 1); without one it can come back as 1.5.
+        assert_eq!(kept.map(|b| b.mask), Some(mask), "DWG, mask {mask}");
+        if mask & 1 != 0 {
+            assert_eq!(kept.map(|b| b.scale), Some(2.0), "DWG, mask {mask}");
+        }
+    }
+}
+
+#[test]
+fn mtext_frame_only_colour_is_not_read() {
+    let bg = MTextBackground { mask: 17, color: Some(Color::Index(3)), scale: 2.0 };
+    let (_, dxf) = round_trip(make_mtext(Some(bg), None));
+    // The same groups with the fill switched off: 90 = 16, and a colour that means nothing.
+    let mut lines: Vec<&str> = dxf.lines().collect();
+    let at = (1..lines.len()).find(|&i| lines[i - 1].trim() == "90" && lines[i].trim() == "17").expect("group 90=17");
+    lines[at] = "16";
+    let back = read_dxf(lines.join("\n").as_bytes()).unwrap();
+    let kept = back.model.iter().find_map(|e| match &e.kind {
+        EntityKind::MText(m) => m.background.clone(),
+        _ => None,
+    });
+    assert_eq!(kept, Some(MTextBackground { mask: 16, color: None, scale: 2.0 }));
+}

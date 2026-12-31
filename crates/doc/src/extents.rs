@@ -895,10 +895,19 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
         7..=9 => h,
         _ => 0.0,
     };
+    let (mut high, mut low) = (top + rise, top - h - fall);
+    // A text frame is drawn round the wrap width, the border offset (DXF 45) outside the text.
+    if let Some(frame) = t.background.as_ref().filter(|_| ink && t.framed()) {
+        if t.width > 0.0 && t.width.is_finite() && t.columns.is_none() {
+            x0 = x0.min(-anchor * t.width);
+            x1 = x1.max((1.0 - anchor) * t.width);
+        }
+        let gap = (frame.scale - 1.0).clamp(0.0, 4.0) * t.height;
+        (x0, x1, high, low) = (x0 - gap, x1 + gap, high + gap, low - gap);
+    }
     let o = t.insert.xy();
     // Tall glyphs and runs may rise above the block's top, and descenders and underlines fall below its bottom, without moving the attachment.
-    let pts = [Vec2::new(x0, top + rise), Vec2::new(x1, top + rise), Vec2::new(x1, top - h - fall), Vec2::new(x0, top - h - fall)]
-        .map(|p| o + p.rotate(t.rotation));
+    let pts = [Vec2::new(x0, high), Vec2::new(x1, high), Vec2::new(x1, low), Vec2::new(x0, low)].map(|p| o + p.rotate(t.rotation));
     Bounds2::from_points(pts)
 }
 
