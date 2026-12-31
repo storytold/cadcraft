@@ -502,28 +502,33 @@ fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String>
 
 /// Drafting Settings scrolled to Object Snap, for OSNAP or one of its aliases typed by hand
 /// (`'OSNAP` too, which leaves the running command alone). `false` for any other name, and during
-/// LAYWALK. F3, the
-/// status bar, calls with parameters, scripts and LISP do not come here: they keep toggling or
-/// setting object snap in the engine.
-pub(crate) fn open_typed_osnap(app: &mut CadApp, word: &str) -> bool {
-    let name = word.trim_start_matches(['\'', '_', '.']);
-    // `'` leaves the running command alone and `.` asks for the built-in command.
-    let plain = !word.strip_suffix(name).is_some_and(|prefix| prefix.contains(['\'', '.']));
-    let name = cadcraft_engine::keyboard::latin_keys(name)
-        .filter(|_| !app.session.greek_word_is_a_command(name))
-        .unwrap_or_else(|| name.to_ascii_lowercase());
-    // A `c:` command of the drawing beats the alias, as in the engine.
-    if plain && app.session.lisp_command_beats_alias(&name) {
+/// LAYWALK. `alias` is the command a user alias spelled exactly as `word` stands for, when the
+/// caller found one: it keeps its priority over the prefixes the engine strips (`_os`). Otherwise the
+/// engine says which command `word` starts, as it does for a name typed there (a Greek alias in
+/// another accent or final sigma too). A point modifier of the running command (`'_from`) is read
+/// first, as the engine reads it. F3, the status bar, calls with parameters, scripts and LISP do
+/// not come here: they keep toggling or setting object snap in the engine.
+pub(crate) fn open_typed_osnap(app: &mut CadApp, word: &str, alias: Option<&str>) -> bool {
+    if app.session.names_point_modifier(word) {
         return false;
     }
-    let command = cadcraft_engine::cmd::file::user_alias_command(&name).unwrap_or_else(|| cadcraft_engine::cmd::resolve_alias(&name));
-    if command != "osnap" {
+    let command = match alias {
+        Some(command) => Some(command.to_string()),
+        None => app.session.typed_command_id(word),
+    };
+    if command.as_deref() != Some("osnap") {
         return false;
     }
     // LAYWALK ends when another window takes the place of its own: during a walk OSNAP stays on
     // the command line.
     if app.session.layer_walk().is_some() || app.session.suspended.as_ref().is_some_and(|r| r.id == "laywalk") {
         return false;
+    }
+    // The Edit Text window keeps what was typed in it only while it stays: another window in its
+    // place drops the draft. Drafting Settings waits until the edit is finished or cancelled.
+    if app.ui.dialog.as_deref().is_some_and(|d| d.starts_with("textedit:")) {
+        app.session.echo(crate::tl!("Finish or cancel the text edit before opening Drafting Settings.").to_string());
+        return true;
     }
     app.ui.dialog = Some("dsettings:osnap".into());
     app.scroll_to_osnap = true;

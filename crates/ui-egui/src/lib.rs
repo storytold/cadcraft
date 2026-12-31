@@ -462,6 +462,9 @@ pub struct CadApp {
     pub(crate) close_dialog: dialogs::Close,
     /// Drafting Settings was just asked for at its Object Snap section.
     pub(crate) scroll_to_osnap: bool,
+    /// Drafting Settings was scrolled to Object Snap on request, in the pass this holds: it says so
+    /// (a live region) for as long as it stays open as that request left it.
+    pub(crate) osnap_announced: Option<u64>,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -618,6 +621,7 @@ impl CadApp {
             quit_requested: false,
             close_dialog: dialogs::Close::No,
             scroll_to_osnap: false,
+            osnap_announced: None,
             quit_confirmed: false,
             closing: None,
             save_loss: None,
@@ -966,7 +970,7 @@ impl CadApp {
             && let Some(word) = text.split_whitespace().next()
             && word.starts_with('\'')
             && word == text.trim()
-            && menus::open_typed_osnap(self, word)
+            && menus::open_typed_osnap(self, word, None)
         {
             return None;
         }
@@ -992,15 +996,13 @@ impl CadApp {
             // dialog, typed as is or with the Greek layout active. With more on the line
             // (`KR P ANSI31`) it goes to the engine, which runs the command with those inputs.
             let alone = text.split_whitespace().nth(1).is_none();
-            let name = if alone {
-                cadcraft_engine::cmd::file::user_alias_command(first)
-                    .or_else(|| cadcraft_engine::cmd::file::user_alias_command(&name))
-                    .unwrap_or(name)
-            } else {
-                name
-            };
+            let alias = alone
+                .then(|| cadcraft_engine::cmd::file::user_alias_command(first).or_else(|| cadcraft_engine::cmd::file::user_alias_command(&name)))
+                .flatten();
+            let name = alias.clone().unwrap_or(name);
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
-            if alone && !lisp_wins && menus::open_typed_osnap(self, first) {
+            // OSNAP typed alone opens Drafting Settings; an exact user alias keeps its own command.
+            if alone && !lisp_wins && menus::open_typed_osnap(self, first, alias.as_deref()) {
                 return None;
             }
             if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {

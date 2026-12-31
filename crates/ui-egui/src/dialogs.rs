@@ -53,6 +53,9 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     }
     // A request to scroll Drafting Settings dies with the window it was for.
     app.scroll_to_osnap &= app.ui.dialog.as_deref().is_some_and(|d| d.starts_with("dsettings"));
+    if app.ui.dialog.as_deref() != Some("dsettings:osnap") {
+        app.osnap_announced = None;
+    }
     let Some(d) = app.ui.dialog.clone() else { return };
     let mut open = close != Close::Now;
     match d.as_str() {
@@ -103,7 +106,17 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
 fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let settings = app.session.drafting_settings();
     let (mut snapunit, mut gridunit) = (settings.snapunit, settings.gridunit);
-    let window = egui::Window::new(crate::tl!("Drafting Settings")).id(egui::Id::unique("Drafting Settings")).open(open).resizable(false);
+    let window_id = egui::Id::unique("Drafting Settings");
+    // The window kept collapsed by its title bar shows no body, so a request for Object Snap
+    // expands it first (the saved state egui's Window reads).
+    if app.scroll_to_osnap {
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ctx, window_id.with("collapsing"), true);
+        if !state.is_open() {
+            state.set_open(true);
+            state.store(ctx);
+        }
+    }
+    let window = egui::Window::new(crate::tl!("Drafting Settings")).id(window_id).open(open).resizable(false);
     // Taller than a short screen, so the options scroll to keep the window on screen and every one
     // reachable (#2339). Asking for the screen's height every frame (egui caps it to the screen)
     // gives the scroll area all of it, not the 420-point default or a height kept from a shorter
@@ -170,6 +183,15 @@ fn dsettings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             if app.scroll_to_osnap && !ui.is_sizing_pass() {
                 heading.scroll_to_me(Some(egui::Align::TOP));
                 app.scroll_to_osnap = false;
+                app.osnap_announced = Some(ui.ctx().cumulative_pass_nr());
+            }
+            // Focus stays where it is (a running command keeps the keyboard): a screen reader is told
+            // where the window went instead. A new request is a new node, so it is said again.
+            if let Some(pass) = app.osnap_announced {
+                ui.push_id(pass, |ui| {
+                    let note = ui.label(RichText::new(crate::tl!("Showing Object Snap settings")).small().color(Tokens::get().text_faint));
+                    ui.ctx().accesskit_node_builder(note.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                });
             }
             let mut on = s.osmode & cadcraft_engine::snap::mode::OFF == 0;
             if ui.checkbox(&mut on, crate::tl!("Object Snap On (F3)")).changed() {

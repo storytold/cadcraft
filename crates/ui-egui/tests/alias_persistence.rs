@@ -166,6 +166,71 @@ fn a_user_alias_of_mo_or_os_wins_over_the_windows() {
     a.run("aliasedit", json!({ "clear": true })).unwrap();
 }
 
+const OPENED: Option<&str> = Some("dsettings:osnap");
+
+/// A user alias spelled exactly as typed (with its `_`) is read before the engine strips the prefix
+/// and finds OS: the OSNAP window answers only to a prefixed alias of OSNAP.
+#[test]
+fn a_prefixed_user_alias_is_read_as_spelled_before_osnap_is() {
+    let _one = lock();
+    let mut a = app();
+    a.session.execute("new", &json!({})).unwrap();
+    for (alias, command, dialog) in [("_os", "circle", None), ("_os", "units", Some("units")), ("_zzsnap", "osnap", OPENED)] {
+        a.run("aliasedit", json!({ "set": { alias: command } })).unwrap();
+        a.ui.dialog = None;
+        a.cmdline(alias);
+        assert_eq!(a.ui.dialog.as_deref(), dialog, "{alias} for {command}");
+        a.session.cancel();
+    }
+    a.run("aliasedit", json!({ "clear": true })).unwrap();
+}
+
+/// A Greek alias of OSNAP answers in another accent or final sigma, typed alone or after `'`, as the
+/// engine reads the name.
+#[test]
+fn a_greek_alias_of_osnap_answers_in_another_accent_or_final_sigma() {
+    let _one = lock();
+    let mut a = app();
+    a.session.execute("new", &json!({})).unwrap();
+    a.run("aliasedit", json!({ "set": { "αλ": "osnap", "ΖΖΣ": "osnap" } })).unwrap();
+    for typed in ["αλ", "άλ", "ΆΛ", "ζζσ", "ζζς", "ΖΖΣ"] {
+        a.ui.dialog = None;
+        a.cmdline(typed);
+        assert_eq!(a.ui.dialog.as_deref(), OPENED, "{typed}");
+        assert!(a.session.running.is_none(), "{typed}");
+    }
+    a.cmdline("line");
+    for typed in ["'άλ", "'ζζς"] {
+        a.ui.dialog = None;
+        a.cmdline(typed);
+        assert_eq!(a.ui.dialog.as_deref(), OPENED, "{typed}");
+        assert_eq!(a.session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "{typed}");
+    }
+    a.session.cancel();
+    a.run("aliasedit", json!({ "clear": true })).unwrap();
+}
+
+/// At a point prompt the engine reads `'_from` as the modifier before a transparent command, so a
+/// user alias of OSNAP spelled FROM opens nothing there; at Command: it is the alias.
+#[test]
+fn a_point_modifier_beats_a_user_alias_of_osnap_at_a_point_prompt() {
+    let _one = lock();
+    let mut a = app();
+    a.session.execute("new", &json!({})).unwrap();
+    a.run("aliasedit", json!({ "set": { "from": "osnap", "end": "osnap" } })).unwrap();
+    a.cmdline("line");
+    for typed in ["'_from", "_from", "'end"] {
+        a.cmdline(typed);
+        assert_eq!(a.ui.dialog, None, "{typed}");
+        assert_eq!(a.session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "{typed}");
+    }
+    assert!(a.session.names_point_modifier("'_from"));
+    a.session.cancel();
+    a.cmdline("from");
+    assert_eq!(a.ui.dialog.as_deref(), OPENED);
+    a.run("aliasedit", json!({ "clear": true })).unwrap();
+}
+
 #[test]
 fn a_loaded_alias_file_survives_with_its_path_and_reinit_rereads_it() {
     let _one = lock();

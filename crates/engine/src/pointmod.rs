@@ -272,6 +272,15 @@ impl Session {
         }
     }
 
+    /// Whether `t`, typed now, names a point modifier (FROM, M2P, a snap override, a point filter,
+    /// `<a`, also with its `_` or `'` prefix) at the prompt the running command shows. The engine
+    /// reads it as one before it takes `'name` for a transparent command, so a user alias of the
+    /// same spelling does not start that command there.
+    pub fn names_point_modifier(&self, t: &str) -> bool {
+        let t = t.trim();
+        !t.is_empty() && self.current_prompt().is_some_and(|prompt| accepts(&prompt) && self.parse_modifier(&prompt, t).is_some())
+    }
+
     /// A token typed at a point prompt that a modifier handles: a modifier name, or a distance
     /// along an angle override. `None` leaves the token to the usual parsing.
     pub(crate) fn typed_modifier(&mut self, prompt: &Prompt, t: &str) -> Option<Result<()>> {

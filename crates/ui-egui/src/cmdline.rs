@@ -1130,9 +1130,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
                 );
                 if resp.clicked() {
                     app.cmd.buffer.clear();
-                    // Picking a row is typing its name: OSNAP opens its settings.
                     let id = s.id.to_ascii_lowercase();
-                    if !crate::menus::open_typed_osnap(app, &id) {
+                    if id == "osnap" {
+                        // Picking OSNAP is typing it, as Enter on the row is: the same entry point
+                        // drops a paste still waiting for the clipboard and opens its settings.
+                        app.cmdline(&id);
+                    } else {
                         app.start(&id);
                     }
                 }
@@ -1695,6 +1698,32 @@ mod tests {
         app.run("ui.cmdline.width", serde_json::json!({ "width": null })).unwrap();
         frame(&mut app, &ctx, Vec::new());
         assert_eq!(shown(&app), first);
+    }
+
+    /// Picking OSNAP from the AutoComplete list starts a command like typing it: a paste still
+    /// waiting for the clipboard is dropped, not run when its wait ends.
+    #[test]
+    fn picking_osnap_from_the_list_drops_a_held_paste() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            CadApp::new(Session::new(), crate::Services::default()),
+        );
+        h.run_steps(3);
+        h.state_mut().cmdline("pasteorig");
+        assert!(h.state().paste.holding(), "PASTEORIG waits for the clipboard");
+        // The wait for the clipboard ends within a few frames: pick the row in the second one.
+        h.state_mut().cmd.buffer = "os".into();
+        h.run_steps(1);
+        assert!(h.state().paste.holding(), "the list alone leaves it waiting");
+        h.get_by_label_contains("OSNAP").click();
+        h.run_steps(1);
+        assert!(!h.state().paste.holding());
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("dsettings:osnap"));
     }
 
     /// The bar spans the drawing area, not the current viewport.

@@ -10,7 +10,7 @@ use cadcraft_ui_egui::{CadApp, Services, cmdline};
 use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 const OPENED: Option<&str> = Some("dsettings:osnap");
@@ -224,6 +224,68 @@ fn f3_and_the_status_bar_button_still_toggle() {
 /// The top of the Object Snap checkbox in the open Drafting Settings window.
 fn osnap_checkbox_top(h: &Harness<'_, CadApp>) -> f32 {
     h.get_by_label("Object Snap On (F3)").rect().top()
+}
+
+/// The Edit Text field that holds `text`.
+fn text_field<'a>(h: &'a Harness<'_, CadApp>, text: &'a str) -> egui_kittest::Node<'a> {
+    h.get_all_by_value(text).find(|n| n.accesskit_node().role() == Role::TextInput).expect("the Edit Text field")
+}
+
+/// The Edit Text window drops its draft when another window takes its place, so typed OSNAP waits
+/// until the edit is finished: the window and what was typed in it stay.
+#[test]
+fn typed_osnap_keeps_an_unfinished_text_edit() {
+    let mut h = harness(800.0);
+    h.state_mut().run("text", json!({ "at": [0, 0], "text": "hi" })).unwrap();
+    let hex = h.state().session.doc().unwrap().model.handles()[0].hex();
+    let window = format!("textedit:{hex}");
+    h.state_mut().ui.dialog = Some(window.clone());
+    h.run_steps(3);
+    text_field(&h, "hi").click();
+    h.run_steps(2);
+    text_field(&h, "hi").type_text(" more");
+    h.run_steps(3);
+    text_field(&h, "hi more");
+    for line in ["osnap", "'osnap"] {
+        typed(h.state_mut(), line);
+        // Several passes: a window that missed one would reload the drawing's text.
+        h.run_steps(5);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some(window.as_str()), "{line}");
+        text_field(&h, "hi more");
+        assert!(snap_on(h.state()), "{line}");
+    }
+    // Once the edit is done the window opens.
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    typed(h.state_mut(), "osnap");
+    assert_eq!(h.state().ui.dialog.as_deref(), OPENED);
+}
+
+/// A window the title bar collapsed shows no body, so the request expands it, then scrolls it, and
+/// says where it went without taking the keyboard from the drawing.
+#[test]
+fn typed_osnap_expands_a_collapsed_window_and_announces_the_section() {
+    let height = 420.0;
+    let mut h = harness(height);
+    typed(h.state_mut(), "dsettings");
+    h.run_steps(10);
+    let id = egui::Id::unique("Drafting Settings").with("collapsing");
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(&h.ctx, id, true);
+    state.set_open(false);
+    state.store(&h.ctx);
+    h.run_steps(10);
+    assert!(h.query_by_label("Object Snap On (F3)").is_none(), "the body is hidden while collapsed");
+    let focus = h.ctx.memory(|m| m.focused());
+    typed(h.state_mut(), "osnap");
+    h.run_steps(30);
+    assert!((0.0..height).contains(&osnap_checkbox_top(&h)), "{}", osnap_checkbox_top(&h));
+    let said = h.get_by_label("Showing Object Snap settings");
+    assert_eq!(said.accesskit_node().live(), egui::accesskit::Live::Polite);
+    assert_eq!(h.ctx.memory(|m| m.focused()), focus, "the keyboard stays where it was");
+    // DSETTINGS as before: no announcement.
+    typed(h.state_mut(), "dsettings");
+    h.run_steps(5);
+    assert!(h.query_by_label("Showing Object Snap settings").is_none());
 }
 
 #[test]

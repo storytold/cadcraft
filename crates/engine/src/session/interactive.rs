@@ -33,6 +33,39 @@ impl Session {
         self.names_a_command(name) || self.greek_command_name(name).is_some()
     }
 
+    /// The name [`Session::start`] dispatches for `name` typed with the Greek keyboard layout
+    /// active: its Latin keys (ΛΙΝΕ for LINE), or the alias or LISP command it is in another case or
+    /// accent. `None` when `name` is not Greek-layout typing, or is a command of its own.
+    fn layout_name(&self, name: &str) -> Option<String> {
+        crate::keyboard::latin_keys(name).filter(|_| !self.names_a_command(name)).map(|latin| self.greek_command_name(name).unwrap_or(latin))
+    }
+
+    /// The id of the command `name` (as [`Session::layout_name`] dispatches it) runs: a command
+    /// with an id of its own (-ATTEDIT) is not the command it prefixes. Not necessarily a command.
+    fn command_id_of(name: &str) -> String {
+        let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
+        if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase()) }
+    }
+
+    /// The id of the built-in command that [`Session::start`] runs for `typed`, a name as typed at
+    /// the command line (with its `'`, `_` or `.` prefix, in the Greek layout, or as an alias in
+    /// any accent or final sigma). `None` when the name starts a LISP command of the drawing or no
+    /// command at all. The interface asks this before it opens a window for a typed command, so
+    /// that it answers to the same names the engine does.
+    pub fn typed_command_id(&self, typed: &str) -> Option<String> {
+        let typed = typed.trim();
+        let (transparent, name) = match typed.strip_prefix('\'') {
+            Some(n) => (true, n),
+            None => (false, typed),
+        };
+        let latin = self.layout_name(name);
+        let dispatched = latin.as_deref().unwrap_or(name);
+        if !transparent && !name.trim_start_matches('_').starts_with(['.', '-']) && self.lisp_command_over_alias(dispatched).is_some() {
+            return None;
+        }
+        find_command(&Self::command_id_of(dispatched)).map(|spec| spec.id.to_string())
+    }
+
     /// The existing block that is the Greek word `word`: as spelled, else in another case or accent
     /// (μ for Μ).
     pub(super) fn greek_block_name(&self, word: &str) -> Option<String> {
@@ -300,12 +333,9 @@ impl Session {
         // A name typed with the Greek keyboard layout active (ΛΙΝΕ for LINE) is the Latin name's keys,
         // unless it is a command, alias or LISP function of its own, in any case or accent.
         let typed = name;
-        let latin =
-            crate::keyboard::latin_keys(name).filter(|_| !self.names_a_command(name)).map(|latin| self.greek_command_name(name).unwrap_or(latin));
+        let latin = self.layout_name(name);
         let name = latin.as_deref().unwrap_or(name);
         let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
-        // A command-line form with an id of its own (-ATTEDIT) is not the command it prefixes.
-        let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
         // The prefix is read from what was typed: the Greek word's alias or command drops it.
         if !transparent
             && !typed.trim_start_matches('_').starts_with(['.', '-'])
@@ -314,7 +344,8 @@ impl Session {
         {
             return self.start_lisp_command(&routine, f);
         }
-        let id = if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
+        // A command-line form with an id of its own (-ATTEDIT) is not the command it prefixes.
+        let id = Self::command_id_of(name);
         let Some(spec) = find_command(&id) else {
             // A command defined in LISP: (defun c:NAME …).
             if !transparent && let Some(f) = self.lisp_command(&lower) {
