@@ -154,13 +154,97 @@ fn dragging_landing_grip_with_zero_dogleg_and_zero_gap_flips_both_ways() {
 
 #[test]
 fn dragging_both_mleader_grips_together_moves_without_flipping() {
+    for delta in [Vec2::new(50.0, 0.0), Vec2::new(-50.0, 0.0)] {
+        for order in [[0usize, 1], [1, 0]] {
+            let mut s = Session::new();
+            let h = mleader(&mut s);
+            let m0 = get(&s, h);
+            let b0 = text_bounds(&s, &m0);
+            let grips = json!([[h.hex(), order[0]], [h.hex(), order[1]]]);
+            s.execute("grip.stretch", &json!({ "grips": grips, "delta": [delta.x, delta.y] })).unwrap();
+
+            let m1 = get(&s, h);
+            let t1 = m1.text.as_ref().unwrap();
+            let b1 = text_bounds(&s, &m1);
+            assert_eq!(t1.attach, 4, "delta={delta:?} order={order:?}: attachment unchanged");
+            assert!(t1.insert.x > m1.landing.x, "delta={delta:?} order={order:?}: landing stays on left side");
+            assert!(m1.leaders[0][0].xy().near(m0.leaders[0][0].xy() + delta, 1e-6), "delta={delta:?} order={order:?}: arrow translated");
+            assert!(m1.landing.xy().near(m0.landing.xy() + delta, 1e-6), "delta={delta:?} order={order:?}: landing translated");
+            assert!(b1.min.near(b0.min + delta, 1e-6) && b1.max.near(b0.max + delta, 1e-6), "delta={delta:?} order={order:?}: text translated");
+        }
+    }
+}
+
+#[test]
+fn dragging_one_leader_and_landing_of_two_leader_mleader_does_not_spuriously_flip() {
+    for order in [[0usize, 2], [2, 0]] {
+        let mut s = Session::new();
+        let h = mleader(&mut s);
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::MLeader(m) = &mut e.kind {
+                    m.leaders = vec![vec![cadcraft_engine::geom::Vec3::new(0.0, 5.0, 0.0)], vec![cadcraft_engine::geom::Vec3::new(-5.0, -5.0, 0.0)]];
+                }
+            })
+            .unwrap();
+        let m0 = get(&s, h);
+        let b0 = text_bounds(&s, &m0);
+        let delta = Vec2::new(-50.0, 0.0);
+        let grips = json!([[h.hex(), order[0]], [h.hex(), order[1]]]);
+        s.execute("grip.stretch", &json!({ "grips": grips, "delta": [delta.x, delta.y] })).unwrap();
+
+        let m1 = get(&s, h);
+        let t1 = m1.text.as_ref().unwrap();
+        let b1 = text_bounds(&s, &m1);
+        assert_eq!(t1.attach, 4, "order={order:?}: straddling leaders keep original attachment");
+        assert!(m1.landing.xy().near(m0.landing.xy() + delta, 1e-6), "order={order:?}: landing translated without flipping");
+        assert!(b1.min.near(b0.min + delta, 1e-6) && b1.max.near(b0.max + delta, 1e-6), "order={order:?}: text translated");
+    }
+}
+
+fn shown_mleader(s: &mut Session, h: Handle, scale: &str) -> (MLeader, Bounds2) {
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": scale })).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::MLeader(m) = d.anno_shown(d.entity(h).unwrap()) else {
+        panic!("expected shown multileader");
+    };
+    let b = cadcraft_render::layout_mtext_rows_entity(d, m.text.as_ref().unwrap()).bounds;
+    (m, b)
+}
+
+#[test]
+fn stretching_arrow_on_multiscale_annotative_mleader_preserves_other_scales_text() {
     let mut s = Session::new();
+    s.execute("mleaderstyle", &json!({ "name": "Anno", "annotative": true })).unwrap();
     let h = mleader(&mut s);
-    let m0 = get(&s, h);
-    s.execute("grip.stretch", &json!({ "grips": [[h.hex(), 0], [h.hex(), 1]], "delta": [-50, 0] })).unwrap();
-    let m1 = get(&s, h);
-    let t1 = m1.text.as_ref().unwrap();
-    assert_eq!(t1.attach, 4);
-    assert!(t1.insert.x > m1.landing.x);
-    assert!((m1.landing.x - (m0.landing.x - 50.0)).abs() < 1e-6);
+    s.execute("objectscale", &json!({ "handles": [h.hex()], "add": "1:10" })).unwrap();
+
+    let (m1_before, b1_before) = shown_mleader(&mut s, h, "1:1");
+    let (m10_before, b10_before) = shown_mleader(&mut s, h, "1:10");
+
+    // Stretch the arrow grip across the 1:10 text while 1:10 is active.
+    let target = Vec2::new(b10_before.max.x + 20.0, 0.0);
+    s.grip_edit(h, 0, target, GripMode::Stretch).unwrap();
+
+    let (m10_after, b10_after) = shown_mleader(&mut s, h, "1:10");
+    assert!(m10_after.leaders[0][0].xy().near(target, 1e-6), "arrowhead moved to target");
+    assert_eq!(m10_after.text.as_ref().unwrap().attach, m10_before.text.as_ref().unwrap().attach);
+    assert!(m10_after.landing.xy().near(m10_before.landing.xy(), 1e-6));
+    assert!(b10_after.min.near(b10_before.min, 1e-6) && b10_after.max.near(b10_before.max, 1e-6));
+
+    // Switching back to 1:1 shows its landing and text placement completely untouched.
+    let (m1_after, b1_after) = shown_mleader(&mut s, h, "1:1");
+    assert_eq!(m1_after.text.as_ref().unwrap().attach, m1_before.text.as_ref().unwrap().attach);
+    assert!(m1_after.landing.xy().near(m1_before.landing.xy(), 1e-6), "1:1 landing unchanged: {:?} vs {:?}", m1_after.landing, m1_before.landing);
+    assert!(b1_after.min.near(b1_before.min, 1e-6) && b1_after.max.near(b1_before.max, 1e-6), "1:1 text unchanged: {b1_after:?} vs {b1_before:?}");
+
+    // Removing 1:1 leaves a single-scale annotative multileader at 1:10, which does flip cleanly.
+    s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": "1:10" })).unwrap();
+    s.execute("objectscale", &json!({ "handles": [h.hex()], "delete": "1:1" })).unwrap();
+    s.grip_edit(h, 0, target + Vec2::new(5.0, 0.0), GripMode::Stretch).unwrap();
+    let (m10_single, b10_single) = shown_mleader(&mut s, h, "1:10");
+    assert_eq!(m10_single.text.as_ref().unwrap().attach, 6, "single-scale annotative mleader flips to right attachment");
+    assert!(m10_single.landing.x > m10_single.text.as_ref().unwrap().insert.x);
+    assert!(b10_single.min.near(b10_before.min, 1e-6) && b10_single.max.near(b10_before.max, 1e-6), "1:10 text stays put on flip");
 }

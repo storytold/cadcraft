@@ -8,8 +8,8 @@ use super::curves;
 use super::{CommandSpec, bad, bool_or, point_param, point_req, str_param, targets};
 
 use crate::grips::{
-    GripAction, GripMode, grip_action, grip_action_hint, grip_after, mode_matrix, polyline_reach, shown_grips, shown_own_grips, stretch_next,
-    stretch_shown,
+    GripAction, GripMode, grip_action, grip_action_hint, grip_after, mode_matrix, orient_shown_mleader, polyline_reach, shown_grips, shown_own_grips,
+    stretch_next, stretch_shown,
 };
 use crate::{EngineError, Result, Session};
 
@@ -303,9 +303,18 @@ type Target = (Handle, usize, Vec2);
 /// all of them for a line's middle, three for the middle of a polyline's segment, one for a vertex.
 fn carried_along(d: &Drawing, &(h, j, _): &Target, delta: Vec2, view: Option<f64>) -> usize {
     let Some(e) = d.entity(h).filter(|e| !e.kind.is_picture()) else { return 0 };
-    // Told from the shape alone: a drag that takes the length from a segment takes its middle grip away as well.
+    // Told from the shape alone: a drag that takes the length from a segment takes its middle grip away as well, and a
+    // multileader's landing grip moves its content while orienting the landing can move that grip off `delta`.
     if let EntityKind::LwPolyline(p) = &e.kind {
         return polyline_reach(p, j);
+    }
+    if let EntityKind::MLeader(m) = &e.kind {
+        let landing = m.leaders.iter().map(Vec::len).sum::<usize>();
+        return match j.cmp(&landing) {
+            std::cmp::Ordering::Less => 1,
+            std::cmp::Ordering::Equal => 2,
+            std::cmp::Ordering::Greater => 0,
+        };
     }
     let old = shown_grips(d, e, view);
     let Some(new) = old.get(j).and_then(|g| stretch_shown(d, e, j, *g + delta, view)) else { return 0 };
@@ -341,6 +350,9 @@ fn reshaped(d: &Drawing, e: &Entity, moves: Vec<Target>, followed: Vec<Target>, 
         if let Some(n) = stretch_next(d, e, out.as_ref().unwrap_or(e), j, to, view) {
             out = Some(n);
         }
+    }
+    if let Some(n) = &mut out {
+        orient_shown_mleader(d, n, view);
     }
     out
 }
@@ -524,7 +536,31 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
     // Second pass: the connected objects go to those points.
     redo_dragged(d, &mut out, &mut connected, (sent, &followed), (delta, view));
     let connected = broad_first(d, connected, delta, view);
+    stretch_connected(s, d, &mut out, &connected, &edited, view);
+    // A later edit of a picture (its centre after its corner) can move a corner off the point sent to it: every
+    // connected picture is checked against its final geometry, and one that is off stays where it was.
+    let mut off: Vec<Handle> = Vec::new();
     for &(o, j, to) in &connected {
+        let Some((_, fin)) = out.iter().find(|(x, _)| *x == o) else { continue };
+        if fin.kind.is_picture() && !shown_grips(d, fin, view).get(j).is_some_and(|g| g.near(to, 1e-9 * (1.0 + to.len()))) {
+            off.push(o);
+        }
+    }
+    out.retain(|(o, _)| !off.contains(o) || edited.contains(o));
+    for (h, moves) in boundaries {
+        let at = out.iter_mut().find(|(x, _)| *x == h).map(|(_, e)| e);
+        let Some(cur) = at.as_deref().or_else(|| d.entity(h).map(|e| &**e)) else { continue };
+        let Some(n) = crate::grips::stretch_boundary_grips(d, cur, &moves) else { continue };
+        match at {
+            Some(e) => *e = n,
+            None => out.push((h, n)),
+        }
+    }
+    out
+}
+
+fn stretch_connected(s: &Session, d: &Drawing, out: &mut Vec<(Handle, Entity)>, connected: &[Target], edited: &[Handle], view: Option<f64>) {
+    for &(o, j, to) in connected {
         if curves::is_locked(s, o) {
             continue;
         }
@@ -546,26 +582,11 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             None => out.push((o, n)),
         }
     }
-    // A later edit of a picture (its centre after its corner) can move a corner off the point sent to it: every
-    // connected picture is checked against its final geometry, and one that is off stays where it was.
-    let mut off: Vec<Handle> = Vec::new();
-    for &(o, j, to) in &connected {
-        let Some((_, fin)) = out.iter().find(|(x, _)| *x == o) else { continue };
-        if fin.kind.is_picture() && !shown_grips(d, fin, view).get(j).is_some_and(|g| g.near(to, 1e-9 * (1.0 + to.len()))) {
-            off.push(o);
+    for (o, e) in out.iter_mut() {
+        if connected.iter().any(|t| t.0 == *o) {
+            orient_shown_mleader(d, e, view);
         }
     }
-    out.retain(|(o, _)| !off.contains(o) || edited.contains(o));
-    for (h, moves) in boundaries {
-        let at = out.iter_mut().find(|(x, _)| *x == h).map(|(_, e)| e);
-        let Some(cur) = at.as_deref().or_else(|| d.entity(h).map(|e| &**e)) else { continue };
-        let Some(n) = crate::grips::stretch_boundary_grips(d, cur, &moves) else { continue };
-        match at {
-            Some(e) => *e = n,
-            None => out.push((h, n)),
-        }
-    }
-    out
 }
 
 /// Stretch the grips `hot` by `delta` (see [`stretched`]). With `copy` the stretched objects are
