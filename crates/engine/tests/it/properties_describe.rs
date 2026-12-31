@@ -66,6 +66,24 @@ fn spline_length_checks_only_the_active_span() {
     }
 }
 
+/// The curve doubles back at t = 10/17, where x = 100/17. The length
+/// includes the return from there to x = 3, even in a selection total.
+#[test]
+fn spline_length_counts_both_sides_of_a_fold() {
+    use cadcraft_doc::EntityKind;
+    use cadcraft_geom::{Spline, Vec2};
+    let mut s = Session::new();
+    let fold = Spline::from_control(vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(3.0, 0.0)], 2);
+    let line = Spline::from_control(vec![Vec2::ZERO, Vec2::new(3.0, 4.0)], 1);
+    let [a, b] = [fold, line].map(|curve| s.add_entity(EntityKind::Spline(curve)).unwrap().hex());
+    let one = describe(&mut s, json!({ "handles": [a] }));
+    let both = describe(&mut s, json!({ "handles": [a, b] }));
+    let length = row(&one, "Geometry", "length")["value"].as_f64().unwrap();
+    let sum = row(&both, "Geometry", "totalLength")["value"].as_f64().unwrap();
+    assert!((length - 149.0 / 17.0).abs() < 1e-9);
+    assert!((sum - length - 5.0).abs() < 1e-9);
+}
+
 /// A finite integral can be a false zero, a missed turn, or an unfinished
 /// approximation. None of those lengths belongs in a selection total.
 #[test]
@@ -87,7 +105,9 @@ fn spline_length_rejects_unreliable_measurements_but_keeps_a_real_zero() {
     let mut shifted = Spline::from_control(vec![Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)], 2);
     shifted.weights = vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
     shifted.knots = vec![1e16, 1e16, 1e16, 1e16 + 2.0, 1e16 + 2.0, 1e16 + 2.0];
-    for curve in [missing, shifted, skewed] {
+    let mut weighted_fold = Spline::from_control(vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::ZERO], 2);
+    weighted_fold.weights = vec![1.0, 1e5, 1.0];
+    for curve in [missing, shifted, skewed, weighted_fold] {
         let h = s.add_entity(EntityKind::Spline(curve)).unwrap().hex();
         for (handles, key) in [(json!([h]), "length"), (json!([good, h]), "totalLength")] {
             let desc = describe(&mut s, json!({ "handles": handles }));

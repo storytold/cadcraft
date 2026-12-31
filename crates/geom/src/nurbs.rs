@@ -744,15 +744,41 @@ impl Spline {
         if !(lo.is_finite() && hi.is_finite() && lo < hi) {
             return None;
         }
-        let mut length = 0.0;
-        for (a, b) in self.length_intervals(lo, hi) {
+        let quadratic = self.degree == 2 && self.weights.iter().all(|w| w.abs() == largest);
+        let measure = |a, b| {
             let panel = self.panel_estimate(a, b);
-            if !panel.converged {
-                return None;
+            panel.converged.then_some(panel.value)
+        };
+        let mut length = 0.0;
+        for (mut a, b) in self.length_intervals(lo, hi) {
+            if quadratic && let Some(turn) = self.quadratic_speed_minimum(a, b) {
+                length += measure(a, turn)?;
+                a = turn;
             }
-            length += panel.value;
+            length += measure(a, b)?;
         }
         length.is_finite().then_some(length)
+    }
+
+    /// On a polynomial quadratic span the velocity is affine. Split at its
+    /// minimum magnitude before sampling: a reversal gives speed a corner
+    /// that can defeat convergence or fall outside both rules' samples.
+    fn quadratic_speed_minimum(&self, a: f64, b: f64) -> Option<f64> {
+        // Interior samples stay on this span even at a repeated knot.
+        let mid = f64::midpoint(a, b);
+        let left = f64::midpoint(a, mid);
+        let right = f64::midpoint(mid, b);
+        let velocity = self.velocity(left);
+        let change = self.velocity(right) - velocity;
+        let size = change.len();
+        if size == 0.0 {
+            return None;
+        }
+        let turn = left - (right - left) * (velocity.dot(change / size) / size);
+        // A reversal a fraction f from an end adds only O(f²) of the panel
+        // length. Avoid creating an unrepresentably narrow panel for roundoff.
+        let margin = (b - a) * f64::EPSILON.sqrt();
+        (turn - a > margin && b - turn > margin).then_some(turn)
     }
 
     /// Arc length between `a` and `b`, infinite or NaN when it overflows (the length, or the speed
@@ -1287,6 +1313,26 @@ mod tests {
         let mut invalid = l.clone();
         invalid.knots.reverse();
         assert_eq!(invalid.checked_length(), Some(0.0));
+    }
+
+    #[test]
+    fn converged_length_counts_a_quadratic_turn_before_the_first_sample() {
+        // y = 2t - 200t² reaches 0.005 at t = 1/200. Both Gauss rules can
+        // miss that excursion and agree on the endpoint distance instead.
+        let mut curve = Spline::from_control(vec![Vec2::ZERO, Vec2::Y, Vec2::new(0.0, -198.0)], 2);
+        for _ in 0..2 {
+            assert!((curve.converged_length().unwrap() - 198.01).abs() < 1e-9);
+            curve.control.reverse();
+        }
+    }
+
+    #[test]
+    fn a_turn_next_to_a_panel_boundary_still_has_a_length() {
+        // The turning point lies just two representable steps past 1/4.
+        let turn = 0.25 + f64::EPSILON / 2.0;
+        let curve = Spline::from_control(vec![Vec2::ZERO, Vec2::new(turn, 0.0), Vec2::new(2.0 * turn - 1.0, 0.0)], 2);
+        let expected = turn * turn + (1.0 - turn) * (1.0 - turn);
+        assert!((curve.converged_length().unwrap() - expected).abs() < 1e-12);
     }
 
     #[test]
