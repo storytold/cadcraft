@@ -37,7 +37,7 @@ pub(crate) use draw::{Look, draw_highlight, draw_list};
 use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
-use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
+use grips::{click_grip, draw_selection_grips, grip_at, grip_hover_menu, grip_menu, grip_options};
 pub(crate) use hover_details::path_len;
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
@@ -196,6 +196,16 @@ pub struct CanvasState {
     grip_editing: bool,
     /// The grip whose menu (Stretch, Add Vertex, Lengthen…) a right-click opened.
     pub(crate) grip_menu: Option<(Handle, usize)>,
+    /// The grip whose menu opened because the idle cursor rested on it ([`grip_hover_menu`]), and
+    /// the grip under the cursor with the time it got there.
+    grip_tip: Option<(Handle, usize)>,
+    grip_rest: Option<((Handle, usize), f64)>,
+    /// The grip whose menu was closed with the cursor on it: it stays closed until the cursor leaves.
+    grip_dismissed: Option<(Handle, usize)>,
+    /// This pass's Esc closed the hover grip menu: the command line leaves it alone.
+    pub(crate) esc_taken: bool,
+    /// The drawing (`DocState::uid`) the grip menus and their timer belong to.
+    grip_doc: u64,
     /// Dynamic block grips of the selection (cached), the one being dragged, and the list grip
     /// whose choices are open (and whether it opened this frame).
     pub(crate) dyn_grips: crate::dyngrips::Cache,
@@ -835,8 +845,14 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             }
             let now = ui.input(|i| i.time);
             let world = app.canvas.xf.map(|xf| xf.to_world(hp));
-            hover_details::update(app, now, hp, world);
-            hover_details::draw(app, ui, painter, hp, now);
+            // Not on a grip that has a menu: the card would show, then lie under the menu, or take
+            // the place of the menu Esc just closed.
+            if app.canvas.grip_rest.is_some() || app.canvas.grip_tip.is_some() || app.canvas.grip_dismissed.is_some() {
+                hover_details::clear(app);
+            } else {
+                hover_details::update(app, now, hp, world);
+                hover_details::draw(app, ui, painter, hp, now);
+            }
         } else {
             hover_details::clear(app);
         }
@@ -1389,6 +1405,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
     let xf = Xf { rect, center: view.center, scale, twist: view.twist };
     app.canvas.xf = Some(xf);
+    grips::drop_grip_menus_of_another_drawing(&mut app.canvas, &resp, st.uid);
 
     // ---------- input ----------
     let pointer = ui.input(|i| PointerInput {
@@ -1538,6 +1555,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // Right-click on a grip with options (polyline vertex, line end…) opens the grip menu.
     if inside && pressed_secondary && idle && !app.canvas.snap_menu {
         app.canvas.grip_menu = grip_at(app, &xf, hover_pos).filter(|g| !grip_options(app, *g).is_empty());
+        app.canvas.grip_tip = None;
     }
     let enter = crate::context_menu::in_command(app, ui, inside, pressed_secondary);
     if enter {
@@ -1554,6 +1572,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     } else if (idle && !enter) || app.canvas.snap_menu {
         crate::context_menu::show(app, &resp);
     }
+    grip_hover_menu(app, ui, &xf, inside && idle, hover_pos);
 
     update_hover(app, ui, inside, hover_pos, raw_world, scale);
 
