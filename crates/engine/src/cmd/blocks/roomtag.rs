@@ -1069,7 +1069,7 @@ fn drawing_units(d: &Drawing) -> (Option<i64>, Option<Unit>) {
 }
 
 fn preview_area(d: &Drawing, b: &Block, look: &Look, field: &str, asked: Option<Unit>, area: f64, ignore: impl Fn(&str) -> bool) -> Found<Reading> {
-    let mut ins = new_reference(b, Vec2::ZERO, cadcraft_geom::Vec3::new(1.0, 1.0, 1.0), 0.0, None, &|_, _| None, Grid::ONE);
+    let mut ins = new_reference(b, cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(1.0, 1.0, 1.0), 0.0, None, &|_, _| None, Grid::ONE);
     // Blank rather than drop them: a carried tag still masks a constant of the same tag.
     ins.attribs.iter_mut().filter(|a| ignore(&a.tag)).for_each(|a| a.text.value.clear());
     reading(d, look, &ins, field, asked, area, None)
@@ -1718,8 +1718,15 @@ fn place(s: &mut Session, p: &Value, draft: Option<&Block>, interactive: bool) -
     let look = Look::of_block(d, block, defs);
     let field = area_field(&look, block, defs, str_param(p, "areaTag")).map_err(|e| refuse(&e))?;
     let at = at.or_else(|| room.centroid()).unwrap_or(Vec2::ZERO);
-    let mut ins =
-        new_reference(block, at, scale, f64_or(p, "rotation", 0.0).to_radians(), None, &|_, ad| attedit::value_for(&values, &ad.tag), Grid::ONE);
+    let mut ins = new_reference(
+        block,
+        at.to3(0.0),
+        scale,
+        f64_or(p, "rotation", 0.0).to_radians(),
+        None,
+        &|_, ad| attedit::value_for(&values, &ad.tag),
+        Grid::ONE,
+    );
     ins.block.clone_from(&name);
     // The values of its other attributes can name the unit.
     let read = match reading(d, &look, &ins, &field, asked, room.area().abs(), None) {

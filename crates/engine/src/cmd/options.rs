@@ -1,5 +1,5 @@
-//! OPTIONS: settings the user keeps across sessions. SNAPUNIT and GRIDUNIT are also stored
-//! in the drawing, so Undo restores their spacing while leaving session preferences alone.
+//! OPTIONS: settings the user keeps across sessions. SNAPUNIT, GRIDUNIT and LWDISPLAY are
+//! stored in the drawing, so Undo restores them while leaving session preferences alone.
 //!
 //! The JSON form reads and changes them without a dialog: `{}` returns every profile variable by
 //! name, `{"PICKBOX": 5, "OSMODE": 7}` sets those (all or nothing), `{"reset": true}` restores the
@@ -95,7 +95,7 @@ pub fn profile(s: &Session) -> Value {
 }
 
 /// The profile variables the drawing keeps in its header rather than in the session's settings.
-pub const DRAWING_VARS: &[&str] = &["SNAPUNIT", "GRIDUNIT"];
+pub const DRAWING_VARS: &[&str] = &["SNAPUNIT", "GRIDUNIT", "LWDISPLAY"];
 
 /// Set the profile variables named in `values` (an object; other keys are refused). All or
 /// nothing: one bad name or value leaves every setting, and the drawing, as they were.
@@ -136,7 +136,7 @@ pub fn apply(s: &mut Session, values: &Value) -> Result<()> {
             put_back(s);
             return Err(crate::EngineError::Disabled(
                 "options".into(),
-                "Finish or cancel the current command or routine before changing snap or grid spacing.".into(),
+                "Finish or cancel the current command or routine before changing snap spacing, grid spacing or lineweight display.".into(),
             ));
         }
     }
@@ -148,7 +148,8 @@ pub fn apply(s: &mut Session, values: &Value) -> Result<()> {
 pub fn restore(s: &mut Session, saved: &Value) {
     let Some(obj) = saved.as_object() else { return };
     for (name, v) in obj.iter().take(MAX_ENTRIES) {
-        if is_profile_var(name) {
+        // Profiles saved by older versions hold LWDISPLAY, which is now the drawing's own.
+        if is_profile_var(name) && !name.trim().eq_ignore_ascii_case("LWDISPLAY") {
             let before = s.settings.clone();
             if crate::sysvars::set(s, name, v).is_err() {
                 s.settings = before;
@@ -176,7 +177,6 @@ pub fn reset(s: &mut Session) {
     st.dynpi_cartesian = d.dynpi_cartesian;
     st.dynpi_absolute = d.dynpi_absolute;
     st.osnaphatch = d.osnaphatch;
-    st.lwdisplay = d.lwdisplay;
     st.qpmode = d.qpmode;
     st.pickbox = d.pickbox;
     st.aperture = d.aperture;

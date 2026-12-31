@@ -183,6 +183,87 @@ fn an_arc_symbol_of_a_block_is_drawn_over_the_background() {
     }
 }
 
+/// A moved dimension keeps its `*D` block where it was and is drawn from it by an offset (group
+/// 12): its inspection frame and its arc length symbol still come after the text's background.
+#[test]
+fn the_marks_of_a_moved_dimension_are_drawn_over_the_background() {
+    let off = Vec3::new(30.0, 20.0, 0.0);
+    let framed = |shape: u8, label: &str, rate: &str| {
+        let mut dm = dimension();
+        dm.marks.inspect = Some(cadcraft_doc::Inspection { shape, label: label.into(), rate: rate.into() });
+        dm
+    };
+    let arc = Dimension {
+        kind: DimKind::ArcLength,
+        defpt: Vec3::new(0.0, 6.0, 0.0),
+        p13: Vec3::new(5.0, 0.0, 0.0),
+        p14: Vec3::new(-5.0, 0.0, 0.0),
+        ..dimension()
+    };
+    let cases = [
+        ("a round frame", framed(0, "", "")),
+        ("a round frame with a label and a rate", framed(0, "A", "100%")),
+        ("an angular frame", framed(1, "", "")),
+        ("an angular frame with a label and a rate", framed(1, "A", "100%")),
+        ("an arc symbol", arc),
+    ];
+    for (case, dm) in cases {
+        let mut d = Drawing::new_imperial();
+        d.dim_styles.push(DimStyle { arc_symbol: 1, ..style(1, Color::ByBlock) });
+        let marks = |dm: &Dimension| -> Vec<Vec<Vec2>> {
+            let g = dimension_in(&d, dm);
+            g.text_marks.iter().map(|i| g.lines[*i].clone()).collect()
+        };
+        // The block is of the dimension where it was.
+        let was = marks(&dm);
+        let pieces: Vec<EntityKind> = dim_block_entities(&d, &dm, "0", false).into_iter().map(|e| e.kind).collect();
+        let split: Vec<EntityKind> = pieces
+            .iter()
+            .flat_map(|k| match k {
+                EntityKind::LwPolyline(p) if was.iter().any(|m| p.vertices.iter().map(|v| v.p).eq(m.iter().copied())) => {
+                    p.vertices.windows(2).map(|w| EntityKind::Line(Line { a: w[0].p.to3(0.0), b: w[1].p.to3(0.0) })).collect()
+                }
+                k => vec![k.clone()],
+            })
+            .collect();
+        let moved = Dimension {
+            defpt: dm.defpt + off,
+            text_mid: dm.text_mid + off,
+            p13: dm.p13 + off,
+            p14: dm.p14 + off,
+            p15: dm.p15 + off,
+            p16: dm.p16 + off,
+            insertion_point: off,
+            block: Some("*D1".into()),
+            ..dm.clone()
+        };
+        let now = marks(&moved);
+        assert!(!now.is_empty(), "{case}");
+        for (form, pieces) in [("as written now", pieces), ("as lines", split)] {
+            let mut d = d.clone();
+            let mut blk = Block::new("*D1");
+            for (kind, h) in pieces.into_iter().zip(1..) {
+                blk.entities.push(Entity::new(Handle(h), kind));
+            }
+            d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+            d.add(&Space::Model, Common::default(), EntityKind::Dimension(moved.clone())).unwrap();
+            let list = build(&d, &Space::Model, &Options::default());
+            let mask = list.prims.iter().position(|p| p.kind == Kind::Mask).expect("a background");
+            for run in &now {
+                let on_run = |q: &Vec2| run.iter().any(|p| p.dist(*q) < 1e-4);
+                let places: Vec<usize> = list
+                    .prims
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.kind == Kind::Polyline && list.points(p).iter().all(on_run))
+                    .map(|(i, _)| i)
+                    .collect();
+                assert!(!places.is_empty() && places.iter().all(|i| *i > mask), "{case}, {form}: a mark at {places:?}, the background at {mask}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_dimension_read_with_its_block_keeps_the_block_and_gets_the_background() {
     // The block (as read from a file) holds a circle the dimension's own geometry does not have,
