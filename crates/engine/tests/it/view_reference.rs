@@ -8,6 +8,9 @@ use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Handle, Line, Raw
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use serde_json::json;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::temp_dir::TempDir;
+
 /// A view of block VIEW_A, which holds a reference to block LINES (one line from (0,0) to (10,0)),
 /// at (100,50), scaled 2 and turned 90 degrees: it covers (100,50) to (100,70). `name` is the block
 /// the view names, `extrusion_z` its normal. The groups after its own subclass marker are not
@@ -334,6 +337,98 @@ fn editing_a_block_in_place_keeps_the_viewport_of_a_view_in_it() {
     let named: Vec<_> =
         held.entities.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(u.view_viewport()) } else { None }).collect();
     assert_eq!(named, [Some(Handle(0xA2))]);
+}
+
+/// A session whose model holds a reference to a block HOLDER that holds the view, and the
+/// reference's handle.
+fn holding() -> (Session, String) {
+    let mut s = session(&file("VIEW_A", "1"));
+    let d = s.doc_mut().unwrap();
+    let id = view(d).0;
+    let record = d.entity(id).unwrap().kind.clone();
+    d.remove_entity(id);
+    let mut holder = Block::new("HOLDER");
+    holder.entities.push(Entity::new(Handle(0x700), record));
+    d.blocks.insert("HOLDER".into(), Arc::new(holder));
+    let r = s.execute("insert", &json!({ "name": "HOLDER", "at": [0, 0] })).unwrap();
+    let reference = r["handle"].as_str().unwrap().to_string();
+    (s, reference)
+}
+
+#[test]
+fn a_view_in_a_block_pasted_from_another_drawing_names_no_viewport() {
+    let (mut s, reference) = holding();
+    s.execute("copyclip", &json!({ "handles": [reference] })).unwrap();
+    s.open_drawing(Drawing::new_imperial(), "Other", None);
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    s.execute("explode", &json!({ "handles": [s.doc().unwrap().model.iter().next().unwrap().handle.hex()] })).unwrap();
+    assert_eq!(named_viewports(s.doc().unwrap()), [Some(Handle(0))]);
+}
+
+#[test]
+fn a_view_copied_out_of_a_block_names_no_viewport() {
+    let (mut s, reference) = holding();
+    s.execute("ncopy", &json!({ "handle": reference })).unwrap();
+    assert_eq!(named_viewports(s.doc().unwrap()), [Some(Handle(0))]);
+}
+
+/// An empty drawing with the view's file attached as an xref `site`.
+#[cfg(not(target_arch = "wasm32"))]
+fn attached(dir: &TempDir) -> Session {
+    crate::refedit_xref::hooks();
+    let site = dir.file("site.dxf", file("VIEW_A", "1"));
+    let mut s = Session::new();
+    s.execute("xattach", &json!({ "path": site })).unwrap();
+    s
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_view_of_a_bound_xref_names_no_viewport() {
+    let dir = TempDir::new("view-bind");
+    let mut s = attached(&dir);
+    s.execute("-xref", &json!({ "option": "bind", "names": "site" })).unwrap();
+    s.execute("explode", &json!({ "handles": [s.doc().unwrap().model.iter().next().unwrap().handle.hex()] })).unwrap();
+    assert_eq!(named_viewports(s.doc().unwrap()), [Some(Handle(0))]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_view_of_a_block_bound_on_its_own_names_no_viewport() {
+    let dir = TempDir::new("view-xbind");
+    crate::refedit_xref::hooks();
+    // The view in a block of the other file.
+    let (other, _) = holding();
+    let site = dir.path_str("site.dxf");
+    std::fs::write(&site, cadcraft_io::write_dxf(other.doc().unwrap())).unwrap();
+    let mut s = Session::new();
+    s.execute("xattach", &json!({ "path": site })).unwrap();
+    s.execute("xbind", &json!({ "type": "block", "names": "site|HOLDER" })).unwrap();
+    let bound = s.doc().unwrap().block("site$0$HOLDER").expect("the bound block");
+    let named: Vec<_> =
+        bound.entities.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(u.view_viewport()) } else { None }).collect();
+    assert_eq!(named, [Some(Handle(0))]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_view_moved_into_an_xref_names_no_viewport_there() {
+    let dir = TempDir::new("view-refedit");
+    crate::refedit_xref::hooks();
+    // The xref's file has a viewport with the handle of the one the view names here, A2, and no
+    // view: a line stands where the view was.
+    let text = file("VIEW_A", "1");
+    let (from, to) = (text.find("0\nACDBVIEWREPBLOCKREFERENCE\n").unwrap(), text.find("0\nVIEWPORT\n").unwrap());
+    let other = format!("{}0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n{}", &text[..from], &text[to..]);
+    let site = dir.file("site.dxf", other);
+    let mut s = session(&file("VIEW_A", "1"));
+    let own = view(s.doc().unwrap()).0;
+    let r = s.execute("xattach", &json!({ "path": site, "at": [0, 0] })).unwrap();
+    s.execute("refedit", &json!({ "handle": r["handle"] })).unwrap();
+    s.execute("refset", &json!({ "add": [own.hex()] })).unwrap();
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let saved = cadcraft_io::read_dxf(&std::fs::read(&site).unwrap()).unwrap();
+    assert_eq!(named_viewports(&saved), [Some(Handle(0))]);
 }
 
 #[test]

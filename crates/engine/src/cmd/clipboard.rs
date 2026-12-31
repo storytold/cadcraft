@@ -103,7 +103,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     if from_active(s) {
         keep_own_boundaries(&mut pasted, ents, &copies);
     } else {
-        forget_viewports(&mut pasted);
+        pasted.iter_mut().for_each(|e| e.kind.forget_view_viewport());
     }
     super::blocks::roomtag::check_transfer(&d, "pasteclip", &pasted)?;
     let out: Vec<Handle> = pasted.iter().map(|e| e.handle).collect();
@@ -138,15 +138,6 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
     Ok(out)
-}
-
-/// Drawing views pasted from another drawing name no viewport here ([`Unknown::forget_view_viewport`]).
-fn forget_viewports(pasted: &mut [Entity]) {
-    for e in pasted {
-        if let EntityKind::Unknown(u) = &mut e.kind {
-            u.forget_view_viewport();
-        }
-    }
 }
 
 /// Whether an xdata handle of a pasted object keeps naming what it does (`links`: old and new handle
@@ -188,7 +179,7 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     b.base = base.to3(0.0);
     let (mut pasted, copies) = adopt_all(&mut d, ents, &renames);
     if !from_active(s) {
-        forget_viewports(&mut pasted);
+        pasted.iter_mut().for_each(|e| e.kind.forget_view_viewport());
     }
     links.extend(copies);
     super::blocks::roomtag::check_transfer(&d, "pasteblock", &pasted)?;
@@ -497,6 +488,17 @@ fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames, BTreeM
     let Some(source) = &s.clipboard_source else { return Ok((d, Renames::default(), BTreeMap::new())) };
     let defs = without_own_arrows(&d, &source.defs, &s.clipboard);
     let (renames, links) = merge(&mut d, &defs, &s.clipboard);
+    if !from_active(s) {
+        // The views in the copied blocks too.
+        for name in renames.exact.values() {
+            let Some(b) = d.blocks.get_mut(name) else { continue };
+            let views: Vec<Handle> = b.entities.iter().filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle).collect();
+            let b = Arc::make_mut(b);
+            for h in views {
+                b.entities.modify(h, |e| e.kind.forget_view_viewport());
+            }
+        }
+    }
     adopt_pictures(&mut d, &s.clipboard, Some(&defs));
     roomtag::check_reused_definitions(&d, &source.defs, cmd, s.clipboard.iter(), &renames)?;
     roomtag::check_transferred_blocks(&d, cmd, renames.exact.values())?;

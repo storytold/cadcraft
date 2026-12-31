@@ -1214,6 +1214,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
         if source.is_none() {
             added.push(e.handle);
             super::roomtag::cut(&mut e);
+            e.kind.forget_view_viewport();
         }
         rename_into_source(&mut e, &prefix, &mut wanted);
         if let EntityKind::Dimension(dm) = &mut e.kind {
@@ -1425,6 +1426,7 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                     for e in b.entities.iter() {
                         let mut e = (**e).clone();
                         e.handle = src.new_handle();
+                        e.kind.forget_view_viewport();
                         rename_into_source(&mut e, prefix, wanted);
                         store.push(e);
                     }

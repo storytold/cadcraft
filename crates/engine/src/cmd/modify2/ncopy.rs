@@ -146,6 +146,8 @@ fn place_copies(s: &mut Session, items: &[(Common, EntityKind)], delta: Vec2) ->
     let mut out = Vec::new();
     for (c, k) in items {
         let mut k = k.clone();
+        // The block can be an xref's, with the viewport handles of that file.
+        k.forget_view_viewport();
         k.transform(&m);
         out.push(push_entity(s, &space, c.clone(), k)?);
     }
