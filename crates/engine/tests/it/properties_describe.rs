@@ -66,6 +66,38 @@ fn spline_length_checks_only_the_active_span() {
     }
 }
 
+/// A finite integral can be a false zero, a missed turn, or an unfinished
+/// approximation. None of those lengths belongs in a selection total.
+#[test]
+fn spline_length_rejects_unreliable_measurements_but_keeps_a_real_zero() {
+    use cadcraft_doc::EntityKind;
+    use cadcraft_geom::{Spline, Vec2};
+    let mut s = Session::new();
+    let line = Spline::from_control(vec![Vec2::ZERO, Vec2::new(3.0, 4.0)], 1);
+    let good = s.add_entity(EntityKind::Spline(line.clone())).unwrap().hex();
+    let mut point = Spline::from_control(vec![Vec2::ZERO; 2], 1);
+    point.weights = vec![1.0, 2.0];
+    let zero = s.add_entity(EntityKind::Spline(point)).unwrap().hex();
+    let one = describe(&mut s, json!({ "handles": [zero] }));
+    assert_eq!(row(&one, "Geometry", "length")["value"].as_f64(), Some(0.0));
+    let mut missing = line.clone();
+    missing.weights = vec![0.0, 0.0];
+    let mut skewed = line;
+    skewed.weights = vec![1.0, 1e8];
+    let mut shifted = Spline::from_control(vec![Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)], 2);
+    shifted.weights = vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
+    shifted.knots = vec![1e16, 1e16, 1e16, 1e16 + 2.0, 1e16 + 2.0, 1e16 + 2.0];
+    for curve in [missing, shifted, skewed] {
+        let h = s.add_entity(EntityKind::Spline(curve)).unwrap().hex();
+        for (handles, key) in [(json!([h]), "length"), (json!([good, h]), "totalLength")] {
+            let desc = describe(&mut s, json!({ "handles": handles }));
+            let value = row(&desc, "Geometry", key);
+            assert!(value["value"].is_null() && value["note"].is_string(), "{value}");
+            assert_eq!(value["display"], "Not available");
+        }
+    }
+}
+
 /// Never add just the curves we could measure (#3976). A full budget of
 /// cubic control points fits on its own, but not with another curve.
 #[test]

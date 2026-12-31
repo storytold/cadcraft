@@ -254,14 +254,13 @@ pub fn spline_length(splines: &[&Spline]) -> Result<f64, SplineLengthError> {
             return Err(Invalid);
         }
         budget = budget.checked_sub(s.control.len().saturating_mul((s.degree + 1).pow(2))).ok_or(TooComplex)?;
-        // Spline::length_intervals merges knots closer than this, even both ends of a short domain.
-        if active.windows(2).any(|w| matches!(w, [a, b] if b > a && b - a < 1e-15)) {
+        if s.has_short_length_span() {
             return Err(ShortSpan);
         }
     }
     let mut total: f64 = 0.0;
     for s in splines {
-        total += s.checked_length().ok_or(Invalid)?;
+        total += s.converged_length().ok_or(Invalid)?;
     }
     if splines.is_empty() || !total.is_finite() { Err(Invalid) } else { Ok(total) }
 }

@@ -35,13 +35,18 @@ fn poly_len(pts: &[Vec2]) -> f64 {
     pts.windows(2).filter_map(|w| Some(w.first()?.dist(*w.get(1)?))).sum()
 }
 
+/// A smaller denominator is treated as zero by the spline derivative.
+const MIN_WEIGHT_SUM: f64 = 1e-300;
+const MIN_LENGTH_SPAN: f64 = 1e-15;
+const OUTER_NODE: f64 = 0.906_179_845_938_664;
+
 /// Five-point Gauss–Legendre nodes and weights on [-1, 1].
 const GAUSS: [(f64, f64); 5] = [
     (0.0, 0.568_888_888_888_888_9),
     (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
     (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
-    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
-    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    (-OUTER_NODE, 0.236_926_885_056_189_1),
+    (OUTER_NODE, 0.236_926_885_056_189_1),
 ];
 
 #[expect(clippy::many_single_char_names, reason = "Gauss–Legendre quadrature uses conventional a/b/f/m/h/x/w notation.")]
@@ -58,17 +63,40 @@ const MAX_GAUSS_DEPTH: usize = 10;
 /// is far off on a tight bend, and the arc-length inverse must agree with the measure. `floor`
 /// is the smallest size the agreement is measured against, for an integrand that may sum to
 /// about zero (a signed area); 0 for one that can't (a length).
+fn adaptive_gauss(a: f64, b: f64, whole: f64, f: &impl Fn(f64) -> f64, depth: usize, floor: f64) -> f64 {
+    gauss_estimate(a, b, whole, f, depth, floor).value
+}
+
+/// Editing operations keep the best estimate at the depth limit. A measurement
+/// should also know whether every panel met the requested tolerance.
+struct Integral {
+    value: f64,
+    converged: bool,
+}
+
+/// If even the outermost nodes are strictly inside the panel, the five
+/// samples are distinct. A large offset can otherwise round them to the ends.
+fn resolved_panel(a: f64, b: f64) -> bool {
+    let mid = f64::midpoint(a, b);
+    let offset = (b - a) * 0.5 * OUTER_NODE;
+    a < mid - offset && mid + offset < b
+}
+
 #[expect(
     clippy::many_single_char_names,
     reason = "Adaptive quadrature keeps the panel endpoints, midpoint and left/right integrals in mathematical notation."
 )]
-fn adaptive_gauss(a: f64, b: f64, whole: f64, f: &impl Fn(f64) -> f64, depth: usize, floor: f64) -> f64 {
+fn gauss_estimate(a: f64, b: f64, whole: f64, f: &impl Fn(f64) -> f64, depth: usize, floor: f64) -> Integral {
     let m = f64::midpoint(a, b);
     let (l, r) = (gauss(a, m, f), gauss(m, b, f));
-    if depth == 0 || !(l + r).is_finite() || (l + r - whole).abs() <= 1e-10 * (l + r).abs().max(floor) {
-        return l + r;
+    let value = l + r;
+    let accurate = (value - whole).abs() <= 1e-10 * value.abs().max(floor);
+    if depth == 0 || !value.is_finite() || accurate {
+        return Integral { value, converged: accurate && value.is_finite() && resolved_panel(a, m) && resolved_panel(m, b) };
     }
-    adaptive_gauss(a, m, l, f, depth - 1, floor) + adaptive_gauss(m, b, r, f, depth - 1, floor)
+    let left = gauss_estimate(a, m, l, f, depth - 1, floor);
+    let right = gauss_estimate(m, b, r, f, depth - 1, floor);
+    Integral { value: left.value + right.value, converged: left.converged && right.converged }
 }
 
 /// Clamped knots over Bézier pieces meeting at `breaks`, for degree `p`.
@@ -228,7 +256,7 @@ impl Spline {
             da += *c * (dn * wi);
             dw += dn * wi;
         }
-        if w.abs() < 1e-300 {
+        if w.abs() < MIN_WEIGHT_SUM {
             return Vec2::ZERO;
         }
         (da - a / w * dw) / w
@@ -596,7 +624,7 @@ impl Spline {
         let mut cuts = vec![a];
         cuts.extend(self.knots.iter().copied().filter(|k| *k > a && *k < b));
         cuts.push(b);
-        cuts.dedup_by(|x, y| (*x - *y).abs() < 1e-15);
+        cuts.dedup_by(|x, y| (*x - *y).abs() < MIN_LENGTH_SPAN);
         let mut out = Vec::with_capacity(cuts.len() * 4);
         for w in cuts.windows(2) {
             let (Some(&x0), Some(&x1)) = (w.first(), w.get(1)) else { continue };
@@ -612,9 +640,13 @@ impl Spline {
     /// ([`Spline::integrated_length`]/[`Spline::param_at_length`]) before any panel is measured,
     /// to avoid re-scanning the knots per sample.
     fn panel_length(&self, a: f64, b: f64) -> f64 {
+        self.panel_estimate(a, b).value
+    }
+
+    fn panel_estimate(&self, a: f64, b: f64) -> Integral {
         let speed = |t: f64| self.velocity(t).len();
         // adaptive_gauss measures against 1e-10 of `floor`: the absolute floor, scaled up to that.
-        adaptive_gauss(a, b, gauss(a, b, speed), &speed, MAX_GAUSS_DEPTH, self.length_floor(a, b) * 1e10)
+        gauss_estimate(a, b, gauss(a, b, speed), &speed, MAX_GAUSS_DEPTH, self.length_floor(a, b) * 1e10)
     }
 
     /// The absolute length error below which the panel [a, b] counts as converged: rounding of the
@@ -676,6 +708,51 @@ impl Spline {
         let (lo, hi) = self.domain();
         let l = self.integrated_length(lo, hi);
         l.is_finite().then_some(l)
+    }
+
+    /// True if an active knot span is merged by length integration (a positive
+    /// width below 1e-15), or rounding loses samples in its first or last panel.
+    /// Repeated knots and knots outside the domain do not count.
+    pub fn has_short_length_span(&self) -> bool {
+        self.indexed_knot_spans().any(|(_, a, b)| {
+            // Four initial panels, each compared with its two halves.
+            let step = (b - a) / 8.0;
+            b - a < MIN_LENGTH_SPAN || !resolved_panel(a, a + step) || !resolved_panel(b - step, b)
+        })
+    }
+
+    /// Arc length for display. Unlike [`Self::checked_length`], returns `None`
+    /// for an empty or unresolved domain or a panel that fails to converge.
+    /// Rational curves need one finite weight per control point, all of one
+    /// sign. Each magnitude must exceed both the derivative cutoff (1e-300)
+    /// and one `f64::EPSILON` times the largest magnitude.
+    pub fn converged_length(&self) -> Option<f64> {
+        if !self.is_valid() || self.has_short_length_span() || (!self.weights.is_empty() && self.weights.len() != self.control.len()) {
+            return None;
+        }
+        // A denominator near zero makes the derivative read zero. A weight
+        // lost to rounding beside the largest can also hide a narrow turn
+        // from both quadrature estimates, so even their agreement is unsafe.
+        // Negating every weight leaves the curve unchanged.
+        let negative = self.weights.first().is_some_and(|w| w.is_sign_negative());
+        let largest = self.weights.iter().map(|w| w.abs()).fold(0.0, f64::max);
+        let floor = MIN_WEIGHT_SUM.max(largest * f64::EPSILON);
+        if self.weights.iter().any(|w| !w.is_finite() || w.is_sign_negative() != negative || w.abs() <= floor) {
+            return None;
+        }
+        let (lo, hi) = self.domain();
+        if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+            return None;
+        }
+        let mut length = 0.0;
+        for (a, b) in self.length_intervals(lo, hi) {
+            let panel = self.panel_estimate(a, b);
+            if !panel.converged {
+                return None;
+            }
+            length += panel.value;
+        }
+        length.is_finite().then_some(length)
     }
 
     /// Arc length between `a` and `b`, infinite or NaN when it overflows (the length, or the speed
@@ -1210,6 +1287,29 @@ mod tests {
         let mut invalid = l.clone();
         invalid.knots.reverse();
         assert_eq!(invalid.checked_length(), Some(0.0));
+    }
+
+    #[test]
+    fn converged_length_allows_either_common_weight_sign() {
+        let mut line = Spline::from_control(vec![Vec2::ZERO, Vec2::new(3.0, 4.0)], 1);
+        line.weights = vec![-1.0, -2.0];
+        assert!((line.converged_length().unwrap() - 5.0).abs() < 1e-9);
+        for weights in [[-1.0, 2.0], [1.0, -2.0], [0.0, 2.0]] {
+            line.weights = weights.to_vec();
+            assert_eq!(line.converged_length(), None, "{weights:?}");
+        }
+    }
+
+    #[test]
+    fn a_finite_estimate_at_the_depth_limit_need_not_be_a_measurement() {
+        let mut line = Spline::from_control(vec![Vec2::ZERO, Vec2::new(3.0, 4.0)], 1);
+        line.weights = vec![1.0, 2.0];
+        assert!((line.converged_length().unwrap() - 5.0).abs() < 1e-9);
+        for weights in [[1.0, 1e8], [1e8, 1.0], [1.0, 1e20], [1e-310, 1e-310]] {
+            line.weights = weights.to_vec();
+            assert!(line.checked_length().is_some());
+            assert_eq!(line.converged_length(), None, "{weights:?}");
+        }
     }
 
     #[test]
