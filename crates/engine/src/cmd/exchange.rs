@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("import", "Import...", run_import)
             .menu(&["File", "Import..."])
             .alias(&["imp"])
-            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks, zoomed: whether the view moved to the imported objects, which it does only when none of their boxes is in view}"),
+            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks, skipped: how many objects kept as read (which cannot be moved or scaled) were left out because `at` or `scale` placed the import elsewhere, zoomed: whether the view moved to the imported objects, which it does only when none of their boxes is in view}"),
         CommandSpec::new("pdfimport", "Import PDF...", run_pdfimport)
             .menu(&["File", "Import PDF..."])
             .alias(&["pdfi"])
@@ -163,19 +163,30 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     super::file::update_room_labels(s)?;
     let state = s.state()?;
     let mut d = state.shown_drawing();
-    if drawing_format && let Some(name) = state.edited_key() {
-        crate::blockedit::copies::for_export(&mut d, name);
+    // A drawing file records the tab that was shown, as a save does. In the Block Editor an export
+    // is of the drawing being edited (the block's objects, in model space), not of the drawing outside
+    // it: it opens on Model, whatever `$TILEMODE` the drawing outside it was read with.
+    if drawing_format {
+        if state.block_editor().is_some() {
+            std::sync::Arc::make_mut(&mut d).header.set_i64("TILEMODE", 1);
+        } else if let Some(tab) = super::file::on_shown_tab(state) {
+            d = std::sync::Arc::new(tab);
+        }
+        if let Some(name) = state.edited_key() {
+            crate::blockedit::copies::for_export(&mut d, name);
+        }
     }
+    let d: &Drawing = &d;
     let image = LayeredImageOptions {
-        image: ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(&d)) } else { None } },
+        image: ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(d)) } else { None } },
         layer_groups,
     };
     let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
-        (w(&d, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
+        (w(d, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted_layered(hooks, &d, &file, image).map_err(|e| bad("export", e))?
+        super::file::write_noted_layered(hooks, d, &file, image).map_err(|e| bad("export", e))?
     };
     if true_size && d.header.i64("INSUNITS", 0) == 0 {
         notes.push("The drawing has no insertion unit, so one drawing unit was written as 1 mm. Set the unit with UNITS for another size.".into());
@@ -192,7 +203,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         o.insert("version".into(), json!(v.year()));
     }
     super::file::report_new_folder(s, &mut r, folder);
-    super::file::report_loss(s, &mut r, &d, &file, opts.version);
+    super::file::report_loss(s, &mut r, d, &file, opts.version);
     super::file::report_notes(s, &mut r, notes);
     Ok(r)
 }
@@ -391,7 +402,14 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     roomtag::check_transferred_blocks(&d, "import", renames.exact.values())?;
     let mut handles = Vec::new();
     let mut placed = BTreeMap::new();
+    let mut skipped = 0;
     for e in src.model.iter() {
+        // An object kept only as read (an arc length dimension, a 3D solid) cannot be moved or
+        // scaled: placed elsewhere it would stay where it was in its own drawing, so it is left out.
+        if moved && !e.kind.transforms() {
+            skipped += 1;
+            continue;
+        }
         let old = e.handle;
         let mut e = adopt(&mut d, e, &renames);
         roomtag::check_transfer(&d, "import", [&e])?;
@@ -430,8 +448,19 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         "styles": styles,
         "blocks": renames.exact.len(),
         "clearedReferences": cleared,
-        "message": format!("{} objects imported from {file}{}", handles.len(), cleared_note(cleared)),
+        "skipped": skipped,
+        "message": format!("{} objects imported from {file}{}{}", handles.len(), skipped_note(skipped), cleared_note(cleared)),
     }))
+}
+
+/// What a message adds when `n` objects that cannot be moved or scaled were left out of an import
+/// placed away from the origin or scaled.
+fn skipped_note(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "; 1 object that cannot be moved or scaled was left out".to_string(),
+        n => format!("; {n} objects that cannot be moved or scaled were left out"),
+    }
 }
 
 /// What a message adds when copying the blocks' extension dictionaries removed `n` links (to

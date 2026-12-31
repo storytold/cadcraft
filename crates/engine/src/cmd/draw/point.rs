@@ -2,6 +2,7 @@ use super::{
     Accept, EntityKind, Input, Interactive, Point, PolyVertex, Prompt, RayLine, Result, Session, Step, Value, Vec2, added, bad, json, lwpoly, number,
     point_req, point3_value, points3_param, size_param, v3,
 };
+use crate::cmd::inquiry::fmt_d;
 
 pub(super) fn run_point(s: &mut Session, p: &Value) -> Result<Value> {
     let at = match p.get("at") {
@@ -140,8 +141,8 @@ impl Interactive for DonutM {
         let di = d.map(|d| d.header.f64("DONUTID", 0.5)).unwrap_or(0.5);
         let dout = d.map(|d| d.header.f64("DONUTOD", 1.0)).unwrap_or(1.0);
         match (self.inside, self.outside) {
-            (None, _) => Prompt::new("Specify inside diameter of donut", Accept::NUMBER).default(format!("{di:.4}")),
-            (Some(_), None) => Prompt::new("Specify outside diameter of donut", Accept::NUMBER).default(format!("{dout:.4}")),
+            (None, _) => Prompt::new("Specify inside diameter of donut", Accept::NUMBER).default(fmt_d(s, di)),
+            (Some(_), None) => Prompt::new("Specify outside diameter of donut", Accept::NUMBER).default(fmt_d(s, dout)),
             _ => Prompt::new("Specify center of donut", Accept::POINT).kw(&[]),
         }
     }

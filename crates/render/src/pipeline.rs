@@ -1,9 +1,10 @@
+use super::blocks::draws_past_box;
 use super::display::{DisplayList, Kind, NO_LAYER, PlotText, VIEWPORT_CONTENT};
 use super::draw::entity;
 use super::viewports::{MAX_VIEWPORTS, viewport};
 use super::{
-    Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
-    Mat3, Space, Vec2, paper, pen, plotstyle, point,
+    Bounds2, Builder, Color, Ctx, Cull, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS,
+    MAX_DISPLAY_PRIMS, Mat3, Space, Vec2, paper, pen, plotstyle, point,
 };
 
 /// Build options.
@@ -36,10 +37,12 @@ pub struct Options {
     /// the scale its page setup saves. The layout's pens are drawn for it, so they keep their width
     /// on paper.
     pub plot_scale: f64,
-    /// The area being looked at (world units of the space being built), for on-screen builds:
-    /// hatch patterns are only generated inside it. `None` = everywhere (non-window plots, exports,
-    /// most picks; a pick near a point of a huge block reference sets it, [`build_entities_near`]);
-    /// a PDF window plot passes the window.
+    /// The area being looked at (world units of the space being built): hatch patterns are only
+    /// generated inside it. `None` = everywhere (non-window plots, exports, most picks; a pick near
+    /// a point of a huge block reference sets it, [`build_entities_near`]). A PDF window plot passes
+    /// the window grown by the reach of its widest stroke, and a model-space [`build_plot`] also
+    /// leaves out what cannot reach it (#1455): plain shapes, at the top level and in blocks, and
+    /// the attributes of an arrayed reference's copies.
     pub view: Option<Bounds2>,
     /// Draw objects with their transparency ([`DPrim::transparency`]). Off by default: the screen
     /// follows TRANSPARENCYDISPLAY, plots the page setup's "Plot transparency".
@@ -212,6 +215,13 @@ pub(crate) fn build_space_within(
             b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
             return b.list;
         }
+        // The window of a model-space plot. Its margin is for a view that is the bare window and for
+        // rounding; the caller adds the reach of its strokes. A layout builds all its own objects,
+        // and each of its viewports has a window of its own.
+        let cull = opts.view.filter(|_| plotting && !paper).map(|view| {
+            let window = view.expand(view.width().max(view.height()) * PLOT_MARGIN);
+            Cull::with(d, window, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
+        });
         let mut viewports = 0usize;
         for e in store.iter() {
             if paper && let EntityKind::Viewport(vp) = &e.kind {
@@ -224,8 +234,13 @@ pub(crate) fn build_space_within(
                 }
                 continue;
             }
+            let ctx = Ctx { cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]) };
+            // As for the objects in a block: what may draw past its box is built and clipped later.
+            if cull.as_ref().is_some_and(|c| !c.reaches(e, &ctx.xf, ctx.depth)) && !draws_past_box(&b, &ctx, e) {
+                continue;
+            }
             b.opts = paper_point_opts.as_ref().unwrap_or(opts);
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            entity(&mut b, &ctx, e);
             b.opts = opts;
         }
     }
@@ -240,6 +255,9 @@ pub(crate) fn build_space_within(
     }
     b.list
 }
+
+/// Margin around a plot's view, as a fraction of its larger side, within which objects are built.
+const PLOT_MARGIN: f64 = 0.02;
 
 /// Rotate a model-space plot by the saved view twist, as AutoCAD plots the model
 /// tab in its current view: display point = centre + R(twist)(point - centre)
