@@ -23,8 +23,8 @@
   Windows, Linux and FreeBSD, and in the browser via WebAssembly.<br>
 
 
-- **الخطوط:** خطوط عربية وإنجليزية مدمجة في البرنامج، مع إمكانية إضافة خطوط إضافية بامتدادات `.ttf` / `.otf` / `.ttc` / `.otc` بتثبيتها في مجلد خطوط النظام (في ويندوز: `C:\Windows\Fonts`) أو في مجلد يُضاف من **Options ▸ Fonts**، ثم إعادة تشغيل CADCraft؛ إذ تُفحص الخطوط مرة واحدة عند بدء التشغيل، ولا تُقرأ خطوط `.shx` بعد.
-- **Fonts:** Built-in Arabic and English fonts, with the ability to add extra `.ttf` / `.otf` / `.ttc` / `.otc` fonts installed in the system font folder (on Windows: `C:\Windows\Fonts`) or in a folder added under **Options ▸ Fonts**. Restart CADCraft after adding fonts; they are scanned once at startup, and `.shx` fonts are not read yet.
+- **الخطوط:** يعتمد دعم النص العربي على توفر خط عربي: لا يُضمَّن خط Noto Sans Arabic إلا في النسخ المُعدّة بضبط `CRAFT_FONTS_DIR` وقت البناء، والنسخة الافتراضية لا تضمّنه، والخط الداخلي بلا حروف عربية. فإذا لم يظهر النص العربي، ثبّت خطًا عربيًا — ويمكن إضافة خطوط إضافية بامتدادات `.ttf` / `.otf` / `.ttc` / `.otc` بتثبيتها في مجلد خطوط النظام (في ويندوز: `C:\Windows\Fonts`) أو في مجلد يُضاف من **Options ▸ Fonts**، ثم إعادة تشغيل CADCraft؛ إذ تُفحص الخطوط مرة واحدة عند بدء التشغيل، ولا تُقرأ خطوط `.shx` بعد.
+- **Fonts:** Arabic text support depends on an Arabic font being available: Noto Sans Arabic is embedded only in builds configured with `CRAFT_FONTS_DIR` at build time, a default build does not embed it, and the built-in stroke font has no Arabic letters. If Arabic text does not render, install an Arabic font — extra `.ttf` / `.otf` / `.ttc` / `.otc` fonts installed in the system font folder (on Windows: `C:\Windows\Fonts`) or in a folder added under **Options ▸ Fonts**. Restart CADCraft after adding fonts; they are scanned once at startup, and `.shx` fonts are not read yet.
 
 
 ### إصلاحات هذه النسخة / Fixes in this version
@@ -68,7 +68,7 @@ A modified version aimed at ease of use: lightweight, and helpful for opening ol
 - إحداثيات بأمر **COR** باختيارات **Center / Corners / Total**.
 - تنظيف الرسم بأوامر **Purge / Overkill**.
 - خصائص التحديد وإعدادات **DIMSTYLE**.
-- دعم الخطوط العربية والإنجليزية.
+- دعم الخطوط العربية والإنجليزية (تتطلب العربية توفر خط عربي؛ انظر قسم الخطوط أعلاه).
 - عرض **Side by Side** لمقارنة الرسومات جنبًا إلى جنب.
 
 ### Project capabilities
@@ -91,7 +91,7 @@ A modified version aimed at ease of use: lightweight, and helpful for opening ol
 2. Use `.ttf`, `.otf` or `.ttc` font files; `.shx` fonts are not read yet.
 3. Restart CADCraft so it scans the new fonts (fonts are scanned once at startup).
 4. Choose the font from **Text Style**.
-- Arabic and English font support.
+- Arabic and English font support (Arabic requires an available Arabic font; see Fonts above).
 - **Side by Side** view for comparing drawings.
 
 > تنبيه: الصور التالية لقطات فعلية من CADCraft Pixel Fix18 على Windows.
