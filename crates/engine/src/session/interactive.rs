@@ -882,6 +882,8 @@ impl Session {
                 Ok(Step::Cancel)
             }
             Some(i) => {
+                // A save can have started since the command did.
+                cmd::file::before_command(self, &run.id);
                 if let Input::Point(p) = &i {
                     // A typed displacement is a vector: LASTPOINT stays the point the typed text
                     // names, as before.
