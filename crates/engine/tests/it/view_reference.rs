@@ -384,6 +384,30 @@ fn attached(dir: &TempDir) -> Session {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_view_exploded_out_of_an_xref_names_no_viewport() {
+    let dir = TempDir::new("view-explode");
+    let mut s = attached(&dir);
+    s.execute("explode", &json!({ "handles": [s.doc().unwrap().model.iter().next().unwrap().handle.hex()] })).unwrap();
+    assert_eq!(named_viewports(s.doc().unwrap()), [Some(Handle(0))]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_xref_pasted_into_another_drawing_keeps_the_viewports_of_its_views() {
+    let dir = TempDir::new("view-paste-xref");
+    let mut s = attached(&dir);
+    let reference = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.execute("copyclip", &json!({ "handles": [reference.hex()] })).unwrap();
+    s.open_drawing(Drawing::new_imperial(), "Other", None);
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    let site = s.doc().unwrap().block("site").expect("the xref came along");
+    let named: Vec<_> =
+        site.entities.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(u.view_viewport()) } else { None }).collect();
+    assert_eq!(named, [Some(Handle(0xA2))]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_view_of_a_bound_xref_names_no_viewport() {
     let dir = TempDir::new("view-bind");
     let mut s = attached(&dir);

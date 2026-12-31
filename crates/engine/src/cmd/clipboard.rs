@@ -492,6 +492,10 @@ fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames, BTreeM
         // The views in the copied blocks too.
         for name in renames.exact.values() {
             let Some(b) = d.blocks.get_mut(name) else { continue };
+            // An xref's blocks come along as that file has them: REFEDIT writes them back to it.
+            if b.xref_path.is_some() || name.contains('|') {
+                continue;
+            }
             let views: Vec<Handle> = b.entities.iter().filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle).collect();
             let b = Arc::make_mut(b);
             for h in views {

@@ -263,6 +263,10 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
                 crate::cmd::array::by_block(e, ne);
             }
             inherit_from_reference(d, e, ne, is_proxy_block(blk));
+            // Out of an xref, a view would name a viewport of that file.
+            if blk.xref_path.is_some() || blk.name.contains('|') {
+                ne.kind.forget_view_viewport();
+            }
         }
         out.append(&mut pieces);
     }
