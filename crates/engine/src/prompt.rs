@@ -392,6 +392,22 @@ pub trait Interactive: Send {
         false
     }
 
+    /// Whether the command keeps a point, or an object picked by one, for a later input: it then ends
+    /// when the space changes ([`crate::Running::points_in`]). A command that asks again after each
+    /// step says `false` between them, so that it goes on in the space shown.
+    fn holds_point(&self) -> bool {
+        true
+    }
+
+    /// Whether the command keeps the objects it was given by a selection, made before it started or
+    /// at its prompt (a pick, or a keyword such as All), for an input asked for next: a point, a
+    /// number or a text. That input is for objects of the space shown then, so the command ends when
+    /// the space changes meanwhile, as with a point. It counts only together with
+    /// [`Interactive::holds_point`].
+    fn holds_object(&self) -> bool {
+        false
+    }
+
     /// While this command waited, the group `old` got the name `new`, or none: it was ungrouped, or
     /// the name now belongs to another group.
     fn group_named(&mut self, _old: &str, _new: Option<&str>) {}

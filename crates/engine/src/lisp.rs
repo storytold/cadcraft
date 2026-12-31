@@ -164,6 +164,8 @@ pub struct LispState {
     autoloaded: std::collections::HashSet<u64>,
     /// `acad.lsp` was loaded this session.
     acad_loaded: bool,
+    /// A drawing whose startup files wait ([`Session::hold_lisp_startup`]).
+    startup_held: Option<u64>,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
     /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).
@@ -823,6 +825,14 @@ impl Session {
     pub fn lisp_abort(&mut self, msg: &str) {
         if self.lisp.run.is_some() {
             self.lisp_error(LispError::quit(msg));
+        }
+    }
+
+    /// The space change ended the running command, `nested` when it ran inside another. A routine
+    /// paused for an input of it stops, as with Esc: its next forms count on that command.
+    pub(crate) fn lisp_paused_command_ended(&mut self, nested: bool) {
+        if self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause)) && (!nested || r.pause_nested)) {
+            self.lisp_abort("Function cancelled");
         }
     }
 

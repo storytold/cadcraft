@@ -121,6 +121,9 @@ impl MlineM {
 }
 
 impl Interactive for MlineM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty()
+    }
     fn name(&self) -> &'static str {
         "MLINE"
     }
@@ -386,9 +389,11 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
 // Geometry helpers
 // =====================================================================================
 
-/// The multiline `h`.
+/// The multiline `h`, for MLEDIT to change: one on a locked layer is refused, so no tool edits or
+/// erases it.
 fn mline_of(s: &Session, h: Handle) -> Result<MLine> {
     match curves::entity(s, h)?.kind {
+        EntityKind::MLine(_) if curves::on_locked_layer(s, h) => Err(other("The multiline is on a locked layer.")),
         EntityKind::MLine(m) => Ok(m),
         _ => Err(other("Select a multiline.")),
     }
@@ -776,6 +781,9 @@ struct MleditM {
 }
 
 impl Interactive for MleditM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some()
+    }
     fn name(&self) -> &'static str {
         "MLEDIT"
     }

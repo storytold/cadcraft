@@ -79,6 +79,10 @@ fn circle_and_line() -> (Harness<'static, CadApp>, String, String) {
     let [circle, line] = <[String; 2]>::try_from(handles).unwrap();
     app.run("zoom", json!({ "mode": "extents" })).unwrap();
     app.run("select", json!({ "handles": [circle] })).unwrap();
+    (window(app), circle, line)
+}
+
+fn window(app: CadApp) -> Harness<'static, CadApp> {
     let mut h = Harness::builder()
         .with_context_setup(cadcraft_ui_egui::framework::install_headless)
         .with_size(vec2(1500.0, 1100.0))
@@ -91,12 +95,16 @@ fn circle_and_line() -> (Harness<'static, CadApp>, String, String) {
             app,
         );
     h.run_steps(8);
-    (h, circle, line)
+    h
 }
 
 /// Types `text` over the Radius, without Enter.
 fn type_radius(h: &mut Harness<'static, CadApp>, text: &str) {
-    h.get_by_role_and_label(Role::TextInput, "Radius").focus();
+    type_over(h, "Radius", text);
+}
+
+fn type_over(h: &mut Harness<'static, CadApp>, label: &str, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, label).focus();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_steps(1);
@@ -178,6 +186,57 @@ fn a_field_nothing_is_typed_in_follows_an_undo() {
     select(&mut h, &[&circle]);
     select(&mut h, &[&line]);
     assert_eq!(radius(&h, &circle), 2.0);
+}
+
+/// The spaces around a text are part of it: they stay when its field is only passed through, and
+/// when they are typed. A blank one is not taken, except for a dimension, which measures again.
+#[test]
+fn a_text_keeps_the_spaces_around_it() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.in_window_menu = false;
+    app.ui.start_tab = false;
+    app.ui.show_palettes = false;
+    app.run("qpmode", json!({ "on": true })).unwrap();
+    app.run("text", json!({ "at": [0, 0], "text": " A ", "height": 1 })).unwrap();
+    app.run("mtext", json!({ "at": [0, 5], "text": " A ", "height": 1, "width": 20 })).unwrap();
+    app.run("dimlinear", json!({ "p1": [0, 10], "p2": [9, 10], "at": [5, 12] })).unwrap();
+    let handles: Vec<Handle> = app.session.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    app.run("properties.set", json!({ "handles": [handles[2].hex()], "textOverride": " A " })).unwrap();
+    let mut h = window(app);
+    let value = |h: &Harness<'static, CadApp>, i: usize| match &h.state().session.doc().unwrap().entity(handles[i]).unwrap().kind {
+        EntityKind::Text(t) => t.value.clone(),
+        EntityKind::MText(t) => t.contents.clone(),
+        EntityKind::Dimension(d) => d.text.clone(),
+        other => panic!("{}", other.type_name()),
+    };
+    for (i, label) in ["Contents", "Contents", "Text override"].into_iter().enumerate() {
+        select(&mut h, &[&handles[i].hex()]);
+        let revision = h.state().session.state().unwrap().revision;
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.run_steps(2);
+        h.key_press(Key::Tab);
+        h.run_steps(3);
+        assert_eq!((value(&h, i).as_str(), h.state().session.state().unwrap().revision), (" A ", revision), "{label} {i}");
+        type_over(&mut h, label, "  B ");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(value(&h, i), "  B ", "{label} {i}");
+        h.get_by_role_and_label(Role::TextInput, label).focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!(value(&h, i), if i == 2 { "" } else { "  B " }, "{label} {i}");
+        // Spaces alone are blank too.
+        if i != 2 {
+            type_over(&mut h, label, "   ");
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+            assert_eq!(value(&h, i), "  B ", "{label} {i}");
+        }
+    }
 }
 
 #[test]
