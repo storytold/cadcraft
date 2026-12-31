@@ -3,6 +3,8 @@
 //! `options` call as the other tabs, so the values are checked as everywhere else; a refused value
 //! is shown here and nothing changes.
 
+use craft::ui::buttons::Button;
+use craft::ui::contract::Show as _;
 use egui::RichText;
 use serde_json::{Map, Value};
 
@@ -282,7 +284,7 @@ fn json_editor(
         // The text and its baseline stay a pair until Apply or Reload, so retain the text even unedited.
         ui.data_mut(|d| d.insert_temp(text_id, text.clone()));
         ui.horizontal(|ui| {
-            if ui.button(crate::tl!("Apply")).clicked() {
+            if Button::new(crate::tl!("Apply")).show(ui).clicked() {
                 match serde_json::from_str::<Value>(&text) {
                     Ok(Value::Object(new)) => match split_edits(&baseline.report, &baseline.interface, &new) {
                         Ok((diff, ui_diff)) => {
@@ -300,14 +302,14 @@ fn json_editor(
                     Err(e) => set_error(ui, Some(format!("{}: {e}", crate::tl!("Not valid JSON")))),
                 }
             }
-            if ui.button(crate::tl!("Reload")).clicked() {
+            if Button::new(crate::tl!("Reload")).show(ui).clicked() {
                 ui.data_mut(|d| {
                     d.remove::<String>(text_id);
                     d.remove::<JsonBaseline>(baseline_id);
                 });
                 set_error(ui, None);
             }
-            if ui.button(crate::tl!("Copy as JSON")).clicked() {
+            if Button::new(crate::tl!("Copy as JSON")).show(ui).clicked() {
                 ui.ctx().copy_text(pretty());
             }
         });
