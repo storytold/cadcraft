@@ -10,7 +10,7 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::geom::Vec3;
 use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Handle, Line, XrefStatus};
-use cadcraft_engine::file_access::{AutomationRoots, confine};
+use cadcraft_engine::file_access::{AutomationRoots, confine, current};
 use cadcraft_ui_egui::{CadApp, Services, menus};
 
 #[path = "support/temp_dir.rs"]
@@ -18,8 +18,12 @@ mod temp_dir;
 
 use temp_dir::TempDir;
 
-/// Test drawings: one line, and where the file's text names a path, an xref `site` to it.
-fn read(bytes: &[u8], _name: &str) -> Result<Drawing, String> {
+/// Test drawings: one line, and where the file's text names a path, an xref `site` to it. A file
+/// named `gone.dxf` reads only under agent folders, as if deleted before the user's own read.
+fn read(bytes: &[u8], name: &str) -> Result<Drawing, String> {
+    if name.ends_with("gone.dxf") && current().is_none() {
+        return Err(format!("open: {name}: the file is gone"));
+    }
     let mut d = Drawing::new_metric();
     d.model.push(Entity::new(Handle(0x60), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(50.0, 20.0, 0.0) })));
     let path = String::from_utf8_lossy(bytes).into_owned();
@@ -93,6 +97,23 @@ fn the_xrefs_of_an_agents_open_keep_to_its_folders() {
     assert!(left.is_some_and(|s| s != XrefStatus::Loaded), "the xref outside is not read: {left:?}");
     assert_eq!(open(&own, Some(&roots)), Some(XrefStatus::Loaded), "one inside is");
     assert_eq!(open(&host, None), Some(XrefStatus::Loaded), "and the user's own open reads both");
+}
+
+/// The user opens a drawing an agent's open is still reading, and the user's read of its own fails
+/// after the agent's opened it: the drawing stays open and the user is told.
+#[test]
+fn a_failed_read_of_the_users_is_reported_after_an_agents_opened_the_drawing() {
+    let (dir, roots, _) = folders("gone");
+    let gone = dir.file("agent/gone.dxf", "");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    confine(Some(&roots), || app.open_path(Path::new(&gone)));
+    app.open_path(Path::new(&gone));
+    // Both are done by the first look, which takes the agent's first.
+    std::thread::sleep(Duration::from_millis(200));
+    settle(&mut app);
+    assert!(app.session.state().unwrap().path.as_deref().is_some_and(|p| p.ends_with("gone.dxf")), "the agent's open stays: {:?}", app.session.log);
+    assert!(app.opening.has_failures(), "the user is told: {:?}", app.session.log);
+    assert!(app.session.log.iter().any(|l| l.contains("the file is gone")));
 }
 
 /// An agent may ask for the Open dialog, but the person at the window answers it: a dialog that

@@ -1353,6 +1353,11 @@ impl CadApp {
                 if let Some(uid) = spare {
                     self.close_stand_in(uid);
                 }
+                // The user's own read can fail after an agent's opened the drawing (the file was
+                // deleted in between): the drawing stays, and the user is still told.
+                if let (false, Err(e)) = (unattended, outcome) {
+                    self.open_failed(e);
+                }
                 continue;
             }
             // A recent file that is gone can never be opened again: drop it from the list. A path
