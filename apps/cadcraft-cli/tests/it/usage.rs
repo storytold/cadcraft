@@ -189,7 +189,7 @@ fn subcommand_help_requests() {
                 Empty,
             ),
             case("help after an extra argument", &["info", "{b}", "extra", "-h"], 0, Line("Print a drawing's summary as JSON"), Empty),
-            case("--help after -- is a file name", &["run", "--", "--help"], 1, Empty, Starts("error: invalid parameters for `open`: --help:")),
+            case("--help after -- is a file name", &["run", "--", "--help"], 1, Empty, Starts("error: io error in `open`: --help:")),
         ],
     );
 }
@@ -217,7 +217,7 @@ fn unknown_flags_on_every_subcommand() {
             case("info", &["info", "{b}", "--bogus"], 2, Empty, Line("error: unexpected argument '--bogus' found")),
             case("info, flag first", &["info", "--bogus", "{b}"], 2, Empty, Line("error: unexpected argument '--bogus' found")),
             case("info, short flag", &["info", "-x"], 2, Empty, Line("error: unexpected argument '-x' found")),
-            case("info, a file name starting with - after --", &["info", "--", "-x"], 1, Empty, Starts("error: invalid parameters for `open`: -x:")),
+            case("info, a file name starting with - after --", &["info", "--", "-x"], 1, Empty, Starts("error: io error in `open`: -x:")),
             case("convert", &["convert", "{b}", "{dir}/o.svg", "--bogus"], 2, Empty, Line("error: unexpected argument '--bogus' found")),
             case("run", &["run", "--sample", "--bogus"], 2, Empty, Line("error: unexpected argument '--bogus' found")),
             case("run, flag first", &["run", "--bogus"], 2, Empty, Line("error: unexpected argument '--bogus' found")),
@@ -611,7 +611,7 @@ fn arity_and_positional_arguments() {
         &[
             case("info without a file", &["info"], 2, Empty, Line("error: the following required arguments were not provided:")),
             case("info with two files", &["info", "{b}", "extra"], 2, Empty, Line("error: unexpected argument 'extra' found")),
-            case("info missing file", &["info", "missing.dxf"], 1, Empty, Starts("error: invalid parameters for `open`: missing.dxf:")),
+            case("info missing file", &["info", "missing.dxf"], 1, Empty, Starts("error: io error in `open`: missing.dxf:")),
             case("convert with no files", &["convert"], 2, Empty, Line("error: the following required arguments were not provided:")),
             case("convert with one file", &["convert", "{b}"], 2, Empty, Line("error: the following required arguments were not provided:")),
             case(
@@ -621,7 +621,7 @@ fn arity_and_positional_arguments() {
                 Empty,
                 Line("error: unexpected argument '{dir}/x.svg' found"),
             ),
-            case("run missing file", &["run", "missing.dxf"], 1, Empty, Starts("error: invalid parameters for `open`: missing.dxf:")),
+            case("run missing file", &["run", "missing.dxf"], 1, Empty, Starts("error: io error in `open`: missing.dxf:")),
             case("commands, no match", &["commands", "zzzznomatch"], 0, Line("[]"), Empty),
             case(
                 "commands with an extra argument",
@@ -664,9 +664,9 @@ fn arity_and_positional_arguments() {
             ),
             case("sample floor alias", &["sample", "floor", "{dir}/sf.dxf"], 0, Empty, Starts("wrote {dir}/sf.dxf (")),
             case("sample with a bad extension", &["sample", "bracket", "{dir}/o.xyz"], 1, Empty, Line("error: unsupported file type `xyz`")),
-            case("perf with a word", &["perf", "abc"], 1, Empty, Starts("error: invalid parameters for `open`: abc:")),
+            case("perf with a word", &["perf", "abc"], 1, Empty, Starts("error: io error in `open`: abc:")),
             case("perf with a negative number", &["perf", "-5"], 2, Empty, Line("error: unexpected argument '-5' found")),
-            case("perf with a missing file", &["perf", "missing.dxf"], 1, Empty, Starts("error: invalid parameters for `open`: missing.dxf:")),
+            case("perf with a missing file", &["perf", "missing.dxf"], 1, Empty, Starts("error: io error in `open`: missing.dxf:")),
             case("perf 1", &["perf", "1"], 0, Starts("operation"), Empty),
             case("perf 0 is raised to 1", &["perf", "0"], 0, Starts("operation"), Empty),
             case("perf with two counts", &["perf", "1", "2"], 2, Empty, Line("error: unexpected argument '2' found")),

@@ -12,7 +12,7 @@ use cadcraft_doc::{Drawing, Format};
 pub use craft_dxf::Version;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, EngineError, Interactive, always, bad, bool_or, find_command, ok, str_param};
+use super::{CommandSpec, EngineError, Interactive, always, bad, bool_or, find_command, io_err, ok, str_param};
 
 use crate::{Accept, Input, Prompt, Result, Session, Step};
 
@@ -459,6 +459,12 @@ fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
     if opts.binary && !is_dxf(path) {
         return Err(bad(cmd, "binary applies to DXF files only"));
     }
+    // A format the writers do not know is a wrong parameter, not a failed write: refuse it as
+    // parameters, so an error of `Io` stays about a write that was actually tried.
+    if !Format::from_path(path).is_some_and(|f| Format::WRITE.contains(&f)) {
+        let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy()).unwrap_or_default();
+        return Err(bad(cmd, format!("unsupported file type `{ext}`: write one of {}", Format::list(Format::WRITE))));
+    }
     let copy = (opts.portable_fonts && is_drawing_file(path)).then(|| Drawing { portable_fonts: true, ..d.clone() });
     let d = copy.as_ref().unwrap_or(d);
     // An image has no version: `write_as` would write the same bytes without the notes.
@@ -468,7 +474,7 @@ fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
         w(d, path, opts).map(|bytes| (bytes, drawing_support_note(d, path).into_iter().collect()))
     };
-    r.map_err(|e| bad(cmd, e))
+    r.map_err(|e| io_err(cmd, e))
 }
 
 /// The drawing as saved from the tab `st` shows, when that differs from what it holds: `$TILEMODE`
@@ -604,8 +610,8 @@ fn run_script(s: &mut Session, p: &Value) -> Result<Value> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             crate::file_access::check_read(path).map_err(|e| bad("script", e))?;
-            let bytes =
-                crate::capped_read::read_capped(std::path::Path::new(path), MAX_SCRIPT_BYTES).map_err(|e| bad("script", format!("{path}: {e}")))?;
+            let bytes = crate::capped_read::read_capped(std::path::Path::new(path), MAX_SCRIPT_BYTES)
+                .map_err(|e| io_err("script", format!("{path}: {e}")))?;
             String::from_utf8_lossy(&bytes).into_owned()
         }
         #[cfg(target_arch = "wasm32")]
@@ -645,7 +651,9 @@ impl Interactive for ScriptM {
         }
         match run_script(s, &json!({ "path": t })) {
             Ok(_) => Ok(Step::Done),
-            Err(EngineError::BadParams { msg, .. }) => {
+            // A mistyped name or unreadable file is expected user input: echo
+            // the reason and end the command (don't leave SCRIPT running).
+            Err(EngineError::BadParams { msg, .. } | EngineError::Io { msg, .. }) => {
                 s.echo(msg);
                 Ok(Step::Done)
             }
@@ -706,7 +714,7 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
             crate::file_access::check_read(text_path).map_err(|e| bad("open", e))?;
             let cancelled = || bad("open", format!("{shown}: {OPEN_CANCELLED}"));
             let bytes = crate::capped_read::read_capped_with(path, MAX_DRAWING_BYTES, control).map_err(|e| {
-                if control.cancelled() && e.kind() == std::io::ErrorKind::Interrupted { cancelled() } else { bad("open", format!("{shown}: {e}")) }
+                if control.cancelled() && e.kind() == std::io::ErrorKind::Interrupted { cancelled() } else { io_err("open", format!("{shown}: {e}")) }
             })?;
             read_bytes_with(&bytes, text_path, Some(text_path.to_string()), given).map_err(|e| {
                 if control.cancelled() {
@@ -717,7 +725,7 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
         });
         match r {
             Ok(r) => r.map_err(|e| e.to_string()),
-            Err(_) => Err(bad("open", format!("{}: the file could not be read", path.display())).to_string()),
+            Err(_) => Err(io_err("open", format!("{}: the file could not be read", path.display())).to_string()),
         }
     }
     #[cfg(target_arch = "wasm32")]
@@ -758,10 +766,12 @@ pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
 /// `e` with the file `name` in front of its message, unless the message names it. A format
 /// reader's error ("no sections found") doesn't say which file it read: with several files opened
 /// at once (a path, or the contents of a web upload), the alert for the failures has to say which
-/// one failed.
+/// one failed. The kind stays what the read made it: a failed read keeps `Io`, a refusal keeps
+/// `BadParams`.
 fn naming(e: EngineError, name: &str) -> EngineError {
     match e {
         EngineError::BadParams { cmd, msg } if !msg.contains(name) => bad(&cmd, format!("{name}: {msg}")),
+        EngineError::Io { cmd, msg } if !msg.contains(name) => io_err(&cmd, format!("{name}: {msg}")),
         e => e,
     }
 }
@@ -787,12 +797,12 @@ fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option
     let plain = ReadControl::default();
     let control = given.unwrap_or(&plain);
     let drawing = match super::exchange::open_pdf(bytes) {
-        Some(result) => result.map_err(|e| bad("open", e))?,
+        Some(result) => result.map_err(|e| io_err("open", e))?,
         None => match given.and(CONTROLLED_READ.get()) {
-            Some(read) => read(bytes, name, control).map_err(|e| bad("open", e))?,
+            Some(read) => read(bytes, name, control).map_err(|e| io_err("open", e))?,
             None => {
                 let hooks = io().ok_or_else(|| bad("open", "file formats are not available in this build"))?;
-                (hooks.read)(bytes, name).map_err(|e| bad("open", e))?
+                (hooks.read)(bytes, name).map_err(|e| io_err("open", e))?
             }
         },
     };
@@ -908,7 +918,7 @@ fn run_open(s: &mut Session, p: &Value) -> Result<Value> {
         {
             crate::file_access::check_read(path).map_err(|e| bad("open", e))?;
             let bytes =
-                crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| bad("open", format!("{path}: {e}")))?;
+                crate::capped_read::read_capped(std::path::Path::new(path), MAX_DRAWING_BYTES).map_err(|e| io_err("open", format!("{path}: {e}")))?;
             let i = open_bytes(s, &bytes, path, Some(path.to_string()))?;
             load_referenced(s, i);
             return Ok(opened(s, i, true));
@@ -1192,11 +1202,11 @@ fn store(path: &str, bytes: &[u8]) -> Result<()> {
     // A file in a folder still to be made has nothing to back up.
     if is_drawing_file(path) && crate::autosave::isavebak() && crate::atomic_write::missing_folder(std::path::Path::new(path)).is_none() {
         backup(std::path::Path::new(path))
-            .map_err(|e| bad("save", format!("{path}: the backup copy could not be written ({e}); nothing was saved")))?;
+            .map_err(|e| io_err("save", format!("{path}: the backup copy could not be written ({e}); nothing was saved")))?;
     }
     // Exclusively create a fresh temporary file and rename it over `path`, so a planted
     // `<path>.cadcraft-tmp` symlink cannot redirect the write onto another file (CWE-59).
-    crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("save", format!("{path}: {e}")))
+    crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| io_err("save", format!("{path}: {e}")))
 }
 
 /// No file system on the web: hand saved bytes to the host named after `path` ([`deliver`]).
@@ -1204,7 +1214,7 @@ fn store(path: &str, bytes: &[u8]) -> Result<()> {
 fn store(path: &str, bytes: &[u8], delivery: Delivery) -> Result<()> {
     let name = file_name(path);
     let deliver = deliver().ok_or_else(|| bad("save", "saving files is not available in this build; use document.bytes"))?;
-    deliver(&name, "application/octet-stream", bytes, delivery).map_err(|e| bad("save", format!("{name}: {e}")))
+    deliver(&name, "application/octet-stream", bytes, delivery).map_err(|e| io_err("save", format!("{name}: {e}")))
 }
 
 /// The backup of the drawing file `path`, beside it. A DWG's is `<name>.bak`, as AutoCAD names it,
