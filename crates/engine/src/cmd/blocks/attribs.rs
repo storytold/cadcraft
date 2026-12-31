@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
+use crate::cmd::props::LeftOut;
 use crate::cmd::qselect::wildcard;
 use crate::cmd::{CommandSpec, bad, str_param, targets};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -39,7 +40,7 @@ pub(super) fn attsync_spec() -> CommandSpec {
     CommandSpec::new("attsync", "Synchronize Attributes", run_attsync)
         .menu(&["Modify", "Object", "Attribute", "Synchronize Attributes"])
         .params(
-            "{name} or {handle} (a reference of the block), check?: bool (change nothing: only report the conflicts) → {block, references, checked?, conflicts?: [{reference, tags}] (references, by handle, that carry a tag the block defines more than once with different values: the first value is kept, the others are dropped; attributes whose tag the block doesn't define, or defines as constant, are removed and not listed)}",
+            "{name} or {handle} (a reference of the block), check?: bool (change nothing: only report the conflicts) → {block, references, locked? (references on locked layers, left as they are), message?, checked?, conflicts?: [{reference, tags}] (references, by handle, that carry a tag the block defines more than once with different values: the first value is kept, the others are dropped; attributes whose tag the block doesn't define, or defines as constant, are removed and not listed)}",
         )
         .interactive(|_| Ok(Box::new(AttsyncM::default())))
 }
@@ -142,15 +143,29 @@ fn references<'a>(d: &cadcraft_doc::Drawing, ents: impl Iterator<Item = &'a Arc<
     .collect()
 }
 
-/// Apply an edit to every reference of block `name` in model space, layouts and other blocks.
-/// Returns how many references there were.
-pub(super) fn update_reference_entities(d: &mut cadcraft_doc::Drawing, name: &str, mut update: impl FnMut(&mut Entity)) -> usize {
-    let mut n = 0;
+/// Whether the reference `h` in the space `store` is on a locked layer.
+fn on_locked_layer(d: &cadcraft_doc::Drawing, store: &cadcraft_doc::EntityStore, h: Handle) -> bool {
+    store.get(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked)
+}
+
+/// The references of block `name` in model space and layouts that are on locked layers.
+pub(super) fn locked_reference_count(d: &cadcraft_doc::Drawing, name: &str) -> usize {
+    let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
+    spaces.map(|st| references(d, st.iter(), name).into_iter().filter(|h| on_locked_layer(d, st, *h)).count()).sum()
+}
+
+/// Apply an edit to every reference of block `name` in model space, layouts and other blocks,
+/// except those in model space and layouts that are on locked layers. References inside other
+/// blocks are parts of a definition and follow whatever their layer. Returns how many references
+/// were edited and how many were left on locked layers.
+pub(super) fn update_reference_entities(d: &mut cadcraft_doc::Drawing, name: &str, mut update: impl FnMut(&mut Entity)) -> (usize, usize) {
+    let (mut n, mut locked) = (0, 0);
     let spaces: Vec<cadcraft_doc::Space> =
         std::iter::once(cadcraft_doc::Space::Model).chain(d.layouts.iter().map(|l| cadcraft_doc::Space::Paper(l.name.clone()))).collect();
     for sp in spaces {
         let Some(store) = d.space(&sp) else { continue };
-        let hs = references(d, store.iter(), name);
+        let (left, hs): (Vec<Handle>, Vec<Handle>) = references(d, store.iter(), name).into_iter().partition(|h| on_locked_layer(d, store, *h));
+        locked += left.len();
         let Some(store) = d.space_mut(&sp) else { continue };
         for h in hs {
             n += usize::from(store.modify(h, &mut update));
@@ -172,7 +187,7 @@ pub(super) fn update_reference_entities(d: &mut cadcraft_doc::Drawing, name: &st
             n += usize::from(b.entities.modify(h, &mut update));
         }
     }
-    n
+    (n, locked)
 }
 
 /// How many references block `name` has (in model space, layouts and other blocks).
@@ -237,8 +252,12 @@ fn conflicting_tags(defs: &[&Attrib], ins: &Insert) -> Vec<String> {
 fn conflicts(d: &cadcraft_doc::Drawing, name: &str, defs: &[&Attrib]) -> Vec<Value> {
     let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
     spaces
-        .chain(d.blocks.iter().filter(|(k, _)| k.as_str() != name).map(|(_, b)| &b.entities))
-        .flat_map(|st| references(d, st.iter(), name).into_iter().filter_map(move |h| st.get(h)))
+        .map(|st| (st, true))
+        .chain(d.blocks.iter().filter(|(k, _)| k.as_str() != name).map(|(_, b)| (&b.entities, false)))
+        .flat_map(|(st, drawn)| {
+            let hs = references(d, st.iter(), name).into_iter().filter(move |h| !(drawn && on_locked_layer(d, st, *h)));
+            hs.filter_map(move |h| st.get(h))
+        })
         .filter_map(|e| {
             let EntityKind::Insert(ins) = &e.kind else { return None };
             let tags = conflicting_tags(defs, ins);
@@ -248,16 +267,16 @@ fn conflicts(d: &cadcraft_doc::Drawing, name: &str, defs: &[&Attrib]) -> Vec<Val
 }
 
 /// Synchronize every reference of block `name` (in model space, layouts and other blocks).
-/// Returns the block's name in the block table, how many references were updated and the
-/// [`conflicts`] there were, which are echoed too.
-pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Value>)> {
+/// Returns the block's name in the block table, how many references were updated, how many were
+/// left on locked layers and the [`conflicts`] there were, which are echoed too.
+pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, usize, Vec<Value>)> {
     let (key, blk) = entry(s, name)?;
     let defs = attdefs(&blk);
     super::roomtag::check_sync_tags(s.doc()?, &key, &defs, None, "attsync")?;
     super::roomtag::check_unit_change(s.doc()?, &key, &blk, None, true, "attsync")?;
     let lost = conflicts(s.doc()?, &key, &defs);
     let d = s.doc_mut()?;
-    let n = update_reference_entities(d, &key, |e| {
+    let (n, locked) = update_reference_entities(d, &key, |e| {
         super::roomtag::prepare_field_sync(e);
         let Entity { common, kind, .. } = &mut *e;
         if let EntityKind::Insert(ins) = kind {
@@ -276,7 +295,7 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Va
             super::attin::listed(&lost, "; ")
         ));
     }
-    Ok((key, n, lost))
+    Ok((key, n, locked, lost))
 }
 
 /// Whether block `name` has attribute definitions.
@@ -294,11 +313,12 @@ pub(super) fn flag(cmd: &str, p: &Value, key: &str, default: bool) -> Result<boo
 }
 
 /// What [`sync`] would return for block `name`, changing nothing.
-pub(super) fn check_sync(s: &Session, name: &str) -> Result<(String, usize, Vec<Value>)> {
+pub(super) fn check_sync(s: &Session, name: &str) -> Result<(String, usize, usize, Vec<Value>)> {
     let (key, blk) = entry(s, name)?;
     let d = s.doc()?;
-    let (n, lost) = (reference_count(d, &key), conflicts(d, &key, &attdefs(&blk)));
-    Ok((key, n, lost))
+    let locked = locked_reference_count(d, &key);
+    let (n, lost) = (reference_count(d, &key).saturating_sub(locked), conflicts(d, &key, &attdefs(&blk)));
+    Ok((key, n, locked, lost))
 }
 
 fn run_attsync(s: &mut Session, p: &Value) -> Result<Value> {
@@ -313,13 +333,16 @@ fn run_attsync(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     };
-    let (mut r, lost) = if check {
-        let (block, n, lost) = check_sync(s, &name)?;
-        (json!({ "block": block, "references": n, "checked": true }), lost)
+    let (mut r, n, locked, lost) = if check {
+        let (block, n, locked, lost) = check_sync(s, &name)?;
+        (json!({ "block": block, "references": n, "checked": true }), n, locked, lost)
     } else {
-        let (block, n, lost) = sync(s, &name)?;
-        (json!({ "block": block, "references": n }), lost)
+        let (block, n, locked, lost) = sync(s, &name)?;
+        (json!({ "block": block, "references": n }), n, locked, lost)
     };
+    if locked > 0 {
+        LeftOut::on_locked(locked).add_to(&mut r, n);
+    }
     if !lost.is_empty() {
         r["conflicts"] = json!(lost);
     }
@@ -365,8 +388,11 @@ impl AttsyncM {
         if !has_attdefs(s, name) {
             return Err(EngineError::Other(format!("Block \"{name}\" has no attribute definitions.")));
         }
-        let (block, n, _) = sync(s, name)?;
+        let (block, n, locked, _) = sync(s, name)?;
         s.echo(format!("ATTSYNC block {block}: {n} reference{} synchronized.", if n == 1 { "" } else { "s" }));
+        if let Some(note) = LeftOut::on_locked(locked).note(n) {
+            s.echo(note);
+        }
         Ok(Step::Done)
     }
 }

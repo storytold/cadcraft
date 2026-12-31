@@ -311,6 +311,11 @@ impl LeftOut {
         Ok((free, out))
     }
 
+    /// For a command that found `locked` objects on locked layers itself.
+    pub(in crate::cmd) fn on_locked(locked: usize) -> LeftOut {
+        LeftOut { locked, ..LeftOut::default() }
+    }
+
     /// For a command that edits the one object `h`: the refusal when it can't be edited, saying
     /// which of the two reasons holds.
     pub(in crate::cmd) fn refuse(s: &Session, h: Handle) -> Result<()> {

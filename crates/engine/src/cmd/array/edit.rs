@@ -14,8 +14,10 @@ use cadcraft_doc::{
 use cadcraft_geom::{Bounds2, Mat3, Vec2};
 use serde_json::{Value, json};
 
+use super::super::curves::is_locked;
 use super::super::helpers::v3;
 use super::super::machines::{SelOutcome, SelectPhase, number};
+use super::super::props::LeftOut;
 use super::super::{CommandSpec, bad, bool_or, point_param, targets};
 
 use super::{
@@ -331,6 +333,10 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     if save && live && objs.is_empty() {
         return Err(other("The source would have no objects; enter ARRAYCLOSE No to discard the changes, or erase the array."));
     }
+    // Saving rebuilds the array; discarding only removes the edit's own copies.
+    if save && live {
+        LeftOut::refuse(s, ed.array)?;
+    }
     let d = s.doc_mut()?;
     if let Some(b) = d.blocks.get_mut(&blk_name) {
         let b = Arc::make_mut(b);
@@ -488,6 +494,7 @@ fn arrayedit_steps(s: &mut Session, p: &Value) -> Result<Value> {
     let h = super::super::curves::handle_param(p, "handle").ok_or_else(|| bad("arrayedit", "`handle` (the array) is required"))?;
     refuse_while_editing(s)?;
     array_of(s.doc()?, h)?;
+    LeftOut::refuse(s, h)?;
     // Both key points are read before anything changes: a bad one leaves the array as it was.
     let replace = p.get("replace").filter(|v| !v.is_null());
     let rep_key = replace.map(|r| key_point_param("arrayedit", r)).transpose()?.flatten();
@@ -873,6 +880,7 @@ impl Interactive for EditM {
         let pre = s.selection();
         if let [h] = pre.as_slice()
             && s.doc().ok().and_then(|d| d.entity(*h).and_then(|e| d.array_params(e))).is_some()
+            && !is_locked(s, *h)
         {
             self.array = Some(*h);
             self.stage = Stage::Main;
@@ -953,6 +961,7 @@ impl Interactive for EditM {
                     };
                     match found {
                         Some(h) => {
+                            LeftOut::refuse(s, h)?;
                             self.array = Some(h);
                             self.stage = Main;
                             Ok(Step::Continue)

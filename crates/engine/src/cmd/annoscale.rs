@@ -8,6 +8,7 @@ use cadcraft_doc::{AnnoScale, Drawing, EntityKind, Handle, MAX_SCALES, is_annota
 use serde_json::{Value, json};
 
 use super::machines::{SelOutcome, SelectPhase, SelectRun};
+use super::props::LeftOut;
 use super::{CommandSpec, bad, f64_req, targets};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -24,7 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("objectscale", "Add/Delete Scales...", run_objectscale)
             .menu(&["Modify", "Annotative Object Scale", "Add/Delete Scales..."])
             .alias(&["-objectscale"])
-            .params("{handles?, add?: name | [names], delete?: name | [names]} (scales of the drawing's list; an object keeps at least one) → changed, objects")
+            .params("{handles?, add?: name | [names], delete?: name | [names]} (scales of the drawing's list; an object keeps at least one) → changed, objects, locked (objects on locked layers, left as they are)")
             .interactive(|_| Ok(Box::new(ObjectScaleM::default()))),
         CommandSpec::new("aiobjectscaleadd", "Add Current Scale", run_add_current)
             .menu(&["Modify", "Annotative Object Scale", "Add Current Scale"])
@@ -39,7 +40,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{handles?} (every scale of an annotative object shares one position)")
             .interactive(|_| Ok(Box::new(SelectRun::new("annoreset", "ANNORESET")))),
         CommandSpec::new("annoupdate", "Annotative Update", run_annoupdate)
-            .params("{handles?} (makes text, dimensions, multileaders and block references annotative or not as their style or block is)")
+            .params("{handles?} (makes text, dimensions, multileaders and block references annotative or not as their style or block is) → updated, locked (objects on locked layers, left as they are)")
             .interactive(|_| Ok(Box::new(SelectRun::new("annoupdate", "ANNOUPDATE")))),
         CommandSpec::new("annovisible.current", "Current Scale Only", |s, _| set_all_visible(s, Some(false)))
             .menu(&["View", "Show Annotative Objects", "Current Scale Only"])
@@ -171,9 +172,10 @@ fn run_objectscale(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc()?;
     let add = names(CMD, p.get("add"))?.iter().map(|n| find_scale(d, CMD, n)).collect::<Result<Vec<_>>>()?;
     let del = names(CMD, p.get("delete"))?;
+    let (free, left_out) = LeftOut::split(s, hs.clone())?;
     let d = s.doc_mut()?;
     let (mut changed, mut last) = (0usize, 0usize);
-    for h in &hs {
+    for h in &free {
         let mut any = false;
         for sc in &add {
             any |= add_scale(d, *h, sc);
@@ -194,7 +196,9 @@ fn run_objectscale(s: &mut Session, p: &Value) -> Result<Value> {
     if last > 0 {
         msg.push_str(&format!(", {last} scale(s) kept as an object's only scale"));
     }
-    Ok(json!({ "changed": changed, "annotative": hs.len(), "objects": objects_json(d, &hs), "message": msg }))
+    let mut r = json!({ "changed": changed, "annotative": hs.len(), "objects": objects_json(d, &hs), "message": msg });
+    left_out.add_to(&mut r, changed);
+    Ok(r)
 }
 
 fn run_add_current(s: &mut Session, p: &Value) -> Result<Value> {
@@ -247,6 +251,7 @@ fn run_annoupdate(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("annoupdate", "nothing selected"));
     }
     let d = s.doc()?;
+    let (hs, left_out) = LeftOut::split(s, hs.into_iter().filter(|h| d.entity(*h).is_some()).collect())?;
     let cur = d.current_anno_scale();
     // Hatches have no style: HPANNOTATIVE only sets new ones.
     let plan: Vec<(Handle, bool)> = hs
@@ -260,7 +265,9 @@ fn run_annoupdate(s: &mut Session, p: &Value) -> Result<Value> {
     for (h, want) in &plan {
         d.modify_entity(*h, |e| cadcraft_doc::set_annotative(e, *want, &cur))?;
     }
-    Ok(json!({ "updated": plan.len(), "message": format!("{} object(s) updated", plan.len()) }))
+    let mut r = json!({ "updated": plan.len(), "message": format!("{} object(s) updated", plan.len()) });
+    left_out.add_to(&mut r, plan.len());
+    Ok(r)
 }
 
 fn set_all_visible(s: &mut Session, on: Option<bool>) -> Result<Value> {

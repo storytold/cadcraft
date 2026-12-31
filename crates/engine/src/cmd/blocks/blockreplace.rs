@@ -10,6 +10,7 @@ use super::purge::{leader_override_arrows, override_arrows, used_definitions};
 use super::references_block;
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
+use crate::cmd::props::LeftOut;
 use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -17,7 +18,7 @@ pub(super) fn blockreplace_spec() -> CommandSpec {
     CommandSpec::new("blockreplace", "Replace Block...", run_blockreplace)
         .menu(&["Tools", "Additional Tools", "Replace Block..."])
         .alias(&["-blockreplace"])
-        .params("{block (the block whose references are replaced), with (the replacement block), purge?: bool (default false: remove the replaced block's definition when nothing references it any more)} → {block, with, replaced, purged}")
+        .params("{block (the block whose references are replaced), with (the replacement block), purge?: bool (default false: remove the replaced block's definition when nothing references it any more)} → {block, with, replaced, purged, locked? (references on locked layers, which keep the old block), message?}")
         .interactive(|_| Ok(Box::new(BlockreplaceM::default())))
 }
 
@@ -45,7 +46,7 @@ fn cannot_replace_with(d: &Drawing, old: &str, new: &str) -> Option<String> {
 
 /// Replace every reference of `old` by a reference of `new`; with `purge`, remove `old`'s
 /// definition when nothing references it afterwards. Returns the resolved names, count and purge result.
-fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String, String, usize, bool)> {
+fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String, String, usize, usize, bool)> {
     let cmd = "blockreplace";
     if s.state()?.block_edit.is_some() {
         return Err(bad(cmd, "the Block Editor is open; close it with BCLOSE first"));
@@ -69,7 +70,7 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
     let defs = attdefs(&blk);
     let scale = d.current_anno_scale();
     let d = s.doc_mut()?;
-    let n = update_reference_entities(d, &old, |e| {
+    let (n, locked) = update_reference_entities(d, &old, |e| {
         super::roomtag::prepare_field_sync(e);
         let Entity { common, kind, .. } = &mut *e;
         if let EntityKind::Insert(ins) = kind {
@@ -88,7 +89,7 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
     let purged = purge && !referenced(d, &old) && d.blocks.remove(&old).is_some();
     // Replaced references have new ATTRIBs: names given to the old ones hold no longer (#1660).
     s.state_mut()?.expire_names();
-    Ok((old, new, n, purged))
+    Ok((old, new, n, locked, purged))
 }
 
 /// Whether anything still names the block with key `name`: what PURGE counts as in use, and the
@@ -123,8 +124,12 @@ fn run_blockreplace(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => *b,
         Some(v) => return Err(bad(cmd, format!("`purge` must be true or false, not {v}"))),
     };
-    let (old, new, n, purged) = replace(s, old, new, purge)?;
-    Ok(json!({ "block": old, "with": new, "replaced": n, "purged": purged }))
+    let (old, new, n, locked, purged) = replace(s, old, new, purge)?;
+    let mut r = json!({ "block": old, "with": new, "replaced": n, "purged": purged });
+    if locked > 0 {
+        LeftOut::on_locked(locked).add_to(&mut r, n);
+    }
+    Ok(r)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -172,7 +177,7 @@ impl BlockreplaceM {
     }
 
     fn finish(&mut self, s: &mut Session, purge: bool) -> Result<Step> {
-        let (old, new, n, purged) = replace(s, &self.old, &self.new, purge)?;
+        let (old, new, n, locked, purged) = replace(s, &self.old, &self.new, purge)?;
         s.echo(format!(
             "{n} reference{} of block {} replaced with {}.{}",
             if n == 1 { "" } else { "s" },
@@ -180,6 +185,9 @@ impl BlockreplaceM {
             new,
             if purged { format!(" Block {old} purged.") } else { String::new() }
         ));
+        if let Some(note) = LeftOut::on_locked(locked).note(n) {
+            s.echo(note);
+        }
         Ok(Step::Done)
     }
 }

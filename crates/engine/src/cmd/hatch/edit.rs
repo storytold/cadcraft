@@ -13,6 +13,7 @@ use super::{
     same_joined,
 };
 use crate::cmd::helpers::lwpoly;
+use crate::cmd::props::LeftOut;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
 use crate::{Accept, Input, Interactive, Picker, Prompt, Result, Session, Step};
 
@@ -482,7 +483,12 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
 
 pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     check_numbers(p)?;
-    let hs = hatches(s, p)?;
+    let (hs, left_out) = LeftOut::split(s, hatches(s, p)?)?;
+    if hs.is_empty() {
+        let mut r = json!({ "changed": 0, "handles": [], "messages": [] });
+        left_out.add_to(&mut r, 0);
+        return Ok(r);
+    }
     let (added, removed) = boundary_changes(s, p, &hs)?;
     let style = match str_param(p, "style") {
         Some(t) => Some(island_style(t).ok_or_else(|| bad("hatchedit", "`style` is \"normal\", \"outer\" or \"ignore\""))?),
@@ -587,7 +593,9 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     for n in &notes {
         s.echo(n.clone());
     }
-    Ok(json!({ "changed": hs.len(), "handles": created.iter().map(|h| h.hex()).collect::<Vec<_>>(), "messages": notes }))
+    let mut r = json!({ "changed": hs.len(), "handles": created.iter().map(|h| h.hex()).collect::<Vec<_>>(), "messages": notes });
+    left_out.add_to(&mut r, hs.len());
+    Ok(r)
 }
 
 /// What a -HATCHEDIT prompt asks for.
@@ -651,6 +659,9 @@ impl HatchEditM {
             Ok(v) => {
                 if let Some(n) = v.get("handles").and_then(Value::as_array).map(Vec::len).filter(|n| *n > 0) {
                     s.echo(format!("{n} object(s) created."));
+                }
+                if let Some(m) = v.get("message").and_then(Value::as_str) {
+                    s.echo(m.to_string());
                 }
             }
             Err(e) => s.echo(e.to_string()),
