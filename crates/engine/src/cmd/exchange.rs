@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("import", "Import...", run_import)
             .menu(&["File", "Import..."])
             .alias(&["imp"])
-            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks, zoomed: whether the view moved to the imported objects, which it does only when none of their boxes is in view}"),
+            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks, skipped: how many objects kept as read (which cannot be moved or scaled) were left out because `at` or `scale` placed the import elsewhere, zoomed: whether the view moved to the imported objects, which it does only when none of their boxes is in view}"),
         CommandSpec::new("pdfimport", "Import PDF...", run_pdfimport)
             .menu(&["File", "Import PDF..."])
             .alias(&["pdfi"])
@@ -392,7 +392,14 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     roomtag::check_transferred_blocks(&d, "import", renames.exact.values())?;
     let mut handles = Vec::new();
     let mut placed = BTreeMap::new();
+    let mut skipped = 0;
     for e in src.model.iter() {
+        // An object kept only as read (an arc length dimension, a 3D solid) cannot be moved or
+        // scaled: placed elsewhere it would stay where it was in its own drawing, so it is left out.
+        if moved && !e.kind.transforms() {
+            skipped += 1;
+            continue;
+        }
         let old = e.handle;
         let mut e = adopt(&mut d, e, &renames);
         roomtag::check_transfer(&d, "import", [&e])?;
@@ -431,8 +438,19 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         "styles": styles,
         "blocks": renames.exact.len(),
         "clearedReferences": cleared,
-        "message": format!("{} objects imported from {file}{}", handles.len(), cleared_note(cleared)),
+        "skipped": skipped,
+        "message": format!("{} objects imported from {file}{}{}", handles.len(), skipped_note(skipped), cleared_note(cleared)),
     }))
+}
+
+/// What a message adds when `n` objects that cannot be moved or scaled were left out of an import
+/// placed away from the origin or scaled.
+fn skipped_note(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "; 1 object that cannot be moved or scaled was left out".to_string(),
+        n => format!("; {n} objects that cannot be moved or scaled were left out"),
+    }
 }
 
 /// What a message adds when copying the blocks' extension dictionaries removed `n` links (to
