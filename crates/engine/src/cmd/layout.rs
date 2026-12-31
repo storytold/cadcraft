@@ -1009,11 +1009,7 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
     let mut page = s.doc()?.layout(&name).map(|l| l.page.clone()).unwrap_or_default();
     // Resubmitting the layout's current standard size keeps its paper units.
     let old_paper = cadcraft_render::paper_size(&page.paper).map(|ps| ps.name);
-    // Turn the retained margins first. A new device paper supplies its own
-    // on the new axes, as do explicit margins below.
-    if let Some(landscape) = p.get("landscape").and_then(Value::as_bool) {
-        super::plotters::turn_page(&mut page, landscape);
-    }
+    let turn = p.get("landscape").and_then(Value::as_bool).and_then(|l| super::plotters::PageTurn::begin(&mut page, l));
     // A plotter's own papers (with their printable areas) come first.
     let device_paper = super::plotters::page_device(cmd, p, &mut page)?;
     if let Some(paper) = p.get("paper").filter(|_| !device_paper) {
@@ -1049,6 +1045,13 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(w), Some(h)) => super::plotters::set_custom_size(&mut page, w, h),
         (None, None) if p.get("width").is_none() && p.get("height").is_none() => {}
         _ => return Err(bad(cmd, "`width` and `height` (mm, 0-5080) are both required for a custom size")),
+    }
+    // A device's paper and explicit margins already describe the turned sheet.
+    if !device_paper
+        && p.get("margins").is_none()
+        && let Some(turn) = turn
+    {
+        turn.turn_margins(&mut page);
     }
     // Paper units: what one paper-space unit is on this layout, whatever the paper's own family
     // (an ARCH D sheet can be drawn in millimetres, #3249).

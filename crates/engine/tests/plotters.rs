@@ -249,6 +249,26 @@ fn pagesetup_keeps_the_media_margins_through_every_plot_rotation() {
     }
 }
 
+/// A custom sheet named wide becomes a portrait medium when its dimensions are
+/// resubmitted in the other order. Its new name sets the direction of the turn.
+#[test]
+fn media_margins_follow_the_final_paper_when_turning_and_resizing() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout":"Layout1", "width":420, "height":297, "landscape":true, "margins":[1,2,3,4]})).unwrap();
+    let portrait = s.execute("pagesetup", &json!({"layout":"Layout1", "width":297, "height":420, "landscape":false})).unwrap();
+    assert_eq!(portrait["page"]["marginsMm"], json!([2.0, 3.0, 4.0, 1.0]));
+    let back = s.execute("pagesetup", &json!({"layout":"Layout1", "width":420, "height":297, "landscape":true})).unwrap();
+    assert_eq!(back["page"]["marginsMm"], json!([1.0, 2.0, 3.0, 4.0]));
+    // Choosing a standard paper without a device also keeps the margins.
+    let standard = s.execute("pagesetup", &json!({"layout":"Layout1", "paper":"A3", "landscape":false})).unwrap();
+    assert_eq!(standard["page"]["marginsMm"], json!([2.0, 3.0, 4.0, 1.0]));
+    // Resizing first would lose a stored half-turn when the old size no longer fits.
+    let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+    page.file_paper = Some((297.0, 420.0, 2));
+    let smaller = s.execute("pagesetup", &json!({"layout":"Layout1", "width":210, "height":297, "landscape":true})).unwrap();
+    assert_eq!(smaller["page"]["marginsMm"], json!([3.0, 4.0, 1.0, 2.0]));
+}
+
 /// A file can record the portrait dimensions and a turn for a medium named wide.
 /// On changing orientation the writer uses the dimensions in its name again.
 #[test]

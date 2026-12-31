@@ -440,23 +440,40 @@ pub fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
     [b, r, t, l]
 }
 
-/// Turn a page that keeps its paper. Its margins name edges on the sheet as it lies.
-/// A wide medium can turn from landscape to portrait by adding a quarter-turn, and
-/// a page read from a file can start (or end) with the opposite plot direction (#5524).
-pub fn turn_page(page: &mut PageSetup, landscape: bool) {
-    if page.landscape == landscape {
-        return;
-    }
+/// The direction before an orientation change. The final direction depends on
+/// the paper picked or sized in the same operation (#5524).
+pub struct PageTurn(i64);
+
+impl PageTurn {
     // Measure both directions from portrait. The size order kept from the file
     // can differ from the one the paper's name gives after a turn.
-    let turns = |p: &PageSetup| {
-        let (w, h, rotation) = cadcraft_render::paper::plot_paper(p);
+    fn direction(page: &PageSetup) -> i64 {
+        let (w, h, rotation) = cadcraft_render::paper::plot_paper(page);
         rotation + i64::from(w > h)
-    };
-    let before = turns(page);
-    page.landscape = landscape;
-    let change = (turns(page) - before).rem_euclid(4);
-    page.margins_mm.rotate_right(change as usize);
+    }
+
+    /// Set the new orientation before a device supplies its margins.
+    pub fn begin(page: &mut PageSetup, landscape: bool) -> Option<Self> {
+        if page.landscape == landscape {
+            return None;
+        }
+        let before = Self(Self::direction(page));
+        page.landscape = landscape;
+        Some(before)
+    }
+
+    /// Turn retained margins once the paper and its size are final.
+    pub fn turn_margins(self, page: &mut PageSetup) {
+        let change = (Self::direction(page) - self.0).rem_euclid(4);
+        page.margins_mm.rotate_right(change as usize);
+    }
+}
+
+/// Turn a page that keeps its paper.
+pub fn turn_page(page: &mut PageSetup, landscape: bool) {
+    if let Some(turn) = PageTurn::begin(page, landscape) {
+        turn.turn_margins(page);
+    }
 }
 
 fn set_paper(page: &mut PageSetup, p: &DevicePaper) {

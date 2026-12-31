@@ -1192,7 +1192,7 @@ fn page_rows(
 /// its papers, orientation and printable areas. The dialog offers only listed devices, so it
 /// never waits for the system printers.
 fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
-    use cadcraft_engine::cmd::plotters::{page_device_listed as page_device, turn_page};
+    use cadcraft_engine::cmd::plotters::{PageTurn, page_device_listed as page_device, turn_page};
     match key {
         "device" => {
             let _ = page_device("plot", &json!({ "device": v }), page);
@@ -1210,10 +1210,11 @@ fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
         "size" => {
             let mm = |k: &str| v.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && (1.0..=cadcraft_doc::MAX_PAPER_MM).contains(v));
             if let (Some(w), Some(h)) = (mm("width"), mm("height")) {
-                if let Some(l) = v.get("landscape").and_then(Value::as_bool) {
-                    turn_page(page, l);
-                }
+                let turn = v.get("landscape").and_then(Value::as_bool).and_then(|l| PageTurn::begin(page, l));
                 cadcraft_engine::cmd::plotters::set_custom_size(page, w, h);
+                if let Some(turn) = turn {
+                    turn.turn_margins(page);
+                }
             }
         }
         "plotStyleTable" => page.plot_style_table = v.as_str().unwrap_or_default().chars().take(260).collect(),
@@ -2367,6 +2368,21 @@ mod plot_dialog_tests {
                 assert_eq!((saved.paper, saved.margins_mm), (original.paper.clone(), expected));
             }
         }
+    }
+
+    #[test]
+    fn the_plot_dialog_turns_media_margins_to_the_typed_size() {
+        let mut s = Session::new();
+        s.execute("pagesetup", &json!({"layout":"Layout1", "width":420, "height":297, "landscape":true, "margins":[1,2,3,4]})).unwrap();
+        let mut st = state("Layout1");
+        st.page = plot_page(s.doc().unwrap(), "Layout1");
+        // Typing 210 in the width box turns the wide sheet into a portrait medium.
+        apply_page_change(&mut st.page, "size", &json!({"width":210, "height":297, "landscape":false}));
+        let margins = [2.0, 3.0, 4.0, 1.0];
+        assert_eq!(plot_params(&st, None)["margins"], json!(margins));
+        let apply = apply_params(s.doc().unwrap(), &st);
+        s.execute("pagesetup", &apply).unwrap();
+        assert_eq!(plot_page(s.doc().unwrap(), "Layout1").margins_mm, margins);
     }
 
     /// A sheet of the user's own size (a road strip) plots on the layout's device by its size and
