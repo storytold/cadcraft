@@ -7,9 +7,10 @@
 //!
 //! This module is the platform-independent part: parsing the manifest, validating relative paths
 //! and SHA-256 Subresource Integrity values, keeping the catalog of served families/faces so font
-//! menus list them straight away, and queueing families to fetch when a text style, MTEXT run,
-//! script fallback or browser language asks for them. The web shell (`apps/cadcraft-web`) fetches
-//! the files and registers them with [`crate::ttf::register_checked`].
+//! menus list them straight away, and queueing faces (by canonical stem) to fetch when a text
+//! style, MTEXT run, script fallback or browser language asks for them. The web shell
+//! (`apps/cadcraft-web`) fetches the requested files and registers them with
+//! [`crate::ttf::register_checked`].
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -331,7 +332,7 @@ struct State {
     families: Vec<String>,
     /// Script fallbacks `(script, family)`: first served family per script wins.
     fallbacks: Vec<(String, String)>,
-    /// Families requested and not yet taken by [`take_requests`].
+    /// Canonical face stems requested and not yet taken by [`take_requests`].
     requested: Vec<String>,
     /// Preferred CJK script order for shared Han ideographs.
     han_order: [&'static str; 4],
@@ -364,20 +365,23 @@ pub fn add_fonts(fonts: &[ServedFont]) {
         let mut s = state();
         let before_entries = s.entries.len();
         let before_fallbacks = s.fallbacks.len();
+        let mut accepted = Vec::new();
         for f in fonts {
             let stem = f.stem();
+            if s.entries.iter().any(|e| e.stem == stem) {
+                continue;
+            }
             if !s.families.contains(&f.family) {
                 s.families.push(f.family.clone());
             }
-            if !s.entries.iter().any(|e| e.stem == stem) {
-                let entry_file = f.entry_file();
-                let norm_family = norm(&f.family);
-                let norm_stem = norm(&stem);
-                let raw_file_stem = f.raw_file_stem();
-                s.entries.push(Entry { family: f.family.clone(), style: f.style.clone(), stem, entry_file, norm_family, norm_stem, raw_file_stem });
-            }
+            let entry_file = f.entry_file();
+            let norm_family = norm(&f.family);
+            let norm_stem = norm(&stem);
+            let raw_file_stem = f.raw_file_stem();
+            s.entries.push(Entry { family: f.family.clone(), style: f.style.clone(), stem, entry_file, norm_family, norm_stem, raw_file_stem });
+            accepted.push(f.clone());
         }
-        for pair in script_fallbacks(fonts) {
+        for pair in script_fallbacks(&accepted) {
             if !s.fallbacks.iter().any(|(script, _)| script == &pair.0) {
                 s.fallbacks.push(pair);
             }
@@ -435,12 +439,35 @@ fn find_entry<'a>(entries: &'a [Entry], k: &str) -> Option<&'a Entry> {
     if want.is_empty() {
         return None;
     }
-    entries.iter().find(|e| e.stem == k || e.norm_stem == want || e.raw_file_stem.as_deref() == Some(k)).or_else(|| {
-        entries
-            .iter()
-            .filter(|e| e.norm_family == want || format!("{}regular", e.norm_family) == want)
-            .min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular"))
-    })
+    entries
+        .iter()
+        .find(|e| e.stem == k)
+        .or_else(|| entries.iter().find(|e| e.norm_stem == want))
+        .or_else(|| entries.iter().filter(|e| e.raw_file_stem.as_deref() == Some(k)).min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular")))
+        .or_else(|| {
+            entries
+                .iter()
+                .filter(|e| e.norm_family == want || format!("{}regular", e.norm_family) == want)
+                .min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular"))
+        })
+}
+
+/// Preferred default face stem for `family` (Regular when present, else first in manifest order).
+fn preferred_stem_for_family(entries: &[Entry], family: &str) -> Option<String> {
+    entries.iter().filter(|e| e.family == family).min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular")).map(|e| e.stem.clone())
+}
+
+/// Whether `stem` is a canonical stem in the served catalog.
+pub(crate) fn has_stem(stem: &str) -> bool {
+    has_any() && state().entries.iter().any(|e| e.stem == stem)
+}
+
+/// The manifest `(family, style)` recorded for canonical `stem`, if `stem` is a served entry.
+pub(crate) fn family_and_style_for_stem(stem: &str) -> Option<(String, String)> {
+    if !has_any() {
+        return None;
+    }
+    state().entries.iter().find(|e| e.stem == stem).map(|e| (e.family.clone(), e.style.clone()))
 }
 
 /// Whether `name` matches any served font by family, `family style`, or file stem.
@@ -461,35 +488,34 @@ pub(crate) fn stem_for_key(k: &str) -> Option<String> {
     find_entry(&state().entries, k).map(|e| e.stem.clone())
 }
 
-/// Queues the served family matching lookup key `k` (`ttf::key(name)`), if any.
+/// Queues the canonical stem of the served face matching lookup key `k` (`ttf::key(name)`), if any.
 pub(crate) fn request_for_key(k: &str) {
     if !has_any() {
         return;
     }
     let mut s = state();
-    let Some(family) = find_entry(&s.entries, k).map(|e| e.family.clone()) else {
+    let Some(stem) = find_entry(&s.entries, k).map(|e| e.stem.clone()) else {
         return;
     };
-    if !s.requested.contains(&family) {
-        s.requested.push(family);
+    if !s.requested.contains(&stem) {
+        s.requested.push(stem);
     }
 }
 
-/// Asks for `family` to be fetched. Unknown families are ignored; repeated requests before
+/// Asks for the served face matching `name` (canonical stem, file name, `family style`, or family
+/// name, preferring Regular) to be fetched. Unknown names are ignored; repeated requests before
 /// [`take_requests`] are deduplicated.
-pub fn request(family: &str) {
+pub fn request(name: &str) {
     if !has_any() {
         return;
     }
-    let mut s = state();
-    if s.families.iter().any(|f| f == family) && !s.requested.iter().any(|f| f == family) {
-        s.requested.push(family.to_string());
-    }
+    let k = crate::ttf::key(name);
+    request_for_key(&k);
 }
 
-/// The served script fallback for `c`: `(family, stems)` with Regular style stems ordered first,
-/// if the host serves a fallback for `c`'s script.
-pub(crate) fn fallback_for_char(c: char) -> Option<(String, Vec<String>)> {
+/// Candidate served canonical stems for `c`'s script fallback family, with Regular style ordered
+/// first, if the host serves a fallback for `c`'s script.
+pub(crate) fn fallback_for_char(c: char) -> Option<Vec<String>> {
     if !has_any() {
         return None;
     }
@@ -498,19 +524,27 @@ pub(crate) fn fallback_for_char(c: char) -> Option<(String, Vec<String>)> {
         return None;
     }
     let family = if is_han(c) {
-        s.han_order.iter().find_map(|script| s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.clone()))?
+        s.han_order.iter().find_map(|script| s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.as_str()))?
     } else {
         let script = script_of(c, &s.han_order)?;
-        s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.clone())?
+        s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.as_str())?
     };
-    let mut stems: Vec<(bool, String)> =
-        s.entries.iter().filter(|e| e.family == family).map(|e| (!e.style.eq_ignore_ascii_case("Regular"), e.stem.clone())).collect();
+    let mut stems: Vec<(bool, usize, String)> = s
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.family == family)
+        .map(|(idx, e)| (!e.style.eq_ignore_ascii_case("Regular"), idx, e.stem.clone()))
+        .collect();
+    if stems.is_empty() {
+        return None;
+    }
     stems.sort();
-    Some((family, stems.into_iter().map(|(_, stem)| stem).collect()))
+    Some(stems.into_iter().map(|(_, _, stem)| stem).collect())
 }
 
-/// Asks up front for the fallback families of the scripts `languages` (the browser's
-/// `navigator.languages` and the interface language) are written in.
+/// Asks up front for the default (Regular) face stem of each fallback family matching the scripts
+/// `languages` (the browser's `navigator.languages` and the interface language) are written in.
 pub fn request_for_languages<'a>(languages: impl IntoIterator<Item = &'a str>) {
     if !has_any() {
         return;
@@ -519,19 +553,20 @@ pub fn request_for_languages<'a>(languages: impl IntoIterator<Item = &'a str>) {
     if s.fallbacks.is_empty() {
         return;
     }
-    let families: Vec<String> = languages
+    let stems: Vec<String> = languages
         .into_iter()
         .filter_map(language_script)
-        .filter_map(|script| s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.clone()))
+        .filter_map(|script| s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.as_str()))
+        .filter_map(|family| preferred_stem_for_family(&s.entries, family))
         .collect();
-    for family in families {
-        if !s.requested.contains(&family) {
-            s.requested.push(family);
+    for stem in stems {
+        if !s.requested.contains(&stem) {
+            s.requested.push(stem);
         }
     }
 }
 
-/// The families requested since the last call (the web shell fetches each family once).
+/// The canonical face stems requested since the last call.
 pub fn take_requests() -> Vec<String> {
     if !has_any() {
         return Vec::new();
@@ -716,5 +751,35 @@ mod tests {
         ] {
             assert_eq!(language_script(tag), want, "{tag}");
         }
+    }
+
+    #[test]
+    fn exact_canonical_stem_beats_earlier_normalized_stem_collision() {
+        let (fonts, skipped) = parse_manifest(
+            "Open-Sans | Regular | fonts/hyphen/Open-Sans-Regular.ttf\n\
+             Open Sans | Regular | fonts/space/OpenSans-Regular.ttf\n",
+        );
+        assert!(skipped.is_empty());
+        let entries: Vec<Entry> = fonts
+            .iter()
+            .map(|f| {
+                let stem = f.stem();
+                Entry {
+                    family: f.family.clone(),
+                    style: f.style.clone(),
+                    entry_file: f.entry_file(),
+                    norm_family: norm(&f.family),
+                    norm_stem: norm(&stem),
+                    raw_file_stem: f.raw_file_stem(),
+                    stem,
+                }
+            })
+            .collect();
+        assert_eq!(entries[0].stem, "open-sans-regular");
+        assert_eq!(entries[1].stem, "opensans-regular");
+        assert_eq!(entries[0].norm_stem, entries[1].norm_stem);
+
+        assert_eq!(find_entry(&entries, "opensans-regular").map(|e| e.stem.as_str()), Some("opensans-regular"));
+        assert_eq!(find_entry(&entries, "open-sans-regular").map(|e| e.stem.as_str()), Some("open-sans-regular"));
     }
 }

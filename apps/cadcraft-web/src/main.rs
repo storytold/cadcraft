@@ -16,7 +16,7 @@ mod api;
 pub mod download;
 #[cfg(target_arch = "wasm32")]
 mod file_providers;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", test))]
 mod fonts;
 #[cfg(target_arch = "wasm32")]
 mod host;
