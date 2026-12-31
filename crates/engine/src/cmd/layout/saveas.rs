@@ -124,6 +124,8 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.state()?.drawing();
     let name = layout_name("layout.saveas", d, &name)?;
     let t = template_of(d, std::slice::from_ref(&name))?;
+    // The template must not be replaced by a save still being written to the same file.
+    s.finish_save();
     let hooks = io().ok_or_else(|| bad("layout.saveas", "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&t, &path).map_err(|e| bad("layout.saveas", e))?;
     let folder = super::super::file::new_folder(&path);
