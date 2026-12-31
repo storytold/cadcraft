@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
+use super::blocks::purge;
 use super::blocks::wblock::relink;
 use super::merge::Renames;
 
@@ -114,9 +115,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     }
     // The groups as they were copied: here their handles may name other objects, or none, as
     // after a cut.
-    if let Some(c) = defs {
-        super::groups::replicate_groups_from(&mut d, &c.groups, &copies);
-    }
+    let left_out = defs.map_or(0, |c| super::groups::replicate_groups_from(&mut d, &c.groups, &copies));
     // The records the clipboard took with the objects ([`copy`]); the system clipboard has none.
     if let Some(c) = &defs {
         super::modify::keep_read_records(&mut d, super::modify::read_records(&c.foreign, &copies));
@@ -133,6 +132,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let notes = renames.case_notes(&d);
     let had = std::mem::replace(s.doc_mut()?, d).groups.len();
     super::groups::tell_added(s, had);
+    s.groups_left_out = s.groups_left_out.saturating_add(left_out);
     notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
     Ok(out)
@@ -154,7 +154,8 @@ fn still_named<'a>(
 }
 
 /// PASTEBLOCK: the clipboard becomes a new block (named `A$C…`, base point = the clipboard's), and
-/// a reference to it is inserted at `at`. Returns the block reference.
+/// a reference to it is inserted at `at`. The name is one no block has and nothing in this drawing
+/// or on the clipboard refers to. Returns the block reference.
 pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let ents = &s.clipboard;
     if ents.is_empty() {
@@ -164,9 +165,13 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let (mut d, renames, in_blocks) = paste_definitions(s, "pasteblock")?;
     let mut links = in_blocks.clone();
     let seed = d.handseed;
+    // A reference to a missing block of this name would start drawing the new one, or make it
+    // hold itself.
+    let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone()).unwrap_or_default();
+    let avoid = crate::cmd::merge::reserved_names(&d, &defs, ents);
     let name = (0..1_000_000u64)
         .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
-        .find(|n| d.block(n).is_none())
+        .find(|n| d.block(n).is_none() && !avoid.contains(n))
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
@@ -206,6 +211,8 @@ pub fn system_text(s: &Session) -> Option<String> {
         None => Default::default(),
     };
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
+    // Its objects are all in model space, whatever tab the source drawing was saved on.
+    d.header.set_i64("TILEMODE", 1);
     // The text travels as UTF-8 whatever version the source drawing has: written in its own (R12
     // or 2000, say), the text of its objects is in the header's code page, and one accented
     // letter ("ÁRVORE") made the bytes invalid UTF-8, so nothing reached the system clipboard
@@ -293,30 +300,26 @@ fn up(n: &str) -> String {
 }
 
 impl Used {
-    /// Note what `e` uses; returns the blocks it references.
-    fn note(&mut self, e: &Entity) -> Vec<String> {
+    /// Note what object `e` of `src` uses; returns the blocks it needs.
+    fn note(&mut self, src: &Drawing, e: &Entity) -> Vec<String> {
         self.layers.insert(up(&e.common.layer));
         self.linetypes.insert(up(&e.common.linetype));
         // An attribute can have a layer of its own.
         self.layers.extend(super::blocks::object_attribs(e).iter().filter_map(|a| a.props.layer.as_deref()).map(up));
         self.linetypes.extend(super::blocks::purge::linetypes_inside(e).iter().map(|n| up(n)));
         self.text_styles.extend(super::props::object_text_styles(e).iter().map(|n| up(n)));
-        let mut blocks = Vec::new();
+        let mut blocks = purge::object_blocks(e);
+        let mut dim_style = |name: &str| {
+            if self.dim_styles.insert(up(name)) {
+                blocks.extend(src.dim_style(name).into_iter().flat_map(purge::style_arrows));
+            }
+        };
         match &e.kind {
-            EntityKind::Insert(i) => blocks.push(i.block.clone()),
-            EntityKind::Dimension(dm) => {
-                self.dim_styles.insert(up(&dm.style));
-                blocks.extend(dm.block.clone());
-            }
-            EntityKind::Leader(l) => {
-                self.dim_styles.insert(up(&l.style));
-            }
-            EntityKind::Tolerance(t) => {
-                self.dim_styles.insert(up(&t.style));
-            }
+            EntityKind::Dimension(dm) => dim_style(&dm.style),
+            EntityKind::Leader(l) => dim_style(&l.style),
+            EntityKind::Tolerance(t) => dim_style(&t.style),
             EntityKind::MLeader(m) => {
                 self.mleader_styles.insert(up(&m.style));
-                blocks.extend(m.block.as_ref().map(|b| b.block.clone()));
             }
             EntityKind::Table(t) => {
                 self.table_styles.insert(up(&t.style));
@@ -331,10 +334,10 @@ impl Used {
 }
 
 /// The definitions `ents` need from `src`: the layers, linetypes, styles and blocks they (and the
-/// blocks they reference, nested ones too) use, and `src`'s header.
+/// blocks they need, nested ones too) use, and `src`'s header.
 fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     let mut used = Used::default();
-    let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(e)).collect();
+    let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(src, e)).collect();
     let mut visited = HashSet::new();
     let mut walked = 0usize;
     while let Some(name) = frontier.pop() {
@@ -349,8 +352,9 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
             if walked > MAX_WALK {
                 break;
             }
-            frontier.extend(used.note(e));
+            frontier.extend(used.note(src, e));
         }
+        frontier.extend(purge::array_blocks(b));
     }
     // Records referenced by other records.
     for l in src.layers.iter().filter(|l| used.layers.contains(&up(&l.name))) {
@@ -438,7 +442,7 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
     let mut copies = Vec::new();
     // `defs` holds every spelling of a name `ents` use ([`defs_for`]): copy only those they need.
     let need = super::blocks::insert_file::needed_blocks(defs, ents.iter());
-    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, None, None, |n| need.contains(n)));
+    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, ents, None, None, |n| need.contains(n)));
     crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     for (from, to) in &renames.exact {
         let Some(b) = defs.blocks.get(from) else { continue };
@@ -459,14 +463,27 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
     (renames, copies.into_iter().collect())
 }
 
+/// `defs`, what the objects `ents` need, for a paste into `d`: without the dimension styles that `d`
+/// has already and keeps, and what only they need, such as their arrowheads.
+fn without_own_arrows(d: &Drawing, defs: &Arc<Drawing>, ents: &[Entity]) -> Arc<Drawing> {
+    let own = |name: &str| d.dim_style(name).is_some();
+    if !defs.dim_styles.iter().any(|st| purge::style_arrows(st).next().is_some() && own(&st.name)) {
+        return defs.clone();
+    }
+    let mut others = (**defs).clone();
+    others.dim_styles.retain(|st| !own(&st.name));
+    Arc::new(Drawing { foreign: others.foreign.clone(), ..defs_for(&others, ents) })
+}
+
 /// Prepare a paste without changing the destination. Its copied blocks can contain room labels
 /// that resolve to a definition already in the destination.
 fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames, BTreeMap<Handle, Handle>)> {
     use super::blocks::roomtag;
     let mut d = s.doc()?.clone();
     let Some(source) = &s.clipboard_source else { return Ok((d, Renames::default(), BTreeMap::new())) };
-    let (renames, links) = merge(&mut d, &source.defs, &s.clipboard);
-    adopt_pictures(&mut d, &s.clipboard, Some(&source.defs));
+    let defs = without_own_arrows(&d, &source.defs, &s.clipboard);
+    let (renames, links) = merge(&mut d, &defs, &s.clipboard);
+    adopt_pictures(&mut d, &s.clipboard, Some(&defs));
     roomtag::check_reused_definitions(&d, &source.defs, cmd, s.clipboard.iter(), &renames)?;
     roomtag::check_transferred_blocks(&d, cmd, renames.exact.values())?;
     if from_active(s) {
@@ -520,27 +537,6 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     super::blocks::roomtag::cut(&mut e);
-    match &mut e.kind {
-        EntityKind::Insert(i) => {
-            if let Some(n) = renames.get(&i.block) {
-                i.block = n.clone();
-            }
-        }
-        EntityKind::Dimension(dm) => {
-            if let Some(n) = dm.block.as_ref().and_then(|b| renames.get(b)) {
-                dm.block = Some(n.clone());
-            }
-            crate::cmd::merge::rename_override_arrows(&mut dm.overrides, renames);
-        }
-        EntityKind::Leader(l) => crate::cmd::merge::rename_override_arrows(&mut l.overrides, renames),
-        EntityKind::MLeader(m) => {
-            if let Some(b) = &mut m.block
-                && let Some(n) = renames.get(&b.block)
-            {
-                b.block = n.clone();
-            }
-        }
-        _ => {}
-    }
+    crate::cmd::merge::rename_object_blocks(&mut e, renames);
     e
 }

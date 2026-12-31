@@ -212,7 +212,11 @@ fn the_new_name_is_not_one_a_style_a_header_or_an_array_waits_for() -> TestResul
 #[test]
 fn the_new_name_is_free_and_noted() -> TestResult {
     let mut d = siblings();
-    assert!(matches!(dwg_notes(&d).as_slice(), [note] if note.contains("\"tag\" as \"tag_2\"")), "{:?}", dwg_notes(&d));
+    assert!(
+        matches!(dwg_notes(&d, Version::R2018).as_slice(), [note] if note.contains("\"tag\" as \"tag_2\"")),
+        "{:?}",
+        dwg_notes(&d, Version::R2018)
+    );
     define(&mut d, "Tag_2", []);
     // The block of a layout has this name.
     d.layouts.push(Layout { block_name: Some("TAG_3".into()), ..Layout::new("Sheet", 7) });
@@ -232,8 +236,8 @@ fn the_new_name_is_free_and_noted() -> TestResult {
     assert_eq!(back.blocks.len(), count, "{:?}", back.blocks.keys());
     assert_eq!(back.block("Tag_2").map(|b| b.entities.len()), Some(0), "the block that had the name keeps it");
     assert!(back.blocks.keys().all(|n| n.len() <= 255));
-    assert_eq!(dwg_notes(&back), Vec::<String>::new());
-    let notes = dwg_notes(&d).concat();
+    assert_eq!(dwg_notes(&back, Version::R2018), Vec::<String>::new());
+    let notes = dwg_notes(&d, Version::R2018).concat();
     let given: Vec<&str> = notes.split(" as \"").skip(1).filter_map(|n| n.split('"').next()).collect();
     assert!(given.len() == 3 && given.iter().all(|n| back.blocks.contains_key(*n)), "the note has the names of the file: {notes}");
     let kept_for = |block: &str| {
@@ -245,12 +249,57 @@ fn the_new_name_is_free_and_noted() -> TestResult {
     Ok(())
 }
 
+/// Both names share the key of what is kept. What came with `tag` alone goes with it under its new
+/// name; with no spelling noted it stays with `TAG`, which keeps the name.
+#[test]
+fn what_came_with_the_second_block_follows_it() -> TestResult {
+    let key = |name: &str| ("BLOCK_RECORD".to_string(), name.to_string());
+    for (came_with, has_it, has_none) in [(Some("tag"), "TAG_2", "TAG"), (Some("TAG"), "TAG", "TAG_2"), (None, "TAG", "TAG_2")] {
+        let mut d = siblings();
+        let foreign = Arc::make_mut(&mut d.foreign);
+        foreign.records.insert(key("TAG"), ForeignExtra { xdata: vec![raw(1001, "ACME"), raw(1000, "note")], ..ForeignExtra::default() });
+        foreign.record_spellings.extend(came_with.map(|name| (key("TAG"), name.to_string())));
+        let back = through_dwg(&d, Version::R2018)?;
+        assert_eq!([drawn(&back, "TAG"), drawn(&back, "tag_2")], ["line", "circle"]);
+        let note = |name: &str| back.foreign.records.get(&key(name)).is_some_and(|x| x.xdata.contains(&raw(1000, "note")));
+        assert_eq!([note(has_it), note(has_none)], [true, false], "{came_with:?}");
+    }
+    Ok(())
+}
+
+/// A DWG takes `ÄA`, `äA` and `äa` for one name, and the last two share the key of what is kept, as
+/// that goes by ASCII case only. Both get a new name, and what came with one of them goes with it;
+/// with no spelling noted it goes with the first of the two.
+#[test]
+fn what_came_with_one_of_two_renamed_blocks_follows_it() -> TestResult {
+    let key = |name: &str| ("BLOCK_RECORD".to_string(), name.to_ascii_uppercase());
+    let (first, second) = ("\u{e4}A_2", "\u{e4}a_3");
+    for (came_with, has_it, has_none) in [(Some("\u{e4}a"), second, first), (Some("\u{e4}A"), first, second), (None, first, second)] {
+        let mut d = Drawing::new_metric();
+        define(&mut d, "\u{c4}A", []);
+        define(&mut d, "\u{e4}A", [line()]);
+        define(&mut d, "\u{e4}a", [circle()]);
+        let foreign = Arc::make_mut(&mut d.foreign);
+        foreign.records.insert(key("\u{e4}a"), ForeignExtra { xdata: vec![raw(1001, "ACME"), raw(1000, "note")], ..ForeignExtra::default() });
+        foreign.record_spellings.extend(came_with.map(|name| (key(name), name.to_string())));
+        let back = through_dwg(&d, Version::R2018)?;
+        assert_eq!([drawn(&back, first), drawn(&back, second)], ["line", "circle"]);
+        let note = |name: &str| back.foreign.records.get(&key(name)).is_some_and(|x| x.xdata.contains(&raw(1000, "note")));
+        assert_eq!([note(has_it), note(has_none)], [true, false], "{came_with:?}");
+    }
+    Ok(())
+}
+
 /// The layers of an xref have its name before theirs, so the other block gets the new name.
 #[test]
 fn an_xref_keeps_its_name() {
     let mut d = siblings();
     d.blocks.get_mut("tag").map(Arc::make_mut).expect("tag").xref_path = Some("tag.dwg".into());
-    assert!(matches!(dwg_notes(&d).as_slice(), [note] if note.contains("\"TAG\" as \"TAG_2\"")), "{:?}", dwg_notes(&d));
+    assert!(
+        matches!(dwg_notes(&d, Version::R2018).as_slice(), [note] if note.contains("\"TAG\" as \"TAG_2\"")),
+        "{:?}",
+        dwg_notes(&d, Version::R2018)
+    );
 }
 
 fn viewport(frozen_layers: Vec<String>) -> Viewport {
