@@ -479,6 +479,24 @@ fn arrow_through_layer_names(
     label.scroll_to_me(None);
 }
 
+/// Close a layer-combo popover on the first Escape when the drawing or the raw egui combo opener
+/// kept focus (`Initial::Keep`): both leave Escape in egui's input so Craft's popup dismissal never
+/// sees it (and egui clears focus in `begin_pass` without a focus-lock filter), while leaving
+/// Escape unconsumed lets the drawing cancel its command or selection too.
+fn close_layer_popover_on_egui_escape(ui: &egui::Ui, opener_id: egui::Id, popover_id: egui::Id) {
+    let ctx = ui.ctx();
+    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ctx);
+    let drawing = crate::framework::drawing_id();
+    let held_focus = |id| ctx.memory(|m| m.has_focus(id) || (m.focused().is_none() && m.had_focus_last_frame(id)));
+    if real
+        && (held_focus(drawing) || held_focus(opener_id))
+        && craft::ui::runtime::overlay::top(ctx) == Some(popover_id)
+        && crate::framework::escape_pressed(ctx)
+    {
+        craft::ui::runtime::overlay::request_close(ctx, popover_id, craft::ui::runtime::overlay::CloseReason::Escape);
+    }
+}
+
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
 const LAYER_MENU_HEIGHT: f32 = 300.0;
 
@@ -571,8 +589,10 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
         }
         let combo_focused = resp.has_focus();
+        let popover_id = ui.scope_id().with("layers_current_popover");
+        close_layer_popover_on_egui_escape(ui, resp.id, popover_id);
         Popover::new(crate::tl!("Current layer"), Bind::kept())
-            .id_salt("layers_current_popover")
+            .id(popover_id)
             .initial_focus(Initial::Keep)
             .overlay(|o| o.opened_by(&resp, Trigger::Click).min_width(MinWidth::Points(w)).dismiss(Dismiss::new().opener_escape(OpenerEscape::Close)))
             .show(ui, |ui, _| {
@@ -630,8 +650,10 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
         icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+        let popover_id = ui.scope_id().with("layer_states_popover");
+        close_layer_popover_on_egui_escape(ui, resp.id, popover_id);
         Popover::new(crate::tl!("Layer States"), Bind::kept())
-            .id_salt("layer_states_popover")
+            .id(popover_id)
             .initial_focus(Initial::Keep)
             .overlay(|o| o.opened_by(&resp, Trigger::Click).min_width(MinWidth::Points(w)).dismiss(Dismiss::new().opener_escape(OpenerEscape::Close)))
             .show(ui, |ui, cx| {
@@ -1904,14 +1926,14 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
     prop_row(ui, "Transparency", |ui| {
         // A click in the percentage field must keep the popover open for typing.
         let opener = Button::new(crate::i18n::t(&tr).to_owned()).size(craft::theme::ControlSize::Sm).show(ui).response;
-        Popover::new(crate::tl!("Transparency"), Bind::kept())
+        let popover = Popover::new(crate::tl!("Transparency"), Bind::kept())
             .id_salt(("transparency", ids))
             .overlay(|overlay| overlay.opened_by(&opener, craft::ui::contract::Trigger::Click))
-            .show(ui, |ui, _| {
+            .show(ui, |ui, cx| {
                 for v in ["ByLayer", "ByBlock"] {
                     if Button::new(crate::i18n::t(v).to_string()).show(ui).clicked() {
                         set = Some(json!({ "handles": ids, "transparency": v }));
-                        craft::ui::runtime::overlay::close_popups(ui.ctx());
+                        cx.request_close();
                     }
                 }
                 crate::dialogs::rule(ui);
@@ -1938,6 +1960,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
                     set = Some(json!({ "handles": ids, "transparency": value as u8 }));
                 }
             });
+        crate::framework::return_drawing_focus_after_pointer_popover(ui, &opener, popover.output.closed);
     });
     let real = |v: f64| format!("{v:.4}");
     let realx = |v: f64| exact(real(v), v);

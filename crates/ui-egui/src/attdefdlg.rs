@@ -164,6 +164,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     if TextField::new(crate::tl!("Tag"), Bind::bound(&mut st.tag))
                         .width_chars(30)
                         .limit(None)
+                        .keeps_on_escape()
                         .show(ui)
                         .response
                         .labelled_by(label.id)
@@ -177,13 +178,20 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         .width_chars(30)
                         .limit(None)
                         .enabled(!st.constant)
+                        .keeps_on_escape()
                         .show(ui)
                         .response
                         .labelled_by(label.id);
 
                     let caption = (if st.constant { crate::tl!("Value") } else { crate::tl!("Default") }).to_string();
                     let label = Text::new(caption.clone()).show(ui);
-                    TextField::new(caption.clone(), Bind::bound(&mut st.default)).width_chars(30).limit(None).show(ui).response.labelled_by(label.id);
+                    TextField::new(caption.clone(), Bind::bound(&mut st.default))
+                        .width_chars(30)
+                        .limit(None)
+                        .keeps_on_escape()
+                        .show(ui)
+                        .response
+                        .labelled_by(label.id);
                 });
             });
         });
@@ -197,10 +205,22 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.add_enabled_ui(!st.on_screen, |ui| {
                         Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("attdef-point").show(ui, |ui, _| {
                             let label = Text::new("X:").show(ui);
-                            TextField::new("X:", Bind::bound(&mut st.x)).width_chars(10).limit(None).show(ui).response.labelled_by(label.id);
+                            TextField::new("X:", Bind::bound(&mut st.x))
+                                .width_chars(10)
+                                .limit(None)
+                                .keeps_on_escape()
+                                .show(ui)
+                                .response
+                                .labelled_by(label.id);
 
                             let label = Text::new("Y:").show(ui);
-                            TextField::new("Y:", Bind::bound(&mut st.y)).width_chars(10).limit(None).show(ui).response.labelled_by(label.id);
+                            TextField::new("Y:", Bind::bound(&mut st.y))
+                                .width_chars(10)
+                                .limit(None)
+                                .keeps_on_escape()
+                                .show(ui)
+                                .response
+                                .labelled_by(label.id);
                         });
                     });
                 });
@@ -243,6 +263,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                                 TextField::new(crate::tl!("Height"), Bind::bound(&mut st.height))
                                     .width_chars(10)
                                     .limit(None)
+                                    .keeps_on_escape()
                                     .show(ui)
                                     .response
                                     .labelled_by(label.id);
@@ -253,6 +274,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         TextField::new(crate::tl!("Rotation"), Bind::bound(&mut st.rotation))
                             .width_chars(10)
                             .limit(None)
+                            .keeps_on_escape()
                             .show(ui)
                             .response
                             .labelled_by(label.id);

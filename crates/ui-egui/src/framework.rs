@@ -289,7 +289,7 @@ pub(crate) fn select<'a, T: craft::behavior::Value + 'static>(
 }
 
 fn cad_root() -> RootEnv {
-    let mut root = RootEnv::new().density(craft::theme::Size::Compact);
+    let mut root = RootEnv::new().density(craft::theme::Size::Compact).pointer_scoped_field_wheel(true);
     root.sizes = cad_sizes();
     // The ruled header leaves room below the close action. Match that gap to
     // the space inside the top border so the button sits midway to the divider.
@@ -521,6 +521,49 @@ pub(crate) fn release_focus_if_focused(ctx: &egui::Context, id: egui::Id) {
     if craft::ui::runtime::focus::is_focused(ctx, id) {
         return_focus_to_drawing(ctx);
     }
+}
+
+/// Per-opener state for [`return_drawing_focus_after_pointer_popover`].
+#[derive(Clone, Copy, Default)]
+struct PointerPopoverState {
+    was_open: bool,
+    by_pointer: bool,
+    last_frame: u64,
+}
+
+/// Tracks a `Bind::kept()` popover anchored to `opener` and returns keyboard focus to the drawing
+/// when a pointer-opened popover closes (pick, Escape, or outside click on non-modal chrome),
+/// while leaving keyboard-opened popovers with their normal focus restoration onto `opener`.
+pub(crate) fn return_drawing_focus_after_pointer_popover(ui: &egui::Ui, opener: &egui::Response, closed: Option<overlay::CloseReason>) {
+    let ctx = ui.ctx();
+    if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ctx) {
+        return;
+    }
+    let state_id = egui::Id::unique(("cc_pointer_popover", opener.id));
+    let frame = ctx.cumulative_frame_nr();
+    let mut state = ui.data(|d| d.get_temp::<PointerPopoverState>(state_id)).unwrap_or_default();
+    if state.was_open && state.last_frame.saturating_add(1) < frame {
+        state.was_open = false;
+    }
+    let open = craft::ui::contract::overlay::opened_from(ctx, opener.id);
+    if !state.was_open && open {
+        state.by_pointer = !opener.flags.contains(egui::response::Flags::FAKE_PRIMARY_CLICKED)
+            && (ui.input(|i| i.pointer.primary_pressed()) || opener.is_pointer_button_down_on() || opener.interact_pointer_pos().is_some());
+        note_popup_opened_in_frame(ctx, frame);
+    }
+    if (state.was_open && !open) || closed.is_some() {
+        if state.by_pointer
+            && !matches!(closed, Some(overlay::CloseReason::FocusLeft(_)))
+            && !overlay::any_open(ctx, OpenFilter::Modal)
+            && !popup_opened_in_frame(ctx, frame)
+        {
+            return_focus_to_drawing(ctx);
+        }
+        state.by_pointer = false;
+    }
+    state.was_open = open;
+    state.last_frame = frame;
+    ui.data_mut(|d| d.insert_temp(state_id, state));
 }
 
 /// Per-control state for [`show_palette_select`].

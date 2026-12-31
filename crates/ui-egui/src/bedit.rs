@@ -185,6 +185,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             let edit = TextField::new(crate::tl!("Block to create or edit"), Bind::bound(&mut app.bedit.name))
                 .limit(None)
                 .width_chars(54)
+                .keeps_on_escape()
                 .submits()
                 .show(ui);
             edit.response.labelled_by(name_label.id);

@@ -72,7 +72,7 @@ pub fn color_button_resolved(ui: &mut egui::Ui, id: egui::Id, current: Color, re
     swatch_rgb(p, Rect::from_min_size(pos2(rect.left() + 3.0, rect.center().y - 6.0), vec2(12.0, 12.0)), resolved);
     p.text(pos2(rect.left() + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, crate::i18n::t(label), crate::theme::body(), t.text);
     let mut out = None;
-    Popover::new(crate::tl!("Select Color"), Bind::kept())
+    let popover = Popover::new(crate::tl!("Select Color"), Bind::kept())
         .id(id.with("popover"))
         .overlay(|o| o.opened_by(&resp, Trigger::Click).min_width(MinWidth::Points(300.0)))
         .show(ui, |ui, cx| {
@@ -81,6 +81,7 @@ pub fn color_button_resolved(ui: &mut egui::Ui, id: egui::Id, current: Color, re
                 cx.request_close();
             }
         });
+    crate::framework::return_drawing_focus_after_pointer_popover(ui, &resp, popover.output.closed);
     out
 }
 

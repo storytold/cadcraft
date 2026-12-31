@@ -656,10 +656,280 @@ fn plot_style_narrow_column_header_elides_and_keeps_help_visible() {
         painted.iter().any(|(text, rect, _)| text.contains('…') && lt_after.intersects(*rect)),
         "narrowed Linetype header elides with ellipsis: {painted:?}"
     );
+    // Allow 1 pt for sub-pixel glyph bounding-rect overhang across platform fonts.
     assert!(
-        painted
-            .iter()
-            .any(|(text, rect, clip)| text == "?" && rect.left() >= lt_after.right() && rect.right() <= lw_after.left() && clip.contains_rect(*rect)),
+        painted.iter().any(|(text, rect, clip)| text == "?"
+            && rect.left() >= lt_after.right()
+            && rect.right() <= lw_after.left()
+            && clip.expand(1.0).contains_rect(*rect)),
         "Linetype '?' help remains visible inside the narrowed column: lt={lt_after:?}, lw={lw_after:?}, painted={painted:?}"
     );
+}
+
+#[test]
+fn layer_popovers_close_and_deselect_on_first_escape_when_object_selected() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+    app.run("layer.set", json!({ "name": "Walls", "color": 1 })).unwrap();
+    app.run("layerstate.save", json!({ "name": "RedWalls" })).unwrap();
+    app.run("layer.set", json!({ "name": "Walls", "color": 3 })).unwrap();
+    let mut h = harness(app);
+    steps(&mut h, 6);
+    h.state_mut().session.execute("view.set", &json!({ "center": [5, 0], "height": 20 })).unwrap();
+    h.state_mut().canvas.zoom_pending = false;
+    steps(&mut h, 3);
+
+    let select_line = |h: &mut Harness<'_, CadApp>| {
+        let pos = h.state().canvas.xf.expect("canvas transform").to_screen(cadcraft_engine::geom::Vec2::new(5.0, 0.0));
+        click_at(h, pos, PointerButton::Primary);
+        assert_eq!(h.state().session.selection().len(), 1, "clicking line selects it and focuses the drawing");
+    };
+    let visible_button =
+        |h: &Harness<'_, CadApp>, label: &str| h.query_by_role_and_label(Role::Button, label).is_some_and(|n| !n.accesskit_node().is_hidden());
+
+    // 1. Current Layer popover.
+    select_line(&mut h);
+    let cur_layer = h.get_by_role_and_label(Role::ComboBox, "0").rect().center();
+    click_at(&mut h, cur_layer, PointerButton::Primary);
+    assert!(visible_button(&h, "Walls"), "Current Layer popover opened");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(!visible_button(&h, "Walls"), "first Escape closes Current Layer popover");
+    assert!(h.state().session.selection().is_empty(), "first Escape also deselects the object");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after closing Current Layer popover reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 2. Layer States popover.
+    select_line(&mut h);
+    let layer_states = h.get_by_role_and_label(Role::ComboBox, "Unsaved Layer State").rect().center();
+    click_at(&mut h, layer_states, PointerButton::Primary);
+    assert!(visible_button(&h, "RedWalls"), "Layer States popover opened");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(!visible_button(&h, "RedWalls"), "first Escape closes Layer States popover");
+    assert!(h.state().session.selection().is_empty(), "first Escape also deselects the object");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after closing Layer States popover reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 3. Keyboard-opened Current Layer popover still closes on Escape from opener and from a focused row.
+    h.get_by_role_and_label(Role::ComboBox, "0").focus();
+    steps(&mut h, 2);
+    tap(&mut h, Key::Enter);
+    assert!(visible_button(&h, "Walls"), "Enter opens focused Current Layer popover");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(!visible_button(&h, "Walls"), "Escape from opener closes Current Layer popover");
+
+    h.get_by_role_and_label(Role::ComboBox, "0").focus();
+    steps(&mut h, 2);
+    tap(&mut h, Key::Enter);
+    assert!(visible_button(&h, "Walls"), "Enter reopens Current Layer popover");
+    tap(&mut h, Key::ArrowDown);
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(!visible_button(&h, "Walls"), "Escape from focused row closes Current Layer popover");
+}
+
+#[test]
+fn command_and_middle_snap_menus_leave_typing_with_command_line() {
+    let menu_visible =
+        |h: &Harness<'_, CadApp>, label: &str| h.query_by_role_and_label(Role::MenuItem, label).is_some_and(|n| !n.accesskit_node().is_hidden());
+
+    // 1. In-command right-click menu: typing C + Enter closes the LINE triangle instead of activating Cancel.
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.options.time_sensitive_right_click = false;
+    let mut h = harness(app);
+    steps(&mut h, 6);
+    h.state_mut().cmdline("LINE 0,0 10,0 10,10");
+    steps(&mut h, 3);
+    assert_eq!(h.state().session.doc().unwrap().model.len(), 2, "LINE drew two segments");
+    let canvas_pt = h.state().canvas.rect.expect("canvas rect").center();
+    click_at(&mut h, canvas_pt, PointerButton::Secondary);
+    assert!(menu_visible(&h, "Cancel"), "in-command shortcut menu opened");
+    type_into_cmdline(&mut h, "C");
+    tap(&mut h, Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!(h.state().session.doc().unwrap().model.len(), 3, "C + Enter closed the triangle instead of activating Cancel");
+    assert!(!h.state().session.prompting(), "LINE finished after closing");
+
+    // Escape closes the open in-command menu on the first press and cancels LINE.
+    h.state_mut().cmdline("LINE 0,0 10,0");
+    steps(&mut h, 3);
+    click_at(&mut h, canvas_pt, PointerButton::Secondary);
+    assert!(menu_visible(&h, "Cancel"), "in-command shortcut menu reopened");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(!menu_visible(&h, "Cancel"), "first Escape closes in-command shortcut menu");
+    assert!(!h.state().session.prompting(), "first Escape also cancels LINE");
+
+    // 2. Middle-button Object Snap menu (MBUTTONPAN 0): typing C + Enter closes the LINE triangle.
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.options.time_sensitive_right_click = false;
+    let mut h = harness(app);
+    steps(&mut h, 6);
+    h.state_mut().cmdline("MBUTTONPAN 0");
+    h.state_mut().cmdline("LINE 0,0 10,0 10,10");
+    steps(&mut h, 3);
+    let canvas_pt = h.state().canvas.rect.expect("canvas rect").center();
+    click_at(&mut h, canvas_pt, PointerButton::Middle);
+    assert!(menu_visible(&h, "Endpoint"), "middle-button Object Snap menu opened");
+    type_into_cmdline(&mut h, "C");
+    tap(&mut h, Key::Enter);
+    steps(&mut h, 3);
+    assert_eq!(h.state().session.doc().unwrap().model.len(), 3, "C + Enter with middle snap menu open closed the triangle");
+    assert!(!h.state().session.prompting(), "LINE finished after closing");
+
+    // Escape closes the open middle-button Object Snap menu on the first press and cancels LINE.
+    h.state_mut().cmdline("LINE 0,0 10,0");
+    steps(&mut h, 3);
+    click_at(&mut h, canvas_pt, PointerButton::Middle);
+    assert!(menu_visible(&h, "Endpoint"), "middle-button Object Snap menu reopened");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(!menu_visible(&h, "Endpoint"), "first Escape closes middle-button Object Snap menu");
+    assert!(!h.state().session.prompting(), "first Escape also cancels LINE");
+}
+
+#[test]
+fn wheel_outside_focused_number_field_does_not_step_value() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("stylesmanager", json!({ "action": "new", "name": "wheel.ctb", "where": "drawing" })).unwrap();
+    app.ui.dialog = Some("stylesmanager".into());
+    let mut h = harness(app);
+    steps(&mut h, 6);
+
+    let screening_rect = h.get_by_role_and_label(Role::SpinButton, "Screening Color_1").rect();
+    click_at(&mut h, screening_rect.center(), PointerButton::Primary);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Screening Color_1").is_focused(), "Screening Color_1 focused");
+
+    // Move pointer several rows below the focused field and turn the wheel 3 notches.
+    let below = egui::pos2(screening_rect.center().x, screening_rect.bottom() + 120.0);
+    h.event(Event::PointerMoved(below));
+    steps(&mut h, 2);
+    for _ in 0..3 {
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        steps(&mut h, 2);
+    }
+
+    let table = h.state().session.doc().unwrap().plot_style_tables.iter().find(|t| t.name == "wheel.ctb").expect("wheel.ctb table");
+    let color1 = table.styles.iter().find(|s| s.name == "Color_1").expect("Color_1 style");
+    assert_eq!(color1.screening, 100, "wheel scrolled outside focused Screening field must not change its value");
+}
+
+#[test]
+fn edit_text_escape_keeps_typed_text_for_ok() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.start_tab = false;
+    let r = app.run("text", json!({ "at": [0, 0], "text": "A", "height": 1 })).unwrap();
+    let hex = r["handle"].as_str().expect("text handle").to_string();
+    let handle = cadcraft_engine::doc::Handle::parse_hex(&hex).unwrap();
+    app.ui.dialog = Some(format!("textedit:{hex}"));
+    let mut h = harness(app);
+    steps(&mut h, 6);
+
+    let field_pos = h.get_by_role_and_label(Role::TextInput, "Text").rect().center();
+    click_at(&mut h, field_pos, PointerButton::Primary);
+    tap_with(&mut h, Key::A, Modifiers::COMMAND);
+    h.event(Event::Text("B".into()));
+    steps(&mut h, 2);
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 3);
+    assert!(h.state().ui.dialog.is_some(), "Edit Text dialog stays open after Escape");
+
+    let ok_pos = h.get_by_role_and_label(Role::Button, "OK").rect().center();
+    click_at(&mut h, ok_pos, PointerButton::Primary);
+    assert!(h.state().ui.dialog.is_none(), "OK closes Edit Text dialog");
+    let value = match &h.state().session.doc().unwrap().entity(handle).unwrap().kind {
+        cadcraft_engine::doc::EntityKind::Text(t) => t.value.clone(),
+        other => panic!("expected Text, got {other:?}"),
+    };
+    assert_eq!(value, "B", "OK writes text kept after Escape");
+}
+
+#[test]
+fn properties_color_transparency_and_hatch_pattern_return_focus_to_drawing() {
+    // 1. Properties Color (color_button_resolved) and Properties Transparency.
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    let line = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let line_hex = line["handles"][0].as_str().unwrap().to_string();
+    let line_handle = cadcraft_engine::doc::Handle::parse_hex(&line_hex).unwrap();
+    app.run("select", json!({ "handles": [line_hex] })).unwrap();
+    let mut h = harness(app);
+    steps(&mut h, 6);
+
+    // Click the Properties Color swatch button (right of the "Color" label).
+    let color_label = h.get_by_role_and_label(Role::Label, "Color").rect();
+    click_at(&mut h, egui::pos2(color_label.right() + 40.0, color_label.center().y), PointerButton::Primary);
+    let r010 = h.get_by_role_and_label(Role::Button, "Index color: 010").rect();
+    click_at(&mut h, r010.center(), PointerButton::Primary);
+    assert_eq!(
+        h.state().session.doc().unwrap().entity(line_handle).unwrap().common.color,
+        cadcraft_color::Color::Index(10),
+        "Color popover picked ACI 10"
+    );
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Properties Color pick reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // Re-select the line (Escape above cleared selection), then click Properties Transparency ("ByLayer") and pick "ByBlock".
+    h.state_mut().run("select", json!({ "handles": [line_handle.hex()] })).unwrap();
+    steps(&mut h, 4);
+    let tr_label = h.get_by_role_and_label(Role::Label, "Transparency").rect();
+    let tr_btn = h
+        .get_all(by().role(Role::Button).label("ByLayer"))
+        .find(|n| !n.accesskit_node().is_hidden() && (n.rect().center().y - tr_label.center().y).abs() < 12.0)
+        .expect("Transparency ByLayer button")
+        .rect()
+        .center();
+    click_at(&mut h, tr_btn, PointerButton::Primary);
+    let by_block = h.get_by_role_and_label(Role::Button, "ByBlock").rect().center();
+    click_at(&mut h, by_block, PointerButton::Primary);
+    assert_eq!(
+        h.state().session.doc().unwrap().entity(line_handle).unwrap().common.transparency,
+        cadcraft_engine::doc::Transparency::ByBlock,
+        "Transparency popover picked ByBlock"
+    );
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Properties Transparency pick reaches command line");
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+
+    // 2. Properties Hatch Pattern (patterns::picker).
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.run("rectang", json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+    let hatch = app.run("hatch", json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap();
+    let hatch_hex = hatch["handle"].as_str().unwrap().to_string();
+    let hatch_handle = cadcraft_engine::doc::Handle::parse_hex(&hatch_hex).unwrap();
+    app.run("select", json!({ "handles": [hatch_hex] })).unwrap();
+    let mut h = harness(app);
+    steps(&mut h, 6);
+
+    let pattern_btn = h.get_by_role_and_label(Role::Button, "ANSI31").rect().center();
+    click_at(&mut h, pattern_btn, PointerButton::Primary);
+    let solid = h.get_by_role_and_label(Role::Button, "SOLID").rect().center();
+    click_at(&mut h, solid, PointerButton::Primary);
+    let picked_pattern = match &h.state().session.doc().unwrap().entity(hatch_handle).unwrap().kind {
+        cadcraft_engine::doc::EntityKind::Hatch(hh) => hh.pattern.clone(),
+        other => panic!("expected Hatch, got {other:?}"),
+    };
+    assert_eq!(picked_pattern, "SOLID", "Pattern popover picked SOLID");
+    type_into_cmdline(&mut h, "L");
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Hatch Pattern pick reaches command line");
 }

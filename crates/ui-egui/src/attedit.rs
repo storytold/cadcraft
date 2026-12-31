@@ -234,7 +234,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             .id_salt(("attedit", st.doc, st.handle, i))
                             .enabled(r.editable)
                             .width_chars(25)
-                            .limit(None);
+                            .limit(None)
+                            .keeps_on_escape();
                         if r.multiline || r.value.contains(['\n', '\r']) {
                             edit = edit.lines(2);
                         }

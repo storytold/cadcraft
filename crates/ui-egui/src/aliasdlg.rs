@@ -408,6 +408,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         .width_chars(34)
                         .size(craft::theme::ControlSize::Sm)
                         .limit(None)
+                        .keeps_on_escape()
                         .show(ui)
                         .response
                         .labelled_by(alias_label.id);
@@ -417,6 +418,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         .width_chars(34)
                         .size(craft::theme::ControlSize::Sm)
                         .limit(None)
+                        .keeps_on_escape()
                         .show(ui)
                         .response
                         .labelled_by(command_label.id);

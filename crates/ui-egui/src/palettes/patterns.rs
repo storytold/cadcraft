@@ -173,16 +173,17 @@ pub fn picker(ui: &mut egui::Ui, current: &str, d: &cadcraft_doc::Drawing) -> Op
     use craft::ui::contract::ShowContainer as _;
     let opener = craft::ui::buttons::Button::new(current.to_owned()).size(craft::theme::ControlSize::Sm).show(ui).response;
     let mut picked = None;
-    craft::ui::popover::Popover::new(crate::tl!("Pattern"), Bind::kept())
+    let popover = craft::ui::popover::Popover::new(crate::tl!("Pattern"), Bind::kept())
         .id_salt("properties_pattern")
         .overlay(|overlay| overlay.opened_by(&opener, craft::ui::contract::Trigger::Click))
-        .show(ui, |ui, _| {
+        .show(ui, |ui, cx| {
             ui.set_width(MENU_COLUMNS * (CELL + GAP));
             picked = egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| grid(ui, current, "", &pattern_choices_in(d))).inner;
             if picked.is_some() {
-                craft::ui::runtime::overlay::close_popups(ui.ctx());
+                cx.request_close();
             }
         });
+    crate::framework::return_drawing_focus_after_pointer_popover(ui, &opener, popover.output.closed);
     picked
 }
 

@@ -480,30 +480,61 @@ pub fn middle_snap_menu(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Respon
     use craft::ui::contract::overlay::Anchor;
     use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
     use craft::ui::menu::Menu;
+    use craft::ui::runtime::overlay;
 
+    let ctx = ui.ctx().clone();
+    let frame = ctx.cumulative_frame_nr();
+    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx);
     let state_id = egui::Id::unique("cc_middle_snap_menu_state");
     let (mut shown, mut epoch) = ui.data(|d| d.get_temp::<(bool, u64)>(state_id)).unwrap_or((false, 0));
-    if open {
+    if real && open {
         shown = true;
         epoch = epoch.wrapping_add(1);
+        crate::framework::note_popup_opened_in_frame(&ctx, frame);
     }
     if !shown {
-        ui.data_mut(|d| d.insert_temp(state_id, (false, epoch)));
+        if real {
+            ui.data_mut(|d| d.insert_temp(state_id, (false, epoch)));
+        }
         return;
     }
+    let menu_id = egui::Id::unique(("cc_middle_snap_menu", epoch));
+    let opener_held_focus = resp.has_focus() || ctx.memory(|m| m.focused().is_none() && m.had_focus_last_frame(resp.id));
+    if real
+        && opener_held_focus
+        && overlay::top(&ctx) == Some(menu_id)
+        && (crate::framework::escape_pressed(&ctx) || !craft::ui::runtime::keys::escape_places(&ctx).is_empty())
+    {
+        overlay::request_close(&ctx, menu_id, overlay::CloseReason::Escape);
+    }
     let mut clicked = None;
-    let out = Menu::new(crate::tl!("Object Snap"))
-        .id(egui::Id::unique(("cc_middle_snap_menu", epoch)))
-        .opened_by(resp, Trigger::Manual)
-        .anchor(Anchor::Pointer)
-        .open(Bind::bound(&mut shown))
-        .show(ui, |ui, _| {
-            menu_rows_ui(ui, &snap_entries(app), &mut clicked);
-        });
+    let out =
+        Menu::new(crate::tl!("Object Snap")).id(menu_id).opened_by(resp, Trigger::Manual).anchor(Anchor::Pointer).open(Bind::bound(&mut shown)).show(
+            ui,
+            |ui, _| {
+                menu_rows_ui(ui, &snap_entries(app), &mut clicked);
+            },
+        );
     if clicked.is_some() || out.output.closed.is_some() {
         shown = false;
     }
-    ui.data_mut(|d| d.insert_temp(state_id, (shown, epoch)));
+    if real {
+        // Opening by pointer leaves Enter, Space and typing with the command line, matching `show`.
+        if open && shown {
+            crate::framework::return_focus_to_drawing(&ctx);
+        } else if !shown
+            && !matches!(out.output.closed, Some(overlay::CloseReason::FocusLeft(_)))
+            && !overlay::any_open(&ctx, overlay::OpenFilter::Modal)
+            && !crate::framework::popup_opened_in_frame(&ctx, frame)
+        {
+            let own_family = overlay::family(&ctx, menu_id);
+            let other_popup_open = overlay::open_popups(&ctx).iter().any(|(id, _, _)| *id != menu_id && !own_family.contains(id));
+            if !other_popup_open {
+                crate::framework::return_focus_to_drawing(&ctx);
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(state_id, (shown, epoch)));
+    }
     if let Some(id) = clicked {
         choose_snap(app, &id);
     }
@@ -569,17 +600,32 @@ pub fn in_command(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response, in
         return timed && quick && inside && right_clicked && !app.canvas.snap_menu && app.canvas.grip_menu.is_none() && something;
     }
     let (mut shown, mut epoch) = ui.data(|d| d.get_temp::<(bool, u64)>(state_id)).unwrap_or((false, 0));
-    if open {
+    let frame = ctx.cumulative_frame_nr();
+    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx);
+    if real && open {
         shown = true;
         epoch = epoch.wrapping_add(1);
+        crate::framework::note_popup_opened_in_frame(&ctx, frame);
     }
     if !shown {
-        ui.data_mut(|d| d.insert_temp(state_id, (false, epoch)));
+        if real {
+            ui.data_mut(|d| d.insert_temp(state_id, (false, epoch)));
+        }
         return enter;
+    }
+    use craft::ui::runtime::overlay;
+    let menu_id = egui::Id::unique(("cc_command_menu", epoch));
+    let opener_held_focus = resp.has_focus() || ctx.memory(|m| m.focused().is_none() && m.had_focus_last_frame(resp.id));
+    if real
+        && opener_held_focus
+        && overlay::top(&ctx) == Some(menu_id)
+        && (crate::framework::escape_pressed(&ctx) || !craft::ui::runtime::keys::escape_places(&ctx).is_empty())
+    {
+        overlay::request_close(&ctx, menu_id, overlay::CloseReason::Escape);
     }
     let mut clicked = None;
     let out = Menu::new(crate::tl!("Shortcut menu"))
-        .id(egui::Id::unique(("cc_command_menu", epoch)))
+        .id(menu_id)
         .opened_by(resp, Trigger::Manual)
         .anchor(Anchor::Pointer)
         .open(Bind::bound(&mut shown))
@@ -591,7 +637,23 @@ pub fn in_command(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response, in
     if clicked.is_some() || out.output.closed.is_some() {
         shown = false;
     }
-    ui.data_mut(|d| d.insert_temp(state_id, (shown, epoch)));
+    if real {
+        // Opening by pointer leaves Enter, Space and typing with the command line, matching `show`.
+        if open && shown {
+            crate::framework::return_focus_to_drawing(&ctx);
+        } else if !shown
+            && !matches!(out.output.closed, Some(overlay::CloseReason::FocusLeft(_)))
+            && !overlay::any_open(&ctx, overlay::OpenFilter::Modal)
+            && !crate::framework::popup_opened_in_frame(&ctx, frame)
+        {
+            let own_family = overlay::family(&ctx, menu_id);
+            let other_popup_open = overlay::open_popups(&ctx).iter().any(|(id, _, _)| *id != menu_id && !own_family.contains(id));
+            if !other_popup_open {
+                crate::framework::return_focus_to_drawing(&ctx);
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(state_id, (shown, epoch)));
+    }
     if let Some(id) = clicked {
         choose(app, &id);
     }

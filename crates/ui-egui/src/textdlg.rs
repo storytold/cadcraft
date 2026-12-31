@@ -104,6 +104,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, spec: &str, open: &mut bool
                 .limit(None)
                 .sizing(Sizing::FillWidth)
                 .placeholder(crate::tl!("Text"))
+                .keeps_on_escape()
                 .submits();
             if st.multiline {
                 edit = edit.lines(3).max_lines(12);
