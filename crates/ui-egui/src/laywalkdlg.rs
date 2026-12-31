@@ -9,6 +9,8 @@
 use std::collections::HashSet;
 
 use cadcraft_engine::{Input, LayerWalk, WalkLayer};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::{Key, Rect, RichText, Sense, pos2, vec2};
 
 use crate::CadApp;
@@ -405,7 +407,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 let field = egui::TextEdit::singleline(&mut st.filter).desired_width(f32::INFINITY);
                 ui.add(field).labelled_by(label.id).on_hover_text(crate::tl!("Part of a name, or a pattern such as A-*"));
             });
-            ui.checkbox(&mut st.used_only, crate::tl!("Only layers with objects"));
+            Checkbox::new(Bind::bound(&mut st.used_only)).label(crate::tl!("Only layers with objects")).show(ui);
             ui.horizontal(|ui| {
                 let head = |s: &str| RichText::new(s).small().color(Tokens::get().text_dim);
                 ui.allocate_ui_with_layout(vec2(HOLD, 16.0), egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
