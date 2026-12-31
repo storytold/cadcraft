@@ -59,52 +59,11 @@ const CULL_MIN_ENTITIES: usize = 64;
 /// over them, so the entities near an area are found without visiting every one: hovering over
 /// a site plan held in one block searched its millions of entities at every mouse move.
 pub struct BlockGrid {
-    /// Each entity's bounds, widened by a tenth of its size (approximate text boxes).
+    /// Each entity's bounds, widened by a tenth of its size.
     pub bounds: Vec<super::Bounds2>,
-    /// Entities whose bounds can fall far short of what is drawn ([`estimated`]): never left out.
+    /// Entities that may draw outside their bounds ([`super::reach`]): never left out.
     kept: Vec<u32>,
     grid: Grid,
-}
-
-/// Whether `e`'s measured bounds can fall far short of what is drawn, so a screen build must not
-/// leave it out by them: MTEXT (its box counts `\P` paragraphs, not the lines wrapped at the
-/// column width or `\H` height changes), a multileader's text (measured the same way, drawn
-/// wrapped), XLINE and RAY (infinite), points drawn as a sized figure (`PDMODE`), references
-/// with a multiline attribute (measured by its box, drawn wrapped), a missing external reference
-/// (its stored path is drawn, its bounds are empty), a constant attribute definition with a
-/// multiline value (as MTEXT), an OLE object with proxy graphics (measured as them until its
-/// picture is loaded, then drawn in its frame), and proxy graphics and references to blocks
-/// holding any of these. `blocks` remembers the answer per block name; recursion is bounded by
-/// `MAX_BLOCK_DEPTH`, past which a reference counts as estimated.
-pub(crate) fn estimated(d: &cadcraft_doc::Drawing, e: &Entity, blocks: &mut std::collections::HashMap<String, bool>, depth: usize) -> bool {
-    match &e.kind {
-        EntityKind::MText(_) | EntityKind::XLine(_) | EntityKind::Ray(_) => true,
-        // A point measures as its position, but a sized figure (PDMODE) reaches around it.
-        EntityKind::Point(_) => super::point::sized(d.header.i64("PDMODE", 0)),
-        EntityKind::MLeader(m) => m.text.is_some() || m.block.as_ref().is_some_and(|ins| block_estimated(d, &ins.block, blocks, depth)),
-        EntityKind::Insert(ins) => {
-            ins.attribs.iter().any(|a| a.multiline.is_some())
-                || d.block(&ins.block).is_some_and(|blk| missing_xref_path(blk).is_some())
-                || block_estimated(d, &ins.block, blocks, depth)
-        }
-        EntityKind::AttDef(a) => a.constant && a.multiline.is_some(),
-        EntityKind::Unknown(u) => (u.is_ole_frame() && !u.graphics.is_empty()) || u.graphics.iter().any(|g| estimated(d, g, blocks, depth)),
-        _ => false,
-    }
-}
-
-fn block_estimated(d: &cadcraft_doc::Drawing, name: &str, blocks: &mut std::collections::HashMap<String, bool>, depth: usize) -> bool {
-    if depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
-        return true;
-    }
-    if let Some(v) = blocks.get(name) {
-        return *v;
-    }
-    // A cyclic reference meets this entry while it is being worked out.
-    blocks.insert(name.to_string(), false);
-    let v = d.block(name).is_some_and(|b| b.entities.iter().any(|be| estimated(d, be, blocks, depth + 1)));
-    blocks.insert(name.to_string(), v);
-    v
 }
 
 struct Grid {
@@ -186,7 +145,7 @@ fn usable(b: &super::Bounds2) -> bool {
 
 impl BlockGrid {
     /// Indices of the entities whose bounds meet `local` (block coordinates), in block order;
-    /// entities without usable bounds, or with estimated ones ([`estimated`]), are always included.
+    /// entities without usable bounds, or that may draw outside them, are always included.
     pub fn near(&self, local: &super::Bounds2) -> Vec<usize> {
         // Entities listed apart (long or without bounds): those whose bounds meet the area.
         let mut out: Vec<u32> =
@@ -253,32 +212,31 @@ pub(crate) fn block_grid_in(d: &cadcraft_doc::Drawing, blk: &std::sync::Arc<cadc
 }
 
 fn build_block_grid(d: &cadcraft_doc::Drawing, blk: &cadcraft_doc::Block) -> std::sync::Arc<BlockGrid> {
-    let mut cache = cadcraft_doc::BlockBoundsCache::default();
-    let mut room = super::DimensionRoom::default();
-    let bounds: Vec<super::Bounds2> = blk
-        .entities
-        .iter()
-        .map(|be| {
+    let mut reach = super::reach::Reach::new(d);
+    let mut kept = Vec::new();
+    let bounds: Vec<super::Bounds2> = (0u32..)
+        .zip(blk.entities.iter())
+        .map(|(i, be)| {
             // Depth 1, as the renderer draws them: entities inside a block are not scaled for
             // the current annotation scale the way top-level annotative ones are.
-            let mut b = cadcraft_doc::entity_bounds_cached(d, be, 1, &mut cache);
-            if !b.is_empty() {
-                // The grid serves model and paper space alike.
-                for paper in [false, true] {
-                    b = b.union(&super::dim_draw::dimensions_past_the_box(d, be, paper, &mut room));
-                }
+            let (b, estimated) = reach.of(be, 1);
+            if estimated {
+                kept.push(i);
             }
             let size = b.width().max(b.height());
             if usable(&b) && size.is_finite() { b.expand(size * 0.1) } else { b }
         })
         .collect();
-    let mut est = std::collections::HashMap::new();
-    // A constant attribute definition is measured by its tag, as when it is edited, but a
-    // reference draws its value.
-    let constant = |be: &Entity| matches!(&be.kind, EntityKind::AttDef(a) if a.constant);
-    let kept = (0u32..).zip(blk.entities.iter()).filter(|(_, be)| constant(be) || estimated(d, be, &mut est, 1)).map(|(i, _)| i).collect();
     let grid = Grid::build(&bounds);
     std::sync::Arc::new(BlockGrid { bounds, kept, grid })
+}
+
+/// Whether what the block of reference `e`, drawn in `ctx`, takes from it (its linetype, or that of
+/// its layer) has text or shapes, which its grid ([`BlockGrid`]) knows nothing of.
+fn passes_on_decorations(ctx: &Ctx, e: &Entity) -> bool {
+    let sub = sub_ctx(ctx, e, Mat3::IDENTITY);
+    let decorated = |n: &str| ctx.d.linetype(n).is_some_and(crate::decorated);
+    decorated(&sub.block_ltype) || sub.block_layer.as_deref().and_then(|l| ctx.d.layer(l)).is_some_and(|l| decorated(&l.linetype))
 }
 
 /// A proxy entity draws its proxy graphics as AutoCAD does with PROXYSHOW 1, like block contents:
@@ -364,8 +322,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         // On screen, a large block's entities away from the build window are left
         // out, so a site plan held in one block draws only the part in view, and they no longer
         // spend the block-expansion budget that would cut the visible part short. Not where an
-        // object may draw past its box: a viewport's contents are then checked one by one below.
-        let window = b.opts.view.filter(|w| !b.plotting && blk.entities.len() >= CULL_MIN_ENTITIES && !w.is_empty() && !may_draw_past_box(b, ctx));
+        // object may draw past its box: a viewport's contents are then checked one by one below, and
+        // a block that takes a linetype with text from its reference is drawn whole.
+        let window = b.opts.view.filter(|w| {
+            !b.plotting && blk.entities.len() >= CULL_MIN_ENTITIES && !w.is_empty() && !may_draw_past_box(b, ctx) && !passes_on_decorations(ctx, e)
+        });
         let grid = window.map(|_| block_grid_in(ctx.d, blk, b.bounds_context.unwrap_or_else(|| super::pipeline::bounds_context(ctx.d))));
         // ATTMODE (ATTDISP) for the block's constant attributes, as for its other attributes.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
@@ -403,8 +364,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             // order, with the window in this copy's coordinates; otherwise all.
             let near = near.or_else(|| {
                 let (grid, w) = grid.as_ref().zip(window)?;
-                let inv = sub.xf.inverse()?;
-                crate::objects_at(&blk.entities, grid.near(&super::Bounds2::from_points(w.corners().iter().map(|p| inv.apply(*p)))))
+                crate::objects_at(&blk.entities, grid.near(&crate::window_before(&sub.xf, &w)?))
             });
             let objects: Box<dyn Iterator<Item = (usize, &std::sync::Arc<Entity>)>> = match near {
                 Some(near) => Box::new(near.into_iter()),
@@ -534,7 +494,7 @@ fn attributes_box(b: &Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
 
 /// The stored path of external reference `blk` when it is missing (its file not found or not
 /// loaded) and so has no contents: what a reference to it draws ([`missing_xref`]).
-fn missing_xref_path(blk: &cadcraft_doc::Block) -> Option<&str> {
+pub(crate) fn missing_xref_path(blk: &cadcraft_doc::Block) -> Option<&str> {
     let missing = matches!(blk.xref_status, cadcraft_doc::XrefStatus::NotFound | cadcraft_doc::XrefStatus::Unresolved);
     blk.xref_path.as_deref().filter(|_| missing && blk.entities.is_empty())
 }
