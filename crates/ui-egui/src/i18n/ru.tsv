@@ -39,6 +39,7 @@
 	> Greater than	> Больше чем
 	A file path is required.	Требуется путь к файлу.
 	A multiline style with this name already exists.	Стиль мультилинии с таким именем уже существует.
+	A name has up to 31 characters and none of < > / \ " : ; ? * | , = `	Имя содержит не больше 31 символа и ни одного из знаков < > / \ " : ; ? * | , = `
 	A name has up to 31 characters and none of < > / \\ " : ; ? * | , = `	Имя содержит до 31 символа и не содержит < > / \\ " : ; ? * | , = `
 	A recovery copy of the drawing with unsaved changes was autosaved.	Копия для восстановления чертежа с несохраненными изменениями сохранена автоматически.
 	A recovery copy of the open drawing with unsaved changes was autosaved.	Копия для восстановления открытого чертежа с несохраненными изменениями сохранена автоматически.
@@ -117,6 +118,7 @@
 	Auto (system language)	Авто (язык системы)
 	Auto Constrain	Автоограничение
 	AutoConstrain	Автоограничение
+	Automatic	Автоматически
 	Autosave failed	Сбой автосохранения
 	Axis, End	Ось, конец
 	Backwards	Задом наперед
@@ -145,12 +147,14 @@
 	Blue	Синий
 	Bold	Жирный
 	Boolean	Булевы операции
+	Both	Оба варианта
 	Bottom of bottom line	Низ нижней строки
 	Boundary	Граница
 	Boundary...	Граница...
 	Box	Параллелепипед
 	Break	Разорвать
 	Break At Point	Разорвать в точке
+	Brightness	Яркость
 	Bring every reference in line with these definitions	Привести все ссылки в соответствие с этими определениями
 	Bring to Front	На передний план
 	Browse Layers	Обзор слоев
@@ -198,6 +202,7 @@
 	Circle	Круг
 	Circumference	Длина окружности
 	Clear	Очистить
+	Clear All	Снять все
 	Click empty space to clear the selection	Щелкните по пустому месту, чтобы снять выбор
 	Clipboard	Буфер обмена
 	Clipboard text is too long for the command line (64 KiB limit)	Текст из буфера обмена слишком длинный для командной строки (ограничение 64 КиБ)
@@ -246,6 +251,7 @@
 	Construction Line	Вспомогательная прямая
 	Contents	Содержание
 	Continue	Продолжить
+	Contrast	Контраст
 	Contributors	Участники
 	Control Vertices	Управляющие вершины
 	Convert Lines, Arcs and Splines to polylines	Преобразовать отрезки, дуги и сплайны в полилинии
@@ -323,6 +329,7 @@
 	Delta Z	Приращение Z
 	Description	Описание
 	Deselect All	Снять выделение со всего
+	Destination	Назначение
 	Diameter	Диаметр
 	Dim style	Размерный стиль
 	Dimension	Размеры
@@ -337,6 +344,7 @@
 	Dimensional Constraint Parameters	Параметры размерных ограничений
 	Dimensional Constraints	Размерные ограничения
 	Disassociate Dimensions	Разъединить размеры
+	Dismiss	Закрыть
 	Display joints	Показывать стыки
 	Display name	Отображаемое имя
 	Display text backwards?	Отображать текст задом наперед?
@@ -382,6 +390,7 @@
 	Edit...	Редактировать...
 	Editing plot styles in the dialog.	Стили печати редактируются в диалоговом окне.
 	Editing text styles in the dialog.	Текстовые стили редактируются в диалоговом окне.
+	Effects	Эффекты
 	Elements	Элементы
 	End	Конец
 	Enter UCS name(s) to delete	Введите имена удаляемых ПСК
@@ -478,6 +487,7 @@
 	File name and path	Имя и путь файла
 	File provider save failed; drawing remains unsaved	Не удалось сохранить через поставщика файлов; чертеж остается несохраненным
 	File type	Тип файла
+	Fill	Заливка
 	Fill color	Цвет заливки
 	Finish or cancel the pending file provider operation before closing	Перед закрытием завершите или отмените незаконченную операцию поставщика файлов
 	Finish or cancel the pending file provider operation before quitting	Перед выходом завершите или отмените незаконченную операцию поставщика файлов
@@ -542,6 +552,7 @@
 	LISP command	Команда LISP
 	Landing gap	Зазор полки
 	Landing length	Длина полки
+	Later	Позже
 	Layout Areas	Области листов
 	Layout Mode	Режим листов
 	Layout from Template	Лист из шаблона
@@ -566,6 +577,7 @@
 	Match object	Согласовать с объектом
 	Match text orientation to layout	Ориентировать текст по листу
 	Match text orientation to layout?	Ориентировать текст по листу?
+	Maximum	Максимум
 	Menu bar	Строка меню
 	Middle of bottom line	Середина нижней строки
 	Middle of multi-line text	Середина многострочного текста
@@ -604,6 +616,7 @@
 	No drawing open.	Нет открытых чертежей.
 	No file picker available for export.	Выбор файла для экспорта недоступен.
 	No file picker available for import.	Выбор файла для импорта недоступен.
+	No limit	Без ограничения
 	No matching layers	Подходящих слоев нет
 	No objects selected	Объекты не выбраны
 	No pattern preview available.	Просмотр шаблона недоступен.
@@ -656,6 +669,7 @@
 	Part of CADCraft failed, and the app kept running.	В части CADCraft произошел сбой, приложение продолжает работать.
 	Part of CADCraft keeps failing, so it can't continue.	Часть CADCraft постоянно дает сбой, поэтому продолжать работу нельзя.
 	Part of a name, or a pattern such as A-*	Часть имени или шаблон, например A-*
+	Password	Пароль
 	Paste Image	Вставить изображение
 	Paste Table	Вставить таблицу
 	Paste cancelled: another drawing became active before the clipboard was read.	Вставка отменена: пока читался буфер обмена, активным стал другой чертеж.
@@ -684,6 +698,8 @@
 	Point Size	Размер точки
 	Point Style	Стиль точек
 	Precision (decimal places)	Точность (знаков после запятой)
+	Prefix	Префикс
+	Preset	Предустановленный
 	Press a device button to find its row. Calibrate always stays available here.	Нажмите кнопку устройства, чтобы найти ее строку. Калибровка здесь всегда доступна.
 	Previous Drawing	Предыдущий чертеж
 	Previous vertex	Предыдущая вершина
@@ -1044,6 +1060,7 @@
 	Recent files on this device	Недавние файлы на этом устройстве
 	Recovery copies of {count} drawings with unsaved changes were autosaved.	Автоматически сохранены копии для восстановления чертежей с несохраненными изменениями: {count}.
 	Reference Nesting Levels	Уровни вложенности ссылок
+	Regular	Обычный
 	Remember this plot style table for Model	Запомнить эту таблицу стилей печати для модели
 	Remove from Working Set	Убрать из рабочего набора
 	Remove vertex	Удалить вершину
@@ -1052,6 +1069,7 @@
 	Rename linetype	Переименовать тип линии
 	Rename {name}	Переименовать {name}
 	Repeat length at these scales: {length}	Длина повтора при этих масштабах: {length}
+	Report	Отчет
 	Report: {path}	Отчет: {path}
 	Reset Panel Layout	Сбросить расположение панелей
 	Reset all bindings	Сбросить все назначения
@@ -1151,7 +1169,10 @@
 	Show this configuration's viewports	Показать видовые экраны этой конфигурации
 	Show, move, resize and add the model area of every layout	Показ, перемещение, изменение размера и добавление области модели каждого листа
 	Showing {shown} of {total} layers	Показано слоев: {shown} из {total}
+	Size	Размер
 	Skipped: {why}	Пропущено: {why}
+	Source	Источник
+	Spacing	Интервал
 	Specify a point on the arc	Укажите точку на дуге
 	Specify a spacing between the lines	Укажите интервал между линиями
 	Specify an angle for the hatch lines	Укажите угол линий штриховки
@@ -1773,7 +1794,7 @@
 	Zoom to model extents on open	При открытии показывать границы модели
 	added as {name}	добавлен как {name}
 	drawing	чертеж
-	drawing units	единицы чертежа
+	drawing units	единиц чертежа
 	error	ошибка
 	folder	папка
 	in =	дюйм =
@@ -1785,7 +1806,7 @@
 	no alias	нет псевдонима
 	or with IMAGEATTACH's JSON form and the file's `data`.	или через JSON-форму IMAGEATTACH с полем `data` файла.
 	styles selected	стилей выбрано
-	units	единицы
+	units	единиц
 	{command} is not defined in this drawing. Load its LISP file first.	{command} не определена в этом чертеже. Сначала загрузите ее LISP-файл.
 	{contributors} · {commits}	{contributors} · {commits}
 	{count} images	Изображений: {count}
