@@ -8,8 +8,11 @@ use cadcraft_color::Color;
 use cadcraft_doc::{Drawing, MAX_MLINE_ELEMENTS, MLineCaps, MLineElement, MLineStyle, STANDARD_MLINE_STYLE};
 use cadcraft_engine::cmd::{mline_style_in_use, usable_mline_style_name};
 use craft::behavior::overlay::MinWidth;
-use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::popover::Popover;
+use craft::ui::primitives::HAlign;
 use egui::{RichText, vec2};
 use serde_json::{Map, Value, json};
 
@@ -169,8 +172,11 @@ fn list_page(
             ui.label(&chosen.description);
         });
         ui.vertical(|ui| {
-            let button =
-                |ui: &mut egui::Ui, on: bool, label: &str| ui.add_enabled(on, egui::Button::new(label).min_size(vec2(110.0, 22.0))).clicked();
+            // One size for the column, with the labels at its reading start.
+            let button = |ui: &mut egui::Ui, on: bool, label: &str| {
+                let (rect, _) = ui.allocate_exact_size(vec2(110.0, 22.0), egui::Sense::hover());
+                Button::new(label.to_owned()).align(HAlign::Start).enabled(on).show_at(ui, rect).clicked()
+            };
             let is_current = chosen.name.eq_ignore_ascii_case(current);
             let standard = chosen.name.eq_ignore_ascii_case(STANDARD_MLINE_STYLE);
             if button(ui, !is_current, crate::tl!("Set Current")) {
@@ -209,7 +215,7 @@ fn rename_row(ui: &mut egui::Ui, d: &Drawing, from: &str, to: &mut String, st: &
         let name = to.trim();
         let usable = !name.is_empty() && refused.is_none();
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if ui.add_enabled(usable, egui::Button::new(crate::tl!("OK"))).clicked() || enter && usable {
+        if Button::new(crate::tl!("OK")).enabled(usable).show(ui).clicked() || enter && usable {
             if name == from {
                 next = Some(Page::List);
             } else {
@@ -291,7 +297,7 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
             ui.vertical(|ui| {
                 preview(ui, d, &e.style, vec2(240.0, 150.0));
                 fill(ui, &mut e.style);
-                ui.checkbox(&mut e.style.joints, crate::tl!("Display joints"));
+                Checkbox::new(Bind::bound(&mut e.style.joints)).label(crate::tl!("Display joints")).show(ui);
                 caps(ui, &mut e.style, &mut typed);
             });
         });
@@ -306,7 +312,7 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
     error(ui, st);
     let mut next = None;
     ui.horizontal(|ui| {
-        if ui.add_enabled(usable, egui::Button::new(crate::tl!("OK"))).clicked() && !refused {
+        if Button::new(crate::tl!("OK")).enabled(usable).show(ui).clicked() && !refused {
             // The style may have changed since the page opened (Undo, the automation interface): one
             // renamed or deleted would be made again from the few values edited here.
             if e.create || styles(d).contains(&e.original) {
@@ -316,7 +322,7 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
                 st.error = Some(crate::tl!("This multiline style was changed or removed meanwhile. Cancel and open it again.").to_string());
             }
         }
-        if ui.button(crate::tl!("Cancel")).clicked() {
+        if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
             st.error = None;
             next = Some(Page::List);
         }
@@ -396,8 +402,8 @@ fn elements(ui: &mut egui::Ui, d: &Drawing, style: &mut MLineStyle, typed: &mut 
                     .response
                     .accessible_name(format!("{}: {shown}", crate::tf!("Linetype, element {number}", number = n)));
                 // A style has one element at least.
-                let button = ui.add_enabled(count > 1, egui::Button::new(crate::tl!("Remove")));
-                if button.accessible_name(crate::tf!("Remove, element {number}", number = n)).clicked() {
+                let button = Button::new(crate::tl!("Remove")).enabled(count > 1).show(ui);
+                if button.response.accessible_name(crate::tf!("Remove, element {number}", number = n)).clicked() {
                     remove = Some(i);
                 }
                 ui.end_row();
@@ -407,7 +413,7 @@ fn elements(ui: &mut egui::Ui, d: &Drawing, style: &mut MLineStyle, typed: &mut 
     if let Some(i) = remove {
         style.elements.remove(i);
     }
-    if ui.add_enabled(count < MAX_MLINE_ELEMENTS, egui::Button::new(crate::tl!("Add"))).clicked() {
+    if Button::new(crate::tl!("Add")).enabled(count < MAX_MLINE_ELEMENTS).show(ui).clicked() {
         style.elements.push(MLineElement::default());
     }
 }
@@ -462,7 +468,7 @@ fn color(ui: &mut egui::Ui, id: egui::Id, value: &mut Color, name: &str) {
 fn fill(ui: &mut egui::Ui, style: &mut MLineStyle) {
     ui.horizontal(|ui| {
         let mut on = style.fill.is_some();
-        if ui.checkbox(&mut on, crate::tl!("Fill")).changed() {
+        if Checkbox::new(Bind::bound(&mut on)).label(crate::tl!("Fill")).show(ui).response.changed() {
             style.fill = on.then_some(Color::ByLayer);
         }
         if let Some(c) = &mut style.fill {
