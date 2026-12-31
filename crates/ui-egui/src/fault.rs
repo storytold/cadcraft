@@ -10,6 +10,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use craft::ui::contract::{Bind, Show, ShowContainer};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
+use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton, Section};
 use craft::ui::style::TypeRole;
 
@@ -113,9 +114,13 @@ fn notice(app: &mut CadApp, ctx: &egui::Context) {
 /// All that's left once the interface keeps panicking.
 fn broken_window(app: &CadApp, ctx: &egui::Context) {
     let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("cc_fault_broken"), egui::UiBuilder::new());
+    // Do not focus Close CADCraft or accept bare Enter: a user typing a command when the
+    // interface fails must not close the app before reading the message.
     let shown = Dialog::prompt(crate::tl!("CADCraft has to close"))
         .opened(Bind::given(true))
         .closable(false)
+        .initial_focus(Initial::Keep)
+        .close_on_enter(false)
         .buttons([FooterButton::new(crate::tl!("Close CADCraft"), DialogRole::Accept)])
         .show(&mut ui, |ui, _| {
             Text::new(crate::tl!("Part of CADCraft keeps failing, so it can't continue.")).show(ui);
@@ -222,5 +227,92 @@ mod report {
         for old in reports.drain(..extra) {
             let _ = std::fs::remove_file(old);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cadcraft_engine::Session;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportCommand, ViewportId, pos2, vec2};
+
+    use crate::{CadApp, Services};
+
+    fn run_frame(app: &mut CadApp, ctx: &egui::Context, time: f64, events: Vec<Event>) -> (bool, Option<egui::accesskit::TreeUpdate>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            time: Some(time),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.show_fault(ui.ctx()));
+        out.textures_delta.clear();
+        let closed = out.viewport_output.get(&ViewportId::ROOT).is_some_and(|v| v.commands.contains(&ViewportCommand::Close));
+        (closed, out.platform_output.accesskit_update)
+    }
+
+    fn key_tap(key: Key) -> Vec<Event> {
+        vec![
+            Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        ]
+    }
+
+    #[test]
+    fn broken_window_ignores_bare_enter_and_space_until_close_is_chosen() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.fault.broken = true;
+        app.fault.message = Some("repeated panic".into());
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::framework::install_headless(&ctx);
+
+        let mut time = 0.0;
+        let mut close_center = None;
+        for _ in 0..4 {
+            time += 0.05;
+            let (closed, update) = run_frame(&mut app, &ctx, time, vec![]);
+            assert!(!closed, "opening the fault window must not close the app");
+            if let Some(update) = update {
+                for (_, node) in update.nodes {
+                    if node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some("Close CADCraft")
+                        && let Some(bounds) = node.bounds()
+                    {
+                        close_center = Some(pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, ((bounds.y0 + bounds.y1) * 0.5) as f32));
+                    }
+                }
+            }
+        }
+        assert!(ctx.memory(|m| m.focused()).is_none(), "Close CADCraft must not take initial focus");
+        let close_pos = close_center.expect("Close CADCraft button has AccessKit bounds");
+
+        // Bare Enter must not close the app.
+        for events in [key_tap(Key::Enter), vec![], vec![]] {
+            time += 0.05;
+            let (closed, _) = run_frame(&mut app, &ctx, time, events);
+            assert!(!closed, "bare Enter must not close CADCraft from the fault window");
+        }
+
+        // Bare Space must not close the app either.
+        for events in [key_tap(Key::Space), vec![], vec![]] {
+            time += 0.05;
+            let (closed, _) = run_frame(&mut app, &ctx, time, events);
+            assert!(!closed, "bare Space must not close CADCraft from the fault window");
+        }
+
+        // Explicitly clicking Close CADCraft closes the app.
+        let mut closed = false;
+        for events in [
+            vec![Event::PointerMoved(close_pos)],
+            vec![Event::PointerButton { pos: close_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+            vec![Event::PointerButton { pos: close_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+            vec![],
+        ] {
+            time += 0.05;
+            closed |= run_frame(&mut app, &ctx, time, events).0;
+        }
+        assert!(closed, "clicking Close CADCraft closes the app");
     }
 }

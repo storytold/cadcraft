@@ -49,6 +49,13 @@ pub(crate) fn choice(ui: &mut egui::Ui, label: impl Into<String>, selected: bool
         .show(ui)
 }
 
+/// Whether an in-place edit trigger button was activated by a pointer double-click
+/// or by a single non-pointer activation (keyboard Enter/Space or an AccessKit click).
+/// A single pointer click returns `false` so mouse users still double-click to edit.
+pub(crate) fn activated_for_edit(out: &craft::ui::buttons::ButtonOutput) -> bool {
+    out.clicks >= 2 || out.response.double_clicked() || out.response.flags.contains(egui::response::Flags::FAKE_PRIMARY_CLICKED)
+}
+
 const TOOL_INSET: f32 = 16.0;
 
 /// A tall tool may use the whole drawing window below its opening position.

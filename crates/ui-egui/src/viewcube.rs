@@ -742,47 +742,55 @@ mod tests {
         use egui_kittest::Harness;
         use egui_kittest::kittest::Queryable;
 
-        let mut app = CadApp::new(Session::empty(), crate::Services::default());
-        app.ui.in_window_menu = true;
-        app.ui.interface_language = crate::i18n::Preference::German;
-        app.start("ui.sample");
-        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
-            |ui, app: &mut CadApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
-        h.run_steps(5);
+        const ENGLISH: &str = "Coordinate system";
+        const GERMAN: &str = "Koordinatensystem";
+        crate::i18n::with_test_translation("de", ENGLISH, GERMAN, || {
+            let mut app = CadApp::new(Session::empty(), crate::Services::default());
+            app.ui.in_window_menu = true;
+            app.ui.interface_language = crate::i18n::Preference::German;
+            app.start("ui.sample");
+            let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(5);
 
-        let expected = crate::i18n::tr("de", "Coordinate system");
-        let c = canvas(h.state());
-        let l = Layout::new(c);
-        let m = egui::Modifiers::NONE;
+            let expected = crate::i18n::tr("de", ENGLISH);
+            assert_eq!(expected, GERMAN);
+            assert_ne!(expected, ENGLISH);
+            let c = canvas(h.state());
+            let l = Layout::new(c);
+            let m = egui::Modifiers::NONE;
 
-        // WCS pill under the ViewCube opens the coordinate system menu.
-        let pill = l.pill.center();
-        h.event(egui::Event::PointerMoved(pill));
-        h.run_steps(2);
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: pill, button: egui::PointerButton::Primary, pressed, modifiers: m });
+            // WCS pill under the ViewCube opens the coordinate system menu.
+            let pill = l.pill.center();
+            h.event(egui::Event::PointerMoved(pill));
             h.run_steps(2);
-        }
-        assert!(h.query_by_role_and_label(Role::Menu, expected).is_some(), "WCS pill menu is named {expected:?}");
-        h.key_press(egui::Key::Escape);
-        h.run_steps(3);
-        assert!(h.query_by_role_and_label(Role::Menu, expected).is_none());
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: pill, button: egui::PointerButton::Primary, pressed, modifiers: m });
+                h.run_steps(2);
+            }
+            assert!(h.query_by_role_and_label(Role::Menu, expected).is_some(), "WCS pill menu is named {expected:?}");
+            assert!(h.query_by_role_and_label(Role::Menu, ENGLISH).is_none(), "WCS pill menu must not stay untranslated English");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(h.query_by_role_and_label(Role::Menu, expected).is_none());
 
-        // UCS icon also opens the coordinate system menu with the same translated name.
-        let xf = h.state().canvas.xf.expect("laid out");
-        let place = IconPlace::of(h.state(), c, xf.twist, |p| xf.to_screen(p));
-        let arm = place.origin + place.x * 40.0;
-        h.event(egui::Event::PointerMoved(arm));
-        h.run_steps(2);
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Primary, pressed, modifiers: m });
+            // UCS icon also opens the coordinate system menu with the same translated name.
+            let xf = h.state().canvas.xf.expect("laid out");
+            let place = IconPlace::of(h.state(), c, xf.twist, |p| xf.to_screen(p));
+            let arm = place.origin + place.x * 40.0;
+            h.event(egui::Event::PointerMoved(arm));
             h.run_steps(2);
-        }
-        assert!(h.query_by_role_and_label(Role::Menu, expected).is_some(), "UCS icon menu is named {expected:?}");
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Primary, pressed, modifiers: m });
+                h.run_steps(2);
+            }
+            assert!(h.query_by_role_and_label(Role::Menu, expected).is_some(), "UCS icon menu is named {expected:?}");
+            assert!(h.query_by_role_and_label(Role::Menu, ENGLISH).is_none(), "UCS icon menu must not stay untranslated English");
+        });
     }
 }

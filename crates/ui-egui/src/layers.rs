@@ -393,7 +393,24 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                                 for h in &cols {
                                     if *h == "Name" {
                                         let arrow = if st.sort_desc { " ▼" } else { " ▲" };
-                                        if crate::dialogs::choice(ui, format!("{}{arrow}", crate::tl!("Name")), false, true).clicks > 0 {
+                                        let clicked = craft::ui::runtime::env::with_env(
+                                            ui,
+                                            |o| {
+                                                o.values.set(craft::ui::buttons::ControlPlace::CallToAction);
+                                            },
+                                            |ui| {
+                                                crate::dialogs::grid_cell(
+                                                    ui,
+                                                    Button::new(format!("{}{arrow}", crate::tl!("Name")))
+                                                        .id_salt("lpm_sort_name")
+                                                        .variant(craft::theme::Variant::GHOST)
+                                                        .size(craft::theme::ControlSize::Sm)
+                                                        .sizing(Sizing::Content),
+                                                )
+                                                .clicked()
+                                            },
+                                        );
+                                        if clicked {
                                             st.sort_desc = !st.sort_desc;
                                         }
                                     } else {
@@ -680,8 +697,9 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             ui.ctx().accesskit_node_builder(r.response.id, |node| {
                 node.set_value(l.description.clone());
             });
-            if r.clicks >= 2 || r.response.double_clicked() {
+            if crate::dialogs::activated_for_edit(&r) {
                 st.describing = Some((name.clone(), l.description.clone(), true));
+                ui.ctx().request_repaint();
             }
         }
     }
@@ -953,5 +971,166 @@ mod tests {
         h.event(egui::Event::PointerMoved(empty_center.unwrap()));
         h.run_steps(10);
         assert!(h.query_by_role_and_label(Role::Tooltip, hint).is_some(), "hovering an empty description shows only the edit hint");
+    }
+
+    #[test]
+    fn description_cell_opens_editor_on_enter_space_accesskit_and_double_click_not_single_click() {
+        use egui::accesskit::{Action, ActionRequest, Role};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut session = cadcraft_engine::Session::new();
+        session.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+        session.execute("layer.set", &json!({ "name": "Walls", "description": "Initial" })).unwrap();
+        let mut app = CadApp::new(session, crate::Services::default());
+        app.ui.in_window_menu = false;
+        app.ui.start_tab = false;
+        app.ui.dialog = Some("layers".into());
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(1600.0, 900.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(5);
+
+        let desc_pos = |h: &Harness<'_, CadApp>| {
+            h.get_all_by_role_and_label(Role::Button, "Description")
+                .find(|n| n.accesskit_node().value().as_deref() == Some("Initial"))
+                .expect("Walls description cell")
+                .rect()
+                .center()
+        };
+
+        // 1. Single mouse click must NOT open the editor.
+        let pos = desc_pos(&h);
+        h.event(egui::Event::PointerMoved(pos));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none(), "single pointer click must not open Description editor");
+
+        // 2. Keyboard Enter on focused Description button opens the editor.
+        h.get_all_by_role_and_label(Role::Button, "Description").find(|n| n.accesskit_node().value().as_deref() == Some("Initial")).unwrap().focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "Enter opens and focuses Description editor");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none());
+
+        // 3. Keyboard Space on focused Description button also opens the editor.
+        h.get_all_by_role_and_label(Role::Button, "Description").find(|n| n.accesskit_node().value().as_deref() == Some("Initial")).unwrap().focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "Space opens and focuses Description editor");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none());
+
+        // 4. Screen-reader AccessKit Action::Click opens the editor.
+        let (target_node, target_tree) = h
+            .get_all_by_role_and_label(Role::Button, "Description")
+            .find(|n| n.accesskit_node().value().as_deref() == Some("Initial"))
+            .unwrap()
+            .accesskit_node()
+            .locate();
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_node, target_tree, data: None }));
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "AccessKit Click opens and focuses Description editor");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none());
+
+        // 5. Mouse double-click still opens the editor and Enter commits the change.
+        let pos = desc_pos(&h);
+        h.event(egui::Event::PointerMoved(pos));
+        h.run_steps(2);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+            }
+        }
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "mouse double-click opens and focuses Description editor");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("Updated".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().session.doc().unwrap().layer("Walls").unwrap().description, "Updated");
+    }
+
+    #[test]
+    fn name_column_header_is_non_toggle_button_and_reverses_sort_order() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut session = cadcraft_engine::Session::new();
+        session.execute("layer.new", &json!({ "name": "Alpha" })).unwrap();
+        session.execute("layer.set", &json!({ "name": "Alpha", "description": "alpha-row" })).unwrap();
+        session.execute("layer.new", &json!({ "name": "Zebra" })).unwrap();
+        session.execute("layer.set", &json!({ "name": "Zebra", "description": "zebra-row" })).unwrap();
+        let app = CadApp::new(session, crate::Services::default());
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(1600.0, 900.0))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    let mut open = true;
+                    dialog(app, ui.ctx(), &mut open);
+                },
+                app,
+            );
+        h.run_steps(4);
+
+        let row_top = |h: &Harness<'_, CadApp>, desc: &str| {
+            h.get_all_by_role_and_label(Role::Button, "Description")
+                .find(|n| n.accesskit_node().value().as_deref() == Some(desc))
+                .expect(desc)
+                .rect()
+                .top()
+        };
+
+        let header = h.get_by_role_and_label(Role::Button, "Name ▲");
+        assert_eq!(header.accesskit_node().toggled(), None, "Name column header must not announce a toggle state");
+        assert!(row_top(&h, "alpha-row") < row_top(&h, "zebra-row"), "ascending sort puts Alpha above Zebra");
+
+        header.click();
+        h.run_steps(3);
+
+        let header = h.get_by_role_and_label(Role::Button, "Name ▼");
+        assert_eq!(header.accesskit_node().toggled(), None, "reversed Name column header must still not announce a toggle state");
+        assert!(row_top(&h, "zebra-row") < row_top(&h, "alpha-row"), "clicking Name header reverses sort order");
+
+        // Keyboard Enter on the focused header also reverses sort order and keeps focus.
+        header.focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let restored = h.get_by_role_and_label(Role::Button, "Name ▲");
+        assert!(restored.is_focused(), "toggling sort order keeps keyboard focus on the Name header");
+        assert_eq!(restored.accesskit_node().toggled(), None);
+        assert!(row_top(&h, "alpha-row") < row_top(&h, "zebra-row"), "activating Name header again restores ascending order");
     }
 }

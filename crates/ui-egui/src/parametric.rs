@@ -767,9 +767,16 @@ pub fn parameters_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool)
                                     renaming = None;
                                 }
                             } else {
-                                let label = crate::dialogs::choice(ui, r.name.clone(), false, false).response.clone();
-                                if label.double_clicked() {
+                                let label = Button::new(r.name.clone())
+                                    .id_salt(("par_name", drawing, &r.name))
+                                    .variant(craft::theme::Variant::GHOST)
+                                    .size(craft::theme::ControlSize::Sm)
+                                    .sizing(craft::ui::contract::Sizing::Content)
+                                    .align(craft::ui::primitives::HAlign::Start)
+                                    .show(ui);
+                                if crate::dialogs::activated_for_edit(&label) {
                                     renaming = Some((r.name.clone(), r.name.clone(), true));
+                                    ui.ctx().request_repaint();
                                 }
                             }
                             let id = egui::Id::unique(("par_expr", drawing, &r.name));
