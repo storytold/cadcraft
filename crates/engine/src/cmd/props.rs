@@ -825,6 +825,7 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    rename::released(d).iter_mut().for_each(|e| repoint(&mut e.kind));
     Ok(styles_json(d))
 }
 
@@ -1045,6 +1046,14 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Leader(l) => l.style = to.clone(),
                 _ => {}
             });
+        }
+    }
+    for e in rename::released(d) {
+        match &mut e.kind {
+            EntityKind::Dimension(dm) if dm.style.eq_ignore_ascii_case(&from) => dm.style = to.clone(),
+            EntityKind::Leader(l) if l.style.eq_ignore_ascii_case(&from) => l.style = to.clone(),
+            EntityKind::Tolerance(t) if t.style.eq_ignore_ascii_case(&from) => t.style = to.clone(),
+            _ => {}
         }
     }
     Ok(dimstyles_json(d))

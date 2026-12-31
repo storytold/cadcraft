@@ -93,6 +93,8 @@ spooler of craft-libs:
   command naming a printer waits for the first listing for up to 10 seconds. A listing that
   runs past a minute is no longer waited for, and no other starts until it ends. On Windows a
   driver that doesn't answer within 3 seconds is left out of that listing.
+- A printer chosen in the Plot dialog for Model brings its own default paper (A4, say), unless a
+  paper was chosen in the dialog before. A layout keeps its sheet when the printer has it.
 - While the printers are being listed, the Plot dialog holds OK unless its device is built in
   or a printer already listed (a user plotter may yet turn out to share a printer's name), and
   OK looks the device up again, so a printer listed since prints. Print... from a preview waits

@@ -116,6 +116,20 @@ fn stem(path: &str) -> String {
     }
 }
 
+/// The name XATTACH gives the file at `path`: its own, or with `_1`, `_2`... when that is a block of
+/// the drawing or the xref of another file.
+fn free_name(d: &Drawing, path: &str) -> String {
+    let own = stem(path);
+    // Two files can differ only by case, except on Windows.
+    let same_file = |p: &str| if cfg!(windows) { p.eq_ignore_ascii_case(path.trim()) } else { p == path.trim() };
+    let usable = |n: &str| d.block(n).is_none_or(|b| b.xref_path.as_deref().is_some_and(same_file));
+    if usable(&own) {
+        return own;
+    }
+    // One more name than there are blocks: one of them is free.
+    (1..=d.blocks.len() + 1).map(|i| format!("{own}_{i}")).find(|n| usable(n)).unwrap_or(own)
+}
+
 /// The xrefs attached to `d` (not the nested ones that came with them).
 fn xrefs(d: &Drawing) -> impl Iterator<Item = &Arc<Block>> {
     d.blocks.values().filter(|b| b.xref_path.is_some() && !b.name.contains('|'))
@@ -650,7 +664,8 @@ impl Interactive for XrefM {
             XStage::File { overlay } => {
                 let overlay = *overlay;
                 let Some(path) = text(&i) else { return Ok(Step::Continue) };
-                let key = match attach(s, &stem(&path), &path, overlay) {
+                let name = if s.xattach_free_name { free_name(s.doc()?, &path) } else { stem(&path) };
+                let key = match attach(s, &name, &path, overlay) {
                     Ok(k) => k,
                     Err(e) => {
                         s.echo(match e {
@@ -660,6 +675,7 @@ impl Interactive for XrefM {
                         return Ok(Step::Continue);
                     }
                 };
+                s.attached_xref = Some(key.clone());
                 self.stage = XStage::Insert(Box::new(InsertM { name: Some(key), stage: InsStage::Point, ..InsertM::default() }));
                 Ok(Step::Continue)
             }

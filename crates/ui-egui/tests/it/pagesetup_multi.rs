@@ -72,3 +72,66 @@ fn a_multi_selection_does_not_follow_the_user_into_another_drawing() {
     assert!(landscape(h.state(), "Layout1"));
     assert!(!landscape(h.state(), "Layout2"), "the second drawing never had multiple layouts selected");
 }
+
+#[test]
+fn repicking_current_entry_in_page_setup_and_plot_is_ignored_unless_several_sheets_are_ticked() {
+    use egui::accesskit::Role;
+
+    // 1. Page Setup Manager: re-picking the current Plot style table with one layout selected
+    // runs no redundant pagesetup edit.
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.ui.in_window_menu = false;
+    app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+    let mut h = harness(app);
+    menus::activate(h.state_mut(), "pagesetup");
+    h.run_steps(5);
+    let rev_before = h.state().session.state().unwrap().revision;
+    h.get_by_role_and_label(Role::Dialog, "Page Setup Manager").get_by_role_and_label(Role::ComboBox, "Plot style table").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "None").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.state().unwrap().revision, rev_before, "re-picking current Plot style table does not re-run pagesetup");
+
+    // 2. Plot: re-picking the current Layout keeps unapplied orientation edits in the dialog,
+    // unless several sheets are ticked (in which case picking the layout resets sheets to that one).
+    use egui::accesskit::Toggled;
+    use egui_kittest::kittest::NodeT;
+
+    menus::activate(h.state_mut(), "plot");
+    h.run_steps(5);
+    let portrait_before = h.get_by_role_and_label(Role::RadioButton, "Portrait").accesskit_node().toggled() == Some(Toggled::True);
+    let flip_to = if portrait_before { "Landscape" } else { "Portrait" };
+    h.get_by_role_and_label(Role::RadioButton, flip_to).click();
+    h.run_steps(3);
+    assert_eq!(
+        h.get_by_role_and_label(Role::RadioButton, flip_to).accesskit_node().toggled(),
+        Some(Toggled::True),
+        "unapplied orientation edit is shown in Plot"
+    );
+    h.get_by_role_and_label(Role::ComboBox, "Layout").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Layout1").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.get_by_role_and_label(Role::RadioButton, flip_to).accesskit_node().toggled(),
+        Some(Toggled::True),
+        "re-picking current Layout keeps unapplied page edits"
+    );
+    // Tick several sheets via "Plot several sheets" -> "All layouts", then re-pick Layout1:
+    // now it resets to the single sheet and reloads Layout1's saved orientation.
+    h.get_by_role_and_label(Role::Button, "Plot several sheets").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "All layouts").click();
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Layout2").accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::ComboBox, "Layout").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Layout1").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.get_by_role_and_label(Role::CheckBox, "Layout2").accesskit_node().toggled(),
+        Some(Toggled::False),
+        "picking Layout with several sheets ticked resets to that layout"
+    );
+}

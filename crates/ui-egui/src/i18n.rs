@@ -186,16 +186,10 @@ impl Preference {
             Self::Slovak => "Slovenčina",
             Self::Russian => "Русский",
             Self::French => "Français",
-            Self::Chinese => "简体中文",
-            // Without a Han-capable font the label would render as boxes (as Korean and
-            // Georgian do); the registry keeps 繁體中文 for sorting (`native_name`).
-            Self::TraditionalChinese => {
-                if crate::theme::can_show("zh-TW") {
-                    "繁體中文"
-                } else {
-                    "Traditional Chinese"
-                }
-            }
+            Self::Chinese if crate::theme::can_show("zh") => "简体中文",
+            Self::Chinese => "Chinese",
+            Self::TraditionalChinese if crate::theme::can_show("zh-TW") => "繁體中文",
+            Self::TraditionalChinese => "Traditional Chinese",
             Self::Italian => "Italiano",
             Self::Korean => {
                 if crate::theme::shows_hangul(CURRENT.with(Cell::get)) {
@@ -205,7 +199,8 @@ impl Preference {
                 }
             }
             Self::Swedish => "Svenska",
-            Self::Arabic => "العربية",
+            Self::Arabic if crate::theme::can_show("ar") => "العربية",
+            Self::Arabic => "Arabic",
             Self::Hebrew => Self::hebrew_picker_name(crate::theme::can_show("he")),
             Self::Hungarian => "Magyar",
             Self::Turkish => "Türkçe",
@@ -505,6 +500,28 @@ fn bcp47_region<'a>(subtags: impl Iterator<Item = &'a str>) -> Option<&'a str> {
 thread_local! {
     // Scoped to a single app's render. Headless calls and parallel tests default to English.
     static CURRENT: Cell<&'static str> = const { Cell::new("en") };
+    #[cfg(test)]
+    static TEST_OVERRIDE: Cell<Option<(&'static str, &'static str, &'static str)>> = const { Cell::new(None) };
+}
+
+/// Scopes one test-only `(language, source) -> translated` entry on the current thread so a test
+/// can verify that a UI string goes through `tl!` / `i18n::t` without adding non-English rows to
+/// shipped catalogs.
+#[cfg(test)]
+pub(crate) fn with_test_translation<R>(language: &'static str, source: &'static str, translated: &'static str, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<(&'static str, &'static str, &'static str)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_OVERRIDE.set(self.0);
+        }
+    }
+    let _restore = Restore(TEST_OVERRIDE.replace(Some((language, source, translated))));
+    run()
+}
+
+/// The active UI language code for the current render pass (used to key translated list caches).
+pub(crate) fn current_language() -> &'static str {
+    CURRENT.with(Cell::get)
 }
 
 pub fn with_language<R>(language: &'static str, draw: impl FnOnce() -> R) -> R {
@@ -562,6 +579,13 @@ fn catalog(language: &str) -> Option<&'static Catalog<'static>> {
 }
 
 pub fn tr<'a>(language: &str, source: &'a str) -> &'a str {
+    #[cfg(test)]
+    if let Some((lang, key, value)) = TEST_OVERRIDE.get()
+        && lang == language
+        && key == source
+    {
+        return value;
+    }
     catalog(language).and_then(|c| c.get(&("", source))).copied().unwrap_or(source)
 }
 
