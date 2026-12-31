@@ -91,6 +91,7 @@ pub const NO_FILES: &[&str] = &[
     "ucsicon",
     "menubar",
     "toolbar",
+    "restoreinterface",
     "blockspalette",
     "dimoverride.clear",
     "-dimstyle",

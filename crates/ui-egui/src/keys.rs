@@ -35,8 +35,8 @@ const MAX_LEN: usize = 64;
 
 /// Commands whose built-in key is handled outside the shortcut table and stays as it is: the
 /// clipboard keys, Shift ones included, arrive as clipboard events, Delete belongs to the command
-/// line, Cmd+Q to the macOS app menu.
-const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "erase.selection", "ui.quit"];
+/// line, Cmd+Q to the macOS app menu, and Cmd+Shift+F12 always restores the interface.
+const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "erase.selection", "ui.quit", "restoreinterface"];
 
 /// The dialog name in `UiState::dialog`.
 pub const DIALOG: &str = "shortcuts";
@@ -104,8 +104,13 @@ pub fn format(m: Modifiers, k: Key) -> String {
 
 /// Whether `s` can be a user shortcut: with Cmd, Ctrl or Alt, or a function or paging key alone.
 /// The keys the drawing area and the command line live on (letters as typing, Space, Enter, Tab,
-/// Esc, Delete, Backspace, the arrows), the clipboard keys and Cmd+Q never are.
+/// Esc, Delete, Backspace, the arrows), the clipboard keys, Cmd+Q and Cmd+Shift+F12 (restore the
+/// interface) never are.
 pub fn allowed(s: &KeyboardShortcut) -> bool {
+    allowed_on(s, cfg!(target_os = "macos"))
+}
+
+fn allowed_on(s: &KeyboardShortcut, mac: bool) -> bool {
     let k = s.logical_key;
     let never =
         [Key::Space, Key::Enter, Key::Tab, Key::Escape, Key::Delete, Key::Backspace, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight];
@@ -116,9 +121,15 @@ pub fn allowed(s: &KeyboardShortcut) -> bool {
     let command = m.command || m.ctrl || m.mac_cmd;
     // Cmd+C, X and V arrive as clipboard events whatever else is held (Shift+Cmd+C is Copy with
     // Base Point, Shift+Cmd+V Paste as Block).
-    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt);
+    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt) || reserved_for_restore(s, mac);
     let alone_ok = matches!(k, Key::PageUp | Key::PageDown | Key::Home | Key::End) || k.name().starts_with('F') && k.name().len() > 1;
     !reserved && (command || m.alt || alone_ok)
+}
+
+fn reserved_for_restore(s: &KeyboardShortcut, mac: bool) -> bool {
+    // The restore chord needs the command modifier, which on macOS is Cmd and not Control.
+    let m = s.modifiers;
+    s.logical_key == crate::menus::restore_shortcut().logical_key && m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl && !mac)
 }
 
 /// Shortcuts are tried most specific first (egui lets a shortcut match with Shift or Alt held on
@@ -256,11 +267,40 @@ pub fn assign(user: &mut UserKeys, id: &str, key: &str) -> Result<Vec<String>, S
     Ok(replaced)
 }
 
-/// The user's shortcuts from saved preferences: unknown commands, bad strings, a shortcut an
-/// earlier command already has (it would show on both, run one) and anything past [`MAX_KEYS`]
-/// are dropped.
+/// The user's shortcuts from saved preferences: unknown commands, bad or reserved shortcuts,
+/// a shortcut an earlier command already has, and anything past [`MAX_KEYS`] are dropped.
 pub fn from_prefs(v: &Value) -> UserKeys {
+    from_prefs_reporting(v, |_, _| {})
+}
+
+/// Check shortcuts from preferences or a UI state patch and report the first binding lost per reserved chord.
+pub(crate) fn load(app: &mut CadApp, v: &Value) -> UserKeys {
+    from_prefs_reporting(v, |id, s| {
+        if let Some((_, command)) = app.last_restore_shortcut_notices.iter_mut().find(|(previous, _)| same(previous, &s)) {
+            if command == id {
+                return;
+            }
+            id.clone_into(command);
+        } else {
+            app.last_restore_shortcut_notices.push((s, id.to_owned()));
+        }
+        // Keep the stored modifiers on the web, where the compile target cannot tell us the host OS.
+        let modifiers = if cfg!(any(target_os = "macos", target_arch = "wasm32")) { s.modifiers } else { Modifiers::CTRL | Modifiers::SHIFT };
+        let shortcut = format(modifiers, s.logical_key);
+        let message = crate::i18n::with_language(app.language(), || {
+            crate::tf!(
+                "{shortcut} is reserved for Restore Interface. Your shortcut for {command} was removed.",
+                shortcut = shortcut,
+                command = id.to_ascii_uppercase()
+            )
+        });
+        app.session.echo(message);
+    })
+}
+
+fn from_prefs_reporting(v: &Value, mut removed: impl FnMut(&str, KeyboardShortcut)) -> UserKeys {
     let Some(m) = v.as_object() else { return UserKeys::new() };
+    let mac = cfg!(target_os = "macos");
     let mut out = UserKeys::new();
     let mut taken: Vec<KeyboardShortcut> = Vec::new();
     for (id, k) in m.iter().filter_map(|(id, k)| Some((id, k.as_str()?))) {
@@ -275,11 +315,17 @@ pub fn from_prefs(v: &Value) -> UserKeys {
                 continue;
             }
         } else {
-            let Some(s) = parse(k).filter(allowed) else { continue };
-            if taken.iter().any(|o| same(o, &s)) {
+            let Some(s) = parse(k) else { continue };
+            let allowed = allowed_on(&s, mac);
+            if (!allowed && !reserved_for_restore(&s, mac)) || taken.iter().any(|o| same(o, &s)) {
                 continue;
             }
+            // A reserved chord can displace only the first command that would have kept it.
             taken.push(s);
+            if !allowed {
+                removed(id, s);
+                continue;
+            }
         }
         out.insert(id.clone(), k.to_string());
     }
@@ -784,6 +830,26 @@ mod tests {
         // One key for two commands (an edited file): the first keeps it, the other is dropped.
         c.load_prefs(r#"{"shortcuts": {"arc": "Cmd+K", "line": "Cmd+K", "circle": "Cmd+J"}}"#);
         assert_eq!(c.ui.shortcuts, UserKeys::from([("arc".to_string(), "Cmd+K".to_string()), ("circle".to_string(), "Cmd+J".to_string())]));
+    }
+
+    #[test]
+    fn the_restore_key_is_reserved() {
+        for mac in [false, true] {
+            assert!(!allowed_on(&key("Cmd+Shift+F12"), mac), "mac: {mac}");
+            assert!(!allowed_on(&key("Cmd+Ctrl+Shift+F12"), mac), "mac: {mac}");
+        }
+        // Outside macOS Ctrl is the command key; on macOS Control+Shift+F12 is another key press,
+        // which restores nothing and stays the user's.
+        assert!(!allowed_on(&key("Ctrl+Shift+F12"), false));
+        assert!(allowed_on(&key("Ctrl+Shift+F12"), true));
+        assert_eq!(allowed(&key("Ctrl+Shift+F12")), cfg!(target_os = "macos"));
+        for free in ["Cmd+F12", "Shift+Cmd+F11", "Alt+F12"] {
+            assert!(allowed(&key(free)), "{free}");
+        }
+        // No other built-in shortcut is the same key press on this platform.
+        let restore = crate::menus::restore_shortcut();
+        let same_key: Vec<_> = defaults().into_iter().filter(|(s, _)| same(s, &restore)).map(|(_, id)| id).collect();
+        assert_eq!(same_key, ["restoreinterface"]);
     }
 
     /// Window ▸ Reset Palettes puts the palettes back, not the user's shortcuts.
