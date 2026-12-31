@@ -496,20 +496,27 @@ impl Polyline {
     }
     /// The segments, including the closing segment when closed.
     pub fn segments(&self) -> Vec<Segment> {
+        self.spans().map(|(_, segment)| segment).collect()
+    }
+    /// The start and end width of each of [`Self::segments`], in the same order.
+    pub fn segment_widths(&self) -> Vec<(f64, f64)> {
+        self.spans().map(|(v, _)| (v.start_width, v.end_width)).collect()
+    }
+    /// Each segment with the vertex it starts at. A repeated vertex makes no segment.
+    fn spans(&self) -> impl Iterator<Item = (&PolyVertex, Segment)> {
         let n = self.vertices.len();
-        let mut out = Vec::with_capacity(n);
         let count = if self.closed { n } else { n.saturating_sub(1) };
-        for i in 0..count {
-            let (Some(v), Some(w)) = (self.vertices.get(i), self.vertices.get((i + 1) % n.max(1))) else { continue };
+        (0..count).filter_map(move |i| {
+            let (v, w) = (self.vertices.get(i)?, self.vertices.get((i + 1) % n.max(1))?);
             if v.p.near(w.p, EPS) && v.bulge.abs() < 1e-12 {
-                continue;
+                return None;
             }
-            match bulge_to_arc(v.p, w.p, v.bulge) {
-                Some((arc, ccw)) => out.push(Segment::Arc { arc, ccw }),
-                None => out.push(Segment::Line(Line::new(v.p, w.p))),
-            }
-        }
-        out
+            let segment = match bulge_to_arc(v.p, w.p, v.bulge) {
+                Some((arc, ccw)) => Segment::Arc { arc, ccw },
+                None => Segment::Line(Line::new(v.p, w.p)),
+            };
+            Some((v, segment))
+        })
     }
     pub fn len(&self) -> f64 {
         self.segments().iter().map(Segment::len).sum()
@@ -531,22 +538,75 @@ impl Polyline {
     /// output stays proportional to the input vertices. Each arc can sample thousands of points,
     /// so a compact polyline could otherwise expand into gigabytes (CWE-400).
     pub fn tessellate_within(&self, tol: f64, budget: &mut usize) -> Vec<Vec2> {
+        self.tessellate_within_noted(tol, budget).0
+    }
+
+    /// [`Self::tessellate_within`], also reporting whether any curved segment fell back to a chord
+    /// because `budget` was already zero before it was sampled.
+    pub fn tessellate_within_noted(&self, tol: f64, budget: &mut usize) -> (Vec<Vec2>, bool) {
+        let mut spent = false;
+        let pts = self
+            .tessellate_segments(|s, pts| {
+                if *budget > 0 {
+                    s.tessellate(tol, pts);
+                    *budget = budget.saturating_sub(pts.len());
+                } else {
+                    if matches!(s, Segment::Arc { .. }) {
+                        spent = true;
+                    }
+                    pts.extend([s.start(), s.end()]);
+                }
+                Some(())
+            })
+            .unwrap_or_default();
+        (pts, spent)
+    }
+
+    /// Sample each arc below its own rise so shallow arcs still contribute to nesting.
+    /// Charge only curved segments to the shared budget, checking it before each arc as in
+    /// [`Self::tessellate_within`]. Return `None` if the next arc cannot be resolved.
+    pub fn tessellate_preserving_arcs(&self, tol: f64, budget: &mut usize) -> Option<Vec<Vec2>> {
+        self.tessellate_segments(|s, pts| {
+            let Segment::Arc { arc, .. } = s else {
+                pts.extend([s.start(), s.end()]);
+                return Some(());
+            };
+            if *budget == 0 {
+                return None;
+            }
+            s.tessellate(tol, pts);
+            if pts.len() == 2 {
+                pts.clear();
+                let tolerance = tol.min(arc.radius * (arc.sweep() * 0.25).sin().powi(2) * 0.25);
+                s.tessellate(tolerance, pts);
+                if pts.len() == 2 {
+                    // The sampler's relative tolerance floor can still flatten a very shallow arc.
+                    pts.insert(1, s.at(0.5));
+                }
+            }
+            let a = pts[0];
+            let chord = pts[pts.len() - 1] - a;
+            let rise = (pts[pts.len() / 2] - a).cross(chord);
+            if !rise.is_finite() {
+                return None;
+            }
+            *budget = budget.saturating_sub(pts.len());
+            Some(())
+        })
+    }
+
+    fn tessellate_segments(&self, mut sample: impl FnMut(Segment, &mut Vec<Vec2>) -> Option<()>) -> Option<Vec<Vec2>> {
         let mut out: Vec<Vec2> = Vec::new();
         for s in self.segments() {
             let mut pts = Vec::new();
-            if *budget > 0 {
-                s.tessellate(tol, &mut pts);
-                *budget = budget.saturating_sub(pts.len());
-            } else {
-                pts.extend([s.start(), s.end()]);
-            }
+            sample(s, &mut pts)?;
             let skip = usize::from(out.last().is_some_and(|l| pts.first().is_some_and(|f| l.near(*f, 1e-9))));
             out.extend(pts.into_iter().skip(skip));
         }
         if out.is_empty() {
             out.extend(self.vertices.first().map(|v| v.p));
         }
-        out
+        Some(out)
     }
     /// Signed area (CCW positive) of a closed polyline including bulge areas.
     pub fn area(&self) -> f64 {

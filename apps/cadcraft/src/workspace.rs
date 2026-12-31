@@ -333,6 +333,42 @@ mod tests {
     }
 
     #[test]
+    fn linetype_manager_imports_v3_and_retries_a_failed_save() {
+        use cadcraft_ui_egui::docking::Panel;
+        let directory = temp_dir();
+        let older = directory.join("workspace-v3.json");
+        let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::default(), Default::default());
+        app.run("ui.panel.textstyles", Value::Null).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"textStyles","rect":[120,90,340,410]})).unwrap();
+        let mut record = snapshot(&app.ui).unwrap();
+        record["dockingVersion"] = json!(3);
+        write(&older, &record).unwrap();
+        let original_bytes = fs::read(&older).unwrap();
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        let restored = restored.unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        let path = directory.join("workspace-v5.json");
+        fs::create_dir(&path).unwrap();
+        assert!(store.save_if_changed(&restored, Instant::now()).is_err());
+        fs::remove_dir(&path).unwrap();
+        store.save_on_exit(&restored).unwrap();
+        assert!(path.is_file());
+        app.ui = restored;
+        app.run("ui.panel.linetypes", Value::Null).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"linetypes","rect":[440,160,350,480]})).unwrap();
+        store.save_on_exit(&app.ui).unwrap();
+        let (_, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        let restored = restored.unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        assert!(restored.docking.layout().contains(&Panel::TextStyles));
+        assert!(restored.docking.layout().contains(&Panel::Linetypes));
+        assert_eq!(fs::read(&older).unwrap(), original_bytes);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn unchanged_workspace_import_is_saved_and_newest_version_is_preferred() {
         let directory = temp_dir();
         let legacy = directory.join("workspace.json");

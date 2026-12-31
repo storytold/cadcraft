@@ -218,8 +218,8 @@ Shift-Tab to traverse controls and Enter/Space to activate them. The observed re
 the operating system's accessibility tree and does not establish physical input or screen-reader
 acceptance. Unregistered controls still report their actual focus ID, with a null label/role.
 
-The native host restores layout choices from `workspace-v4.json` and saves changes atomically.
-On first use it can read the newest earlier file (`workspace-v3.json` down to `workspace.json`)
+The native host restores layout choices from `workspace-v5.json` and saves changes atomically.
+On first use it can read the newest earlier file (`workspace-v4.json` down to `workspace.json`)
 without replacing it. The web host likewise
 reads the previous panel layout record if its versioned record is absent. Older builds keep
 their own saved arrangement, so downgrading and upgrading does not destroy the new layout.
@@ -236,7 +236,7 @@ file before restarting to resume saving workspace choices.
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. The document/session view is protected. Layouts, active tabs, panel visibility, and floating rectangles are saved with the app's existing UI preferences. These operations do not edit document contents.
 
-Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`. The protected center is `canvas`.
+Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`, `linetypes`. The protected center is `canvas`.
 
 `ui.dock` accepts `operation`; basic per-panel operations also require `panel`. The advanced `resizeSplit` operation below uses a split `path` instead of a panel. Basic operations are `open`, `close`, `activate`, `float` (with finite positive `rect: [x, y, width, height]`), or `move` (with `target` and `zone: center|tab|left|right|top|bottom|above|below`, default `center`). Center and tab group with the target; side zones split beside it; above and below add a group in a floating window. `open` and `activate` show a hidden panel at its last place and select it. `ui.dock.reset` restores the default arrangement. Invalid moves return an error without changing the layout.
 
@@ -253,6 +253,18 @@ either. Typed `XREF`/`XR` opens and activates it. **Window > Reference Manager**
 `ui.menu.invoke` with `xref`) opens it too, but closes it when it is present, as Window >
 QuickCalc does; closing leaves the running command and command-line input alone. `xref` with
 JSON parameters lists the references and never opens or closes the palette.
+
+The Linetype Manager (`linetypes`) opens with `LINETYPE`, `LT`, `LTYPE`, **Format > Linetype...**,
+**Window > Linetype Manager**, or `ui.panel.linetypes` in an active drawing workspace.
+It searches loaded definitions, previews simple and complex patterns independently of zoom,
+loads standard and .lin file patterns, and sets the current linetype and both linetype scales.
+JSON `linetype` calls remain engine calls: `{"define":{"name":"CUSTOM","description":"Custom","pattern":[10,-5,0]}}`
+creates a dash-gap-dot pattern in drawing units. Use `replace:true` to edit a definition; omit
+`pattern` for description-only edits (including complex patterns). Use
+`{"rename":{"from":"CUSTOM","to":"NEW"}}` or `{"delete":"CUSTOM"}` for unused definitions,
+with exact names rather than wildcards. Reserved and referenced definitions cannot be
+renamed or deleted through the manager. The panel's placement is stored with the workspace;
+version 3 layouts are imported without changing their saved files.
 
 The Text Style Manager (`textStyles`) is an on-demand palette. Typed `STYLE`/`ST`,
 **Window > Text Style Manager**, and `ui.panel.textstyles` raise the same panel in an active drawing.
