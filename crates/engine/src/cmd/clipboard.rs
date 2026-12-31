@@ -110,6 +110,13 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         e.common.transform_moves(m);
         d.ensure_layer(&e.common.layer);
     }
+    println!(
+        "DBG-AFTERTF {:?}",
+        pasted.first().map(|e| match &e.kind {
+            EntityKind::Dimension(dm) => format!("Dim block={:?}", dm.block),
+            k => format!("{k:?}"),
+        })
+    );
     if let Some(st) = d.space_mut(&space) {
         pasted.into_iter().for_each(|e| st.push(e));
     }

@@ -105,13 +105,26 @@ fn with_kept_dimension(length: f64) -> (Drawing, Handle) {
     (d, h)
 }
 
-/// The lengths of the lines dimension `h` draws, which its block holds for a save.
+/// The lengths of the lines dimension `h` draws, which its block holds for a save. A paste
+/// brings the dimension in as the editable arc-length dimension this set reads the class as,
+/// naming the picture it was read with; an entity built as kept-as-read in the drawing itself
+/// stays unknown, and keeps its own picture the same way.
 fn kept_picture(d: &Drawing, h: Handle) -> Vec<f64> {
     let e = d.entity(h).unwrap();
-    let EntityKind::Unknown(u) = &e.kind else { panic!("not kept") };
-    let drawn = drawn(d, e);
-    assert_eq!(lengths(d, u.dimension_block().unwrap()), drawn);
-    drawn
+    match &e.kind {
+        EntityKind::Dimension(dm) => {
+            let name = dm.block.as_ref().expect("its own picture block");
+            let drawn = lengths(d, name);
+            assert!(!drawn.is_empty(), "the picture came along");
+            drawn
+        }
+        EntityKind::Unknown(u) => {
+            let drawn = drawn(d, e);
+            assert_eq!(lengths(d, u.dimension_block().unwrap()), drawn);
+            drawn
+        }
+        _ => panic!("not kept"),
+    }
 }
 
 #[test]
@@ -177,6 +190,23 @@ fn a_file_brings_the_blocks_its_objects_need() {
     run(&mut s, "saveas", json!({ "path": row }));
     s.open_drawing(with_kept_dimension(2.0).0, "plan", None);
     run(&mut s, "saveas", json!({ "path": dim }));
+    if let Ok(bytes) = std::fs::read(&dim)
+        && let Ok(d) = cadcraft_io::read_dxf(&bytes)
+    {
+        println!(
+            "DBG-FILE: {:?}",
+            d.model
+                .iter()
+                .map(|e| match &e.kind {
+                    EntityKind::Dimension(dm) => format!("Dim block={:?}", dm.block),
+                    EntityKind::Unknown(u) =>
+                        format!("Unknown {} tags={:?}", u.dxf_type, u.tags.iter().filter(|t| t.code == 2).map(|t| &t.value).collect::<Vec<_>>()),
+                    k => format!("{k:?}"),
+                })
+                .collect::<Vec<_>>()
+        );
+        println!("DBG-FILE *D5 present: {}", d.block("*D5").is_some());
+    }
 
     new_drawing(&mut s);
     replaced_row(&mut s, 9.0);

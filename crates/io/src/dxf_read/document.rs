@@ -201,7 +201,7 @@ pub(super) fn parse_entities(
                 }
                 None => fresh_entity_handle(d, hp.seen, hp.reserved),
             };
-            if matches!(kind.as_str(), "HATCH" | "MTEXT" | "MULTILEADER")
+            if matches!(kind.as_str(), "HATCH" | "MTEXT" | "MULTILEADER" | "ARC_DIMENSION")
                 && let Some(records) = rx.records_of.as_mut()
             {
                 records.try_reserve(1).map_err(|_| out_of_memory(records.len().saturating_add(1), "entity records"))?;

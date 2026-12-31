@@ -497,7 +497,11 @@ pub(super) fn seqend_record(w: &mut W, e: &Entity) {
 
 fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Dimension(dm) = &e.kind {
-        w.s(0, "DIMENSION");
+        // An arc-length dimension writes as its own entity class, as the DWG bridge and AutoCAD
+        // write it: the class is what fixes the kind at arc length — the same geometry in a
+        // plain DIMENSION record reads back as the chord length it spans (#1166).
+        let is_arc = matches!(dm.kind, DimKind::ArcLength);
+        w.s(0, if is_arc { "ARC_DIMENSION" } else { "DIMENSION" });
         common_x(w, e, owner, paper, "AcDbDimension", cx.assoc.get(&e.handle));
         // What a negative DIMLFAC does follows the dimension's own space, as in its *D block;
         // `paper` is false for the entities of later layouts, written inside their blocks.
@@ -527,6 +531,10 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         if dm.block.is_some() && dm.insertion_point != Vec3::ZERO {
             w.p(12, dm.insertion_point);
         }
+        // The arc groups the record held beyond 13, 14 and 15 come back while the dimension is
+        // as it was read; the fingerprint is what guards an edited one (the groups are the
+        // file's, and plain numbers besides, so an older target takes them too).
+        let kept = d.foreign.kept.get(&e.handle).filter(|k| k.fingerprint == crate::dxf_kept::dimension_fingerprint(dm));
         let ty: i64 = match dm.kind {
             DimKind::Linear { .. } => 0,
             DimKind::Aligned => 1,
@@ -535,8 +543,15 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             DimKind::Radius => 4,
             DimKind::Angular3P => 5,
             DimKind::Ordinate { x_type } => 6 | if x_type { 64 } else { 0 },
-            // Written as aligned, marked by CADCraft xdata (see `dim_xdata`).
-            DimKind::ArcLength => 1,
+            DimKind::ArcLength => {
+                // The class is what says the dimension measures along its arc; the nibble is
+                // the record's for one that is as it was read (the bridge writes 8, and
+                // #1462's AutoCAD for Mac wrote 5), and the ezdxf split for the rest: 5 to
+                // R2013, 8 from R2018.
+                kept.and_then(|k| k.always.iter().find(|g| g.code == 70))
+                    .and_then(|g| g.value.trim().parse::<i64>().ok())
+                    .map_or(if cx.target <= Version::R2013 { 5 } else { 8 }, |v| v & 0x0f)
+            }
         };
         w.i(70, ty | 32 | if dm.user_text_pos { 128 } else { 0 });
         // The actual measurement (read-only in DXF): AutoLISP's entget shows it. Linear
@@ -562,12 +577,24 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
                 oblique_52(w, dm, rotation);
                 w.s(100, "AcDbRotatedDimension");
             }
-            DimKind::Aligned | DimKind::ArcLength => {
+            DimKind::Aligned => {
                 w.s(100, "AcDbAlignedDimension");
                 w.p(13, dm.p13);
                 w.p(14, dm.p14);
-                if matches!(dm.kind, DimKind::Aligned) {
-                    oblique_52(w, dm, (dm.p14.xy() - dm.p13.xy()).angle());
+                oblique_52(w, dm, (dm.p14.xy() - dm.p13.xy()).angle());
+            }
+            DimKind::ArcLength => {
+                // AcDbArcDimension derives from AcDbDimension directly (ObjectARX), so 13, 14
+                // and 15 are its own groups, as ezdxf writes them — no aligned marker. Group 15
+                // is the arc centre, where the measurement runs along the arc between. The arc
+                // groups the record held beyond these (the angles 40 and 41, the flags 70 and
+                // 71, the leader points 16 and 17) come back while the dimension is as read.
+                w.s(100, "AcDbArcDimension");
+                w.p(13, dm.p13);
+                w.p(14, dm.p14);
+                w.p(15, dm.p15);
+                if let Some(k) = kept {
+                    w.t.extend(k.parts.iter().flat_map(|(_, g)| g.iter()).map(crate::dxf_raw::tag));
                 }
             }
             DimKind::Radius => {

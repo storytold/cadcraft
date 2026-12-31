@@ -5,6 +5,7 @@ use cadcraft_geom::{Ellipse as GEllipse, Mat3};
 
 use super::{Entity, EntityKind, Handle, PolyVertex, Polyline, Result, Segment, Session, Value, Vec2, arc_at, json, line, lwpoly, targets, v3};
 use crate::cmd::blocks::purge::{leader_override_arrows, override_arrows};
+use cadcraft_doc::DimKind;
 
 // ---------------- explode / array / order / break / join ----------------
 
@@ -550,7 +551,29 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         EntityKind::MText(m) => explode_mtext(d, e, m),
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
-        EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),
+        EntityKind::Dimension(dm) => {
+            // An arc-length dimension as it was read draws the picture block its record names,
+            // and explodes into it, as a kept-as-read one's graphics would (the link is only
+            // while the dimension is unedited); an edited one explodes into what the model
+            // draws.
+            if matches!(dm.kind, DimKind::ArcLength)
+                && let Some(name) = &dm.block
+                && let Some(b) = d.block(name)
+                && !b.entities.is_empty()
+            {
+                return Some(
+                    b.entities
+                        .iter()
+                        .map(|g| {
+                            let mut ne = g.as_ref().clone();
+                            inherit_from_reference(d, e, &mut ne, true);
+                            ne
+                        })
+                        .collect(),
+                );
+            }
+            Some(explode_dimension(d, e, dm))
+        }
         EntityKind::MLeader(m) => explode_mleader(e, m),
         EntityKind::Tolerance(t) => Some(crate::cmd::tolerance::explode(d, e, t)),
         // A proxy explodes into the picture its file carries, as ordinary objects (the link to the

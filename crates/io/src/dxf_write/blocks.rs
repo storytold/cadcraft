@@ -7,6 +7,11 @@ use super::{Block, Color, Common, Drawing, Entity, EntityKind, EntityStore, Hand
 pub(super) struct DimBlockPlan {
     /// Dimension (model or paper space) → the read block whose name and handles it reuses.
     pub(super) reuse: HashMap<Handle, std::sync::Arc<Block>>,
+    /// Dimension (model or paper space) → its read block, when the block's name is used by
+    /// other objects too (an insert, a multileader, a dimension inside a definition): the
+    /// block is written anyway, so the dimension keeps it as read under its own name instead
+    /// of regenerating its geometry under a fresh one.
+    pub(super) shared: HashMap<Handle, std::sync::Arc<Block>>,
     /// Upper-case names of blocks not written as ordinary blocks: `*D` blocks and the blocks
     /// dimensions name, when nothing else uses them.
     pub(super) skip: std::collections::HashSet<String>,
@@ -52,14 +57,21 @@ pub(super) fn dim_block_plan(d: &Drawing) -> DimBlockPlan {
         .collect();
     let skip =
         d.blocks.keys().map(|n| n.to_ascii_uppercase()).filter(|n| is_dim_block(n) || named.contains(n)).filter(|n| !used.contains(n)).collect();
-    let mut plan = DimBlockPlan { reuse: HashMap::new(), skip };
+    let mut plan = DimBlockPlan { reuse: HashMap::new(), shared: HashMap::new(), skip };
     let mut claimed = std::collections::HashSet::new();
     for e in spaces.iter().flat_map(|s| s.iter()) {
         let EntityKind::Dimension(dm) = &e.kind else { continue };
         let Some(b) = dm.block.as_deref().and_then(|n| d.block(n)) else { continue };
         let key = b.name.to_ascii_uppercase();
-        if plan.skip.contains(&key) && claimed.insert(key) {
-            plan.reuse.insert(e.handle, b.clone());
+        if plan.skip.contains(&key) {
+            if claimed.insert(key) {
+                plan.reuse.insert(e.handle, b.clone());
+            }
+        } else {
+            // The name is held by other objects: the block is written as itself regardless, so
+            // the unchanged dimension keeps it as read (it still names it) instead of growing a
+            // second, regenerated definition of the same picture.
+            plan.shared.insert(e.handle, b.clone());
         }
     }
     plan
