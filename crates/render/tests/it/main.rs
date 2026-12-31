@@ -12,6 +12,7 @@ mod hatch_fill;
 mod linetype_text;
 mod lwdefault;
 mod missing_xref;
+mod off_window;
 mod plot_line_styles;
 mod plot_styles;
 mod point_style;
