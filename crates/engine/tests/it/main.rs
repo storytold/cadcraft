@@ -283,6 +283,7 @@ mod rename_cmdline;
 mod rename_keeps_extras;
 mod rename_linetype_uses;
 mod rename_material_plotstyle;
+mod rename_refset_removed;
 mod repeated_handles;
 mod restored_layer_linetype;
 mod revcloud_recognised;
