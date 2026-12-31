@@ -70,6 +70,7 @@ impl Session {
         if self.running.is_some() {
             self.cancel();
         }
+        self.lisp_autoload_before("command")?;
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
         enabled(self).map_err(|m| EngineError::Disabled(id.into(), m))?;
@@ -386,6 +387,9 @@ impl Session {
             if let Some(target) = history_target {
                 self.require_history_target(target, spec.id)?;
             }
+            // The drawing's startup LISP runs before the first command waits in it, not at an
+            // expression typed at that command's prompt.
+            self.lisp_autoload_before("command")?;
             self.commands_started = self.commands_started.wrapping_add(1);
             self.command_origin = origin;
         }
