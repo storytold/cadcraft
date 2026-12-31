@@ -1149,8 +1149,9 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
             if f == "textInside" {
                 crate::cmd::annotate::forget_text_inside(dm);
             }
+            // Taken only when it names a variable, or the call would be an empty undo step (#5502).
+            used.insert("clear");
         }
-        used.insert("clear");
     }
     for (f, v) in &c.dim_vars.fields {
         set_override(dm, f, v.clone());

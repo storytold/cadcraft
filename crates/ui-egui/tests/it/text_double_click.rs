@@ -220,3 +220,29 @@ fn double_click_on_an_array_starts_arrayedit_and_selects_it() {
     double_click(&mut h3, Vec2::new(15.0, 30.0));
     assert_eq!(h3.state().session.running.as_ref().map(|r| r.id.as_str()), None, "empty space opens nothing");
 }
+
+#[test]
+fn edit_text_multiline_box_grows_with_line_count() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let box_height = |text: &str| -> f32 {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let r = app.run("mtext", json!({ "at": [0, 0], "text": text, "height": 2.5 })).unwrap();
+        let handle = r["handle"].as_str().unwrap().to_string();
+        app.ui.dialog = Some(format!("textedit:{handle}"));
+        let mut h =
+            Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(900.0, 700.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(5);
+        h.get_by_role_and_label(Role::MultilineTextInput, "Text").rect().height()
+    };
+    let short = box_height("a\\Pb");
+    let ten_lines = box_height("1\\P2\\P3\\P4\\P5\\P6\\P7\\P8\\P9\\P10");
+    assert!(ten_lines > short, "10-line Edit Text box ({ten_lines}) should be taller than 2-line ({short})");
+}

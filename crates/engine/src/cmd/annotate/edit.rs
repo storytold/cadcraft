@@ -543,6 +543,11 @@ impl OverrideM {
         if let Some(m) = r.get("message").and_then(Value::as_str) {
             s.echo(m.to_string());
         }
+        let ignored = r.get("ignored").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        let ignored: Vec<String> = ignored.map(str::to_ascii_uppercase).collect();
+        if !ignored.is_empty() {
+            s.echo(format!("Ignored invalid value for: {}.", ignored.join(", ")));
+        }
         Ok(Step::Done)
     }
 }
