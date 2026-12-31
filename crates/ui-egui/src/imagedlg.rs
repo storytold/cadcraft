@@ -5,6 +5,8 @@
 
 use cadcraft_engine::ImageSettings;
 use cadcraft_engine::properties::VARIES;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _};
 
 use crate::CadApp;
 use crate::theme::Tokens;
@@ -149,13 +151,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 }
                 crate::dialogs::rule(ui);
                 ui.horizontal(|ui| {
-                    if ui.button(crate::tl!("OK")).clicked() {
+                    if Button::new(crate::tl!("OK")).show(ui).clicked() {
                         action = Action::Ok;
                     }
-                    if ui.button(crate::tl!("Cancel")).clicked() {
+                    if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                         action = Action::Cancel;
                     }
-                    if ui.button(crate::tl!("Reset")).on_hover_text(crate::tl!("Show the images as their files have them")).clicked() {
+                    if Button::new(crate::tl!("Reset")).tooltip(crate::tl!("Show the images as their files have them")).show(ui).clicked() {
                         reset = true;
                     }
                 });
