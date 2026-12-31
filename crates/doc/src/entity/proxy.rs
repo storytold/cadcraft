@@ -13,6 +13,7 @@ use super::{Arc, Circle, Common, Ellipse, Entity, EntityKind, Handle, Hatch, Hat
 use crate::RawTag;
 use cadcraft_color::{Color, Rgb};
 use cadcraft_geom::{PolyVertex, Vec2, Vec3};
+use std::collections::BTreeMap;
 
 /// Bytes of proxy graphics read at most from one entity.
 const MAX_BYTES: usize = 16 << 20;
@@ -108,6 +109,33 @@ impl Unknown {
     /// `None` for other records.
     pub fn drawn_block(&self) -> Option<&str> {
         self.drawn_block_tag().map(|i| self.tags[i].value.trim())
+    }
+
+    /// The viewport a drawing view is drawn in: group 330 of its `AcDbViewRepBlockReference` part,
+    /// which the DWG library reads and writes as that viewport.
+    pub fn view_viewport(&self) -> Option<Handle> {
+        let at = self.view_viewport_tag()?;
+        Handle::parse_hex(self.tags.get(at)?.value.trim())
+    }
+
+    fn view_viewport_tag(&self) -> Option<usize> {
+        if !self.is_view_reference() {
+            return None;
+        }
+        let start = self.tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbViewRepBlockReference")? + 1;
+        let part = self.tags.get(start..)?.iter().take_while(|t| t.code != 100 && t.code < 1000);
+        part.into_iter().position(|t| t.code == 330).map(|i| start + i)
+    }
+
+    /// A drawing view copied with new handles follows the copy of its viewport (`copies`, old
+    /// handle to new). Without one it names none: in the drawing it goes to, the old handle can
+    /// be another viewport's.
+    pub fn relink_view_viewport(&mut self, copies: &BTreeMap<Handle, Handle>) {
+        let Some(at) = self.view_viewport_tag() else { return };
+        let to = self.view_viewport().and_then(|h| copies.get(&h)).map_or_else(|| "0".to_string(), |h| h.hex());
+        if let Some(t) = self.tags.get_mut(at) {
+            t.value = to;
+        }
     }
 
     /// The groups of the subclass that names the drawn block: from its marker to the next one.
@@ -390,6 +418,25 @@ impl Unknown {
 }
 
 impl crate::Drawing {
+    /// Whether a drawing view names viewport `viewport` as the one it is drawn in.
+    pub fn viewport_has_views(&self, viewport: Handle) -> bool {
+        self.model.iter().any(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.view_viewport() == Some(viewport)))
+    }
+
+    /// Whether model-space object `e` belongs in viewport `viewport`, one that has views of its
+    /// own: all but a drawing view that names another viewport (#5428), also one that has been
+    /// erased since. The views can lie over each other in model space.
+    pub fn viewport_shows(&self, viewport: Handle, e: &Entity) -> bool {
+        let EntityKind::Unknown(u) = &e.kind else { return true };
+        u.view_viewport().is_none_or(|own| own.0 == 0 || own == viewport)
+    }
+
+    /// Whether viewport `e` draws what it looks at: its visibility flag is on, or a drawing view
+    /// names it. Inventor's drawings can have the viewports of their views hidden (#5428).
+    pub fn viewport_displays(&self, e: &Entity) -> bool {
+        e.common.visible || self.viewport_has_views(e.handle)
+    }
+
     /// Rename layer `old` to `new` where proxy graphics use it: in [`crate::Drawing::proxy_layers`],
     /// so saving finds the layer under its new name, and in the decoded graphics, which draw on
     /// it at once. RENAME calls it, LAYMRG for each merged layer (its graphics move to the

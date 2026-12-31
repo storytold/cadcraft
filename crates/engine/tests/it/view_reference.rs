@@ -1,8 +1,10 @@
 //! A drawing view saved by Autodesk Inventor (ACDBVIEWREPBLOCKREFERENCE) is kept as read and drawn
 //! as a reference to the block it names (#5428).
 
+use std::sync::Arc;
+
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Drawing, EntityKind, Handle, Space, Unknown, Viewport, entity_bounds};
+use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Handle, Line, RawTag, Space, Unknown, Viewport, entity_bounds};
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use serde_json::json;
 
@@ -153,23 +155,238 @@ fn saving_keeps_the_view_as_read() {
     assert_covers(bounds(&again), [100.0, 50.0], [100.0, 70.0]);
 }
 
-#[test]
-fn a_view_is_drawn_through_a_layout_viewport() {
-    let mut d = read(&file("VIEW_A", "1"));
-    let paper = Space::Paper("Layout1".into());
+/// How much viewport `h` on layout space `paper` draws of model space.
+fn drawn_through(d: &Drawing, paper: &Space, h: Handle) -> usize {
+    let area = Bounds2 { min: Vec2::new(0.0, 0.0), max: Vec2::new(100.0, 100.0) };
+    cadcraft_render::viewport_content(d, paper, h, area, &cadcraft_render::Options::default()).prims.len()
+}
+
+/// The layout that holds the file's viewport A2, and a second viewport added to it that looks at
+/// the same part of model space.
+fn two_viewports(d: &mut Drawing) -> (Space, Handle, Handle) {
+    let own = Handle(0xA2);
+    let paper = d.layouts.iter().find(|l| l.entities.get(own).is_some()).expect("the file's layout").name.clone();
+    let paper = Space::Paper(paper);
     let port = Viewport {
         center: Vec3::new(50.0, 50.0, 0.0),
         width: 100.0,
         height: 100.0,
         view_center: Vec2::new(100.0, 60.0),
         view_height: 100.0,
-        id: 2,
+        id: 3,
         ..Viewport::default()
     };
-    let h = d.add(&paper, Default::default(), EntityKind::Viewport(port)).unwrap();
+    let other = d.add(&paper, Default::default(), EntityKind::Viewport(port)).unwrap();
+    (paper, own, other)
+}
+
+#[test]
+fn a_viewport_shows_the_views_drawn_in_it_and_no_others() {
+    let mut d = read(&file("VIEW_A", "1"));
+    let (paper, own, other) = two_viewports(&mut d);
+    let one = picture(&d, &paper, own);
+    assert!(!one.is_empty(), "the view's line shows through its viewport");
+    let two = add_second_view(&mut d, other);
+    assert_eq!(picture(&d, &paper, own), one);
+    assert_eq!(picture(&d, &paper, other), two);
+    assert_ne!(one, two);
+}
+
+/// The points of what viewport `h` draws of model space.
+fn picture(d: &Drawing, paper: &Space, h: Handle) -> Vec<Vec2> {
     let area = Bounds2 { min: Vec2::new(0.0, 0.0), max: Vec2::new(100.0, 100.0) };
-    let list = cadcraft_render::viewport_content(&d, &paper, h, area, &cadcraft_render::Options::default());
-    assert!(!list.prims.is_empty(), "the view's line shows through the viewport");
+    cadcraft_render::viewport_content(d, paper, h, area, &cadcraft_render::Options::default()).verts
+}
+
+/// A second view over the first, of another block (a line across it), drawn in viewport `port`.
+/// Returns what that view alone looks like through a viewport.
+fn add_second_view(d: &mut Drawing, port: Handle) -> Vec<Vec2> {
+    let mut block = Block::new("VIEW_B");
+    block.entities.push(Entity::new(Handle(0x700), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(0.0, 7.0, 0.0) })));
+    d.blocks.insert("VIEW_B".into(), Arc::new(block));
+    let mut second = view(d).1.clone();
+    second.set_drawn_block("VIEW_B");
+    for g in &mut second.graphics {
+        if let EntityKind::Insert(r) = &mut g.kind {
+            r.block = "VIEW_B".into();
+        }
+    }
+    second.tags.iter_mut().filter(|t| t.code == 330 && t.value.trim() == "A2").for_each(|t| t.value = port.hex());
+    let mut alone = d.clone();
+    let first = view(&alone).0;
+    alone.remove_entity(first);
+    alone.add(&Space::Model, Default::default(), EntityKind::Unknown(second.clone())).unwrap();
+    let paper = alone.layouts.iter().find(|l| l.entities.get(port).is_some()).expect("the layout").name.clone();
+    let two = picture(&alone, &Space::Paper(paper), port);
+    d.add(&Space::Model, Default::default(), EntityKind::Unknown(second)).unwrap();
+    two
+}
+
+/// Enough model objects for the viewport to be built in parallel.
+#[test]
+fn a_large_model_keeps_the_views_apart_too() {
+    let mut d = read(&file("VIEW_A", "1"));
+    let (paper, own, other) = two_viewports(&mut d);
+    for i in 0..600 {
+        let y = 20.0 + f64::from(i) * 0.1;
+        let line = Line { a: Vec3::new(60.0, y, 0.0), b: Vec3::new(62.0, y, 0.0) };
+        d.add(&Space::Model, Default::default(), EntityKind::Line(line)).unwrap();
+    }
+    let before = picture(&d, &paper, own);
+    add_second_view(&mut d, other);
+    assert_eq!(picture(&d, &paper, own), before);
+}
+
+#[test]
+fn erasing_a_viewport_does_not_move_its_view_into_another() {
+    let mut d = read(&file("VIEW_A", "1"));
+    let (paper, own, other) = two_viewports(&mut d);
+    let one = picture(&d, &paper, own);
+    add_second_view(&mut d, other);
+    d.remove_entity(other);
+    assert_eq!(picture(&d, &paper, own), one);
+}
+
+/// The file with its viewport's visibility flag off (group 60).
+fn hidden_viewport() -> String {
+    file("VIEW_A", "1").replace("0\nVIEWPORT\n5\nA2\n", "0\nVIEWPORT\n5\nA2\n60\n1\n")
+}
+
+#[test]
+fn a_hidden_viewport_a_view_names_shows_its_contents_without_the_border() {
+    let shown = read(&file("VIEW_A", "1"));
+    let mut d = read(&hidden_viewport());
+    let (paper, own, other) = two_viewports(&mut d);
+    let one = picture(&d, &paper, own);
+    assert!(!one.is_empty(), "the view shows through its hidden viewport");
+    let two = add_second_view(&mut d, other);
+    d.modify_entity(other, |e| e.common.visible = false).unwrap();
+    assert_eq!(picture(&d, &paper, own), one);
+    assert_eq!(picture(&d, &paper, other), two);
+    // The whole sheet, on screen and plotted: the border is the only thing left out.
+    let mut hidden = read(&hidden_viewport());
+    let options = cadcraft_render::Options::default();
+    for build in [cadcraft_render::build, cadcraft_render::build_plot] {
+        let (with_border, without) = (build(&shown, &paper, &options), build(&hidden, &paper, &options));
+        assert!(!without.verts.is_empty() && without.verts.len() < with_border.verts.len(), "{}", without.verts.len());
+    }
+    assert!(cadcraft_render::plotted_blocks(&hidden, &paper).iter().any(|b| b.name == "VIEW_A"));
+    // Hidden by the user, it shows nothing.
+    hidden.hidden_objects.insert(own);
+    assert!(picture(&hidden, &paper, own).is_empty());
+}
+
+#[test]
+fn a_hidden_viewport_no_view_names_stays_hidden() {
+    let mut d = read(&hidden_viewport());
+    let (paper, _, other) = two_viewports(&mut d);
+    d.modify_entity(other, |e| e.common.visible = false).unwrap();
+    assert!(picture(&d, &paper, other).is_empty());
+}
+
+#[test]
+fn text_seen_through_a_hidden_viewport_counts_for_its_layout() {
+    let mut s = session(&hidden_viewport());
+    let paper = two_viewports(&mut s.doc().unwrap().clone()).0;
+    let Space::Paper(layout) = paper else { panic!("a layout") };
+    s.execute("text", &json!({ "at": [100, 60], "text": "SECTION", "height": 2 })).unwrap();
+    assert_eq!(s.execute("texts", &json!({ "layout": layout })).unwrap()["count"], 1);
+}
+
+#[test]
+fn a_pasted_view_names_no_viewport() {
+    let mut s = session(&file("VIEW_A", "1"));
+    let original = view(s.doc().unwrap()).0;
+    s.execute("copyclip", &json!({ "handles": [original.hex()] })).unwrap();
+    s.execute("pasteclip", &json!({ "at": [500, 500] })).unwrap();
+    let d = s.doc().unwrap();
+    let ports: Vec<_> = d
+        .model
+        .iter()
+        .filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some((e.handle == original, u.view_viewport())) } else { None })
+        .collect();
+    assert_eq!(ports, [(true, Some(Handle(0xA2))), (false, Some(Handle(0)))]);
+}
+
+#[test]
+fn comparing_sees_a_change_inside_the_block_of_a_view() {
+    // How many objects a comparison with `dxf` finds added, removed or changed.
+    let differences = |dxf: &str| {
+        let mut s = session(&file("VIEW_A", "1"));
+        s.open_drawing(read(dxf), "Other", None);
+        s.execute("document.switch", &json!({"index": 0})).unwrap();
+        let r = s.execute("compare", &json!({"document": "Other"})).unwrap();
+        ["added", "removed", "changed"].iter().map(|k| r["counts"][*k].as_u64().unwrap()).sum::<u64>()
+    };
+    assert_eq!(differences(&file("VIEW_A", "1")), 0);
+    // The line two blocks down is longer: only the view draws it.
+    assert!(differences(&file("VIEW_A", "1").replace("11\n10\n21\n0\n", "11\n12\n21\n0\n")) > 0);
+}
+
+#[test]
+fn replacing_a_block_keeps_one_a_view_in_another_definition_names() {
+    let mut s = session(&file("VIEW_A", "1"));
+    let d = s.doc_mut().unwrap();
+    let id = view(d).0;
+    let record = d.entity(id).unwrap().kind.clone();
+    d.remove_entity(id);
+    let mut holder = Block::new("HOLDER");
+    holder.entities.push(Entity::new(Handle(0x700), record));
+    d.blocks.insert("HOLDER".into(), Arc::new(holder));
+    s.execute("blockreplace", &json!({ "block": "VIEW_A", "with": "LINES", "purge": true })).unwrap();
+    assert!(s.doc().unwrap().block("VIEW_A").is_some());
+}
+
+#[test]
+fn a_block_a_view_draws_is_counted_as_used_by_an_object() {
+    let mut s = session(&file("VIEW_A", "1"));
+    let r = s.execute("usage", &json!({ "type": "blocks" })).unwrap();
+    let row = r["items"].as_array().unwrap().iter().find(|i| i["name"] == "VIEW_A").expect("its row");
+    assert_eq!(row["entities"], 1, "{row}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dwg_save_renames_the_block_in_the_view_as_it_renames_the_block() {
+    // DWG block names ignore case, so one of the two is saved under another name.
+    let mut d = read(&file("VIEW_A", "1").replace("90\n7\n10\n999\n20\n999\n", ""));
+    let mut block = Block::new("view_a");
+    block.entities.push(Entity::new(Handle(0x700), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(3.0, 0.0, 0.0) })));
+    d.blocks.insert("view_a".into(), Arc::new(block));
+    let id = view(&d).0;
+    d.modify_entity(id, |e| {
+        if let EntityKind::Unknown(u) = &mut e.kind {
+            u.set_drawn_block("view_a");
+            for g in &mut u.graphics {
+                if let EntityKind::Insert(r) = &mut g.kind {
+                    r.block = "view_a".into();
+                }
+            }
+        }
+    })
+    .unwrap();
+    // The line of 3, scaled 2 and turned 90 degrees.
+    let again = dwg_round(&d);
+    assert_covers(entity_bounds(&again, again.model.iter().next().unwrap(), 0), [100.0, 50.0], [100.0, 56.0]);
+}
+
+/// As a viewport made or copied after the drawing was saved: no view names it.
+#[test]
+fn a_viewport_no_view_names_shows_them_all() {
+    let mut d = read(&file("VIEW_A", "1"));
+    let (paper, own, other) = two_viewports(&mut d);
+    let through_own = drawn_through(&d, &paper, own);
+    assert!(through_own > 0);
+    assert_eq!(drawn_through(&d, &paper, other), through_own);
+}
+
+#[test]
+fn a_view_that_names_no_viewport_of_the_drawing_shows_in_all_of_them() {
+    for dxf in [file("VIEW_A", "1").replace("330\nA2\n", ""), file("VIEW_A", "1").replace("330\nA2\n", "330\nFFF0\n")] {
+        let mut d = read(&dxf);
+        let (paper, own, other) = two_viewports(&mut d);
+        assert!(drawn_through(&d, &paper, own) > 0 && drawn_through(&d, &paper, other) > 0, "{dxf}");
+    }
 }
 
 #[test]
@@ -204,23 +421,100 @@ fn moving_a_view_leaves_it_as_read() {
     assert_covers(bounds(d), [100.0, 50.0], [100.0, 70.0]);
 }
 
-/// The DWG library writes the view as an ordinary block reference, so its type and its own data
-/// are not carried into a DWG. What stays is the reference, once, at the same place.
+/// Save as DWG and read it back.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn a_dwg_save_keeps_the_views_block_reference() {
+fn dwg_save(dxf: &str) -> Drawing {
+    // Without the invented groups: the DWG library's reader takes a 10 anywhere in the record as
+    // the insertion point.
+    let d = read(&dxf.replace("90\n7\n10\n999\n20\n999\n", ""));
+    assert_covers(bounds(&d), [100.0, 50.0], [100.0, 70.0]);
+    dwg_round(&d)
+}
+
+/// `d` saved as a DWG and read back.
+#[cfg(not(target_arch = "wasm32"))]
+fn dwg_round(d: &Drawing) -> Drawing {
     use cadcraft_io::{SaveOptions, Version, write_with};
     cadcraft_io::dwg_worker::allow_in_process();
-    // Without the invented groups: the library's reader takes a 10 anywhere in the record as the
-    // insertion point.
-    let d = read(&file("VIEW_A", "1").replace("90\n7\n10\n999\n20\n999\n", ""));
-    assert_covers(bounds(&d), [100.0, 50.0], [100.0, 70.0]);
     let options = SaveOptions { version: Some(Version::R2018), binary: false };
-    let dwg = write_with(&d, "case.dwg", &options).unwrap();
+    let dwg = write_with(d, "case.dwg", &options).unwrap();
     let again = cadcraft_io::read(&dwg, "case.dwg").unwrap();
     assert_eq!(again.model.iter().count(), 1, "the drawn reference is not written beside the view");
+    again
+}
+
+/// A file whose CLASSES section doesn't declare the view's class: the DWG library writes an
+/// ordinary block reference.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dwg_save_of_an_undeclared_view_keeps_its_block_reference() {
+    let again = dwg_save(&file("VIEW_A", "1"));
     let e = again.model.iter().next().unwrap();
     let EntityKind::Insert(reference) = &e.kind else { panic!("{:?}", e.kind) };
     assert_eq!(reference.block, "VIEW_A");
     assert_covers(entity_bounds(&again, e, 0), [100.0, 50.0], [100.0, 70.0]);
+}
+
+/// With the class declared, the DWG keeps the view's type and the viewport it is drawn in.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dwg_save_of_a_declared_view_keeps_the_view() {
+    let classes = "0\nSECTION\n2\nCLASSES\n0\nCLASS\n1\nACDBVIEWREPBLOCKREFERENCE\n2\nAcDbViewRepBlockReference\n3\nObjectDBX Classes\n90\n0\n91\n1\n280\n0\n281\n1\n0\nENDSEC\n";
+    let again = dwg_save(&format!("{classes}{}", file("VIEW_A", "1")));
+    let u = view(&again).1;
+    assert_eq!(u.dxf_type, "ACDBVIEWREPBLOCKREFERENCE");
+    assert_eq!(named(u), Some("VIEW_A"));
+    let own = u.tags.iter().skip_while(|t| !(t.code == 100 && t.value == "AcDbViewRepBlockReference"));
+    let viewport = own.skip(1).find(|t| t.code == 330).and_then(|t| Handle::parse_hex(t.value.trim())).expect("the viewport's handle");
+    assert!(again.entity(viewport).is_some_and(|e| matches!(e.kind, EntityKind::Viewport(_))), "{:?}", u.tags);
+    assert_covers(bounds(&again), [100.0, 50.0], [100.0, 70.0]);
+}
+
+/// The note a DWG save gives about what it doesn't keep counts the view once, not the reference
+/// that draws it.
+#[test]
+fn a_dwg_save_note_counts_the_view() {
+    use cadcraft_engine::cmd::file::{Version, not_saved_as};
+    let lost = not_saved_as(&read(&file("VIEW_A", "1")), Version::R2018);
+    assert_eq!(lost.into_iter().collect::<Vec<_>>(), [("ACDBVIEWREPBLOCKREFERENCE".to_string(), 1)]);
+}
+
+#[test]
+fn a_comparison_copies_a_view_with_the_block_of_its_own_drawing() {
+    // Both drawings define PART, with lines of different length; only the other one has a view
+    // of it.
+    let part = |end: f64, handle: u64| {
+        let mut b = Block::new("PART");
+        b.entities.push(Entity::new(Handle(handle), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(end, 0.0, 0.0) })));
+        Arc::new(b)
+    };
+    let mut s = Session::new();
+    s.doc_mut().unwrap().blocks.insert("PART".into(), part(1.0, 0x700));
+    let mut other = Drawing::new_imperial();
+    other.handseed = 0x9000;
+    other.blocks.insert("PART".into(), part(5.0, 0x8000));
+    let tags = [(100, "AcDbBlockReference"), (2, "PART"), (10, "9"), (20, "9")];
+    let record = Unknown {
+        dxf_type: "ACDBVIEWREPBLOCKREFERENCE".into(),
+        tags: tags.iter().map(|&(code, value)| RawTag { code, value: value.into() }).collect(),
+        graphics: Vec::new(),
+    };
+    other.add(&Space::Model, Default::default(), EntityKind::Unknown(record)).unwrap();
+    s.open_drawing(other, "Other", None);
+    s.execute("document.switch", &json!({"index": 0})).unwrap();
+    s.execute("compare", &json!({"document": "Other"})).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    let group = d.groups.iter().find(|g| Some(g.name.as_str()) == r["compared"].as_str()).expect("the compared group");
+    let block = group
+        .members
+        .iter()
+        .find_map(|h| match &d.entity(*h)?.kind {
+            EntityKind::Unknown(u) => named(u),
+            _ => None,
+        })
+        .expect("the view is copied");
+    let ends: Vec<f64> =
+        d.block(block).unwrap().entities.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.x) } else { None }).collect();
+    assert_eq!(ends, [5.0], "the view draws {block}");
 }

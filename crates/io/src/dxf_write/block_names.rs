@@ -349,7 +349,7 @@ fn copy_kept(d: &mut Drawing, new: impl Fn(&ForeignKey) -> Option<ForeignKey>) {
 /// `kind` with the blocks it refers to under their `new` names, or `None` when it refers to none
 /// that has one.
 fn repointed(kind: &EntityKind, new: &dyn Fn(&str) -> Option<String>) -> Option<EntityKind> {
-    if !matches!(kind, EntityKind::Insert(_) | EntityKind::MLeader(_) | EntityKind::Dimension(_) | EntityKind::Leader(_)) {
+    if !matches!(kind, EntityKind::Insert(_) | EntityKind::MLeader(_) | EntityKind::Dimension(_) | EntityKind::Leader(_) | EntityKind::Unknown(_)) {
         return None;
     }
     let mut kind = kind.clone();
@@ -374,6 +374,16 @@ fn repointed(kind: &EntityKind, new: &dyn Fn(&str) -> Option<String>) -> Option<
             Some(&mut dm.overrides)
         }
         EntityKind::Leader(l) => Some(&mut l.overrides),
+        EntityKind::Unknown(u) => {
+            if let Some(mut name) = u.drawn_block().map(str::to_string) {
+                let before = name.clone();
+                fix(&mut name);
+                if name != before {
+                    u.set_drawn_block(&name);
+                }
+            }
+            None
+        }
         _ => None,
     };
     for (key, value) in overrides.into_iter().flatten() {

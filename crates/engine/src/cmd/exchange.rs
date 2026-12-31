@@ -494,8 +494,11 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     super::blocks::roomtag::cut(&mut e);
-    if let EntityKind::Dimension(dm) = &mut e.kind {
-        dm.assoc.clear();
+    match &mut e.kind {
+        EntityKind::Dimension(dm) => dm.assoc.clear(),
+        // No viewport comes along.
+        EntityKind::Unknown(u) => u.relink_view_viewport(&Default::default()),
+        _ => {}
     }
     crate::cmd::merge::rename_object_blocks(&mut e, renames);
     e

@@ -125,8 +125,8 @@ pub(crate) fn valid_block_name(n: &str) -> bool {
     !n.trim().is_empty() && n.len() <= 255 && !n.starts_with('*') && !n.chars().any(|c| "<>/\\\":;?*|,=`".contains(c))
 }
 
-/// The block an entity draws, if any: a block reference's block, a dimension's block or a
-/// multileader's block content.
+/// The block an entity draws, if any: a block reference's block, a dimension's block, a
+/// multileader's block content, or a drawing view's block.
 pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
     match &e.kind {
         EntityKind::Insert(i) => Some(i.block.clone()),
