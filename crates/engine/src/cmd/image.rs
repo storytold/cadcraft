@@ -91,7 +91,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// Whether `ext` (lower case, no dot) is an image file type IMAGEATTACH reads.
-pub(crate) fn is_image_ext(ext: &str) -> bool {
+pub fn is_image_ext(ext: &str) -> bool {
     matches!(ext, "png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff")
 }
 

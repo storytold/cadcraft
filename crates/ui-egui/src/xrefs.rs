@@ -78,16 +78,28 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             app.services.pick_image.as_ref()?;
             let was_prompting = app.session.prompting();
             app.pick_then(Pick::Image, move |app, picked| {
-                let path = relative_to_host(app, &picked);
-                kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
-                app.start_after_pick("imageattach", was_prompting)?;
-                // The picked name as literal text, as for XATTACH above (CWE-74).
-                app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+                attach_image(app, &picked, was_prompting)?;
                 Ok(Value::Null)
             })
         }
         _ => None,
     }
+}
+
+/// Whether `path` names an image file IMAGEATTACH reads.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_image_file(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| cadcraft_engine::cmd::is_image_ext(&e.to_string_lossy().to_ascii_lowercase()))
+}
+
+/// Feed a picked or dropped name through the same checks and placement prompts.
+pub(crate) fn attach_image(app: &mut CadApp, picked: &str, was_prompting: bool) -> Result<(), String> {
+    let path = relative_to_host(app, picked);
+    kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
+    app.start_after_pick("imageattach", was_prompting)?;
+    // The picked name as literal text, as for XATTACH above (CWE-74).
+    app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Show the palette. The first time it docks below Properties in the right dock; after that it

@@ -339,7 +339,7 @@ fn a_dropped_pdf_waits_for_the_settings_dialog() {
     // The Import PDF window would open beside Leader Settings and share its Enter and Escape.
     let mut app = opened();
     app.ui.start_tab = false;
-    app.open_dropped(std::path::Path::new("plan.pdf"));
+    app.open_dropped(&egui::Context::default(), std::path::Path::new("plan.pdf"), false);
     assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("not imported")), "{:?}", app.status);
 }
 

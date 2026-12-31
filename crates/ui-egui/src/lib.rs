@@ -1191,25 +1191,60 @@ impl CadApp {
         capture::cancel_all(self);
     }
 
-    /// A file dropped on the window. A PDF dropped while a drawing is shown is meant for that
-    /// drawing: the Import PDF window opens for it, as after PDFIMPORT's file picker. On the Start
-    /// page, and for every other file, it opens as [`Self::open_path`] opens it.
+    /// On a drawing, images start IMAGEATTACH and PDFs open Import PDF. On the Start page
+    /// and for other file types, use [`Self::open_path`]. `others`: more files came in the same drop
+    /// and are left out, even if the image is refused.
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_dropped(&mut self, path: &Path) {
+    fn open_dropped(&mut self, ctx: &egui::Context, path: &Path, others: bool) {
         let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-        if !pdf || self.session.docs.is_empty() || self.ui.start_tab {
+        let image = xrefs::is_image_file(path);
+        if !(pdf || image) {
             return self.open_path(path);
         }
-        // PDFIMPORT takes its path as text: a name that is not Unicode is refused as opening it is.
-        let Some(text) = path.to_str() else { return self.open_path(path) };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let refused = |why: String| {
+            if others { tf!("{why} The other files were skipped.", why = why) } else { why }
+        };
+        let Some(text) = path.to_str() else {
+            if image {
+                return self.set_status(refused(tf!("{name} was not attached: its name is not valid Unicode.", name = name)));
+            }
+            return self.open_path(path);
+        };
         // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
         // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
-        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some();
-        if busy || canvas::command_dialog_up(self) {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some() || canvas::command_dialog_up(self);
+        if image && (busy || self.framework_dialogs.shows_modal() || mtext_editor::editing(self).is_some() || line_editor::editing(self).is_some()) {
+            return self.set_status(refused(tf!("{name} was not attached: close the open window or text editor first.", name = name)));
+        }
+        // A waiting LISP routine would take the file name as its answer, or end with the command it
+        // started.
+        if image && self.session.lisp_running() {
+            return self.set_status(refused(tf!("{name} was not attached: finish the current prompt first.", name = name)));
+        }
+        if busy {
             return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
         }
-        exchange::import_pdf_window(self, text.to_string());
+        if image {
+            // As for any other command started: a paste still waiting for the clipboard is dropped.
+            if !self.paste.running {
+                self.paste.cancel();
+            }
+            let was_prompting = self.session.prompting();
+            match xrefs::attach_image(self, text, was_prompting) {
+                Err(why) => self.set_status(refused(why)),
+                Ok(()) => {
+                    ctx.memory_mut(|m| m.request_focus(framework::drawing_id()));
+                    if !self.session.current_prompt().is_some_and(|p| p.accept.point) {
+                        self.set_status(refused(tf!("{name} was not attached. Check the command history.", name = name)));
+                    } else if others {
+                        self.set_status(tf!("Only {name} is being attached. Drop the other files one at a time.", name = name));
+                    }
+                }
+            }
+        } else {
+            exchange::import_pdf_window(self, text.to_string());
+        }
     }
 
     /// Open the drawing at `path`. Natively the file is read on a worker thread while an
@@ -1794,10 +1829,20 @@ impl CadApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-            for file in dropped {
-                let path = file.path();
-                if !path.as_os_str().is_empty() {
-                    self.open_dropped(path);
+            let on_drawing = !self.session.docs.is_empty() && !self.ui.start_tab;
+            let mut paths: Vec<&Path> = dropped.iter().map(|file| file.path()).filter(|path| !path.as_os_str().is_empty()).collect();
+            // An image asks for its place on this drawing. Another file of the drop would end those
+            // prompts, cover them with a window or show another drawing, so the first image goes alone.
+            let image = paths.iter().copied().find(|path| on_drawing && xrefs::is_image_file(path));
+            let others = image.is_some() && paths.len() > 1;
+            if let Some(image) = image {
+                paths = vec![image];
+            }
+            for path in paths {
+                if on_drawing {
+                    self.open_dropped(ctx, path, others);
+                } else {
+                    self.open_path(path);
                 }
             }
         }
