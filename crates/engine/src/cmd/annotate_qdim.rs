@@ -117,7 +117,8 @@ fn plan(
     });
     let key = |q: &Vec2| if vertical { q.y } else { q.x };
     // Of the points a dimension can't tell apart, the one nearest the line position stays: its
-    // extension line then doesn't run across the geometry.
+    // extension line then doesn't run across the geometry. The first one's position along the line
+    // stays, so a row of tiny steps doesn't join into one point.
     let away = |q: &Vec2| if vertical { (q.x - at.x).abs() } else { (q.y - at.y).abs() };
     let all = pts;
     let mut pts = pts.to_vec();
@@ -125,7 +126,7 @@ fn plan(
     pts.dedup_by(|a, b| {
         let same = (key(a) - key(b)).abs() < 1e-9;
         if same && away(a) < away(b) {
-            *b = *a;
+            *b = if vertical { Vec2::new(a.x, b.y) } else { Vec2::new(b.x, a.y) };
         }
         same
     });

@@ -253,3 +253,15 @@ fn a_baseline_datum_far_from_the_dimension_line_keeps_its_column() {
     let got: Vec<_> = dims(&s, &r).iter().map(|d| (d.p13.xy(), d.p14.x)).collect();
     assert_eq!(got, [(Vec2::new(0.0, 100.0), 30.0), (Vec2::new(0.0, 100.0), 60.0)]);
 }
+
+/// Points in tiny steps join only with the first of them, on either side of the dimension line.
+#[test]
+fn a_row_of_tiny_steps_does_not_join_into_one_point() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [7.5e-10, 1]] })).unwrap();
+    let hs = [s.doc().unwrap().model.iter().next().unwrap().handle.hex()];
+    for y in [3, -3] {
+        let r = s.execute("qdim", &json!({ "handles": hs, "at": [0, y], "vertical": false, "add": [[1.5e-9, 2]] })).unwrap();
+        assert_eq!(dims(&s, &r).len(), 1, "line position at y = {y}");
+    }
+}
