@@ -281,7 +281,7 @@
 	Position	პოზიცია
 	Red, Green, Blue	წითელი, მწვანე, ლურჯი
 	Select attributes	მონიშნეთ ატრიბუტები
-	Select block reference	მონიშნეთ ბლოკის ჩასმა
+	Select block reference	მონიშნეთ ბლოკის ეგზემპლარი
 	locked	ჩაკეტილი
 	Import Attribute Values...	ატრიბუტების მნიშვნელობების იმპორტი...
 	Enter attribute visibility setting	შეიყვანეთ ატრიბუტების ხილვადობის პარამეტრი
@@ -299,10 +299,10 @@
 	Prompt	მოთხოვნა
 	Specify text height	მიუთითეთ ტექსტის სიმაღლე
 	Tag	ტეგი
-	Enter block name or select a block reference [?]	შეიყვანეთ ბლოკის სახელი ან მონიშნეთ ბლოკის ჩასმა [?]
+	Enter block name or select a block reference [?]	შეიყვანეთ ბლოკის სახელი ან მონიშნეთ ბლოკის ეგზემპლარი [?]
 	Enter the name of the block to replace	შეიყვანეთ ჩასანაცვლებელი ბლოკის სახელი
-	Select a block reference	მონიშნეთ ბლოკის ჩასმა
-	Enter block name or select a block reference	შეიყვანეთ ბლოკის სახელი ან მონიშნეთ ბლოკის ჩასმა
+	Select a block reference	მონიშნეთ ბლოკის ეგზემპლარი
+	Enter block name or select a block reference	შეიყვანეთ ბლოკის სახელი ან მონიშნეთ ბლოკის ეგზემპლარი
 	Both	ორივე
 	Combine identical rows?	გაერთიანდეს ერთნაირი სტრიქონები?
 	Enter file name	შეიყვანეთ ფაილის სახელი
@@ -1291,7 +1291,7 @@
 	Block Attribute Manager...	ბლოკის ატრიბუტების მენეჯერი...
 	Block Description...	ბლოკის აღწერა...
 	Block Editor	ბლოკის რედაქტორი
-	Block Reference	ბლოკის ჩასმა
+	Block Reference	ბლოკის ეგზემპლარი
 	Block...	ბლოკი...
 	Blocks	ბლოკები
 	Blue	ლურჯი
@@ -1727,7 +1727,7 @@
 	Measure Geometry	გეომეტრიის გაზომვა
 	Merge Cells	უჯრების შერწყმა
 	Merged PRs	გაერთიანებული PR-ები
-	Mid Between 2 Points	შუა 2 წერტილს შორის
+	Mid Between 2 Points	შუა წერტილი 2 წერტილს შორის
 	Midpoint	შუა წერტილი
 	Mirror	არეკვლა
 	Model	მოდელი
@@ -1978,7 +1978,7 @@
 	Select Objects	ობიექტების მონიშვნა
 	Select Similar	მსგავსის მონიშვნა
 	Select a 2D polyline.	მონიშნეთ 2D ტეხილი.
-	Select a block reference.	მონიშნეთ ბლოკის ჩასმა.
+	Select a block reference.	მონიშნეთ ბლოკის ეგზემპლარი.
 	Select a circle or arc.	მონიშნეთ წრე ან რკალი.
 	Select a closed polyline	მონიშნეთ შეკრული ტეხილი
 	Select a closed polyline, circle, ellipse or closed spline.	მონიშნეთ შეკრული ტეხილი, წრე, ელიფსი ან შეკრული სპლაინი.
@@ -2295,7 +2295,7 @@
 	Switch Drawing	ნახაზის გადართვა
 	Switch Layout	განლაგების გადართვა
 	Switch between model space in a viewport and paper space	გადართვა ხედვის არეში მოდელის სივრცესა და ფურცლის სივრცეს შორის
-	Symmetric	სიმეტრია
+	Symmetric	სიმეტრიული
 	Synchronize Attributes	ატრიბუტების სინქრონიზაცია
 	To	სადამდე
 	Toggle PICKADD (off: each pick replaces the selection)	PICKADD-ის გადართვა (გამორთული: ყოველი არჩევა ცვლის მონიშნულს)
@@ -2567,7 +2567,7 @@
 	Not a number or distance: {text}	არც რიცხვია და არც მანძილი: {text}
 	Dynamic Block Data	დინამიკური ბლოკის მონაცემები
 	Custom	მორგებული
-	Dynamic Block Reference	დინამიკური ბლოკის ჩასმა
+	Dynamic Block Reference	დინამიკური ბლოკის ეგზემპლარი
 	Set Dynamic Property	დინამიკური თვისების დაყენება
 	Dynamic Block Grips	დინამიკური ბლოკის სახელურები
 	Drag Dynamic Grip	დინამიკური სახელურის გადათრევა
