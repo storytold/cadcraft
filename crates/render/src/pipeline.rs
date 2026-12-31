@@ -318,9 +318,8 @@ enum VertRole {
 /// Which top-level entities of a model-space screen build lie near enough to the
 /// build window (`opts.view`, the visible area with its pan margin) to be drawn; `None` draws
 /// everything (no window, a layout, a plot). The canvas rebuilds when the view leaves the window,
-/// so what is left out comes back as soon as it can be seen. Bounds are approximate (text boxes are
-/// estimated), so each is widened by a tenth of its size; an entity with no bounds is kept, and so
-/// is one whose bounds can fall far short of what is drawn (see [`super::blocks::estimated`]).
+/// so what is left out comes back as soon as it can be seen. Each box is widened by a tenth of its size;
+/// an entity with no bounds is kept, and so is one that may draw outside them (see [`super::reach`]).
 /// On a 300 MB site plan the list no longer holds every primitive of the drawing at every zoom.
 fn on_screen(d: &Drawing, store: &cadcraft_doc::EntityStore, opts: &Options, everything: bool) -> Option<Vec<bool>> {
     let window = build_window(opts).filter(|_| !everything)?;
@@ -343,7 +342,7 @@ fn near((b, estimated): (Bounds2, bool), window: &Bounds2) -> bool {
 pub(crate) fn near_window<'a>(d: &Drawing, ents: &[&'a std::sync::Arc<Entity>], opts: &Options) -> Option<Vec<&'a std::sync::Arc<Entity>>> {
     let window = build_window(opts)?;
     let mut measure = Measure::new(d, bounds_context(d));
-    Some(ents.iter().filter(|e| near(measure.bounds(d, e), &window)).copied().collect())
+    Some(ents.iter().filter(|e| near(measure.bounds(e), &window)).copied().collect())
 }
 
 /// The bounds measured for the last drawing built, kept between builds: the canvas rebuilds its
@@ -357,7 +356,7 @@ struct BoundsMemo {
     blocks: Vec<std::sync::Weak<cadcraft_doc::Block>>,
     context: u64,
     /// Each entity's bounds, and whether they are only an estimate that can fall short of what
-    /// is drawn (see [`super::blocks::estimated`]).
+    /// is drawn (see [`super::reach`]).
     by_entity: std::collections::HashMap<usize, (std::sync::Weak<Entity>, Bounds2, bool)>,
 }
 
@@ -378,7 +377,7 @@ pub(crate) fn bounds_context(d: &Drawing) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for l in &d.layers {
-        (&l.name, l.on, l.frozen).hash(&mut h);
+        (&l.name, l.on, l.frozen, &l.linetype).hash(&mut h);
     }
     d.current_anno_scale().factor().to_bits().hash(&mut h);
     d.anno_all_visible().hash(&mut h);
@@ -401,6 +400,10 @@ pub(crate) fn bounds_context(d: &Drawing) -> u64 {
         }
         for s in &d.text_styles {
             let _ = write!(w, "{s:?}");
+        }
+        // The text and shapes of a linetype are drawn beside the line.
+        for lt in &d.linetypes {
+            let _ = write!(w, "{lt:?}");
         }
     }
     // The block definitions by address: a block's bounds include those of the blocks it
@@ -453,32 +456,20 @@ pub fn known_bounds_of(d: &Drawing) -> Option<KnownBounds> {
 /// measured ([`BoundsMemo`]) from there.
 struct Measure<'d> {
     known: Option<std::sync::Arc<BoundsMemo>>,
-    cache: cadcraft_doc::BlockBoundsCache<'d>,
-    estimated: std::collections::HashMap<String, bool>,
-    room: super::DimensionRoom,
+    reach: super::reach::Reach<'d>,
 }
 
 impl<'d> Measure<'d> {
     /// `context`: the [`bounds_context`] of `d`.
     fn new(d: &'d Drawing, context: u64) -> Self {
         let known = BOUNDS_MEMO.lock().ok().and_then(|m| m.clone()).filter(|m| m.context == context && m.same_blocks(d));
-        Measure { known, cache: Default::default(), estimated: Default::default(), room: Default::default() }
+        Measure { known, reach: super::reach::Reach::new(d) }
     }
 
     /// The bounds of `e`, and whether they are only an estimate.
-    fn bounds(&mut self, d: &'d Drawing, e: &std::sync::Arc<Entity>) -> (Bounds2, bool) {
+    fn bounds(&mut self, e: &std::sync::Arc<Entity>) -> (Bounds2, bool) {
         let known = self.known.as_ref().and_then(|m| m.by_entity.get(&(std::sync::Arc::as_ptr(e) as usize)));
-        if let Some((_, b, est)) = known {
-            return (*b, *est);
-        }
-        let b = cadcraft_doc::entity_bounds_cached(d, e, 0, &mut self.cache);
-        let est = super::blocks::estimated(d, e, &mut self.estimated, 0);
-        if est || b.is_empty() {
-            return (b, est);
-        }
-        let past = super::dim_draw::dimensions_past_the_box(d, e, false, &mut self.room);
-        // An annotative one is drawn at a size of its own.
-        (b.union(&past), !past.is_empty() && cadcraft_doc::is_annotative(e))
+        known.map_or_else(|| self.reach.of(e, 0), |(_, b, est)| (*b, *est))
     }
 }
 
@@ -491,7 +482,7 @@ fn model_bounds(d: &Drawing, store: &cadcraft_doc::EntityStore) -> Vec<(Bounds2,
     let mut by_entity = std::collections::HashMap::with_capacity(store.len());
     let mut out = Vec::with_capacity(store.len());
     for e in store.iter() {
-        let (b, est) = measure.bounds(d, e);
+        let (b, est) = measure.bounds(e);
         by_entity.insert(std::sync::Arc::as_ptr(e) as usize, (std::sync::Arc::downgrade(e), b, est));
         out.push((b, est));
     }
