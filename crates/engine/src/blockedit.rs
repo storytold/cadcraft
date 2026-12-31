@@ -201,6 +201,11 @@ pub fn refusal(d: &Drawing, name: &str) -> Option<String> {
     if b.anonymous || b.name.starts_with('*') {
         return Some(format!("\"{}\" is an anonymous block made by another object; it can't be edited in the Block Editor.", b.name));
     }
+    // Its save would put objects in the xref's block that REFCLOSE Save can't tell from another file's.
+    // Block names are case-insensitive, but the file can hold `TAG` and `tag` as two blocks: compare table keys.
+    if d.refedit.as_ref().is_some_and(|r| r.xref.is_some() && crate::cmd::blocks::block_entry(d, name).is_some_and(|(key, _)| *key == r.block)) {
+        return Some(format!("Block \"{}\" is being edited in place; finish with REFCLOSE first.", b.name));
+    }
     None
 }
 
@@ -384,7 +389,11 @@ impl DocState {
     }
     /// Whether the Block Editor is open on the block that `name` means.
     pub fn edits_block(&self, name: &str) -> bool {
-        self.block_edit.as_ref().is_some_and(|b| b.edits(&self.doc, name.trim()))
+        self.edits_block_key(name.trim())
+    }
+    /// BLOCK has already resolved the name. Spaces in the key are significant.
+    pub(crate) fn edits_block_key(&self, key: &str) -> bool {
+        self.block_edit.as_ref().is_some_and(|b| b.edits(&self.doc, key))
     }
     /// The edited block's key in the editor's block table.
     pub fn edited_key(&self) -> Option<&str> {
@@ -396,8 +405,21 @@ impl DocState {
     }
     /// The drawing to keep for recovery (autosave): with the Block Editor's unsaved changes in the
     /// block, so a crash doesn't lose them. An error when the editor's changes can't be put in the
-    /// block (it would contain itself): the host drawing alone would lose them.
+    /// block (it would contain itself): the host drawing alone would lose them. It opens on Model:
+    /// an autosave is written when the drawing changes, not on a tab switch, so the `$TILEMODE`
+    /// the drawing was read with would not say which tab is current.
     pub fn recovery_drawing(&self) -> Result<Arc<Drawing>> {
+        let mut d = self.recovery_contents()?;
+        if d.header.i64("TILEMODE", 1) == 0 {
+            let copy = Arc::make_mut(&mut d);
+            copy.detach_floor();
+            copy.header.set_i64("TILEMODE", 1);
+        }
+        Ok(d)
+    }
+
+    /// What [`DocState::recovery_drawing`] keeps, with the `$TILEMODE` it was read with.
+    fn recovery_contents(&self) -> Result<Arc<Drawing>> {
         let mut d = match &self.block_edit {
             Some(be) if self.block_unsaved() => {
                 let mut d = Arc::new(be.compose(&self.doc, be.key_in(&self.doc))?);
@@ -497,9 +519,11 @@ impl DocState {
         self.mspace = None;
         self.tiles = Default::default();
         self.views.clear();
+        self.first_frame_fits.clear();
         self.view_history.clear();
         self.block_edit = Some(be);
         self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        self.shown_drawing_id = self.editor_epoch;
         self.revision += 1;
         // The editor's drawing is another drawing with the host's handles: a name given in the
         // host must not resolve in it (BCLOSE ends the editor's names the same way, #1660).
@@ -593,6 +617,17 @@ impl DocState {
         }
     }
 
+    /// A command that began in the drawing `drawing`, behind the Block Editor now, ended in the
+    /// editor: record what it did there as that drawing's undo step.
+    pub(crate) fn push_host_undo(&mut self, drawing: u64, snap: Snapshot) {
+        if let Some(be) = &mut self.block_edit
+            && be.host.shown_drawing_id == drawing
+            && !Arc::ptr_eq(&be.host.doc, &snap.doc)
+        {
+            be.host.push_undo(snap);
+        }
+    }
+
     /// Close the Block Editor (BCLOSE), saving its changes into the block first when `save`.
     pub fn close_block_editor(&mut self, save: bool) -> Result<()> {
         if self.block_edit.is_none() {
@@ -616,8 +651,10 @@ impl DocState {
         self.mspace = host.mspace;
         self.tiles = host.tiles;
         self.views = host.views;
+        self.first_frame_fits = host.first_frame_fits;
         self.view_history = host.view_history;
         self.editor_epoch = self.editor_epoch.wrapping_add(1);
+        self.shown_drawing_id = host.shown_drawing_id;
         self.revision += 1;
         // The editor's drawing shares the host's handles: a name given in it must never resolve
         // to a host record (or the other way round) after the drawing comes back.

@@ -766,6 +766,30 @@ pub(crate) fn turned_bounds(b: Bounds2, twist: Option<(f64, Vec2)>) -> Bounds2 {
     }
 }
 
+/// Build a plot whose chord tolerance was chosen from the drawing's extents, for its text too.
+/// Those count objects on layers that don't plot: with one far away, the sheet is fitted to much
+/// less, drawn much larger, and small letters lose their shape. `needed` is the tolerance for the
+/// bounds of what plots; when that is much finer, the plot is built once more with it for the text.
+/// Curves keep the first one: with more points each, they could reach the point limit and objects
+/// the first list had would be left out.
+pub(crate) fn build_to_scale(
+    d: &Drawing,
+    space: &Space,
+    mut opts: cadcraft_render::Options,
+    needed: impl Fn(&Bounds2) -> f64,
+) -> cadcraft_render::DisplayList {
+    opts.thin_text = Some(opts.tolerance);
+    let list = cadcraft_render::build_plot(d, space, &opts);
+    let fine = needed(&list.bounds);
+    if !(list.thinned && fine > 0.0 && opts.tolerance > 2.0 * fine) {
+        return list;
+    }
+    // Two lists of a large drawing may not fit in memory.
+    drop(list);
+    opts.thin_text = Some(fine);
+    cadcraft_render::build_plot(d, space, &opts)
+}
+
 /// Plot one space.
 fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let saved = with_saved_setup(d, space, o);
@@ -829,6 +853,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         clip_frames: false,
         view_twist: 0.0,
         view_center: Vec2::ZERO,
+        thin_text: None,
     };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
@@ -837,15 +862,18 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     // The scale is fitted to the turned bounds, so the estimate is too.
     let estimate_bounds = window_bounds.unwrap_or_else(|| turned_bounds(d.extents(space), twist));
     let est = plot_scale(&estimate_bounds, &sheet, fit, o.scale);
-    let tol = TOLERANCE_MM / unit_mm / est.max(1e-300);
+    let tolerance_at = |scale: f64| TOLERANCE_MM / unit_mm / scale.max(1e-300);
+    let tol = tolerance_at(est);
     let tolerance = if tol.is_finite() && tol > 0.0 { tol } else { ropts.tolerance };
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     // Fitted to the extents, the scale is only known once the list is built: a layout's pens stay 1:1.
     let pen_scale = if fit && window.is_none() { 1.0 } else { est };
-    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts });
+    let ropts = cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts };
+    let scale_of = |plotted: &Bounds2| plot_scale(&window_bounds.unwrap_or(*plotted), &sheet, fit, o.scale);
+    let list = build_to_scale(d, space, ropts, |plotted| tolerance_at(scale_of(plotted)));
     let b = window_bounds.unwrap_or(list.bounds);
-    let s = plot_scale(&b, &sheet, fit, o.scale);
+    let s = scale_of(&list.bounds);
     // A layout plotted over a window is placed like model space: the window on the printable area.
     // So is a layout's extents (a saved "extents" plot area), centred or at the plot offset (#3821).
     let placed = fit || window.is_some() || o.extents || matches!(space, Space::Model);
@@ -1448,7 +1476,7 @@ fn krilla_failure(e: KrillaError) -> Failure {
 }
 
 /// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
-/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, the lineweights
+/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, attributes, layers, the lineweights
 /// layout viewports set for layers, styles and `LWDEFAULT` are all scanned, so the view margin follows the drawing's own lineweights rather
 /// than one fixed width; pen-style fills use this full width even though PDF strokes are clamped
 /// separately by [`stroke_width_pt`] at [`MAX_STROKE_PT`].
@@ -1481,6 +1509,14 @@ fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadc
         for e in store.iter() {
             if let cadcraft_doc::Lineweight::Mm100(v) = e.common.lineweight {
                 *max = max.max(f64::from(v) / 100.0);
+            }
+            // An attribute can have a lineweight of its own.
+            if let cadcraft_doc::EntityKind::Insert(ins) = &e.kind {
+                for a in &ins.attribs {
+                    if let Some(cadcraft_doc::Lineweight::Mm100(v)) = a.props.lineweight {
+                        *max = max.max(f64::from(v) / 100.0);
+                    }
+                }
             }
         }
     };
@@ -2364,6 +2400,34 @@ mod saved_setup_tests {
         assert!((max_plotted_lineweight_mm(&d, true, None) - 5.0).abs() < 1e-12);
         d.layers[0].lineweight = Lineweight::Mm100(10000);
         assert!((max_plotted_lineweight_mm(&d, true, None) - 100.0).abs() < 1e-12);
+    }
+
+    /// An attribute's own lineweight counts, on a reference in a block too.
+    #[test]
+    fn the_widest_plotted_lineweight_counts_attributes() {
+        let mut d = Drawing::new_metric();
+        let attribute = serde_json::json!({
+            "tag": "A",
+            "text": { "insert": [0.0, 0.0, 0.0], "height": 1.0, "value": "A" },
+        });
+        let mut attribute: cadcraft_doc::Attrib = serde_json::from_value(attribute).unwrap();
+        attribute.props.lineweight = Some(Lineweight::Mm100(211));
+        let reference = cadcraft_doc::Insert {
+            block: "B".into(),
+            insert: Vec3::ZERO,
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: vec![attribute],
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        };
+        let mut blk = cadcraft_doc::Block::new("OUTER");
+        blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), EntityKind::Insert(reference)));
+        d.blocks.insert("OUTER".into(), std::sync::Arc::new(blk));
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 2.11).abs() < 1e-12);
     }
 
     /// A layer lineweight a layout viewport overrides widens the hatch-generation margin too: the
