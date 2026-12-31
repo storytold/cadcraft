@@ -42,6 +42,7 @@ mod hover_highlight_gpu;
 mod image_adjust_window;
 mod image_attach_picker;
 mod insert_attrib_dialog;
+mod insert_drawing_file;
 mod instant_modals;
 mod keyboard_zoom;
 mod layer_list_keys;

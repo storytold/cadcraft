@@ -59,6 +59,8 @@ pub mod textdlg;
 pub mod xrefs;
 
 pub mod blocks_palette;
+// What is told once a picked drawing file is placed.
+pub mod placed;
 
 pub mod clipgrips;
 pub mod dyngrips;
@@ -333,6 +335,8 @@ struct PendingPick {
     /// The close prompt's Save is waiting for this dialog: its other answers wait too
     /// ([`closing`]).
     for_close: bool,
+    /// The session's count of commands when the dialog opened.
+    started: u64,
     then: PickDone,
 }
 
@@ -708,7 +712,7 @@ impl CadApp {
                     let _ = tx.send(path);
                 }),
             );
-            self.pending_pick = Some(PendingPick { answer, doc, for_close: false, then });
+            self.pending_pick = Some(PendingPick { answer, doc, for_close: false, started: self.session.commands_started, then });
             return Some(Ok(Value::Null));
         }
         let path = match &pick {
@@ -761,8 +765,8 @@ impl CadApp {
                 self.set_status("The file dialog could not be shown.");
             }
             Ok(Some(path)) => {
-                if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
-                    && let Err(e) = i18n::with_language(self.language(), || self.make_active(doc, &path).and_then(|()| then(self, path)))
+                if let Some(PendingPick { doc, started, then, .. }) = self.pending_pick.take()
+                    && let Err(e) = i18n::with_language(self.language(), || self.make_active(doc, started, &path).and_then(|()| then(self, path)))
                 {
                     self.set_status(e);
                 }
@@ -772,13 +776,21 @@ impl CadApp {
     }
 
     /// Make the drawing `uid` active again for the answer `path` of a dialog it asked for, or
-    /// refuse when it was closed meanwhile.
-    fn make_active(&mut self, uid: Option<u64>, path: &str) -> Result<(), String> {
+    /// refuse when it was closed meanwhile, or when a command started since (after `started`
+    /// commands) runs in another drawing: the switch would cancel it.
+    fn make_active(&mut self, uid: Option<u64>, started: u64, path: &str) -> Result<(), String> {
         let Some(uid) = uid else { return Ok(()) };
         let Some(i) = self.session.docs.iter().position(|d| d.uid == uid) else {
             return Err(format!("The drawing was closed before the file dialog answered; nothing was done with {path}."));
         };
         if self.session.active != i {
+            if self.session.prompting() && self.session.commands_started != started {
+                return Err(crate::tf!(
+                    "Another command started in another drawing while the file dialog was open; nothing was done with {path}.",
+                    path = path
+                )
+                .to_string());
+            }
             self.run("document.switch", json!({ "index": i }))?;
         }
         Ok(())
@@ -928,9 +940,27 @@ impl CadApp {
     pub(crate) fn repeat(&mut self, name: &str) {
         if self.session.repeat_routine() == Some(name) {
             self.start_lisp(name);
+        } else if let Some(window) = self.repeat_with_window().map(str::to_string) {
+            self.start(&window);
         } else {
             self.start(name);
         }
+    }
+
+    /// The command to repeat when repeating it opens a window or a file dialog again rather than
+    /// asking at the command line: the array, Layer Walk and Adjust Image windows, and a drawing
+    /// file picked for INSERT (its menu item) or XATTACH, which would ask for a block or file name
+    /// to type. A routine of the drawing opens none.
+    pub(crate) fn repeat_with_window(&self) -> Option<&str> {
+        if self.session.repeat_routine().is_some() {
+            return None;
+        }
+        let name = self.session.repeat_command()?;
+        if name == "insert" && self.canvas.drawing_insert == Some(self.session.commands_started) {
+            return Some(blocks_palette::INSERT_DRAWING);
+        }
+        let window = arraydlg::owns_repeat(name) || name == laywalkdlg::DIALOG || (name == "imageadjust" && imagedlg::owns_repeat(self));
+        (window || name == "xattach").then_some(name)
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -952,9 +982,7 @@ impl CadApp {
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
-            && self.session.repeat_routine().is_none()
-            && let Some(name) = self.session.repeat_command().map(str::to_string)
-            && (arraydlg::owns_repeat(&name) || name == laywalkdlg::DIALOG || (name == "imageadjust" && imagedlg::owns_repeat(self)))
+            && let Some(name) = self.repeat_with_window().map(str::to_string)
         {
             return self.start_or_error(&name);
         }
@@ -1554,6 +1582,10 @@ impl CadApp {
         // reply arriving during a later pass is never starved until the next frame.
         self.drain_control(ctx);
         self.finish_pick(ctx);
+        // A placement a control request finished: no click brings a frame for it.
+        if i18n::with_language(self.language(), || placed::tick(self)) {
+            ctx.request_repaint();
+        }
         self.finish_opening();
         // Finishing an open switches to the new drawing.
         capture::note_identity(self, ctx);
@@ -1831,6 +1863,10 @@ impl CadApp {
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
         self.run_framework_dialogs(ui);
+        // The click or key of this frame may have placed a picked drawing: the next one shows it.
+        if placed::tick(self) {
+            ui.ctx().request_repaint();
+        }
         // Last, so the edges' resize cursors win over the drawing area's.
         window_edges::show(ui.ctx());
         self.had_keyboard = framework::widget_has_keyboard(ui.ctx());

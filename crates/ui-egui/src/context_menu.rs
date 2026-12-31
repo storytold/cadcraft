@@ -109,7 +109,12 @@ pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
         });
     } else if let Some(last) = app.session.repeat_command().and_then(find_command) {
         let label = crate::tf!("Repeat {command}", command = last.id.to_ascii_uppercase());
-        first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: crate::clipboard::offered(&app.session, last) });
+        first.push(Entry::Item {
+            label,
+            id: app.repeat_with_window().unwrap_or(last.id).to_string(),
+            shortcut: None,
+            enabled: crate::clipboard::offered(&app.session, last),
+        });
     }
     let recent: Vec<Entry> = app
         .session

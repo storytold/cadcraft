@@ -244,6 +244,11 @@ pub struct CanvasState {
     /// and is placing: a quick right-click at its insertion point cancels it
     /// ([`right_click_cancels_placing`]).
     pub palette_insert: Option<u64>,
+    /// The same number for the INSERT that Insert ▸ Drawing File... started: repeating it asks for
+    /// a file again.
+    pub drawing_insert: Option<u64>,
+    /// The picked drawing file being placed: what became of it is told when its command ends.
+    pub placing: Option<crate::placed::Placing>,
     /// Tab was pressed over a snap marker: show the next candidate ([`SnapCycle`]).
     pub snap_tab: bool,
     pub snap_cycle: Option<SnapCycle>,
