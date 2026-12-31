@@ -8,17 +8,27 @@
 //! never added and the same file can be opened again straight away. The reader is told to stop
 //! through its [`ReadControl`] and does so at its next check; a DWG's conversion can't be stopped
 //! once it runs, so its worker finishes it and the result is dropped.
+//!
+//! A file that can't be opened is reported in an alert that stays until dismissed
+//! ([`failed_alert`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use cadcraft_engine::cmd::file::{ReadFile, read_file_with};
 use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
+use cadcraft_engine::file_access::{AutomationRoots, confine, current};
+use egui::{RichText, vec2};
 
+use crate::CadApp;
 use crate::theme::Tokens;
 
 type Outcome = Result<ReadFile, String>;
+
+/// The most failures the alert lists; past it (a folder of bad files dropped) they are counted.
+const MAX_FAILED: usize = 8;
 
 /// What reads a file for a job: [`read_file_with`], or a stand-in in tests.
 pub(crate) type Reader = fn(&Path, &ReadControl) -> Outcome;
@@ -44,12 +54,35 @@ struct Job {
     started: Instant,
     rx: Receiver<Outcome>,
     control: ReadControl,
+    /// Asked for by an agent only: a failure queues no alert.
+    unattended: bool,
+    /// The agent folders in force when the open was asked for. They hold for the read and for what
+    /// the drawing refers to, which later frames load.
+    roots: Option<Arc<AutomationRoots>>,
+}
+
+/// A finished read.
+pub(crate) struct Finished {
+    pub path: PathBuf,
+    pub outcome: Outcome,
+    /// Only an agent waits for it. One path can have two reads, an agent's and the user's.
+    pub unattended: bool,
+    /// The agent folders its open is held to.
+    pub roots: Option<Arc<AutomationRoots>>,
 }
 
 /// The files being read in the background, oldest first.
 #[derive(Default)]
 pub struct Opening {
     jobs: Vec<Job>,
+    /// Why files could not be opened, until the alert is dismissed.
+    failed: Vec<String>,
+    /// Failures past [`MAX_FAILED`].
+    more_failed: usize,
+    /// Set while an agent's request runs or its read is reported: nobody is there to press OK.
+    pub(crate) unattended: bool,
+    /// Whether the alert was the top modal when it was last drawn.
+    on_top: bool,
     /// What the last cancel said, and when: it stands in the card's place for [`NOTICE`].
     cancelled: Option<(String, Instant)>,
 }
@@ -58,6 +91,24 @@ pub struct Opening {
 const NOTICE: Duration = Duration::from_secs(4);
 
 impl Opening {
+    /// Note a file that could not be opened, for [`failed_alert`].
+    pub fn note_failure(&mut self, e: &str) {
+        // An agent reads the error in its reply or on the command line.
+        if self.unattended {
+            return;
+        }
+        if self.failed.len() < MAX_FAILED {
+            self.failed.push(e.to_string());
+        } else {
+            self.more_failed += 1;
+        }
+    }
+
+    /// Whether the alert for files that could not be opened is up.
+    pub fn has_failures(&self) -> bool {
+        !self.failed.is_empty()
+    }
+
     /// Start reading `path` on a worker thread.
     pub fn start(&mut self, path: &Path) {
         self.start_with(path, read_file_with);
@@ -65,8 +116,12 @@ impl Opening {
 
     /// [`Self::start`] with the reader `read`.
     pub(crate) fn start_with(&mut self, path: &Path, read: Reader) {
-        // Repeated events can arrive before the first background read completes.
-        if self.jobs.iter().any(|j| same_path(&j.path, path)) {
+        let roots = current();
+        // Repeated events can arrive before the first background read completes. The user's own open
+        // doesn't join one held to an agent's folders, which leaves out xrefs and images outside them.
+        if let Some(job) = self.jobs.iter_mut().find(|j| (j.roots.is_none() || roots.is_some()) && same_path(&j.path, path)) {
+            // The user asking for a file an agent asked for is told when it fails.
+            job.unattended &= self.unattended;
             return;
         }
         self.cancelled = None;
@@ -74,23 +129,36 @@ impl Opening {
         let (tx, rx) = channel();
         let p = path.to_path_buf();
         let reader = control.clone();
+        // The folders are kept per thread, so the worker is given them.
+        let held = roots.clone();
         let spawned = std::thread::Builder::new().name("cadcraft-open".into()).spawn(move || {
             // Nobody listens any more once the open was cancelled: the result is dropped here.
-            let _ = tx.send(read(&p, &reader));
+            let _ = tx.send(confine(held.as_ref(), || read(&p, &reader)));
         });
         if spawned.is_err() {
             // No thread to read on: report it like any other failed open.
             let (tx, rx2) = channel();
             let _ = tx.send(Err(format!("open: {}: could not start a reader thread", path.display())));
-            self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control });
+            self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control, unattended: self.unattended, roots });
             return;
         }
-        self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx, control });
+        self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx, control, unattended: self.unattended, roots });
     }
 
     /// Whether any file is still being read.
     pub fn busy(&self) -> bool {
         !self.jobs.is_empty()
+    }
+
+    /// Drop the alert and what it listed.
+    fn dismiss(&mut self) {
+        self.failed.clear();
+        self.more_failed = 0;
+    }
+
+    /// The files being read, oldest first.
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.jobs.iter().map(|j| j.path.clone()).collect()
     }
 
     /// Stop every read in progress and forget it: nothing it reads is added, and each reader is
@@ -111,17 +179,18 @@ impl Opening {
         self.cancelled = Some((message, Instant::now()));
     }
 
-    /// The finished reads, as (path, result). A reader that died without answering is an error.
-    pub fn poll(&mut self) -> Vec<(PathBuf, Outcome)> {
+    /// The finished reads. A reader that died without answering is an error.
+    pub(crate) fn poll(&mut self) -> Vec<Finished> {
         let mut done = Vec::new();
+        let finished = |j: &Job, outcome| Finished { path: j.path.clone(), outcome, unattended: j.unattended, roots: j.roots.clone() };
         self.jobs.retain(|j| match j.rx.try_recv() {
             Ok(r) => {
-                done.push((j.path.clone(), r));
+                done.push(finished(j, r));
                 false
             }
             Err(TryRecvError::Empty) => true,
             Err(TryRecvError::Disconnected) => {
-                done.push((j.path.clone(), Err(format!("open: {}: the file could not be read", j.path.display()))));
+                done.push(finished(j, Err(format!("open: {}: the file could not be read", j.path.display()))));
                 false
             }
         });
@@ -226,6 +295,59 @@ fn notice(ctx: &egui::Context, message: &str) {
     });
 }
 
+/// Escape is the alert's while it is the top modal, read before anything is drawn: several of the
+/// app's dialogs and lists read Escape without looking at what is on top, so one press would close
+/// them too.
+pub(crate) fn read_escape(app: &mut CadApp, ctx: &egui::Context) {
+    if app.opening.on_top && app.opening.has_failures() && crate::framework::take_escape(ctx) {
+        app.opening.dismiss();
+        app.opening.on_top = false;
+        ctx.request_repaint();
+    }
+}
+
+/// The alert naming the files that could not be opened (#2458): a refused drawing is too
+/// important for a status bar message that fades, so it stays until OK (or Escape).
+pub fn failed_alert(app: &mut CadApp, ctx: &egui::Context) {
+    app.opening.on_top = false;
+    if !app.opening.has_failures() {
+        return;
+    }
+    // One prompt at a time: the "Save changes?" prompt, the lossy-save warning and the
+    // changed-file question read Escape whatever is on top, so one press would answer them and
+    // the alert. The failure stays queued and the alert shows once they are answered.
+    if app.close_prompt().is_some() || app.save_loss.is_some() || app.save_changed.is_some() {
+        return;
+    }
+    let t = Tokens::get();
+    let mut ok = false;
+    let shown = crate::modal::instant(ctx, egui::Id::unique("cc_open_failed")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        ui.label(RichText::new(crate::tl!("CADCraft")).strong());
+        ui.add_space(4.0);
+        for e in &app.opening.failed {
+            ui.label(e);
+        }
+        if app.opening.more_failed > 0 {
+            let more = crate::tf!("{n} more files could not be opened; the command line lists them.", n = app.opening.more_failed);
+            ui.label(RichText::new(more).color(t.text_dim));
+        }
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let button = egui::Button::new(RichText::new(crate::tl!("OK")).color(t.text)).fill(t.accent).min_size(vec2(84.0, 22.0));
+            ok = ui.add(button).clicked();
+        });
+    });
+    app.opening.on_top = shown.is_top_modal;
+    // Escape answers only the alert on top: Drawing Recovery can be up too at startup, and one
+    // press must not dismiss both.
+    ok |= shown.is_top_modal && crate::framework::take_escape(ctx);
+    if ok {
+        app.opening.dismiss();
+        ctx.request_repaint();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -234,6 +356,10 @@ mod tests {
 
     use cadcraft_engine::Session;
     use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
+    use cadcraft_engine::file_access::{AutomationRoots, confine, current};
+    use egui::vec2;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
 
     use super::Outcome;
     use crate::{CadApp, Services};
@@ -259,6 +385,239 @@ mod tests {
         let (msg, _) = app.status.clone().unwrap_or_default();
         assert!(msg.contains(&p), "status reports the file: {msg}");
         assert!(app.session.log.iter().any(|l| l.contains(&p)));
+        assert!(app.opening.failed.iter().any(|e| e.contains(&p)), "and the alert: {:?}", app.opening.failed);
+    }
+
+    /// A file that can't be opened stays reported in an alert until OK, not only in the status bar
+    /// where the message fades (#2458). It lists a few failures and counts the rest.
+    #[test]
+    fn a_failed_open_stays_in_an_alert_until_ok() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let refused = "open: big.dxf: the drawing has more than 50000000 group codes";
+        app.open_failed(refused);
+        assert!(app.shows_modal());
+        for i in 0..10 {
+            app.open_failed(format!("open: bad{i}.dxf: not a drawing"));
+        }
+        let mut h =
+            Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, app: &mut CadApp| super::failed_alert(app, &ui.ctx().clone()), app);
+        h.run_steps(3);
+        assert!(h.query_by_label(refused).is_some(), "the alert names the refused file");
+        assert!(h.query_by_label_contains("3 more files could not be opened").is_some(), "11 failures: 8 listed, 3 counted");
+        // It stays until it is dismissed.
+        h.run_steps(30);
+        assert!(h.query_by_label(refused).is_some());
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(refused).is_none(), "OK closes it");
+        assert!(!h.state().shows_modal());
+    }
+
+    /// With another modal over the alert (Drawing Recovery at startup), Escape answers that one
+    /// and the alert stays until it is on top itself.
+    #[test]
+    fn escape_under_another_modal_leaves_the_alert() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let refused = "open: big.dxf: the drawing has more than 50000000 group codes";
+        app.open_failed(refused);
+        let mut h = Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, (app, other): &mut (CadApp, bool)| {
+                let ctx = ui.ctx().clone();
+                super::failed_alert(app, &ctx);
+                if *other {
+                    egui::Modal::new(egui::Id::unique("zz other modal")).show(&ctx, |ui| ui.label("Other"));
+                }
+            },
+            (app, true),
+        );
+        h.run_steps(3);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label(refused).is_some(), "Escape went to the modal on top");
+        h.state_mut().1 = false;
+        h.run_steps(3);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label(refused).is_none(), "on top, Escape closes it");
+    }
+
+    /// In the whole app the framework takes Escape for the window while nothing has the keyboard,
+    /// so the alert has to read it as the other prompts do.
+    #[test]
+    fn escape_closes_the_alert_in_the_whole_app() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.open_failed("open: big.dxf: the drawing has more than 50000000 group codes");
+        let mut h = app_harness(app);
+        h.run_steps(3);
+        assert!(h.state().shows_modal());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!h.state().shows_modal(), "Escape closes it");
+    }
+
+    /// Several of the app's dialogs read Escape without looking at what is on top: the press the
+    /// alert takes must not close one of them too.
+    #[test]
+    fn one_escape_closes_the_alert_and_not_the_dialog_under_it() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.ui.start_tab = false;
+        app.ui.dialog = Some("hatch".into());
+        // The Hatch dialog has unnamed fields, which the harness's accessibility check refuses.
+        let mut h = Harness::builder()
+            .with_accessibility_check(false)
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1400.0, 900.0))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.state_mut().open_failed("open: big.dxf: the drawing has more than 50000000 group codes");
+        h.run_steps(3);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("hatch"), "open under the alert");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!h.state().shows_modal(), "Escape closes the alert");
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("hatch"), "and leaves the dialog under it");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().ui.dialog, None, "the next one is the dialog's");
+    }
+
+    /// An agent reads a failure on the command line, and an unattended window must not stand behind
+    /// an alert nobody dismisses. The same file asked for by the user is reported in the alert.
+    #[test]
+    fn an_open_asked_through_the_control_channel_queues_no_alert() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let missing = std::env::temp_dir().join(format!("cadcraft-missing-agent-{}.dxf", std::process::id()));
+        let p = missing.to_string_lossy().to_string();
+        let ctx = egui::Context::default();
+        let agent = |app: &mut CadApp| {
+            app.ui.recent_files = vec![p.clone()];
+            let (req, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", serde_json::json!({ "command": "ui.recent.0" }));
+            let _ = crate::control::handle(app, &ctx, &req);
+        };
+        let finish = |app: &mut CadApp| {
+            let t = Instant::now();
+            while app.opening.busy() && t.elapsed() < Duration::from_secs(10) {
+                app.finish_opening();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!app.opening.busy());
+        };
+        agent(&mut app);
+        finish(&mut app);
+        assert!(!app.shows_modal(), "no alert for the agent's open");
+        assert!(app.session.log.iter().any(|l| l.contains(&p)), "it is still reported");
+        // The user asks for the file while the agent's read is still running.
+        agent(&mut app);
+        app.ui.recent_files = vec![p.clone()];
+        crate::menus::activate(&mut app, "ui.recent.0");
+        finish(&mut app);
+        assert!(app.shows_modal(), "the user gets the alert");
+        // A file dialog that blocks is answered inside the agent's request, by the person at the
+        // window: the file is theirs.
+        let picked = p.clone();
+        let mut app = CadApp::new(Session::new(), Services { pick_open: Some(Box::new(move || Some(picked.clone()))), ..Default::default() });
+        let (req, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", serde_json::json!({ "command": "ui.open" }));
+        let _ = crate::control::handle(&mut app, &ctx, &req);
+        finish(&mut app);
+        assert!(app.shows_modal(), "the person chose that file");
+    }
+
+    /// The same with the agent held to its folders: the user's read is one of its own then, and the
+    /// agent's doesn't keep its failure quiet.
+    #[test]
+    fn a_failed_open_of_the_users_is_reported_beside_an_agents_held_one() {
+        let dir = temp("held-alert");
+        let roots = AutomationRoots::new(Some(&dir), None).unwrap();
+        let missing = dir.join("missing.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.opening.unattended = true;
+        confine(roots.as_ref(), || app.open_path(&missing));
+        app.opening.unattended = false;
+        app.open_path(&missing);
+        assert_eq!(app.opening.paths().len(), 2, "one read each");
+        // Both are ready for the first look.
+        std::thread::sleep(Duration::from_millis(50));
+        let t = Instant::now();
+        while app.opening.busy() && t.elapsed() < Duration::from_secs(10) {
+            app.finish_opening();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.shows_modal(), "the user is told");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reader runs on a thread of its own with the agent folders its open was asked under, and
+    /// the finished read still carries them; an open asked without any has none.
+    #[test]
+    fn the_reader_is_held_to_the_folders_of_its_open() {
+        let dir = temp("held-reader");
+        let roots = AutomationRoots::new(Some(&dir), None).unwrap();
+        let report: super::Reader = |_, _| Err(if current().is_some() { "held".into() } else { "free".into() });
+        for (roots, want) in [(roots, "held"), (None, "free")] {
+            let mut o = super::Opening::default();
+            confine(roots.as_ref(), || o.start_with(&dir.join("a.dxf"), report));
+            let t = Instant::now();
+            let mut done = Vec::new();
+            while done.is_empty() && t.elapsed() < Duration::from_secs(10) {
+                done = o.poll();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(done[0].outcome.as_ref().err().map(String::as_str), Some(want));
+            assert_eq!(done[0].roots.is_some(), roots.is_some());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A deep path with no spaces wraps inside the alert instead of widening it off the screen.
+    #[test]
+    fn a_long_path_wraps_inside_the_alert() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let deep = format!("open: C:/{}drawing.dxf: not a drawing", "very-long-folder-name/".repeat(20));
+        app.open_failed(deep.as_str());
+        let mut h =
+            Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, app: &mut CadApp| super::failed_alert(app, &ui.ctx().clone()), app);
+        h.run_steps(3);
+        let r = h.get_by_label(&deep).rect();
+        assert!(r.width() <= 440.0 && r.left() >= 0.0 && r.right() <= 800.0, "the path runs out of the alert: {r:?}");
+        assert!(r.height() > 20.0, "it wraps onto several lines: {r:?}");
+    }
+
+    /// A "Save changes?" prompt reads Escape whether or not it is on top, so the alert waits
+    /// until it is answered: one Escape cancels the close and leaves the alert, which then shows.
+    #[test]
+    fn the_alert_waits_for_the_close_prompt() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.session.execute("line", &serde_json::json!({ "points": [[0, 0], [1, 0]] })).unwrap();
+        app.request_close(None);
+        let title = app.close_prompt().map(str::to_string).unwrap_or_default();
+        assert!(!title.is_empty(), "the edited drawing asks before it closes");
+        let refused = "open: big.dxf: the drawing has more than 50000000 group codes";
+        app.open_failed(refused);
+        // Drawn in the order the app draws them.
+        let mut h = Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                let ctx = ui.ctx().clone();
+                crate::closing::prompt(app, &ctx);
+                super::failed_alert(app, &ctx);
+            },
+            app,
+        );
+        h.run_steps(3);
+        assert!(h.query_by_label(refused).is_none(), "not over the close prompt");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.state().close_prompt().is_none(), "Escape cancelled the close");
+        assert_eq!(h.state().session.docs.len(), 1, "and kept the drawing");
+        assert!(h.query_by_label(refused).is_some(), "the alert shows now");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_label(refused).is_none(), "and its own Escape closes it");
     }
 
     #[test]
@@ -339,7 +698,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(done.len(), 1);
-        assert!(done[0].1.as_ref().err().is_some_and(|e| e.contains("second read")), "{:?}", done[0].1.as_ref().err());
+        assert!(done[0].outcome.as_ref().err().is_some_and(|e| e.contains("second read")), "{:?}", done[0].outcome.as_ref().err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -358,8 +717,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(done.len(), 1);
-        assert_eq!(done[0].0, a);
-        assert!(done[0].1.as_ref().err().is_some_and(|e| e.contains("stand-in read")));
+        assert_eq!(done[0].path, a);
+        assert!(done[0].outcome.as_ref().err().is_some_and(|e| e.contains("stand-in read")));
         assert_eq!(seen(&a), Some(false));
         assert!(!o.busy());
         let _ = std::fs::remove_dir_all(&dir);

@@ -158,11 +158,73 @@ fn image_and_its_definition_survive_save_and_reopen() {
     assert!(dicts.iter().any(|t| t.iter().any(|g| g.code == 3 && g.str() == "logo") && t.iter().any(|g| g.code == 350 && g.str() == val(&def, 5))));
     let classes = section(&saved, "CLASSES");
     for c in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
-        assert!(classes.iter().any(|(_, t)| val(t, 1) == c), "CLASS {c}");
+        let entries: Vec<_> = classes.iter().filter(|(_, t)| val(t, 1) == c).collect();
+        assert_eq!(entries.len(), 1, "CLASS {c}");
+        assert_eq!(val(&entries[0].1, 3), "ISM", "CLASS {c} must load with the raster module");
     }
     // Saving again is stable.
     let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
     assert_eq!(images(&again), vec![img]);
+}
+
+fn check_crop(path: &str, input: &[Vec2], expected: &[Vec2], clipping: bool) {
+    let mut d = cadcraft_io::read_dxf(foreign_dxf().as_bytes()).unwrap();
+    d.modify_entity(cadcraft_doc::Handle(0x31), |e| {
+        let EntityKind::Image(i) = &mut e.kind else { panic!("expected IMAGE") };
+        i.clip = input.to_vec();
+        i.clipping = clipping;
+        if !clipping {
+            i.display &= !4;
+        }
+    })
+    .unwrap();
+    for save in 1..=2 {
+        let bytes = cadcraft_io::write(&d, path).unwrap();
+        let what = format!("{path} save {save}, clipping={clipping}, input={input:?}");
+        if path.ends_with(".dxf") {
+            let ents = section(std::str::from_utf8(&bytes).unwrap(), "ENTITIES");
+            let (_, tags) = ents.iter().find(|(kind, _)| kind == "IMAGE").unwrap();
+            assert_eq!(val(tags, 71), if expected.len() == 2 { "1" } else { "2" }, "{what}");
+            assert_eq!(val(tags, 91), expected.len().to_string(), "{what}");
+            assert_eq!(val(tags, 280), if clipping { "1" } else { "0" }, "{what}");
+            assert!(!tags.iter().any(|t| t.code == 290), "{what}");
+            let points: Vec<_> = tags.iter().filter(|t| matches!(t.code, 14 | 24)).map(|t| (t.code, t.f64())).collect();
+            let pairs: Vec<_> = expected.iter().flat_map(|p| [(14, p.x), (24, p.y)]).collect();
+            assert_eq!(points, pairs, "{what}");
+        }
+        d = cadcraft_io::read(&bytes, path).unwrap();
+        let [image] = images(&d).try_into().unwrap();
+        assert_eq!(image.clip, expected, "{what}");
+        assert_eq!(image.clipping, clipping, "{what}");
+        assert_eq!(image.display, if clipping { 15 } else { 11 }, "{what}");
+    }
+}
+
+fn crop_cases(path: &str) {
+    let a = Vec2::new(0.5, 1.5);
+    let b = Vec2::new(100., 1.5);
+    let c = Vec2::new(100., 80.);
+    let d = Vec2::new(0.5, 80.);
+    let notch = Vec2::new(40., 30.);
+    for clipping in [true, false] {
+        check_crop(path, &[a, c], &[a, c], clipping);
+        for polygon in [&[a, b, c, d, a][..], &[a, b, c, notch, d, a]] {
+            check_crop(path, polygon, polygon, clipping);
+            check_crop(path, &polygon[..polygon.len() - 1], polygon, clipping);
+        }
+    }
+}
+
+#[test]
+fn dxf_polygon_crops_close_once_and_rectangles_keep_two_corners() {
+    crop_cases("crop.dxf");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dwg_polygon_crops_keep_the_same_outline_on_both_saves() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    crop_cases("crop.dwg");
 }
 
 #[test]

@@ -1,12 +1,15 @@
 //! RENAME for blocks and the remaining named tables, and -RENAME's prompts.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
-use cadcraft_doc::{Drawing, Entity, EntityKind, EntityStore, Handle};
+use cadcraft_doc::{ArrayParams, Drawing, Entity, EntityKind, EntityStore, Handle};
 use serde_json::json;
 
 use super::super::bad;
+use crate::cmd::blocks::block_entry;
+use crate::cmd::blocks::purge::{DIM_LINETYPE_VARS, is_arrow_override, is_linetype_override, leader_override_arrows, override_arrows, override_name};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn valid_name(n: &str) -> bool {
@@ -54,42 +57,197 @@ fn repoint(d: &mut Drawing, uses: &dyn Fn(&EntityKind) -> bool, fix: &dyn Fn(&mu
     repoint_entities(d, &|e| uses(&e.kind), &|e| fix(&mut e.kind))
 }
 
+/// Point everything that names linetype `from` at `to`: layers and their saved copies, CELTYPE,
+/// the header's dimension variables, dimension and multiline styles, and objects with the names
+/// inside them (the ones PURGE counts: attributes, dimension and leader overrides and a
+/// multiline's copy of its style). Names are compared as the table does, spaces included: a file
+/// can define both `Gap` and ` Gap `.
+pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()> {
+    let fix = |n: &mut String| {
+        if n.eq_ignore_ascii_case(from) {
+            *n = to.to_string();
+        }
+    };
+    d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
+    d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
+    crate::cmd::layer::rename_linetype_in_copies(d, from, to);
+    // The dimension variables with their style: one left behind would count as an override of it.
+    for var in std::iter::once("CELTYPE").chain(DIM_LINETYPE_VARS) {
+        if d.header.str(var, "").eq_ignore_ascii_case(from) {
+            d.header.set_str(var, to);
+        }
+    }
+    for t in d.dim_styles.iter_mut() {
+        [&mut t.dim_linetype, &mut t.ext_linetype1, &mut t.ext_linetype2].into_iter().for_each(fix);
+    }
+    d.mline_styles.iter_mut().flat_map(|t| t.elements.iter_mut()).for_each(|e| fix(&mut e.linetype));
+    // Which objects `repoint` changes is decided with the same full-name comparison: an object
+    // taken in without a name to change would still be copied (`modify_entity`), and REFEDIT
+    // takes that for an edit outside its working set.
+    let override_is =
+        |v: &serde_json::Value| v.as_str().map(str::to_string).or_else(|| override_name(v)).is_some_and(|n| n.eq_ignore_ascii_case(from));
+    let overrides_use = |o: &serde_json::Map<String, serde_json::Value>| o.iter().any(|(k, v)| is_linetype_override(k) && override_is(v));
+    let uses = |e: &Entity| {
+        e.common.linetype.eq_ignore_ascii_case(from)
+            || super::super::blocks::object_attribs(e).iter().any(|a| a.props.linetype.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(from)))
+            || match &e.kind {
+                EntityKind::Dimension(dm) => overrides_use(&dm.overrides),
+                EntityKind::Leader(l) => overrides_use(&l.overrides),
+                EntityKind::MLine(m) => m.def.elements.iter().any(|el| el.linetype.eq_ignore_ascii_case(from)),
+                _ => false,
+            }
+    };
+    let in_overrides = |o: &mut serde_json::Map<String, serde_json::Value>| {
+        for (_, v) in o.iter_mut().filter(|(k, _)| is_linetype_override(k)) {
+            if override_is(v) {
+                *v = json!(to);
+            }
+        }
+    };
+    let repoint = |e: &mut Entity| {
+        fix(&mut e.common.linetype);
+        let attribs = match &mut e.kind {
+            EntityKind::Insert(i) => &mut i.attribs[..],
+            EntityKind::MLeader(m) => m.block.as_mut().map_or(&mut [][..], |b| &mut b.attribs[..]),
+            EntityKind::Dimension(dm) => return in_overrides(&mut dm.overrides),
+            EntityKind::Leader(l) => return in_overrides(&mut l.overrides),
+            EntityKind::MLine(m) => {
+                m.def.elements.iter_mut().for_each(|e| fix(&mut e.linetype));
+                return;
+            }
+            _ => return,
+        };
+        attribs.iter_mut().filter_map(|a| a.props.linetype.as_mut()).for_each(fix);
+    };
+    repoint_entities(d, &uses, &repoint)
+}
+
+/// The objects REFSET Remove took out of the working set of a block's REFEDIT: copies apart from
+/// the drawing, which REFCLOSE Save writes into the block. None for an xref's edit: the names in
+/// them can be its file's own.
+fn released(d: &mut Drawing) -> &mut [Entity] {
+    match &mut d.refedit {
+        Some(r) if r.xref.is_none() => &mut r.released,
+        _ => &mut [],
+    }
+}
+
 /// Rename a block definition; inserts everywhere (nested ones and those with attributes
-/// included), INSNAME and dimension-style arrowheads follow.
+/// included), associative arrays, INSNAME and the arrowheads of dimension styles, dimensions,
+/// leaders and the dimension variables follow, and so do the objects REFSET Remove took out of
+/// a block's REFEDIT. Variables inherited from the current xref style keep their names.
 pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let to = to.trim().to_string();
     if !valid_name(&to) {
         return Err(bad("rename", "invalid block name"));
     }
-    let d = s.doc_mut()?;
-    let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(from)).cloned().ok_or_else(|| bad("rename", "no such block"))?;
-    if key.starts_with('*') || d.blocks.get(&key).is_some_and(|b| b.anonymous) {
+    let before = s.state()?.doc.clone();
+    let (key, block) = block_entry(&before, from).ok_or_else(|| bad("rename", "no such block"))?;
+    if key.starts_with('*') || block.anonymous {
         return Err(bad("rename", "an anonymous block cannot be renamed"));
     }
-    if !to.eq_ignore_ascii_case(&key) && d.block(&to).is_some() {
+    // A new block open in the Block Editor is in no table before it is saved.
+    let edited = s.state()?.edited_key();
+    if taken(&before, "block", key, &to) || edited.is_some_and(|e| e != key && e.eq_ignore_ascii_case(&to)) {
         return Err(bad("rename", format!("a block `{to}` already exists")));
     }
-    let mut b = d.blocks.remove(&key).ok_or_else(|| bad("rename", "no such block"))?;
+    // REFCLOSE writes the file, then loads the xref again by the names the edit began with.
+    if before.refedit.as_ref().is_some_and(|r| r.xref.as_ref().is_some_and(|x| x.xref.eq_ignore_ascii_case(key) || r.block == *key)) {
+        return Err(bad("rename", format!("xref block `{key}` is being edited in place; finish with REFCLOSE first")));
+    }
+    let d = s.doc_mut()?;
+    let mut b = d.blocks.remove(key).ok_or_else(|| bad("rename", "no such block"))?;
+    // Retained records have a case-insensitive key. While another spelling remains, only what came
+    // with this one moves.
+    let twin = d.block(key).is_some();
+    Foreign::rename_block(&mut d.foreign, key, &to, twin);
     Arc::make_mut(&mut b).name = to.clone();
     d.blocks.insert(to.clone(), b);
-    Foreign::rename_shared(&mut d.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], &key, &to);
+    // Resolve aliases against the original table, before the rename changes their meaning.
+    let belongs = |name: &str| name.eq_ignore_ascii_case(key) && before.block(name).is_some_and(|b| std::ptr::eq(b, block));
     let uses = |k: &EntityKind| match k {
-        EntityKind::Insert(i) => i.block.eq_ignore_ascii_case(&key),
-        EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| b.block.eq_ignore_ascii_case(&key)),
+        EntityKind::Insert(i) => belongs(&i.block),
+        EntityKind::Dimension(dm) => dm.block.as_deref().is_some_and(belongs),
+        EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| belongs(&b.block)),
         _ => false,
     };
     let fix = |k: &mut EntityKind| match k {
         EntityKind::Insert(i) => i.block = to.clone(),
+        EntityKind::Dimension(dm) => dm.block = Some(to.clone()),
         EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| b.block = to.clone()),
         _ => {}
     };
     repoint(d, &uses, &fix)?;
-    if d.header.str("INSNAME", "").eq_ignore_ascii_case(&key) {
+    released(d).iter_mut().filter(|e| uses(&e.kind)).for_each(|e| fix(&mut e.kind));
+    // Built-in heads are rendering instructions too. A user block named _DOT can
+    // be renamed, but its arrow uses still need the dot symbol.
+    let builtin = cadcraft_render::Arrowhead::parse(key) != cadcraft_render::Arrowhead::ClosedFilled;
+    let arrow = |name: &str| !builtin && belongs(name.trim());
+    // Not in an xref: a name there can be a block of the xref's own file, and REFCLOSE writes the
+    // working set of an xref edited in place to that file.
+    let edited = before.refedit.as_ref().filter(|r| r.xref.is_some());
+    let copies: HashSet<Handle> = edited.map(|r| r.items.iter().map(|i| i.copy).collect()).unwrap_or_default();
+    let uses = |e: &Entity| match &e.kind {
+        _ if copies.contains(&e.handle) => false,
+        EntityKind::Dimension(dm) => override_arrows(dm).any(|n| arrow(&n)),
+        EntityKind::Leader(l) => leader_override_arrows(l).any(|n| arrow(&n)),
+        _ => false,
+    };
+    let fix = |e: &mut Entity| {
+        let overrides = match &mut e.kind {
+            EntityKind::Dimension(dm) => &mut dm.overrides,
+            EntityKind::Leader(l) => &mut l.overrides,
+            _ => return,
+        };
+        for (_, v) in overrides.iter_mut().filter(|(k, _)| is_arrow_override(k)) {
+            if override_name(v).is_some_and(|n| arrow(&n)) {
+                *v = json!(to);
+            }
+        }
+    };
+    repoint_entities_in(d, &uses, &fix, true)?;
+    released(d).iter_mut().filter(|e| uses(e)).for_each(fix);
+    for b in d.blocks.values_mut() {
+        let named = |a: &ArrayParams| belongs(&a.source) || a.replaced.iter().any(|r| belongs(&r.block));
+        if b.array.as_ref().is_some_and(named)
+            && let Some(a) = &mut Arc::make_mut(b).array
+        {
+            for name in std::iter::once(&mut a.source).chain(a.replaced.iter_mut().map(|r| &mut r.block)) {
+                if belongs(name) {
+                    name.clone_from(&to);
+                }
+            }
+        }
+    }
+    crate::blockedit::renamed(d, key, &to);
+    // The block being edited in place: REFCLOSE saves it under its new name.
+    if let Some(r) = &mut d.refedit
+        && belongs(&r.block)
+    {
+        r.block.clone_from(&to);
+    }
+    if belongs(&d.header.str("INSNAME", "")) {
         d.header.set_str("INSNAME", &to);
     }
+    // Keep arrowheads inherited from an xref's style, which keeps its own names below.
+    // Compare the pre-rename values the same way new dimensions identify overrides.
+    let xref_overrides = before
+        .dim_style(&before.header.str("DIMSTYLE", "Standard"))
+        .filter(|ds| cadcraft_doc::foreign::xref_dependent(&ds.name))
+        .map(|_| before.dim_overrides());
+    for &(var, field) in cadcraft_doc::DIMVARS.iter().filter(|(var, _)| matches!(*var, "DIMBLK" | "DIMBLK1" | "DIMBLK2" | "DIMLDRBLK")) {
+        if xref_overrides.as_ref().is_none_or(|o| o.contains_key(field))
+            && d.header.get(var).and_then(|v| override_name(&json!(v))).is_some_and(|n| arrow(&n))
+        {
+            d.header.set_str(var, &to);
+        }
+    }
     for ds in &mut d.dim_styles {
-        for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2] {
-            if a.eq_ignore_ascii_case(&key) {
+        if cadcraft_doc::foreign::xref_dependent(&ds.name) {
+            continue;
+        }
+        for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2, &mut ds.leader_arrow_block] {
+            if arrow(a) {
                 *a = to.clone();
             }
         }
@@ -103,8 +261,14 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
     if !valid_name(&to) {
         return Err(bad("rename", "invalid name"));
     }
+    let editing_block = s.state()?.edited_key().is_some();
     if matches!(table, "mleaderstyle" | "tablestyle") && from.eq_ignore_ascii_case("Standard") {
         return Err(bad("rename", "the Standard style cannot be renamed"));
+    }
+    if table == "ucs"
+        && let Some(why) = drawing_wide_refusal(s, table)
+    {
+        return Err(bad("rename", why));
     }
     let d = s.doc_mut()?;
     let mut names: Vec<&mut String> = match table {
@@ -125,12 +289,29 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
         "mleaderstyle" => "NOD/ACAD_MLEADERSTYLE",
         "tablestyle" => "NOD/ACAD_TABLESTYLE",
         "view" => "VIEW",
+        // Saving the block puts the drawing's own configurations back, under their old names.
+        "vport" if editing_block => return Ok(()),
+        "vport" => "VPORT",
         _ => "UCS",
     };
     Foreign::rename_shared(&mut d.foreign, &[kind], &old, &to);
     let current = match table {
         "mleaderstyle" => "CMLEADERSTYLE",
         "tablestyle" => "CTABLESTYLE",
+        "ucs" => {
+            crate::cmd::ucs::follow_rename(d, &old, &to);
+            // A layout viewport names its own UCS and the one an orthographic UCS is based on.
+            let is = |n: &Option<String>| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&old));
+            let uses = |k: &EntityKind| matches!(k, EntityKind::Viewport(v) if v.ucs.as_ref().is_some_and(|u| is(&u.named) || is(&u.base)));
+            let fix = |k: &mut EntityKind| {
+                if let EntityKind::Viewport(v) = k
+                    && let Some(u) = &mut v.ucs
+                {
+                    [&mut u.named, &mut u.base].into_iter().filter(|n| is(n)).for_each(|n| *n = Some(to.clone()));
+                }
+            };
+            return repoint(d, &uses, &fix);
+        }
         _ => return Ok(()),
     };
     if d.header.str(current, "Standard").eq_ignore_ascii_case(&old) {
@@ -177,14 +358,23 @@ fn material_names(d: &Drawing) -> Vec<String> {
 /// ([`Foreign::names`]): saving writes one entry per name.
 const PLOT_STYLE_ROLE: &[&str] = &["NOD/ACAD_PLOTSTYLENAME"];
 
-/// Why a drawing-wide rename of `table` (`material` or `plotstyle`) can't run now: the Block Editor
-/// works on a copy of the drawing and saves only part of it back into its host, and REFEDIT keeps
-/// what is outside its working set as it is (its guard looks at objects, not at the material
-/// dictionary, the layers or the saved layer states) and REFCLOSE Discard is no rollback. A rename
-/// there would commit in part, so it is refused until the editor is closed.
+/// Why a drawing-wide rename of `table` (`material`, `plotstyle` or `ucs`) can't run now: the Block
+/// Editor works on a copy of the drawing and saves only part of it back into its host, and REFEDIT
+/// keeps what is outside its working set as it is (its guard looks at objects, not at the material
+/// dictionary, the layers, the saved layer states or the current UCS names and UCS Previous
+/// histories) and REFCLOSE Discard is no rollback. A rename there would commit in part, so it is
+/// refused until the editor is closed. (A UCS rename is allowed in the Block Editor on the current
+/// drawing, which saves the whole editor drawing.)
 fn drawing_wide_refusal(s: &Session, table: &str) -> Option<String> {
-    let what = if table == "material" { "Materials" } else { "Plot styles" };
-    if let Some(block) = s.state().ok().and_then(|st| st.block_editor()) {
+    let what = match table {
+        "material" => "Materials",
+        "ucs" => "UCSs",
+        _ => "Plot styles",
+    };
+    // A UCS rename is split only by a block definition's editor (it puts the host's layouts back over
+    // its copy); BEDIT on the current drawing saves the whole editor drawing, so it is no boundary.
+    let partial = |st: &crate::DocState| table != "ucs" || st.edited_key().is_some();
+    if let Some(block) = s.state().ok().filter(|st| partial(st)).and_then(|st| st.block_editor()) {
         return Some(format!(
             "{what} cannot be renamed while the Block Editor is open (editing \"{block}\"): the rename is drawing-wide; close it first (BCLOSE)."
         ));
@@ -380,7 +570,7 @@ fn any_named<'a>(mut names: impl Iterator<Item = &'a String>, name: &str) -> Opt
 /// The name as the drawing spells it of the `table` entry named `name` (without regard to case).
 fn stored(d: &Drawing, table: &str, name: &str) -> Option<String> {
     match table {
-        "block" => d.block(name).map(|t| t.name.clone()),
+        "block" => block_entry(d, name).map(|(key, _)| key.clone()),
         "layer" => d.layer(name).map(|t| t.name.clone()),
         "linetype" => d.linetype(name).map(|t| t.name.clone()),
         "style" => d.text_style(name).map(|t| t.name.clone()),
@@ -396,6 +586,15 @@ fn stored(d: &Drawing, table: &str, name: &str) -> Option<String> {
             held
         }
         _ => Some(name.to_string()),
+    }
+}
+
+fn taken(d: &Drawing, table: &str, old: &str, name: &str) -> bool {
+    if table == "block" {
+        // A first match can be the source itself while a case-distinct sibling also exists.
+        name != old && d.blocks.keys().any(|key| key != old && key.eq_ignore_ascii_case(name))
+    } else {
+        !name.eq_ignore_ascii_case(old) && exists(d, table, name)
     }
 }
 
@@ -438,8 +637,8 @@ impl Interactive for RenameM {
                 let kws: Vec<&str> = TYPES.iter().map(|(k, _, _)| *k).collect();
                 Prompt::new("Enter object type to rename", KW).kw(&kws)
             }
-            Stage::Old(t) => Prompt::new(format!("Enter old {} name", noun(t)), NAME),
-            Stage::New(t, _) => Prompt::new(format!("Enter new {} name", noun(t)), NAME),
+            Stage::Old(t) => Prompt::new(format!("Enter old {} name", noun(t)), NAME).quoted_names(),
+            Stage::New(t, _) => Prompt::new(format!("Enter new {} name", noun(t)), NAME).quoted_names(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -470,7 +669,7 @@ impl Interactive for RenameM {
                     self.stage = Stage::Old(t);
                     return Ok(Step::Continue);
                 };
-                if matches!(*table, "material" | "plotstyle")
+                if matches!(*table, "material" | "plotstyle" | "ucs")
                     && let Some(why) = drawing_wide_refusal(s, table)
                 {
                     s.echo(why);
@@ -542,7 +741,7 @@ impl Interactive for RenameM {
                     s.echo(format!("Invalid {} name.", title(noun)));
                     return Ok(Step::Done);
                 }
-                if !name.eq_ignore_ascii_case(&old) && exists(s.doc()?, table, &name) {
+                if taken(s.doc()?, table, &old, &name) {
                     s.echo(format!("A {noun} named \"{name}\" already exists."));
                     s.echo("*Invalid*");
                     return Ok(Step::Done);
