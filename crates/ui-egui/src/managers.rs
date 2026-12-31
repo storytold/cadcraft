@@ -1955,8 +1955,24 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
             } else {
                 format!("{stem}-{}.{ext}", if sheets.len() > 1 { "sheets" } else { st.target.as_str() })
             };
+            // A retained sheet takes its size, media name and paper units from the
+            // layout at plot time. A control command can change or even replace
+            // that layout while the host's Save dialog is open.
+            let retained = app
+                .session
+                .doc()
+                .ok()
+                .filter(|d| !export && !several && app.services.start_pick.is_some() && keeps_layout_sheet(d, &st))
+                .and_then(|d| d.layout(&st.target))
+                .map(|l| (l.tab_identity.clone(), l.page.clone()));
             // Cancelling the file dialog keeps the Plot dialog open with its settings.
             let _ = app.pick_then(Pick::Save(suggested), move |app, path| {
+                if let Some((tab, page)) = retained {
+                    let current = app.session.doc().ok().and_then(|d| d.layout(&what));
+                    if !current.is_some_and(|l| l.name == what && std::sync::Arc::ptr_eq(&l.tab_identity, &tab) && l.page == page) {
+                        return Err(crate::tl!("The layout changed. No file was written. Check the page setup and choose Plot again.").into());
+                    }
+                }
                 let mut params = params;
                 if let Some(o) = params.as_object_mut() {
                     o.insert("path".into(), json!(path));
@@ -2079,6 +2095,16 @@ fn constraint_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -
         });
     });
     action
+}
+
+/// Both plot tests exercise the engine's plot command. Only the renderer is a stub.
+#[cfg(test)]
+fn install_test_plotter() {
+    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+        read: |_, _| Err("no reader in tests".into()),
+        write: |_, _| Err("no writer in tests".into()),
+        plot: Some(|_, _, _| Ok(b"%PDF-1.4".to_vec())),
+    });
 }
 
 #[cfg(test)]
@@ -2498,6 +2524,70 @@ mod plot_dialog_tests {
         assert!(app.session.log[log..].is_empty(), "nothing plotted: {:?}", &app.session.log[log..]);
     }
 
+    /// A control command can change the layout while the host's Save dialog is open.
+    /// A replacement tab can even have the same name and page setup (#5524).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_deferred_plot_checks_the_retained_layout_before_writing() {
+        use std::{cell::RefCell, fs, rc::Rc};
+        install_test_plotter();
+        for change in ["resize", "replace", "delete", "cancel", "unrelated", "none"] {
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            let answer = Rc::new(RefCell::new(None));
+            let slot = answer.clone();
+            let services = crate::Services {
+                pick_save: Some(Box::new(|_| None)),
+                start_pick: Some(Box::new(move |_, done| *slot.borrow_mut() = Some(done))),
+                ..Default::default()
+            };
+            let mut app = CadApp::new(Session::new(), services);
+            app.run("pagesetup", json!({"layout":"Layout1","width":300,"height":500,"margins":[1,2,3,4]})).unwrap();
+            app.run("layout.copy", json!({"from":"Layout1","to":"Other"})).unwrap();
+            plot_frame(&mut app, &ctx);
+            let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+            st.target = "Layout1".into();
+            st.sheets = vec![st.target.clone()];
+            st.page = plot_page(app.session.doc().unwrap(), &st.target);
+            set_temp(&ctx, "plot_state", st);
+            set_flag(&ctx, PLOT_NOW, true);
+            plot_frame(&mut app, &ctx);
+            assert!(app.pending_pick.is_some());
+            match change {
+                "resize" | "cancel" => {
+                    app.run("pagesetup", json!({"layout":"Layout1","width":210,"height":297})).unwrap();
+                }
+                "delete" | "replace" => {
+                    app.run("layout.delete", json!({"name":"Layout1"})).unwrap();
+                    if change == "replace" {
+                        app.run("layout.rename", json!({"from":"Other","to":"Layout1"})).unwrap();
+                    }
+                }
+                "unrelated" => {
+                    app.run("pagesetup", json!({"layout":"Other","paper":"A3"})).unwrap();
+                    app.run("circle", json!({"center":[0,0],"radius":4})).unwrap();
+                }
+                _ => {}
+            }
+            let dir = std::env::temp_dir().join(format!("cadcraft-plot-{change}-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let path = dir.join("sheet.pdf");
+            app.status = None;
+            answer.borrow_mut().take().unwrap()((change != "cancel").then(|| path.to_string_lossy().to_string()));
+            app.finish_pick(&ctx);
+            let written = fs::read(&path).ok();
+            if written.is_some() {
+                fs::remove_file(&path).unwrap();
+            }
+            fs::remove_dir(&dir).unwrap();
+            assert!(app.pending_pick.is_none());
+            let plotted = matches!(change, "none" | "unrelated");
+            assert_eq!(written.is_some_and(|p| p.starts_with(b"%PDF")), plotted, "{change}");
+            let warning = app.status.as_ref().is_some_and(|(s, _)| s.contains("Plot again"));
+            assert_eq!(warning, !plotted && change != "cancel", "{change}: {:?}", app.status);
+        }
+    }
+
     /// Print... in the preview plots the sheet it showed, not every ticked one (#4514): the file the
     /// dialog asks for is that sheet's.
     #[test]
@@ -2726,12 +2816,7 @@ mod plot_sheets_tests {
     /// for each, so the dialog and the engine agree on the parameters.
     #[test]
     fn the_engine_plots_what_the_dialog_sends_for_several_sheets() {
-        // Any plotter will do: the point is that `plot` takes the parameters, not what it draws.
-        cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
-            read: |_, _| Err("no reader in tests".into()),
-            write: |_, _| Err("no writer in tests".into()),
-            plot: Some(|_, _, _| Ok(b"%PDF-1.4".to_vec())),
-        });
+        install_test_plotter();
         let mut app = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
         for n in ["SheetA", "SheetB"] {
             app.run("layout.new", json!({ "name": n })).unwrap();
