@@ -668,6 +668,76 @@ pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> 
     d.anno_shown_in(e, view).grips()
 }
 
+/// Put a text multileader's landing on the side of its text that faces the leader: when every
+/// leader ends on the opposite side of the text's horizontal middle, move the landing across the
+/// text, keep the text box in place, and flip left/right attachment to match (#5398).
+fn orient_mleader_landing(d: &Drawing, kind: &mut EntityKind) {
+    let EntityKind::MLeader(m) = kind else { return };
+    if m.block.is_some() || m.leaders.is_empty() {
+        return;
+    }
+    let Some(t) = &mut m.text else { return };
+    let bounds = cadcraft_render::layout_mtext_rows_entity(d, t).bounds;
+    let (min_x, max_x) = if bounds.is_empty() { (t.insert.x, t.insert.x) } else { (bounds.min.x, bounds.max.x) };
+    let mid_x = (min_x + max_x) * 0.5;
+    if !mid_x.is_finite() {
+        return;
+    }
+    let (mut all_left, mut all_right, mut any) = (true, true, false);
+    for pt in m.leaders.iter().filter_map(|l| l.last()) {
+        any = true;
+        if pt.x >= mid_x - 1e-9 {
+            all_left = false;
+        }
+        if pt.x <= mid_x + 1e-9 {
+            all_right = false;
+        }
+    }
+    if !any || all_left == all_right {
+        return;
+    }
+    let attach = t.attach.clamp(1, 9);
+    let col = (attach - 1) % 3;
+    let left_of_landing = if (t.insert.x - m.landing.x).abs() > 1e-12 {
+        t.insert.x < m.landing.x
+    } else if (mid_x - m.landing.x).abs() > 1e-12 {
+        mid_x < m.landing.x
+    } else {
+        col == 2
+    };
+    let cur_dir = if left_of_landing { -1.0 } else { 1.0 };
+    let want_dir = if all_left { 1.0 } else { -1.0 };
+    if cur_dir == want_dir {
+        return;
+    }
+    let style_gap =
+        d.mleader_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&m.style)).or(d.mleader_styles.first()).map_or(0.09, |s| s.landing_gap.max(0.0));
+    let raw_offset = if cur_dir > 0.0 { min_x - m.landing.x } else { m.landing.x - max_x };
+    let offset = if raw_offset.is_finite() && raw_offset >= 0.0 { raw_offset } else { m.dogleg.max(0.0) + style_gap };
+    let total_w = if t.rotation.abs() <= 1e-12 {
+        max_x - min_x
+    } else {
+        let unturned = cadcraft_doc::MText { rotation: 0.0, ..t.clone() };
+        let ub = cadcraft_render::layout_mtext_rows_entity(d, &unturned).bounds;
+        if ub.is_empty() { 0.0 } else { ub.max.x - ub.min.x }
+    };
+    if !offset.is_finite() || !total_w.is_finite() {
+        return;
+    }
+    if want_dir < 0.0 && col == 0 {
+        t.attach = attach + 2;
+        let shift = Vec2::new(total_w, 0.0).rotate(t.rotation);
+        t.insert.x += shift.x;
+        t.insert.y += shift.y;
+    } else if want_dir > 0.0 && col == 2 {
+        t.attach = attach - 2;
+        let shift = Vec2::new(-total_w, 0.0).rotate(t.rotation);
+        t.insert.x += shift.x;
+        t.insert.y += shift.y;
+    }
+    m.landing.x = if want_dir > 0.0 { min_x - offset } else { max_x + offset };
+}
+
 /// `e` with grip `index` of [`shown_grips`] moved to `to`, or `None` when that grip can't move
 /// there. An annotative object's position grip moves it at the scale it shows at only when it
 /// supports several scales; its other grips change its shape at every scale (the edit is taken
@@ -679,7 +749,9 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
         return clip::stretch(d, e, &[(i, to)]);
     }
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
-        return with(stretch_grip(&e.kind, index, to)?);
+        let mut k = stretch_grip(&e.kind, index, to)?;
+        orient_mleader_landing(d, &mut k);
+        return with(k);
     };
     let shown = d.anno_placed(e, factor, by).kind;
     let from = *shown.grips().get(index)?;
@@ -693,11 +765,15 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
             out.common.move_at(&scale.name, delta);
             return Some(out);
         }
-        let stored = *e.kind.grips().get(index)?;
-        return with(stretch_grip(&e.kind, index, stored + delta)?);
+        if !matches!(e.kind, EntityKind::MLeader(_)) {
+            let stored = *e.kind.grips().get(index)?;
+            return with(stretch_grip(&e.kind, index, stored + delta)?);
+        }
     }
-    // A shape grip: stretch the object as it shows, then take it back to paper size.
+    // A shape grip (or a single-scale annotative multileader's landing grip, whose flip depends on
+    // its displayed text width): stretch the object as it shows, then take it back to paper size.
     let mut k = stretch_grip(&shown, index, to)?;
+    orient_mleader_landing(d, &mut k);
     cadcraft_doc::shift_position(&mut k, -by);
     let k = match (k, &e.kind) {
         (EntityKind::Dimension(mut dm), EntityKind::Dimension(old)) => {
