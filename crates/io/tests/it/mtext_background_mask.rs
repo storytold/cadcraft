@@ -173,3 +173,38 @@ fn mtext_frame_only_colour_is_not_read() {
     });
     assert_eq!(kept, Some(MTextBackground { mask: 16, color: None, scale: 2.0 }));
 }
+
+/// The DWG record of a framed text: the frame is kept, and the columns and the object after it read as without one.
+#[test]
+fn mtext_text_frame_leaves_columns_and_the_next_object_alone_in_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let fixed = MTextColumns { kind: MTextColumnType::Static, count: 3, gutter: 1.25, height: 7.5, ..Default::default() };
+    let manual = MTextColumns { kind: MTextColumnType::Dynamic, count: 2, gutter: 2.0, heights: vec![12.0, 0.0], ..Default::default() };
+    let cases = [(None, "A", 50.0), (Some(fixed), "one\\Ptwo\\Pthree", 33.7), (Some(manual), "Hello MTEXT", 50.0)];
+    for (columns, contents, width) in cases {
+        for version in cadcraft_io::Version::ALL.into_iter().filter(|v| *v != cadcraft_io::Version::R2000) {
+            let read = |mask: u8| {
+                let mut t = make_mtext((mask != 0).then_some(MTextBackground { mask, color: None, scale: 2.0 }), columns.clone());
+                t.contents = contents.into();
+                t.width = width;
+                let mut d = Drawing::new_metric();
+                d.add(&Space::Model, Common::default(), EntityKind::MText(t)).unwrap();
+                d.add(&Space::Model, Common::default(), EntityKind::MText(make_mtext(None, columns.clone()))).unwrap();
+                let options = cadcraft_io::SaveOptions { version: Some(version), ..Default::default() };
+                let dwg = cadcraft_io::write_with(&d, "frame.dwg", &options).unwrap();
+                let back = cadcraft_io::read(&dwg, "frame.dwg").unwrap();
+                back.model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()
+            };
+            let plain = read(0);
+            for mask in [16u8, 17, 18, 19] {
+                let mut got = read(mask);
+                let kept = match got.first_mut() {
+                    Some(EntityKind::MText(m)) => m.background.take(),
+                    _ => None,
+                };
+                assert_eq!(kept.map(|b| b.mask), Some(mask), "{version:?} {contents:?}");
+                assert_eq!(got, plain, "{version:?} mask {mask} {contents:?}");
+            }
+        }
+    }
+}
