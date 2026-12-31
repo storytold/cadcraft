@@ -52,7 +52,7 @@ impl CadApp {
                 let uid = d.uid;
                 self.begin_close(vec![uid]);
             }
-            None => self.session.echo(crate::tl!("Close: no drawing to close")),
+            None => self.session.echo(crate::i18n::tr(self.language(), "Close: no drawing to close")),
         }
     }
 
@@ -98,7 +98,7 @@ impl CadApp {
         let Some(uid) = self.closing.as_ref().and_then(|c| c.asking) else { return };
         // Its Save dialog is open (macOS): Save again or Don't Save would race it.
         if choice != Choice::Cancel && self.pending_pick.as_ref().is_some_and(|p| p.for_close) {
-            self.set_status(crate::tl!("Answer the Save dialog first."));
+            self.set_status(crate::i18n::tr(self.language(), "Answer the Save dialog first."));
             return;
         }
         let i = match (choice, self.doc_index(uid)) {
@@ -168,10 +168,11 @@ impl CadApp {
                 // drawing and its edits, and stop closing.
                 self.closing = None;
                 let title = self.doc_index(uid).and_then(|i| self.session.docs.get(i)).map(|d| d.title.clone()).unwrap_or_default();
-                let msg = match r {
+                // The answer of a file dialog arrives outside the drawing pass, which sets the language.
+                let msg = crate::i18n::with_language(self.language(), || match r {
                     Err(e) => crate::tf!("{title} was not saved ({e}); it stays open.", title = title, e = e),
                     Ok(_) => crate::tf!("{title} was not saved; it stays open.", title = title),
-                };
+                });
                 self.session.echo(msg.clone());
                 self.set_status(msg);
             }
@@ -180,7 +181,7 @@ impl CadApp {
 
     fn begin_close(&mut self, uids: Vec<u64>) {
         if self.file_providers.busy() {
-            self.set_status(crate::tl!("Finish or cancel the pending file provider operation before closing"));
+            self.set_status(crate::i18n::tr(self.language(), "Finish or cancel the pending file provider operation before closing"));
             return;
         }
         if self.closing.is_some() {

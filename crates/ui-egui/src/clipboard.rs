@@ -174,7 +174,10 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     }
                     let matches_copy = local_copy.as_ref().is_some_and(|copy| copy.marker == text && copy.matches_session(&app.session));
                     if !matches_copy && held.is_none() {
-                        app.session.echo(crate::tl!("These clipboard objects are only available in the CADCraft window that copied them."));
+                        app.session.echo(crate::i18n::tr(
+                            app.language(),
+                            "These clipboard objects are only available in the CADCraft window that copied them.",
+                        ));
                         continue;
                     }
                     // An explicit paste command still runs below when the marker does not match;
@@ -272,7 +275,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 }
                 match png_of(&image) {
                     Some(png) => out.push(ShortcutAction::PasteImage(png)),
-                    None => app.session.echo(crate::tl!("The picture on the clipboard can't be pasted.")),
+                    None => app.session.echo(crate::i18n::tr(app.language(), "The picture on the clipboard can't be pasted.")),
                 }
             }
             other => {
@@ -618,7 +621,7 @@ pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
     let held = app.paste.request.as_ref().or(app.paste.wait.as_ref().map(|(p, _, _)| p));
     if held.is_some_and(|p| p.doc != active_doc(app)) {
         app.paste.cancel();
-        app.session.echo(crate::tl!("Paste cancelled: another drawing became active before the clipboard was read."));
+        app.session.echo(crate::i18n::tr(app.language(), "Paste cancelled: another drawing became active before the clipboard was read."));
     }
     // Input that reached the session since it was asked for answered the prompt of the command
     // still running (a coordinate for LINE), which the paste would now cancel: that input stands,

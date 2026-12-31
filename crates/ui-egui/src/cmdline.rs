@@ -554,7 +554,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             .collect::<Vec<_>>()
     });
     if rejected_paste {
-        app.session.echo(crate::tl!("Clipboard text is too long for the command line (64 KiB limit)"));
+        app.session.echo(crate::i18n::tr(app.language(), "Clipboard text is too long for the command line (64 KiB limit)"));
     }
     // With nothing focused, Escape is the window's cancel, which the runtime keeps out of egui's events.
     if crate::framework::window_cancel_pending(ctx) {
@@ -624,7 +624,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 // Paste is editable text, never a sequence of Enter/Space/Tab key presses.
                 // Keep the single-line buffer readable without executing clipboard commands.
                 if t.len() > MAX_PASTED_BUFFER_BYTES.saturating_sub(app.cmd.buffer.len()) {
-                    app.session.echo(crate::tl!("Clipboard text is too long for the command line (64 KiB limit)"));
+                    app.session.echo(crate::i18n::tr(app.language(), "Clipboard text is too long for the command line (64 KiB limit)"));
                     continue;
                 }
                 let mut pasted = String::with_capacity(t.len());
