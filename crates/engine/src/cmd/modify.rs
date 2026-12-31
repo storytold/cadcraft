@@ -29,6 +29,7 @@ mod stretch;
 mod transform;
 mod trim;
 
+pub(crate) use break_join::check_join_space;
 use break_join::{BreakAtPointM, BreakM, run_break, run_breakat, run_join};
 use explode::run_explode;
 pub(crate) use explode::{
