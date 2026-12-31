@@ -8,10 +8,13 @@ mod annotative_roundtrip;
 mod annotative_text_contexts;
 mod assoc_array_roundtrip;
 mod assoc_dependency_prune;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod assoc_param_marker;
 mod attdef_insert_dwg;
 mod attrib_modes;
 mod attrib_props;
 mod block_expansion;
+mod block_units;
 mod closed_spline;
 mod codepages;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
@@ -29,6 +32,8 @@ mod dimstyle_vars_roundtrip;
 mod dimtfill_roundtrip;
 mod drafting_spacing;
 mod dwg_active_layout;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_block_name_case;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod dwg_hatch_ellipse;
 #[cfg(not(target_arch = "wasm32"))]
@@ -65,10 +70,12 @@ mod hard_owned_objects_kept;
 mod hatch_assoc_roundtrip;
 mod hatch_edge_chain;
 mod hatch_elliptic_edge_dedup;
+mod hatch_kept_edges;
 mod hatch_loop_flags;
 mod hatch_pattern_def;
 mod helix_roundtrip;
 mod imageframe;
+mod kept_data_all_modelled;
 mod large_radial_dimension;
 mod layer_states_acad;
 mod layout_flags;
@@ -90,6 +97,7 @@ mod ltype_element_cap;
 mod lwpolyline_vertex_ids;
 mod minsert_marker;
 mod mleader_content;
+mod mleader_kept_groups;
 mod mleader_roundtrip;
 mod mline_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]
@@ -100,6 +108,7 @@ mod mtext_carriage_return;
 mod mtext_chunk_caret_pair;
 mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
+mod mtext_kept_groups;
 mod mtext_line_spacing;
 mod mtext_relative_height;
 mod multiline_attributes;
@@ -122,6 +131,7 @@ mod plot_layout_scale;
 mod plot_model_metric_units;
 mod plot_model_png_scale;
 mod plot_styles;
+mod plot_window_cull;
 mod plot_window_wide_infinite;
 mod point_tick_angle;
 mod polyface_roundtrip;
@@ -149,11 +159,15 @@ mod svg_ellipse_transform_axis;
 mod svg_images;
 mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod table_content_edit;
 mod table_header_row;
 mod table_kept_roundtrip;
 mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
+mod text_implicit_alignment;
 mod text_left_justify;
+mod tilted_plane_save;
 mod tolerance_roundtrip;
 mod ucs_roundtrip;
 mod user_lin_pat_roundtrip;
@@ -166,6 +180,7 @@ mod viewport_ucs_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;
 mod vport_circle_sides;
+mod window_plot_build;
 mod wipeout_frame;
 mod wipeout_rectangle;
 mod xclip_roundtrip;

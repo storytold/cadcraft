@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cadcraft_fonts::ttf;
+use cadcraft_fonts::{TextFont, ttf};
 
 #[path = "support/names.rs"]
 mod names;
@@ -53,6 +53,25 @@ fn a_font_in_a_user_folder_is_found_listed_and_dropped_with_the_folder() {
         assert!(!picker_lists("CADCraft Picker Face"));
         ttf::set_font_dirs(&[picked.to_string_lossy().to_string()]);
         assert!(picker_lists("CADCraft Picker Face"), "listed after the folder is added");
+        // FONTALT may be the full path of a font in a font folder, not only its name (#5296).
+        let path = picked.join("cadcraft-picker-face.ttf").to_string_lossy().to_string();
+        ttf::set_font_alt(&path);
+        assert!(TextFont::resolve("cadcraft-missing.shx").is_outline(), "{path} replaces a missing font");
+        assert!(ttf::missing_font_alt().is_empty());
+        #[cfg(unix)]
+        {
+            let file = r"cadcraft\literal.ttf";
+            ttf::register(file, names::font_with_names("CADCraft Literal Face", "Regular"));
+            ttf::set_font_alt(&picked.join(file).to_string_lossy());
+            assert!(ttf::missing_font_alt().is_empty());
+            ttf::set_font_alt(r"C:\Fonts\cadcraft-picker-face.ttf");
+            assert!(ttf::missing_font_alt().is_empty());
+        }
+        let absent = picked.join("cadcraft-absent-face.ttf").to_string_lossy().to_string();
+        ttf::set_font_alt(&absent);
+        assert!(!TextFont::resolve("cadcraft-missing.shx").is_outline());
+        assert_eq!(ttf::missing_font_alt(), [absent]);
+        ttf::set_font_alt("");
         // A font registered under the file's name overrides it: the picker lists the registered
         // face, not the shadowed file's
         ttf::register("cadcraft-picker-face.ttf", names::font_with_names("CADCraft Override Face", "Regular"));

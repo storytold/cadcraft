@@ -6,9 +6,10 @@
 //! the area being looked at): a pattern whose lines run together on screen is drawn as a solid
 //! fill of its boundary ([`reads_solid`]), a dash or dot repeat under two pixels as a continuous
 //! line (as linetypes already are), and nothing is generated outside the view. Plots and exports
-//! pass `min_dash = 0` and `view = None` and get every line, as does a pick of an object that fits
-//! the hit-geometry cache; a pick on a block reference too large to keep passes a `view` of its
-//! aperture (`build_entities_near`) and `min_dash = 0`.
+//! pass `min_dash = 0` and `view = None` and get every line, except that a PDF window plot passes
+//! the window, so only its area's hatch is generated; a pick of an object that fits the
+//! hit-geometry cache gets every line too, while a pick on a block reference too large to keep
+//! passes a `view` of its aperture (`build_entities_near`) and `min_dash = 0`.
 
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
@@ -56,8 +57,11 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
             corners.iter().all(|p| p.is_finite()).then(|| Bounds2::from_points(corners))
         })
     });
+    // A plot keeps the whole-hatch line bound even when a view limits the sweep; the higher
+    // view bound is for on-screen builds, where the view's pixel size bounds the lines.
     let cancel = b.opts.cancel.clone();
-    let (lines, resampled) = drawn_lines(h, &loops, tol, coarser, |loops| pattern_lines_until(ctx.d, h, loops, px, view.as_ref(), cancel.as_deref()));
+    let (lines, resampled) =
+        drawn_lines(h, &loops, tol, coarser, |loops| pattern_lines_until(ctx.d, h, loops, px, view.as_ref(), !b.plotting, cancel.as_deref()));
     // The background goes under the lines, over the same boundary as theirs.
     if let (Some(bg), Some(mut tris)) = (h.background, tris) {
         if let Some(loops) = resampled {
@@ -259,29 +263,61 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
 }
 
 /// [`fill_loop_indices`], and whether the island style was applied: false when the loops are too many
-/// to test ([`MAX_ISLAND_WORK`]), and all are kept.
-fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
+/// to test (`MAX_ISLAND_WORK`), and all are kept.
+pub fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
+    let (loops, styled, _) = styled_loops_with_budget(h, tol, true);
+    (loops, styled)
+}
+
+/// As in [`styled_loops`], also reporting whether the unique boundaries exhausted
+/// the shared point budget and later arcs may have become chords. If keep_spent
+/// is false, return no loops on exhaustion so a retry skips classification.
+pub fn styled_loops_with_budget(h: &Hatch, tol: f64, keep_spent: bool) -> (Vec<(usize, Vec<Vec2>)>, bool, bool) {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
-    // Source loops that are the same boundary up to start vertex and winding are tessellated once and
-    // share that tessellation, so a duplicate cannot be sampled coarser than its twin by the shared
-    // budget and then escape `dedup_roles`. Each keeps its own role: a repeat in the same role still
-    // collapses, and an outer loop still cancels against the same boundary as an island. An exact
-    // repeat goes here (the flags: seen as an island, as an outer loop), as `dedup_roles` stops looking
-    // for them once its budget is spent, sooner the finer the arcs are sampled.
-    let mut tessellated: std::collections::HashMap<Vec<[u64; 3]>, (Vec<Vec2>, [bool; 2])> = std::collections::HashMap::new();
-    let roled: Vec<(usize, bool, Vec<Vec2>)> = h
-        .loops
-        .iter()
-        .enumerate()
-        .filter_map(|(i, l)| {
-            let (pts, [island, outer]) = tessellated
-                .entry(canonical_key(&l.vertices))
-                .or_insert_with(|| (Polyline { vertices: l.vertices.clone(), closed: true }.tessellate_within(tol, &mut budget), [false; 2]));
-            let seen = if l.outer { outer } else { island };
-            (!std::mem::replace(seen, true)).then(|| (i, l.outer, pts.clone()))
-        })
-        .collect();
+    let mut spent = false;
+    let roled = sample_loops(h, |p| {
+        let (pts, refused) = p.tessellate_within_noted(tol, &mut budget);
+        spent |= refused;
+        Some(pts)
+    })
+    .unwrap_or_default();
+    if spent && !keep_spent {
+        return (Vec::new(), false, true);
+    }
+    let (loops, styled) = apply_style(h, roled);
+    (loops, styled, spent)
+}
+
+/// Apply the same deduplication and island-style rules as [`styled_loops`] for area measurement.
+/// Return `None` if the curves cannot be sampled without flattening arcs to chords.
+pub fn styled_loops_preserving_arcs(h: &Hatch, tol: f64) -> Option<(Vec<(usize, Vec<Vec2>)>, bool)> {
+    let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+    let roled = sample_loops(h, |p| p.tessellate_preserving_arcs(tol, &mut budget))?;
+    Some(apply_style(h, roled))
+}
+
+fn sample_loops(h: &Hatch, mut sample: impl FnMut(Polyline) -> Option<Vec<Vec2>>) -> Option<Vec<(usize, bool, Vec<Vec2>)>> {
+    use std::collections::hash_map::Entry;
+
+    // Exact copies share their samples even if `dedup_roles` runs out of comparisons.
+    // Keep each role so an outer loop can still cancel a matching island.
+    let mut tessellated = std::collections::HashMap::new();
+    let mut roled = Vec::new();
+    for (i, l) in h.loops.iter().enumerate() {
+        let (pts, [island, outer]) = match tessellated.entry(canonical_key(&l.vertices)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert((sample(Polyline { vertices: l.vertices.clone(), closed: true })?, [false; 2])),
+        };
+        let seen = if l.outer { outer } else { island };
+        if !std::mem::replace(seen, true) {
+            roled.push((i, l.outer, pts.clone()));
+        }
+    }
+    Some(roled)
+}
+
+fn apply_style(h: &Hatch, roled: Vec<(usize, bool, Vec<Vec2>)>) -> (Vec<(usize, Vec<Vec2>)>, bool) {
     let loops: Vec<(usize, Vec<Vec2>)> = dedup_roles(roled).into_iter().map(|(i, _, l)| (i, l)).collect();
     let max_depth = match h.style {
         1 => 1,
@@ -656,7 +692,7 @@ pub fn reads_solid(d: &Drawing, h: &Hatch, px: f64) -> bool {
 /// the part of the hatch inside it is generated; `None` = all of it.
 #[cfg(test)]
 pub fn pattern_lines(d: &Drawing, h: &Hatch, loops: &[Vec<Vec2>], px: f64, view: Option<&Bounds2>) -> Vec<Vec<Vec2>> {
-    pattern_lines_until(d, h, loops, px, view, None).runs
+    pattern_lines_until(d, h, loops, px, view, true, None).runs
 }
 
 /// The pattern lines of one hatch, as far as its limits let them be made.
@@ -678,16 +714,18 @@ impl PatternRuns {
 }
 
 /// [`pattern_lines`] that stops early (with what it has) once `cancel` is set: a dense pattern
-/// over a large area is where most of a cancelled build's time would go.
+/// over a large area is where most of a cancelled build's time would go. `view_high_limit` uses
+/// the on-screen view bound on lines per family; false keeps the whole-hatch bound for plots.
 pub(crate) fn pattern_lines_until(
     d: &Drawing,
     h: &Hatch,
     loops: &[Vec<Vec2>],
     px: f64,
     view: Option<&Bounds2>,
+    view_high_limit: bool,
     cancel: Option<&AtomicBool>,
 ) -> PatternRuns {
-    pattern_lines_within(d, h, loops, px, view, cancel, MAX_RUNS, MAX_HATCH_WORK)
+    pattern_lines_within(d, h, loops, px, view, view_high_limit, cancel, MAX_RUNS, MAX_HATCH_WORK)
 }
 
 /// [`pattern_lines_until`] with the most runs and the dash-work allowance given.
@@ -698,6 +736,7 @@ fn pattern_lines_within(
     loops: &[Vec<Vec2>],
     px: f64,
     view: Option<&Bounds2>,
+    view_high_limit: bool,
     cancel: Option<&AtomicBool>,
     max_runs: usize,
     work_limit: u64,
@@ -728,7 +767,8 @@ fn pattern_lines_within(
         }
         let dashes: Vec<f64> = fam.dashes.iter().map(|d| d * scale).collect();
         let before = out.len();
-        Family { max_runs, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, px, view, cancel, &mut out, &mut work);
+        let sweep = SweepView { px, view, view_high_limit };
+        Family { max_runs, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, sweep, cancel, &mut out, &mut work);
         families.push(out.len() > before);
         if out.len() >= max_runs || is_set(cancel) {
             break;
@@ -811,7 +851,7 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
     // The generator stops at the swatch's own limits, so a compact pattern is never made in full
     // (about a million runs) to keep a few thousand.
     let loops = [square];
-    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK).runs;
+    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, false, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK).runs;
     let mut runs = render(&h);
     if runs.is_empty() {
         let full = estimate(false);
@@ -823,6 +863,15 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
     runs.truncate(MAX_SWATCH_RUNS);
     runs.shrink_to_fit();
     runs
+}
+
+/// The view options of one hatch family's sweep: pixel size for level of detail, the optional
+/// view window, and whether the view uses the higher on-screen line bound.
+#[derive(Clone, Copy)]
+struct SweepView<'a> {
+    px: f64,
+    view: Option<&'a Bounds2>,
+    view_high_limit: bool,
 }
 
 /// One pattern line family, scaled and placed: parallel lines `spacing` apart through `origin`
@@ -867,7 +916,8 @@ impl Family<'_> {
     }
 
     /// Intersect a pattern family with boundary loops, respecting view, output, cancellation, and shared dash-work limits.
-    fn sweep(&self, loops: &[Vec<Vec2>], px: f64, view: Option<&Bounds2>, cancel: Option<&AtomicBool>, out: &mut Vec<Vec<Vec2>>, work: &mut Work) {
+    fn sweep(&self, loops: &[Vec<Vec2>], sweep: SweepView<'_>, cancel: Option<&AtomicBool>, out: &mut Vec<Vec<Vec2>>, work: &mut Work) {
+        let SweepView { px, view, view_high_limit } = sweep;
         // Transforming the boundary is charged before it is done, at the scanline rate (one unit per 8 vertices).
         let verts: u64 = loops.iter().map(|l| l.len() as u64).sum();
         if !work.spend(verts / 8 + 1) {
@@ -879,10 +929,16 @@ impl Family<'_> {
             return;
         }
         let Some((lo, hi, span_cut)) = self.lines_range(&bb, view) else { return };
-        let shift_per_line = self.delta.rotate(-self.ang).x;
+        // Lines are swept at y = k × spacing (spacing = |delta y|). The pattern's n-th line sits at
+        // n × delta, so with a negative delta y (as in the AR-CONC and AR-SAND patterns of many
+        // drawings) the line at y = k × spacing is n = −k and its dashes shift by −k × delta x.
+        // Ignoring the sign moved every other line's dashes and broke the shapes families draw
+        // together (triangles, dots).
+        let local_delta = self.delta.rotate(-self.ang);
+        let shift_per_line = if local_delta.y < 0.0 { -local_delta.x } else { local_delta.x };
         let k0 = (lo.y / self.spacing).floor() as i64;
         let k1 = (hi.y / self.spacing).ceil() as i64;
-        let max_lines = if view.is_some() { MAX_VIEW_FAMILY_LINES } else { MAX_FAMILY_LINES };
+        let max_lines = if view.is_some() && view_high_limit { MAX_VIEW_FAMILY_LINES } else { MAX_FAMILY_LINES };
         let many_rows = k1.saturating_sub(k0) > max_lines;
         let pat_len: f64 = self.dashes.iter().map(|d| d.abs()).sum();
         // Level of detail: a whole repeat under two pixels reads as a continuous line (when the
@@ -1006,6 +1062,46 @@ mod tests {
     use cadcraft_doc::{Hatch, HatchLoop};
     use cadcraft_geom::PolyVertex;
 
+    /// A line family with offset (dx, dy) and one with (−dx, −dy) are the same set of lines: the
+    /// n-th line of one is the −n-th of the other. Patterns read from DWG and DXF files often
+    /// have a negative dy (AR-CONC, AR-SAND); drawing them as if dx kept its sign scattered their
+    /// dashes (the triangles of AR-CONC came apart).
+    #[test]
+    fn a_negative_line_offset_draws_the_same_lines() {
+        let square = vec![Vec2::new(0.0, 0.0), Vec2::new(20.0, 0.0), Vec2::new(20.0, 20.0), Vec2::new(0.0, 20.0)];
+        let runs_for = |delta: (f64, f64)| {
+            let h = Hatch {
+                origin: Vec2::ZERO,
+                pattern: "TEST".into(),
+                solid: false,
+                loops: vec![],
+                scale: 1.0,
+                angle: 0.0,
+                associative: false,
+                style: 0,
+                elevation: 0.0,
+                gradient: None,
+                background: None,
+                pattern_lines: vec![PatternLine { angle: 30.0, origin: (0.3, 0.1), delta, dashes: vec![1.0, -2.0], file: None }],
+                pixel_size: None,
+            };
+            let mut keys: Vec<(i64, i64, i64, i64)> = pattern_lines(&Drawing::default(), &h, std::slice::from_ref(&square), 0.0, None)
+                .iter()
+                .filter_map(|r| {
+                    let (a, b) = (r.first()?, r.last()?);
+                    let (a, b) = if (a.x, a.y) <= (b.x, b.y) { (a, b) } else { (b, a) };
+                    let q = |v: f64| (v * 1e6).round() as i64;
+                    Some((q(a.x), q(a.y), q(b.x), q(b.y)))
+                })
+                .collect();
+            keys.sort_unstable();
+            keys
+        };
+        let positive = runs_for((0.7, 1.3));
+        assert!(positive.len() > 50, "the pattern draws dashes: {}", positive.len());
+        assert_eq!(positive, runs_for((-0.7, -1.3)));
+    }
+
     /// A solid hatch of the round loops `(x, y, radius)`, each two half circles.
     fn discs(loops: impl IntoIterator<Item = (f64, f64, f64)>, style: u8) -> Hatch {
         let arc = |x: f64, y: f64| PolyVertex { bulge: 1.0, ..PolyVertex::new(Vec2::new(x, y)) };
@@ -1081,7 +1177,7 @@ mod tests {
         let d = Drawing::new_metric();
         let count = |tol: f64, coarser: &[f64]| {
             let (loops, _, left) = drawn_region(&h, tol, coarser, false);
-            drawn_lines(&h, &loops, tol, left, |loops| pattern_lines_until(&d, &h, loops, 0.0, None, None)).0.len()
+            drawn_lines(&h, &loops, tol, left, |loops| pattern_lines_until(&d, &h, loops, 0.0, None, true, None)).0.len()
         };
         // A line that only grazes a disc may miss its flatter copy.
         let most = count(0.05, &[]) * 99 / 100;
@@ -1321,5 +1417,59 @@ mod dedup_budget_tests {
         let mut loops = vec![a, b, tri.clone(), tri];
         dedup_polygons(&mut loops);
         assert_eq!(loops.len(), 3);
+    }
+
+    fn test_hatch(loops: Vec<cadcraft_doc::HatchLoop>) -> Hatch {
+        Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            loops,
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 1,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: Vec::new(),
+            pixel_size: None,
+        }
+    }
+
+    #[test]
+    fn preserving_arcs_dedups_unit_circle_across_arc_segmentations() {
+        let two_halves = vec![PolyVertex::with_bulge(Vec2::new(1.0, 0.0), 1.0), PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), 1.0)];
+        let step = std::f64::consts::TAU / 36.0;
+        let bulge = (step / 4.0).tan();
+        let thirty_six: Vec<PolyVertex> = (0..36)
+            .map(|i| {
+                let a = step * i as f64;
+                PolyVertex::with_bulge(Vec2::new(a.cos(), a.sin()), bulge)
+            })
+            .collect();
+        let h = test_hatch(vec![
+            cadcraft_doc::HatchLoop { vertices: two_halves, outer: true, boundary_flags: None, sources: Vec::new() },
+            cadcraft_doc::HatchLoop { vertices: thirty_six, outer: true, boundary_flags: None, sources: Vec::new() },
+        ]);
+        assert_eq!(styled_loops(&h, 1e-3).0.len(), 1, "drawing deduplicates the two circles");
+        assert_eq!(styled_loops_preserving_arcs(&h, 1e-3).unwrap().0.len(), 1, "preserving_arcs must also deduplicate the two circles");
+    }
+
+    #[test]
+    fn exact_budget_fit_without_refusal_is_not_reported_spent() {
+        // 2,000,000 straight segments consume 2 points each = exactly MAX_TESSELLATED_POINTS (4,000,000),
+        // without refusing a single segment.
+        let n = cadcraft_geom::MAX_TESSELLATED_POINTS / 2;
+        let mut vertices = Vec::with_capacity(n);
+        for i in 0..n - 1 {
+            vertices.push(PolyVertex::new(Vec2::new(i as f64, 0.0)));
+        }
+        vertices.push(PolyVertex::new(Vec2::new(0.0, 1.0)));
+        let h = test_hatch(vec![cadcraft_doc::HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }]);
+        let (loops, styled, spent) = styled_loops_with_budget(&h, 1e-3, false);
+        assert!(!spent, "exact fit without refusing a segment must not report spent");
+        assert!(styled);
+        assert_eq!(loops.len(), 1);
     }
 }

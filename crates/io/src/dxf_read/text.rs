@@ -1,15 +1,22 @@
-use super::common::{T, common, ocs_n, outside_app};
+use std::borrow::Cow;
+
+use super::common::{T, common, entity_groups, first_outside_app, ocs_n, outside_app};
 use super::{Attrib, AttribModes, AttribProps, Common, HAlign, MText, MultilineAttrib, Tag, Text, VAlign, Vec2, Vec3, mtext_dxf};
 
 /// The properties an ATTRIB carries itself: those it has groups for, its layer (group 8) among
-/// them even when it is its block reference's, as its definition may be on another layer.
+/// them even when it is its block reference's, as its definition may be on another layer. Layer
+/// and linetype are taken from anywhere in the record; colour and lineweight only from the groups
+/// [`common`] reads them from, so one it does not read leaves the definition's.
 pub(super) fn attrib_props(t: &T) -> AttribProps {
     let c = common(t);
+    let own = |code| first_outside_app(t.0, code);
+    let groups = entity_groups(t.0);
+    let read = |code| first_outside_app(&groups, code).is_some();
     AttribProps {
-        layer: t.s(8).filter(|l| !l.is_empty()),
-        color: (t.i(62).is_some() || t.i(420).is_some()).then_some(c.color),
-        linetype: t.s(6).filter(|l| !l.is_empty()),
-        lineweight: t.i(370).is_some().then_some(c.lineweight),
+        layer: own(8).map(Tag::str).filter(|l| !l.is_empty()),
+        color: (read(62) || read(420)).then_some(c.color),
+        linetype: own(6).map(Tag::str).filter(|l| !l.is_empty()),
+        lineweight: read(370).then_some(c.lineweight),
     }
 }
 
@@ -35,6 +42,22 @@ pub(super) fn split_embedded(tags: &[Tag]) -> (&[Tag], Option<&[Tag]>) {
     }
 }
 
+/// The groups of an ATTRIB's or ATTDEF's own record that describe its text. All of them, but in
+/// a `multiline` one those from its `AcDbAttribute`/`AcDbAttributeDefinition` subclass on include
+/// the multiline header (71, 72 and the point 11, with the field length 73): there 72 isn't the
+/// justification nor 11 the alignment point, and a left-justified attribute writes no 72 of its
+/// own, so the header's was read and the attribute came out centred. A single-line attribute
+/// keeps every group, as some writers put its 72 and 11 in that subclass.
+pub(super) fn attrib_text_groups(own: &[Tag], multiline: bool) -> Cow<'_, [Tag]> {
+    if !multiline {
+        return Cow::Borrowed(own);
+    }
+    // An application's group (102) may hold anything, the marker's text included.
+    let at = outside_app(own).find(|(_, t)| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).map_or(own.len(), |(i, _)| i);
+    let (text, attrib) = own.split_at(at);
+    Cow::Owned(text.iter().chain(attrib.iter().filter(|t| !matches!(t.code, 71 | 72 | 73 | 11 | 21 | 31))).cloned().collect())
+}
+
 /// A multiline attribute's text, from the MTEXT groups embedded in it.
 pub(super) fn multiline_attrib(embedded: Option<&[Tag]>, c: &Common) -> Option<MultilineAttrib> {
     let mtext = mtext_from(embedded.filter(|e| !e.is_empty())?, c);
@@ -49,7 +72,7 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
     let columns = mtext_dxf::read_columns(tags);
     let linked = mtext_dxf::linked_columns(tags);
     let tags = mtext_dxf::own(tags);
-    let t = T(tags);
+    let t = T(&tags);
     // Contents: code 3 chunks followed by code 1.
     let mut contents = String::new();
     for tg in tags.iter().filter(|x| x.code == 3) {
@@ -59,7 +82,7 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
     let contents = mtext_dxf::decode_contents(&contents);
     // The direction comes from the MTEXT's own groups only: in an R2018+ embedded object
     // (group 101), 11 is the insertion point, not the X-axis direction (#667, as in #834).
-    let own = T(mtext_dxf::before_columns(tags));
+    let own = T(mtext_dxf::before_columns(&tags));
     let mut rotation = match (own.f(11), own.f(21)) {
         (Some(x), Some(y)) if x != 0.0 || y != 0.0 => Vec2::new(x, y).angle(),
         _ => own.fd(50, 0.0).to_radians(),
@@ -220,8 +243,9 @@ pub(super) fn attdef(tags: &[Tag], c: &mut Common) -> Attrib {
     // A multiline definition has its text as embedded MTEXT after its own groups.
     let (own, embedded) = split_embedded(tags);
     let multiline = multiline_attrib(embedded, c);
+    let text_groups = attrib_text_groups(own, multiline.is_some());
     let own = T(own);
-    let mut text = text_from(&own, true);
+    let mut text = text_from(&T(&text_groups), true);
     if flatten_tilted(&mut text, &own) {
         c.extrusion = Vec3::Z;
     }
