@@ -290,7 +290,9 @@ mod native {
     }
 
     struct Held {
-        touched: Instant,
+        /// After a failed heartbeat only `pending` schedules a retry. Keep the path
+        /// so closing the drawing can still release the lock if it is ours.
+        touched: Option<Instant>,
         /// A closed tab can leave a lock to release after confinement ends.
         /// Keep ownership for cleanup without renewing it.
         open: bool,
@@ -306,7 +308,7 @@ mod native {
     pub struct Locks {
         /// How often held locks are touched and others' locks looked at again.
         beat: Duration,
-        /// Drawings this app holds the lock of, with when it was last touched.
+        /// Locks this app acquired and must check for cleanup on close.
         held: HashMap<PathBuf, Held>,
         /// Drawings to check again: held elsewhere or temporarily unavailable.
         pending: HashMap<PathBuf, Pending>,
@@ -358,17 +360,19 @@ mod native {
                 if confined && crate::file_access::check_write(lock_path(path)).is_err() {
                     continue;
                 }
-                if let Some(held) = self.held.get_mut(path) {
-                    if held.touched.elapsed() < beat {
+                if let Some(held) = self.held.get_mut(path)
+                    && let Some(touched) = held.touched
+                {
+                    if touched.elapsed() < beat {
                         continue;
                     }
                     if touch(path, instance) {
-                        held.touched = Instant::now();
+                        held.touched = Some(Instant::now());
                         continue;
                     }
                     // Removed, unreadable or taken over. Only claim again after a
                     // successful lookup: never touch an unidentified record.
-                    self.held.remove(path);
+                    held.touched = None;
                 }
                 if self.pending.get(path).is_some_and(|p| p.checked.elapsed() < beat) {
                     continue;
@@ -380,7 +384,7 @@ mod native {
                     _ => match claim(path, &me(instance)) {
                         Ok(true) => {
                             self.pending.remove(path);
-                            self.held.insert(path.to_owned(), Held { touched: Instant::now(), open: true });
+                            self.held.insert(path.to_owned(), Held { touched: Some(Instant::now()), open: true });
                             continue;
                         }
                         // Another app may have taken it between lookup and claim.
@@ -401,8 +405,8 @@ mod native {
         /// re-create a missing file or touch another owner's lock on behalf of the routine.
         pub(crate) fn refresh_held(&mut self, instance: &str) {
             for (path, held) in &mut self.held {
-                if held.open && held.touched.elapsed() >= self.beat && touch(path, instance) {
-                    held.touched = Instant::now();
+                if held.open && held.touched.is_some_and(|at| at.elapsed() >= self.beat) && touch(path, instance) {
+                    held.touched = Some(Instant::now());
                 }
             }
         }
@@ -414,7 +418,7 @@ mod native {
             self.held
                 .iter()
                 .filter(|(_, held)| held.open)
-                .map(|(path, held)| (path, &held.touched))
+                .filter_map(|(path, held)| held.touched.as_ref().map(|at| (path, at)))
                 .chain(self.pending.iter().map(|(path, pending)| (path, &pending.checked)))
                 .filter_map(|(path, at)| {
                     let wait = self.beat.saturating_sub(at.elapsed());
@@ -442,6 +446,63 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn interrupted_heartbeat(dir: &crate::temp_dir::TempDir) -> (Session, Locks, PathBuf) {
+            let share = dir.join("share");
+            let offline = dir.join("offline");
+            std::fs::create_dir(&share).unwrap();
+            let path = dir.file("share/Plan.dxf", b"");
+            let lock = lock_path(path.as_ref());
+            let mut s = Session::new();
+            s.docs[0].path = Some(path);
+            let mut locks = Locks::default();
+            locks.sync(&s, "ours");
+            assert!(lock.exists());
+
+            // Make the heartbeat due while the folder is unavailable, then restore it before the retry.
+            locks.held.values_mut().next().unwrap().touched = (Instant::now() - locks.beat).into();
+            std::fs::rename(&share, &offline).unwrap();
+            locks.sync(&s, "ours");
+            std::fs::rename(offline, share).unwrap();
+            assert!(locks.next_beat().is_some_and(|delay| !delay.is_zero()));
+            (s, locks, lock)
+        }
+
+        #[test]
+        fn closing_before_the_retry_releases_our_lock() {
+            let dir = crate::temp_dir::TempDir::new("close-before-retry");
+            let (mut s, mut locks, lock) = interrupted_heartbeat(&dir);
+            let old = SystemTime::now() - Duration::from_secs(30);
+            std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(old).unwrap();
+            let before = std::fs::metadata(&lock).unwrap().modified().unwrap();
+            locks.refresh_held("ours");
+            assert_eq!(std::fs::metadata(&lock).unwrap().modified().unwrap(), before);
+            s.docs[0].path = None;
+            locks.sync(&s, "ours");
+            assert!(!lock.exists());
+            assert_eq!(locks.next_beat(), None);
+        }
+
+        #[test]
+        fn shutdown_before_the_retry_releases_our_lock() {
+            let dir = crate::temp_dir::TempDir::new("shutdown-before-retry");
+            let (_, mut locks, lock) = interrupted_heartbeat(&dir);
+            locks.release_all("ours");
+            assert!(!lock.exists());
+            assert_eq!(locks.next_beat(), None);
+        }
+
+        #[test]
+        fn a_replacement_lock_is_left_alone_before_the_retry() {
+            let dir = crate::temp_dir::TempDir::new("replacement-before-retry");
+            let (s, mut locks, lock) = interrupted_heartbeat(&dir);
+            let foreign = serde_json::to_vec(&me("foreign")).unwrap();
+            std::fs::write(&lock, &foreign).unwrap();
+            locks.sync(&s, "ours");
+            assert!(locks.take_notes().is_empty(), "the next lookup is not due yet");
+            locks.release_all("ours");
+            assert_eq!(std::fs::read(&lock).unwrap(), foreign);
+        }
 
         #[test]
         fn an_unavailable_lock_is_retried_without_spinning_or_losing_the_next_notification() {
