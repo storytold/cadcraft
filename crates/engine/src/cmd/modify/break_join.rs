@@ -56,6 +56,7 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
         EntityKind::LwPolyline(p) => {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             let segs = pl.segments();
+            let widths = pl.segment_widths();
             let total: f64 = segs.iter().map(Segment::len).sum();
             let lp = |q: Vec2| {
                 let mut acc = 0.0;
@@ -80,13 +81,13 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                     if lo < tol || lo > total - tol {
                         return Ok(vec![h]);
                     }
-                    vec![lwpoly(sub_polyline(&segs, 0.0, lo), false), lwpoly(sub_polyline(&segs, lo, total), false)]
+                    vec![lwpoly(sub_polyline(&segs, &widths, 0.0, lo), false), lwpoly(sub_polyline(&segs, &widths, lo, total), false)]
                 } else {
                     // The stretch between the points that doesn't run through the start vertex
                     // goes, whichever point came first; what is left runs from the later point
                     // round through the start vertex to the earlier one.
                     let doubled: Vec<Segment> = segs.iter().chain(segs.iter()).copied().collect();
-                    vec![lwpoly(sub_polyline(&doubled, hi, lo + total), false)]
+                    vec![lwpoly(sub_polyline(&doubled, &widths, hi, lo + total), false)]
                 }
             } else {
                 if t1 > t2 {
@@ -94,10 +95,10 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                 }
                 let mut v = Vec::new();
                 if t1 > 1e-12 {
-                    v.push(lwpoly(sub_polyline(&segs, 0.0, t1), false));
+                    v.push(lwpoly(sub_polyline(&segs, &widths, 0.0, t1), false));
                 }
                 if t2 < total - 1e-12 {
-                    v.push(lwpoly(sub_polyline(&segs, t2, total), false));
+                    v.push(lwpoly(sub_polyline(&segs, &widths, t2, total), false));
                 }
                 v
             }

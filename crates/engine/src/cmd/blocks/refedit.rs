@@ -68,7 +68,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(RefsetM::default()))),
         CommandSpec::new("refclose", "Save Reference Edits", run_refclose)
             .menu(&["Tools", "Xref and Block In-place Editing", "Save Reference Edits"])
-            .params("{option?: \"save\"|\"discard\" | save?: bool (default true)} → {block, saved, objects, kept? (objects made during the edit that Discard left, message says why), message?, file? (an xref's source drawing written), backup? (its previous file, as SAVE names it; null when none was kept), notSaved?: {type: count} (what the file couldn't keep, also echoed)}")
+            .params("{option?: \"save\"|\"discard\" | save?: bool (default true)} → {block, saved, objects, kept? (objects made during the edit that Discard left, message says why), message?, file? (an xref's source drawing written), backup? (its previous file, as SAVE names it; null when none was kept), notSaved?: {type: count} (what the file couldn't keep, also echoed), warnings?: [what a DWG xref keeps only in part, also echoed]}")
             .enabled(editing)
             .interactive(|_| Ok(Box::new(RefcloseM))),
     ]
@@ -80,7 +80,13 @@ fn editing(s: &Session) -> std::result::Result<(), String> {
 }
 
 fn active(s: &Session, cmd: &str) -> Result<RefEdit> {
-    s.doc()?.refedit.clone().ok_or_else(|| bad(cmd, "no block reference is being edited (REFEDIT)"))
+    let d = s.doc()?;
+    let mut r = d.refedit.clone().ok_or_else(|| bad(cmd, "no block reference is being edited (REFEDIT)"))?;
+    // A layout renamed during the edit still holds the reference.
+    if let Some(space) = d.space_of(r.insert) {
+        r.space = space;
+    }
+    Ok(r)
 }
 
 /// A block object as the drawing shows it through the edited reference. The copy keeps the
@@ -605,6 +611,12 @@ fn run_refset(s: &mut Session, p: &Value) -> Result<Value> {
     apply_refset(s, &add, &remove)
 }
 
+/// The objects of `space` that clip a viewport, each with its viewport.
+fn clip_boundaries(d: &Drawing, space: &cadcraft_doc::Space) -> BTreeMap<Handle, Handle> {
+    let viewports = d.space(space).into_iter().flat_map(EntityStore::iter);
+    viewports.filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some((v.clip?, e.handle)) } else { None }).collect()
+}
+
 fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Value> {
     let mut r = active(s, "refset")?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refset", "the reference can't be inverted"))?;
@@ -622,9 +634,22 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
     // back to their own source object and a working object is already in the set: neither moves
     // a picture into the definition.
     let mut locked: Vec<Handle> = Vec::new();
+    let clips = clip_boundaries(d, &r.space);
     for h in add {
         if *h == r.insert || r.is_working(*h) || r.ghosts.iter().any(|(g, _)| g == h) {
             continue;
+        }
+        if d.space_of(*h).as_ref() != Some(&r.space) {
+            return Err(bad("refset", format!("object {} is not in the same space as the edited reference", h.hex())));
+        }
+        if matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Viewport(_))) {
+            return Err(bad("refset", "viewports can't be added to a block"));
+        }
+        if clips.contains_key(h) {
+            return Err(bad("refset", format!("object {} clips a viewport, so it can't be added to a block", h.hex())));
+        }
+        if d.entity(*h).is_some_and(|e| d.layer(&e.common.layer).is_some_and(|l| l.locked)) {
+            return Err(bad("refset", format!("object {} is on a locked layer", h.hex())));
         }
         if d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e)) {
             locked.push(*h);
@@ -810,6 +835,11 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
             kept = Some((n, format!("{n} object(s) made during the edit were kept: {why}.")));
         }
     }
+    if save {
+        // Objects committed to the block were already removed by `commit_block`; anything else
+        // created during the edit (such as objects drawn on another layout) stays in its space.
+        r.created.clear();
+    }
     nd.end_refedit_discard(&r);
     let mut notes: Vec<String> = Vec::new();
     if let (Some(x), Some(_)) = (&r.xref, &written) {
@@ -852,17 +882,21 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         if !not_saved.is_empty() {
             out["notSaved"] = json!(not_saved);
         }
+        let notes = w.notes.iter().map(|note| format!("{}: {note}", x.file)).collect();
+        crate::cmd::file::report_dwg_notes(s, &mut out, notes);
     }
     Ok(out)
 }
 
 /// What writing an xref back did: the backup it kept, the version it was written at, what the
-/// file couldn't keep ([`crate::cmd::file::lost_writing`]), and how many dimensions were written
-/// without their associations ([`put_edit`]).
+/// file couldn't keep ([`crate::cmd::file::lost_writing`]), what a DWG keeps only in part
+/// ([`crate::cmd::file::dwg_notes`]), and how many dimensions were written without their
+/// associations ([`put_edit`]).
 struct Written {
     backup: Option<String>,
     version: Version,
     lost: std::collections::BTreeMap<String, usize>,
+    notes: Vec<String>,
     associations: usize,
 }
 
@@ -923,7 +957,15 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     let mut moved = Vec::new();
     let mut added = HashSet::new();
     let mut links = sources(r);
+    // Viewports stay on their layout, and so do the objects that clip them.
+    let clips = clip_boundaries(nd, &r.space);
     for i in r.items.iter().filter(|i| i.source.is_none()) {
+        if clips.contains_key(&i.copy)
+            || nd.space_of(i.copy).as_ref() != Some(&r.space)
+            || matches!(nd.entity(i.copy).map(|e| &e.kind), Some(EntityKind::Viewport(_)))
+        {
+            continue;
+        }
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
             let h = nd.new_handle();
             ents.push(to_block(&inv, &c, h));
@@ -960,6 +1002,21 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     nd.blocks.insert(key, Arc::new(nb));
     for h in moved {
         nd.remove_entity(h);
+    }
+    // Both working and faded copies disappear when the edit ends. Keep any boundary
+    // a viewport uses on the layout.
+    let working = r.items.iter().filter(|i| i.source.is_some()).map(|i| i.copy);
+    for copy in working.chain(r.ghosts.iter().map(|g| g.0)) {
+        if let Some(vp) = clips.get(&copy)
+            && let Some(c) = nd.entity(copy).map(|c| (**c).clone())
+        {
+            let clip = nd.add(&r.space, c.common, c.kind)?;
+            nd.modify_entity(*vp, |e| {
+                if let EntityKind::Viewport(v) = &mut e.kind {
+                    v.clip = Some(clip);
+                }
+            })?;
+        }
     }
     Ok(Committed { objects: n, added, attached })
 }
@@ -1060,12 +1117,13 @@ fn write_back(before: &Drawing, nd: &Drawing, r: &RefEdit, done: &Committed, x: 
     let as_version =
         version.unwrap_or_else(|| src.header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str).and_then(Version::for_acadver).unwrap_or_default());
     let lost = crate::cmd::file::lost_writing(&src, &x.file, as_version);
+    let notes = if crate::cmd::file::drops_unknown(&x.file) { crate::cmd::file::dwg_notes(&src, as_version) } else { Vec::new() };
     // Once more just before the file is replaced: another program may have saved it while the
     // new file was made. (Without a lock every writer honours, this narrows the window; it
     // can't close it.)
     unchanged(file, x, load::stamp(file))?;
     let backup = replace_file(file, real, &bytes).map_err(|e| bad("refclose", e))?;
-    Ok(Written { backup, version: as_version, lost, associations: dropped })
+    Ok(Written { backup, version: as_version, lost, notes, associations: dropped })
 }
 
 /// Refuse a save when the block being edited shows something else than the file the edit began with:

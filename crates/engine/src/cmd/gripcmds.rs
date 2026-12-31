@@ -7,7 +7,10 @@ use serde_json::{Value, json};
 use super::curves;
 use super::{CommandSpec, bad, bool_or, point_param, point_req, str_param, targets};
 
-use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, mode_matrix, shown_grips, shown_own_grips, stretch_shown};
+use crate::grips::{
+    GripAction, GripMode, grip_action, grip_action_hint, grip_after, mode_matrix, polyline_reach, shown_grips, shown_own_grips, stretch_next,
+    stretch_shown,
+};
 use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -16,7 +19,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "{handle?, handles?, index, to} (stretch the grip) | {handles?, index, baseHandle?, to, mode: \"move\", copy?} (move about the grip)",
         ),
         CommandSpec::new("grip.stretch", "Grip Stretch", run_grip_stretch).params(
-            "{handle?, handles?, index, to} | {grips: [[handle, index], ...] (several hot grips), delta | to (+ base?), handles?, copy?}",
+            "{handle?, handles?, index, to} | {grips: [[handle, index], ...] (several hot grips), delta | to (+ base?), handles?, copy?}; \
+             grips 0 to 3 of a picture (IMAGE, OLE2FRAME) are its corners and resize it in proportion, grip 4 is its centre and moves it",
         ),
         CommandSpec::new("grip.rotate", "Grip Rotate", run_grip_rotate).params("{handles?, base | baseHandle+index, angle (degrees) | to, copy?}"),
         CommandSpec::new("grip.scale", "Grip Scale", run_grip_scale).params("{handles?, base | baseHandle+index, factor | to, copy?}"),
@@ -49,6 +53,9 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     let view = s.anno_view();
     let doc = s.doc()?;
     let ne = stretch_shown(doc, &e, i, to, view).ok_or_else(|| bad(cmd, "no such grip, or the result would be degenerate"))?;
+    // A picture resizes in proportion: its corner lands where the proportion puts it, and that is where the connected
+    // objects go, so they stay on it.
+    let to = if e.kind.is_picture() { shown_grips(doc, &ne, view).get(i).copied().unwrap_or(to) } else { to };
     let mut edits = vec![(h, ne)];
     // The other `handles` with a grip on the same point stretch with it (connected objects stay
     // connected); locked ones and edits that would be degenerate are left alone.
@@ -59,10 +66,14 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
             continue;
         }
         let Some(oe) = curves::entity(s, o).ok().filter(|e| !crate::image_lock::is_locked(e)) else { continue };
-        if let Some(j) = shown_own_grips(doc, &oe, view).iter().position(|g| g.near(from, tol))
-            && let Some(ne) = stretch_shown(doc, &oe, j, to, view)
-        {
-            edits.push((o, ne));
+        if let Some(j) = shown_own_grips(doc, &oe, view).iter().position(|g| g.near(from, tol)) {
+            // A connected picture that cannot follow the corner stays where it is: the person is editing this
+            // object, and a picture that keeps its shape can follow only along its diagonal.
+            if let Some(ne) = stretch_shown(doc, &oe, j, to, view)
+                && lands_on(doc, &oe, &ne, j, to, view)
+            {
+                edits.push((o, ne));
+            }
         }
     }
     // A grip stretch that would translate a locked image refuses the whole edit, before any
@@ -143,7 +154,13 @@ fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
         EntityKind::Face3d(f) => f.corners.get(index).map(|c| c.z),
         EntityKind::PolyfaceMesh(m) => m.vertices.get(index).map(|v| v.z),
         EntityKind::Viewport(v) => (index < 4).then_some(v.center.z),
-        EntityKind::Image(i) => (index == 0).then_some(i.insert.z),
+        // The corners and the centre, from the picture's own axes (they can slope in Z).
+        EntityKind::Image(i) => {
+            let (fx, fy) = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.5, 0.5)].get(index).copied()?;
+            Some(i.insert.z + i.u.z * i.size.x * fx + i.v.z * i.size.y * fy)
+        }
+        // An OLE frame is flat: its corner groups 30 and 31 hold its Z.
+        EntityKind::Unknown(u) if kind.is_picture() => (index < 5).then(|| cadcraft_doc::ole_frame_z(&u.tags)),
         EntityKind::Table(t) => (index < kind.grips().len()).then_some(t.insert.z),
         EntityKind::Tolerance(t) => (index == 0).then_some(t.insert.z),
         EntityKind::Spline(_) | EntityKind::Region(_) | EntityKind::Wipeout(_) | EntityKind::Unknown(_) => None,
@@ -264,68 +281,288 @@ fn run_grip(_s: &mut Session, _p: &Value) -> Result<Value> {
     Err(bad("grip", "GRIP is interactive; use grip.stretch, grip.move, grip.rotate, grip.scale or grip.mirror"))
 }
 
+/// The grip of a picture that moves it: the four corners come first.
+const PICTURE_CENTRE: usize = 4;
+
 /// At most this many grips or objects take part in one multi-grip stretch.
 const MAX_GRIPS: usize = 1000;
 
+/// Whether grip `j` of `new` (a stretched `old`) sits on `to`. Only a picture can miss: it resizes in proportion,
+/// so its corner lands on the diagonal, which is not where a connected object's corner was sent.
+fn lands_on(d: &Drawing, old: &Entity, new: &Entity, j: usize, to: Vec2, view: Option<f64>) -> bool {
+    if !old.kind.is_picture() {
+        return true;
+    }
+    shown_grips(d, new, view).get(j).is_some_and(|g| g.near(to, 1e-9 * (1.0 + to.len())))
+}
+
+/// A grip of an object and the point it must end on.
+type Target = (Handle, usize, Vec2);
+
+/// How many grips of the object, the dragged one included, go along by `delta` when `target`'s grip is dragged by it:
+/// all of them for a line's middle, three for the middle of a polyline's segment, one for a vertex.
+fn carried_along(d: &Drawing, &(h, j, _): &Target, delta: Vec2, view: Option<f64>) -> usize {
+    let Some(e) = d.entity(h).filter(|e| !e.kind.is_picture()) else { return 0 };
+    // Told from the shape alone: a drag that takes the length from a segment takes its middle grip away as well.
+    if let EntityKind::LwPolyline(p) = &e.kind {
+        return polyline_reach(p, j);
+    }
+    let old = shown_grips(d, e, view);
+    let Some(new) = old.get(j).and_then(|g| stretch_shown(d, e, j, *g + delta, view)) else { return 0 };
+    let new = shown_grips(d, &new, view);
+    old.iter().zip(&new).filter(|(a, b)| b.near(**a + delta, 1e-9 * (1.0 + b.len()))).count()
+}
+
+/// `targets` with those first whose grip takes the most of its object along: done after a grip that shapes the object,
+/// they would carry that one off its point. Equals keep their order, and so do a picture's grips: a picture that ends
+/// up off one of its points stays where it was.
+fn broad_first(d: &Drawing, mut targets: Vec<Target>, delta: Vec2, view: Option<f64>) -> Vec<Target> {
+    let mut per_object: std::collections::HashMap<Handle, usize> = std::collections::HashMap::new();
+    for t in &targets {
+        *per_object.entry(t.0).or_default() += 1;
+    }
+    // The order matters within an object only: one with a single target is not measured.
+    targets
+        .sort_by_cached_key(|t| std::cmp::Reverse(if per_object.get(&t.0).is_some_and(|n| *n > 1) { carried_along(d, t, delta, view) } else { 0 }));
+    targets
+}
+
+/// `e`, an object that is not a picture, with its grips `moves` where they are sent, the broad moves first, then those
+/// the pictures decided (`followed`). `None` when it refuses all of them.
+fn reshaped(d: &Drawing, e: &Entity, moves: Vec<Target>, followed: Vec<Target>, (delta, view): (Vec2, Option<f64>)) -> Option<Entity> {
+    let mut moves = broad_first(d, moves, delta, view);
+    moves.extend(broad_first(d, followed, delta, view));
+    // The middle of a polyline's arc is shaped between the ends as they finally are, so also after the followed ones.
+    if let EntityKind::LwPolyline(p) = &e.kind {
+        moves.sort_by_cached_key(|t| polyline_reach(p, t.1) == 0);
+    }
+    let mut out = None;
+    for (_, j, to) in moves {
+        if let Some(n) = stretch_next(d, e, out.as_ref().unwrap_or(e), j, to, view) {
+            out = Some(n);
+        }
+    }
+    out
+}
+
+/// Redo the edits in `out` of the dragged objects that `connected` moves too: the connected grips and the object's own
+/// hot grips `sent`, then those the pictures decided (`followed`). So each hot grip ends where it was sent. The grips
+/// used are taken out of `connected`.
+fn redo_dragged(
+    d: &Drawing,
+    out: &mut Vec<(Handle, Entity)>,
+    connected: &mut Vec<Target>,
+    (sent, followed): (Vec<Vec<Target>>, &[Target]),
+    by: (Vec2, Option<f64>),
+) {
+    let mut pulled: std::collections::HashMap<Handle, Vec<Target>> = std::collections::HashMap::new();
+    for t in connected.iter() {
+        pulled.entry(t.0).or_default().push(*t);
+    }
+    let mut done = std::collections::HashSet::new();
+    for own in sent {
+        let Some(&(h, ..)) = own.first() else { continue };
+        let (Some(mut moves), Some(e)) = (pulled.remove(&h), d.entity(h)) else { continue };
+        moves.extend(own);
+        done.insert(h);
+        let followed = followed.iter().copied().filter(|t| t.0 == h).collect();
+        let Some(ne) = reshaped(d, e, moves, followed, by) else { continue };
+        match out.iter_mut().find(|(x, _)| *x == h) {
+            Some((_, e)) => *e = ne,
+            None => out.push((h, ne)),
+        }
+    }
+    connected.retain(|(h, ..)| !done.contains(h));
+}
+
+/// Move the hot grips `rest` that share a point with one of the hot grips `pictures` to where the picture's grip landed
+/// in `out`, the objects edited so far: the picture decides. `sent` are the hot grips each object was edited with.
+/// Returns the grips moved this way.
+fn follow_pictures(
+    s: &Session,
+    out: &mut [(Handle, Entity)],
+    (pictures, rest): (&[(Handle, usize)], &[(Handle, usize)]),
+    sent: &[Vec<Target>],
+    delta: Vec2,
+) -> Vec<Target> {
+    let Ok(d) = s.doc() else { return Vec::new() };
+    let view = s.anno_view();
+    let rest: Vec<Target> = rest.iter().filter_map(|&(o, j)| Some((o, j, *shown_own_grips(d, d.entity(o)?, view).get(j)?))).collect();
+    let mut targets: Vec<Target> = Vec::new();
+    // The first picture at a grip decides, also one that landed where the drag says: another picture can still take the
+    // object along by another grip.
+    let mut decided = std::collections::HashSet::new();
+    for &(h, i) in pictures {
+        let Some(from) = d.entity(h).and_then(|e| shown_grips(d, e, view).get(i).copied()) else { continue };
+        let Some(to) = out.iter().find(|(x, _)| *x == h).and_then(|(_, n)| shown_grips(d, n, view).get(i).copied()) else { continue };
+        let tol = 1e-9 * (1.0 + from.len());
+        for &(o, j, at) in &rest {
+            if at.near(from, tol) && decided.insert((o, j)) {
+                targets.push((o, j, to));
+            }
+        }
+    }
+    // Only an object the drag has edited is in `out`: a locked one stays.
+    targets.retain(|t| out.iter().any(|(x, _)| *x == t.0));
+    for own in sent {
+        let Some(&(h, ..)) = own.first() else { continue };
+        let followed: Vec<Target> = targets.iter().copied().filter(|t| t.0 == h).collect();
+        if followed.is_empty() {
+            continue;
+        }
+        let (Some(e), Some((_, edited))) = (d.entity(h), out.iter_mut().find(|(x, _)| *x == h)) else { continue };
+        if let Some(n) = reshaped(d, e, own.clone(), followed, (delta, view)) {
+            *edited = n;
+        }
+    }
+    targets
+}
+
 /// The objects as they'd be after moving the grips `hot` by `delta`, with the grips of `others`
-/// that sit on a hot grip's point (connected objects stay connected). In-place edits skip
-/// passive image locks. Copy mode can place a copy of a locked image at the new position.
+/// that sit on a hot grip's point (connected objects stay connected). Locked objects and edits
+/// that would be degenerate are left out; several hot grips of one object move together.
+///
+/// A picture resizes in proportion, so it can refuse a move that another object would take. When a hot picture
+/// refuses, the answer is an empty list: nothing changes. A picture that is only connected to a hot grip and cannot
+/// follow it stays where it is, and the other objects move. A picture with two or more hot grips moves as a whole.
+/// Another object's hot grip at the same point as a hot picture grip goes where the picture's grip lands. The grips
+/// of a locked object move nothing. When several grips of an object move, those that take the most of it along
+/// go first, so the ones that shape it end where they were sent.
+///
+/// In-place edits skip passive image locks. Copy mode can place a copy of a locked image at the new position.
 pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2, copy: bool) -> Vec<(Handle, Entity)> {
     let Ok(d) = s.doc() else { return Vec::new() };
     let view = s.anno_view();
-    // Every grip to move, per object, with its target point.
-    let mut moves: Vec<(Handle, Vec<(usize, Vec2)>)> = Vec::new();
-    let mut add = |h: Handle, i: usize, to: Vec2| match moves.iter_mut().find(|(x, _)| *x == h) {
-        Some((_, v)) => {
-            if !v.iter().any(|(j, _)| *j == i) {
-                v.push((i, to));
-            }
-        }
-        None => moves.push((h, vec![(i, to)])),
-    };
-    for &(h, i) in hot.iter().take(MAX_GRIPS) {
+    let hot = &hot[..hot.len().min(MAX_GRIPS)];
+    // The hot grips of each object, with the point each is dragged to.
+    let mut groups: Vec<(Handle, Vec<(usize, Vec2)>)> = Vec::new();
+    for &(h, i) in hot {
         let Some(from) = d.entity(h).and_then(|e| shown_grips(d, e, view).get(i).copied()) else { continue };
-        add(h, i, from + delta);
+        match groups.iter_mut().find(|(x, _)| *x == h) {
+            Some((_, v)) => {
+                if !v.iter().any(|(j, _)| *j == i) {
+                    v.push((i, from + delta));
+                }
+            }
+            None => groups.push((h, vec![(i, from + delta)])),
+        }
+    }
+    // First pass: the hot objects, edited one grip after the other.
+    let mut out: Vec<(Handle, Entity)> = Vec::new();
+    // The hot grips on the boundary of each clipped reference, edited last.
+    let mut boundaries: Vec<(Handle, Vec<(usize, Vec2)>)> = Vec::new();
+    // The other hot grips of each object that is not a picture, with the point each was sent to.
+    let mut sent: Vec<Vec<Target>> = Vec::new();
+    for (h, mv) in groups {
+        if curves::is_locked(s, h) {
+            continue;
+        }
+        let Some(e) = d.entity(h) else { continue };
+        if e.kind.is_picture() {
+            // Corners resized one after the other would undo each other, so two or more hot grips of a picture move it
+            // whole: each hot corner lands where it was sent and the size stays.
+            let grip = match mv.as_slice() {
+                [one] => Some(*one),
+                _ => shown_grips(d, e, view).get(PICTURE_CENTRE).map(|c| (PICTURE_CENTRE, *c + delta)),
+            };
+            // The picture's proportion can have no result for this drag: the drag is refused, not worked around.
+            let Some(n) = grip.and_then(|(i, to)| stretch_shown(d, e, i, to, view)) else { return Vec::new() };
+            out.push((h, n));
+            continue;
+        }
+        // A clipped reference's boundary grips come after its own: they move together, against the
+        // boundary as it is. The targets are where the grips end up, so a reference moved in the same edit, by its own
+        // grip or a connected one, keeps them: they come after both passes.
+        let own = e.kind.grips().len();
+        let (boundary, mv): (Vec<_>, Vec<_>) = mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
+        let mv: Vec<Target> = mv.into_iter().map(|(i, to)| (h, i, to)).collect();
+        out.extend(reshaped(d, e, mv.clone(), Vec::new(), (delta, view)).map(|n| (h, n)));
+        sent.push(mv);
+        if !boundary.is_empty() {
+            boundaries.push((h, boundary.into_iter().map(|(i, to)| (i - own, to)).collect()));
+        }
+    }
+    // The objects the hot pass edited: only these are pictures dragged by their own grips.
+    let edited: Vec<Handle> = out.iter().map(|(h, _)| *h).collect();
+    // Pictures first: they decide where a point they share with another hot grip goes.
+    let picture = |h: Handle| d.entity(h).is_some_and(|e| e.kind.is_picture());
+    let (pictures, rest): (Vec<_>, Vec<_>) = hot.iter().copied().partition(|(h, _)| picture(*h));
+    let followed = follow_pictures(s, &mut out, (&pictures, &rest), &sent, delta);
+    // The grips of connected objects and the point each must end on: where the hot grip really is once the hot
+    // objects are edited (a picture's corner lands where its proportion puts it, and takes other hot objects along).
+    let mut connected: Vec<Target> = Vec::new();
+    // The grips already moving or sent to a point: each is recorded once, the first target found.
+    let mut taken: std::collections::HashSet<(Handle, usize)> = hot.iter().copied().collect();
+    for (h, i) in pictures.into_iter().chain(rest) {
+        // A locked object did not move, so nothing follows its grip.
+        if curves::is_locked(s, h) {
+            continue;
+        }
+        let Some(e) = d.entity(h) else { continue };
+        let Some(from) = shown_grips(d, e, view).get(i).copied() else { continue };
+        let to = match out.iter().find(|(x, _)| *x == h) {
+            Some((_, n)) if e.kind.is_picture() || followed.iter().any(|t| t.0 == h) => grip_after(d, e, n, i, view).unwrap_or(from + delta),
+            _ => from + delta,
+        };
         let tol = 1e-9 * (1.0 + from.len());
         for &o in others.iter().take(MAX_GRIPS) {
             if o == h {
                 continue;
             }
-            if let Some(j) = d
+            let Some(j) = d
                 .entity(o)
                 .filter(|e| copy || !crate::image_lock::is_locked(e))
                 .and_then(|e| shown_own_grips(d, e, view).iter().position(|g| g.near(from, tol)))
-            {
-                add(o, j, from + delta);
+            else {
+                continue;
+            };
+            if taken.insert((o, j)) {
+                connected.push((o, j, to));
             }
         }
     }
-    let mut out = Vec::new();
-    for (h, mv) in moves {
-        if curves::is_locked(s, h) {
+    // Second pass: the connected objects go to those points.
+    redo_dragged(d, &mut out, &mut connected, (sent, &followed), (delta, view));
+    let connected = broad_first(d, connected, delta, view);
+    for &(o, j, to) in &connected {
+        if curves::is_locked(s, o) {
             continue;
         }
-        let Some(e) = d.entity(h) else { continue };
-        let mut ne = (**e).clone();
-        let mut changed = false;
-        // A clipped reference's boundary grips come after its own: they move together, against the
-        // boundary as it is. The targets are where the grips end up, so a reference moved in the same edit keeps them.
-        let own = e.kind.grips().len();
-        let (boundary, mv): (Vec<_>, Vec<_>) = mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
-        for (i, to) in mv {
-            if let Some(n) = stretch_shown(d, &ne, i, to, view) {
-                ne = n;
-                changed = true;
-            }
+        let pos = out.iter().position(|(x, _)| *x == o);
+        let Some(cur) = pos.map(|p| out[p].1.clone()).or_else(|| d.entity(o).map(|e| (**e).clone())) else { continue };
+        // A picture dragged by its own grips is not pulled again by a hot object at another of its grips: a second
+        // edit would carry the corner the connected objects were sent to away from them.
+        if cur.kind.is_picture() && edited.contains(&o) {
+            continue;
         }
-        if !boundary.is_empty()
-            && let Some(n) = crate::grips::stretch_boundary_grips(d, &ne, &boundary.iter().map(|(i, to)| (i - own, *to)).collect::<Vec<_>>())
-        {
-            ne = n;
-            changed = true;
+        let Some(before) = d.entity(o) else { continue };
+        let Some(n) = stretch_next(d, before, &cur, j, to, view) else { continue };
+        // A connected picture that cannot land on its corner stays where it is.
+        if !lands_on(d, &cur, &n, j, to, view) {
+            continue;
         }
-        if changed {
-            out.push((h, ne));
+        match pos {
+            Some(p) => out[p].1 = n,
+            None => out.push((o, n)),
+        }
+    }
+    // A later edit of a picture (its centre after its corner) can move a corner off the point sent to it: every
+    // connected picture is checked against its final geometry, and one that is off stays where it was.
+    let mut off: Vec<Handle> = Vec::new();
+    for &(o, j, to) in &connected {
+        let Some((_, fin)) = out.iter().find(|(x, _)| *x == o) else { continue };
+        if fin.kind.is_picture() && !shown_grips(d, fin, view).get(j).is_some_and(|g| g.near(to, 1e-9 * (1.0 + to.len()))) {
+            off.push(o);
+        }
+    }
+    out.retain(|(o, _)| !off.contains(o) || edited.contains(o));
+    for (h, moves) in boundaries {
+        let at = out.iter_mut().find(|(x, _)| *x == h).map(|(_, e)| e);
+        let Some(cur) = at.as_deref().or_else(|| d.entity(h).map(|e| &**e)) else { continue };
+        let Some(n) = crate::grips::stretch_boundary_grips(d, cur, &moves) else { continue };
+        match at {
+            Some(e) => *e = n,
+            None => out.push((h, n)),
         }
     }
     out
