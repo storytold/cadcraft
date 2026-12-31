@@ -50,7 +50,8 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(
                 "{handles?, type?: one of the `types` names, to describe only those objects} → {types: [{type, count}], filter?, count, \
                  groups: [{name, rows: [{key, label, kind, value, varies, display, editable, note?, overridden?, options?: [{value, label}], quick?}]}]} \
-                 (each row's `key` is the `properties.set` key that changes it; text, mtext, dimensions and layout viewports have their own groups)",
+                 (editable rows take their `key` in `properties.set`. Text, mtext, dimensions and layout viewports have their own groups. \
+                 One spline shows its `length`, several splines their `totalLength`. Unavailable lengths have a null value and a note.)",
             )
             .noundo(),
         CommandSpec::new("matchprop", "Match Properties", matchprop::run_matchprop)

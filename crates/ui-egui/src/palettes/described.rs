@@ -1,5 +1,5 @@
 //! The Properties palette rows the engine describes (`properties.describe`): text, mtext,
-//! dimensions and layout viewports, for one object or many of the same type, with *VARIES*, values in the drawing's
+//! dimensions, splines and layout viewports, for one object or many of the same type, with *VARIES*, values in the drawing's
 //! units, and dimension variables the dimension overrides.
 
 use std::hash::{Hash, Hasher};
@@ -83,6 +83,7 @@ fn shown(row: &Row) -> String {
     match row.kind {
         Kind::Choice if row.key == "justify" => crate::i18n::justify(&row.display).to_string(),
         Kind::Bool | Kind::Choice | Kind::Color => crate::i18n::t(&row.display).to_string(),
+        Kind::Distance if row.value.is_null() => crate::i18n::t(&row.display).to_string(),
         Kind::Linetype if row.display == "ByBlock" => crate::i18n::t("ByBlock").to_string(),
         _ => row.display.clone(),
     }
@@ -139,7 +140,12 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
         let shown = shown(row);
         if !row.editable {
             let tip = note(row, text_style).unwrap_or_else(|| crate::tl!("Read-only").to_string());
-            read_only_value_box(ui, &shown, &format!("{label}: {shown}")).on_hover_text(tip);
+            let name = if row.kind == Kind::Distance && !row.varies && row.value.is_null() && row.note.is_some() {
+                format!("{label}: {shown}. {tip}")
+            } else {
+                format!("{label}: {shown}")
+            };
+            read_only_value_box(ui, &shown, &name).on_hover_text(tip);
             return;
         }
         let id = ui.scope_id().with(("described", key, ids));
