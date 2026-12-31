@@ -1194,6 +1194,11 @@ impl CadApp {
             }
             return;
         }
+        // Checked before anything else uses the path: a refused one is never opened, and on Windows
+        // a network path is refused before its host is contacted.
+        if let Err(e) = cadcraft_engine::file_access::check_read(path) {
+            return self.open_failed(format!("open: {e}"));
+        }
         if self.select_open_drawing(path) {
             return;
         }
@@ -1337,9 +1342,8 @@ impl CadApp {
     /// OPEN is reported. Called every frame. Once no read is left, it loads the LISP files that
     /// waited for them ([`Self::open_lisp_files_after_reads`]).
     pub fn finish_opening(&mut self) {
-        let unattended = self.opening.unattended_paths();
-        for (path, outcome) in self.opening.poll() {
-            self.opening.unattended = unattended.contains(&path);
+        for opening::Finished { path, outcome, unattended, roots } in self.opening.poll() {
+            self.opening.unattended = unattended;
             // Asked before anything below changes what is active.
             let spare = self.unused_stand_in(&path);
             // A drawing may have been opened or saved at this path while the read was pending.
@@ -1356,7 +1360,8 @@ impl CadApp {
                 self.ui.recent_files.retain(|p| *p != path);
             }
             let r = match outcome {
-                Ok(f) => self.session.finish_open(f).map_err(|e| e.to_string()),
+                // Its xrefs and images are read here, held to the folders the open was.
+                Ok(f) => cadcraft_engine::file_access::confine(roots.as_ref(), || self.session.finish_open(f)).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             };
             if let Err(e) = &r {

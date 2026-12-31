@@ -571,7 +571,13 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
     let r = match id {
         "ui.open" | "open" if no_path => app
             .pick_then_open(Pick::Open, |app, p| {
-                app.open_path(std::path::Path::new(&p));
+                let path = std::path::Path::new(&p);
+                if crate::is_lisp_file(path) {
+                    app.open_path(path);
+                } else {
+                    // The person at the window chose the drawing, also when an agent asked for the dialog.
+                    cadcraft_engine::file_access::confine(None, || app.open_path(path));
+                }
                 Ok(Value::Null)
             })
             .unwrap_or(Ok(Value::Null)),
