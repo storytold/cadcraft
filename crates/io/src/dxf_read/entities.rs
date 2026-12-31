@@ -252,12 +252,12 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
     let weights = t.all_f(41);
     let mut fit = t.pts(11);
     let flags = t.i(70).unwrap_or(0);
-    let closed = flags & 1 != 0;
+    let tangent = |c: i32| t.f(c).map(|_| t.p(c).xy());
+    let closed = flags & 1 != 0 && !(from_dwg && ends_open(&fit, tangent(12), tangent(13)));
     // AutoCAD ends a closed spline's fit points with the first again; here it is implied.
     if closed && fit.len() > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
         fit.pop();
     }
-    let tangent = |c: i32| t.f(c).map(|_| t.p(c).xy());
     // AutoCAD writes no fit tolerance as 1e-10; read as a tolerance, an approximation could meet it.
     let tolerance = t.fd(44, 0.0);
     let tolerance = if tolerance <= 1e-10 { 0.0 } else { tolerance };
@@ -301,6 +301,21 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
         sp.fit_opts.end_tangent = None;
     }
     sp
+}
+
+/// Whether a fit spline from a DWG that ends at its first fit point is open there. The converter
+/// calls every such spline closed, as the record has no other mark of it. A closed one also has its
+/// tangent where it closes at both ends (see the writer): an end without a tangent is free, and two
+/// directions make a corner, which a closed spline has only where a fit point is given twice.
+fn ends_open(fit: &[Vec2], start: Option<Vec2>, end: Option<Vec2>) -> bool {
+    // Exactly the same point, as the converter compares them: others are closed for another reason.
+    if fit.len() < 3 || fit.first() != fit.last() {
+        return false;
+    }
+    let Some((start, end)) = start.zip(end) else { return true };
+    let twice = |ends: Option<&[Vec2; 2]>| ends.is_some_and(|[p, q]| p.near(*q, 1e-12));
+    let corner = twice(fit.first_chunk()) || twice(fit.last_chunk());
+    !corner && !start.normalized().near(end.normalized(), 1e-6)
 }
 
 /// A closed spline that keeps a tangent where it closes: AutoCAD's closed fit spline, with three

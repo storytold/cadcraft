@@ -215,3 +215,42 @@ fn a_closed_fit_list_ending_with_its_first_point_survives_a_save() {
         assert_eq!(read_spline(&bytes).fit, fit);
     }
 }
+
+/// A DWG keeps a fit spline as its fit points and end tangents, with nothing that says it is closed:
+/// one that ends at its first fit point is closed only with its tangent where it closes at both ends.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_keeps_a_fit_spline_that_ends_where_it_starts_open_and_a_closed_one_closed() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (a, b, c) = (Vec2::ZERO, Vec2::new(10.0, 5.0), Vec2::new(5.0, 10.0));
+    let free = FitOptions::default();
+    let start = FitOptions { start_tangent: Some(Vec2::X), ..free };
+    let cases = [
+        ("free ends", Spline::fit_with(&[a, b, c, a], false, free)),
+        ("three points", Spline::fit_with(&[a, b, a], false, free)),
+        ("a start tangent", Spline::fit_with(&[a, b, c, a], false, start)),
+        ("two tangents", Spline::fit_with(&[a, b, c, a], false, FitOptions { end_tangent: Some(Vec2::new(0.0, -1.0)), ..start })),
+        ("closed", Spline::fit_with(&[a, b, c], true, free)),
+        ("closed at a corner", Spline::fit_with(&[a, a, b, c], true, free)),
+    ];
+    for (name, sp) in cases {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Spline(sp.clone())).unwrap();
+        for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2018] {
+            let options = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+            let dwg = cadcraft_io::write_with(&d, "a.dwg", &options).unwrap();
+            let back = cadcraft_io::read(&dwg, "a.dwg").unwrap();
+            let Some(EntityKind::Spline(r)) = back.model.iter().map(|e| e.kind.clone()).next() else { panic!("no spline") };
+            assert_eq!(r.closed, sp.closed, "{name}, {version:?}");
+            // An open one still ends with its first point; a closed one implies it, as before.
+            assert_eq!(r.fit, sp.fit, "{name}, {version:?}");
+            let (lo, hi) = sp.domain();
+            let (rlo, rhi) = r.domain();
+            for i in 0..=20 {
+                let t = f64::from(i) / 20.0;
+                let (p, q) = (sp.eval(lo + (hi - lo) * t), r.eval(rlo + (rhi - rlo) * t));
+                assert!(p.near(q, 1e-6), "{name}, {version:?}: the curve moved from {p:?} to {q:?}");
+            }
+        }
+    }
+}
