@@ -159,6 +159,15 @@ fn mtext_text_frame_is_kept_alone_and_with_a_fill() {
 }
 
 #[test]
+fn mtext_text_frame_alone_writes_no_default_offset() {
+    let bg = MTextBackground { mask: 16, color: None, scale: 1.5 };
+    let (back, dxf) = round_trip(make_mtext(Some(bg.clone()), None));
+    assert_eq!(back.background, Some(bg));
+    let tags = mtext_entity_tags(&dxf);
+    assert!(!tags.iter().any(|(c, _)| *c == 45), "the default offset is not written: {tags:?}");
+}
+
+#[test]
 fn mtext_frame_only_colour_is_not_read() {
     let bg = MTextBackground { mask: 17, color: Some(Color::Index(3)), scale: 2.0 };
     let (_, dxf) = round_trip(make_mtext(Some(bg), None));

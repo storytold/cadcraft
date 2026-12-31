@@ -336,7 +336,7 @@ fn contents_chunks(encoded: &str) -> Vec<String> {
 pub(super) fn background_tags(w: &mut W, t: &MText) {
     // Why: Strict DXF parsers (e.g. AutoCAD 2027) reject conditional MTEXT background tags
     // (63/421/45) when group 90 disables the mask or color bit; emit only tags active for
-    // the current bitmask. Group 45 goes with a frame alone too: it sizes the frame.
+    // the current bitmask. Group 45 sizes a frame too.
     let Some(bg) = &t.background else { return };
     let mask = bg.mask & 0x13;
     if mask == 0 {
@@ -358,7 +358,10 @@ pub(super) fn background_tags(w: &mut W, t: &MText) {
         }
     }
     let scale = if bg.scale.is_finite() { bg.scale.clamp(1.0, 5.0) } else { 1.5 };
-    w.f(45, scale);
+    // Whether every strict parser takes 45 with a frame alone isn't known: leave the default unsaid.
+    if mask & 3 != 0 || scale != 1.5 {
+        w.f(45, scale);
+    }
 }
 
 /// A multiline attribute's groups after its own (DXF 2007 and later): attribute type 2 (ATTRIB)
