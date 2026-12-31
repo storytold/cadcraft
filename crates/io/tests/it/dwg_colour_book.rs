@@ -26,10 +26,17 @@ fn book_names(d: &Drawing) -> usize {
     String::from_utf8_lossy(&dxf).matches("MY BOOK").count()
 }
 
-/// The colours of the fixture's line, of its line in the block and of its layer, where `d` has them.
-fn colours(d: &Drawing) -> Vec<Color> {
-    let block = d.blocks.get("TAG").into_iter().flat_map(|b| b.entities.iter());
-    d.model.iter().chain(block).map(|e| e.common.color).chain(d.layer("PAINT").map(|l| l.color)).collect()
+/// The colours of the entities in model space, of those in the block and of the layer, each where
+/// `d` has it: the fixture has one line, one line in the block and the layer.
+fn colours(d: &Drawing) -> (Vec<Color>, Vec<Color>, Option<Color>) {
+    let of = |entities: &cadcraft_doc::EntityStore| entities.iter().map(|e| e.common.color).collect::<Vec<_>>();
+    (of(&d.model), d.blocks.get("TAG").map(|b| of(&b.entities)).unwrap_or_default(), d.layer("PAINT").map(|l| l.color))
+}
+
+/// `d` saved as a DWG of `version` and read again.
+fn through_dwg(d: &Drawing, version: Version) -> Drawing {
+    let dwg = write_with(d, "a.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();
+    read(&dwg, "a.dwg").unwrap()
 }
 
 #[test]
@@ -37,24 +44,28 @@ fn a_dwg_2000_save_leaves_colour_book_names_out_and_says_so() {
     cadcraft_io::dwg_worker::allow_in_process();
     let d = read(DXF.as_bytes(), "a.dxf").unwrap();
     assert_eq!(book_names(&d), 3, "the fixture's names were read");
+    // The same drawing without the three names (each 430 group and its value taken out).
+    let plain: String =
+        DXF.split("430\n").enumerate().map(|(i, part)| if i == 0 { part } else { part.split_once('\n').map_or("", |(_, rest)| rest) }).collect();
+    let plain = read(plain.as_bytes(), "a.dxf").unwrap();
+    assert_eq!((book_names(&plain), colours(&plain)), (0, colours(&d)), "only the names differ");
     for version in [Version::R2000, Version::R2004] {
-        let dwg = write_with(&d, "a.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();
-        let back = read(&dwg, "a.dwg").unwrap();
+        let back = through_dwg(&d, version);
         let notes = dwg_notes(&d, version);
         let noted = notes.iter().any(|n| n.contains("colour book") && n.contains("2 objects") && n.contains("1 layer"));
+        // The line, the line in the block and the layer are each there.
+        let (line, in_block, layer) = colours(&back);
+        assert!(line.len() == 1 && in_block.len() == 1 && layer.is_some(), "{version:?}: {line:?}, {in_block:?}, {layer:?}");
         if version == Version::R2000 {
             assert_eq!(book_names(&back), 0);
             assert!(noted, "{notes:?}");
+            // Only the names are gone: the colours are those the drawing without names comes back with.
+            assert_eq!(colours(&back), colours(&through_dwg(&plain, version)));
+            assert!(line.iter().chain(&in_block).chain(&layer).all(|c| matches!(c, Color::Index(_) | Color::True(_))), "{:?}", colours(&back));
         } else {
             assert_eq!(book_names(&back), 3);
             assert!(!notes.iter().any(|n| n.contains("colour book")), "{notes:?}");
-        }
-        // The line, the line in the block and the layer are all there, each with a colour of its own.
-        let kept = colours(&back);
-        assert_eq!(kept.len(), 3, "{version:?}: {kept:?}");
-        assert!(kept.iter().all(|c| matches!(c, Color::Index(_) | Color::True(_))), "{version:?}: {kept:?}");
-        if version >= Version::R2004 {
-            assert_eq!(kept, colours(&d), "{version:?}");
+            assert_eq!(colours(&back), colours(&d));
         }
     }
     assert_eq!(book_names(&d), 3, "the open drawing is unchanged");
