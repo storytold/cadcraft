@@ -539,7 +539,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let (mut close, mut print) = (false, false);
     let from_plot = from_plot(app, ctx).map(|f| f.dialog);
     let exports = from_plot == Some("exportpdf");
-    let window = crate::dialogs::tool(ctx, egui::Id::unique("Plot Preview"), Dialog::new("Plot Preview").opened(Bind::bound(open)), |ui| {
+    let dialog = Dialog::new(crate::tl!("Plot Preview")).opened(Bind::bound(open));
+    let window = crate::dialogs::tool(ctx, egui::Id::unique("Plot Preview"), dialog, |ui| {
         match &preview.shown {
             Ok((tex, info)) => {
                 Text::new(info.to_string()).show(ui);
@@ -556,8 +557,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         ui.add_space(4.0);
         Row::new().show(ui, |ui, _| {
-            print = Button::new(if exports { crate::tl!("Export to PDF...") } else { "Print..." }).show(ui).clicked();
-            close = Button::new("Close").show(ui).clicked();
+            print = Button::new(if exports { crate::tl!("Export to PDF...") } else { crate::tl!("Print...") }).show(ui).clicked();
+            close = Button::new(crate::tl!("Close")).show(ui).clicked();
         });
     });
     if window.escaped {

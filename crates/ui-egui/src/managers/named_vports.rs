@@ -37,9 +37,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         crate::dialogs::tool(
             ctx,
             egui::Id::unique("Named Viewports"),
-            Dialog::new("Named Viewports").opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(420.0, 272.0))),
+            Dialog::new(crate::tl!("Named Viewports")).opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(420.0, 272.0))),
             |ui| {
-                Text::new("Open a drawing first.").show(ui);
+                Text::new(crate::tl!("Open a drawing first.")).show(ui);
             },
         );
         return None;
@@ -57,17 +57,17 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("Named Viewports"),
-        Dialog::new("Named Viewports").opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(420.0, 272.0))),
+        Dialog::new(crate::tl!("Named Viewports")).opened(Bind::bound(open)).resizable(true).overlay(|o| o.size(egui::vec2(420.0, 272.0))),
         |ui| {
             ui.set_min_width(400.0_f32.min(ui.available_width()));
             if model {
-                Text::new(format!("Current name: {}", current.as_deref().unwrap_or(VportConfig::ACTIVE))).show(ui);
+                Text::new(crate::tf!("Current name: {name}", name = current.as_deref().unwrap_or(VportConfig::ACTIVE))).show(ui);
             } else {
-                Text::new("Saved model space configurations to place in this layout").shade(Shade::Muted).show(ui);
+                Text::new(crate::tl!("Saved model space configurations to place in this layout")).shade(Shade::Muted).show(ui);
             }
             crate::dialogs::rule(ui);
             if configs.is_empty() {
-                Text::new("This drawing has no named viewport configurations.").show(ui);
+                Text::new(crate::tl!("This drawing has no named viewport configurations.")).show(ui);
             }
             ui.horizontal_top(|ui| {
                 egui::ScrollArea::vertical().id_salt("namedvp_list").max_height(120.0).min_scrolled_width(180.0).show(ui, |ui| {
@@ -88,16 +88,25 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
             });
             crate::dialogs::rule(ui);
             Row::new().show(ui, |ui, _| {
-                let hint = if model { "Show this configuration's viewports" } else { "Place this configuration's viewports in the layout" };
-                if Button::new("Restore").enabled(sel.is_some()).show(ui).response.on_hover_text(hint).clicked() {
+                let hint = if model {
+                    crate::tl!("Show this configuration's viewports")
+                } else {
+                    crate::tl!("Place this configuration's viewports in the layout")
+                };
+                if Button::new(crate::tl!("Restore")).enabled(sel.is_some()).show(ui).response.on_hover_text(hint).clicked() {
                     restore = true;
                 }
-                if Button::new("Delete").enabled(sel.is_some()).show(ui).response.on_hover_text("Delete the saved configuration").clicked()
+                if Button::new(crate::tl!("Delete"))
+                    .enabled(sel.is_some())
+                    .show(ui)
+                    .response
+                    .on_hover_text(crate::tl!("Delete the saved configuration"))
+                    .clicked()
                     && let Some(n) = &sel
                 {
                     action = Some(("vports.named", json!({ "name": n, "delete": true })));
                 }
-                if Button::new("Close").show(ui).clicked() {
+                if Button::new(crate::tl!("Close")).show(ui).clicked() {
                     close = true;
                 }
             });

@@ -8,11 +8,21 @@
 	  OK  	  ОК  
 	 or [	 или [
 	% of all commits	% всех коммитов
+	(select)	(выбрать)
 	* Wildcard Match	* По шаблону
+	** MIRROR ** Specify second point	** ЗЕРКАЛО ** Укажите вторую точку
+	** MOVE ** Specify move point	** ПЕРЕНОС ** Укажите точку переноса
+	** ROTATE ** Specify rotation angle	** ПОВОРОТ ** Укажите угол поворота
+	** SCALE ** Specify scale factor	** МАСШТАБ ** Укажите коэффициент масштаба
+	** STRETCH ** Specify stretch point	** РАСТЯГИВАНИЕ ** Укажите точку растягивания
 	*VARIES*	*РАЗНЫЕ*
+	*VARIES* values stay as each image has them until you change them.	Значения *РАЗНЫЕ* остаются такими, как у каждого изображения, пока вы их не измените.
 	+  |  Top  |  2D Wireframe	+  |  Сверху  |  2D-каркас
 	+Bin	+двоич.
 	+LOC	+строк
+	.X of	.X от
+	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0: высота запрашивается при каждой вставке текста; фиксированная высота используется для всего текста этого стиля.
+	0 is any angle	0: любой угол
 	1 Viewport	1 видовой экран
 	2 Points	2 точки
 	2 Viewports	2 видовых экрана
@@ -27,87 +37,179 @@
 	<> Not Equal	<> Не равно
 	= Equals	= Равно
 	> Greater than	> Больше чем
+	A file path is required.	Требуется путь к файлу.
+	A multiline style with this name already exists.	Стиль мультилинии с таким именем уже существует.
+	A name has up to 31 characters and none of < > / \\ " : ; ? * | , = `	Имя содержит до 31 символа и не содержит < > / \\ " : ; ? * | , = `
+	A recovery copy of the drawing with unsaved changes was autosaved.	Копия для восстановления чертежа с несохраненными изменениями сохранена автоматически.
+	A recovery copy of the open drawing with unsaved changes was autosaved.	Копия для восстановления открытого чертежа с несохраненными изменениями сохранена автоматически.
+	A segment is too small for the tile capture precision.	Сегмент слишком мал для точности захвата плитки.
+	A sheet of the width and height you type	Лист с заданными вами шириной и высотой
+	A text style with this name already exists.	Текстовый стиль с таким именем уже существует.
+	AI Agents	ИИ-агенты
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	ИИ-приложения получат доступ к открытому окну CADCraft, когда на этом компьютере появится ArtCraft Launcher › Настройки › ИИ-агенты. До тех пор они работают с CADCraft без окна.
+	AI apps work with the desktop app; the web version has no connection for them.	ИИ-приложения работают с настольным приложением; у веб-версии нет подключения для них.
+	ATTDEF could not start	Не удалось запустить ATTDEF
+	ATTEDIT: another command is still active.	ATTEDIT: другая команда еще выполняется.
 	About	О программе
 	About CADCraft	О CADCraft
 	Absolute	Абсолютные
 	Add Leader	Добавить выноску
+	Add a boundary to enable OK: use {pick} or {select}.	Добавьте контур, чтобы кнопка ОК стала доступна: используйте {pick} или {select}.
+	Add line family	Добавить семейство линий
+	Add vertex	Добавить вершину
+	Adjust Image	Коррекция изображения
+	Adjust Image...	Коррекция изображения...
+	Adjust...	Коррекция...
+	Agents can't use a folder: {problem}	Агенты не могут использовать папку: {problem}
 	Align	Выровнять
 	Align Text	Выровнять текст
+	Align below previous attribute definition	Выровнять под предыдущим определением атрибута
 	Aligned	Параллельный
 	All	Все
 	All Used Layers	Все используемые слои
 	All files	Все файлы
+	All layouts	Все листы
+	All settings	Все настройки
+	Alternate font	Альтернативный шрифт
+	Always left justify	Всегда по левому краю
+	An AI agent used the AI Agents settings while they were open, so changes made there aren't saved; close Options, open it again and make the change yourself	ИИ-агент действовал в настройках ИИ-агентов, пока они были открыты, поэтому сделанные там изменения не сохранены; закройте «Параметры», откройте их снова и внесите изменение сами
+	An export of the drawing as shown: the drawing keeps its own file.	Экспорт чертежа в показанном виде: файл самого чертежа остается прежним.
 	Angle	Угол
+	Angle Constraints	Ограничения углов
+	Angle tolerance (degrees)	Допуск угла (градусы)
+	Angle: enter 10 to 170 degrees	Угол: введите от 10 до 170 градусов
 	Angular	Угловой
+	Angular precision	Точность углов
+	Angular units	Угловые единицы
+	Annotation Reuse	Повторное использование аннотации
+	Annotation Type	Тип аннотации
 	Annotation Visibility	Видимость аннотаций
 	Annotation scale	Масштаб аннотаций
+	Another CADCraft window takes the agents; this one takes over when that window closes.	Агенты подключены к другому окну CADCraft; это окно примет их, когда то закроется.
+	Another command started in another drawing while the file dialog was open; nothing was done with {path}.	Пока было открыто диалоговое окно файла, в другом чертеже запустилась другая команда; с {path} ничего не сделано.
+	Another command started while the file dialog was open; choose Insert ▸ Drawing File... again.	Пока было открыто диалоговое окно файла, запустилась другая команда; снова выберите «Вставка» ▸ «Файл чертежа...».
+	Another command started while the file dialog was open; choose Layout from Template again.	Пока было открыто окно выбора файла, запущена другая команда; выберите «Лист из шаблона» снова.
+	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	Другая программа или человек сохранили этот файл после того, как вы его открыли. «Перезаписать» заменит их изменения этим чертежом.
+	Answer the Save dialog first.	Сначала ответьте на диалог сохранения.
 	Apparent Intersection	Мнимое пересечение
+	Appearance	Вид
 	Append to current selection set	Добавить к текущему набору выделения
+	Apply changes to existing references	Применить изменения к существующим ссылкам
 	Apply to:	Применить к:
 	Apply true color	Применить цвет RGB
 	Arc	Дуга
 	Arc Length	Длина дуги
+	Arc length	Длина дуги
 	Area	Площадь
+	Area of layout {name}	Область листа {name}
 	Arrange Panel	Расположить панель
 	Array	Массив
+	Arrowhead	Стрелка
+	Arrowhead size	Размер стрелки
 	Attach	Присоединить
+	Attach the image in the desktop app,	Присоедините изображение в настольном приложении,
+	Attachment	Присоединение
 	Attribute	Атрибут
 	Attribute Definition	Определение атрибута
 	Attribute Display	Отображение атрибутов
+	Attribute Editor	Редактор атрибутов
 	Audit	Проверка чертежа
 	Auto (system language)	Авто (язык системы)
 	Auto Constrain	Автоограничение
 	AutoConstrain	Автоограничение
+	Autosave failed	Сбой автосохранения
 	Axis, End	Ось, конец
+	Backwards	Задом наперед
 	Base	База
+	Base radius	Радиус основания
 	Baseline	Базовый
 	Batch Publish	Пакетная публикация
+	Become blocks	Превращать в блоки
+	Become ordinary objects	Превращать в обычные объекты
+	Big Font	Большой шрифт
+	Binary DXF	Двоичный DXF
 	Binary assets added	Добавленные двоичные ресурсы
 	Binary assets removed	Удаленные двоичные ресурсы
 	Blend	Сгладить
 	Block	Блок
+	Block Attribute Manager	Диспетчер атрибутов блоков
 	Block Attribute Manager...	Диспетчер атрибутов блоков...
 	Block Description...	Описание блока...
 	Block Editor	Редактор блоков
 	Block Reference	Вхождение блока
+	Block name	Имя блока
+	Block name:	Имя блока:
 	Block...	Блок...
+	Block:	Блок:
 	Blocks	Блоки
 	Blue	Синий
 	Bold	Жирный
 	Boolean	Булевы операции
+	Bottom of bottom line	Низ нижней строки
 	Boundary	Граница
 	Boundary...	Граница...
 	Box	Параллелепипед
 	Break	Разорвать
 	Break At Point	Разорвать в точке
+	Bring every reference in line with these definitions	Привести все ссылки в соответствие с этими определениями
 	Bring to Front	На передний план
+	Browse Layers	Обзор слоев
+	Browse Layers...	Обзор слоев...
+	Button {n}	Кнопка {n}
+	Buttons	Кнопки
 	ByBlock	Поблоку
 	ByColor	ПоЦвету
 	ByLayer	Послою
 	CADCraft Help	Справка CADCraft
+	CADCraft could not write a recovery copy, so recent changes would be lost if the app stopped now.	CADCraft не удалось записать копию для восстановления, поэтому при остановке приложения сейчас последние изменения будут потеряны.
+	CADCraft did not close normally. These drawings were autosaved:	CADCraft был закрыт некорректно. Эти чертежи сохранены автоматически:
+	CADCraft has to close	CADCraft должен закрыться
+	Can't open the plot styles folder: {why}	Не удалось открыть папку стилей печати: {why}
 	Cancel	Отмена
+	Caps	Торцы
+	Capture hatch tile	Захват плитки штриховки
+	Capture square tile from drawing	Захватить квадратную плитку из чертежа
 	Cartesian (x, y)	Декартовы (x, y)
+	Cell margin	Поле ячейки
 	Center	Центр
 	Center Line	Осевая линия
 	Center Mark	Знак центра
 	Center X	Центр X
 	Center Y	Центр Y
 	Center Z	Центр Z
+	Center the plotted model bounds on the printable area	Центрировать границы печатаемой модели в печатной области
 	Center, Diameter	Центр, диаметр
 	Center, Radius	Центр, радиус
 	Center, Start, Angle	Центр, начало, угол
 	Center, Start, End	Центр, начало, конец
 	Center, Start, Length	Центр, начало, длина
 	Chamfer	Фаска
+	Change ByBlock to ByLayer?	Изменить Поблоку на Послою?
 	Change Space	Изменить пространство
+	Change Text Case	Изменить регистр текста
+	Change to ByLayer	Изменить на Послою
 	Change to Current Layer	Перенести на текущий слой
+	Changes apply to the current dimension style at once and are kept for new drawings. Other drawings keep their own styles.	Изменения сразу применяются к текущему размерному стилю и сохраняются для новых чертежей. Другие чертежи сохраняют свои стили.
+	Check Parallel	Проверять параллельность
+	Check the pattern name, spacing and dash values.	Проверьте название шаблона, интервал и значения штрихов.
+	Choose a room label block	Выберите блок метки помещения
+	Choose the area unit	Выберите единицу площади
+	Choose where to save the DXF drawing	Выберите, куда сохранить чертеж DXF
 	Circle	Круг
 	Circumference	Длина окружности
 	Clear	Очистить
+	Click empty space to clear the selection	Щелкните по пустому месту, чтобы снять выбор
 	Clipboard	Буфер обмена
+	Clipboard text is too long for the command line (64 KiB limit)	Текст из буфера обмена слишком длинный для командной строки (ограничение 64 КиБ)
 	Close	Закрыть
 	Close All	Закрыть все
+	Close CADCraft	Закрыть CADCraft
+	Close Text Style	Закрыть «Текстовый стиль»
+	Close and show the layers as they were	Закрыть и показать слои как раньше
+	Close comparison	Закрыть сравнение
+	Close: no drawing to close	Закрытие: нет чертежа, который можно закрыть
 	Closed	Замкнутый
+	Cmd+Enter to apply	Cmd+Enter для применения
 	Coincident	Совпадение
 	Collapse Tool Sets	Свернуть наборы инструментов
 	Collinear	Коллинеарность
@@ -115,48 +217,93 @@
 	Color 8	Цвет 8
 	Color 9	Цвет 9
 	Color Index	Индекс цвета
+	Color used by at least one object	Цвет используется хотя бы одним объектом
+	Color, element {number}	Цвет, элемент {number}
+	Color-dependent (.ctb): a style for each color	Цветозависимая (.ctb): стиль для каждого цвета
 	Color...	Цвет...
+	Combined arc segments form a circle.  Convert to circle?	Объединенные дуговые сегменты образуют круг.  Преобразовать в круг?
+	Comma (,)	Запятая (,)
+	Comma-separated lengths: positive = dash, negative = gap, zero = dot.	Длины через запятую: положительное число задает штрих, отрицательное задает пробел, ноль задает точку.
 	Command History	Журнал команд
 	Command Line	Командная строка
 	Command Line History Lines	Строки журнала командной строки
+	Command Line Width	Ширина командной строки
 	Command Reference	Справочник команд
+	Command line width	Ширина командной строки
 	Commits	Коммиты
 	Company	Организация
+	Compass: view rotation isn't available in the 2D plan view yet	Компас: поворот вида на 2D-плане пока недоступен
+	Complex pattern: only its description can be edited here.	Сложный шаблон: здесь можно изменить только его описание.
 	Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust.	Автоматизированное проектирование и черчение: CAD-приложение с открытым кодом, независимо разработанное на Rust.
 	Concentric	Концентричность
 	Cone	Конус
+	Constant	Постоянный
 	Constraint Bars	Панели ограничений
 	Constraint Settings	Параметры ограничений
+	Constraint bar transparency (%)	Прозрачность панелей ограничений (%)
+	Constraint types AUTOCONSTRAIN applies	Типы ограничений, которые накладывает AUTOCONSTRAIN
+	Construction Geometry	Вспомогательная геометрия
 	Construction Line	Вспомогательная прямая
 	Contents	Содержание
 	Continue	Продолжить
 	Contributors	Участники
 	Control Vertices	Управляющие вершины
+	Convert Lines, Arcs and Splines to polylines	Преобразовать отрезки, дуги и сплайны в полилинии
+	Converting the DWG	Преобразование DWG
+	Coordinate format	Формат координат
+	Coordinate origin	Начало координат
+	Coordinate system	Система координат
 	Copy	Копировать
 	Copy Layout	Копировать лист
 	Copy Nested Objects	Копировать вложенные объекты
+	Copy Objects to New Layer	Копировать объекты на новый слой
 	Copy Selection	Копировать выделение
+	Copy an Object	Копировать объект
 	Copy with Base Point	Копировать с базовой точкой
 	Count	Количество
 	Create Block	Создать блок
+	Create a custom hatch pattern	Создать свой шаблон штриховки
+	Create a plot style table and use it here	Создать таблицу стилей печати и использовать здесь
+	Create annotative dimension style	Создать аннотативный размерный стиль
+	Create annotative text style?	Создать аннотативный текстовый стиль?
 	Creates a user parameter	Создает пользовательский параметр
 	Ctrl+Enter to finish	Ctrl+Enter для завершения
+	Ctrl+click or Shift+click pick several layouts	Ctrl+щелчок или Shift+щелчок выбирают несколько листов
+	Current	Сделать текущим
+	Current dimension style	Текущий размерный стиль
 	Current layer	Текущий слой
+	Current linetype: {name}	Текущий тип линии: {name}
+	Current multiline style: {style}	Текущий стиль мультилинии: {style}
+	Current name: {name}	Текущее имя: {name}
+	Current object scale	Текущий масштаб объекта
 	Current selection	Текущее выделение
+	Current style: {name}	Текущий стиль: {name}
+	Current text style	Текущий текстовый стиль
+	Current text style: {style}	Текущий текстовый стиль: {style}
 	Current: {color}	Текущий: {color}
+	Custom size	Пользовательский формат
 	Cut	Вырезать
 	Cut with Base Point	Вырезать с базовой точкой
 	Cyan	Голубой
 	Cylinder	Цилиндр
 	DWG	DWG
 	DXF	DXF
+	DXF 2007 and later keep them. Use Save As to keep them in the drawing.	DXF 2007 и новее сохраняют их. Чтобы сохранить их в чертеже, используйте «Сохранить как».
+	DXF 2013 and later keep them. Use Save As to keep them in the drawing.	DXF 2013 и новее сохраняют их. Чтобы сохранить их в чертеже, используйте «Сохранить как».
 	Dark	Темная
+	Dash	Штрих
+	Dash pattern	Шаблон штрихов
+	Dashes	Штрихи
 	Default	По умолчанию
 	Default Save Format	Формат сохранения по умолчанию
+	Default template	Шаблон по умолчанию
+	Deferred Perpendicular	Отложенный перпендикуляр
+	Deferred Tangent	Отложенная касательная
 	Define Attributes	Определить атрибуты
 	Define Attributes...	Определить атрибуты...
 	Defined width	Заданная ширина
 	Degree	Градус
+	Degrees, minutes, seconds	Градусы, минуты, секунды
 	Delete	Удалить
 	Delete Column	Удалить столбец
 	Delete Constraints	Удалить ограничения
@@ -167,8 +314,13 @@
 	Delete Layout	Удалить лист
 	Delete Row	Удалить строку
 	Delete Text Style	Удалить текстовый стиль
+	Delete linetype	Удалить тип линии
+	Delete the saved configuration	Удалить сохраненную конфигурацию
+	Delete {name}?	Удалить {name}?
+	Delete...	Удалить...
 	Delta X	Смещение X
 	Delta Y	Смещение Y
+	Delta Z	Приращение Z
 	Description	Описание
 	Deselect All	Снять выделение со всего
 	Diameter	Диаметр
@@ -179,27 +331,373 @@
 	Dimension Style...	Размерный стиль...
 	Dimension Text Edit	Редактировать размерный текст
 	Dimension style	Размерный стиль
+	Dimension style's	Из размерного стиля
+	Dimensional	Размерные
 	Dimensional Constraint	Размерное ограничение
 	Dimensional Constraint Parameters	Параметры размерных ограничений
 	Dimensional Constraints	Размерные ограничения
 	Disassociate Dimensions	Разъединить размеры
+	Display joints	Показывать стыки
 	Display name	Отображаемое имя
+	Display text backwards?	Отображать текст задом наперед?
+	Display text upside-down?	Отображать текст перевернутым?
 	Distance	Расстояние
+	Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm	Расстояние от левого нижнего угла печатной области; значения от −100000 до 100000 мм
+	Distance tolerance	Допуск расстояния
 	Divide	Поделить
 	Do not plot (click: plot)	Не выводить на печать (щелкните для печати)
+	Do you want island detection?	Выполнять обнаружение островков?
+	Dock the command line below the drawing	Закрепить командную строку под чертежом
 	Donut	Кольцо
+	Double hatch area?	Двойная штриховка области?
 	Double-click to edit the description	Дважды щелкните, чтобы изменить описание
 	Down	Вниз
 	Drafting	Черчение
 	Drafting Settings	Режимы черчения
 	Drafting Settings...	Режимы черчения...
+	Drag to pan; press Esc or Enter to exit	Перетаскивайте для панорамирования; нажмите Esc или Enter для выхода
+	Drag to resize; double-click to fit	Перетащите, чтобы изменить размер; двойной щелчок подгоняет
+	Drag up to zoom in or down to zoom out; press Esc or Enter to exit	Перетащите вверх для увеличения или вниз для уменьшения; нажмите Esc или Enter для выхода
 	Draw	Рисование
 	Draw Order	Порядок отрисовки
+	Draw new objects with the selected linetype	Чертить новые объекты выбранным типом линии
+	Drawing	Чертеж
 	Drawing (DWG)	Чертеж (DWG)
 	Drawing (DXF)	Чертеж (DXF)
+	Drawing File...	Файл чертежа...
 	Drawing Limits	Лимиты чертежа
+	Drawing Recovery	Восстановление чертежей
+	Drawing Recovery offers them at the next start.	При следующем запуске их предложит диспетчер восстановления чертежей.
 	Drawing Utilities	Утилиты чертежа
+	Drawing saved with file provider	Чертеж сохранен через поставщика файлов
 	Drawings (DWG, DXF)	Чертежи (DWG, DXF)
+	Edit Attributes	Редактировать атрибуты
+	Edit Reference	Редактировать ссылку
+	Edit Selected Vertices	Редактировать выбранные вершины
+	Edit Selected Vertices...	Редактировать выбранные вершины...
+	Edit as JSON	Редактировать как JSON
+	Edit attribute {name}	Редактирование атрибута {name}
+	Edit linetype	Изменить тип линии
+	Edit this plot style table in the Plot Style Manager	Редактировать эту таблицу стилей печати в диспетчере стилей печати
+	Edit...	Редактировать...
+	Editing plot styles in the dialog.	Стили печати редактируются в диалоговом окне.
+	Editing text styles in the dialog.	Текстовые стили редактируются в диалоговом окне.
+	Elements	Элементы
+	End	Конец
+	Enter UCS name(s) to delete	Введите имена удаляемых ПСК
+	Enter UCS name(s) to list	Введите имена ПСК для вывода списка
+	Enter X scale factor	Введите масштабный коэффициент по X
+	Enter a base point option for scaling	Введите параметр базовой точки для масштабирования
+	Enter a copy mode option	Введите параметр режима копирования
+	Enter a dimension style name, [?] or <select dimension>	Введите имя размерного стиля, [?] или <выбрать размер>
+	Enter a dimension style name, [?] or <select dimensions>	Введите имя размерного стиля, [?] или <выбрать размеры>
+	Enter a dimension style option	Введите параметр размерного стиля
+	Enter a justification option	Введите параметр выравнивания
+	Enter a trim mode option	Введите параметр режима обрезки
+	Enter alignment [TL/TC/TR/ML/MC/MR/BL/BC/BR]	Введите выравнивание [TL/TC/TR/ML/MC/MR/BL/BC/BR]
+	Enter an extend mode option	Введите параметр режима удлинения
+	Enter an image setting to change	Введите изменяемый параметр изображения
+	Enter at most 10 angles.	Введите не более 10 углов.
+	Enter attribute tags to include	Введите теги атрибутов для включения
+	Enter brightness (0 to 100)	Введите яркость (от 0 до 100)
+	Enter cell margin	Введите поле ячейки
+	Enter contrast (0 to 100)	Введите контраст (от 0 до 100)
+	Enter data format [General/Decimal/Percent/Text]	Введите формат данных [General/Decimal/Percent/Text]
+	Enter denominator of smallest fraction to display	Введите знаменатель наименьшей отображаемой дроби
+	Enter destination layer name	Введите имя слоя назначения
+	Enter dimension style(s) to list	Введите размерные стили для вывода списка
+	Enter fade (0 to 100)	Введите блеклость (от 0 до 100)
+	Enter file name to import	Введите имя импортируемого файла
+	Enter fill color or None	Введите цвет заливки или None
+	Enter first line of annotation text	Введите первую строку текста аннотации
+	Enter how to sort the text	Введите способ сортировки текста
+	Enter image file name	Введите имя файла изображения
+	Enter image frame setting	Введите настройку рамки изображений
+	Enter image lock option	Введите параметр блокировки изображений
+	Enter join type	Введите тип соединения
+	Enter layer name(s) for this plot preference	Введите имя (имена) слоев для этой настройки печати
+	Enter layer names to show	Введите имена слоев для показа
+	Enter layout name(s) to add or [?]	Введите имена добавляемых листов или [?]
+	Enter layout to plot or [?]	Введите лист для печати или [?]
+	Enter layout to set up or [?]	Введите настраиваемый лист или [?]
+	Enter name for new dimension style or [?]	Введите имя нового размерного стиля или [?]
+	Enter name list of layer(s) to apply description	Введите список имен слоев, к которым применить описание
+	Enter name list of layer(s) to freeze	Введите список имен слоев для замораживания
+	Enter name list of layer(s) to lock	Введите список имен слоев для блокировки
+	Enter name list of layer(s) to thaw	Введите список имен слоев для размораживания
+	Enter name list of layer(s) to turn off	Введите список имен слоев для отключения
+	Enter name list of layer(s) to turn on	Введите список имен слоев для включения
+	Enter name list of layer(s) to unlock	Введите список имен слоев для разблокировки
+	Enter name of UCS to restore	Введите имя восстанавливаемой ПСК
+	Enter name of new dimension style	Введите имя нового размерного стиля
+	Enter name of text style	Введите имя текстового стиля
+	Enter name to save current UCS	Введите имя для сохранения текущей ПСК
+	Enter new layer state name	Введите имя нового состояния слоев
+	Enter new text height	Введите новую высоту текста
+	Enter new text insertion point	Введите новую точку вставки текста
+	Enter new text rotation angle	Введите новый угол поворота текста
+	Enter new value for FRAME	Введите новое значение FRAME
+	Enter new value for MENUBAR	Введите новое значение MENUBAR
+	Enter number of items to array	Введите число элементов массива
+	Enter output device or [?]	Введите устройство вывода или [?]
+	Enter output file name	Введите имя выходного файла
+	Enter page setup to plot with	Введите набор параметров листа для печати
+	Enter paper size or [?]	Введите формат бумаги или [?]
+	Enter pick mode	Введите режим выбора
+	Enter plot style table or [?] (. for none)	Введите таблицу стилей печати или [?] (. если без нее)
+	Enter precision (0-8)	Введите точность (0-8)
+	Enter states to change	Введите изменяемые состояния
+	Enter table title	Введите название таблицы
+	Enter template or drawing file name	Введите имя файла шаблона или чертежа
+	Enter text color (name, index or ByBlock)	Введите цвет текста (имя, индекс или ByBlock)
+	Enter text height	Введите высоту текста
+	Enter text style name	Введите имя текстового стиля
+	Enter text style(s) to list	Введите текстовые стили для вывода списка
+	Enter the area attribute tag	Введите тег атрибута площади
+	Enter the new case	Введите новый регистр
+	Enter the starting number,increment	Введите начальный номер,приращение
+	Enter the tag of the attribute to number	Введите тег нумеруемого атрибута
+	Enter the text the number replaces	Введите текст, заменяемый номером
+	Enter tool bar option	Введите параметр панели инструментов
+	Enter type of boundary object	Введите тип объекта контура
+	Enter view name	Введите имя вида
+	Enter viewport scale	Введите масштаб видового экрана
+	Enter where to place the number	Введите место размещения номера
+	Every layout, in tab order (not the Model tab)	Все листы в порядке вкладок (кроме вкладки «Модель»)
+	Every library linetype is loaded.	Все типы линий из библиотеки загружены.
+	Export Attribute Values...	Экспортировать значения атрибутов...
+	Export JSON...	Экспорт JSON...
+	Export SVG	Экспорт SVG
+	Export failed: {error}	Не удалось экспортировать: {error}
+	Extended Trim	Расширенная обрезка
+	Extension beyond dimension line	Выход за размерную линию
+	Extension line offset	Отступ выносной линии
+	Fade	Блеклость
+	Fallback fonts	Резервные шрифты
+	Fallback fonts (names separated by commas) are searched for characters a text's own font lacks.	В резервных шрифтах (имена через запятую) ищутся символы, которых нет в шрифте самого текста.
+	File name and path	Имя и путь файла
+	File provider save failed; drawing remains unsaved	Не удалось сохранить через поставщика файлов; чертеж остается несохраненным
+	File type	Тип файла
+	Fill color	Цвет заливки
+	Finish or cancel the pending file provider operation before closing	Перед закрытием завершите или отмените незаконченную операцию поставщика файлов
+	Finish or cancel the pending file provider operation before quitting	Перед выходом завершите или отмените незаконченную операцию поставщика файлов
+	First segment	Первый сегмент
+	Fit Text	Вписать текст
+	Fit columns	Подогнать столбцы
+	Font Name	Название шрифта
+	Font Style	Начертание
+	Forget defaults for new drawings	Сбросить умолчания для новых чертежей
+	Found in drawing: {n}	Найдено в чертеже: {n}
+	From File...	Из файла...
+	Geometric	Геометрические
+	Global scale factor	Глобальный масштаб
+	Go ahead with the plot?	Выполнить печать?
+	Graphics error	Ошибка графики
+	Grip	Ручка
+	Header row	Строка заголовков
+	Height (in)	Высота (дюймы)
+	Height (mm)	Высота (мм)
+	Hide UCS Icon	Скрыть значок ПСК
+	Hide ViewCube	Скрыть видовой куб
+	Hide paper space objects?	Скрывать объекты пространства листа?
+	Hold	Удержать
+	Hold {layer}	Удержать {layer}
+	Home: zoom to the drawing extents	Исходный вид: показать чертеж целиком
+	How many drawing units a length on paper shows. A ratio such as 1:50 typed in either field sets both.	Сколько единиц чертежа показывает длина на бумаге. Отношение вроде 1:50, введенное в любое поле, задает оба.
+	How much one notch of the mouse wheel zooms.	Насколько один щелчок колеса мыши меняет масштаб.
+	IMAGEATTACH: no file system here to read an image from.	IMAGEATTACH: здесь нет файловой системы, чтобы прочитать изображение.
+	IMAGEATTACH: no file system here; see the command history	IMAGEATTACH: здесь нет файловой системы; см. историю команд
+	Image Frame	Рамка изображения
+	Image Position Lock	Блокировка положения изображения
+	Import Attribute Values...	Импортировать значения атрибутов...
+	Import JSON into drawing...	Импортировать JSON в чертеж...
+	Import PDF	Импорт PDF
+	Import PDF...	Импорт PDF...
+	Import Page	Импортировать страницу
+	Import failed: {error}	Не удалось импортировать: {error}
+	Import filled shapes as solid hatches	Импортировать залитые фигуры как сплошные штриховки
+	Import text as TEXT	Импортировать текст как TEXT
+	In millimetres, without a margin, and only the layers that plot.	В миллиметрах, без полей и только печатаемые слои.
+	Include blocks? (Yes: every instance of a changed block shows the change, selected or not)	Включить блоки? (Да: изменение появится во всех вхождениях измененного блока, выбранных или нет)
+	Included angle	Центральный угол
+	Incomplete system clipboard DXF. Paste cancelled.	DXF в системном буфере обмена неполный. Вставка отменена.
+	Incomplete system clipboard DXF. Using the original drawing copy.	DXF в системном буфере обмена неполный. Используется копия из исходного чертежа.
+	Infer geometric constraints	Выводить геометрические ограничения
+	Inner arcs	Внутренние дуги
+	Insert a Drawing File...	Вставить файл чертежа...
+	Insertion Point	Точка вставки
+	Interface state	Состояние интерфейса
+	Internal error	Внутренняя ошибка
+	Invalid base X coordinate.	Неверная базовая координата X.
+	Invalid base Y coordinate.	Неверная базовая координата Y.
+	Invalid captured PAT definition	Недопустимое захваченное определение PAT
+	Invert Other Layer States	Инвертировать состояния остальных слоев
+	Invisible	Скрытый
+	Justify Text	Выровнять текст
+	Keep	Оставить
+	Keep the files and ask again next time	Сохранить файлы и спросить в следующий раз
+	Keep this layer in view while you look at others	Оставлять этот слой видимым, пока вы смотрите другие
+	Kept in this drawing only.	Хранится только в этом чертеже.
+	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	Хранится в этом чертеже, и он печатается с ней. В папке стилей печати есть файл с тем же именем, он указан отдельно.
+	LISP command	Команда LISP
+	Landing gap	Зазор полки
+	Landing length	Длина полки
+	Layout Areas	Области листов
+	Layout Mode	Режим листов
+	Layout from Template	Лист из шаблона
+	Layout from Template needs a file system; it is not available in the browser.	Для команды «Лист из шаблона» нужна файловая система; в браузере эта функция недоступна.
+	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	Режим листов: щелкните прямоугольник, чтобы выбрать его; щелкните ручку, затем место, куда ее переместить; щелкните дважды по пустому месту, чтобы добавить лист; двойной щелчок открывает
+	Layouts to add from {file}:	Листы для добавления из {file}:
+	Leader Line	Линия выноски
+	Leader Line & Arrow	Линия выноски и стрелка
+	Leader Settings	Параметры выноски
+	Leave the default template empty to start from a blank drawing.	Оставьте шаблон по умолчанию пустым, чтобы начинать с пустого чертежа.
+	Leave these layers on, turn the others off, and close	Оставить эти слои включенными, отключить остальные и закрыть
+	Linear scale factor	Масштаб линейных размеров
+	Linear units	Линейные единицы
+	Linetype, element {number}	Тип линий, элемент {number}
+	List Fonts	Список шрифтов
+	Lock position	Закрепить положение
+	Looking for the printer {device}...	Поиск принтера {device}...
+	Looking for the system printers	Поиск системных принтеров
+	MText options	Параметры многострочного текста
+	Main menu	Главное меню
+	Major radius	Большой радиус
+	Match object	Согласовать с объектом
+	Match text orientation to layout	Ориентировать текст по листу
+	Match text orientation to layout?	Ориентировать текст по листу?
+	Menu bar	Строка меню
+	Middle of bottom line	Середина нижней строки
+	Middle of multi-line text	Середина многострочного текста
+	Middle of top line	Середина верхней строки
+	Minor radius	Малый радиус
+	Missing captured PAT definition	Нет захваченного определения PAT
+	Mode	Режим
+	Model space	Пространство модели
+	Model-space offset placement is not supported by SVG	SVG не поддерживает смещенное размещение в пространстве модели
+	Model: {table}	Модель: {table}
+	Modes	Режимы
+	Modify Multiline Style: {style}	Изменить стиль мультилинии: {style}
+	Mouse wheel zoom speed	Скорость зуммирования колесом мыши
+	Move Down	Вниз
+	Move Up	Вверх
+	Multileader Style	Стиль мультивыносок
+	Multiline Style Manager	Диспетчер стилей мультилиний
+	Multiline: edit it with Edit Attributes	Многострочный: редактируйте командой «Редактировать атрибуты»
+	Multilines use this style, so only its description can change. New makes a copy to edit.	Этот стиль используется мультилиниями, поэтому можно изменить только его описание. «Новый» создает копию для редактирования.
+	Name (Z–A)	Название (Я-А)
+	Named (.stb): styles that layers and objects name	Именованная (.stb): стили, назначаемые слоям и объектам по имени
+	Named Viewports	Именованные видовые экраны
+	New Layout from Area...	Новый лист из области...
+	New Multiline Style	Новый стиль мультилинии
+	New Text Style	Новый текстовый стиль
+	New Viewport	Новый видовой экран
+	New and the first drawing at startup use these units.	Эти единицы используются для новых чертежей и первого чертежа при запуске.
+	New linetype	Новый тип линии
+	New name	Новое имя
+	New plot style table	Новая таблица стилей печати
+	Next Drawing	Следующий чертеж
+	Next vertex	Следующая вершина
+	No complete line segments in the selected tile.	В выбранной плитке нет целых отрезков.
+	No drawing is open: these values are kept for new drawings.	Нет открытых чертежей: эти значения сохраняются для новых чертежей.
+	No drawing needed a new recovery copy.	Ни одному чертежу не понадобилась новая копия для восстановления.
+	No drawing open.	Нет открытых чертежей.
+	No file picker available for export.	Выбор файла для экспорта недоступен.
+	No file picker available for import.	Выбор файла для импорта недоступен.
+	No matching layers	Подходящих слоев нет
+	No objects selected	Объекты не выбраны
+	No pattern preview available.	Просмотр шаблона недоступен.
+	No perpendicular from that point. Specify another second point	Из этой точки нет перпендикуляра. Укажите другую вторую точку
+	No recent files from this provider	Нет недавних файлов от этого поставщика
+	No table: object properties	Без таблицы: свойства объектов
+	No tangent from that point. Specify another second point	Из этой точки нет касательной. Укажите другую вторую точку
+	Not a point: {text}	Не точка: {text}
+	Not a positive height: {text}	Не положительная высота: {text}
+	Not an angle: {text}	Не угол: {text}
+	Not available yet: CADCraft doesn't keep this setting.	Пока недоступно: CADCraft не сохраняет эту настройку.
+	Not changed (edit them one reference at a time, in Edit Attributes): {tags}	Не изменены (редактируйте их по одной ссылке командой «Редактировать атрибуты»): {tags}
+	Not in this drawing	Нет в этом чертеже
+	Not valid JSON	Недопустимый JSON
+	Nothing needed autosaving.	Автосохранение не потребовалось.
+	Number Text	Пронумеровать текст
+	Number of Points	Число точек
+	Number of copies	Число копий
+	Object Frames	Рамки объектов
+	Object color	Цвет объекта
+	Objects	Объекты
+	Objects: {n}	Объектов: {n}
+	Oblique Angle	Угол наклона
+	Offset from dimension line	Отступ от размерной линии
+	Offset, element {number}	Смещение, элемент {number}
+	Offset: enter a valid number	Смещение: введите допустимое число
+	Offsets must be within ±100000 mm	Смещения должны быть в пределах ±100000 мм
+	Only layers with objects	Только слои с объектами
+	Only the file is renamed: drawings that keep a copy of the table keep its old name.	Переименовывается только файл: чертежи, хранящие копию таблицы, сохранят старое имя.
+	Only this one	Только этот
+	Only unused linetypes can be deleted.	Удалить можно только неиспользуемые типы линий.
+	Only {name} is being attached. Drop the other files one at a time.	Присоединяется только {name}. Остальные файлы перетаскивайте по одному.
+	Open Provider File	Открыть файл поставщика
+	Open Recent — file provider	Открыть недавние: поставщик файлов
+	Open cancelled: {file}	Открытие отменено: {file}
+	Open cancelled: {file} and {count} more	Открытие отменено: {file} и еще {count}
+	Open folder	Открыть папку
+	Opened drawings have no file name: save them to keep them.	У открытых чертежей нет имени файла: сохраните их, чтобы не потерять.
+	Outer arc	Внешняя дуга
+	Overall scale	Общий масштаб
+	Overwrite	Перезаписать
+	PDF on the paper chosen below	PDF на бумаге, выбранной ниже
+	Page Setup	Параметры листа
+	Page number	Номер страницы
+	Page setup of {name}	Параметры листа {name}
+	Panels, toolbars and recent files	Панели, панели инструментов и недавние файлы
+	Paper Text Height	Высота текста на листе
+	Paper units	Единицы листа
+	Parameters, set through the ui.spacemouse control method	Параметры, задаваемые методом управления ui.spacemouse
+	Part of CADCraft failed, and the app kept running.	В части CADCraft произошел сбой, приложение продолжает работать.
+	Part of CADCraft keeps failing, so it can't continue.	Часть CADCraft постоянно дает сбой, поэтому продолжать работу нельзя.
+	Part of a name, or a pattern such as A-*	Часть имени или шаблон, например A-*
+	Paste Image	Вставить изображение
+	Paste Table	Вставить таблицу
+	Paste cancelled: another drawing became active before the clipboard was read.	Вставка отменена: пока читался буфер обмена, активным стал другой чертеж.
+	Pattern name	Название шаблона
+	Pattern preview (normalized)	Просмотр шаблона (нормализованный)
+	Period (.)	Точка (.)
+	Pick Objects	Выбрать объекты
+	Pick first corner of tile	Укажите первый угол плитки
+	Pick opposite corner of tile	Укажите противоположный угол плитки
+	Pick point	Указать точку
+	Pick the insertion point of {name} on the drawing.	Укажите на чертеже точку вставки блока {name}.
+	Pick the window's corners in the drawing	Укажите углы рамки на чертеже
+	Pick two opposite corners for the tile	Укажите два противоположных угла плитки
+	Pick two opposite corners to define the repeating tile	Укажите два противоположных угла, чтобы задать повторяющуюся плитку
+	Place a DWG or DXF file in this drawing as a block; its place, scale and rotation are asked on the drawing	Разместить файл DWG или DXF в этом чертеже как блок; положение, масштаб и поворот запрашиваются на чертеже
+	Place this configuration's viewports in the layout	Разместить видовые экраны этой конфигурации на листе
+	Plot Style	Стиль печати
+	Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)	Печатать объекты с их прозрачностью (PLOTTRANSPARENCYOVERRIDE может переопределить это)
+	Plot paper space first?	Печатать пространство листа первым?
+	Plot several sheets	Печатать несколько листов
+	Plot styles folder:	Папка стилей печати:
+	Plot styles folder: every drawing can use it	Папка стилей печати: доступна всем чертежам
+	Plot upside down?	Печатать перевернуто?
+	Plot with lineweights?	Печатать с весами линий?
+	Plot with plot styles?	Печатать со стилями печати?
+	Point Size	Размер точки
+	Point Style	Стиль точек
+	Precision (decimal places)	Точность (знаков после запятой)
+	Press a device button to find its row. Calibrate always stays available here.	Нажмите кнопку устройства, чтобы найти ее строку. Калибровка здесь всегда доступна.
+	Previous Drawing	Предыдущий чертеж
+	Previous vertex	Предыдущая вершина
+	Print in grayscale	Печатать в оттенках серого
+	Prompt	Подсказка
+	Prompt for width	Запрашивать ширину
+	Properties of {name}	Свойства: {name}
+	Property to switch	Переключаемое свойство
+	Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were.	Прокси-объекты, превращенные в блоки или обычные объекты, сохраняются в таком виде, а не как исходные пользовательские объекты.
+	Proxy objects of opened drawings	Прокси-объекты открытых чертежей
+	Publish to single multi-page PDF	Опубликовать в один многостраничный PDF
+	Publish...	Опубликовать...
+	Putting the drawing together	Сборка чертежа
+	Quick Leader	Быстрая выноска
 	Raster images (PNG, JPEG, BMP, TIFF)	Растровые изображения (PNG, JPEG, BMP, TIFF)
 	Dynamic Dimensions	Динамические размеры
 	Dynamic Input	Динамический ввод
@@ -540,7 +1038,266 @@
 	New CTB	Новая CTB
 	New STB	Новая STB
 	New style	Новый стиль
+	Reading objects	Чтение объектов
+	Reading the DXF	Чтение DXF
+	Reading the file	Чтение файла
+	Recent files on this device	Недавние файлы на этом устройстве
+	Recovery copies of {count} drawings with unsaved changes were autosaved.	Автоматически сохранены копии для восстановления чертежей с несохраненными изменениями: {count}.
+	Reference Nesting Levels	Уровни вложенности ссылок
+	Remember this plot style table for Model	Запомнить эту таблицу стилей печати для модели
+	Remove from Working Set	Убрать из рабочего набора
+	Remove vertex	Удалить вершину
+	Remove, element {number}	Удалить, элемент {number}
+	Rename Drawing Objects...	Переименовать объекты чертежа...
+	Rename linetype	Переименовать тип линии
+	Rename {name}	Переименовать {name}
+	Repeat length at these scales: {length}	Длина повтора при этих масштабах: {length}
+	Report: {path}	Отчет: {path}
 	Reset Panel Layout	Сбросить расположение панелей
+	Reset all bindings	Сбросить все назначения
+	Restore this button's default	Вернуть назначение этой кнопки по умолчанию
+	Reuse Current	Использовать текущую повторно
+	Reuse Next	Использовать следующую повторно
+	Reverse direction	Обратить направление
+	Reverse left/right pan	Обратить панорамирование влево/вправо
+	Reverse up/down pan	Обратить панорамирование вверх/вниз
+	Reverse wheel zoom direction	Обратить направление зуммирования колесом
+	Room Label...	Метка помещения...
+	Room area	Площадь помещения
+	Room name	Название помещения
+	Room number	Номер помещения
+	Rotate Text in Place	Повернуть текст на месте
+	Round off to	Округлять до
+	SVG draws the sheet at 1:1: Fit to paper and the scale do not apply	В SVG лист выводится в масштабе 1:1: «Вписать в лист» и масштаб не применяются
+	Save As (file picker)	Сохранить как (выбор файла)
+	Save As and Export will write DXF and DWG files as version {version}	«Сохранить как» и экспорт будут записывать файлы DXF и DWG версии {version}
+	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	«Сохранить как» оставляет оба варианта: этот чертеж пойдет в новый файл, а файл на диске останется как есть.
+	Save cancelled: the drawing is no longer saved to {path}. Save again to check the file it uses now.	Сохранение отменено: чертеж больше не сохраняется в {path}. Сохраните еще раз, чтобы проверить файл, используемый сейчас.
+	Save in	Сохранить в
+	Save pattern	Сохранить шаблон
+	Save these changes to the page setup?	Сохранить эти изменения в параметрах листа?
+	Save these settings in the layout's page setup	Сохранить эти настройки в параметрах листа
+	Save your work and restart CADCraft.	Сохраните работу и перезапустите CADCraft.
+	Save your work and restart CADCraft. Recovery copies are offered at the next start if needed.	Сохраните работу и перезапустите CADCraft. При следующем запуске при необходимости будут предложены копии для восстановления.
+	Save your work. Autosave tries again after the SAVETIME interval; its folder is in Options.	Сохраните работу. Автосохранение повторится через интервал SAVETIME; его папка указана в параметрах.
+	Save...	Сохранить...
+	Saved in the plot styles folder. A layout that chooses it takes a copy into the drawing; later changes to the file don't reach that copy.	Сохранена в папке стилей печати. Лист, где она выбрана, берет копию в чертеж; последующие изменения файла до этой копии не доходят.
+	Saved model space configurations to place in this layout	Сохраненные конфигурации пространства модели для размещения на этом листе
+	Saving writes {file}	При сохранении будет записан {file}
+	Scale Text	Масштабировать текст
+	Scale must be a finite positive number.	Масштаб должен быть конечным положительным числом.
+	Scale the lineweights with the plot scale?	Масштабировать веса линий вместе с масштабом печати?
+	Scale: drawing units	Масштаб: единицы чертежа
+	Scale: in on paper	Масштаб: дюймы на бумаге
+	Scale: mm on paper	Масштаб: мм на бумаге
+	Scrolling on a trackpad or touch mouse zooms	Прокрутка на трекпаде или сенсорной мыши меняет масштаб
+	Search commands	Поиск команд
+	Search fonts	Поиск шрифтов
+	Search linetypes	Поиск типов линий
+	Second segment	Второй сегмент
+	Segment {n}	Сегмент {n}
+	Select a block.	Выберите блок.
+	Select a closed room outline	Выберите замкнутый контур помещения
+	Select a dimension	Выберите размер
+	Select a text object with the height to match	Выберите текстовый объект с образцовой высотой
+	Select all	Выбрать все
+	Select all displayed styles	Выбрать все показанные стили
+	Select an image directly	Выберите изображение напрямую
+	Select an object on the layer to be frozen	Выберите объект на слое, который нужно заморозить
+	Select an object on the layer to be locked	Выберите объект на слое, который нужно заблокировать
+	Select an object on the layer to be made current	Выберите объект на слое, который нужно сделать текущим
+	Select an object on the layer to be turned off	Выберите объект на слое, который нужно отключить
+	Select an object on the layer to be unlocked	Выберите объект на слое, который нужно разблокировать
+	Select arcs to join to source	Выберите дуги для присоединения к исходной
+	Select dominant viewport	Выберите основной видовой экран
+	Select elliptical arcs to join to source	Выберите эллиптические дуги для присоединения к исходной
+	Select grip	Выберите ручку
+	Select grip or <edit the hot grips>	Выберите ручку или <редактировать горячие ручки>
+	Select images	Выберите изображения
+	Select more vertices or press Enter to move them	Выберите еще вершины или нажмите Enter, чтобы переместить их
+	Select nesting level	Выберите уровень вложенности
+	Select object on destination layer	Выберите объект на слое назначения
+	Select object on layer to delete	Выберите объект на удаляемом слое
+	Select object on layer to merge	Выберите объект на объединяемом слое
+	Select object to align UCS	Выберите объект для выравнивания ПСК
+	Select object to extend or release Shift to trim	Выберите объект для удлинения или отпустите Shift для обрезки
+	Select object to trim or release Shift to extend	Выберите объект для обрезки или отпустите Shift для удлинения
+	Select objects on the layers to show, then press Enter	Выберите объекты на слоях, которые нужно показать, и нажмите Enter
+	Select objects to join to the spline	Выберите объекты для присоединения к сплайну
+	Select reference	Выберите ссылку
+	Select spline-fit polylines to convert	Выберите преобразуемые полилинии, сглаженные сплайном
+	Select text to stretch or shrink	Выберите текст для растягивания или сжатия
+	Select the cutting edge (line, arc, circle, ellipse, polyline or spline)	Выберите режущую кромку (отрезок, дугу, круг, эллипс, полилинию или сплайн)
+	Select viewport to join	Выберите присоединяемый видовой экран
+	Select xref	Выберите xref
+	Selected Objects Effect	Эффект выбранных объектов
+	Selection Preview Effect	Эффект предварительного выделения
+	Selection color	Цвет выделения
+	Sent {target} to {device} (job {job})	Отправлено: {target} на {device} (задание {job})
+	Set Layout Area	Задать область листа
+	Set Size Relative to Screen	Задать размер относительно экрана
+	Set Size in Absolute Units	Задать размер в абсолютных единицах
+	Shift-click: invert this state on all other layers	Shift+щелчок: инвертировать это состояние на всех остальных слоях
+	Shortcut menu	Контекстное меню
+	Show Menu Bar	Показать строку меню
+	Show borders? [On/Off]	Показывать границы? [On/Off]
+	Show constraint bars	Показывать панели ограничений
+	Show dynamic constraints	Показывать динамические ограничения
+	Show every layer, also those off or frozen	Показать все слои, включая отключенные и замороженные
+	Show object details when the cursor rests on an object	Показывать сведения об объекте при наведении курсора
+	Show only used colors	Показывать только используемые цвета
+	Show the images as their files have them	Показывать изображения такими, как в их файлах
+	Show the layers of the objects you select	Показать слои выбранных вами объектов
+	Show this configuration's viewports	Показать видовые экраны этой конфигурации
+	Show, move, resize and add the model area of every layout	Показ, перемещение, изменение размера и добавление области модели каждого листа
+	Showing {shown} of {total} layers	Показано слоев: {shown} из {total}
+	Skipped: {why}	Пропущено: {why}
+	Specify a point on the arc	Укажите точку на дуге
+	Specify a spacing between the lines	Укажите интервал между линиями
+	Specify an angle for the hatch lines	Укажите угол линий штриховки
+	Specify bottom-center point of text	Укажите нижнюю центральную точку текста
+	Specify bottom-left point of text	Укажите нижнюю левую точку текста
+	Specify bottom-right point of text	Укажите нижнюю правую точку текста
+	Specify break point	Укажите точку разрыва
+	Specify candidate set for boundary	Укажите набор объектов для построения контура
+	Specify center of the viewport	Укажите центр видового экрана
+	Specify center point for rectangle	Укажите центр прямоугольника
+	Specify center point of text	Укажите центральную точку текста
+	Specify displacement destination	Укажите конечную точку перемещения
+	Specify end parameter	Укажите конечный параметр
+	Specify end point	Укажите конечную точку
+	Specify end point or length change	Укажите конечную точку или изменение длины
+	Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing	Укажите первый угол области модели, показываемой на листе, или нажмите ENTER для всего чертежа
+	Specify first corner of the model area to show in the viewport	Укажите первый угол области модели, показываемой в видовом экране
+	Specify first corner of vertex window	Укажите первый угол рамки вершин
+	Specify first endpoint of text baseline	Укажите первую конечную точку базовой линии текста
+	Specify first leader point,	Укажите первую точку выноски,
+	Specify first point of first line	Укажите первую точку первой линии
+	Specify first point of second line	Укажите первую точку второй линии
+	Specify first polygon point	Укажите первую точку многоугольника
+	Specify full font name or font filename (TTF or SHX)	Укажите полное название шрифта или имя файла шрифта (TTF или SHX)
+	Specify height of text	Укажите высоту текста
+	Specify key point on replacement objects to use as base point	Укажите на заменяющих объектах ключевую точку в качестве базовой
+	Specify key point on source objects to use as base point	Укажите на исходных объектах ключевую точку в качестве базовой
+	Specify location of the block	Укажите положение блока
+	Specify lower left corner	Укажите левый нижний угол
+	Specify lower left corner of window	Укажите левый нижний угол рамки
+	Specify maximum length of arc	Укажите максимальную длину дуги
+	Specify middle point of text	Укажите среднюю точку текста
+	Specify middle-left point of text	Укажите среднюю левую точку текста
+	Specify middle-right point of text	Укажите среднюю правую точку текста
+	Specify new angle for the text	Укажите новый угол для текста
+	Specify new origin point	Укажите новое начало координат
+	Specify obliquing angle	Укажите угол наклона
+	Specify on-screen	Указать на экране
+	Specify opposite corner of vertex window	Укажите противоположный угол рамки вершин
+	Specify origin of UCS	Укажите начало координат ПСК
+	Specify paper text height	Укажите высоту текста на листе
+	Specify point location	Укажите положение точки
+	Specify point on X-axis	Укажите точку на оси X
+	Specify point on the XY plane	Укажите точку на плоскости XY
+	Specify right endpoint of text baseline	Укажите правую конечную точку базовой линии текста
+	Specify rotation angle about Z axis	Укажите угол поворота вокруг оси Z
+	Specify second chamfer distance	Укажите второе расстояние фаски
+	Specify second endpoint of text baseline	Укажите вторую конечную точку базовой линии текста
+	Specify second point of first line	Укажите вторую точку первой линии
+	Specify second point of second line	Укажите вторую точку второй линии
+	Specify start parameter	Укажите начальный параметр
+	Specify text width	Укажите ширину текста
+	Specify the distance between columns	Укажите расстояние между столбцами
+	Specify the distance between levels	Укажите расстояние между уровнями
+	Specify the distance between rows	Укажите расстояние между рядами
+	Specify the distance between the first and last column	Укажите расстояние между первым и последним столбцом
+	Specify the distance between the first and last level	Укажите расстояние между первым и последним уровнем
+	Specify the distance between the first and last row	Укажите расстояние между первым и последним рядом
+	Specify the side to trim on	Укажите обрезаемую сторону
+	Specify top-center point of text	Укажите верхнюю центральную точку текста
+	Specify top-left point of text	Укажите верхнюю левую точку текста
+	Specify top-right point of text	Укажите верхнюю правую точку текста
+	Specify upper right corner	Укажите правый верхний угол
+	Specify upper right corner of window	Укажите правый верхний угол рамки
+	Specify vertex to add or remove	Укажите добавляемую или удаляемую вершину
+	Specify width factor	Укажите коэффициент ширины
+	Start from	Начать с
+	Stay as they were read	Оставлять в исходном виде
+	Straight	Прямая
+	Style Name	Имя стиля
+	Suffix	Суффикс
+	Suppress leading zeros	Подавлять ведущие нули
+	Suppress trailing zeros	Подавлять конечные нули
+	Sync	Синхронизировать
+	Table Style	Стиль таблиц
+	Tag	Тег
+	Tag: {tag}	Тег: {tag}
+	Text Settings	Параметры текста
+	Text Style	Текстовый стиль
+	Text Style Manager	Диспетчер текстовых стилей
+	Text on left side	Текст с левой стороны
+	Text on right side	Текст с правой стороны
+	Text position	Положение текста
+	That name is already in use, redefine it?	Это имя уже используется, переопределить?
+	The AI Agents settings can't be saved while an AI agent's work is running in CADCraft; save them again once it has finished	Настройки ИИ-агентов нельзя сохранить, пока в CADCraft выполняется работа ИИ-агента; сохраните их еще раз, когда она закончится
+	The alternate font replaces a text style font that can't be found; empty: the built-in drafting font.	Альтернативный шрифт заменяет не найденный шрифт текстового стиля; пусто: встроенный чертежный шрифт.
+	The attributes changed while this dialog was open. Review them and apply again.	Пока это окно было открыто, атрибуты изменились. Проверьте их и примените снова.
+	The attributes changed: the value was not applied.	Атрибуты изменились: значение не применено.
+	The changes were not applied: {reason}	Изменения не применены: {reason}
+	The default template and the automatic save file location are on Open and Save.	Шаблон по умолчанию и расположение файлов автосохранения задаются на вкладке открытия и сохранения.
+	The definition changed. Cancel and reopen the editor.	Определение изменилось. Нажмите «Отмена» и откройте редактор снова.
+	The drawing changed. Cancel and reopen the editor.	Чертеж изменился. Нажмите «Отмена» и откройте редактор снова.
+	The drawing could not be inserted.	Не удалось вставить чертеж.
+	The drawing this window was opened for is closed; nothing was exported.	Чертеж, для которого открывалось это окно, закрыт; ничего не экспортировано.
+	The drawing this window was opened for is closed; nothing was imported.	Чертеж, для которого открывалось это окно, закрыт; ничего не импортировано.
+	The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.	Не удалось прочитать файл, чтобы проверить, сохранял ли его кто-то другой ({reason}). Перезапись может заменить их изменения.
+	The file dialog could not be shown.	Не удалось показать диалоговое окно файла.
+	The file is removed from the plot styles folder. Undo doesn't bring it back. Drawings that keep a copy of the table still plot with it.	Файл удаляется из папки стилей печати. Отмена его не вернет. Чертежи, хранящие копию таблицы, по-прежнему печатаются с ней.
+	The graphics device stopped working (a driver reset or a GPU that stopped responding). CADCraft can't draw again until it restarts.	Графическое устройство перестало работать (сброс драйвера или зависание видеокарты). CADCraft не сможет отрисовывать, пока не перезапустится.
+	The graphics driver reported an error ({count} times). CADCraft kept running, but the drawing may not display correctly.	Графический драйвер сообщил об ошибке (раз: {count}). CADCraft продолжил работу, но чертеж может отображаться неправильно.
+	The graphics driver reported an error. CADCraft kept running, but the drawing may not display correctly.	Графический драйвер сообщил об ошибке. CADCraft продолжил работу, но чертеж может отображаться неправильно.
+	The height must be a number, 0 or more.	Высота должна быть числом, 0 или больше.
+	The oblique angle must be between -85 and 85 degrees.	Угол наклона должен быть от -85 до 85 градусов.
+	The picture on the clipboard can't be pasted.	Не удается вставить изображение из буфера обмена.
+	The settings must be a JSON object.	Настройки должны быть объектом JSON.
+	The sheet as these settings plot it	Лист так, как он будет напечатан с этими настройками
+	The style was not renamed: {reason}	Стиль не переименован: {reason}
+	The style {style} has been modified. Do you want to save your changes?	Стиль {style} изменен. Сохранить изменения?
+	The table is removed from this drawing. Undo brings it back.	Таблица удаляется из этого чертежа. Отмена вернет ее.
+	The tag must not be empty or contain spaces	Тег не должен быть пустым или содержать пробелы
+	The viewport of layout {name} is locked: unlock it to change its area	Видовой экран листа {name} заблокирован: разблокируйте его, чтобы изменить область
+	The width factor must be above 0 and at most 100.	Коэффициент ширины должен быть больше 0 и не больше 100.
+	There is no drawing file at {path}.	По пути {path} нет файла чертежа.
+	There is no file dialog here: type -INSERT and the drawing's path.	Здесь нет диалога выбора файла: введите -INSERT и путь к чертежу.
+	There is no file system here to open {file} from; choose the file instead.	Здесь нет файловой системы, чтобы открыть {file}; выберите этот файл вручную.
+	There is no file system here: a drawing file can't be inserted. Open it and copy what you need instead.	Здесь нет файловой системы: файл чертежа вставить нельзя. Откройте его и скопируйте то, что нужно.
+	There is no plot styles folder here: tables are kept in the drawing.	Папки стилей печати здесь нет: таблицы хранятся в чертеже.
+	These clipboard objects are only available in the CADCraft window that copied them.	Эти объекты из буфера обмена доступны только в том окне CADCraft, где их скопировали.
+	Thicken	Утолщение
+	This drawing has no blocks with attributes.	В этом чертеже нет блоков с атрибутами.
+	This drawing has no layouts.	В этом чертеже нет листов.
+	This drawing has no named viewport configurations.	В этом чертеже нет именованных конфигураций видовых экранов.
+	This drawing only	Только этот чертеж
+	This drawing's layouts that use the table follow the new name.	Листы этого чертежа, использующие таблицу, перейдут на новое имя.
+	This multiline style was changed or removed meanwhile. Cancel and open it again.	Этот стиль мультилинии тем временем изменен или удален. Отмените и откройте его снова.
+	Title row	Строка названия
+	Too many hatch islands to measure the filled area.	Слишком много островков штриховки, чтобы измерить площадь заливки.
+	Top of top line	Верх верхней строки
+	Top radius	Верхний радиус
+	Top: plan view of the drawing (zoom extents)	Сверху: вид чертежа в плане (показать целиком)
+	Transparent background	Прозрачный фон
+	True size for a laser cutter or CAM	Натуральный размер для лазерного резака или CAM
+	Turned off, it floats over the drawing. Drag its top edge to show more or fewer lines.	Если отключено, она плавает поверх чертежа. Перетащите верхний край, чтобы показать больше или меньше строк.
+	Turned off, it pans the drawing. Turned on, hold Shift to pan. It does not change how turning a mouse wheel zooms.	Если выключено, она панорамирует чертеж. Если включено, для панорамирования удерживайте Shift. На масштабирование колесом мыши это не влияет.
+	Turned off, the click starts a selection window and keeps what is selected.	Если отключено, щелчок начинает рамку выбора и сохраняет выбранное.
+	Turns	Витки
+	Type a paper size first	Сначала введите формат бумаги
+	Type a size from {min} to {max} in	Введите размер от {min} до {max} дюймов
+	Type a size from {min} to {max} mm	Введите размер от {min} до {max} мм
+	UCS icon: {name}	Значок ПСК: {name}
+	Underline bottom line	Подчеркивать нижнюю строку
+	Unknown setting	Неизвестная настройка
+	Unnamed UCS	Безымянная ПСК
+	Upside down	Перевернутый
+	Use Big Font	Использовать большой шрифт
+	Use for Model	Использовать для модели
 	Use for this layout	Использовать для этого листа
 	Display plot styles	Показывать стили печати
 	No plot style tables.	Нет таблиц стилей печати.
@@ -669,7 +1426,34 @@
 	Add to Working Set	Добавить в рабочий набор
 	Edit Reference In-Place	Редактировать ссылку на месте
 	Save Reference Edits	Сохранить изменения ссылки
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Разделяйте штрихи пробелами: положительное значение рисует, отрицательное пропускает, ноль ставит точку.
+	Use the PDF's line widths	Использовать толщину линий из PDF
+	Use the detailed configuration?	Использовать подробную настройку?
+	Used	Используется
+	Values typed at the command line work too	Значения, введенные в командной строке, тоже действуют
+	Verify	Проверять
+	Vertex	Вершина
+	Vertex X	Вершина X
+	Vertex Y	Вершина Y
+	Vertex Z	Вершина Z
+	Vertical text isn't available yet.	Вертикальный текст пока недоступен.
+	Vertical?	Вертикальный?
+	ViewCube: rotating the view needs a view twist, which the 2D plan view doesn't support yet.	Видовой куб: повернуть вид нельзя, 2D-вид в плане пока не поддерживает поворот вида.
+	Viewport Configurations	Конфигурации видовых экранов
+	What one paper-space unit is on this layout	Чему равна одна единица пространства листа на этом листе
+	Which drawing orientation?	Какая ориентация чертежа?
+	Which paper units?	Какие единицы листа?
+	Which plot area?	Какая область печати?
+	Which shade plot setting?	Какой режим раскрашивания при печати?
+	Who Has	У кого открыт
+	Width (in)	Ширина (дюймы)
+	Width (mm)	Ширина (мм)
+	Width Factor	Коэффициент ширины
 	Working Set	Рабочий набор
+	World (WCS)	Мировая (МСК)
+	World Coordinate System	Мировая система координат
+	Write Block Pick	Выбор для записи блока
+	Write Block was opened on another drawing; open it again.	Окно записи блока было открыто для другого чертежа; откройте его снова.
 	Xref and Block In-place Editing	Редактирование xref и блоков на месте
 	Select a polyline.	Выберите полилинию.
 	Select a text, mtext, attribute definition or dimension.	Выберите текст, многострочный текст, определение атрибута или размер.
@@ -986,11 +1770,76 @@
 	Zoom Out	Уменьшить
 	Zoom Previous	Предыдущий масштаб
 	Zoom Window	Показать рамкой
+	Zoom to model extents on open	При открытии показывать границы модели
+	added as {name}	добавлен как {name}
+	drawing	чертеж
+	drawing units	единицы чертежа
 	error	ошибка
+	folder	папка
+	in =	дюйм =
+	invisible	скрытый
+	locked	заблокирован
+	mm =	мм =
+	must be 0 or greater	значение должно быть не меньше 0
+	must be greater than 0	значение должно быть больше 0
+	no alias	нет псевдонима
+	or with IMAGEATTACH's JSON form and the file's `data`.	или через JSON-форму IMAGEATTACH с полем `data` файла.
+	styles selected	стилей выбрано
+	units	единицы
+	{command} is not defined in this drawing. Load its LISP file first.	{command} не определена в этом чертеже. Сначала загрузите ее LISP-файл.
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} images	Изображений: {count}
+	{date} UTC · {size} KB	{date} UTC · {size} КБ
+	{entry} is not a number.	{entry} не является числом.
+	{font} (not installed)	{font} (не установлен)
 	{kind} (constraint {id})	{kind} (ограничение {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Ограничение «{kind}» {name} = {expression}  (дважды щелкните для редактирования)
+	{label}: Enter a valid number	{label}: введите допустимое число
+	{name} changed on disk	{name} изменен на диске
+	{name} could not be checked	Не удалось проверить {name}
+	{name} is already a block in this drawing, so its definition is placed, not the file's (to replace it, type -INSERT and the file's path). Pick the insertion point.	{name}: блок с таким именем уже есть в этом чертеже, поэтому размещается его определение, а не определение из файла (чтобы заменить его, введите -INSERT и путь к файлу). Укажите точку вставки.
+	{name} is drawn far from its base point, so its lower left corner goes where you click. To have it at its own coordinates, use INSERT with this name at {base} afterwards.	{name}: чертеж расположен далеко от своей базовой точки, поэтому в место щелчка попадет его левый нижний угол. Чтобы разместить его в собственных координатах, затем выполните INSERT с этим именем в точке {base}.
+	{name} is inserted, but its layers are off or frozen, so nothing shows.	{name}: вставка выполнена, но слои отключены или заморожены, поэтому ничего не видно.
+	{name} is inserted, but there are no objects in its model space to show.	{name}: вставка выполнена, но в пространстве модели нет объектов для показа.
+	{name} is inserted.	{name}: вставка выполнена.
+	{name} is inserted. The view did not show it, so it was zoomed to it.	{name}: вставка выполнена. Объект не был виден, поэтому вид приближен к нему.
+	{name} was not attached. Check the command history.	Файл {name} не присоединен. Проверьте журнал команд.
+	{name} was not attached: close the open window or text editor first.	Файл {name} не присоединен: сначала закройте открытое окно или текстовый редактор.
+	{name} was not attached: finish the current prompt first.	Файл {name} не присоединен: сначала завершите текущий запрос.
+	{name} was not attached: its name is not valid Unicode.	Файл {name} не присоединен: его имя не является допустимой строкой Юникода.
+	{name} was not imported: close the open window first.	{name} не импортирован: сначала закройте открытое окно.
+	{name}: draw its area	{name}: начертите область
+	{name}: no area, click to give it one	{name}: области нет, щелкните, чтобы задать
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°
+	{n} commits	Коммитов: {n}
+	{n} contributors	Участников: {n}
+	{n} in the working set	В рабочем наборе: {n}
+@plural	{n} layout of this name	{n} лист с этим именем|{n} листа с этим именем|{n} листов с этим именем
+	{n} layouts selected: a change applies to all of them	Выбрано листов: {n}; изменение применится ко всем
+	{n} more files could not be opened; the command line lists them.	Еще файлов не удалось открыть: {n}; их список в командной строке.
+	{n} object	Объектов: {n}
+@plural	{n} object	{n} объект|{n} объекта|{n} объектов
+	{n} object selected	Выбрано объектов: {n}
+@plural	{n} object selected	Выбран {n} объект|Выбрано {n} объекта|Выбрано {n} объектов
+@plural	{n} object selected|{n} objects selected	Выбран {n} объект|Выбрано {n} объекта|Выбрано {n} объектов
+	{n} object(s) selected	Выбрано объектов: {n}
+	{n} objects	Объектов: {n}
+	{n} objects selected	Выбрано объектов: {n}
+@plural	{n} object|{n} objects	{n} объект|{n} объекта|{n} объектов
+	{n} settings	Настроек: {n}
+	{n} sheets	Листов: {n}
+	{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):	Листов в одном PDF: {n}, у каждого свои параметры листа (изменить их можно в диспетчере параметров листов):
+@plural	{n} viewport	{n} видовой экран|{n} видовых экрана|{n} видовых экранов
+	{objects} written to "{path}".	{objects}: записано в «{path}».
+	{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first.	{path}: чертеж не может хранить такое имя файла. Сначала уберите из имени обратную косую черту либо пробел или кавычку в конце.
+	{selected}/{total} selected	Выбрано: {selected}/{total}
+	{sheet} (exports only this sheet)	{sheet} (экспортируется только этот лист)
+	{sheet} (prints only this sheet)	{sheet} (печатается только этот лист)
+	{style} (annotative)	{style} (аннотативный)
+	{title} was not saved ({e}); it stays open.	{title}: сохранить не удалось ({e}); чертеж остается открытым.
+	{title} was not saved; it stays open.	{title}: чертеж не сохранен и остается открытым.
+	{total} match(es) in {objects} object(s)	Совпадений: {total}, объектов с ними: {objects}
+	{why} The other files were skipped.	{why} Остальные файлы пропущены.
 	ƒx  New User Parameter	ƒx  Новый пользовательский параметр
 	ΔLOC	Δстрок
 	−Bin	−двоич.

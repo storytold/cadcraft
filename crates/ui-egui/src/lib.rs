@@ -762,7 +762,7 @@ impl CadApp {
             // thread could not start) or failed.
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.pending_pick = None;
-                self.set_status("The file dialog could not be shown.");
+                self.set_status(crate::i18n::tr(self.language(), "The file dialog could not be shown."));
             }
             Ok(Some(path)) => {
                 if let Some(PendingPick { doc, started, then, .. }) = self.pending_pick.take()

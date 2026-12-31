@@ -105,7 +105,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     paint_home(&p, l.home, part == Some(Part::Home));
 
     let resp = match part {
-        Some(part) => resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(part.tip()),
+        Some(part) => resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::t(part.tip())),
         None => resp,
     };
     let pressed_on = resp.interact_pointer_pos().and_then(|o| l.part_at(o));
@@ -114,19 +114,19 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
             Some(Part::Face | Part::Home) => {
                 let _ = app.run("zoom.extents", json!({}));
             }
-            Some(Part::Ring) => app.session.echo(NO_TWIST),
+            Some(Part::Ring) => app.session.echo(crate::i18n::t(NO_TWIST)),
             None => {}
         }
     }
     if resp.drag_started() && pressed_on == Some(Part::Ring) {
-        app.session.echo(NO_TWIST);
+        app.session.echo(crate::i18n::t(NO_TWIST));
     }
     let mut action = None;
-    crate::framework::context_menu(ui, "ViewCube", &resp, "viewcube_menu", |ui| {
-        if MenuItem::new("Home").show(ui).ran {
+    crate::framework::context_menu(ui, crate::tl!("ViewCube"), &resp, "viewcube_menu", |ui| {
+        if MenuItem::new(crate::tl!("Home")).show(ui).ran {
             action = Some(("zoom.extents", json!({})));
         }
-        if MenuItem::new("Hide ViewCube").show(ui).ran {
+        if MenuItem::new(crate::tl!("Hide ViewCube")).show(ui).ran {
             action = Some(("ui.toggle.viewcube", json!({"on": false})));
         }
     });
@@ -242,9 +242,9 @@ impl IconPlace {
 fn ucs_label(app: &CadApp) -> String {
     let (u, name) = app.session.ucs_named();
     if u.is_world() && name.is_empty() {
-        "World Coordinate System".into()
+        crate::tl!("World Coordinate System").into()
     } else if name.is_empty() {
-        "Unnamed UCS".into()
+        crate::tl!("Unnamed UCS").into()
     } else {
         name
     }
@@ -291,7 +291,7 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
     let ry = ui.interact(y, ry_id, sense);
     let mut resp = rx | ry;
     if near {
-        resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("UCS icon: {}", ucs_label(app)));
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::tf!("UCS icon: {name}", name = ucs_label(app)));
     }
     if near && resp.hovered() {
         let o = place.origin;
@@ -381,7 +381,7 @@ fn ucs_menu(app: &mut CadApp, ui: &mut egui::Ui, popup: Menu<'_>) -> Option<craf
     let names: Vec<String> = app.session.doc().map(|d| d.ucss.iter().map(|u| u.name.clone()).collect()).unwrap_or_default();
     let mut action: Option<(&str, serde_json::Value)> = None;
     let out = popup.show(ui, |ui, _| {
-        if MenuItem::new("World (WCS)").radio_mark(u.is_world() && current.is_empty()).show(ui).ran {
+        if MenuItem::new(crate::tl!("World (WCS)")).radio_mark(u.is_world() && current.is_empty()).show(ui).ran {
             action = Some(("ucs.world", json!({})));
         }
         for n in &names {
@@ -390,10 +390,10 @@ fn ucs_menu(app: &mut CadApp, ui: &mut egui::Ui, popup: Menu<'_>) -> Option<craf
             }
         }
         if !u.is_world() && current.is_empty() {
-            MenuItem::new("Unnamed").radio_mark(true).enabled(false).show(ui);
+            MenuItem::new(crate::tl!("Unnamed")).radio_mark(true).enabled(false).show(ui);
         }
         Divider::horizontal().show(ui);
-        if MenuItem::new("Hide UCS Icon").show(ui).ran {
+        if MenuItem::new(crate::tl!("Hide UCS Icon")).show(ui).ran {
             action = Some(("ui.toggle.ucsicon", json!({"on": false})));
         }
     });

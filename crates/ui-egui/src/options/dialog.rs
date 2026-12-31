@@ -207,7 +207,14 @@ fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
         hint(ui, &e.to_string());
         return;
     }
-    let status = app.agents.status();
+    let mut status = app.agents.status();
+    // The page draws the problem as given; `ui.inspect` keeps the English of `status()`.
+    if let Some(craft::automation::agents::LinkProblem::App(text)) = &mut status.problem {
+        *text = match text.strip_prefix("Agents can't use a folder: ") {
+            Some(problem) => crate::tf!("Agents can't use a folder: {problem}", problem = problem),
+            None => crate::i18n::t(text).to_string(),
+        };
+    }
     let out = craft::automation::ui::agents::AgentsPage::new(AGENTS_PAGE, &mut draft, &status).mcp_flag(true).show(ui);
     if !out.changed {
         return;
@@ -217,7 +224,7 @@ fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
         && let Err(e) = app.agents.set_settings(settings)
     {
         log::warn!("{e}");
-        app.session.echo(e);
+        app.session.echo(crate::i18n::t(&e).to_string());
     }
 }
 
