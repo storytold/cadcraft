@@ -1511,6 +1511,58 @@ fn dxf_roundtrips_page_setup() {
     assert_eq!(p.paper, a3.name);
 }
 
+/// The file has a turned sheet's margins on the unturned media: a layout of a landscape plot has
+/// its lower-left limits at minus the top and left margins (groups 43 and 40).
+#[test]
+fn dxf_turns_the_margins_with_the_sheet() {
+    let sheet = [20.0, 6.0, 7.0, 8.0];
+    // The groups holding the sheet's left, bottom, right and top margins at each rotation.
+    for (rotation, codes) in [(0, [40, 41, 42, 43]), (1, [43, 40, 41, 42]), (2, [42, 43, 40, 41]), (3, [41, 42, 43, 40])] {
+        let mut d = sample();
+        let p = &mut d.layouts[0].page;
+        (p.width_mm, p.height_mm, p.landscape) = (297.0, 420.0, rotation % 2 == 1);
+        p.file_paper = Some((297.0, 420.0, rotation));
+        p.margins_mm = sheet;
+        let text = write_dxf(&d);
+        let layout = text.split("AcDbPlotSettings").find(|s| s.contains("AcDbLayout") && s.contains("Layout1")).unwrap();
+        let lines: Vec<&str> = layout.lines().map(str::trim).skip(1).collect();
+        let group = |code: i32| lines.chunks(2).find(|t| t[0] == code.to_string()).unwrap()[1].parse::<f64>().unwrap();
+        assert_eq!(group(73), rotation as f64);
+        assert_eq!(codes.map(group), sheet, "rotation {rotation}");
+        let back = read_dxf(text.as_bytes()).unwrap();
+        assert_eq!(back.layout("Layout1").unwrap().page.margins_mm, sheet, "rotation {rotation}");
+    }
+}
+
+/// A layout without a paper size (groups 44, 45), or without a rotation, doesn't say which turn
+/// the writer gives it: an edited margin still reads back on its side, on the same sheet.
+#[test]
+fn an_edited_margin_survives_a_layout_without_its_paper_size() {
+    for (name, rotation, dropped) in [("A3", 2, &["44", "45"][..]), ("A3", 3, &["44", "45"]), ("A3 (420.00 x 297.00 MM)", 0, &["44", "45", "73"])] {
+        let mut d = sample();
+        let p = &mut d.layouts[0].page;
+        (p.width_mm, p.height_mm, p.landscape) = (297.0, 420.0, rotation % 2 == 1);
+        p.paper = name.into();
+        p.file_paper = Some((297.0, 420.0, rotation));
+        p.margins_mm = [20.0, 6.0, 7.0, 8.0];
+        let text = write_dxf(&d);
+        let lines: Vec<&str> = text.lines().collect();
+        let pairs: Vec<&[&str]> = lines.chunks(2).collect();
+        let layout = pairs.windows(2).position(|w| w[0][1] == "AcDbLayout" && w[1][1] == "Layout1").unwrap();
+        let start = pairs[..layout].iter().rposition(|p| p[1] == "AcDbPlotSettings").unwrap();
+        let cut = pairs.iter().enumerate().filter(|(i, p)| !((start..layout).contains(i) && dropped.contains(&p[0].trim())));
+        let text: String = cut.map(|(_, p)| p.join("\r\n") + "\r\n").collect();
+        let mut d = read_dxf(text.as_bytes()).unwrap();
+        let p = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        assert!(p.file_paper.is_none(), "{name}, rotation {rotation}: no paper size");
+        p.margins_mm[0] += 1.0;
+        let (margins, landscape) = (p.margins_mm, p.landscape);
+        let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+        let p = &back.layout("Layout1").unwrap().page;
+        assert_eq!((p.margins_mm, p.landscape), (margins, landscape), "{name}, rotation {rotation}");
+    }
+}
+
 /// Groups 44, 45 and 73 of a layout's AcDbPlotSettings in DXF text.
 fn plot_paper_groups(dxf: &str, layout: &str) -> (f64, f64, i64) {
     let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
