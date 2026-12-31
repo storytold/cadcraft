@@ -1,7 +1,7 @@
 //! View menu: ZOOM (with Realtime and Dynamic), PAN, REGEN, REDRAW, named views (VIEW), the view
 //! twist (DVIEW TWist), layout switching.
 
-use cadcraft_doc::{BlockBoundsCache, Drawing, Space, entity_bounds, entity_bounds_cached};
+use cadcraft_doc::{BlockBoundsCache, Drawing, Space, entity_bounds_cached};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
@@ -11,7 +11,7 @@ use super::{CommandSpec, bad, bool_or, f64_or, f64_req, ok, point_param, point_r
 use crate::view::{Refused, usable_view};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, View};
 
-mod dview;
+pub(crate) mod dview;
 mod named_views;
 mod vports;
 
@@ -41,7 +41,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["View", "Zoom", "Previous"])
             .noundo()
             .transparent(),
-        CommandSpec::new("zoom.window", "Zoom Window", run_zoom)
+        CommandSpec::new("zoom.window", "Zoom Window", |s, p| zoom(s, &with_mode(p.clone(), "window", None)))
             .menu(&["View", "Zoom", "Window"])
             .params("{p1, p2}")
             .noundo()
@@ -82,6 +82,7 @@ pub fn specs() -> Vec<CommandSpec> {
             // Table formulas are recalculated (as on UPDATEFIELD).
             super::table::recalc(s, None)?;
             s.touch();
+            s.state_mut()?.regens += 1;
             Ok(json!({"message": "Regenerating model."}))
         })
         .menu(&["View", "Regen"])
@@ -89,6 +90,7 @@ pub fn specs() -> Vec<CommandSpec> {
         .noundo(),
         CommandSpec::new("regenall", "Regen All", |s, _| {
             s.touch();
+            s.state_mut()?.regens += 1;
             Ok(json!({"message": "Regenerating all viewports."}))
         })
         .menu(&["View", "Regen All"])
@@ -203,6 +205,45 @@ pub(crate) fn bring_into_view(s: &mut Session, boxes: &[Bounds2]) -> Result<bool
     Ok(s.state()?.view() != v)
 }
 
+/// The least part of a box, along each side of the screen, that counts as seeing it.
+const SEEN_PART: f64 = 0.5;
+/// The least size on screen, against the view's, at which something can be told from a speck.
+const SEEN_SIZE: f64 = 0.02;
+
+impl Session {
+    /// Fit `b`, something just added to the drawing, when the view does not show it: it lies
+    /// mostly outside the view, or is a speck in it. Says whether the view moved. A layout
+    /// viewport's view is part of the drawing and is left alone.
+    pub fn bring_box_into_view(&mut self, b: Bounds2) -> Result<bool> {
+        let (w, h) = self.viewport_px;
+        let st = self.state()?;
+        if b.is_empty() || st.active_viewport().is_some() {
+            return Ok(false);
+        }
+        if b.width() <= 0.0 && b.height() <= 0.0 {
+            return bring_into_view(self, &[b]);
+        }
+        let v = st.view();
+        let (view_w, view_h) = (v.height * w / h.max(1.0), v.height);
+        let (center, bw, bh) = View::twisted_box(b, v.twist);
+        // The box's place on screen, from the middle of the view.
+        let off = (center - v.center).rotate(v.twist);
+        let part = |off: f64, size: f64, view: f64| {
+            let shown = (off + size / 2.0).min(view / 2.0) - (off - size / 2.0).max(-view / 2.0);
+            if size > 0.0 { shown / size } else { f64::from(u8::from(shown >= 0.0)) }
+        };
+        let seen = part(off.x, bw, view_w).min(part(off.y, bh, view_h)) >= SEEN_PART;
+        if seen && (bw / view_w).max(bh / view_h) >= SEEN_SIZE {
+            return Ok(false);
+        }
+        let padded = b.expand(b.width().max(b.height()) * 0.05);
+        if fit(self, padded)?.is_some() {
+            return Ok(false);
+        }
+        Ok(self.state()?.view() != v)
+    }
+}
+
 pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = str_param(p, "mode").unwrap_or("extents").to_ascii_lowercase();
     // The message a refused fit put on the command line, returned too (as `refused`, not
@@ -255,7 +296,8 @@ pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
         "object" | "o" => {
             let hs = targets(s, p)?;
             let d = s.doc()?;
-            let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 0)));
+            let mut cache = BlockBoundsCache::default();
+            let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds_cached(d, e, 0, &mut cache)));
             refused = fit(s, b.expand(b.height().max(b.width()) * 0.05))?;
         }
         _ => return Err(bad("zoom", "unknown mode")),
@@ -404,6 +446,7 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
         Space::Paper(l.name.clone())
     };
     s.pending_window = None;
+    s.space_switches = s.space_switches.wrapping_add(1);
     let (vw, vh) = s.viewport_px;
     let st = s.state_mut()?;
     st.space = space.clone();
@@ -458,7 +501,9 @@ impl Session {
         // The sheet is fitted, not the viewport MSPACE may have entered before the first paint: a
         // view set there is written to the viewport's own view, which a first fit must not edit.
         // As DocState::set_model_view_quiet does, take MSPACE out for the fit and put it back.
-        let mspace = self.state_mut()?.mspace.take();
+        let st = self.state_mut()?;
+        st.first_frame_fits.retain(|space| *space != st.space);
+        let mspace = st.mspace.take();
         let px = self.viewport_px;
         let fitted = self.state_mut().map(|st| fit_paper_view(st, px));
         let said = match fitted {
@@ -762,18 +807,24 @@ impl Session {
         st.set_view_quiet(View { center: v.center - Vec2::new(dx / scale, -dy / scale).rotate(-v.twist), ..v });
         Ok(())
     }
-    /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR scales it
-    /// (60, the default, zooms about 18% per wheel step), and ZOOMWHEEL 1 reverses the direction.
+    /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR is the
+    /// percentage one notch ([`WHEEL_NOTCH`]) magnifies by, as in AutoCAD (60, the default, zooms
+    /// in 1.6 times), and the same notches back undo it. ZOOMWHEEL 1 reverses the direction.
     /// Only the mouse wheel goes through here; pinch and the 3D mouse zoom by other routes.
     pub fn wheel_zoom_factor(&self, delta: f64) -> f64 {
         if !delta.is_finite() {
             return 1.0;
         }
-        let k = f64::from(self.settings.zoomfactor.clamp(3, 100)) / 60.0;
+        let notch = (f64::from(self.settings.zoomfactor.clamp(3, 100)) / 100.0).ln_1p();
         let sign = if self.settings.zoomwheel { -1.0 } else { 1.0 };
-        (sign * delta / 300.0 * k).clamp(-40.0, 40.0).exp()
+        (sign * delta / WHEEL_NOTCH * notch).clamp(-40.0, 40.0).exp()
     }
 }
+
+/// How many points one notch of a mouse wheel scrolls: egui's `line_scroll_speed` on the desktop,
+/// where a notch is a line, and the 100 pixels most browsers report for one. The canvas converts a
+/// notch a browser reports in lines or pages to the same.
+pub const WHEEL_NOTCH: f64 = if cfg!(target_arch = "wasm32") { 100.0 } else { 40.0 };
 
 /// The prompt of realtime PAN; [`Session::realtime_pan_active`] recognises the mode by it.
 const REALTIME_PAN_PROMPT: &str = "Drag to pan; press Esc or Enter to exit";

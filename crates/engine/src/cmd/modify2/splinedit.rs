@@ -22,7 +22,11 @@ pub(super) fn run_splinedit(s: &mut Session, p: &Value) -> Result<Value> {
     let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
     let opt = str_param(p, "option").ok_or_else(|| bad("splinedit", "`option` is required"))?.to_ascii_lowercase();
     if opt == "join" {
-        let others = targets(s, &json!({ "handles": p.get("handles2").cloned().unwrap_or(Value::Null) }))?;
+        let mut others = targets(s, &json!({ "handles": p.get("handles2").cloned().unwrap_or(Value::Null) }))?;
+        // With no `handles2` the partners are the selection, which can span spaces.
+        if p.get("handles2").is_none_or(Value::is_null) {
+            others = super::pedit::join_selection(s.doc()?, h, &others)?;
+        }
         let removed = join(s, h, sp, &others)?;
         return Ok(json!({ "handle": h.hex(), "joined": removed.len() }));
     }
@@ -351,18 +355,32 @@ fn join(s: &mut Session, h: Handle, sp: &Spline, others: &[Handle]) -> Result<Ve
         return Err(other("Select objects to join to the spline."));
     }
     let d = s.doc()?;
+    crate::cmd::modify::check_join_space(d, &hs)?;
     let before: Vec<(Space, Entity)> = hs.iter().skip(1).filter_map(|o| Some((d.space_of(*o)?, (**d.entity(*o)?).clone()))).collect();
     super::join_curves(s, &hs)?;
     let d = s.doc()?;
     Ok(before.into_iter().filter(|(_, e)| d.entity(e.handle).is_none()).collect())
 }
 
+/// How far inside an end of the range, as a part of the range, Add puts the knot for a pick at
+/// that end: far enough to be another number than the end, near enough to be the end to the eye.
+const END_INSET: f64 = 1e-13;
+
 /// A control point added by inserting a knot where the curve passes nearest `at`; the curve
 /// keeps its shape. Control points that wrap round are clamped at the seam first.
 fn add_control(sp: &Spline, at: Vec2) -> Result<Spline> {
-    let base = if sp.wraps() { sp.clamped().ok_or_else(|| other("Cannot add a control point to this spline."))? } else { sp.clone() };
-    let t = curves::spline_param_of(&base, at);
-    let mut out = base.insert_knot(t).ok_or_else(|| other("Cannot add a control point to this spline."))?;
+    let refused = || other("Cannot add a control point to this spline.");
+    let base = if sp.wraps() { sp.clamped().ok_or_else(refused)? } else { sp.clone() };
+    // The knot goes strictly inside the range. For a pick at an end, or past it, the nearest
+    // parameter is the end itself, and a knot there would repeat the end knot once too often: the
+    // curve would then end at the origin. Such a pick gets its knot a hair inside the end.
+    let (lo, hi) = base.domain();
+    let inset = (hi - lo) * END_INSET;
+    let t = curves::spline_param_of(&base, at).max(lo + inset).min(hi - inset);
+    if !(t > lo && t < hi) {
+        return Err(refused());
+    }
+    let mut out = base.insert_knot(t).ok_or_else(refused)?;
     out.closed = sp.closed;
     Ok(out)
 }
@@ -563,11 +581,12 @@ impl SplineditM {
             SelOutcome::Done(handles) => {
                 self.sub = Sub::Main;
                 let before = curves::entity(s, h)?.kind;
-                let removed = join(s, h, sp, &handles)?;
+                let result = super::pedit::join_selection(s.doc()?, h, &handles).and_then(|partners| join(s, h, sp, &partners));
+                s.set_selection(vec![h]);
+                let removed = result?;
                 self.history.push(before);
                 s.echo(format!("{} object(s) joined into the spline", removed.len()));
                 self.joined.push((self.history.len(), removed));
-                s.set_selection(vec![h]);
             }
         }
         Ok(())

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::super::curves;
 use super::super::machines::{SelOutcome, SelectPhase, number};
-use super::pedit::{PPhase, PeditM, clear_widths, pedit_apply, pedit_join, spline_precision, yes_no};
+use super::pedit::{JoinType, PPhase, PeditM, clear_widths, pedit_each, pedit_join, spline_precision, yes_no};
 use super::{other, polyline_of, set_kind, set_polyline};
 use crate::{Accept, Input, Prompt, Result, Session, Step};
 
@@ -74,7 +74,8 @@ impl PeditM {
             PPhase::MPrecision => Prompt::new("Specify a precision", Accept::NUMBER).default("10"),
             PPhase::MMain => Prompt::new("Enter an option", curves::KW).kw(&OPTIONS),
             PPhase::MWidth => Prompt::new("Specify new width for all segments", Accept::NUMBER),
-            PPhase::MFuzz => Prompt::new("Enter fuzz distance", Accept::NUMBER).default("0.0000"),
+            PPhase::MFuzz => Prompt::new("Enter fuzz distance", Accept::NUMBER).kw(&["Jointype"]).default("0.0000"),
+            PPhase::MJoinType => Prompt::new("Enter join type", curves::KW).kw(&JoinType::NAMES).default(self.join_type.name()),
             _ => self.msel.prompt(),
         }
     }
@@ -168,7 +169,7 @@ impl PeditM {
                 match k.as_str() {
                     "close" | "c" => self.apply_all(s, "close", &json!({}))?,
                     "open" | "o" => self.apply_all(s, "open", &json!({}))?,
-                    "join" | "j" => self.phase = PPhase::MFuzz,
+                    "join" | "j" => self.ask_fuzz(s),
                     "width" | "w" => self.phase = PPhase::MWidth,
                     "fit" | "f" => self.curve_all(s, "fit")?,
                     "spline" | "s" => self.curve_all(s, "spline")?,
@@ -185,12 +186,12 @@ impl PeditM {
                     "undo" | "u" => match self.mundo.pop() {
                         Some((d, multi, morig)) => {
                             // The saved drawing includes its handle seed.
-                            s.state_mut()?.restore_drawing(std::sync::Arc::new(d));
+                            crate::cmd::own_undo::put_back(s, std::sync::Arc::new(d))?;
                             self.multi = multi;
                             self.morig = morig;
                             s.set_selection(self.multi.clone());
                         }
-                        None => s.echo("Nothing to undo."),
+                        None => s.echo(self.mwatch.nothing()),
                     },
                     _ => return Err(other("Invalid option keyword.")),
                 }
@@ -205,17 +206,36 @@ impl PeditM {
                 self.phase = PPhase::MMain;
                 Ok(Step::Continue)
             }
+            PPhase::MJoinType => {
+                if let Some(k) = kw(&i) {
+                    self.join_type = JoinType::named(&k).ok_or_else(|| other("Invalid option keyword."))?;
+                }
+                self.ask_fuzz(s);
+                Ok(Step::Continue)
+            }
             PPhase::MFuzz => {
+                if matches!(kw(&i).as_deref(), Some("jointype" | "j")) {
+                    self.phase = PPhase::MJoinType;
+                    return Ok(Step::Continue);
+                }
                 let fuzz = match &i {
                     Input::Text(t) => number(t).filter(|f| *f >= 0.0 && f.is_finite()).ok_or_else(|| other("Requires a non-negative distance."))?,
                     _ => 0.0,
                 };
-                self.join_all(s, fuzz)?;
                 self.phase = PPhase::MMain;
+                let result = self.join_all(s, fuzz);
+                s.set_selection(self.multi.clone());
+                result?;
                 Ok(Step::Continue)
             }
             _ => Ok(Step::Continue),
         }
+    }
+
+    /// Ask Join's fuzz distance, showing the join type it will use.
+    fn ask_fuzz(&mut self, s: &mut Session) {
+        s.echo(format!("Join Type = {}", self.join_type.name()));
+        self.phase = PPhase::MFuzz;
     }
 
     /// Keep the drawing as it is for Undo (and the polylines being edited, with their Decurve
@@ -233,9 +253,7 @@ impl PeditM {
     fn apply_all(&mut self, s: &mut Session, opt: &str, p: &serde_json::Value) -> Result<()> {
         self.remember(s)?;
         self.multi.retain(|h| s.doc().is_ok_and(|d| d.entity(*h).is_some()));
-        for h in self.multi.clone() {
-            pedit_apply(s, h, opt, p)?;
-        }
+        pedit_each(s, &self.multi, opt, p)?;
         Ok(())
     }
 
@@ -269,6 +287,12 @@ impl PeditM {
     /// Join the polylines being edited with each other, ends within `fuzz`: each one still open
     /// takes the others that meet it, and those go into it.
     fn join_all(&mut self, s: &mut Session, fuzz: f64) -> Result<()> {
+        // Refuse a set split across spaces with no possible pair before recording Undo.
+        let d = s.doc()?;
+        let mut spaces = std::collections::HashSet::new();
+        if self.multi.iter().filter_map(|h| d.space_of(*h)).all(|space| spaces.insert(space)) {
+            crate::cmd::modify::check_join_space(d, &self.multi)?;
+        }
         self.remember(s)?;
         let mut rest: Vec<Handle> = self.multi.iter().copied().filter(|h| s.doc().is_ok_and(|d| d.entity(*h).is_some())).collect();
         let before = rest.len();
@@ -277,8 +301,9 @@ impl PeditM {
             let h = rest.remove(0);
             let open = matches!(curves::entity(s, h)?.kind, EntityKind::LwPolyline(p) if !p.closed);
             if open {
+                let partners = super::pedit::join_partners(s.doc()?, h, &rest);
                 // A polyline that took on segments no longer goes back past the Join on Decurve.
-                if pedit_join(s, h, &rest, fuzz, false)? > 0 {
+                if pedit_join(s, h, &partners, fuzz, self.join_type, false)?.len() > 0 {
                     self.morig.remove(&h);
                 }
                 rest.retain(|o| s.doc().is_ok_and(|d| d.entity(*o).is_some()));
@@ -288,7 +313,6 @@ impl PeditM {
         let added = before - kept.len();
         s.echo(format!("{added} segments added to polyline"));
         self.multi = kept;
-        s.set_selection(self.multi.clone());
         Ok(())
     }
 }

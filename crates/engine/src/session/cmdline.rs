@@ -25,12 +25,20 @@ impl Session {
         if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
             return true;
         }
+        if self.takes_quoted_names() && typed_names(typed, false).open {
+            return true;
+        }
         let accepts_lisp = match self.current_prompt() {
             None => self.lisp_prompt().is_none(),
             Some(p) => !p.accept.text && self.lisp_prompt().is_none() && !self.lisp_groups_undo(),
         };
         let rest = if self.running.is_none() { typed.trim_start() } else { typed };
         accepts_lisp && matches!(lisp_token_end(rest), Some(None))
+    }
+
+    /// Whether the running command asks for names, which may be typed in double quotes.
+    fn takes_quoted_names(&self) -> bool {
+        self.current_prompt().is_some_and(|p| p.quoted_names)
     }
 
     /// One line of input: each space ends an input and an empty input (two spaces in a row, a
@@ -67,7 +75,7 @@ impl Session {
                     let id = cmd::resolve_alias(&name.to_ascii_lowercase());
                     let r = self.execute(&id, &params)?;
                     if !r.is_null() {
-                        self.echo(r.to_string());
+                        self.echo_result(&id, r);
                     }
                     return Ok(());
                 }
@@ -75,7 +83,7 @@ impl Session {
                 return self.typed(rest);
             }
             first = false;
-            let (tok, more) = next_token(rest);
+            let (tok, more) = if self.takes_quoted_names() { next_name(rest) } else { next_token(rest) };
             if self.running.is_some() || self.lisp_prompt().is_some() {
                 self.typed(tok)?;
             } else if tok.trim().is_empty() {
@@ -93,6 +101,18 @@ impl Session {
                 Some(more) => rest = more,
                 None => return Ok(()),
             }
+        }
+    }
+
+    /// Echo what a typed `cmd {json}` call of command `id` returned. With no file system a
+    /// plotted or exported file comes back as base64 `data`, which a person can't use: the
+    /// history leaves it out and says how to get a download instead (#134).
+    fn echo_result(&mut self, id: &str, mut r: Value) {
+        let file = self.no_file_system && matches!(id, "plot" | "-plot" | "exportpdf" | "publish" | "pdfbook" | "export");
+        let hidden = file && leave_out_data(&mut r);
+        self.echo(r.to_string());
+        if hidden {
+            self.echo("The file is not shown here. To get it as a file, add \"path\" with a file name.".to_string());
         }
     }
 
@@ -168,8 +188,19 @@ impl Session {
         {
             return self.input(Input::Keyword(k));
         }
+        // A name in quotes is that name, never a keyword or a point. Quotes that don't hold one are
+        // read as typed, as without this: that uses the prompt up, so what follows on the line does
+        // not answer it (a blank would take the default, which is every name at PURGE).
+        if prompt.quoted_names
+            && let Some(names) = quoted_names(tt)
+        {
+            return self.input(Input::Text(names));
+        }
         if prompt.accept.point {
             self.note_tilted_ucs();
+            // `x,y` names no Z. A relative point has the last point's and `*x,y` is on the world's
+            // plane, also when that Z is 0.
+            let has_z = tt.trim_start().starts_with(['@', '*']) || tt.split(',').count() == 3;
             // A displacement is typed as the vector, not as a place the UCS origin is added to.
             if prompt.displacement
                 && self.point_mods.is_empty()
@@ -177,18 +208,25 @@ impl Session {
             {
                 let at = self.parse_typed_point3(tt, self.last_point3());
                 self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
-                self.point_z = at.map_or(0.0, |p| p.z);
+                self.point_z = at.map(|p| p.z).filter(|z| has_z || *z != 0.0);
                 let r = self.input(Input::Point(v));
-                self.point_z = 0.0;
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
-            if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
+            let mut last = self.last_point3();
+            // An offset to the second point of `getdist` is level with the first, which isn't LASTPOINT.
+            // `@` alone is no offset: it is LASTPOINT itself, with its own Z.
+            let offset = tt.chars().any(|c| !matches!(c, '@' | '*') && !c.is_whitespace());
+            if let Some(z) = self.lisp_dist_z().filter(|_| offset) {
+                last.z = z;
+            }
+            if let Some(p) = self.parse_typed_point3(tt, last) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                self.point_z = p.z;
+                self.point_z = (has_z || p.z != 0.0).then_some(p.z);
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
-                self.point_z = 0.0;
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
@@ -223,22 +261,23 @@ impl Session {
             lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
             lisp::value::Value::Str(s) => self.typed_token(&s, false),
             other => match other.as_point() {
-                // A point from LISP is in the current UCS, as typed coordinates are, and a 3D
-                // point keeps its Z, as a typed `x,y,z` does.
-                Some(p) => {
-                    let ucs = self.input_ucs();
-                    let xy = ucs.to_wcs(Vec2::new(p[0], p[1]));
-                    self.point_z = p.get(2).copied().filter(|z| z.is_finite()).map_or(0.0, |z| ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z);
-                    let r = self.input(Input::Point(xy));
-                    self.point_z = 0.0;
-                    r
-                }
+                Some(p) => self.input_lisp_point(p),
                 None => {
                     self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
                     Ok(())
                 }
             },
         }
+    }
+
+    /// Give the running command a point from LISP. It is in the current UCS, as typed coordinates
+    /// are, and keeps its Z, as a typed `x,y,z` does.
+    pub(crate) fn input_lisp_point(&mut self, [x, y, z]: [f64; 3]) -> Result<()> {
+        let ucs = self.input_ucs();
+        self.point_z = Some(ucs.to_wcs3(Vec3::new(x, y, z)).z).filter(|z| z.is_finite());
+        let r = self.input(Input::Point(ucs.to_wcs(Vec2::new(x, y))));
+        self.point_z = None;
+        r
     }
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty
@@ -278,6 +317,19 @@ impl Session {
     }
 }
 
+/// Remove the base64 `data` of a file result: the result's own, and each sheet's or book's
+/// (PUBLISH, PDFBOOK). True when there was any.
+fn leave_out_data(r: &mut Value) -> bool {
+    let take = |v: &mut Value| v.as_object_mut().is_some_and(|o| o.remove("data").is_some());
+    let mut any = take(r);
+    for key in ["sheets", "books"] {
+        for one in r.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            any |= take(one);
+        }
+    }
+    any
+}
+
 /// Typed text that is LISP: `(expression)` or `!variable`.
 fn lisp_expression(t: &str) -> bool {
     let t = t.trim();
@@ -300,6 +352,88 @@ fn next_token(rest: &str) -> (&str, Option<&str>) {
             Some((tok, more)) => (tok, Some(more)),
             None => (rest, None),
         },
+    }
+}
+
+/// A list of names as typed at a prompt that asks for names ([`crate::Prompt::quoted_names`]).
+#[derive(Default)]
+struct TypedNames {
+    /// The names without the quotes around them.
+    text: String,
+    /// Whether any name was in quotes.
+    quoted: bool,
+    /// Whether the last quote is still open.
+    open: bool,
+    /// Whether some pair of quotes holds nothing, a comma (the commands split a list at its
+    /// commas, so it would name other objects), a space at either end (the commands trim a name,
+    /// so it would name another one) or is followed by text that is not a comma.
+    bad: bool,
+    /// Whether some pair of quotes holds a comma: the part of `bad` that splitting the list would
+    /// turn into other names.
+    comma: bool,
+    /// Where the input ended: the first space outside quotes.
+    end: Option<usize>,
+}
+
+/// Reads names separated by commas, each of which may be in double quotes, up to the first space
+/// outside them (`to_space`) or to the end. A quote inside a name (`3"pipe`) is part of it.
+fn typed_names(typed: &str, to_space: bool) -> TypedNames {
+    let mut out = TypedNames::default();
+    let mut name_starts = true;
+    // Where in `out.text` the name in the quotes last opened starts.
+    let mut start = 0;
+    // Whether the character before is the closing quote of a name.
+    let mut closed = false;
+    for (i, c) in typed.char_indices() {
+        match c {
+            '"' if out.open => {
+                let name = &out.text[start..];
+                out.open = false;
+                closed = true;
+                out.bad |= name.is_empty() || name.trim() != name;
+            }
+            _ if out.open => {
+                out.comma |= c == ',';
+                out.bad |= c == ',';
+                out.text.push(c);
+            }
+            '"' if name_starts => {
+                (out.open, out.quoted, name_starts) = (true, true, false);
+                start = out.text.len();
+            }
+            ' ' | '\t' if to_space => {
+                out.end = Some(i);
+                break;
+            }
+            _ => {
+                out.bad |= closed && c != ',';
+                closed = false;
+                name_starts = c == ',' || (name_starts && c.is_whitespace());
+                out.text.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// The names in `typed` without their quotes; `None` when none is in quotes, a quote is not
+/// closed, or some quotes do not hold a name (see [`TypedNames::bad`]).
+fn quoted_names(typed: &str) -> Option<String> {
+    let names = typed_names(typed, false);
+    (names.quoted && !names.open && !names.bad).then_some(names.text)
+}
+
+/// [`next_token`] where names are asked for: a space inside quotes belongs to the name. Quotes
+/// that are never closed or hold a comma are ordinary characters, so a space in them ends the
+/// input: kept together, `"a b,*"` would be a list with every name in it. Quotes that hold no name for another reason (a space at an end,
+/// text right after them) stay together too, so that no part of them answers a prompt that is
+/// still open after refusing the whole; the command gets them as typed.
+fn next_name(rest: &str) -> (&str, Option<&str>) {
+    let names = typed_names(rest, true);
+    match names.end {
+        _ if !names.quoted || names.open || names.comma => next_token(rest),
+        Some(i) => (&rest[..i], rest.get(i + 1..)),
+        None => (rest, None),
     }
 }
 

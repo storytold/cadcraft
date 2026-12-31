@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 // A `--cmd` parameter value of exactly `{last}` is filled in with the last object handle an
 // earlier `--cmd` in the same run returned: `mview` answers `{"viewports":["100"]}`, so
 // `viewport.set {"handle":"{last}","scale":1}` changes viewport 100. Any other string is passed
-// through unchanged, and `--script` text is never rewritten.
+// through unchanged, and `--script` text is never rewritten. A command that only reports on
+// objects ([`cadcraft_engine::CommandSpec::report_only`]) leaves it as it was.
 
 /// Why a `run` step fails.
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +87,7 @@ fn handle_field(key: &str) -> bool {
             | "line"
             | "arc"
             | "blocks"
+            | "polylines"
     )
 }
 
@@ -160,6 +162,13 @@ pub(crate) fn returned_handle(s: &Session, r: &Value) -> Option<Handle> {
 /// in the drawing it came from.
 fn active_drawing(s: &Session) -> Option<u64> {
     s.docs.get(s.active).map(|st| st.uid)
+}
+
+/// Whether a command run with `params` only reports on objects, so the handles in its result don't
+/// become `{last}`.
+/// An `as` or `append_to` of a `--commands` entry still takes them: it asks for that entry's.
+fn only_reports(id: &str, params: &Value) -> bool {
+    cadcraft_engine::find_command(id).is_some_and(|c| (c.report_only)(params))
 }
 
 /// Commands that can mutate the open-document list (`doc_epoch`) without making a different
@@ -311,7 +320,10 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     for step in &a.steps {
         steps.push(match step {
             Step::Script(text) => Ready::Script(text.replace("\\n", "\n")),
-            Step::ScriptFile(p) => Ready::Script(std::fs::read_to_string(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?),
+            Step::ScriptFile(p) => {
+                let bytes = std::fs::read(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?;
+                Ready::Script(cadcraft_engine::cmd::file::decode_script(&bytes).into_owned())
+            }
             Step::Cmd(c) => Ready::Cmd(c.clone()),
         });
     }
@@ -355,7 +367,9 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     bindings.clear();
                     binding_budget = Budget::default();
                 }
-                if let Some(h) = returned_handle(&s, &r) {
+                if !only_reports(&id, &params)
+                    && let Some(h) = returned_handle(&s, &r)
+                {
                     last_handle = Some(h);
                 }
                 if !r.is_null() {
@@ -418,7 +432,9 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                         }
                     }
                 }
-                if let Some(h) = last {
+                if !only_reports(&id, &params)
+                    && let Some(h) = last
+                {
                     last_handle = Some(h);
                 }
             }

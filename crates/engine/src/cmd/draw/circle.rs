@@ -1,7 +1,8 @@
 use super::{
     Accept, Arc, Circle, EntityKind, Input, Interactive, Prompt, Result, Session, Step, Value, Vec2, added, arc, bad, circle, f64_req, line, number,
-    point_param, size_param,
+    point_param, raised, size_param,
 };
+use crate::cmd::inquiry::fmt_d;
 use crate::snap;
 
 pub(super) fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
@@ -52,6 +53,8 @@ pub(super) fn run_arc(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) struct CircleM {
     mode: u8, // 0 center-radius, 1 = 3P, 2 = 2P, 3 = TTR
     pts: Vec<Vec2>,
+    /// The Z of the first point ([`Session::point_z`]): the circle lies at it, as in AutoCAD.
+    z: f64,
     /// 3P: the circle or arc each point was picked on with a tangent snap, by point.
     tans: Vec<Option<snap::SnapCurve>>,
     diameter: bool,
@@ -80,7 +83,7 @@ impl Interactive for CircleM {
                     .base_opt(self.pts.first().copied())
                     .distance()
                     .deferred();
-                if last_r > 0.0 { p.default(format!("{last_r:.4}")) } else { p }
+                if last_r > 0.0 { p.default(fmt_d(s, last_r)) } else { p }
             }
             (1, k) => Prompt::new(
                 ["Specify first point on circle", "Specify second point on circle", "Specify third point on circle"].get(k).copied().unwrap_or(""),
@@ -120,6 +123,9 @@ impl Interactive for CircleM {
                 if self.mode == 0 && self.pts.first().is_some_and(|c| c.near(p, 1e-12)) {
                     return Err(crate::EngineError::Other("Value must be positive and nonzero.".into()));
                 }
+                if self.pts.is_empty() {
+                    self.z = s.point_z();
+                }
                 self.pts.push(p);
                 let done = match self.mode {
                     0 if self.pts.len() == 2 => {
@@ -139,7 +145,7 @@ impl Interactive for CircleM {
                     _ => None,
                 };
                 if let Some(c) = done {
-                    finish_circle(s, c)?;
+                    finish_circle(s, c, self.z)?;
                     return Ok(Step::Done);
                 }
                 Ok(Step::Continue)
@@ -161,7 +167,7 @@ impl Interactive for CircleM {
                 let touch = d.curve.perpendiculars(c, d.at).into_iter().filter(|_| !concentric).min_by(|a, b| a.dist(d.at).total_cmp(&b.dist(d.at)));
                 match touch.map(|t| c.dist(t)).filter(|r| *r > 1e-12 && r.is_finite()) {
                     Some(r) => {
-                        finish_circle(s, Circle::new(c, r))?;
+                        finish_circle(s, Circle::new(c, r), self.z)?;
                         Ok(Step::Done)
                     }
                     None => Err(crate::EngineError::Other("No circle around the center is tangent there.".into())),
@@ -173,13 +179,13 @@ impl Interactive for CircleM {
                 if r <= 0.0 {
                     return Err(crate::EngineError::Other("Value must be positive and nonzero.".into()));
                 }
-                finish_circle(s, Circle::new(self.pts[0], r))?;
+                finish_circle(s, Circle::new(self.pts[0], r), self.z)?;
                 Ok(Step::Done)
             }
             Input::Enter if self.mode == 0 && self.pts.len() == 1 => {
                 let r = s.doc()?.header.f64("CIRCLERAD", 0.0);
                 if r > 0.0 {
-                    finish_circle(s, Circle::new(self.pts[0], r))?;
+                    finish_circle(s, Circle::new(self.pts[0], r), self.z)?;
                     Ok(Step::Done)
                 } else {
                     Ok(Step::Continue)
@@ -243,8 +249,8 @@ impl CircleM {
     }
 }
 
-fn finish_circle(s: &mut Session, c: Circle) -> Result<()> {
-    s.add_entity(circle(c.center, c.radius))?;
+fn finish_circle(s: &mut Session, c: Circle, z: f64) -> Result<()> {
+    s.add_entity(raised(circle(c.center, c.radius), z))?;
     s.doc_mut()?.header.set_f64("CIRCLERAD", c.radius);
     Ok(())
 }
