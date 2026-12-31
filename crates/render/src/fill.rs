@@ -528,6 +528,21 @@ pub(crate) fn sample_within(seg: &Segment, tol: f64, budget: &mut usize, pts: &m
     }
 }
 
+/// The direction `seg` runs in at each of its samples `pts` ([`sample_within`]). An arc's is its
+/// tangent: across it the edges of a wide arc lie on circles, and meet those of the next arc of the
+/// same circle. The direction to the next sample turns them away from there, the inner edge most of
+/// all. An arc that is only its chord has the chord's.
+pub(crate) fn directions(seg: &Segment, pts: &[Vec2]) -> Vec<Vec2> {
+    if let Segment::Arc { arc, ccw } = seg
+        && pts.len() > 2
+    {
+        let way = if *ccw { 1.0 } else { -1.0 };
+        return pts.iter().map(|q| (*q - arc.center).perp().normalized() * way).collect();
+    }
+    let steps = || pts.windows(2).filter_map(|w| if let [a, b] = w { Some((*b - *a).normalized()) } else { None });
+    steps().chain(steps().next_back()).collect()
+}
+
 /// The start and end width of each segment of [`Polyline::segments`], which leaves out a segment of no
 /// length (a repeated vertex): the others keep the widths of the vertex they start at (#4280).
 pub(crate) fn segment_widths(p: &LwPolyline) -> Vec<(f64, f64)> {
@@ -559,13 +574,11 @@ fn wide_polyline_within(p: &LwPolyline, tol: f64, budget: &mut usize) -> Vec<Vec
         if m < 2 {
             continue;
         }
+        let dirs = directions(seg, &pts);
         let mut edges = Vec::with_capacity(m);
-        for (k, q) in pts.iter().enumerate() {
+        for (k, (q, dir)) in pts.iter().zip(&dirs).enumerate() {
             let t = k as f64 / (m - 1) as f64;
             let w = (w0 + (w1 - w0) * t) / 2.0;
-            let dir = if k + 1 < m { pts.get(k + 1).map(|n| *n - *q) } else { pts.get(k.wrapping_sub(1)).map(|pv| *q - *pv) }
-                .unwrap_or(Vec2::X)
-                .normalized();
             let nrm = dir.perp() * w;
             let cur = (*q + nrm, *q - nrm);
             if let Some(&(a, b)) = edges.last() {
@@ -578,7 +591,7 @@ fn wide_polyline_within(p: &LwPolyline, tol: f64, budget: &mut usize) -> Vec<Vec
         let end = |c: usize, inner: usize, w: f64| {
             let (centre, toward) = (*pts.get(c)?, *pts.get(inner)?);
             (centre.dist(toward) > cadcraft_geom::EPS).then_some(())?;
-            Some(BandEnd { centre, toward, edge: *edges.get(c)?, inner_edge: *edges.get(inner)?, hw: w / 2.0 })
+            Some(BandEnd { centre, dir: *dirs.get(c)?, edge: *edges.get(c)?, inner_edge: *edges.get(inner)?, hw: w / 2.0 })
         };
         if let (Some(start), Some(finish)) = (end(0, 1, w0), end(m - 1, m - 2, w1)) {
             ends.push((start, finish));
@@ -599,11 +612,11 @@ fn wide_polyline_within(p: &LwPolyline, tol: f64, budget: &mut usize) -> Vec<Vec
     out
 }
 
-/// One end of a segment's band: its centre point and the sample next to it inside the segment,
-/// with the band's edge points (left, right of the centre line) at both.
+/// One end of a segment's band: its centre point and the direction the segment runs in there, with
+/// the band's edge points (left, right of the centre line) there and at the next sample inside.
 struct BandEnd {
     centre: Vec2,
-    toward: Vec2,
+    dir: Vec2,
     edge: (Vec2, Vec2),
     inner_edge: (Vec2, Vec2),
     hw: f64,
@@ -615,9 +628,8 @@ struct BandEnd {
 /// so tapered segments meet where their edges do.
 fn corner(out: &mut Vec<Vec2>, a: &BandEnd, b: &BandEnd) {
     let c = a.centre;
-    let (d0, d1) = ((a.centre - a.toward).normalized(), (b.toward - b.centre).normalized());
     let scale = a.hw.max(b.hw);
-    let turn = d0.cross(d1);
+    let turn = a.dir.cross(b.dir);
     if scale <= 0.0 || turn.abs() <= 1e-12 {
         return; // no width, or straight on (or straight back)
     }
@@ -852,6 +864,32 @@ pub(crate) mod tests {
     fn straight_runs_add_no_corner() {
         let tris = wide_polyline(&wide(&[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0)], false, 2.0), 0.01);
         assert!((area(&tris) - 20.0).abs() < 1e-9, "{}", area(&tris));
+    }
+
+    /// The two half circles of a donut meet without a corner: its hole and its outer edge are round
+    /// there too, also where the hole is small against the ring.
+    #[test]
+    fn the_hole_of_a_donut_is_round() {
+        for (inside, bulge) in [(0.5, 1.0), (0.05, 1.0), (0.05, -1.0), (4.5, 1.0)] {
+            let outside = 5.0;
+            let r = (inside + outside) / 2.0;
+            let mut p = wide(&[(-r, 0.0), (r, 0.0)], true, outside - inside);
+            p.vertices.iter_mut().for_each(|v| v.bulge = bulge);
+            let tris = wide_polyline(&p, 0.001);
+            for i in 0..720 {
+                let way = Vec2::polar(Vec2::ZERO, 1.0, f64::from(i).to_radians() / 2.0 + 1e-4);
+                let covered = |at: f64| cover(&tris, way * at) > 0;
+                assert!(!covered(inside * 0.99) && covered(inside * 1.01), "hole {inside}, bulge {bulge}, half degree {i}");
+                assert!(covered(outside * 0.99) && !covered(outside * 1.001), "ring {inside}, bulge {bulge}, half degree {i}");
+            }
+            // With FILL off, its outline is the two circles and nothing across the ring.
+            let outlines = crate::outline::union_outlines(&tris);
+            assert_eq!(outlines.len(), 2, "hole {inside}, bulge {bulge}");
+            for p in outlines.iter().flatten() {
+                let d = p.dist(Vec2::ZERO);
+                assert!((d - inside).abs() < 0.002 || (d - outside).abs() < 0.002, "hole {inside}, bulge {bulge}: {d}");
+            }
+        }
     }
 
     /// The star polygon {n/((n-1)/2)} for an odd `n`: `n` points on a circle of radius 1000, each
