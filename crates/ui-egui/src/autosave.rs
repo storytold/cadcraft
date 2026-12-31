@@ -83,7 +83,6 @@ impl CadApp {
             saver.adopt(&self.session, uid, &item.path);
         }
         self.ui.start_tab = false;
-        self.canvas.zoom_pending = true;
         Ok(())
     }
 

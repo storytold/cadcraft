@@ -212,3 +212,53 @@ fn cpolygon_points_clicked_on_the_move_all_count() {
     enter(&mut h);
     assert!(lines(&h).is_empty(), "the polygon crossed the line and ERASE removed it");
 }
+
+/// A Shift-click submitted through the drawing changes the vertex selection exactly once.
+#[test]
+fn shift_click_toggles_a_single_vertex_before_displacement() {
+    for non in [false, true] {
+        shift_click_vertex(non);
+    }
+}
+fn shift_click_vertex(non: bool) {
+    let mut h = harness();
+    let line = h.state().session.doc().unwrap().model.last().unwrap().handle;
+    h.state_mut().session.set_selection(vec![line]);
+    h.state_mut().session.start("vertexedit").unwrap();
+    if non {
+        h.state_mut().session.cmdline("NON").unwrap();
+    }
+    let pos = screen(&h, Vec2::new(60., 20.));
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    let session = &mut h.state_mut().session;
+    session.input(Input::Enter).unwrap();
+    session.input(Input::Point(Vec2::ZERO)).unwrap();
+    session.input(Input::Point(Vec2::new(5., 0.))).unwrap();
+    let EntityKind::Line(edited) = &session.doc().unwrap().entity(line).unwrap().kind else { panic!() };
+    assert_eq!((edited.a.x, edited.b.x), (20., 65.));
+}
+
+#[test]
+fn explicit_vertex_toggle_picks_the_endpoint_under_the_cursor_with_midpoint_snap() {
+    let mut h = harness();
+    let session = &mut h.state_mut().session;
+    session.execute("line", &json!({"points":[[20,20],[22,20]]})).unwrap();
+    let line = session.doc().unwrap().model.last().unwrap().handle;
+    session.settings.osmode = 2;
+    session.set_selection(vec![line]);
+    session.start("vertexedit").unwrap();
+    session.input(Input::Keyword("Toggle".into())).unwrap();
+    quick_moving_click(&mut h, Vec2::new(22., 20.));
+    let session = &mut h.state_mut().session;
+    session.input(Input::Enter).unwrap();
+    session.input(Input::Point(Vec2::ZERO)).unwrap();
+    session.input(Input::Point(Vec2::new(5., 0.))).unwrap();
+    let EntityKind::Line(l) = &session.doc().unwrap().entity(line).unwrap().kind else { panic!() };
+    assert_eq!((l.a.x, l.b.x), (20., 27.));
+}

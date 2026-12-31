@@ -114,6 +114,120 @@ fn lines_on_the_source_line_make_it_one_line_with_its_handle() {
     }
 }
 
+/// A line between two points in space.
+fn line3(s: &mut Session, a: [f64; 3], b: [f64; 3]) -> Handle {
+    let h = line(s, [a[0], a[1]], [b[0], b[1]]);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::Line(l) = &mut e.kind {
+                (l.a.z, l.b.z) = (a[2], b[2]);
+            }
+        })
+        .unwrap();
+    h
+}
+
+#[test]
+fn sloped_lines_on_the_source_line_make_one_sloped_line() {
+    // The source climbs 4 over 3 in plan. The first case is #4483's, whose result is AutoCAD
+    // 2025's; the others go over the same line: turned round, past a gap, and behind the start.
+    let src = ([0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+    for (other, want) in [
+        (([3.0, 0.0, 4.0], [6.0, 0.0, 8.0]), ([0.0, 0.0, 0.0], [6.0, 0.0, 8.0])),
+        (([6.0, 0.0, 8.0], [3.0, 0.0, 4.0]), ([0.0, 0.0, 0.0], [6.0, 0.0, 8.0])),
+        (([6.0, 0.0, 8.0], [9.0, 0.0, 12.0]), ([0.0, 0.0, 0.0], [9.0, 0.0, 12.0])),
+        (([-3.0, 0.0, -4.0], [0.0, 0.0, 0.0]), ([-3.0, 0.0, -4.0], [3.0, 0.0, 4.0])),
+    ] {
+        let mut s = Session::new();
+        let a = line3(&mut s, src.0, src.1);
+        let b = line3(&mut s, other.0, other.1);
+        assert_eq!(join(&mut s, &[a, b]), a, "{other:?}");
+        let objs = objects(&s);
+        let [(_, EntityKind::Line(l))] = &objs[..] else { panic!("{other:?}: not one line: {objs:?}") };
+        let got = [l.a.x, l.a.y, l.a.z, l.b.x, l.b.y, l.b.z];
+        assert!(got.iter().zip(want.0.iter().chain(&want.1)).all(|(g, w)| near(*g, *w)), "{other:?}: {got:?}, not {want:?}");
+    }
+    // In line with the source only in plan: one at another slope, one beside it in height, and a
+    // level source with a line that climbs.
+    for (src, other) in [
+        (src, ([6.0, 0.0, 8.0], [9.0, 0.0, 8.0])),
+        (src, ([6.0, 0.0, 9.0], [9.0, 0.0, 13.0])),
+        (([0.0, 0.0, 0.0], [3.0, 0.0, 0.0]), ([6.0, 0.0, 0.0], [9.0, 0.0, 4.0])),
+    ] {
+        let mut s = Session::new();
+        let a = line3(&mut s, src.0, src.1);
+        let b = line3(&mut s, other.0, other.1);
+        let before = objects(&s);
+        assert!(s.execute("join", &json!({ "handles": [a.hex(), b.hex()] })).is_err(), "{other:?}");
+        assert_eq!(objects(&s), before, "{other:?}");
+    }
+}
+
+#[test]
+fn an_unrelated_line_does_not_flatten_a_sloped_join() {
+    let mut s = Session::new();
+    let a = line3(&mut s, [0.0, 100.0, 0.0], [3.0, 100.0, 4.0]);
+    let b = line3(&mut s, [3.0, 100.0, 4.0], [6.0, 100.0, 8.0]);
+    let c = line(&mut s, [50.0, 150.0], [60.0, 150.0]);
+    let before = objects(&s);
+
+    let mark = s.log_mark();
+    let joined = join(&mut s, &[a, b, c]);
+    let after = objects(&s);
+    assert_eq!(after.len(), 2, "the joined line and the unrelated line should remain: {after:?}");
+    assert_eq!(after.iter().find(|(h, _)| *h == c), before.iter().find(|(h, _)| *h == c));
+    let (_, EntityKind::Line(l)) = after.iter().find(|(h, _)| *h == joined).unwrap() else {
+        panic!("JOIN must keep a sloped LINE, not flatten it into a polyline: {after:?}");
+    };
+    assert_eq!(joined, a, "the joined line should keep the source handle");
+    assert!(s.log_since(mark).iter().any(|m| m == "JOIN: 1 joined to source; 1 left unchanged."));
+    let got = [l.a.x, l.a.y, l.a.z, l.b.x, l.b.y, l.b.z];
+    let want = [0.0, 100.0, 0.0, 6.0, 100.0, 8.0];
+    assert!(got.iter().zip(want).all(|(g, w)| near(*g, w)), "{got:?}, not {want:?}");
+
+    s.undo().unwrap();
+    assert_eq!(objects(&s), before);
+}
+
+/// #4780: an arc or a polyline picked with the lines, also one that meets them, is left
+/// alone as an unrelated line is.
+#[test]
+fn an_arc_or_a_polyline_does_not_flatten_a_sloped_join() {
+    let far: fn(&mut Session) -> Handle = |s| arc(s, [50.0, 150.0], 5.0, 0.0, 90.0);
+    let meets: fn(&mut Session) -> Handle = |s| arc(s, [-5.0, 100.0], 5.0, 0.0, 90.0);
+    let open: fn(&mut Session) -> Handle = |s| pline(s, &[(6.0, 100.0, 0.0, 0.0, 0.0), (20.0, 100.0, 0.0, 0.0, 0.0)]);
+    for (name, other) in [("far", far), ("meets the start", meets), ("polyline", open)] {
+        let mut s = Session::new();
+        let a = line3(&mut s, [0.0, 100.0, 0.0], [3.0, 100.0, 4.0]);
+        let o = other(&mut s);
+        let b = line3(&mut s, [3.0, 100.0, 4.0], [6.0, 100.0, 8.0]);
+        let kept = s.doc().unwrap().entity(o).unwrap().kind.clone();
+        let mark = s.log_mark();
+        assert_eq!(join(&mut s, &[a, o, b]), a, "{name}");
+        assert!(s.log_since(mark).iter().any(|m| m == "JOIN: 1 joined to source; 1 left unchanged."), "{name}");
+        let after = objects(&s);
+        assert_eq!(after.len(), 2, "{name}: {after:?}");
+        let d = s.doc().unwrap();
+        assert_eq!(d.entity(o).unwrap().kind, kept, "{name}");
+        let EntityKind::Line(l) = &d.entity(a).unwrap().kind else { panic!("{name}: flattened: {after:?}") };
+        assert!(near(l.a.z, 0.0) && near(l.b.x, 6.0) && near(l.b.z, 8.0), "{name}: {l:?}");
+    }
+}
+
+#[test]
+fn a_level_line_source_with_an_unrelated_line_still_uses_the_polyline_fallback() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 100.0], [3.0, 100.0]);
+    let b = line(&mut s, [3.0, 100.0], [6.0, 100.0]);
+    let c = line(&mut s, [50.0, 150.0], [60.0, 150.0]);
+    let joined = join(&mut s, &[a, b, c]);
+    let after = objects(&s);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(after.iter().any(|(h, kind)| *h == c && matches!(kind, EntityKind::Line(_))));
+    assert!(after.iter().any(|(h, kind)| *h == joined && matches!(kind, EntityKind::LwPolyline(p) if p.vertices.len() == 3)));
+}
+
 #[test]
 fn arcs_on_the_source_circle_join_counterclockwise_from_its_start() {
     // (source, others, AutoCAD's end angle) in degrees, radius 5 round (0, 0): a gap, others
@@ -491,6 +605,155 @@ fn join_asks_about_a_circle_only_when_it_would_make_one() {
 }
 
 #[test]
+fn join_uses_only_the_current_space_of_a_drawing_wide_set() {
+    for current in ["Model", "Layout1"] {
+        let mut s = Session::new();
+        let mut pairs = Vec::new();
+        for tab in ["Model", "Layout1"] {
+            s.execute("layout.set", &json!({"name":tab})).unwrap();
+            pairs.push([line(&mut s, [0.0, 0.0], [2.0, 0.0]), line(&mut s, [2.0, 0.0], [4.0, 0.0])]);
+        }
+        s.execute("layout.set", &json!({"name":current})).unwrap();
+        let before = s.doc().unwrap().clone();
+        let [local, other] = if current == "Model" { [pairs[0], pairs[1]] } else { [pairs[1], pairs[0]] };
+        let handles: Vec<_> = pairs.iter().flatten().map(|h| h.hex()).collect();
+        assert!(s.execute("join", &json!({"handles":handles})).is_err());
+        s.cmdline(r#"(command "JOIN" (ssget "_X") "")"#).unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert_ne!(s.doc().unwrap().entity(local[0]), before.entity(local[0]), "{current}: {:?}", s.log);
+        assert!(s.doc().unwrap().entity(local[1]).is_none());
+        for h in other {
+            assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+        }
+        s.execute("undo", &json!({})).unwrap();
+        for h in pairs.iter().flatten() {
+            assert_eq!(s.doc().unwrap().entity(*h), before.entity(*h));
+        }
+        // Without explicit handles the JSON command also uses the selection.
+        s.set_selection(pairs.into_iter().flatten().collect());
+        s.execute("join", &json!({})).unwrap();
+        assert!(s.doc().unwrap().entity(local[1]).is_none());
+        for h in other {
+            assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+        }
+    }
+}
+
+#[test]
+fn join_filters_the_selection_before_asking_about_a_circle() {
+    let mut s = Session::new();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    let b = arc(&mut s, [0.0, 0.0], 5.0, 180.0, 0.0);
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let foreign = line(&mut s, [5.0, 0.0], [7.0, 0.0]);
+    s.execute("layout.set", &json!({"name":"Model"})).unwrap();
+    let before = s.doc().unwrap().clone();
+    s.set_selection(vec![foreign, a, b]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.prompt_text().contains("Convert to circle"), "{:?}", s.log);
+    s.cmdline("Y").unwrap();
+    assert!(matches!(objects(&s).as_slice(), [(_, EntityKind::Circle(_))]));
+    assert_eq!(s.doc().unwrap().entity(foreign), before.entity(foreign));
+}
+
+#[test]
+fn join_refuses_a_saved_set_entirely_on_another_sheet() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [2.0, 0.0]);
+    let b = line(&mut s, [2.0, 0.0], [4.0, 0.0]);
+    let before = objects(&s);
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    s.set_selection(vec![a, b]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(objects(&s), before);
+    assert!(s.selection().is_empty(), "the next command would get the other sheet's lines");
+}
+
+/// A refused JOIN leaves only the objects of the current space selected, and a set with one arc
+/// here neither offers cLose nor closes it.
+#[test]
+fn join_of_a_mixed_set_with_one_arc_here_drops_the_other_sheets_objects() {
+    let mut s = Session::new();
+    let foreign = line(&mut s, [5.0, 0.0], [7.0, 0.0]);
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    let before = s.doc().unwrap().clone();
+    s.set_selection(vec![foreign, a]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(s.selection(), [a]);
+    for h in [foreign, a] {
+        assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+    }
+    // In JSON, `close` asks for just that.
+    s.set_selection(vec![foreign, a]);
+    s.execute("join", &json!({"close":true})).unwrap();
+    assert!(matches!(s.doc().unwrap().entity(a).unwrap().kind, EntityKind::Circle(_)));
+}
+
+/// Refused JSON `join {}` on a mixed selection set must drop the other sheet's objects from the
+/// selection (so a following `erase {}` cannot touch them) and report the minimum-count message
+/// even when the single remaining object is a multi-segment polyline.
+#[test]
+fn refused_json_join_of_mixed_selection_drops_foreign_objects_before_erase() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let foreign = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    s.set_selection(vec![foreign, a]);
+    let err = s.execute("join", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("Select at least two objects to join."), "{err}");
+    assert_eq!(s.selection(), [a]);
+    s.execute("erase", &json!({})).unwrap();
+    assert!(s.doc().unwrap().entity(a).is_none());
+    assert!(s.doc().unwrap().entity(foreign).is_some(), "foreign layout line must not be erased");
+
+    // A lone multi-segment polyline left by filtering must also report the minimum-count message.
+    let pline = Handle::parse_hex(s.execute("pline", &json!({"points": [[0, 0], [5, 0], [5, 5]]})).unwrap()["handle"].as_str().unwrap()).unwrap();
+    s.set_selection(vec![foreign, pline]);
+    let err = s.execute("join", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("Select at least two objects to join."), "{err}");
+    assert_eq!(s.selection(), [pline]);
+    s.execute("erase", &json!({})).unwrap();
+    assert!(s.doc().unwrap().entity(pline).is_none());
+    assert!(s.doc().unwrap().entity(foreign).is_some(), "foreign layout line must stay intact");
+}
+
+/// A selection set can include a line on another sheet. Even across a gap, JOIN would
+/// extend the sloped source and erase that line when an unrelated arc was picked too.
+#[test]
+fn join_leaves_lines_in_different_spaces_alone() {
+    let mut s = Session::new();
+    let a = line3(&mut s, [0.0, 0.0, 0.0], [3.0, 0.0, 4.0]);
+    let extra = arc(&mut s, [50.0, 100.0], 5.0, 0.0, 90.0);
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let b = line3(&mut s, [12.0, 0.0, 16.0], [9.0, 0.0, 12.0]);
+    let before = s.doc().unwrap().clone();
+    for picks in [[a, extra, b], [b, a, extra]] {
+        let result = s.execute("join", &json!({"handles": picks.map(|h| h.hex())}));
+        for h in picks {
+            assert_eq!(s.doc().unwrap().entity(h), before.entity(h));
+        }
+        assert!(result.is_err());
+    }
+}
+
+#[test]
+fn join_does_not_offer_a_circle_across_layouts() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let a = arc(&mut s, [0.0, 0.0], 5.0, 0.0, 180.0);
+    s.execute("layout.set", &json!({"name": "Layout2"})).unwrap();
+    let b = arc(&mut s, [0.0, 0.0], 5.0, 180.0, 0.0);
+    s.set_selection(vec![a, b]);
+    s.script("JOIN\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().entity(a).is_some() && s.doc().unwrap().entity(b).is_some());
+}
+
+#[test]
 fn what_join_makes_stays_in_the_source_space() {
     // Arcs and lines in a layout joined while model space is current: the circle and the new
     // polyline go in the layout.
@@ -564,6 +827,13 @@ fn lines_and_arcs_less_than_a_millionth_off_join_and_further_off_do_not() {
     join(&mut s, &[a, b]);
     let objs = objects(&s);
     assert!(objs.len() == 1 && matches!(&objs[0].1, EntityKind::Line(l) if l.b.x == 20.0 && l.b.z == 0.0), "{objs:?}");
+    // So does one less than a millionth off both in plan and in height, though further off in space.
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    let b = line(&mut s, [12.0, 8e-7], [20.0, 8e-7]);
+    raise(&mut s, b, 8e-7);
+    assert_eq!(join(&mut s, &[a, b]), a);
+    assert!(matches!(&objects(&s)[..], [(_, EntityKind::Line(l))] if l.b.x == 20.0 && l.b.z == 0.0), "{:?}", objects(&s));
     // A line in line with the source but at another height is not on its line.
     let mut s = Session::new();
     let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);

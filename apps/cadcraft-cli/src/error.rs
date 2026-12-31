@@ -30,6 +30,9 @@ pub(crate) enum CliError {
     /// An `--automation-*-root` that cannot be opened (missing, a file, a link that escapes).
     #[error("{0}")]
     AutomationRoots(String),
+    /// A usage error found after clap parsing, such as a malformed `--commands` file: exit 2.
+    #[error("{0}")]
+    Usage(String),
 }
 
 pub(crate) type Result<T = (), E = CliError> = std::result::Result<T, E>;

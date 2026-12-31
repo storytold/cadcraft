@@ -706,6 +706,95 @@ fn measure_counts_coincident_vertices_and_runs_ellipses_by_parameter() {
     }
 }
 
+/// Where the POINT and INSERT objects of the drawing are.
+fn markers(s: &Session) -> Vec<Vec3> {
+    s.doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Point(p) => Some(p.p),
+            EntityKind::Insert(i) => Some(i.insert),
+            _ => None,
+        })
+        .collect()
+}
+
+fn at_points(got: &[Vec3], want: &[[f64; 3]]) -> bool {
+    got.len() == want.len() && got.iter().zip(want).all(|(p, w)| (*p - Vec3::new(w[0], w[1], w[2])).len() < 1e-9)
+}
+
+/// On a sloping line, 12 long seen from above and 15 along it, lengths are those along it, and the
+/// markers are on the line. A block marker leaves out the block's variable attributes.
+#[test]
+fn divide_and_measure_along_a_slope() {
+    let slope = [[4.0, 0.0, 5.0], [8.0, 0.0, 8.0]];
+    let back = [slope[1], slope[0]];
+    let cases = [
+        ("divide", json!({"segments": 3}), slope),
+        ("measure", json!({"length": 5}), slope),
+        ("measure", json!({"length": 5, "from": [11.5, 0]}), back),
+        ("divide", json!({"segments": 3, "block": "TICK"}), slope),
+        ("measure", json!({"length": 5, "block": "TICK"}), slope),
+    ];
+    for (cmd, mut params, want) in cases {
+        let mut s = Session::new();
+        let tag = s.execute("attdef", &json!({"at": [0, 0], "tag": "NO", "default": "1", "height": 1})).unwrap();
+        s.execute("block", &json!({"name": "TICK", "base": [0, 0], "handles": [h(&tag)], "keep": "delete"})).unwrap();
+        let l = s.execute("line", &json!({"points": [[0, 0, 2], [12, 0, 11]]})).unwrap()["handles"][0].clone();
+        params["handle"] = l;
+        s.execute(cmd, &params).unwrap();
+        assert!(at_points(&markers(&s), &want), "{cmd} {params}: {:?}", markers(&s));
+        for e in s.doc().unwrap().model.iter() {
+            if let EntityKind::Insert(i) = &e.kind {
+                assert!(i.attribs.is_empty(), "{i:?}");
+            }
+        }
+    }
+}
+
+/// A 3D polyline with an upright side, which has no length seen from above, open (4 + 5 long) and
+/// closed (a side of 8.54 more).
+#[test]
+fn measure_a_3d_polyline_along_its_real_length() {
+    let want = [[0.0, 0.0, 3.0], [1.2, 0.0, 5.6], [3.0, 0.0, 8.0]];
+    for (closed, count) in [(false, 2), (true, 5)] {
+        let mut s = Session::new();
+        let p = h(&s.execute("3dpoly", &json!({"points": [[0, 0, 0], [0, 0, 4], [3, 0, 8]], "closed": closed})).unwrap());
+        s.execute("measure", &json!({"handle": p, "length": 3})).unwrap();
+        let got = markers(&s);
+        let known = count.min(want.len());
+        assert!(got.len() == count && at_points(&got[..known], &want[..known]), "{closed}: {got:?}");
+    }
+}
+
+/// Markers on a flat curve are in its plane, also for a polyline facing down, whose elevation runs
+/// the other way.
+#[test]
+fn divide_a_flat_curve_in_its_plane() {
+    let curves = [
+        ("circle", json!({"center": [0, 0], "radius": 5}), 1.0),
+        ("arc", json!({"center": [0, 0], "radius": 5, "start": 0, "end": 90}), 1.0),
+        ("ellipse", json!({"center": [0, 0], "major": [5, 0], "ratio": 0.5}), 1.0),
+        ("pline", json!({"vertices": [[0, 0], [5, 0], [5, 5]]}), 1.0),
+        ("pline", json!({"vertices": [[0, 0], [5, 0], [5, 5]]}), -1.0),
+    ];
+    for (cmd, params, up) in curves {
+        let mut s = Session::new();
+        let c = h(&s.execute(cmd, &params).unwrap());
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(cadcraft_doc::Handle::parse_hex(&c).unwrap(), |e| {
+                e.common.extrusion.z = up;
+                e.kind.place_heights(0.0, 1.0, 7.0);
+            })
+            .unwrap();
+        s.execute("divide", &json!({"handle": c, "segments": 3})).unwrap();
+        let got = markers(&s);
+        assert!(!got.is_empty() && got.iter().all(|p| (p.z - 7.0 * up).abs() < 1e-9), "{cmd} {up}: {got:?}");
+    }
+}
+
 #[test]
 fn divide_and_measure_command_line() {
     let mut s = Session::new();
@@ -1079,6 +1168,26 @@ fn wipeout_json_and_command_line() {
     assert_eq!(kinds(&s), vec!["Wipeout"; 4]);
     s.cmdline("wipeout f on").unwrap();
     assert_eq!(s.doc().unwrap().header.i64("WIPEOUTFRAME", 0), 1);
+}
+
+#[test]
+fn wipeout_can_use_a_locked_polyline_only_if_it_keeps_it() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({"name": "KEEP"})).unwrap();
+    s.execute("layer.current", &json!({"name": "KEEP"})).unwrap();
+    let source = h(&s.execute("rectang", &json!({"p1": [0, 0], "p2": [10, 10]})).unwrap());
+    s.execute("layer.current", &json!({"name": "0"})).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": true})).unwrap();
+
+    assert!(s.execute("wipeout", &json!({"handle": source, "erase": true})).is_err());
+    assert_eq!(kinds(&s), ["Polyline"]);
+
+    s.cmdline("wipeout p 5,0 y").unwrap();
+    assert_eq!(kinds(&s), ["Polyline"]);
+    // The erase question stays open so the same pick can still supply the outline.
+    s.cmdline("n").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(kinds(&s), ["Polyline", "Wipeout"]);
 }
 
 // ---------------- XLINE ----------------
@@ -1711,6 +1820,86 @@ fn centermark_and_centerline() {
     s.cmdline("centerline 5,10 5,12").unwrap();
     assert!(s.running.is_none());
     assert!(matches!(last(&s), EntityKind::Line(l) if (l.a.y - 11.0).abs() < 1e-9));
+}
+
+#[test]
+fn centerline_accepts_straight_two_vertex_polylines_by_handle() {
+    let mut s = Session::new();
+    let h1 = h(&s.execute("pline", &json!({"points": [[0, 0], [10, 0]]})).unwrap());
+    let h2 = h(&s.execute("pline", &json!({"points": [[10, 4], [0, 4]]})).unwrap());
+    s.execute("centerline", &json!({"h1": h1, "h2": h2})).unwrap();
+    let e = s.doc().unwrap().model.last().unwrap();
+    assert_eq!(e.common.linetype, "CENTER");
+    assert!(matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 2.0).abs() < 1e-9 && (l.b.y - 2.0).abs() < 1e-9 && l.a.x < 0.0 && l.b.x > 10.0));
+}
+
+#[test]
+fn centerline_uses_the_picked_edges_instead_of_the_first_polyline_edges() {
+    let mut s = Session::new();
+    let h1 = h(&s.execute("pline", &json!({"points": [[-10, -8], [0, 0], [10, 0], [11, -8]]})).unwrap());
+    let h2 = h(&s.execute("pline", &json!({"points": [[0, 4], [0, 9], [10, 9], [10, 4]], "closed": true})).unwrap());
+    assert!(s.execute("centerline", &json!({"h1": h1, "h2": h2})).is_err(), "multi-edge sources need picks");
+    assert!(s.execute("centerline", &json!({"h1": h1, "p1": "invalid", "h2": h2, "p2": [5, 4]})).is_err());
+    s.execute("centerline", &json!({"h1": h1, "p1": [5, 0], "h2": h2, "p2": [5, 4]})).unwrap();
+    let expected = last(&s);
+    assert!(matches!(&expected, EntityKind::Line(l) if (l.a.y - 2.0).abs() < 1e-9 && (l.b.y - 2.0).abs() < 1e-9 && l.a.x < 0.0 && l.b.x > 10.0));
+
+    s.execute("undo", &json!({})).unwrap();
+    s.cmdline("centerline 5,0 5,4").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(last(&s), expected);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(kinds(&s), vec!["Polyline", "Polyline"]);
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(last(&s), expected);
+}
+
+#[test]
+fn centerline_rejects_a_picked_bulge_without_changing_the_selected_straight_edge() {
+    let mut s = Session::new();
+    let mixed = h(&s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": 1}, [10, 0], [20, 0]]})).unwrap());
+    let line = s.execute("line", &json!({"points": [[10, 4], [20, 4]]})).unwrap()["handles"][0].as_str().unwrap().to_string();
+    assert!(s.execute("centerline", &json!({"h1": mixed, "p1": [5, -5], "h2": line})).is_err());
+
+    s.start("centerline").unwrap();
+    s.input(Input::Point(Vec2::new(5.0, -5.0))).unwrap();
+    assert!(s.log.last().is_some_and(|message| message.starts_with("Select a line")), "the curved segment was picked and rejected");
+    assert!(s.prompt_text().contains("first"));
+    s.input(Input::Point(Vec2::new(15.0, 0.0))).unwrap();
+    assert!(s.prompt_text().contains("second"));
+    s.input(Input::Point(Vec2::new(5.0, -5.0))).unwrap();
+    assert!(s.log.last().is_some_and(|message| message.starts_with("Select a line")));
+    assert!(s.prompt_text().contains("second"));
+    assert_eq!(s.doc().unwrap().model.len(), 2, "the rejected picks make no geometry");
+    s.input(Input::Point(Vec2::new(15.0, 4.0))).unwrap();
+    assert!(s.running.is_none());
+    assert!(matches!(last(&s), EntityKind::Line(l) if (l.a.y - 2.0).abs() < 1e-9 && (l.b.y - 2.0).abs() < 1e-9 && l.a.x > 9.0 && l.b.x > 20.0));
+}
+
+#[test]
+fn centerline_rejects_a_shallow_two_vertex_arc_by_handle() {
+    let length = 1e10;
+    for bulge in [1e-10, -1e-10] {
+        let mut s = Session::new();
+        let arc = h(&s.execute("pline", &json!({"vertices": [{"p": [0, 0], "bulge": bulge}, [length, 0]]})).unwrap());
+        let straight = h(&s.execute("pline", &json!({"points": [[0, 4], [length, 4]]})).unwrap());
+        assert!(s.execute("centerline", &json!({"h1": straight, "h2": arc})).is_err(), "a half-unit sagitta is curved");
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+}
+
+#[test]
+fn centerline_checks_the_bulge_of_the_picked_edge_only() {
+    let mut s = Session::new();
+    let length = 1e10;
+    let outline =
+        h(&s.execute("pline", &json!({"vertices": [[0, 0], [0, 4], [length, 4], {"p": [length, 0], "bulge": 1e-10}], "closed": true})).unwrap());
+    let straight = h(&s.execute("pline", &json!({"points": [[0, 8], [length, 8]]})).unwrap());
+    let mid = length / 2.0;
+    assert!(s.execute("centerline", &json!({"h1": outline, "p1": [mid, 0.5], "h2": straight})).is_err(), "the shallow closing arc is curved");
+    assert_eq!(s.doc().unwrap().model.len(), 2);
+    s.execute("centerline", &json!({"h1": outline, "p1": [mid, 4], "h2": straight})).unwrap();
+    assert!(matches!(last(&s), EntityKind::Line(l) if (l.a.y - 6.0).abs() < 1e-9 && (l.b.y - 6.0).abs() < 1e-9));
 }
 
 #[test]

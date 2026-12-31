@@ -32,6 +32,7 @@ const SESSION_VARS: &[&str] = &[
     "SNAPTYPE",
     "AUTOSNAP",
     "QNEWTEMPLATE",
+    "DIMLAYER",
     "GRIDMODE",
     "SNAPMODE",
     "SNAPSTYL",
@@ -52,6 +53,8 @@ const SESSION_VARS: &[&str] = &[
     "SELECTIONCYCLING",
     "SELECTSIMILARMODE",
     "OBJECTISOLATIONMODE",
+    // Computed from the three frame variables, so the header never holds it.
+    "FRAME",
     "QPMODE",
     "HIGHLIGHT",
     "SELECTIONEFFECT",
@@ -73,13 +76,18 @@ const SESSION_VARS: &[&str] = &[
     "FILEDIA",
     "PICKADD",
     "COPYMODE",
+    "PROXYOBJECTSIMPORT",
     "PICKDRAG",
+    "MBUTTONPAN",
+    "PICKDESELECT",
     "PICKSTYLE",
     "GROUPDISPLAYMODE",
     "GRIPSIZE",
     "CURSORSIZE",
     "MAXARRAY",
     "ZOOMFACTOR",
+    "ZOOMWHEEL",
+    "ZOOMONOPEN",
     "MEASUREINIT",
     "LASTPOINT",
     "AREA",
@@ -94,6 +102,20 @@ const SESSION_VARS: &[&str] = &[
     "TEXTEVAL",
     "POPUPS",
 ];
+
+/// The variables FRAME reads and sets together: clipped references, raster images and wipeouts.
+pub(crate) const FRAME_VARS: [&str; 3] = ["XCLIPFRAME", "IMAGEFRAME", "WIPEOUTFRAME"];
+
+/// What FRAME shows when the variables of [`FRAME_VARS`] differ.
+pub(crate) const FRAME_MIXED: i64 = 3;
+
+/// FRAME: the value the variables of [`FRAME_VARS`] share (0 hidden, 1 shown and plotted, 2 shown
+/// but not plotted), else [`FRAME_MIXED`].
+fn frame(s: &Session) -> Option<i64> {
+    let [clip, image, wipeout] = FRAME_VARS.map(|n| table::get(s, n).and_then(|v| v.as_i64()));
+    let shared = clip.filter(|v| (0..=2).contains(v) && image == clip && wipeout == clip);
+    s.doc().ok().map(|_| shared.unwrap_or(FRAME_MIXED))
+}
 
 /// The DIMASSOC mode DIMASO turned off, kept in the drawing's header so undo restores it.
 /// `CADCRAFT_` names are not listed by SYSVARS and no file writes this one.
@@ -112,15 +134,15 @@ const DOLLAR_VARS: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS"];
 /// typed at the command line arrives as text and goes through [`typed_value`] first.
 const NUMBER_ONLY: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE"];
 
-/// The value of `text` typed at a SETVAR prompt for `name`: typed digits are a number for the
-/// [`NUMBER_ONLY`] variables. Anything else stays text.
+/// Convert a typed SETVAR reply to an integer for [`NUMBER_ONLY`] and integer-mode variables
+/// such as IMAGEFRAME. Other replies keep their original text.
 pub(crate) fn typed_value(name: &str, text: String) -> Value {
-    if NUMBER_ONLY.contains(&bare_name(name).as_str())
-        && let Ok(number) = text.trim().parse::<i64>()
-    {
-        return json!(number);
+    let n = bare_name(name);
+    let number = if NUMBER_ONLY.contains(&n.as_str()) { text.trim().parse().ok() } else { table::typed_int(&n, &text) };
+    match number {
+        Some(number) => json!(number),
+        None => Value::String(text),
     }
-    Value::String(text)
 }
 
 /// `name` trimmed and upper case, without the `$` those names take. Every other name keeps the
@@ -183,6 +205,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "SELECTSIMILARMODE" => json!(st.selectsimilarmode),
         // Isolation is temporary: hidden objects show again when the drawing is reopened.
         "OBJECTISOLATIONMODE" => json!(0),
+        "FRAME" => json!(frame(s)?),
         "QPMODE" => json!(i32::from(st.qpmode)),
         "HIGHLIGHT" => json!(i32::from(st.highlight)),
         "SELECTIONEFFECT" => json!(st.selectioneffect),
@@ -204,13 +227,18 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "FILEDIA" => json!(i32::from(st.filedia)),
         "PICKADD" => json!(i32::from(st.pickadd)),
         "COPYMODE" => json!(i32::from(st.copymode)),
+        "PROXYOBJECTSIMPORT" => json!(i32::from(st.proxy_objects_import)),
         "PICKDRAG" => json!(i32::from(st.pickdrag) * 2),
+        "MBUTTONPAN" => json!(i32::from(st.mbuttonpan)),
+        "PICKDESELECT" => json!(i32::from(st.pickdeselect)),
         "PICKSTYLE" => json!(st.pickstyle),
         "GROUPDISPLAYMODE" => json!(st.groupdisplaymode),
         "GRIPSIZE" => json!(st.gripsize),
         "CURSORSIZE" => json!(st.cursorsize),
         "MAXARRAY" => json!(st.maxarray),
         "ZOOMFACTOR" => json!(st.zoomfactor),
+        "ZOOMWHEEL" => json!(i32::from(st.zoomwheel)),
+        "ZOOMONOPEN" => json!(i32::from(st.zoom_on_open)),
         "MEASUREINIT" => json!(i32::from(st.measureinit)),
         "LASTPOINT" => {
             let p = s.last_point3();
@@ -260,6 +288,8 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "BLOCKEDITOR" => json!(i32::from(s.state().is_ok_and(|d| d.block_edit.is_some()))),
         // The template NEW/QNEW start from (a profile setting, like FONTALT; "" = none).
         "QNEWTEMPLATE" => json!(s.settings.qnewtemplate),
+        // The layer new dimensions go on (a profile setting; "" = the current layer).
+        "DIMLAYER" => json!(s.settings.dimlayer),
         "CTAB" => json!(s.state().map(|d| d.space.tab_name().to_string()).unwrap_or_default()),
         // UNDO state of the drawing: Control/Auto/group bits and the number of marks.
         "UNDOCTL" => json!(s.state().ok()?.undo_ctl.bits()),
@@ -332,6 +362,15 @@ fn dimassoc(s: &Session) -> Option<i64> {
 fn as_bool(v: &Value) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|i| i != 0)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()).map(|i| i != 0))
 }
+/// A DIMLAYER value as the setting keeps it: exactly "" or "." is the current layer, anything else
+/// must be a valid layer name and is kept as typed, as LAYER keeps the names it makes.
+pub(crate) fn dim_layer_name(text: &str) -> Option<String> {
+    if text.is_empty() || text == "." {
+        return Some(String::new());
+    }
+    crate::cmd::valid_layer_name(text).then(|| text.to_string())
+}
+
 /// QPMODE is -1/0 (off), 1 or 2 (on) in AutoCAD; booleans work too.
 fn as_i(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_bool().map(i64::from)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
@@ -401,6 +440,16 @@ pub fn format_angle_list(angles: &[f64]) -> String {
     angles.iter().map(|a| format!("{}", (a.to_degrees() * 1e6).round() / 1e6)).collect::<Vec<_>>().join(";")
 }
 
+/// What to tell the user about the value `name` was just given, when it is kept but can't take effect.
+pub(crate) fn warning(name: &str) -> Option<String> {
+    // As with style.fonts, automation under roots must not query installed fonts.
+    if bare_name(name) != "FONTALT" || crate::file_access::current().is_some() {
+        return None;
+    }
+    let missing = cadcraft_fonts::ttf::missing_font_alt();
+    (!missing.is_empty()).then(|| format!("Font {} was not found in the font folders, so FONTALT can't use it.", missing.join(", ")))
+}
+
 /// Set a system variable, refusing values out of its range and folders the automation roots can't hold.
 pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
     let n = bare_name(name);
@@ -441,6 +490,15 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             st.polaraddang = parse_angle_list(&text).ok_or_else(bad)?;
         }
         "POLARDIST" => st.polardist = as_f64(v).filter(|d| *d >= 0.0 && *d < 1e12).ok_or_else(bad)?,
+        // FRAME_MIXED only reports that the three differ: given as a value, it changes nothing.
+        "FRAME" => match table::int_value(v).filter(|i| !v.is_boolean() && (0..=FRAME_MIXED).contains(i)).ok_or_else(bad)? {
+            FRAME_MIXED => {}
+            mode => {
+                for n in FRAME_VARS {
+                    set(s, n, &json!(mode))?;
+                }
+            }
+        },
         "SNAPTYPE" => st.polarsnap = as_i(v).filter(|b| (0..=1).contains(b)).ok_or_else(bad)? == 1,
         "AUTOSNAP" => {
             let bits = as_i(v).filter(|b| (0..=63).contains(b)).ok_or_else(bad)?;
@@ -448,6 +506,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             st.otrack = bits & 16 != 0;
         }
         "QNEWTEMPLATE" => st.qnewtemplate = crate::cmd::file::clean_template(v.as_str().ok_or_else(bad)?),
+        "DIMLAYER" => st.dimlayer = dim_layer_name(v.as_str().ok_or_else(bad)?).ok_or_else(bad)?,
         "POLARANG" => st.polarang = as_f64(v).filter(|a| *a > 0.0).ok_or_else(bad)?.to_radians(),
         "GRIDMODE" => st.gridmode = as_bool(v).ok_or_else(bad)?,
         "SNAPMODE" => st.snapmode = as_bool(v).ok_or_else(bad)?,
@@ -502,13 +561,18 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "FILEDIA" => st.filedia = small(v, 1).ok_or_else(bad)? == 1,
         "PICKADD" => st.pickadd = as_bool(v).ok_or_else(bad)?,
         "COPYMODE" => st.copymode = small(v, 1).ok_or_else(bad)? == 1,
+        "PROXYOBJECTSIMPORT" => st.proxy_objects_import = small(v, 2).ok_or_else(bad)?,
         "PICKDRAG" => st.pickdrag = as_i(v).filter(|b| matches!(b, 0 | 2)).map(|b| b == 2).ok_or_else(bad)?,
+        "MBUTTONPAN" => st.mbuttonpan = small(v, 1).ok_or_else(bad)? == 1,
+        "PICKDESELECT" => st.pickdeselect = small(v, 1).ok_or_else(bad)? == 1,
         "PICKSTYLE" => st.pickstyle = as_i(v).filter(|b| (0..=3).contains(b)).and_then(|b| u8::try_from(b).ok()).ok_or_else(bad)?,
         "GROUPDISPLAYMODE" => st.groupdisplaymode = small(v, 2).ok_or_else(bad)?,
         "GRIPSIZE" => st.gripsize = as_f64(v).ok_or_else(bad)?.clamp(1.0, 255.0),
         "CURSORSIZE" => st.cursorsize = as_f64(v).ok_or_else(bad)?.clamp(1.0, 100.0),
         "MAXARRAY" => st.maxarray = as_f64(v).ok_or_else(bad)?.clamp(100.0, 10_000_000.0) as u64,
         "ZOOMFACTOR" => st.zoomfactor = as_i(v).filter(|z| (3..=100).contains(z)).ok_or_else(bad)? as u32,
+        "ZOOMWHEEL" => st.zoomwheel = small(v, 1).ok_or_else(bad)? == 1,
+        "ZOOMONOPEN" => st.zoom_on_open = small(v, 1).ok_or_else(bad)? == 1,
         "MEASUREINIT" => st.measureinit = small(v, 1).ok_or_else(bad)? == 1,
         "FONTALT" => cadcraft_fonts::ttf::set_font_alt(v.as_str().ok_or_else(bad)?),
         "FONTFALLBACK" => cadcraft_fonts::ttf::set_fallback_fonts(v.as_str().ok_or_else(bad)?),

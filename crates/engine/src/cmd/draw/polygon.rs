@@ -116,7 +116,8 @@ impl Interactive for PolygonM {
                 if !r.is_finite() || r <= 0.0 {
                     return Err(crate::EngineError::Other("Value must be positive and nonzero.".into()));
                 }
-                let rp = polygon_typed_radius_point(c, n, r, ins);
+                // The bottom edge runs along the X axis of the current UCS.
+                let rp = c + (polygon_typed_radius_point(c, n, r, ins) - c).rotate(s.input_ucs().rotation());
                 s.add_entity(lwpoly(polygon_vertices(c, n, rp, ins), true))?;
                 return Ok(Step::Done);
             }

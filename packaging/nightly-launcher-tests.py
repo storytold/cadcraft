@@ -201,6 +201,49 @@ class Launcher(unittest.TestCase):
         self.assert_starts_the_profile(appdir / "AppRun")
         self.assert_starts_the_profile(appdir / "AppRun", {"XDG_DATA_HOME": str(self.root / "xdg with space")})
 
+    def test_the_appimage_apprun_runs_the_cli_in_the_profile(self):
+        appdir = self.root / "CADCraft.AppDir"
+        (appdir / "usr/bin").mkdir(parents=True)
+        shutil.copy(self.real, appdir / "usr/bin" / "cadcraft")
+        apprun = self.launcher("AppRun", heredoc(LINUX / "package.sh", "APPRUN", "$APPDIR/usr/bin/cadcraft"))
+        shutil.move(str(apprun), str(appdir / "AppRun"))
+        apprun = appdir / "AppRun"
+
+        def run(*args, config=None, xdg=None):
+            environment = {"PATH": "/usr/bin:/bin", "HOME": str(self.home)}
+            if xdg is not None:
+                environment["XDG_DATA_HOME"] = xdg
+            if config is not None:
+                environment["CADCRAFT_CONFIG_DIR"] = config
+            return subprocess.run([str(apprun), *args], capture_output=True, text=True, env=environment, timeout=60)
+
+        # Without the CLI in the AppDir, `cli` fails plainly rather than starting the GUI.
+        missing = run("cli", "mcp")
+        self.assertEqual(missing.returncode, 127)
+        self.assertEqual(missing.stderr.strip(), "cadcraft: this AppImage was built without cadcraft-cli")
+
+        cli = appdir / "usr/bin" / "cadcraft-cli"
+        cli.write_text(CONFIG_RECORDER, encoding="utf-8")
+        cli.chmod(0o755)
+
+        def recorded(*args, **env):
+            result = run("cli", *args, **env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = result.stdout.splitlines()
+            return lines[0], lines[1:]
+
+        base = self.home / ".local" / "share" / PROFILE
+        self.assertEqual(recorded("mcp", "--connect", "127.0.0.1:7979"),
+                         (f"config=<{base}>", ["<mcp>", "<--connect>", "<127.0.0.1:7979>"]))
+        self.assertEqual(recorded(), (f"config=<{base}>", []))
+        self.assertEqual(recorded("run", xdg=str(self.root / "xdg with space"))[0],
+                         f"config=<{self.root}/xdg with space/{PROFILE}>")
+        self.assertEqual(recorded("run", config="")[0], "config=<>")
+        self.assertEqual(recorded("run", config=str(self.root / "explicit"))[0], f"config=<{self.root}/explicit>")
+        # The GUI keeps its profile, and only the first argument selects the CLI.
+        self.assertEqual(self.recording(apprun, "drawing.dxf", "cli"),
+                         ["--launch-profile", "nightly-v1", "--profile-root", str(base), "--", "drawing.dxf", "cli"])
+
     def test_the_nightly_cli_keeps_its_settings_in_the_profile(self):
         body = heredoc(LINUX / "package.sh", "CLI_WRAPPER", "/usr/lib/cadcraft-nightly/cadcraft-cli")
         cli = self.launcher("cadcraft-nightly-cli", body.replace("/usr/lib/cadcraft-nightly/cadcraft-cli", str(self.real)))

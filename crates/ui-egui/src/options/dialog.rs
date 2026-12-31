@@ -12,13 +12,16 @@ use crate::animation::AnimationPref;
 use crate::theme::{ThemePref, Tokens};
 
 /// The tabs: (id in the dialog name, label).
-pub(super) const TABS: [(&str, &str); 7] = [
+pub(super) const TABS: [(&str, &str); 10] = [
+    ("locations", "Files"),
     ("display", "Display"),
     ("files", "Open and Save"),
     ("drafting", "Drafting"),
+    ("dimensions", "Dimensions"),
     ("selection", "Selection"),
     ("preferences", "User Preferences"),
     ("profiles", "Profiles"),
+    ("advanced", "All settings"),
     ("agents", "AI Agents"),
 ];
 
@@ -29,9 +32,21 @@ const MIN_TAB_HEIGHT: f32 = 200.0;
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool) {
     let tab = name.strip_prefix("options:").and_then(|t| TABS.iter().find(|(id, _)| *id == t)).map_or("display", |(id, _)| *id);
     let mut changes = Map::new();
+    // The All settings tab's edits run apart, so a refused value is shown in the tab.
+    let mut edits = Map::new();
+    let mut ui_edits = Map::new();
     let mut next_tab = None;
     let mut start = None;
     let mut close = false;
+    // Asked to close from outside (⌘W): the tab's own window, in front, goes first.
+    let front = match tab {
+        "selection" => Some(VISUAL_EFFECTS),
+        "preferences" => Some(RIGHT_CLICK),
+        _ => None,
+    };
+    if !*open && front.and_then(|id| ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id)))) == Some(true) {
+        *open = true;
+    }
     let center = ctx.content_rect().center();
     egui::Window::new(crate::tl!("Options"))
         .id(egui::Id::unique("cc_options"))
@@ -42,19 +57,26 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         .default_pos(center)
         .show(ctx, |ui| {
             ui.set_width(WIDTH);
-            ui.horizontal_wrapped(|ui| {
+            let bar = ui.horizontal_wrapped(|ui| {
                 for (id, label) in TABS {
                     if ui.selectable_label(tab == id, crate::i18n::t(label)).clicked() {
                         next_tab = Some(id);
                     }
                 }
             });
+            let current = TABS.iter().position(|(id, _)| *id == tab).unwrap_or(0);
+            if let Some(to) = crate::tab_wheel::turned_to(ui, bar.response.rect, current, TABS.len()) {
+                next_tab = TABS.get(to).map(|(id, _)| *id);
+            }
             ui.separator();
             ui.add_space(4.0);
             let top = ui.cursor().top();
             match tab {
                 "files" => files(app, ui, &mut changes),
                 "drafting" => drafting(app, ui, &mut changes, &mut start),
+                "dimensions" => super::dimensions::dimensions(app, ui, &mut changes),
+                "locations" => super::locations::locations(ui, &mut changes),
+                "advanced" => super::advanced::advanced(app, ui, &mut edits, &mut ui_edits),
                 "selection" => selection(app, ui, &mut changes),
                 "preferences" => preferences(app, ui, &mut changes),
                 "profiles" => profiles(app, ui, &mut changes),
@@ -82,6 +104,28 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     if !changes.is_empty() {
         let _ = app.run("options", Value::Object(changes));
     }
+    let (mut settings_ok, mut interface_ok) = (true, true);
+    if !ui_edits.is_empty() || !edits.is_empty() {
+        let error = egui::Id::unique(super::advanced::ERROR);
+        let mut failure = None;
+        if !ui_edits.is_empty() {
+            failure = app.set_ui_state(&ui_edits).err();
+            interface_ok = failure.is_none();
+        }
+        if !edits.is_empty() {
+            // A successful settings edit must not hide a refused interface edit.
+            let result = app.run("options", Value::Object(edits));
+            settings_ok = result.is_ok();
+            failure = result.err().or(failure);
+        }
+        ctx.data_mut(|d| match failure {
+            None => d.remove::<String>(error),
+            Some(e) => {
+                d.insert_temp(error, e);
+            }
+        });
+    }
+    super::advanced::finish_apply(ctx, settings_ok, interface_ok);
     if let Some(id) = start {
         app.start(id);
     }
@@ -135,11 +179,13 @@ fn agents(_: &mut CadApp, ui: &mut egui::Ui) {
 #[cfg(not(target_arch = "wasm32"))]
 const AGENTS_PAGE: &str = "agents";
 
-fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+/// A two-column grid of caption and control, spaced as every Options tab lays out its rows.
+pub(super) fn grid(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(id).num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, add);
 }
 
-fn hint(ui: &mut egui::Ui, text: &str) {
+/// A small dimmed line under a tab's rows explaining them.
+pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().color(Tokens::get().text_dim));
 }
 
@@ -255,7 +301,34 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
             changes.insert("historyLines".into(), json!(lines));
         }
         ui.end_row();
+
+        // Docked, the command line is as wide as the drawing.
+        let docked = app.options.dock_command_line;
+        let width_caption = ui.add_enabled(!docked, egui::Label::new(crate::tl!("Command line width")));
+        ui.add_enabled_ui(!docked, |ui| {
+            ui.horizontal(|ui| {
+                let mut follows = app.ui.cmdline_width.is_none();
+                let automatic = || app.cmd.area.map_or(*crate::cmdline::BAR_WIDTHS.start(), crate::cmdline::automatic_width).round();
+                let mut width = app.ui.cmdline_width.unwrap_or_else(automatic);
+                if ui.checkbox(&mut follows, crate::tl!("Automatic")).changed() {
+                    let set = crate::cmdline::valid_width(width.into()).filter(|_| !follows);
+                    changes.insert("commandLineWidth".into(), json!(set));
+                }
+                let field = egui::DragValue::new(&mut width).range(crate::cmdline::BAR_WIDTHS).max_decimals(0);
+                // A field also reports a change when it brings its value into range, even disabled.
+                if ui.add_enabled(!follows, field).labelled_by(width_caption.id).changed() && !docked && !follows {
+                    changes.insert("commandLineWidth".into(), json!(width));
+                }
+            });
+        });
+        ui.end_row();
     });
+    ui.add_space(6.0);
+    let mut dock = app.options.dock_command_line;
+    if ui.checkbox(&mut dock, crate::tl!("Dock the command line below the drawing")).changed() {
+        changes.insert("dockCommandLine".into(), json!(dock));
+    }
+    hint(ui, crate::tl!("Turned off, it floats over the drawing. Drag its top edge to show more or fewer lines."));
     ui.add_space(6.0);
     let mut system_cursor = app.ui.system_cursor;
     if ui.checkbox(&mut system_cursor, crate::tl!("Keep the system cursor visible over the drawing area")).changed() {
@@ -279,7 +352,7 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     }
 }
 
-/// Files tab: save format and default version, new-drawing units, autosave interval and autosave file location; edits accumulate in `changes`.
+/// Open and Save preferences. Changes are applied by the OPTIONS command.
 fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     grid(ui, "options_files", |ui| {
         save_format_row(ui, app, changes);
@@ -293,6 +366,14 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         backup_row(ui, changes);
         ui.end_row();
         savefile_row(ui, changes);
+        ui.end_row();
+        ui.label(crate::tl!("Model space"));
+        let mut fit = app.session.settings.zoom_on_open;
+        if ui.checkbox(&mut fit, crate::tl!("Zoom to model extents on open")).changed() {
+            changes.insert("ZOOMONOPEN".into(), json!(i32::from(fit)));
+        }
+        ui.end_row();
+        proxy_row(ui, app, changes);
         ui.end_row();
         // The web build cannot read a template path, so a bare NEW ignores the setting there: the
         // row is only offered where it has an effect. A value in an imported profile is left as is.
@@ -310,6 +391,28 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     }
     hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
     hint(ui, crate::tl!("Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off."));
+    hint(ui, crate::tl!("Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were."));
+}
+
+/// PROXYOBJECTSIMPORT: what the custom objects (proxies) of a drawing become as it opens.
+fn proxy_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
+    let caption = ui.label(crate::tl!("Proxy objects of opened drawings"));
+    let name = |v: u8| match v {
+        1 => crate::tl!("Become ordinary objects"),
+        2 => crate::tl!("Become blocks"),
+        _ => crate::tl!("Stay as they were read"),
+    };
+    let current = app.session.settings.proxy_objects_import.min(2);
+    let mut value = current;
+    let combo = egui::ComboBox::from_id_salt("options_proxy_objects_import").selected_text(name(value)).show_ui(ui, |ui| {
+        for v in 0..=2u8 {
+            ui.selectable_value(&mut value, v, name(v));
+        }
+    });
+    combo.response.labelled_by(caption.id);
+    if value != current {
+        changes.insert("PROXYOBJECTSIMPORT".into(), json!(value));
+    }
 }
 
 fn save_format_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
@@ -485,6 +588,14 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         {
             changes.insert("PICKDRAG".into(), json!(if two_clicks { 0 } else { 2 }));
         }
+        let mut deselects = st.pickdeselect;
+        if left
+            .checkbox(&mut deselects, crate::tl!("Click empty space to clear the selection"))
+            .on_hover_text(crate::tl!("Turned off, the click starts a selection window and keeps what is selected."))
+            .changed()
+        {
+            changes.insert("PICKDESELECT".into(), json!(i32::from(deselects)));
+        }
         if left.checkbox(&mut grouping, crate::tl!("Object grouping")).changed() {
             changes.insert("PICKSTYLE".into(), json!((st.pickstyle & !1) | u8::from(grouping)));
         }
@@ -536,6 +647,10 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         let b = right.checkbox(&mut idle, crate::tl!("When no command is active")).changed();
         if a || b {
             changes.insert("SELECTIONPREVIEW".into(), json!(u8::from(idle) | (u8::from(asking) << 1)));
+        }
+        let mut details = app.options.hover_details;
+        if right.checkbox(&mut details, crate::tl!("Show object details when the cursor rests on an object")).changed() {
+            changes.insert("hoverDetails".into(), json!(details));
         }
         if right.button(crate::tl!("Visual Effect Settings...")).clicked() {
             effects = true;
@@ -653,7 +768,7 @@ fn aci_row(ui: &mut egui::Ui, current: u8, key: &str, changes: &mut Map<String, 
     });
 }
 
-/// Preferences tab: interface language, largest-array limit, time-sensitive right-click and the Right-Click Customization window; edits accumulate in `changes`.
+/// Preferences tab: interface language, largest-array limit, wheel zoom speed and direction, time-sensitive right-click and the Right-Click Customization window; edits accumulate in `changes`.
 fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     let mut right_click = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(RIGHT_CLICK)).unwrap_or(false));
     grid(ui, "options_preferences", |ui| {
@@ -682,6 +797,22 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
         ui.end_row();
     });
     hint(ui, crate::tl!("An array that would create more objects than this is refused."));
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let speed_caption = ui.label(crate::tl!("Mouse wheel zoom speed"));
+        let mut factor = app.session.settings.zoomfactor;
+        // As on the crosshair row, the slider and its value box are both named by the caption.
+        let slider = ui.add(egui::Slider::new(&mut factor, 3..=100).show_value(false)).labelled_by(speed_caption.id);
+        let field = ui.add(egui::DragValue::new(&mut factor).range(3..=100).suffix(" %")).labelled_by(speed_caption.id);
+        if slider.changed() || field.changed() {
+            changes.insert("ZOOMFACTOR".into(), json!(factor));
+        }
+    });
+    hint(ui, crate::tl!("How much one notch of the mouse wheel zooms."));
+    let mut reverse = app.session.settings.zoomwheel;
+    if ui.checkbox(&mut reverse, crate::tl!("Reverse wheel zoom direction")).changed() {
+        changes.insert("ZOOMWHEEL".into(), json!(i32::from(reverse)));
+    }
     ui.add_space(6.0);
     let mut timed = app.options.time_sensitive_right_click;
     if ui.checkbox(&mut timed, crate::tl!("Time-sensitive right-click: a quick click is Enter, holding opens the menu")).changed() {
@@ -799,6 +930,8 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
     }
 }
 
+/// Profiles tab: where the preferences are kept, Reset to Defaults and Copy as JSON; edits
+/// accumulate in `changes`.
 fn profiles(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     ui.label(crate::tl!(
         "CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts."
@@ -813,4 +946,18 @@ fn profiles(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         }
     });
     hint(ui, crate::tl!("Reset keeps the interface language."));
+}
+
+#[cfg(test)]
+mod tests {
+    /// The tab names come from a constant list the catalog scanner can't see: each one needs its
+    /// own row in the reference (Ukrainian) and Italian catalogs.
+    #[test]
+    fn every_tab_name_is_translated() {
+        for (_, label) in super::TABS {
+            for language in ["uk", "it"] {
+                assert_ne!(crate::i18n::tr(language, label), label, "{language}: {label}");
+            }
+        }
+    }
 }

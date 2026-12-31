@@ -132,6 +132,63 @@ fn deleting_a_clip_read_from_a_file_removes_its_filter() {
     assert!(clips(&read(text.as_bytes(), "a.dxf").unwrap()).iter().all(Option::is_none));
 }
 
+/// `text` with every reference to block `from` naming `to` instead; the definitions stay.
+fn refer_to(text: &str, from: &str, to: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut in_insert = false;
+    let mut out = String::new();
+    for pair in lines.chunks(2) {
+        let (code, value) = (pair[0].trim(), pair.get(1).copied().unwrap_or(""));
+        if code == "0" {
+            in_insert = value == "INSERT";
+        }
+        let value = if in_insert && code == "2" && value == from { to } else { value };
+        out.push_str(&format!("{}\r\n{value}\r\n", pair[0]));
+    }
+    out
+}
+
+/// A reference whose block the file does not define has its clip in the session and keeps it
+/// through saves, whatever base point the block has once it is defined.
+#[test]
+fn clips_of_references_without_a_definition_are_kept() {
+    let mut d = drawing();
+    Arc::make_mut(d.blocks.get_mut("Plan").unwrap()).base = Vec3::new(3.0, 4.0, 0.0);
+    let clipped = d.model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.clip.is_some())).unwrap().kind.clone();
+    let mut outer = Block::new("Outer");
+    outer.entities.push(Entity::new(d.new_handle(), clipped));
+    d.blocks.insert(outer.name.clone(), Arc::new(outer));
+    let nested =
+        |d: &Drawing| d.block("Outer").unwrap().entities.iter().filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.clip.is_some())).count();
+    let filters = |text: &str| text.matches("SPATIAL_FILTER").count();
+
+    let mut text = refer_to(&String::from_utf8(save(&d, "a.dxf", Version::R2018)).unwrap(), "Plan", "Gone");
+    for _ in 0..2 {
+        let back = read(text.as_bytes(), "a.dxf").unwrap();
+        assert!(back.block("Gone").is_none());
+        same(&clips(&back), &clips(&d));
+        text = String::from_utf8(save(&back, "a.dxf", Version::R2018)).unwrap();
+        assert_eq!(filters(&text), 4, "three in the model, one in a block");
+    }
+    let defined = read(refer_to(&text, "Gone", "Plan").as_bytes(), "a.dxf").unwrap();
+    same(&clips(&defined), &clips(&d));
+    assert_eq!(nested(&defined), 1);
+
+    // A copy is saved with its clip, and a deleted clip doesn't come back.
+    let mut back = read(text.as_bytes(), "a.dxf").unwrap();
+    let (h, kind) =
+        back.model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.clip.is_some())).map(|e| (e.handle, e.kind.clone())).unwrap();
+    back.add(&Space::Model, Common::default(), kind).unwrap();
+    assert_eq!(filters(&String::from_utf8(save(&back, "a.dxf", Version::R2018)).unwrap()), 5);
+    back.modify_entity(h, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.clip = None;
+        }
+    })
+    .unwrap();
+    assert_eq!(filters(&String::from_utf8(save(&back, "a.dxf", Version::R2018)).unwrap()), 4);
+}
+
 #[test]
 fn filter_matrices_are_the_inverse_reference_transform() {
     // A reference at (150, 0), unrotated: the inverse moves by -150; vertices in drawing units.
@@ -174,7 +231,8 @@ fn hostile_spatial_filters_do_not_panic() {
 }
 
 /// Verifies that a `SPATIAL_FILTER` with a non-identity boundary transform matrix is preserved
-/// across DXF and DWG round-trips (R2004, R2010, R2018), while a sheared filter stays foreign.
+/// across DXF and DWG round-trips (R2004, R2010, R2018), and that a sheared one clips to the
+/// slanted outline (#4826).
 #[test]
 fn spatial_filter_with_non_identity_boundary_transform_round_trips() {
     let mut d = Drawing::new_metric();
@@ -224,16 +282,40 @@ fn spatial_filter_with_non_identity_boundary_transform_round_trips() {
         same(&clips(&dwg_back), &clips(&loaded));
     }
 
-    // Index 13 = Matrix 2 row 0, col 1 (shear term c). A sheared filter cannot be represented
-    // losslessly as a planar 2D clip and must remain in `foreign.objects` untouched.
+    // Index 13 = Matrix 2 row 0, col 1 (shear term c).
     lines[g40_indices[13]] = "0.5".to_string();
     let sheared_dxf = lines.join("\r\n") + "\r\n";
-    let sheared_loaded = read(sheared_dxf.as_bytes(), "a.dxf").unwrap();
-    assert!(clips(&sheared_loaded)[0].is_none(), "sheared filter must not be converted into a lossy clip");
-    assert!(
-        sheared_loaded.foreign.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("SPATIAL_FILTER")),
-        "sheared SPATIAL_FILTER must be preserved in foreign objects"
-    );
+    let from_dxf = read(sheared_dxf.as_bytes(), "a.dxf").unwrap();
+    let from_dwg = read(&craft_dwg::dxf_to_dwg_as(sheared_dxf.as_bytes(), "AC1032").unwrap(), "a.dwg").unwrap();
+    // The file's rectangle: the clip's corners on the reference at (150, 0).
+    let (low, high) = (Vec2::new(170.0, 20.0), Vec2::new(230.0, 80.0));
+    let to_boundary = |p: Vec2| Vec2::new(p.x + 0.5 * p.y + 10.0, p.y + 5.0);
+    let outline = [low, Vec2::new(high.x, low.y), high, Vec2::new(low.x, high.y)];
+    // Without the clip's frame, which reaches past what the clip leaves of the block.
+    let visible = |d: &Drawing| {
+        let mut d = d.clone();
+        d.header.set_i64("XCLIPFRAME", 0);
+        cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default()).bounds
+    };
+    for d in [&from_dxf, &from_dwg] {
+        let clip = clips(d)[0].clone().expect("a sheared filter clips");
+        assert_eq!(clip.points.len(), outline.len());
+        for (p, q) in clip.points.iter().zip(outline) {
+            assert!(to_boundary(Vec2::new(p.x + 150.0, p.y)).near(q, 1e-9), "{p:?}");
+        }
+        // The block's diagonal, from (150, 0) to (250, 100), shows only inside the outline: from
+        // its lower side y = 15 to its slanted side x = 220 - y / 2.
+        let shown = visible(d);
+        assert!(shown.min.near(Vec2::new(165.0, 15.0), 1e-6), "{shown:?}");
+        assert!(shown.max.near(Vec2::new(590.0 / 3.0, 140.0 / 3.0), 1e-6), "{shown:?}");
+        for name in ["resaved.dxf", "resaved.dwg"] {
+            for v in [Version::R2004, Version::R2010, Version::R2018] {
+                let back = read(&save(d, name, v), name).unwrap();
+                same(&clips(&back), &clips(d));
+                assert!(visible(&back).min.near(shown.min, 1e-6) && visible(&back).max.near(shown.max, 1e-6), "{name}");
+            }
+        }
+    }
 }
 
 /// Verifies that rotated `INSERT` references with uniform, non-uniform, and mirrored scales
@@ -444,5 +526,98 @@ fn mirrored_rectangular_clip_writes_canonical_corners_and_preserves_visible_regi
         assert_canonical_raw_two_point_clips(&String::from_utf8(comb_dwg_dxf).unwrap(), filter_count, inverted_count);
         let comb_dwg_back = read(&comb_dwg, "comb_mirror.dwg").unwrap();
         same(&clips(&comb_dwg_back), &clips(&combined));
+    }
+}
+
+/// `text` with the normal (groups 210/220/230) of every SPATIAL_FILTER set to `n`; returns the
+/// new text and how many filters it changed.
+fn with_filter_normal(text: &str, n: [&str; 3]) -> (String, usize) {
+    let mut lines: Vec<String> = text.lines().map(|l| l.trim().to_string()).collect();
+    let mut changed = 0;
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        if lines[i] == "0" && lines[i + 1] == "SPATIAL_FILTER" {
+            let mut j = i + 2;
+            while j + 1 < lines.len() && lines[j] != "0" {
+                if let Some(k) = ["210", "220", "230"].iter().position(|c| lines[j] == *c) {
+                    lines[j + 1] = n[k].to_string();
+                }
+                j += 2;
+            }
+            changed += 1;
+            i = j;
+        } else {
+            i += 2;
+        }
+    }
+    (lines.join("\r\n") + "\r\n", changed)
+}
+
+/// The normal (groups 210/220/230, as written) of every SPATIAL_FILTER record in `text`.
+fn filter_normals(text: &str) -> Vec<[String; 3]> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < lines.len() {
+        if lines[i] == "0" && lines[i + 1] == "SPATIAL_FILTER" {
+            let mut normal = [String::new(), String::new(), String::new()];
+            let mut j = i + 2;
+            while j + 1 < lines.len() && lines[j] != "0" {
+                if let Some(k) = ["210", "220", "230"].iter().position(|c| lines[j] == *c) {
+                    normal[k] = lines[j + 1].to_string();
+                }
+                j += 2;
+            }
+            out.push(normal);
+            i = j;
+        } else {
+            i += 2;
+        }
+    }
+    out
+}
+
+/// Whether the written normal `w` is `n`, as text or as the same number.
+fn normal_is(w: &[String; 3], n: [&str; 3]) -> bool {
+    w.iter().zip(n).all(|(a, b)| a.eq_ignore_ascii_case(b) || a.parse::<f64>().ok().is_some_and(|a| Some(a) == b.parse::<f64>().ok()))
+}
+
+/// A filter whose normal is (0,0,k) is the same clip as one with (0,0,1), and a save writes
+/// the unit normal, so the clip survives saving and reopening.
+#[test]
+fn scaled_up_filter_normal_is_the_same_clip() {
+    let d = drawing();
+    let text = String::from_utf8(save(&d, "a.dxf", Version::R2018)).unwrap();
+    for z in ["250", "0.001"] {
+        let (scaled, n) = with_filter_normal(&text, ["0", "0", z]);
+        assert_eq!(n, 3);
+        assert!(scaled.contains(&format!("\r\n230\r\n{z}\r\n")), "{z}");
+        let first = read(scaled.as_bytes(), "a.dxf").unwrap();
+        same(&clips(&first), &clips(&d));
+        assert!(!first.foreign.objects.iter().any(|o| o.kind == "SPATIAL_FILTER"), "{z}: the clips are the model's now");
+        let resaved = String::from_utf8(save(&first, "a.dxf", Version::R2018)).unwrap();
+        let written = filter_normals(&resaved);
+        assert_eq!(written.len(), 3, "{z}");
+        assert!(written.iter().all(|w| normal_is(w, ["0", "0", "1"])), "{z}: written as a unit normal, found {written:?}");
+        same(&clips(&read(resaved.as_bytes(), "a.dxf").unwrap()), &clips(&d));
+    }
+}
+
+/// Filters that are not planar along +Z are not shown clipped by the model: they stay foreign and
+/// are written back as they were.
+#[test]
+fn tilted_zero_and_down_filter_normals_stay_foreign() {
+    let text = String::from_utf8(save(&drawing(), "a.dxf", Version::R2018)).unwrap();
+    for n in [["0.5", "0", "1"], ["0", "0", "0"], ["0", "0", "NaN"], ["0", "0", "-1"], ["0", "0", "-250"]] {
+        let (bad, count) = with_filter_normal(&text, n);
+        assert_eq!(count, 3);
+        let d = read(bad.as_bytes(), "a.dxf").unwrap();
+        assert!(clips(&d).iter().all(Option::is_none), "{n:?}");
+        assert_eq!(d.foreign.objects.iter().filter(|o| o.kind == "SPATIAL_FILTER").count(), 3, "{n:?}");
+        let back = String::from_utf8(save(&d, "a.dxf", Version::R2018)).unwrap();
+        assert_eq!(back.matches("SPATIAL_FILTER").count(), 3, "{n:?}");
+        let written = filter_normals(&back);
+        assert_eq!(written.len(), 3, "{n:?}");
+        assert!(written.iter().all(|w| normal_is(w, n)), "{n:?}: the file's normal is written back, found {written:?}");
     }
 }

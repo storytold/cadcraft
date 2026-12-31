@@ -10,7 +10,7 @@ use cadcraft_engine::cmd::plotstyle_folder::{self, PlotStyleStore, set_plot_styl
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 fn harness(app: CadApp) -> Harness<'static, CadApp> {
@@ -168,7 +168,14 @@ fn rename(h: &mut Harness<'_, CadApp>, to: &str) {
     h.run_steps(1);
     h.get_by_label("New name").type_text(to);
     h.run_steps(2);
-    h.get_by_label("Rename").click();
+    {
+        let mut buttons = h
+            .get_all(egui_kittest::kittest::by().role(egui::accesskit::Role::Button).label("Rename"))
+            .filter(|button| !button.accesskit_node().is_hidden());
+        let apply = buttons.next().expect("Rename in the active table dialog");
+        assert!(buttons.next().is_none(), "only one visible Rename button");
+        apply.click();
+    }
     h.run_steps(5);
 }
 
@@ -210,13 +217,22 @@ fn renaming_the_drawings_table_plot_chose_moves_plot_even_when_the_folder_has_th
 
 #[test]
 fn renaming_the_folder_table_plot_chose_refuses_a_name_the_drawing_holds() {
+    refuses_a_name_the_drawing_holds("plot");
+}
+
+#[test]
+fn renaming_the_folder_table_export_to_pdf_chose_refuses_a_name_the_drawing_holds() {
+    refuses_a_name_the_drawing_holds("exportpdf");
+}
+
+fn refuses_a_name_the_drawing_holds(dialog: &str) {
     let _serial = isolated();
     let mut app = app();
     app.run("stylesmanager", json!({ "action": "new", "name": "onlyfolder.ctb", "where": "folder" })).unwrap();
     app.run("stylesmanager", json!({ "action": "new", "name": "drawings.ctb", "from": "monochrome.ctb" })).unwrap();
-    app.start("plot");
+    app.start(dialog);
     let mut h = harness(app);
-    // Plot chooses the folder table, which the drawing doesn't hold until it plots.
+    // The dialog chooses the folder table, which the drawing doesn't hold until it plots.
     open_menu(&mut h);
     h.get_by_label("onlyfolder.ctb").click();
     h.run_steps(3);
