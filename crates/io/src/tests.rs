@@ -4297,6 +4297,76 @@ fn mirrored_hatch_mirrors_its_pattern_lines() {
     assert_eq!(dashes, vec![0.5, -0.25]);
 }
 
+/// A mirrored gradient HATCH (extrusion (0,0,-1)) mirrors its drawn highlight along with its
+/// boundary for every shape, centred and off-centre, on read and after saving back to a +Z DXF.
+#[test]
+fn mirrored_hatch_mirrors_its_gradient_angle() {
+    use cadcraft_color::{Rgb, aci_rgb};
+    use cadcraft_render::{DisplayList, Kind, Options, build};
+    let highlight = |d: &Drawing, peak: Rgb| {
+        let l: DisplayList = build(d, &Space::Model, &Options::default());
+        let dist = |x: Rgb| {
+            (i32::from(x.0) - i32::from(peak.0)).abs() + (i32::from(x.1) - i32::from(peak.1)).abs() + (i32::from(x.2) - i32::from(peak.2)).abs()
+        };
+        let best = l.prims.iter().skip(1).filter(|p| p.kind == Kind::Tris).min_by_key(|p| dist(p.color)).expect("steps");
+        let pts: Vec<Vec2> =
+            l.prims.iter().filter(|p| p.kind == Kind::Tris && p.color == best.color).flat_map(|p| l.points(p).iter().copied()).collect();
+        pts.iter().fold(Vec2::ZERO, |a, p| a + *p) * (1.0 / pts.len() as f64)
+    };
+    let dxf = |nz: f64, name: &str, rad: f64, centered: bool| {
+        let shift = if centered { 0 } else { 1 };
+        format!(
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n{nz}\n\
+             2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n2\n72\n0\n73\n1\n93\n4\n\
+             10\n10\n20\n0\n10\n20\n20\n0\n10\n20\n20\n10\n10\n10\n20\n10\n97\n0\n75\n0\n76\n1\n\
+             450\n1\n451\n0\n452\n0\n453\n2\n460\n{rad}\n461\n{shift}\n463\n0\n63\n5\n463\n1\n63\n3\n470\n{name}\n\
+             0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    let (blue, green) = (aci_rgb(5), aci_rgb(3));
+    for name in
+        ["LINEAR", "INVLINEAR", "CYLINDER", "INVCYLINDER", "CURVED", "INVCURVED", "SPHERICAL", "INVSPHERICAL", "HEMISPHERICAL", "INVHEMISPHERICAL"]
+    {
+        let peak = if name.starts_with("INV") { blue } else { green };
+        for centered in [true, false] {
+            for deg in [0.0_f64, 45.0, 90.0, 135.0, 315.0] {
+                let rad = deg.to_radians();
+                let plain = read(dxf(1.0, name, rad, centered).as_bytes(), "p.dxf").unwrap();
+                let want = {
+                    let p = highlight(&plain, peak);
+                    Vec2::new(-p.x, p.y)
+                };
+                let d = read(dxf(-1.0, name, rad, centered).as_bytes(), "g.dxf").unwrap();
+                let b = d.extents(&Space::Model);
+                assert!(b.min.x < 0.0 && b.max.x < 0.0, "boundary mirrored into -X: {b:?}");
+                for (stage, doc) in [("read", d.clone()), ("save", roundtrip(&d))] {
+                    let got = highlight(&doc, peak);
+                    if name.ends_with("HEMISPHERICAL") && !centered {
+                        let perp = Vec2::new(-rad.sin(), rad.cos());
+                        let mperp = Vec2::new(-perp.x, perp.y);
+                        assert!(
+                            (got.dot(mperp) - want.dot(mperp)).abs() < 0.75,
+                            "{name} centered=false at {deg}° on {stage}: got {got:?}, want edge of {want:?}"
+                        );
+                    } else {
+                        assert!(got.dist(want) < 0.75, "{name} centered={centered} at {deg}° on {stage}: got {got:?}, want {want:?}");
+                    }
+                }
+            }
+        }
+    }
+    // Mixed-case off-centre spherical and inverted hemispherical names match too.
+    for (name, centered, ocs_deg, want_deg) in
+        [("invhemispherical", true, 45.0_f64, 315.0_f64), ("spherical", false, 315.0, 315.0), ("invspherical", false, 0.0, 270.0)]
+    {
+        let d = read(dxf(-1.0, name, ocs_deg.to_radians(), centered).as_bytes(), "g.dxf").unwrap();
+        let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
+        let g = h.gradient.expect("gradient");
+        let off = cadcraft_geom::norm_angle(g.angle - want_deg.to_radians() + std::f64::consts::PI) - std::f64::consts::PI;
+        assert!(off.abs() < 1e-9, "{name}: got {}°, want {want_deg}°", g.angle.to_degrees());
+    }
+}
+
 /// A TEXT in a tilted Z-up plane keeps its insertion point, alignment point and rotation in that
 /// plane's OCS, so read as WCS ones it lands millions of units away in a drawing near UTM
 /// coordinates and runs the wrong way — the read-side counterpart of #1886, which #2584 fixed for
@@ -4395,16 +4465,64 @@ fn tilted_hatch_is_drawn_as_seen_from_above() {
 }
 
 /// A tilted gradient hatch turns its gradient's direction with its boundary: in that plane OCS +X
-/// is plan -X, so a gradient at 0 runs at 180°.
+/// is plan -X, so a gradient at 0 runs at 180°. A hemispherical one at 0 stays at 0, and an
+/// off-centre spherical one projects its highlight side to the upper-right of the plan square.
 #[test]
 fn tilted_hatch_turns_its_gradient() {
-    let text = "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0.5\n230\n-0.8660254037844386\n2\nSOLID\n70\n1\n71\n0\n91\n1\n\
+    use cadcraft_color::{Rgb, aci_rgb};
+    use cadcraft_render::{DisplayList, Kind, Options, build};
+    use std::f64::consts::PI;
+    let dxf = |nz: f64, ny: f64, name: &str, centered: bool| {
+        let shift = if centered { 0 } else { 1 };
+        format!(
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n{ny}\n230\n{nz}\n2\nSOLID\n70\n1\n71\n0\n91\n1\n\
                 92\n2\n72\n0\n73\n1\n93\n4\n10\n1\n20\n0\n10\n3\n20\n0\n10\n3\n20\n2\n10\n1\n20\n2\n97\n0\n75\n0\n76\n1\n\
-                450\n1\n451\n0\n452\n0\n453\n2\n460\n0\n461\n0\n0\nENDSEC\n0\nEOF\n";
-    let d = read(text.as_bytes(), "h.dxf").unwrap();
-    let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
-    let g = h.gradient.expect("a gradient");
-    assert!((g.angle - std::f64::consts::PI).abs() < 1e-9, "gradient angle {}", g.angle);
+                450\n1\n451\n0\n452\n0\n453\n2\n460\n0\n461\n{shift}\n463\n0\n63\n5\n463\n1\n63\n3\n470\n{name}\n0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    for (name, want) in [("LINEAR", PI), ("HEMISPHERICAL", 0.0), ("INVHEMISPHERICAL", 0.0)] {
+        let d = read(dxf(-0.8660254037844386, 0.5, name, true).as_bytes(), "h.dxf").unwrap();
+        let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
+        let g = h.gradient.expect("a gradient");
+        // The difference around the circle: just under 360° is as good as 0°.
+        let off = cadcraft_geom::norm_angle(g.angle - want + PI) - PI;
+        assert!(off.abs() < 1e-9, "{name}: gradient angle {}", g.angle);
+    }
+    let highlight = |d: &Drawing, peak: Rgb| {
+        let l: DisplayList = build(d, &Space::Model, &Options::default());
+        let dist = |x: Rgb| {
+            (i32::from(x.0) - i32::from(peak.0)).abs() + (i32::from(x.1) - i32::from(peak.1)).abs() + (i32::from(x.2) - i32::from(peak.2)).abs()
+        };
+        let best = l.prims.iter().skip(1).filter(|p| p.kind == Kind::Tris).min_by_key(|p| dist(p.color)).expect("steps");
+        let pts: Vec<Vec2> =
+            l.prims.iter().filter(|p| p.kind == Kind::Tris && p.color == best.color).flat_map(|p| l.points(p).iter().copied()).collect();
+        pts.iter().fold(Vec2::ZERO, |a, p| a + *p) * (1.0 / pts.len() as f64)
+    };
+    let (blue, green) = (aci_rgb(5), aci_rgb(3));
+    // (0, 0.5, -√3/2) faces down and maps OCS (x, y) to plan (-x, √3/2 · y); (0, -√3/2, 0.5) faces
+    // up and maps it to (x, 0.5 · y).
+    let steep = 0.8660254037844386;
+    for (nz, ny, sx, sy) in [(0.5, -steep, 1.0, 0.5), (-steep, 0.5, -1.0, steep)] {
+        for (name, peak) in [("SPHERICAL", green), ("INVSPHERICAL", blue)] {
+            let plain = read(dxf(1.0, 0.0, name, false).as_bytes(), "p.dxf").unwrap();
+            let p = highlight(&plain, peak);
+            let want = Vec2::new(sx * p.x, sy * p.y);
+            let tilted = read(dxf(nz, ny, name, false).as_bytes(), "t.dxf").unwrap();
+            let got = highlight(&tilted, peak);
+            assert!(got.dist(want) < 0.05, "{name} off-centre, facing ({ny}, {nz}): got {got:?}, want {want:?}");
+        }
+    }
+    // Reflect the same sloping plane across the Y axis. At a diagonal the
+    // projection changes angles, but the two highlights must still mirror.
+    for (name, peak) in [("SPHERICAL", green), ("INVSPHERICAL", blue)] {
+        let centre = |nz, ny| {
+            let input = dxf(nz, ny, name, false).replace("460\n0\n", &format!("460\n{}\n", PI / 4.0));
+            highlight(&read(input.as_bytes(), "g.dxf").unwrap(), peak)
+        };
+        let up = centre(0.5, -steep);
+        let down = centre(-0.5, steep);
+        assert!(down.near(Vec2::new(-up.x, up.y), 0.05), "{name}: {up:?} vs {down:?}");
+    }
 }
 
 /// A tilted polyline with a thickness, its normal pointing partly down Z, still extrudes toward -Z

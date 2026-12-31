@@ -481,8 +481,12 @@ pub(super) fn entity_with_table_budget(
                 if !h.solid {
                     h.angle = plan_angle(h.angle);
                 }
+                // Project the direction before reflecting the highlight around it.
+                // A tilted plane foreshortens one axis, so turning first would
+                // change the angle between the gradient and its highlight.
                 if let Some(g) = h.gradient.as_mut() {
-                    g.angle = plan_angle(g.angle);
+                    let direction = plan_angle(g.angle);
+                    g.angle = if n.z < 0.0 { cadcraft_geom::norm_angle(direction - 2.0 * g.highlight_turn()) } else { direction };
                 }
                 h.origin = m.apply(Vec3::new(h.origin.x, h.origin.y, h.elevation)).xy();
                 if count > 0 {
@@ -492,7 +496,8 @@ pub(super) fn entity_with_table_budget(
             } else if c.extrusion.z < 0.0
                 && let EntityKind::Hatch(h) = &mut k
             {
-                // Boundary in the mirrored OCS, like LWPOLYLINE; the pattern direction mirrors too.
+                // Boundary in the mirrored OCS, like LWPOLYLINE; the pattern and gradient
+                // directions mirror too.
                 for v in h.loops.iter_mut().flat_map(|l| l.vertices.iter_mut()) {
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
@@ -501,6 +506,9 @@ pub(super) fn entity_with_table_budget(
                     let ocs_angle = h.angle;
                     h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
                     super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                }
+                if let Some(g) = h.gradient.as_mut() {
+                    g.angle = g.mirrored_angle(std::f64::consts::PI);
                 }
             }
             k
