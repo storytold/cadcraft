@@ -319,26 +319,25 @@ fn emitted_text_records_reject_missing_endpoints_and_nonfinite_implicit_anchors(
             let mut d = Drawing::new_metric();
             let mut a = attribute();
             a.text = t.clone();
-            match location {
-                0 => {
-                    d.add(&Space::Model, Common::default(), EntityKind::Text(t.clone())).unwrap();
-                }
-                1 => {
-                    d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Text(t.clone())).unwrap();
-                }
+            // The object to look for: an attribute's is its block reference.
+            let handle = match location {
+                0 => d.add(&Space::Model, Common::default(), EntityKind::Text(t.clone())).unwrap(),
+                1 => d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Text(t.clone())).unwrap(),
                 2 | 3 => {
                     let mut block = Block::new("Tag");
                     let kind = if location == 2 { EntityKind::Text(t.clone()) } else { EntityKind::AttDef(a) };
-                    block.entities.push(Entity::new(d.new_handle(), kind));
+                    let handle = d.new_handle();
+                    block.entities.push(Entity::new(handle, kind));
                     d.blocks.insert(block.name.clone(), Arc::new(block));
+                    handle
                 }
                 _ => {
                     d.blocks.insert("Tag".into(), Arc::new(Block::new("Tag")));
                     let mut i = insert("Tag");
                     i.attribs.push(a);
-                    d.add(&Space::Model, Common::default(), EntityKind::Insert(i)).unwrap();
+                    d.add(&Space::Model, Common::default(), EntityKind::Insert(i)).unwrap()
                 }
-            }
+            };
             let before = d.clone();
             for version in Version::ALL {
                 let Err(error) = cadcraft_io::write_with(&d, "invalid.dwg", &SaveOptions { version: Some(version), binary: false }) else {
@@ -346,6 +345,7 @@ fn emitted_text_records_reject_missing_endpoints_and_nonfinite_implicit_anchors(
                 };
                 let reason = if matches!(t.halign, HAlign::Aligned | HAlign::Fit) { "second alignment point" } else { "must be finite" };
                 assert!(error.to_string().contains(reason), "{error}");
+                assert!(error.to_string().contains(&format!("handle {})", handle.hex())), "location {location}: {error}");
                 assert!(d.model.same_as(&before.model), "failed export must not mutate the source");
                 assert!(texts(&d).iter().all(|t| t.align_pt.is_none()));
             }
