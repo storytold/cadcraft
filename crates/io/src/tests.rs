@@ -3934,7 +3934,7 @@ fn gradient_groups_start_at_dxf_2004() {
         assert_eq!(hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(), gradients, "{version:?}");
     }
     for version in Version::ALL {
-        assert_eq!(native(&dxf_write::dwg_bridge(&d, version).0), 2, "DWG {version:?}");
+        assert_eq!(native(&dxf_write::dwg_bridge(&d, version).unwrap().0), 2, "DWG {version:?}");
     }
 }
 
@@ -5797,7 +5797,7 @@ fn class_applications_in_dxf_and_dwg_bridge() {
         ("WIPEOUT", wipeout),
         ("WIPEOUTVARIABLES", wipeout),
     ];
-    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
     for (text, to_dwg) in [(dxf_2018(&d), false), (bridge, true)] {
         let pairs = dxf_pairs(&text);
         let classes = dxf_records(&pairs, "CLASS");
@@ -5924,7 +5924,7 @@ fn source_raster_classes_name_the_imaging_module() {
         assert_eq!(classes[..want.len()], want, "source application {source}");
         assert_eq!(proxies, ["VISUALSTYLE", "WIDGETX", "WIDGETX"], "source application {source}");
         // What goes to the DWG writer keeps the names as read.
-        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
         let kept = table(&dxf_pairs(&bridge)).0;
         let applications: Vec<&str> = kept.iter().filter(|c| RASTER.contains(&c.0.as_str())).map(|c| c.1.as_str()).collect();
         assert_eq!(applications, [source; 4], "for the DWG writer");
@@ -6943,7 +6943,7 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
         let record = dxf_records(&pairs, "XRECORD").into_iter().find(|r| group(r, "320").is_some()).expect("the XRECORD");
         record.iter().filter(|p| p.0 == "320").map(|p| p.1.clone()).collect()
     };
-    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
     let saved = String::from_utf8(craft_dwg::dwg_to_dxf(&write_dwg(&d, Version::R2018).unwrap().0).unwrap()).unwrap();
     let (read_in, kept) = (stored(&src), stored(&saved));
     assert_eq!(kept, stored(&bridge), "the encoder changes no value");

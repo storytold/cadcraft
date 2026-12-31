@@ -284,6 +284,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         let v = serde_json::to_value(s).unwrap_or_default();
         let defaults = serde_json::to_value(DimStyle::default()).unwrap_or_default();
         let mut newer = W {
+            dwg_text: None,
             t: Vec::new(),
             next: 0,
             used: HashSet::new(),
@@ -1009,6 +1010,7 @@ fn kept_page_setup_dictionary(d: &Drawing) -> Option<usize> {
 /// The AcDbPlotSettings groups of a named page setup, as kept groups.
 fn plot_settings_groups(d: &Drawing, s: &NamedPageSetup, page: &PageSetup, name: Option<&str>) -> Vec<RawTag> {
     let mut w = W {
+        dwg_text: None,
         t: Vec::new(),
         next: 0,
         used: HashSet::new(),
@@ -1814,6 +1816,7 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
 /// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
 /// `old_visual_styles`: whether visual styles in the older layout from files before 2013 are written.
+/// `dwg_text` is where the DWG save gets the first text a DWG can't place ([`W::dwg_text`]).
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,
@@ -1821,6 +1824,7 @@ pub(super) fn tags_kept_for(
     frozen_341: bool,
     bridge: bool,
     old_visual_styles: bool,
+    dwg_text: Option<&mut crate::Result<()>>,
 ) -> (Vec<Tag>, std::collections::HashSet<Handle>, usize) {
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
@@ -1830,6 +1834,7 @@ pub(super) fn tags_kept_for(
     let d: &Drawing = clipped.as_ref().unwrap_or(d);
     // Structural handles start above every entity handle.
     let mut w = W {
+        dwg_text,
         t: Vec::new(),
         next: structural_start(d),
         used: entity_handles(d).collect(),
