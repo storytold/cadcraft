@@ -23,9 +23,9 @@ pub(crate) struct Styler {
     /// Per style: `None` keeps the object's linetype; `Some(None)` draws continuous;
     /// `Some(Some(lt))` uses `lt`.
     linetypes: Vec<Option<Option<Linetype>>>,
-    /// Whether some style can make an object draw past its box: line ends or joins, or a
-    /// linetype with text or shapes in place of the object's (see [`Styler::may_draw_past_box`]).
-    may_draw_past_box: bool,
+    shapes_lines: bool,
+    decorated_linetypes: bool,
+    widest_mm: std::sync::OnceLock<f64>,
 }
 
 impl Styler {
@@ -46,8 +46,8 @@ impl Styler {
                 Some((!found.pattern.is_empty()).then_some(found))
             })
             .collect();
-        let may_draw_past_box =
-            table.styles.iter().any(|s| Pen::of(s).shapes_lines()) || linetypes.iter().any(|l| matches!(l, Some(Some(lt)) if crate::decorated(lt)));
+        let shapes_lines = table.styles.iter().any(|s| Pen::of(s).shapes_lines());
+        let decorated_linetypes = linetypes.iter().any(|l| matches!(l, Some(Some(lt)) if crate::decorated(lt)));
         let rgb_indices = table
             .styles
             .iter()
@@ -55,13 +55,24 @@ impl Styler {
             .skip(cadcraft_doc::CTB_STYLES)
             .filter_map(|(i, s)| PlotStyleTable::rgb_key(&s.name).map(|rgb| (rgb, i)))
             .collect();
-        Styler { table, linetypes, may_draw_past_box, rgb_indices }
+        Styler { table, linetypes, shapes_lines, decorated_linetypes, widest_mm: Default::default(), rgb_indices }
+    }
+
+    /// The widest pen (mm) of drawing `d`, worked out once a build. Never under the widest standard
+    /// lineweight: the scan misses proxy graphics and table borders.
+    pub(crate) fn widest_mm(&self, d: &Drawing) -> f64 {
+        *self.widest_mm.get_or_init(|| crate::pen::max_plotted_lineweight_mm(d, true, Some(&self.table)).max(2.11))
     }
 
     /// Whether some style can make an object draw past its geometric box: line ends or joins
     /// (a wide line's outline), or a linetype with text or shapes in place of the object's.
     pub(crate) fn may_draw_past_box(&self) -> bool {
-        self.may_draw_past_box
+        self.shapes_lines() || self.decorated_linetypes
+    }
+
+    /// Whether a style of the table sets an end or join style, which draws wide lines as outlines.
+    pub(crate) fn shapes_lines(&self) -> bool {
+        self.shapes_lines
     }
 
     /// Whether styles are picked by name.

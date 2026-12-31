@@ -47,11 +47,6 @@ mod sfnt;
 const PT_PER_MM: f64 = 72.0 / 25.4;
 /// Widest stroke the PDF writer draws, in points: wider ones are clamped to it in [`stroke_width_pt`].
 const MAX_STROKE_PT: f64 = 100.0;
-/// Widest pen-generated fill a drawing can carry, in millimetres: `Lineweight::Mm100` holds
-/// hundredths of a millimetre in a `u16`, so pen-style strokes turned into fills can reach this
-/// far even though PDF strokes are clamped at `MAX_STROKE_PT`. Keeps the hatch-generation margin
-/// bounded by the lineweight representation instead of the PDF stroke cap.
-const MAX_PEN_LINEWEIGHT_MM: f64 = 655.35;
 /// Room kept beyond a stroke's width for its joins, in points.
 const STROKE_MARGIN_PT: f64 = 1.0;
 /// Chord tolerance on paper (mm), finer than a dot of a 2400 dpi plotter, so a small arc shows no flats.
@@ -816,7 +811,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     // over the whole space (a dense hatch fills gigabytes of PDF paths outside it, #4293).
     // The view is wider than the window by the furthest a stroke this plot can have reaches
     // into it, so thick hatch lines just outside the window are still generated for the clip.
-    let max_lineweight_mm = if windowed { max_plotted_lineweight_mm(d, lineweights, plot_style_table.as_deref()) } else { 0.0 };
+    let max_lineweight_mm = if windowed { cadcraft_render::pen::max_plotted_lineweight_mm(d, lineweights, plot_style_table.as_deref()) } else { 0.0 };
     let gen_view = window.map(|w| {
         // The builder's `view` is in drawing coordinates, before `view_twist` turns the list:
         // a window already in the turned view's coordinates (PLOT Display, or one picked with
@@ -1473,53 +1468,6 @@ fn layer_changed(s: &mut Surface<'_>, from: Option<OcgId>, to: Option<OcgId>) ->
 
 fn krilla_failure(e: KrillaError) -> Failure {
     Failure::Io(IoError::Format(format!("PDF export failed: {e}")))
-}
-
-/// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
-/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, the lineweights
-/// layout viewports set for layers, styles and `LWDEFAULT` are all scanned, so the view margin follows the drawing's own lineweights rather
-/// than one fixed width; pen-style fills use this full width even though PDF strokes are clamped
-/// separately by [`stroke_width_pt`] at [`MAX_STROKE_PT`].
-fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadcraft_doc::PlotStyleTable>) -> f64 {
-    if !lineweights {
-        return 0.0;
-    }
-    let default = match d.header.i64("LWDEFAULT", 25) {
-        v @ 0..=211 => v as f64 / 100.0,
-        _ => 0.25,
-    };
-    let mut max = default;
-    for l in d.layers.iter() {
-        if let cadcraft_doc::Lineweight::Mm100(v) = l.lineweight {
-            max = max.max(f64::from(v) / 100.0);
-        }
-    }
-    // A layout viewport can give a layer a lineweight of its own, wider than the layer's.
-    if let Some(w) = cadcraft_doc::vp_layers::widest_lineweight_override(d) {
-        max = max.max(f64::from(w) / 100.0);
-    }
-    if let Some(t) = table {
-        for s in &t.styles {
-            if let Some(w) = s.lineweight {
-                max = max.max(f64::from(w) / 100.0);
-            }
-        }
-    }
-    let scan = |store: &cadcraft_doc::EntityStore, max: &mut f64| {
-        for e in store.iter() {
-            if let cadcraft_doc::Lineweight::Mm100(v) = e.common.lineweight {
-                *max = max.max(f64::from(v) / 100.0);
-            }
-        }
-    };
-    scan(&d.model, &mut max);
-    for l in d.layouts.iter() {
-        scan(&l.entities, &mut max);
-    }
-    for b in d.blocks.values() {
-        scan(&b.entities, &mut max);
-    }
-    max.min(MAX_PEN_LINEWEIGHT_MM)
 }
 
 /// Stroke width of a primitive in points, clamped to what the writer accepts.
@@ -2375,23 +2323,23 @@ mod saved_setup_tests {
     #[test]
     fn the_widest_plotted_lineweight_follows_the_drawing() {
         let mut d = Drawing::new_metric();
-        assert!((max_plotted_lineweight_mm(&d, true, None) - 0.25).abs() < 1e-12, "LWDEFAULT fallback");
-        assert_eq!(max_plotted_lineweight_mm(&d, false, None), 0.0, "lineweights off");
+        assert!((cadcraft_render::pen::max_plotted_lineweight_mm(&d, true, None) - 0.25).abs() < 1e-12, "LWDEFAULT fallback");
+        assert_eq!(cadcraft_render::pen::max_plotted_lineweight_mm(&d, false, None), 0.0, "lineweights off");
         let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(1.0, 0.0, 0.0) });
         let common = |lineweight| Common { lineweight, ..Common::default() };
         d.add(&Space::Model, common(Lineweight::Mm100(140)), line.clone()).unwrap();
-        assert!((max_plotted_lineweight_mm(&d, true, None) - 1.4).abs() < 1e-12);
+        assert!((cadcraft_render::pen::max_plotted_lineweight_mm(&d, true, None) - 1.4).abs() < 1e-12);
         let table = cadcraft_doc::PlotStyleTable {
             styles: vec![cadcraft_doc::PlotStyle { lineweight: Some(211), ..Default::default() }],
             ..Default::default()
         };
-        assert!((max_plotted_lineweight_mm(&d, true, Some(&table)) - 2.11).abs() < 1e-12);
+        assert!((cadcraft_render::pen::max_plotted_lineweight_mm(&d, true, Some(&table)) - 2.11).abs() < 1e-12);
         // Programmatic lineweights may exceed the standard table; the generation margin follows
         // the full lineweight (pen fills can use it) while PDF strokes stay clamped separately.
         d.add(&Space::Model, common(Lineweight::Mm100(500)), line).unwrap();
-        assert!((max_plotted_lineweight_mm(&d, true, None) - 5.0).abs() < 1e-12);
+        assert!((cadcraft_render::pen::max_plotted_lineweight_mm(&d, true, None) - 5.0).abs() < 1e-12);
         d.layers[0].lineweight = Lineweight::Mm100(10000);
-        assert!((max_plotted_lineweight_mm(&d, true, None) - 100.0).abs() < 1e-12);
+        assert!((cadcraft_render::pen::max_plotted_lineweight_mm(&d, true, None) - 100.0).abs() < 1e-12);
     }
 
     /// A layer lineweight a layout viewport overrides widens the hatch-generation margin too: the
@@ -2410,8 +2358,8 @@ mod saved_setup_tests {
         kept.objects.push(ForeignObject { handle: dictionary, kind: "DICTIONARY".into(), tags });
         let tags = vec![raw(5, &record.hex()), raw(102, "{ADSK_LYR_LINEWT_OVERRIDE"), raw(335, &viewport.hex()), raw(91, "211"), raw(102, "}")];
         kept.objects.push(ForeignObject { handle: record, kind: "XRECORD".into(), tags });
-        assert!((max_plotted_lineweight_mm(&d, true, None) - 2.11).abs() < 1e-12, "the viewport's wider lineweight");
-        assert_eq!(max_plotted_lineweight_mm(&d, false, None), 0.0, "lineweights off");
+        assert!((cadcraft_render::pen::max_plotted_lineweight_mm(&d, true, None) - 2.11).abs() < 1e-12, "the viewport's wider lineweight");
+        assert_eq!(cadcraft_render::pen::max_plotted_lineweight_mm(&d, false, None), 0.0, "lineweights off");
     }
 
     /// An explicit `scale` beats a saved scale to fit, in the PDF as in the preview.

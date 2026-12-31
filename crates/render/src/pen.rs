@@ -17,7 +17,7 @@
 //! This geometry is made after the build, outside its budgets, so the list stops at the build's
 //! point limit, [`MAX_DISPLAY_POINTS`] (see [`apply`]).
 
-use cadcraft_doc::{EndStyle, FillStyle, JoinStyle};
+use cadcraft_doc::{Drawing, EndStyle, FillStyle, JoinStyle};
 use cadcraft_geom::Vec2;
 
 use crate::display::DPrim;
@@ -54,6 +54,59 @@ impl Pen {
 /// Lines up to this width on paper (mm) are drawn as plain strokes: their ends and joins are too
 /// small to see.
 pub const WIDE_MM: f32 = 0.25;
+
+/// Widest pen-generated fill a drawing can carry, in millimetres: `Lineweight::Mm100` holds
+/// hundredths of a millimetre in a `u16`, so pen-style strokes turned into fills can reach this
+/// far even though PDF strokes are clamped narrower. Keeps the hatch-generation margin
+/// bounded by the lineweight representation instead of the PDF stroke cap.
+const MAX_PEN_LINEWEIGHT_MM: f64 = 655.35;
+
+/// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
+/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, the lineweights
+/// layout viewports set for layers, styles and `LWDEFAULT` are all scanned, so the margin a window
+/// plot or a viewport keeps follows the drawing's own lineweights rather than one fixed width;
+/// pen-style fills use this full width even though PDF strokes are clamped separately.
+pub fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadcraft_doc::PlotStyleTable>) -> f64 {
+    if !lineweights {
+        return 0.0;
+    }
+    let default = match d.header.i64("LWDEFAULT", 25) {
+        v @ 0..=211 => v as f64 / 100.0,
+        _ => 0.25,
+    };
+    let mut max = default;
+    for l in d.layers.iter() {
+        if let cadcraft_doc::Lineweight::Mm100(v) = l.lineweight {
+            max = max.max(f64::from(v) / 100.0);
+        }
+    }
+    // A layout viewport can give a layer a lineweight of its own, wider than the layer's.
+    if let Some(w) = cadcraft_doc::vp_layers::widest_lineweight_override(d) {
+        max = max.max(f64::from(w) / 100.0);
+    }
+    if let Some(t) = table {
+        for s in &t.styles {
+            if let Some(w) = s.lineweight {
+                max = max.max(f64::from(w) / 100.0);
+            }
+        }
+    }
+    let scan = |store: &cadcraft_doc::EntityStore, max: &mut f64| {
+        for e in store.iter() {
+            if let cadcraft_doc::Lineweight::Mm100(v) = e.common.lineweight {
+                *max = max.max(f64::from(v) / 100.0);
+            }
+        }
+    };
+    scan(&d.model, &mut max);
+    for l in d.layouts.iter() {
+        scan(&l.entities, &mut max);
+    }
+    for b in d.blocks.values() {
+        scan(&b.entities, &mut max);
+    }
+    max.min(MAX_PEN_LINEWEIGHT_MM)
+}
 
 /// Repeat distance of the fill patterns on paper (mm).
 pub const PATTERN_MM: f64 = 1.0;
