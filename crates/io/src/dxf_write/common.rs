@@ -552,7 +552,13 @@ fn imported_fit_scale(original: &Text, current: &Text) -> Option<f64> {
 /// it is as `original` was read, with the text style `style` it had then, in what the fitting
 /// depends on: its string, style, justification, obliquing and width factor, and for Fit its
 /// height. The distance between its two points may differ; the height goes with it.
+///
+/// `None` for a Fit text with a width factor of 1, which is also what one stored without a factor
+/// reads as: nothing was measured, so its factor is computed from its two points (#4758).
 fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextStyle) -> Option<f64> {
+    if t.halign == HAlign::Fit && (t.width_factor - 1.0).abs() <= 1e-12 {
+        return None;
+    }
     let scale = imported_fit_scale(original, t)?;
     let same = original.value == t.value
         && original.style == t.style
@@ -563,6 +569,18 @@ fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_
         && original.width_factor == t.width_factor
         && (t.halign != HAlign::Fit || relative_match(t.height, original.height * scale));
     same.then_some(original.height * scale)
+}
+
+/// An Aligned or Fit text that nothing was measured for, computed from its two points. A Fit factor
+/// is measured at the height the text is drawn at (a stored height of 0 reads as 1e-9), with the tag
+/// for a definition with no default value. A Fit text's height stays as stored.
+fn fitted_from_points(d: &Drawing, t: &Text, attrib: Option<(&Attrib, Version)>, definition: bool) -> Text {
+    if t.halign != HAlign::Fit {
+        return cadcraft_render::fitted_text_entity(d, t, &t.value);
+    }
+    let drawn = Text { height: d.text_height(t), ..t.clone() };
+    let tag = attrib.filter(|_| definition && t.value.is_empty()).map(|(a, _)| a.tag.as_str());
+    Text { height: t.height, ..cadcraft_render::fitted_text_entity(d, &drawn, tag.unwrap_or(&t.value)) }
 }
 
 /// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.
@@ -609,7 +627,7 @@ pub(super) fn text_tags(
                 }
             }
         } else {
-            resolved = cadcraft_render::fitted_text_entity(d, t, &t.value);
+            resolved = fitted_from_points(d, t, attrib, attdef_prompt.is_some());
         }
         fitted = resolved;
         &fitted
