@@ -6,12 +6,11 @@
 //! without the file: DXF writes the definition with the hatch, and reading it back restores it.
 //! A file can't replace a built-in pattern (its name keeps meaning the library's definition).
 
-use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cadcraft_doc::library::files::{UserPattern, parse_pat};
 use cadcraft_doc::library::{PatternLine, is_reserved_pattern_name, standard_patterns};
-use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Hatch, RawTag, check_xdata_groups, set_xdata_app, xdata_of};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Hatch, RawTag, check_xdata_groups, set_xdata_app, xdata_of};
 use serde_json::{Value, json};
 
 use super::super::helpers::support_text;
@@ -73,19 +72,38 @@ pub fn pattern_choices() -> Vec<PatternChoice> {
 }
 
 /// The xdata application that marks a hatch whose line families a mirrored or stretched block
-/// changed: they are no longer those of its pattern. Its group 1000 is the pattern's name, so the
-/// mark ends when the hatch takes another pattern.
+/// changed: they are no longer those of its pattern. Its group 1000 is the pattern's name; a group
+/// 1070 of 1 says that they are only mirrored, so another mirror gives the pattern's lines back.
 const CHANGED_APP: &str = "CADCRAFT_HATCH_CHANGED";
 
-/// Mark `e`, just moved by `m`, when that changed the lines of a pattern the drawing defines.
+/// Mark `e`, just moved by `m`, when that changed the lines of a pattern the drawing defines, or
+/// end its mark when `m` mirrored them back.
 pub(crate) fn mark_changed_lines(e: &mut Entity, m: &cadcraft_geom::Mat3) {
     let EntityKind::Hatch(h) = &e.kind else { return };
     if Hatch::angle_and_scale_hold(m) || h.pattern_lines.is_empty() || is_reserved_pattern_name(&h.pattern) {
         return;
     }
-    let name = [RawTag { code: 1000, value: h.pattern.clone() }];
-    if check_xdata_groups(&name).is_ok() {
-        set_xdata_app(&mut e.common.xdata, CHANGED_APP, Some(&name));
+    let mut mark = vec![RawTag { code: 1000, value: h.pattern.clone() }];
+    if m.similarity_scale().is_some() {
+        if has_changed_lines(e, h) {
+            let mirrored = |g: &[RawTag]| g.iter().any(|t| t.code == 1070 && t.value.trim() == "1");
+            if xdata_of(&e.common.xdata, CHANGED_APP).is_some_and(mirrored) {
+                set_xdata_app(&mut e.common.xdata, CHANGED_APP, None);
+            }
+            return;
+        }
+        mark.push(RawTag { code: 1070, value: "1".into() });
+    }
+    if check_xdata_groups(&mark).is_ok() {
+        set_xdata_app(&mut e.common.xdata, CHANGED_APP, Some(&mark));
+    }
+}
+
+/// End the mark of `e` once it has another pattern: if it takes the first one again, it takes that
+/// pattern's own lines.
+pub(crate) fn end_left_mark(e: &mut Entity) {
+    if !matches!(&e.kind, EntityKind::Hatch(h) if has_changed_lines(e, h)) {
+        set_xdata_app(&mut e.common.xdata, CHANGED_APP, None);
     }
 }
 
@@ -99,16 +117,13 @@ fn has_changed_lines(e: &Entity, h: &Hatch) -> bool {
 }
 
 /// The hatches that define their pattern in `d`: those with lines of their own that are still the
-/// pattern's. REFEDIT's copies through a mirrored reference are passed over too.
+/// pattern's.
 fn embedded(d: &Drawing) -> impl Iterator<Item = &Hatch> {
-    let edit = d.refedit.as_ref().filter(|r| !Hatch::angle_and_scale_hold(&r.to_world));
-    let shown: HashSet<Handle> =
-        edit.into_iter().flat_map(|r| r.items.iter().filter(|i| i.source.is_some()).map(|i| i.copy).chain(r.ghosts.iter().map(|g| g.0))).collect();
     let stores = std::iter::once(&d.model)
         .chain(d.layouts.iter().map(|l| &l.entities))
         .chain(d.blocks.values().filter(|b| b.xref_path.is_none()).map(|b| &b.entities));
-    stores.flat_map(|s| s.iter()).filter_map(move |e| match &e.kind {
-        EntityKind::Hatch(h) if !h.pattern_lines.is_empty() && !has_changed_lines(e, h) && !shown.contains(&e.handle) => Some(h),
+    stores.flat_map(|s| s.iter()).filter_map(|e| match &e.kind {
+        EntityKind::Hatch(h) if !h.pattern_lines.is_empty() && !has_changed_lines(e, h) => Some(h),
         _ => None,
     })
 }

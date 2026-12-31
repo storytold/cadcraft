@@ -137,9 +137,13 @@ fn an_evenly_scaled_reference_leaves_a_library_hatch_without_lines_of_its_own() 
 
 /// The lines a new hatch called EXPLODE5541 gets in `s`, which is left as it was.
 fn new_hatch_lines(s: &mut Session) -> Vec<PatternLine> {
+    new_lines_of(s, "EXPLODE5541")
+}
+
+fn new_lines_of(s: &mut Session, pattern: &str) -> Vec<PatternLine> {
     let before: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
     let outline = s.execute("rectang", &json!({"p1": [200, 0], "p2": [210, 10]})).unwrap()["handle"].clone();
-    s.execute("hatch", &json!({"handles": [outline], "associative": false, "pattern": "EXPLODE5541", "scale": 2})).unwrap();
+    s.execute("hatch", &json!({"handles": [outline], "associative": false, "pattern": pattern, "scale": 2})).unwrap();
     let is_new = |h: &Handle| !before.contains(h);
     let made: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).filter(is_new).collect();
     let lines =
@@ -226,4 +230,93 @@ fn an_evenly_scaled_piece_still_defines_its_pattern() {
     let h = hatch(s.doc().unwrap()).0;
     assert!(s.doc().unwrap().entity(h).unwrap().common.xdata.is_empty());
     assert_same_lines(&new_hatch_lines(&mut s), &own, "even");
+}
+
+/// A changed hatch that takes another pattern, then its first one again, has that pattern's own
+/// lines: it defines the pattern once more, here against another definition loaded since.
+#[test]
+fn a_hatch_given_its_pattern_again_defines_it() {
+    for (command, name) in [("hatchedit", "AGAIN5546A"), ("properties.set", "AGAIN5546B")] {
+        let mut s = hatched(false, &json!({"pattern": name, "patternText": CUSTOM.replace("EXPLODE5541", name), "scale": 2}));
+        let own = hatch(s.doc().unwrap()).1.pattern_lines;
+        let reference = insert(&mut s, [-1.0, 1.0]);
+        s.execute("explode", &json!({"handles": [reference]})).unwrap();
+        let h = hatch(s.doc().unwrap()).0;
+        for pattern in ["ANSI31", name] {
+            s.execute(command, &json!({"handles": [h.hex()], "pattern": pattern})).unwrap();
+        }
+        assert_same_lines(&hatch(s.doc().unwrap()).1.pattern_lines, &own, command);
+        s.execute("purge", &json!({})).unwrap();
+        assert!(s.doc().unwrap().blocks.values().all(|b| b.name != "B"), "the block is gone");
+        hatched(false, &json!({"pattern": name, "patternText": format!("*{name},Other\n0,0,0,0,3\n"), "scale": 2}));
+        assert_same_lines(&new_lines_of(&mut s, name), &own, command);
+    }
+}
+
+/// The hatches of block `name`.
+fn block_hatches(s: &Session, name: &str) -> Vec<(Hatch, usize)> {
+    let block = s.doc().unwrap().blocks.values().find(|b| b.name == name).unwrap();
+    block.entities.iter().filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some((h.clone(), e.common.xdata.len())) } else { None }).collect()
+}
+
+/// A copy made in a mirrored reference shows mirrored lines, and gets its own back in the block.
+#[test]
+fn a_new_hatch_does_not_take_the_lines_of_a_copy_made_in_refedit() {
+    let (mut s, reference, own) = custom_reference([-1.0, 1.0]);
+    s.execute("refedit", &json!({"handle": reference})).unwrap();
+    let shown = hatch(s.doc().unwrap()).0.hex();
+    s.execute("copy", &json!({"handles": [shown], "from": [0, 0], "to": [40, 0]})).unwrap();
+    assert_same_lines(&new_hatch_lines(&mut s), &own, "during the edit");
+    s.execute("refclose", &json!({"save": true})).unwrap();
+    let saved = block_hatches(&s, "B");
+    assert_eq!(saved.len(), 2);
+    for (h, xdata) in &saved {
+        assert_same_lines(&h.pattern_lines, &own, "in the block");
+        assert_eq!(*xdata, 0, "they define the pattern");
+    }
+}
+
+/// A hatch drawn in a mirrored reference is mirrored into the block, which a later one passes over.
+/// Exploding the reference gives its lines back.
+#[test]
+fn a_new_hatch_does_not_take_the_lines_refclose_mirrored() {
+    let mut s = Session::empty();
+    s.new_drawing(false);
+    let line = s.execute("line", &json!({"points": [[0, 0], [5, 0]]})).unwrap()["handles"][0].clone();
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [line], "keep": "delete"})).unwrap();
+    let reference = s.execute("insert", &json!({"name": "B", "at": [0, 0], "scale": [-1, 1]})).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({"handle": reference})).unwrap();
+    let outline = s.execute("rectang", &json!({"p1": [0, 0], "p2": [10, 10]})).unwrap()["handle"].clone();
+    s.execute("hatch", &json!({"handles": [outline], "associative": false, "pattern": "EXPLODE5541", "patternText": CUSTOM, "scale": 2})).unwrap();
+    let own = hatch(s.doc().unwrap()).1.pattern_lines;
+    s.execute("refclose", &json!({"save": true})).unwrap();
+    assert_eq!(block_hatches(&s, "B").len(), 1);
+    assert_same_lines(&new_hatch_lines(&mut s), &own, "after REFCLOSE");
+    s.execute("explode", &json!({"handles": [reference]})).unwrap();
+    let (h, exploded) = hatch(s.doc().unwrap());
+    assert_same_lines(&exploded.pattern_lines, &own, "exploded");
+    assert!(s.doc().unwrap().entity(h).unwrap().common.xdata.is_empty(), "it defines the pattern again");
+}
+
+/// A hatch the block already held with changed lines is still passed over after an edit of it.
+#[test]
+fn refedit_keeps_the_mark_of_a_changed_hatch() {
+    for at in [[-1.0, 1.0], [2.0, 1.0]] {
+        let (mut s, reference, own) = custom_reference(at);
+        s.execute("explode", &json!({"handles": [reference]})).unwrap();
+        let h = hatch(s.doc().unwrap()).0.hex();
+        s.execute("block", &json!({"name": "C", "base": [0, 0], "handles": [h], "keep": "delete"})).unwrap();
+        let outer = s.execute("insert", &json!({"name": "C", "at": [0, 0], "scale": [1, -1]})).unwrap()["handle"].clone();
+        s.execute("purge", &json!({})).unwrap();
+        let before = block_hatches(&s, "C");
+        s.execute("refedit", &json!({"handle": outer})).unwrap();
+        let shown = hatch(s.doc().unwrap()).0.hex();
+        s.execute("move", &json!({"handles": [shown], "from": [0, 0], "to": [3, 0]})).unwrap();
+        assert_same_lines(&new_hatch_lines(&mut s), &own, &format!("{at:?} during the edit"));
+        s.execute("refclose", &json!({"save": true})).unwrap();
+        let after = block_hatches(&s, "C");
+        assert_same_lines(&after[0].0.pattern_lines, &before[0].0.pattern_lines, "in the block");
+        assert!(after[0].1 > 0 && after[0].1 == before[0].1, "the mark");
+        assert_same_lines(&new_hatch_lines(&mut s), &own, &format!("{at:?} after REFCLOSE"));
+    }
 }
