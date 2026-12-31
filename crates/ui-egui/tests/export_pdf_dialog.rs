@@ -96,8 +96,8 @@ fn export<'a>(s: Session, file: &Path, cancels: usize) -> (Harness<'a, CadApp>, 
     (h, asked)
 }
 
-fn press(h: &mut Harness<'_, CadApp>, label: &str) {
-    h.get_by_label(label).click();
+fn press(h: &mut Harness<'_, CadApp>, role: Role, label: &str) {
+    h.get_by_role_and_label(role, label).click();
     h.run_steps(5);
 }
 
@@ -115,16 +115,16 @@ fn export_to_pdf_offers_the_plot_settings_then_asks_for_the_file() {
     let file = dir.join("plan.pdf");
     let (mut h, asked) = export(session(), &file, 1);
     assert!(asked.borrow().is_empty(), "the settings come first");
-    assert!(h.query_by_label("Export to PDF").is_some(), "the dialog says what it does");
+    assert!(h.query_by_role_and_label(Role::Dialog, "Export to PDF").is_some(), "the dialog says what it does");
     assert!(h.query_by_label("Printer/plotter").is_none(), "a PDF file needs no printer");
-    press(&mut h, "Plot object lineweights");
+    press(&mut h, Role::CheckBox, "Plot object lineweights");
 
-    press(&mut h, "OK");
+    press(&mut h, Role::Button, "OK");
     assert_eq!(*asked.borrow(), ["Drawing1.pdf"]);
     assert!(PLOTTED.take().is_none(), "no file, no plot");
     assert_eq!(h.state().ui.dialog.as_deref(), Some("exportpdf"), "the settings stay open");
 
-    press(&mut h, "OK");
+    press(&mut h, Role::Button, "OK");
     assert_eq!(asked.borrow().len(), 2);
     assert_eq!(written(&file)["lineweights"], false, "as chosen in the dialog");
     assert_eq!(h.state().ui.dialog, None);
@@ -144,7 +144,7 @@ fn a_layouts_own_device_neither_prints_nor_changes_the_export() {
         let file = dir.join("plan.pdf");
         let (mut h, asked) = export(s, &file, 0);
         assert!(h.query_by_label("Apply to Layout").is_none(), "{device}");
-        press(&mut h, "OK");
+        press(&mut h, Role::Button, "OK");
         assert_eq!(*asked.borrow(), ["Drawing1.pdf"], "{device}");
         let opts = written(&file);
         assert!(opts.get("output").is_none_or(|o| o == "pdf"), "{device}: {opts}");
@@ -154,9 +154,9 @@ fn a_layouts_own_device_neither_prints_nor_changes_the_export() {
         // The papers are the standard ones, not those of the printer, which the dialog hides.
         menus::activate(h.state_mut(), "exportpdf");
         h.run_steps(5);
-        press(&mut h, "Paper size");
-        press(&mut h, A3);
-        press(&mut h, "OK");
+        press(&mut h, Role::ComboBox, "Paper size");
+        press(&mut h, Role::ListBoxOption, A3);
+        press(&mut h, Role::Button, "OK");
         let opts = written(&file);
         assert!(opts["paper"] == A3 && opts.get("width").is_none(), "{device}, {paper}: {opts}");
     }
@@ -180,7 +180,7 @@ fn a_layouts_saved_plot_area_is_shown_and_its_plot_styles_stay_where_they_are() 
         let (mut h, _) = export(s, &file, 0);
         let listed = h.get(by().label("Plot area").role(Role::ComboBox)).accesskit_node().value();
         assert_eq!(listed.as_deref(), Some(shown));
-        press(&mut h, "OK");
+        press(&mut h, Role::Button, "OK");
         written(&file);
         assert_eq!(h.state().session.doc().unwrap().plot_style_tables.len(), tables, "the folder's table is not copied in");
     }
@@ -192,16 +192,16 @@ fn the_preview_of_an_export_exports() {
     let dir = TempDir::new("export-pdf");
     let file = dir.join("plan.pdf");
     let (mut h, asked) = export(session(), &file, 0);
-    press(&mut h, "Preview");
+    press(&mut h, Role::Button, "Preview");
     assert_eq!(h.state().ui.dialog.as_deref(), Some("preview"));
-    press(&mut h, "Export to PDF...");
+    press(&mut h, Role::Button, "Export to PDF...");
     assert_eq!(*asked.borrow(), ["Drawing1.pdf"]);
     written(&file);
 
     // Plot Preview, opened while an export's preview is still there, is its own.
     menus::activate(h.state_mut(), "exportpdf");
     h.run_steps(5);
-    press(&mut h, "Preview");
+    press(&mut h, Role::Button, "Preview");
     menus::activate(h.state_mut(), "preview");
     h.run_steps(5);
     assert!(h.query_by_label("Export to PDF...").is_none() && h.query_by_label("Print...").is_some());
@@ -213,9 +213,9 @@ fn several_sheets_export_to_one_file() {
     let dir = TempDir::new("export-pdf");
     let file = dir.join("plan.pdf");
     let (mut h, asked) = export(session(), &file, 0);
-    press(&mut h, "Plot several sheets");
-    press(&mut h, "All layouts");
-    press(&mut h, "OK");
+    press(&mut h, Role::Button, "Plot several sheets");
+    press(&mut h, Role::Button, "All layouts");
+    press(&mut h, Role::Button, "OK");
     assert_eq!(*asked.borrow(), ["Drawing1.pdf"]);
     assert_eq!(written(&file)["layouts"], json!(["Layout1", "Layout2"]));
 }

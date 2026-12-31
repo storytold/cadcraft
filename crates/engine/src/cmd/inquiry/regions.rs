@@ -54,6 +54,16 @@ fn regions(s: &Session, hs: &[Handle]) -> Result<Vec<(Handle, Region)>> {
         .collect())
 }
 
+/// The regions among `hs`, to be combined. One on a locked layer refuses them all: leaving it out
+/// would give another result than the one asked for.
+fn regions_to_combine(s: &Session, hs: &[Handle]) -> Result<Vec<(Handle, Region)>> {
+    let rs = regions(s, hs)?;
+    if rs.iter().any(|(h, _)| super::super::curves::on_locked_layer(s, *h)) {
+        return Err(other("A region is on a locked layer."));
+    }
+    Ok(rs)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Union,
@@ -102,7 +112,7 @@ fn apply(s: &mut Session, keep: Handle, r: Region, erase: &[Handle]) -> Result<(
 }
 
 fn fold(s: &mut Session, hs: &[Handle], op: Op) -> Result<Value> {
-    let rs = regions(s, hs)?;
+    let rs = regions_to_combine(s, hs)?;
     let Some(((h0, first), rest)) = rs.split_first() else { return Err(other("Select at least one region.")) };
     let mut acc = first.clone();
     for (_, r) in rest {
@@ -135,7 +145,7 @@ fn handles(p: &Value, key: &str) -> Result<Vec<Handle>> {
 }
 
 fn subtract(s: &mut Session, from: &[Handle], remove: &[Handle]) -> Result<Value> {
-    let (a, b) = (regions(s, from)?, regions(s, remove)?);
+    let (a, b) = (regions_to_combine(s, from)?, regions_to_combine(s, remove)?);
     let Some(((h0, first), rest)) = a.split_first() else { return Err(other("Select regions to subtract from.")) };
     let mut acc = first.clone();
     for (_, r) in rest {
@@ -184,8 +194,12 @@ impl Interactive for SubtractM {
         match self.sel.feed(s, &i)? {
             SelOutcome::More => Ok(Step::Continue),
             SelOutcome::Empty => Ok(Step::Done),
-            SelOutcome::Done(hs) => match self.from.take() {
+            // A refused selection stays as it is, to take the locked regions out of it or to add one.
+            SelOutcome::Done(hs) => match self.from.clone() {
                 None => {
+                    if regions_to_combine(s, &hs)?.is_empty() {
+                        return Err(other("Select regions to subtract from."));
+                    }
                     self.from = Some(hs);
                     self.sel = SelectPhase::default();
                     s.set_selection(Vec::new());
@@ -193,6 +207,21 @@ impl Interactive for SubtractM {
                     Ok(Step::Continue)
                 }
                 Some(from) => {
+                    // While the second regions are picked, a first one's layer can be locked, or all
+                    // of the first ones erased. No second selection would do then, so ask for the
+                    // first one again. With a locked region it is still selected, to take that out.
+                    let first = regions_to_combine(s, &from);
+                    if !matches!(&first, Ok(rs) if !rs.is_empty()) {
+                        self.from = None;
+                        self.sel = SelectPhase::default();
+                        if let Err(e) = first {
+                            self.sel.picked = from;
+                            s.refuse(e.to_string());
+                        }
+                        s.set_selection(self.sel.picked.clone());
+                        s.echo("Select regions to subtract from ..");
+                        return Ok(Step::Continue);
+                    }
                     let r = subtract(s, &from, &hs)?;
                     if let Some(m) = r.get("message").and_then(Value::as_str).filter(|m| !m.is_empty()) {
                         s.echo(m.to_string());
