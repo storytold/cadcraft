@@ -20,16 +20,33 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "xref" => Some(open_palette(app)),
         "xattach" => {
             app.services.pick_open.as_ref()?;
-            let was_prompting = app.session.prompting();
+            let (was_prompting, started) = (app.session.prompting(), app.session.commands_started);
             app.pick_then(Pick::Open, move |app, picked| {
                 let path = relative_to_host(app, &picked);
                 kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
-                app.start_after_pick("xattach", was_prompting)?;
+                // A command that replaced the one running when the dialog opened is left alone too.
+                app.start_after_pick("xattach", was_prompting && app.session.commands_started == started)?;
                 // Submit the picked filename as literal text, not through the command line: a
                 // path is attacker-controlled (the file picker returns whatever the user
                 // selected), and `cmdline` interprets command syntax, so a name like `'closeall`
                 // would run an engine command instead of naming the file (CWE-74).
-                app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+                let before = app.session.log_mark();
+                app.session.xattach_free_name = true;
+                let given = app.session.input(cadcraft_engine::Input::Text(path));
+                app.session.xattach_free_name = false;
+                given.map_err(|e| e.to_string())?;
+                // A file it can't attach leaves XATTACH asking for a file name to type. The file was
+                // picked in a dialog: end there and say why.
+                if !app.session.current_prompt().is_some_and(|p| p.accept.point) {
+                    let why = app.session.log_since(before).last().cloned();
+                    app.session.cancel();
+                    return Err(crate::blocks_palette::said(app, why.as_deref().unwrap_or(crate::tl!("The drawing could not be inserted."))));
+                }
+                let Some(name) = app.session.attached_xref.clone() else { return Ok(Value::Null) };
+                crate::placed::watch(app, &name);
+                if let Some(base) = crate::blocks_palette::place_by_corner(app, &name) {
+                    app.set_status(crate::blocks_palette::far_message(&name, base));
+                }
                 Ok(Value::Null)
             })
         }
@@ -176,8 +193,10 @@ enum Act {
 pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = crate::theme::Tokens::get();
     let rows = rows(app, ui);
-    let sel_id = egui::Id::unique("xref-selected");
-    let path_id = egui::Id::unique("xref-path-edit");
+    // The choice and the path being typed belong to this drawing, not to a reference of the same name in another.
+    let drawing = crate::palettes::drawing_id(app);
+    let sel_id = egui::Id::unique(("xref-selected", drawing));
+    let path_id = egui::Id::unique(("xref-path-edit", drawing));
     let mut selected: Option<String> = ui.data(|d| d.get_temp(sel_id));
     if !selected.as_ref().is_some_and(|s| rows.iter().any(|r| &r.name == s)) {
         selected = rows.first().map(|r| r.name.clone());
@@ -211,7 +230,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
                     let on = selected.as_deref() == Some(r.name.as_str());
                     if ui.selectable_label(on, &r.name).clicked() {
                         selected = Some(r.name.clone());
-                        ui.data_mut(|d| d.remove::<String>(path_id));
+                        ui.data_mut(|d| d.remove::<PathDraft>(path_id));
                     }
                     let bad = matches!(r.status.as_str(), "Not Found" | "Unresolved");
                     ui.label(RichText::new(crate::i18n::t(&r.status)).color(if bad { t.warn } else { t.text }));
@@ -226,7 +245,11 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         Some(s) => {
             d.insert_temp(sel_id, s.clone());
         }
-        None => d.remove::<String>(sel_id),
+        None => {
+            d.remove::<String>(sel_id);
+            // The same file attached again under the same name starts from its saved path.
+            d.remove::<PathDraft>(path_id);
+        }
     });
     if let Some(r) = selected.as_ref().and_then(|s| rows.iter().find(|r| &r.name == s)) {
         ui.add_space(8.0);
@@ -242,6 +265,14 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         None => {}
     }
+}
+
+/// A path typed in the palette and not applied yet: for the reference `of`, while its saved path is still `saved`.
+#[derive(Clone)]
+struct PathDraft {
+    of: String,
+    saved: String,
+    text: String,
 }
 
 /// The selected xref: its actions, type and path.
@@ -293,18 +324,20 @@ fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>)
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let label = ui.label(crate::tl!("Saved Path"));
-        let mut text: String = ui.data(|d| d.get_temp(path_id)).unwrap_or_else(|| r.path.clone());
+        // After Detach or Undo another reference is selected without a click, or one of the same name has another path.
+        let draft = ui.data(|d| d.get_temp::<PathDraft>(path_id)).filter(|draft| draft.of == r.name && draft.saved == r.path);
+        let mut text = draft.map_or_else(|| r.path.clone(), |draft| draft.text);
         let w = (ui.available_width() - 70.0).max(60.0);
-        let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(w)).labelled_by(label.id);
+        let edit = ui.add(egui::TextEdit::singleline(&mut text).id(path_id.with(&r.name)).desired_width(w)).labelled_by(label.id);
         let apply = ui.add_enabled(!text.trim().is_empty() && text != r.path, egui::Button::new(crate::tl!("Apply"))).clicked()
             || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && text != r.path);
         if apply {
             *act = Some(Act::Run("-xref", json!({ "option": "path", "names": name, "exact": true, "path": text.trim() })));
-            ui.data_mut(|d| d.remove::<String>(path_id));
+            ui.data_mut(|d| d.remove::<PathDraft>(path_id));
         } else if text != r.path {
-            ui.data_mut(|d| d.insert_temp(path_id, text));
+            ui.data_mut(|d| d.insert_temp(path_id, PathDraft { of: r.name.clone(), saved: r.path.clone(), text }));
         } else {
-            ui.data_mut(|d| d.remove::<String>(path_id));
+            ui.data_mut(|d| d.remove::<PathDraft>(path_id));
         }
     });
 }

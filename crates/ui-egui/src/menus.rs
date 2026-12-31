@@ -94,6 +94,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.panel.properties", "Properties Inspector", &["Window", "Properties Inspector"], Some("Cmd+1")),
     ("ui.panel.layers", "Layers Palette", &["Window", "Layers Palette"], None),
     ("ui.panel.textstyles", "Text Style Manager", &["Window", "Text Style Manager"], None),
+    ("ui.panel.linetypes", "Linetype Manager", &["Window", "Linetype Manager"], None),
     ("ui.toggle.quickcalc", "QuickCalc", &["Window", "QuickCalc"], Some("Cmd+8")),
     ("ui.panel.quickcalc", "QuickCalc", &[], None),
     ("ui.toggle.systemcursor", "Show System Cursor", &["View", "Accessibility", "Show System Cursor"], None),
@@ -129,6 +130,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.start", "Start", &["Window", "Start"], None),
     ("ui.dialog.layers", "Layer Properties Manager", &["Window", "Layers"], None),
     ("ui.dialog.blocks", "Blocks", &["Window", "Blocks"], None),
+    (crate::blocks_palette::INSERT_DRAWING, "Drawing File...", &["Insert", "Drawing File..."], None),
     ("ui.dialog.qselect", "Quick Select...", &[], None),
     ("ui.dialog.parameters", "Parameters Manager", &["Window", "Parameters Manager"], None),
     ("ui.dialog.dsettings", "Drafting Settings...", &[], None),
@@ -573,7 +575,13 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
     let r = match id {
         "ui.open" | "open" if no_path => app
             .pick_then_open(Pick::Open, |app, p| {
-                app.open_path(std::path::Path::new(&p));
+                let path = std::path::Path::new(&p);
+                if crate::is_lisp_file(path) {
+                    app.open_path(path);
+                } else {
+                    // The person at the window chose the drawing, also when an agent asked for the dialog.
+                    cadcraft_engine::file_access::confine(None, || app.open_path(path));
+                }
                 Ok(Value::Null)
             })
             .unwrap_or(Ok(Value::Null)),

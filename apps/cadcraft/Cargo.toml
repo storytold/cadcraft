@@ -49,7 +49,7 @@ xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 # View ▸ Theme ▸ System: the desktop's light/dark choice from the XDG desktop portal
 # (desktop_theme.rs). Already in Cargo.lock through accesskit; pinned to that version so nothing
 # is built twice.
-zbus = { version = "=5.19.1", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "=5.19.2", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-update = { workspace = true }

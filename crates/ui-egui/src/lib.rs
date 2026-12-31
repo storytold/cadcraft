@@ -59,6 +59,8 @@ pub mod textdlg;
 pub mod xrefs;
 
 pub mod blocks_palette;
+// What is told once a picked drawing file is placed.
+pub mod placed;
 
 pub mod clipgrips;
 pub mod dyngrips;
@@ -337,6 +339,8 @@ struct PendingPick {
     /// The close prompt's Save is waiting for this dialog: its other answers wait too
     /// ([`closing`]).
     for_close: bool,
+    /// The session's count of commands when the dialog opened.
+    started: u64,
     then: PickDone,
 }
 
@@ -715,7 +719,7 @@ impl CadApp {
                     let _ = tx.send(path);
                 }),
             );
-            self.pending_pick = Some(PendingPick { answer, doc, for_close: false, then });
+            self.pending_pick = Some(PendingPick { answer, doc, for_close: false, started: self.session.commands_started, then });
             return Some(Ok(Value::Null));
         }
         let path = match &pick {
@@ -768,8 +772,8 @@ impl CadApp {
                 self.set_status("The file dialog could not be shown.");
             }
             Ok(Some(path)) => {
-                if let Some(PendingPick { doc, then, .. }) = self.pending_pick.take()
-                    && let Err(e) = i18n::with_language(self.language(), || self.make_active(doc, &path).and_then(|()| then(self, path)))
+                if let Some(PendingPick { doc, started, then, .. }) = self.pending_pick.take()
+                    && let Err(e) = i18n::with_language(self.language(), || self.make_active(doc, started, &path).and_then(|()| then(self, path)))
                 {
                     self.set_status(e);
                 }
@@ -779,13 +783,21 @@ impl CadApp {
     }
 
     /// Make the drawing `uid` active again for the answer `path` of a dialog it asked for, or
-    /// refuse when it was closed meanwhile.
-    fn make_active(&mut self, uid: Option<u64>, path: &str) -> Result<(), String> {
+    /// refuse when it was closed meanwhile, or when a command started since (after `started`
+    /// commands) runs in another drawing: the switch would cancel it.
+    fn make_active(&mut self, uid: Option<u64>, started: u64, path: &str) -> Result<(), String> {
         let Some(uid) = uid else { return Ok(()) };
         let Some(i) = self.session.docs.iter().position(|d| d.uid == uid) else {
             return Err(format!("The drawing was closed before the file dialog answered; nothing was done with {path}."));
         };
         if self.session.active != i {
+            if self.session.prompting() && self.session.commands_started != started {
+                return Err(crate::tf!(
+                    "Another command started in another drawing while the file dialog was open; nothing was done with {path}.",
+                    path = path
+                )
+                .to_string());
+            }
             self.run("document.switch", json!({ "index": i }))?;
         }
         Ok(())
@@ -825,6 +837,9 @@ impl CadApp {
         // MENUBAR or TOOLBAR request applied at once.
         self.sync_bars();
         let r = self.session.execute(id, &params).map_err(|error| match &error {
+            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "area" && msg == "Too many hatch islands to measure the filled area." => {
+                crate::tl!("Too many hatch islands to measure the filled area.").to_owned()
+            }
             cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "hatch.capture" => match msg.as_str() {
                 "Pick two opposite corners for the tile" => crate::tl!("Pick two opposite corners for the tile").to_owned(),
                 "A segment is too small for the tile capture precision." => {
@@ -935,9 +950,30 @@ impl CadApp {
     pub(crate) fn repeat(&mut self, name: &str) {
         if self.session.repeat_routine() == Some(name) {
             self.start_lisp(name);
+        } else if let Some(window) = self.repeat_with_window().map(str::to_string) {
+            self.start(&window);
         } else {
             self.start(name);
         }
+    }
+
+    /// The command to repeat when repeating it opens a window or a file dialog again rather than
+    /// asking at the command line: the array, Paste Special, Layer Walk and Adjust Image windows, and
+    /// a drawing file picked for INSERT (its menu item) or XATTACH, which would ask for a block or file name
+    /// to type. A routine of the drawing opens none.
+    pub(crate) fn repeat_with_window(&self) -> Option<&str> {
+        if self.session.repeat_routine().is_some() {
+            return None;
+        }
+        let name = self.session.repeat_command()?;
+        if name == "insert" && self.canvas.drawing_insert == Some(self.session.commands_started) {
+            return Some(blocks_palette::INSERT_DRAWING);
+        }
+        let window = arraydlg::owns_repeat(name)
+            || name == paste_special::COMMAND
+            || name == laywalkdlg::DIALOG
+            || (name == "imageadjust" && imagedlg::owns_repeat(self));
+        (window || name == "xattach").then_some(name)
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -959,12 +995,7 @@ impl CadApp {
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
-            && self.session.repeat_routine().is_none()
-            && let Some(name) = self.session.repeat_command().map(str::to_string)
-            && (arraydlg::owns_repeat(&name)
-                || name == paste_special::COMMAND
-                || name == laywalkdlg::DIALOG
-                || (name == "imageadjust" && imagedlg::owns_repeat(self)))
+            && let Some(name) = self.repeat_with_window().map(str::to_string)
         {
             return self.start_or_error(&name);
         }
@@ -1204,6 +1235,11 @@ impl CadApp {
             }
             return;
         }
+        // Checked before anything else uses the path: a refused one is never opened, and on Windows
+        // a network path is refused before its host is contacted.
+        if let Err(e) = cadcraft_engine::file_access::check_read(path) {
+            return self.open_failed(format!("open: {e}"));
+        }
         if self.select_open_drawing(path) {
             return;
         }
@@ -1289,7 +1325,9 @@ impl CadApp {
             }
             first = false;
             let f = self.launch_lisp.files.remove(0);
-            self.open_path(&f);
+            // The person named it at launch: a frame that carries the agent folders (input an
+            // agent queued is still waiting) does not hold its loading to them.
+            cadcraft_engine::file_access::confine(None, || self.open_path(&f));
         }
         if self.launch_lisp.files.is_empty() {
             self.launch_lisp = LaunchLisp::default();
@@ -1347,9 +1385,8 @@ impl CadApp {
     /// OPEN is reported. Called every frame. Once no read is left, it loads the LISP files that
     /// waited for them ([`Self::open_lisp_files_after_reads`]).
     pub fn finish_opening(&mut self) {
-        let unattended = self.opening.unattended_paths();
-        for (path, outcome) in self.opening.poll() {
-            self.opening.unattended = unattended.contains(&path);
+        for opening::Finished { path, outcome, unattended, roots } in self.opening.poll() {
+            self.opening.unattended = unattended;
             // Asked before anything below changes what is active.
             let spare = self.unused_stand_in(&path);
             // A drawing may have been opened or saved at this path while the read was pending.
@@ -1366,7 +1403,8 @@ impl CadApp {
                 self.ui.recent_files.retain(|p| *p != path);
             }
             let r = match outcome {
-                Ok(f) => self.session.finish_open(f).map_err(|e| e.to_string()),
+                // Its xrefs and images are read here, held to the folders the open was.
+                Ok(f) => cadcraft_engine::file_access::confine(roots.as_ref(), || self.session.finish_open(f)).map_err(|e| e.to_string()),
                 Err(e) => Err(e),
             };
             if let Err(e) = &r {
@@ -1475,7 +1513,7 @@ impl CadApp {
             return None;
         }
         if is_lisp_file(name) {
-            self.load_lisp(name, &String::from_utf8_lossy(bytes));
+            self.load_lisp(name, &cadcraft_engine::cmd::file::decode_script(bytes));
             return None;
         }
         let data = cadcraft_engine::cmd::file::base64_encode(bytes);
@@ -1557,6 +1595,10 @@ impl CadApp {
         // reply arriving during a later pass is never starved until the next frame.
         self.drain_control(ctx);
         self.finish_pick(ctx);
+        // A placement a control request finished: no click brings a frame for it.
+        if i18n::with_language(self.language(), || placed::tick(self)) {
+            ctx.request_repaint();
+        }
         self.finish_opening();
         // Finishing an open switches to the new drawing.
         capture::note_identity(self, ctx);
@@ -1756,6 +1798,7 @@ impl CadApp {
 
     /// Input-derived work, once per layout frame.
     fn ui_input(&mut self, ctx: &egui::Context) {
+        canvas::note_scroll(self, ctx);
         menus::alt_shows_menu_bar(self, ctx);
         menus::shortcuts(self, ctx);
         self.zoom_keys(ctx, egui::ViewportId::ROOT);
@@ -1836,6 +1879,10 @@ impl CadApp {
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
         self.run_framework_dialogs(ui);
+        // The click or key of this frame may have placed a picked drawing: the next one shows it.
+        if placed::tick(self) {
+            ui.ctx().request_repaint();
+        }
         // Last, so the edges' resize cursors win over the drawing area's.
         window_edges::show(ui.ctx());
         self.had_keyboard = framework::widget_has_keyboard(ui.ctx());
@@ -2231,6 +2278,56 @@ mod tests {
         assert!(reply.is_ok(), "the window took the request: {reply:?}");
         assert!(a.session.log.iter().any(|l| l.contains("agent-routine-done")), "the routine ran past its file attempt: {:?}", a.session.log);
         assert!(!outside.exists(), "the routine wrote outside the agent folders");
+        drop(a);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A function an agent's request defines in a drawing it creates is not called by the app's
+    /// startup step outside the agent folders. The file it names is in the temp folder, outside them.
+    #[test]
+    fn an_agents_startup_function_is_held_to_the_agent_folders() {
+        use craft_automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
+        let dir = std::env::temp_dir().join(format!("cadcraft-lisp-startup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("agents");
+        let support = dir.join("support");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&support).unwrap();
+        let outside = dir.join("outside.txt");
+        std::fs::write(&outside, "only-outside").unwrap();
+        let mut a = app();
+        a.session.set_lisp_support_dir(Some(support));
+        a.session.new_drawing(false);
+        let link = AgentLink::new(Some(dir.clone()), "CADCraft test");
+        a.agents = agents::Agents::new(link, AgentSwitch::fixed(true, true), Some(dir.clone())).with_default_folder(Some(folder));
+        let ctx = egui::Context::default();
+        a.logic(&ctx);
+        let port = a.agents.status().port.unwrap();
+        let token = std::fs::read_to_string(dir.join(TOKEN_FILE)).unwrap().trim().to_string();
+        let path = outside.to_string_lossy().replace('\\', "/");
+        let text = format!(
+            "new\n(defun S::STARTUP () (setq f (open \"{path}\" \"r\")) (if f (progn (setq got (read-line f)) (close f))) (prompt \"agent-startup-done\"))\n"
+        );
+        let agent = std::thread::spawn(move || {
+            craft_automation::client::ControlClient::connect(([127, 0, 0, 1], port).into(), &token)
+                .map_err(|e| format!("{e:?}"))?
+                .call("cmdline.script", json!({"text": text}))
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut after = 0;
+        while after < 10 {
+            assert!(std::time::Instant::now() < deadline, "the request never ended");
+            a.logic(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            if agent.is_finished() {
+                after += 1;
+            }
+        }
+        let reply = agent.join().expect("the agent thread");
+        assert!(reply.is_ok(), "the window took the request: {reply:?}");
+        assert_eq!(a.session.docs.len(), 2, "the script made a drawing: {:?}", a.session.log);
+        let got = a.session.execute("lisp", &json!({"code": "got"})).unwrap();
+        assert!(!got.to_string().contains("only-outside"), "read outside the agent folders: {got} {:?}", a.session.log);
         drop(a);
         let _ = std::fs::remove_dir_all(dir);
     }

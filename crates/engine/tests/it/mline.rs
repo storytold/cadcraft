@@ -215,6 +215,68 @@ fn mledit_tees_and_corner() {
     assert_eq!(mline(&s, a).points(), vec![Vec2::new(0.0, 0.0), Vec2::new(12.0, 0.0), Vec2::new(12.0, 10.0)]);
 }
 
+/// Put `hd` on the layer KEEP, locked or not.
+fn on_keep(s: &mut Session, hd: Handle, locked: bool) {
+    let _ = s.execute("layer.new", &json!({"name": "KEEP"}));
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": false})).unwrap();
+    s.execute("properties.set", &json!({"handles": [hd.hex()], "layer": "KEEP"})).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": locked})).unwrap();
+}
+
+/// No MLEDIT tool changes or erases a multiline on a locked layer, picked first or second (#5380).
+#[test]
+fn mledit_leaves_multilines_on_locked_layers_alone() {
+    for lock_first in [false, true] {
+        for tool in ["cc", "oc", "mc", "ct", "ot", "mt", "cj"] {
+            let mut s = Session::new();
+            let a = h(&s.execute("mline", &json!({"points": [[0, 0], [10, 0]]})).unwrap());
+            // Reaches past the first one, or ends short of it for the corner joint.
+            let b = if tool == "cj" { [[12, 2], [12, 10]] } else { [[5, -5], [5, 5]] };
+            let p2 = if tool == "cj" { [12, 8] } else { [5, 3] };
+            let b = h(&s.execute("mline", &json!({ "points": b })).unwrap());
+            on_keep(&mut s, if lock_first { a } else { b }, true);
+            let before = (mline(&s, a), mline(&s, b));
+            let p = json!({"tool": tool, "first": a.hex(), "p1": [2, 0], "second": b.hex(), "p2": p2});
+            let e = s.execute("mledit", &p).unwrap_err().to_string();
+            assert!(e.contains("on a locked layer"), "{tool}: {e}");
+            assert_eq!((mline(&s, a), mline(&s, b)), before, "{tool}");
+            // Unlocked, the same call works.
+            s.execute("layer.set", &json!({"name": "KEEP", "locked": false})).unwrap();
+            s.execute("mledit", &p).unwrap();
+        }
+    }
+    let mut s = Session::new();
+    let a = h(&s.execute("mline", &json!({"points": [[0, 0], [10, 0], [10, 5]]})).unwrap());
+    on_keep(&mut s, a, true);
+    let before = mline(&s, a);
+    for tool in ["av", "dv", "cs", "ca", "wa"] {
+        let p = json!({"tool": tool, "handle": a.hex(), "point": [5, 0], "p1": [3, 0], "p2": [6, 0]});
+        assert!(s.execute("mledit", &p).unwrap_err().to_string().contains("on a locked layer"), "{tool}");
+        assert_eq!(mline(&s, a), before, "{tool}");
+    }
+}
+
+/// Picking a multiline on a locked layer says so, and MLEDIT asks for another one.
+#[test]
+fn mledit_asks_again_after_a_locked_pick() {
+    let mut s = Session::new();
+    let a = h(&s.execute("mline", &json!({"points": [[0, 0], [10, 0]]})).unwrap());
+    let locked = h(&s.execute("mline", &json!({"points": [[12, 2], [12, 10]]})).unwrap());
+    let free = h(&s.execute("mline", &json!({"points": [[20, 2], [20, 10]]})).unwrap());
+    on_keep(&mut s, locked, true);
+    let before = mline(&s, locked);
+    for t in ["mledit", "cj", "2,0", "12,8"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.log.iter().any(|l| l.contains("The multiline is on a locked layer.")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Select second mline"), "{}", s.prompt_text());
+    assert_eq!(mline(&s, locked), before);
+    s.cmdline("20,8").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.doc().unwrap().entity(free).is_none(), "joined into the first one");
+    assert_eq!(mline(&s, a).points(), vec![Vec2::new(0.0, 0.0), Vec2::new(20.0, 0.0), Vec2::new(20.0, 10.0)]);
+}
+
 #[test]
 fn mledit_vertices_cuts_and_welds() {
     let mut s = Session::new();

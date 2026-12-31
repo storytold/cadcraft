@@ -184,6 +184,11 @@ pub struct Session {
     /// The last command that ended by itself, not cancelled: its number in `commands_started`, and
     /// whether it took new handles (it added to the drawing, and nothing took that back).
     pub last_finished: Option<(u64, bool)>,
+    /// XATTACH takes a free name (`plan_1`) for a file whose own is another block's, instead of
+    /// refusing it: the file was picked in a dialog, so there is nobody to type another path.
+    pub xattach_free_name: bool,
+    /// The name of the xref XATTACH or -XREF Attach attached last.
+    pub attached_xref: Option<String>,
     /// A script is running ([`Session::script`]); a SCRIPT command inside it is refused.
     in_script: bool,
     /// The LISP evaluator is running ([`Session::lisp_drive`]): what a routine feeds the command
@@ -314,6 +319,10 @@ pub struct Session {
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
     /// Exact SCALE XY source geometry, consumed by the post-command pass.
     pub(crate) hatch_scale_xy: Option<assoc::HatchScaleXY>,
+    /// Groups the group limit kept from being copied with their objects, counted over all the
+    /// copies a command makes and reported once: when [`Session::execute`] returns, or after the
+    /// input that made the copies.
+    pub(crate) groups_left_out: usize,
     /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
@@ -363,6 +372,8 @@ impl Session {
             inputs: 0,
             command_origin: Origin::Person,
             last_finished: None,
+            xattach_free_name: false,
+            attached_xref: None,
             in_script: false,
             program_input: false,
             suspended: None,
@@ -414,6 +425,7 @@ impl Session {
             lisp_last: None,
             hatch_picks: None,
             hatch_scale_xy: None,
+            groups_left_out: 0,
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
@@ -448,12 +460,17 @@ impl Session {
         st.revision += 1;
         Ok(Arc::make_mut(&mut st.doc))
     }
+    /// LWDISPLAY, which the drawing keeps in its header; the session's value with none open.
+    pub fn lwdisplay(&self) -> bool {
+        self.try_doc().map_or(self.settings.lwdisplay, |d| d.header.i64("LWDISPLAY", 0) != 0)
+    }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
         let mut settings = self.settings.clone();
         if let Ok(d) = self.doc() {
             settings.snapunit = d.header.snap_unit();
             settings.gridunit = d.header.grid_unit();
+            settings.lwdisplay = self.lwdisplay();
         }
         let a = self.input_ucs().rotation();
         settings.ucs_angle = if a.is_finite() { a } else { 0.0 };

@@ -447,3 +447,75 @@ fn pedit_undo_does_not_bring_back_a_polyline_erased_from_outside() {
     s.cmdline("U").unwrap();
     assert_eq!(vertices(&s, h).len(), 4);
 }
+
+/// A polyline broken in PEDIT, still at the option menu: the drawing before the Break, the
+/// polyline and the piece split off.
+fn broken_polyline(s: &mut Session) -> (Drawing, Handle, Handle) {
+    typed(s, &["PLINE 0,0 10,0 20,0 30,0", ""]);
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.set_selection(vec![h]);
+    let whole = drawing(s);
+    typed(s, &["PEDIT", "E", "N", "B", "N", "G", "X"]);
+    let piece = s.doc().unwrap().model.iter().map(|e| e.handle).find(|p| *p != h).expect("the Break splits a piece off");
+    (whole, h, piece)
+}
+
+#[test]
+fn pedit_undo_of_a_break_does_not_take_back_an_outside_edit_of_the_piece() {
+    let edits = [("move", json!({ "delta": [0, 100] })), ("properties.set", json!({ "color": 1 })), ("erase", json!({}))];
+    for (command, params) in edits {
+        // The edit is noticed right after it, and also with a later step in between.
+        for later_step in [false, true] {
+            let mut s = session(&[]);
+            let (_, _, piece) = broken_polyline(&mut s);
+            let made = s.doc().unwrap().entity(piece).cloned();
+            let mut p = params.clone();
+            p["handles"] = json!([piece.hex()]);
+            s.execute(command, &p).unwrap();
+            let edited = drawing(&s);
+            assert!(edited.entity(piece) != made.as_ref(), "{command}: the piece is edited");
+            if later_step {
+                undoes_a_later_step(&mut s, &["W", "1"]);
+            }
+            // Asked twice: a refused Undo is still refused the next time.
+            for _ in 0..2 {
+                let _ = s.take_refusal();
+                s.cmdline("U").unwrap();
+                assert!(s.take_refusal().is_some_and(|m| m.starts_with("Cannot undo")), "{command}: {:?}", s.log);
+                assert!(drawing(&s).model == edited.model, "{command}: the piece keeps its edit and the Break stays");
+                assert!(s.running.is_some(), "the command keeps running");
+            }
+        }
+    }
+}
+
+/// Only an edit of the piece stops the Undo: not one elsewhere, and not the command's own Join of
+/// the piece, once that is undone.
+#[test]
+fn pedit_undo_of_a_break_goes_on_when_the_piece_is_as_it_was() {
+    let mut s = session(&[]);
+    let (whole, h, piece) = broken_polyline(&mut s);
+    let line = outside(&mut s);
+    s.cmdline("U").unwrap();
+    assert!(s.doc().unwrap().entity(piece).is_none(), "the piece is erased: {:?}", s.log);
+    assert!(s.doc().unwrap().entity(h) == whole.entity(h), "the polyline is whole again");
+    assert!(s.doc().unwrap().entity(line).is_some(), "the outside edit stays");
+
+    let mut s = session(&[]);
+    typed(&mut s, &["PLINE 0,0 10,0 20,0 30,0", ""]);
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.set_selection(vec![h]);
+    let whole = drawing(&s);
+    // Break at one vertex splits without a gap, so the piece can be joined again.
+    typed(&mut s, &["PEDIT", "E", "N", "B", "G", "X"]);
+    let broken = drawing(&s);
+    let piece = broken.model.iter().map(|e| e.handle).find(|p| *p != h).expect("the Break splits a piece off");
+    typed(&mut s, &["J"]);
+    s.input(cadcraft_engine::Input::Pick(vec![piece])).unwrap();
+    typed(&mut s, &[""]);
+    assert!(s.doc().unwrap().entity(piece).is_none(), "the piece is joined: {:?}", s.log);
+    typed(&mut s, &["U"]);
+    assert!(drawing(&s).model == broken.model, "the Join is undone: {:?}", s.log);
+    typed(&mut s, &["U"]);
+    assert!(drawing(&s).model == whole.model, "the Break is undone: {:?}", s.log);
+}
