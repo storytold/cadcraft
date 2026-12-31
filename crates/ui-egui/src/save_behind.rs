@@ -35,7 +35,7 @@ pub(crate) struct After {
     /// Each is saved when it is the active one, as its save can have something to ask.
     saves: Vec<Again>,
     then: Option<Then>,
-    /// Whether the last save that ended failed, until [`CadApp::save_tick`] has gone on with `then`.
+    /// Whether a save failed that `then` waited for.
     failed: bool,
     /// How many saves were asked for, those that only wait included.
     asked: u64,
@@ -127,16 +127,20 @@ impl CadApp {
     pub(crate) fn wait_for_save(&mut self) -> Option<Result<Value, String>> {
         self.session.saving()?;
         self.session.finish_save();
-        let f = self.session.take_finished_save()?;
-        self.over(&f);
-        Some(f.result.map_err(|e| e.to_string()))
+        let mut last = None;
+        // An earlier one may not have been taken yet.
+        while let Some(f) = self.session.take_finished_save() {
+            self.over(&f);
+            last = Some(f.result.map_err(|e| e.to_string()));
+        }
+        last
     }
 
     /// Say what a save came to. One to another file that failed takes the save that waits for it
     /// along: the drawing still belongs to the file it had, and that is not where the user wanted
     /// the later changes.
     fn over(&mut self, f: &Finished) {
-        self.after_save.failed = f.result.is_err();
+        self.after_save.failed = self.after_save.then.is_some() && (self.after_save.failed || f.result.is_err());
         self.set_status(match &f.result {
             Ok(_) => crate::tf!("Saved {name}", name = file_name(&f.path)),
             Err(e) => e.to_string(),
@@ -148,8 +152,12 @@ impl CadApp {
 
     /// Take in a save that has finished, and go on with what waited for it. Every frame.
     pub(crate) fn save_tick(&mut self, ctx: &Context) {
-        if let Some(f) = self.session.take_finished_save() {
+        let mut any = false;
+        while let Some(f) = self.session.take_finished_save() {
             self.over(&f);
+            any = true;
+        }
+        if any {
             self.say_saves_waiting();
         }
         if self.session.saving().is_some() {
@@ -245,7 +253,11 @@ impl CadApp {
             }
             match self.save_waiting() {
                 None => return error,
-                Some(r) => error = r.err(),
+                Some(Err(e)) => error = Some(e),
+                // Written here and now. One still being written is waited for next, and one that
+                // asks the user first has written nothing.
+                Some(Ok(_)) if self.session.state().is_ok_and(|st| !st.is_dirty()) => error = None,
+                Some(Ok(_)) => {}
             }
         }
     }
