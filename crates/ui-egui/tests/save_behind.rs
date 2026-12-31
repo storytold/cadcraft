@@ -441,15 +441,85 @@ fn only_a_command_that_reads_a_file_waits_for_the_one_being_written() {
     assert!(c.app.session.saving().is_some());
     c.app.session.active = 0;
     c.app.session.finish_save();
-    for (id, p) in
-        [("new", json!({ "template": file })), ("import", json!({ "path": file })), ("layout.template", json!({ "path": file, "layouts": "*" }))]
-    {
+    for (id, p) in [
+        ("new", json!({ "template": file })),
+        ("import", json!({ "path": file })),
+        ("layout.template", json!({ "path": file, "layouts": "*" })),
+        ("blocklibrary", json!({ "path": file })),
+        ("blocklibimport", json!({ "path": file, "name": "Library" })),
+    ] {
         c.draw();
         c.save();
         assert!(c.app.session.saving().is_some());
         c.app.session.execute(id, &p).unwrap_err();
         assert!(c.app.session.saving().is_none(), "{id}");
     }
+}
+
+#[test]
+fn a_command_that_writes_a_drawing_file_comes_after_the_save_under_way() {
+    let mut c = Case::new("writes", LARGE, &[]);
+    c.app.session.execute("layout.new", &json!({ "name": "Sheet" })).unwrap();
+    for ext in ["dwt", "dxf"] {
+        let target = c.path.with_file_name(format!("Out.{ext}"));
+        let path = target.to_string_lossy().into_owned();
+        c.draw();
+        c.save();
+        assert!(c.app.session.saving().is_some());
+        let (id, p) = if ext == "dwt" { ("layout.saveas", json!({ "name": "Sheet", "path": path })) } else { ("export", json!({ "path": path })) };
+        c.app.session.execute(id, &p).unwrap();
+        assert!(c.app.session.saving().is_none(), "{id}");
+        assert!(target.exists());
+    }
+}
+
+#[test]
+fn a_save_as_that_failed_drops_the_save_that_waits_also_when_another_save_starts_first() {
+    let mut c = Case::new("fail-then-other", LARGE, &["HOLD", "FAIL"]);
+    let mut d = c.app.session.docs[0].doc.as_ref().clone();
+    d.layers.retain(|l| l.name != "HOLD" && l.name != "FAIL");
+    let other = c.path.with_file_name("Other.dxf");
+    std::fs::write(&other, ORIGINAL).unwrap();
+    let target = save_as(&mut c, "New.dxf");
+    c.draw();
+    c.save();
+    std::fs::write(format!("{}.go", target.display()), "").unwrap();
+    // A command takes the failure in and another drawing's save starts, all before the next frame.
+    c.app.session.finish_save();
+    c.app.session.doc_mut().unwrap().layers.retain(|l| l.name != "FAIL");
+    c.go();
+    c.app.session.open_drawing(d, "Other.dxf", Some(other.to_string_lossy().into_owned()));
+    c.draw();
+    c.app.session.save_behind("qsave", &json!({})).unwrap();
+    assert!(c.app.session.saving().is_some());
+    c.until("the other saved", |a| a.session.saving().is_none() && !a.session.docs[1].is_dirty());
+    c.app.session.active = 0;
+    for _ in 0..3 {
+        c.frame();
+    }
+    assert!(c.app.session.saving().is_none() && c.dirty());
+    assert_eq!(c.on_disk().as_bytes(), ORIGINAL, "the later edits don't go to the file the user left");
+}
+
+#[test]
+fn a_typed_save_that_only_asks_keeps_the_error_of_the_one_before() {
+    let mut c = Case::new("typed-asks", LARGE, &["HOLD"]);
+    c.go();
+    c.save();
+    c.until("saved", |a| !a.session.docs[0].is_dirty());
+    std::fs::remove_file(format!("{}.go", c.path.display())).unwrap();
+    c.draw();
+    c.save();
+    c.draw();
+    // Another program changes the file meanwhile.
+    std::fs::write(&c.path, b"by another program").unwrap();
+    c.go();
+    let (req, _reply) = control::ControlRequest::new("cmdline.input", json!({ "text": "qsave" }));
+    let control::Outcome::Done(r) = control::handle(&mut c.app, &egui::Context::default(), &req) else { panic!("no answer") };
+    assert!(c.app.save_changed.is_some(), "it asks");
+    assert!(r["result"]["error"].is_string(), "{r}");
+    assert!(c.dirty());
+    assert_eq!(c.on_disk(), "by another program");
 }
 
 #[test]
