@@ -751,7 +751,19 @@ impl Spline {
         };
         let mut length = 0.0;
         for (mut a, b) in self.length_intervals(lo, hi) {
-            if quadratic && let Some(turn) = self.quadratic_speed_minimum(a, b) {
+            // A reversal a fraction f from an end adds at most 4f² of the
+            // panel length (unit width and velocity slope: f² added, at least
+            // 1/4 in all). Keep this two orders below the 1e-10 tolerance.
+            let margin = (b - a) * 5e-7;
+            if quadratic && let Some(offset) = self.quadratic_turn_offset(a, b, margin) {
+                let turn = a + offset;
+                let can_measure = |lo, hi| {
+                    let mid = f64::midpoint(lo, hi);
+                    resolved_panel(lo, mid) && resolved_panel(mid, hi)
+                };
+                if ((turn - a) - offset).abs() > margin || !can_measure(a, turn) || !can_measure(turn, b) {
+                    return None;
+                }
                 length += measure(a, turn)?;
                 a = turn;
             }
@@ -763,7 +775,7 @@ impl Spline {
     /// On a polynomial quadratic span the velocity is affine. Split at its
     /// minimum magnitude before sampling: a reversal gives speed a corner
     /// that can defeat convergence or fall outside both rules' samples.
-    fn quadratic_speed_minimum(&self, a: f64, b: f64) -> Option<f64> {
+    fn quadratic_turn_offset(&self, a: f64, b: f64, margin: f64) -> Option<f64> {
         // Interior samples stay on this span even at a repeated knot.
         let mid = f64::midpoint(a, b);
         let left = f64::midpoint(a, mid);
@@ -774,11 +786,11 @@ impl Spline {
         if size == 0.0 {
             return None;
         }
-        let turn = left - (right - left) * (velocity.dot(change / size) / size);
-        // A reversal a fraction f from an end adds only O(f²) of the panel
-        // length. Avoid creating an unrepresentably narrow panel for roundoff.
-        let margin = (b - a) * f64::EPSILON.sqrt();
-        (turn - a > margin && b - turn > margin).then_some(turn)
+        // Compute the gap locally: with a large knot offset even a significant
+        // turn can round to a panel boundary when converted back to a parameter.
+        let width = b - a;
+        let offset = (left - a) - (right - left) * (velocity.dot(change / size) / size);
+        (offset > margin && width - offset > margin).then_some(offset)
     }
 
     /// Arc length between `a` and `b`, infinite or NaN when it overflows (the length, or the speed
@@ -1333,6 +1345,37 @@ mod tests {
         let curve = Spline::from_control(vec![Vec2::ZERO, Vec2::new(turn, 0.0), Vec2::new(2.0 * turn - 1.0, 0.0)], 2);
         let expected = turn * turn + (1.0 - turn) * (1.0 - turn);
         assert!((curve.converged_length().unwrap() - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn shifted_knots_can_hide_a_turn_only_below_the_length_tolerance() {
+        // x = 2t·u − u² turns at u = t. The return adds twice the
+        // squared distance of t from the nearest panel boundary.
+        let tiny = 2.0_f64.powi(-27);
+        let larger = 2.0_f64.powi(-16);
+        // The first two differ only by a knot shift. Larger returns need
+        // both resolvable samples and a representable split.
+        for (shift, gap, measurable) in [
+            (0.0, tiny, true),
+            (2.0_f64.powi(22), tiny, true),
+            (-2.0_f64.powi(18), 1.3 * 2.0_f64.powi(-29), true),
+            (2.0_f64.powi(33), larger, false),
+            (2.0_f64.powi(38), larger, false),
+            (2.0_f64.powi(36), 1.8 * 2.0_f64.powi(-11), false),
+        ] {
+            for turn in [0.25 + gap, 0.75 - gap] {
+                let mut curve = Spline::from_control(vec![Vec2::ZERO, Vec2::new(turn, 0.0), Vec2::new(2.0 * turn - 1.0, 0.0)], 2);
+                curve.knots = vec![shift, shift, shift, shift + 1.0, shift + 1.0, shift + 1.0];
+                assert!(!curve.has_short_length_span());
+                let length = curve.converged_length();
+                if measurable {
+                    let expected = turn * turn + (1.0 - turn) * (1.0 - turn);
+                    assert!((length.unwrap() - expected).abs() < 1e-12);
+                } else {
+                    assert_eq!(length, None);
+                }
+            }
+        }
     }
 
     #[test]
