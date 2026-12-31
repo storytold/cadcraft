@@ -5,6 +5,9 @@
 //! QSAVE of a drawing that has no file yet skips this dialog and goes straight to the picker
 //! (`ui.saveas.pick`): the close prompt's "Save" relies on that save finishing in the same call.
 
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
 use egui::{RichText, vec2};
 use serde_json::{Value, json};
 
@@ -218,34 +221,28 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 // Each menu is named by its visible label, so a screen reader says the field, not
                 // only the value picked.
                 let type_label = ui.label(crate::tl!("File type"));
-                egui::ComboBox::from_id_salt("saveas_type")
-                    .selected_text(st.file_type.label())
-                    .width(260.0)
-                    .show_ui(ui, |ui| {
-                        for ft in FileType::ALL {
-                            ui.selectable_value(&mut st.file_type, ft, ft.label());
-                        }
-                    })
+                let types = FileType::ALL.map(|ft| Entry::new(ft, ft.label()));
+                let (rect, _) = ui.allocate_exact_size(vec2(260.0, ui.spacing().interact_size.y), egui::Sense::hover());
+                crate::framework::select(crate::tl!("File type"), Bind::bound(&mut st.file_type), &types)
+                    .id_salt("saveas_type")
+                    .show_at(ui, rect)
                     .response
                     .labelled_by(type_label.id);
                 ui.end_row();
                 if st.file_type.versioned() {
                     let version_name = ui.label(crate::tl!("Version"));
-                    egui::ComboBox::from_id_salt("saveas_version")
-                        .selected_text(version_label(st.version))
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            for v in SaveVersion::ALL {
-                                ui.selectable_value(&mut st.version, v, version_label(v));
-                            }
-                        })
+                    let versions = SaveVersion::ALL.map(|v| Entry::new(v, version_label(v)));
+                    let (rect, _) = ui.allocate_exact_size(vec2(260.0, ui.spacing().interact_size.y), egui::Sense::hover());
+                    crate::framework::select(crate::tl!("Version"), Bind::bound(&mut st.version), &versions)
+                        .id_salt("saveas_version")
+                        .show_at(ui, rect)
                         .response
                         .labelled_by(version_name.id);
                     ui.end_row();
                 }
                 if st.file_type == FileType::Dxf {
                     ui.label("");
-                    ui.checkbox(&mut st.binary, crate::tl!("Binary DXF"));
+                    Checkbox::new(Bind::bound(&mut st.binary)).label(crate::tl!("Binary DXF")).show(ui);
                     ui.end_row();
                 }
             });
@@ -256,8 +253,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    save_clicked = ui.button(crate::tl!("Save...")).clicked();
-                    cancel = ui.button(crate::tl!("Cancel")).clicked();
+                    save_clicked = Button::new(crate::tl!("Save...")).show(ui).clicked();
+                    cancel = Button::new(crate::tl!("Cancel")).show(ui).clicked();
                 });
             });
         });
