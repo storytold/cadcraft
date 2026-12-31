@@ -830,6 +830,9 @@ impl CadApp {
         // MENUBAR or TOOLBAR request applied at once.
         self.sync_bars();
         let r = self.session.execute(id, &params).map_err(|error| match &error {
+            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "area" && msg == "Too many hatch islands to measure the filled area." => {
+                crate::tl!("Too many hatch islands to measure the filled area.").to_owned()
+            }
             cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "hatch.capture" => match msg.as_str() {
                 "Pick two opposite corners for the tile" => crate::tl!("Pick two opposite corners for the tile").to_owned(),
                 "A segment is too small for the tile capture precision." => {
@@ -1500,7 +1503,7 @@ impl CadApp {
             return None;
         }
         if is_lisp_file(name) {
-            self.load_lisp(name, &String::from_utf8_lossy(bytes));
+            self.load_lisp(name, &cadcraft_engine::cmd::file::decode_script(bytes));
             return None;
         }
         let data = cadcraft_engine::cmd::file::base64_encode(bytes);
@@ -1784,6 +1787,7 @@ impl CadApp {
 
     /// Input-derived work, once per layout frame.
     fn ui_input(&mut self, ctx: &egui::Context) {
+        canvas::note_scroll(self, ctx);
         menus::alt_shows_menu_bar(self, ctx);
         menus::shortcuts(self, ctx);
         self.zoom_keys(ctx, egui::ViewportId::ROOT);

@@ -319,6 +319,10 @@ pub struct Session {
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
     /// Exact SCALE XY source geometry, consumed by the post-command pass.
     pub(crate) hatch_scale_xy: Option<assoc::HatchScaleXY>,
+    /// Groups the group limit kept from being copied with their objects, counted over all the
+    /// copies a command makes and reported once: when [`Session::execute`] returns, or after the
+    /// input that made the copies.
+    pub(crate) groups_left_out: usize,
     /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
@@ -421,6 +425,7 @@ impl Session {
             lisp_last: None,
             hatch_picks: None,
             hatch_scale_xy: None,
+            groups_left_out: 0,
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
@@ -455,12 +460,17 @@ impl Session {
         st.revision += 1;
         Ok(Arc::make_mut(&mut st.doc))
     }
+    /// LWDISPLAY, which the drawing keeps in its header; the session's value with none open.
+    pub fn lwdisplay(&self) -> bool {
+        self.try_doc().map_or(self.settings.lwdisplay, |d| d.header.i64("LWDISPLAY", 0) != 0)
+    }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
         let mut settings = self.settings.clone();
         if let Ok(d) = self.doc() {
             settings.snapunit = d.header.snap_unit();
             settings.gridunit = d.header.grid_unit();
+            settings.lwdisplay = self.lwdisplay();
         }
         let a = self.input_ucs().rotation();
         settings.ucs_angle = if a.is_finite() { a } else { 0.0 };

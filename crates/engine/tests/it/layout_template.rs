@@ -648,6 +648,32 @@ fn a_file_shown_instead_is_not_reported_for_a_block_nothing_shows() {
     assert!(!reported(&r), "{r}");
 }
 
+/// A drawing with no room for the layout's group gets the layout without it, and is told so.
+#[test]
+fn a_group_there_is_no_room_for_is_reported() {
+    use cadcraft_engine::doc::Group;
+    hooks();
+    let dir = TempDir::new("layout-template");
+    let path = save(&mut office(), &dir, "office.dxf");
+    let mut s = Session::new();
+    let own = run(&mut s, "line", json!({ "points": [[0, 0], [1, 0]] }))["handles"][0].clone();
+    let own = cadcraft_engine::doc::Handle::parse_hex(own.as_str().unwrap()).unwrap();
+    let group = |i| Group { name: format!("Full{i}"), description: String::new(), selectable: true, members: vec![own] };
+    s.doc_mut().unwrap().groups.extend((0..100_000).map(group));
+
+    let mark = s.log_mark();
+    let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": ["A1 Sheet"] }));
+    assert!(s.doc().unwrap().layout("A1 Sheet").is_some(), "the layout comes all the same");
+    // Only SCREWS: the file's other group reaches into model space, so it never comes along.
+    let notes = r["notes"].as_array().unwrap();
+    assert!(notes.len() == 1 && notes[0].as_str().unwrap().contains("1 group"), "{notes:?}");
+    assert!(s.log_since(mark).iter().any(|l| notes[0] == l.as_str()), "said on the command line too");
+
+    // A layout without groups has nothing to report.
+    let r = run(&mut s, "layout.template", json!({ "path": path, "layouts": ["A3 Sheet"] }));
+    assert_eq!(r["notes"], json!([]));
+}
+
 /// A text and an attribute whose value a program keeps up to date (a field) keep the field, and
 /// the geometric constraints among the layout's objects come too. Dimensional ones, whose
 /// parameters are the file's, are left out and reported.
