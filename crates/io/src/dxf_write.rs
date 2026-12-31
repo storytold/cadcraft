@@ -428,6 +428,14 @@ fn colour_book_note(d: &Drawing, version: Version) -> Option<String> {
     if version >= Version::R2004 {
         return None;
     }
+    // Only a drawing read from a file has such a name: kept beside its object or layer, or among
+    // the groups of an entity kept as read. Without one there is nothing to count.
+    let kept = |x: &cadcraft_doc::foreign::ForeignExtra| x.color_book.is_some();
+    let as_read = |e: &Entity| matches!(&e.kind, EntityKind::Unknown(u) if u.tags.iter().any(|t| t.code == 430));
+    if !d.foreign.entities.values().any(kept) && !d.foreign.records.values().any(kept) && !crate::dxf_raw::all_entities(d).any(as_read) {
+        return None;
+    }
+    // The writer decides which objects and layers the file holds, so it does the counting.
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
     let (objects, layers) = drop_colour_book_names(&mut tags);
     let count = |n: usize, one: &str| (n > 0).then(|| format!("{n} {one}{}", if n == 1 { "" } else { "s" }));
@@ -438,23 +446,28 @@ fn colour_book_note(d: &Drawing, version: Version) -> Option<String> {
 }
 
 /// Take the colour book names (group 430) of entities and layers out of `tags`, for a DWG before
-/// 2004, which has no place for one: the writer refuses an entity that has one. How many entities and
-/// how many layers had one.
+/// 2004, which has no place for one: the writer refuses an entity that has one. An entity's is
+/// among its common properties (the `AcDbEntity` groups); a 430 further on is the entity's own
+/// data and stays. How many entities and how many layers had one.
 fn drop_colour_book_names(tags: &mut Vec<Tag>) -> (usize, usize) {
     let (mut objects, mut layers) = (0, 0);
-    let (mut entities, mut layer, mut section_next) = (false, false, false);
+    let (mut entities, mut section_next) = (false, false);
+    // In the common properties of an entity; in a layer record.
+    let (mut common, mut layer) = (false, false);
     tags.retain(|tag| {
         match tag.code {
             0 => {
                 let kind = tag.str();
                 section_next = kind.trim() == "SECTION";
                 layer = kind.trim() == "LAYER";
+                common = false;
             }
             2 if section_next => {
                 entities = matches!(tag.str().trim(), "ENTITIES" | "BLOCKS");
                 section_next = false;
             }
-            430 if entities => {
+            100 => common = entities && tag.str().trim() == "AcDbEntity",
+            430 if common => {
                 objects += 1;
                 return false;
             }
