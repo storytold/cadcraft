@@ -39,7 +39,7 @@ pub(super) fn extend_spline(sp: &Spline, cut: &[Segment], pick: Vec2) -> Result<
 /// the pick goes, the rest stays as one open spline.
 pub(super) fn trim_closed_spline(sp: &Spline, ts: &[f64], tp: f64) -> Result<Vec<EntityKind>> {
     let (Some(&first), Some(&last)) = (ts.first(), ts.last()) else {
-        return Err(other("Spline must intersect cutting edges at two or more points."));
+        return Err(other(crate::cmd::modify::NO_CUT));
     };
     if ts.len() < 2 {
         return Err(other("Spline must intersect cutting edges at two or more points."));
