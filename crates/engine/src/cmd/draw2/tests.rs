@@ -488,6 +488,26 @@ fn arc_ttr_keeps_resolvable_circle_centers_separate() {
     }
 }
 
+/// Circles whose centers differ by more than the rounding of their own coordinates are not
+/// concentric, however far from the origin they lie.
+#[test]
+fn arc_ttr_keeps_resolvable_centers_far_from_the_origin_separate() {
+    let mut s = Session::new();
+    let mut ring = |y, r| h(&s.execute("circle", &json!({"center": [1e9, y], "radius": r})).unwrap());
+    let (inner, outer) = (ring(0.0, 20), ring(0.00001, 22));
+    let p = json!({"h1": inner, "p1": [1e9, 20], "h2": outer, "p2": [1e9, 22.00001], "radius": 1});
+    let centers = [Vec2::new(1e9, 0.0), Vec2::new(1e9, 0.00001)];
+    for request in [p.clone(), with(&p, "side", json!([1e9, 21]))] {
+        s.execute("arc.ttr", &request).unwrap();
+        let arc = as_arc(&last(&s));
+        // Tangent to each circle, from inside or outside.
+        for (c, r) in centers.into_iter().zip([20.0, 22.0]) {
+            let d = arc.center.dist(c);
+            assert!(((d - (r + 1.0)).abs()).min((d - (r - 1.0).abs()).abs()) < 1e-6, "{arc:?}");
+        }
+    }
+}
+
 #[test]
 fn arc_ttr_through_a_point_is_independent_of_line_length() {
     let mut s = Session::new();
@@ -721,6 +741,27 @@ fn circle_ttr_previews_the_circle_it_would_draw() {
     s.input(Input::Point(at)).unwrap();
     assert_eq!(shown, vec![last(&s)]);
     assert!(matches!(&shown[0], EntityKind::Circle(c) if c.center.z == 7.0));
+}
+
+#[test]
+fn circle_ttr_requires_fresh_picks_after_an_independent_edit() {
+    for erase in [false, true] {
+        let mut s = Session::new();
+        let (a, b) = corner(&mut s);
+        s.cmdline("circle ttr 6,0 0,6").unwrap();
+        let cursor = Vec2::new(0.0, 3.0);
+        assert_eq!(s.preview(cursor).len(), 2);
+        if erase {
+            s.execute("erase", &json!({"handles": [b]})).unwrap();
+        } else {
+            s.execute("move", &json!({"handles": [a], "delta": [0, -2]})).unwrap();
+        }
+        assert!(s.preview(cursor).is_empty());
+        s.input(Input::Point(cursor)).unwrap();
+        assert!(s.take_refusal().unwrap().contains("Select the objects again"));
+        assert!(s.current_prompt().unwrap().message.contains("first tangent"));
+        assert_eq!(kinds(&s), vec!["Line"; if erase { 1 } else { 2 }]);
+    }
 }
 
 #[test]

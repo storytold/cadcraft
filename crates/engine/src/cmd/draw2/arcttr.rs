@@ -4,7 +4,7 @@
 //! arc is meant: given in place of the radius, the arc runs through it; given after a typed
 //! radius, the arc of that radius passing nearest to it is taken.
 
-use super::tancircle::{pick_pair, tan_obj};
+use super::tancircle::{pick_pair, picks_are_current, tan_obj};
 use super::{
     Accept, Arc, Circle, EntityKind, Input, Interactive, Prompt, Result, Session, Step, TanObj, Value, Vec2, added, arc, bad, curves, number, other,
     point_value, raised, size_param,
@@ -197,7 +197,8 @@ fn arc_through(a: Pick, b: Pick, q: Vec2) -> Option<Arc> {
 }
 
 /// Tangent circles of radius `r` for parallel lines or concentric circles. The picks locate each
-/// candidate along the lines or around the common center. `None` for other objects.
+/// candidate along the lines or around the common center. `None` for other objects, and for
+/// circles that no such candidate touches, which the general solver may still tell apart.
 fn between(a: Pick, b: Pick, r: f64) -> Option<Vec<Circle>> {
     let m = a.1.lerp(b.1, 0.5);
     // How far rounding moves a point of the drawing.
@@ -236,14 +237,18 @@ fn between(a: Pick, b: Pick, r: f64) -> Option<Vec<Circle>> {
             let around_inner = direction(outer - inner, outer - x.center);
             let mean = x.radius / 2.0 + y.radius / 2.0;
             let half_gap = (x.radius - y.radius).abs() / 2.0;
-            Some([x.center + across_gap * mean, x.center + around_inner * half_gap].into_iter().filter_map(tangent_at).collect())
+            let found: Vec<Circle> = [x.center + across_gap * mean, x.center + around_inner * half_gap].into_iter().filter_map(tangent_at).collect();
+            // A radius that fills no gap is left to the general solver: a center offset below
+            // the bound above may still be one that it can resolve.
+            (!found.is_empty()).then_some(found)
         }
         _ => None,
     }
 }
 
 /// The circles of radius `r` tangent to both objects. Parallel lines are left to `between`: where
-/// rounding makes them cross, `circles_of_radius` finds circles very far away.
+/// rounding makes them cross, `circles_of_radius` finds circles very far away. Circles taken for
+/// concentric go to `circles_of_radius` when their gap is not the radius asked for.
 fn circles_of(a: Pick, b: Pick, r: f64) -> Vec<Circle> {
     between(a, b, r).unwrap_or_else(|| curves::circles_of_radius(a.0, b.0, r))
 }
@@ -318,12 +323,7 @@ impl ArcTtrM {
     }
 
     fn picks_are_current(&self, s: &Session) -> bool {
-        let Some(space) = s.try_doc().and_then(|d| d.space(&s.space())) else { return false };
-        self.picks.iter().all(|(source, (target, point))| {
-            space
-                .get(source.handle)
-                .is_some_and(|current| std::sync::Arc::ptr_eq(source, current) || TanObj::from_kind(&current.kind, *point) == Some(*target))
-        })
+        picks_are_current(s, &self.picks)
     }
 
     /// The arc the point `q` stands for: previewed at the cursor and drawn on a click.
