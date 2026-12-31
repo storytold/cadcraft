@@ -21,7 +21,8 @@ use cadcraft_render::DimensionRoom;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
 
-/// Spaces with fewer entities than this are scanned directly (building an index costs more).
+/// Spaces with fewer entities than this, and fewer inside their block references, are scanned
+/// directly (building an index costs more).
 pub const MIN_INDEXED: usize = 256;
 /// Indexes kept alive (open drawings × spaces, plus a few undo states).
 const CACHE_SIZE: usize = 4;
@@ -386,13 +387,35 @@ impl<'a> Iterator for TopDown<'a> {
     }
 }
 
+/// Whether `store` holds [`MIN_INDEXED`] entities or more, itself or inside its block references.
+/// A scan measures a reference by the objects of its block, nested ones too, so a sheet of a few
+/// objects with a large XREF attached is no small space. The count stops at the limit: it stays
+/// cheap, and ends for blocks that refer to each other in a circle.
+fn worth_indexing(d: &Drawing, store: &EntityStore) -> bool {
+    /// `n` and the entities inside the block references of `store`, up to [`MIN_INDEXED`].
+    fn inside(d: &Drawing, store: &EntityStore, mut n: usize) -> usize {
+        for e in store.iter() {
+            if n >= MIN_INDEXED {
+                break;
+            }
+            if let EntityKind::Insert(i) = &e.kind
+                && let Some(b) = d.block(&i.block)
+            {
+                n = inside(d, &b.entities, n.saturating_add(b.entities.len().max(1)));
+            }
+        }
+        n
+    }
+    store.len() >= MIN_INDEXED || inside(d, store, 0) >= MIN_INDEXED
+}
+
 static CACHE: Mutex<Vec<Arc<SpatialIndex>>> = Mutex::new(Vec::new());
 
 /// The cached index for a space, building it when the space changed. `None` when the space
 /// doesn't exist or is small enough to scan directly.
 pub fn index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
     let store = d.space(space)?;
-    if store.len() < MIN_INDEXED {
+    if !worth_indexing(d, store) {
         return None;
     }
     Some(index_store(d, store))
@@ -419,7 +442,7 @@ pub fn index_store(d: &Drawing, store: &EntityStore) -> Arc<SpatialIndex> {
 /// to index.
 pub fn cached_index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
     let store = d.space(space)?;
-    (store.len() >= MIN_INDEXED).then(|| cached(d, store)).flatten()
+    worth_indexing(d, store).then(|| cached(d, store)).flatten()
 }
 
 /// The cached index of `store` in `d`, made the most recent.
@@ -506,7 +529,7 @@ pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<std::sync::Weak<
         }
     }
     let store = &d.model;
-    if store.len() < MIN_INDEXED {
+    if !worth_indexing(d, store) {
         return None;
     }
     let ended = Arc::new(Ended::default());
@@ -1068,6 +1091,49 @@ mod tests {
         let d = drawing(1, MIN_INDEXED - 1);
         assert!(index(&d, &Space::Model).is_none());
         assert!(index(&d, &Space::Paper("nope".into())).is_none());
+    }
+
+    /// A sheet with one XREF attached: the space holds a single reference, but each scan measures
+    /// everything inside it, nested blocks too.
+    #[test]
+    fn a_few_references_to_large_blocks_are_indexed() {
+        let refer = |name: &str| {
+            EntityKind::Insert(Insert {
+                block: name.into(),
+                insert: Vec3::default(),
+                scale: Vec3::new(1.0, 1.0, 1.0),
+                rotation: 0.0,
+                attribs: Vec::new(),
+                cols: 1,
+                rows: 1,
+                col_spacing: 0.0,
+                row_spacing: 0.0,
+                clip: None,
+            })
+        };
+        let sheet = |lines: usize| {
+            let mut d = Drawing::new_metric();
+            let mut plan = Block::new("PLAN");
+            for i in 0..lines {
+                let x = i as f64;
+                let line = cadcraft_doc::Line { a: v3(x, 0.0), b: v3(x, 1.0) };
+                plan.entities.push(Entity::new(cadcraft_doc::Handle(1_000_000 + i as u64), EntityKind::Line(line)));
+            }
+            let mut xref = Block::new("XREF");
+            xref.entities.push(Entity::new(cadcraft_doc::Handle(2_000_000), refer("PLAN")));
+            d.blocks.insert("PLAN".into(), Arc::new(plan));
+            d.blocks.insert("XREF".into(), Arc::new(xref));
+            d.add(&Space::Model, Common::default(), refer("XREF")).unwrap();
+            d
+        };
+        assert!(index(&sheet(MIN_INDEXED), &Space::Model).is_some());
+        assert!(index(&sheet(3), &Space::Model).is_none(), "small blocks are scanned");
+        // Blocks that refer to each other end the count too.
+        let mut circle = sheet(3);
+        let mut plan = Block::new("PLAN");
+        plan.entities.push(Entity::new(cadcraft_doc::Handle(3_000_000), refer("XREF")));
+        circle.blocks.insert("PLAN".into(), Arc::new(plan));
+        assert!(index(&circle, &Space::Model).is_some());
     }
 
     #[test]
