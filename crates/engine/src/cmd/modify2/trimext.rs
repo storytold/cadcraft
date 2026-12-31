@@ -590,12 +590,15 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
                 for cut in cuts.iter_mut().filter(|cut| seam.contains(cut) && !seam.iter().any(|other| at_both_ends(cut, other))) {
                     cut.0 = lo_d;
                 }
-                // The end can pass the start by a hair: an edge through both also cuts that bit of the
-                // spline, which is the same cut once more.
-                if !seam.is_empty() {
-                    let bit = |a: f64, b: f64| sp.clamped().and_then(|c| c.sub_between(a, b));
-                    let beside = |t: f64| [bit(lo_d, t), bit(t, hi_d)].iter().flatten().any(|b| b.control.iter().all(|p| p.dist(start) <= reach));
-                    cuts.retain(|(t, end)| end.is_some() || !inside(*t) || curve.eval(*t).dist(start) > reach || !beside(*t));
+                // The end can pass the start by a hair, and an edge there cuts both the bit before the
+                // end and the bit after the start: that is one cut.
+                let hair = if gap <= reach { 2.0 * gap } else { 0.0 };
+                let bit = |a: f64, b: f64| sp.clamped().and_then(|c| c.sub_between(a, b));
+                let beside = |t: f64| [bit(lo_d, t), bit(t, hi_d)].iter().flatten().any(|b| b.control.iter().all(|p| p.dist(start) <= hair));
+                let mut there: Vec<&mut Cut> =
+                    cuts.iter_mut().filter(|(t, end)| end.is_none() && inside(*t) && curve.eval(*t).dist(start) <= hair && beside(*t)).collect();
+                if !seam.is_empty() || there.len() > 1 {
+                    there.iter_mut().for_each(|cut| cut.0 = lo_d);
                 }
             } else {
                 cuts.retain(|(t, _)| inside(*t));

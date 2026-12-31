@@ -712,32 +712,35 @@ fn quick_trim_keeps_a_closed_spline_along_one_edge_and_cut_once_by_another() {
 /// TRIM does not leave only the bit between the two.
 #[test]
 fn trim_keeps_a_closed_spline_that_ends_a_hair_past_its_start() {
-    for size in [1.0, 0.5, 0.01] {
+    // The edge goes through the start, between the two and through the end.
+    for (size, off) in [(1.0, 0.0), (0.5, 0.0), (0.01, 0.0), (1.0, 5e-7), (0.01, 5e-7), (1.0, 1e-6)] {
         let points = [(5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0), (5.0, 0.0)];
         let mut points = points.map(|(x, y)| Vec2::new(x, y) * size).to_vec();
         points[5].x += 1e-6;
         let curve = Spline { closed: true, ..Spline::from_control(points, 1) };
         let pick = [10.0 * size, 5.0 * size];
         let mut s = Session::new();
-        s.execute("line", &json!({ "points": [[5.0 * size, -size], [5.0 * size, size]] })).unwrap();
+        s.execute("line", &json!({ "points": [[5.0 * size + off, -size], [5.0 * size + off, size]] })).unwrap();
         let sp = s.add_entity(EntityKind::Spline(curve.clone())).unwrap().hex();
         let e = s.execute("trim", &json!({ "handle": sp, "pick": pick })).unwrap_err().to_string();
-        assert!(e.contains("two or more points"), "{size}: {e}");
+        assert!(e.contains("two or more points"), "{size} {off}: {e}");
         assert_eq!(spline(&s, &sp), curve);
         // A second edge across it gives the other cut.
         s.execute("line", &json!({ "points": [[5.0 * size, 9.0 * size], [5.0 * size, 11.0 * size]] })).unwrap();
         s.execute("trim", &json!({ "handle": sp, "pick": pick })).unwrap();
         let left = spline(&s, &sp);
         let near = |x: f64, y: f64| dist_to(&left, Vec2::new(x, y) * size) / size;
-        assert!(!left.closed && near(0.0, 5.0) < 1e-3 && near(10.0, 5.0) > 4.0, "{size}: {left:?}");
+        assert!(!left.closed && near(0.0, 5.0) < 1e-3 && near(10.0, 5.0) > 4.0, "{size} {off}: {left:?}");
     }
 }
 
-/// A cut close beside the place where a closed spline closes is taken where it is.
+/// A cut close beside the place where a closed spline closes is taken where it is, also when another
+/// edge cuts it at that place.
 #[test]
 fn trim_cuts_a_closed_spline_exactly_beside_its_start() {
     let curve = closed_polygon(&[(0.0, 0.0), (1e4, 0.0), (1e4, 1e4), (0.0, 1e4)], 0.0);
     let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[-1, 1], [1, -1]] })).unwrap();
     for x in [5e-4, 5e3] {
         s.execute("line", &json!({ "points": [[x, -1], [x, 1]] })).unwrap();
     }
