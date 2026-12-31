@@ -412,3 +412,24 @@ fn a_copied_layout_keeps_its_viewport_clipped_by_its_own_boundary() {
     let pts: Vec<Vec2> = l.prims.iter().filter(|p| p.handle == cadcraft_render::VIEWPORT_CONTENT).flat_map(|p| l.points(p).to_vec()).collect();
     assert!(!pts.is_empty() && pts.iter().all(|p| !(p.x > 60.0 + 1e-6 && p.y > 60.0 + 1e-6)), "content in the notch");
 }
+
+/// #5619: a refused boundary must not leave its polyline behind.
+#[test]
+fn refused_boundary_adds_nothing() {
+    let mut s = session();
+    let count = |s: &Session| s.doc().unwrap().layout("Layout1").unwrap().entities.iter().count();
+    let big = [[0, 0], [20_000_000, 0], [20_000_000, 20_000_000]];
+    let n = count(&s);
+    assert!(s.execute("mview", &json!({"option": "polygonal", "points": big})).is_err());
+    assert_eq!(count(&s), n, "mview polygonal");
+
+    let r = s.execute("mview", &json!({"p1": [0, 0], "p2": [200, 100]})).unwrap();
+    let vh = r["viewports"][0].as_str().unwrap().to_string();
+    let n = count(&s);
+    assert!(s.execute("vpclip", &json!({"handle": vh, "points": big})).is_err());
+    assert_eq!(count(&s), n, "vpclip points");
+    assert_eq!(viewport(&s, &vh).clip, None);
+
+    let _ = s.cmdline("mview p 0,0 20000000,0 20000000,20000000 c");
+    assert_eq!(count(&s), n, "typed mview polygonal: {:?}", s.log);
+}

@@ -6,7 +6,7 @@
 //! entity (a closed polyline, circle, ellipse or spline) whose outline clips what it shows
 //! ([`Viewport::clip`], DXF group 340).
 
-use cadcraft_doc::{Drawing, EntityKind, Handle, Space, Viewport, VportConfig, VportTile};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Space, Viewport, VportConfig, VportTile};
 use cadcraft_geom::{Bounds2, PolyVertex, Vec2};
 use serde_json::{Value, json};
 
@@ -100,6 +100,11 @@ fn check_boundary(cmd: &str, d: &Drawing, space: &Space, h: Handle) -> Result<Bo
     if viewport_of_boundary(d, space, h).is_some() {
         return Err(bad(cmd, "the object already clips a viewport"));
     }
+    sized_extents(cmd, d, e)
+}
+
+/// The extents of the clip boundary `e`, refused if no viewport can be that size.
+fn sized_extents(cmd: &str, d: &Drawing, e: &Entity) -> Result<Bounds2> {
     let b = boundary_bounds(&e.kind).ok_or_else(|| bad(cmd, "the object must be a closed polyline, circle, ellipse or spline"))?;
     // The exact extents (the tessellated outline runs just inside curves).
     let eb = cadcraft_doc::entity_bounds(d, e, 0);
@@ -116,9 +121,11 @@ fn viewport_of_boundary(d: &Drawing, space: &Space, h: Handle) -> Option<Handle>
 }
 
 /// Add a closed polyline (a polygonal viewport's boundary) to `space`.
-fn add_boundary(s: &mut Session, space: &Space, vs: Vec<PolyVertex>) -> Result<Handle> {
-    let common = s.current_common();
-    Ok(s.doc_mut()?.add(space, common, lwpoly(vs, true))?)
+/// Its size is checked first: an `Err` does not undo what was already added.
+fn add_boundary(s: &mut Session, cmd: &str, space: &Space, vs: Vec<PolyVertex>) -> Result<Handle> {
+    let e = Entity { handle: Handle(0), common: s.current_common(), kind: lwpoly(vs, true) };
+    sized_extents(cmd, s.doc()?, &e)?;
+    Ok(s.doc_mut()?.add(space, e.common, e.kind)?)
 }
 
 /// A new viewport clipped by `boundary` (an entity in `space`), zoomed to the model extents.
@@ -139,7 +146,7 @@ fn mview_polygonal(s: &mut Session, p: &Value) -> Result<Value> {
     if boundary_bounds(&poly).is_none() {
         return Err(bad("mview", "the polygon has no area"));
     }
-    let boundary = add_boundary(s, &space, vs)?;
+    let boundary = add_boundary(s, "mview", &space, vs)?;
     let vp = add_clipped(s, "mview", &space, boundary)?;
     Ok(json!({ "viewport": vp.hex(), "boundary": boundary.hex() }))
 }
@@ -322,7 +329,7 @@ pub(super) fn run_vpclip(s: &mut Session, p: &Value) -> Result<Value> {
             if boundary_bounds(&lwpoly(vs.clone(), true)).is_none() {
                 return Err(bad(cmd, "the polygon has no area"));
             }
-            add_boundary(s, &space, vs)?
+            add_boundary(s, cmd, &space, vs)?
         }
         (None, None) => return Err(bad(cmd, "pass `object`, `points` or `delete`")),
     };
