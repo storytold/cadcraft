@@ -442,7 +442,8 @@ fn leaving_a_refused_polar_angle_allows_ok_without_another_edit() {
     use egui::accesskit::Role;
     use egui_kittest::{Harness, kittest::Queryable};
 
-    let (app, _) = ready(ArrayLiveKind::Polar);
+    let (mut app, _) = ready(ArrayLiveKind::Polar);
+    app.session.input(cadcraft_engine::Input::Point(Vec2::new(3.0, 4.0))).unwrap();
     let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(ui.ctx());
