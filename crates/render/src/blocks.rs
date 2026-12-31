@@ -254,13 +254,20 @@ pub(crate) fn block_grid_in(d: &cadcraft_doc::Drawing, blk: &std::sync::Arc<cadc
 
 fn build_block_grid(d: &cadcraft_doc::Drawing, blk: &cadcraft_doc::Block) -> std::sync::Arc<BlockGrid> {
     let mut cache = cadcraft_doc::BlockBoundsCache::default();
+    let mut room = super::DimensionRoom::default();
     let bounds: Vec<super::Bounds2> = blk
         .entities
         .iter()
         .map(|be| {
             // Depth 1, as the renderer draws them: entities inside a block are not scaled for
             // the current annotation scale the way top-level annotative ones are.
-            let b = cadcraft_doc::entity_bounds_cached(d, be, 1, &mut cache);
+            let mut b = cadcraft_doc::entity_bounds_cached(d, be, 1, &mut cache);
+            if !b.is_empty() {
+                // The grid serves model and paper space alike.
+                for paper in [false, true] {
+                    b = b.union(&super::dim_draw::dimensions_past_the_box(d, be, paper, &mut room));
+                }
+            }
             let size = b.width().max(b.height());
             if usable(&b) && size.is_finite() { b.expand(size * 0.1) } else { b }
         })
