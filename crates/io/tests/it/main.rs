@@ -35,6 +35,8 @@ mod dwg_active_layout;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod dwg_block_name_case;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod dwg_colour_book;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod dwg_hatch_ellipse;
 #[cfg(not(target_arch = "wasm32"))]
 mod dwg_header_vars;

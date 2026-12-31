@@ -312,6 +312,9 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> crate::Result<(String, cr
     let mut text_result = Ok(());
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true, Some(&mut text_result));
     text_result?;
+    if dwg < Version::R2004 {
+        drop_colour_book_names(&mut tags);
+    }
     bridge_markers(&mut tags);
     crate::dxf_table::table_json_to_bridge(&mut tags, dwg);
     if dwg >= Version::R2013 {
@@ -319,6 +322,38 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> crate::Result<(String, cr
     }
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     Ok((craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new()))
+}
+
+/// Take the colour book names (group 430) of entities and layers out of `tags`, for a DWG before
+/// 2004, which has no place for one: the writer refuses an entity that has one. How many entities and
+/// how many layers had one.
+fn drop_colour_book_names(tags: &mut Vec<Tag>) -> (usize, usize) {
+    let (mut objects, mut layers) = (0, 0);
+    let (mut entities, mut layer, mut section_next) = (false, false, false);
+    tags.retain(|tag| {
+        match tag.code {
+            0 => {
+                let kind = tag.str();
+                section_next = kind.trim() == "SECTION";
+                layer = kind.trim() == "LAYER";
+            }
+            2 if section_next => {
+                entities = matches!(tag.str().trim(), "ENTITIES" | "BLOCKS");
+                section_next = false;
+            }
+            430 if entities => {
+                objects += 1;
+                return false;
+            }
+            430 if layer => {
+                layers += 1;
+                return false;
+            }
+            _ => {}
+        }
+        true
+    });
+    (objects, layers)
 }
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.
@@ -378,29 +413,39 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
 /// What a DWG of `version` keeps of `d` otherwise than `d` has it, as notes for the user: one on the
 /// blocks it saves under another name ([`block_names`]), one counting the linetypes with more dash
 /// elements than a DWG counts, which it saves with their first [`DWG_MAX_LINETYPE_ELEMENTS`], and
-/// one naming the tables whose formulas and styles it leaves out. Empty when the DWG keeps every
-/// block name, every linetype and every table whole.
+/// before 2004 one counting the objects and layers whose colour book names it leaves out, and one
+/// naming the tables whose formulas and styles it leaves out. Empty when the DWG keeps every block
+/// name, every linetype, every colour book name and every table whole.
 pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
     block_names::note(d).into_iter().chain(cut_data_notes(d, version)).collect()
 }
 
-/// The notes of [`dwg_notes`] on the linetypes and tables a DWG of `version` cuts.
+/// The notes of [`dwg_notes`] on the linetypes, colour book names and tables a DWG of `version` cuts.
 fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
     let max = DWG_MAX_LINETYPE_ELEMENTS;
     let long_linetypes = d.linetypes.iter().any(|l| l.pattern.len() > max);
     let large_tables = crate::dxf_raw::all_entities(d).any(|e| matches!(&e.kind, EntityKind::Table(t) if crate::dxf_table::may_exceed_dwg(t)));
-    if !long_linetypes && !large_tables {
+    let no_book_names = version < Version::R2004;
+    if !long_linetypes && !large_tables && !no_book_names {
         return Vec::new();
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
-    // them) and which tables, so it does the counting.
+    // them), which entities and layers and which tables, so it does the counting.
     let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
+    let books = if no_book_names { drop_colour_book_names(&mut tags) } else { (0, 0) };
     crate::dxf_table::table_json_to_bridge(&mut tags, version);
     let mut notes = match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
         n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
     };
+    if books != (0, 0) {
+        let count = |n: usize, one: &str| (n > 0).then(|| format!("{n} {one}{}", if n == 1 { "" } else { "s" }));
+        let whose = [count(books.0, "object"), count(books.1, "layer")].into_iter().flatten().collect::<Vec<_>>().join(" and ");
+        notes.push(format!(
+            "DWG: the colour book names of {whose} were not saved, as a DWG 2000 has no place for them. Save as DWG 2004 or later to keep them."
+        ));
+    }
     let tables = if large_tables { crate::dxf_table::tables_exceeding_dwg(&tags, version, &code_page(d, Version::R2000)) } else { Vec::new() };
     if !tables.is_empty() {
         let named = tables.iter().take(NAMED_TABLES).map(String::as_str).collect::<Vec<_>>().join(", ");
