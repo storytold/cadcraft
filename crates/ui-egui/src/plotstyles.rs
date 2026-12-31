@@ -551,10 +551,19 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
     };
     // The description being typed belongs to one entry: a drawing table and a folder table can
     // share a name, and so can the tables of two drawings, so the draft is kept with all three.
+    // It goes on from a built-in table to the copy the first edit keeps in the drawing (a drag in
+    // the grid leaves the field focused), unless that copy's description is a different one.
     let drawing = crate::palettes::drawing_id(app);
     let (shown_sel, shown_place) = (sel.clone(), place);
     let mut description = temp::<Draft>(ctx, "pstyle_desc")
-        .filter(|(of, n, w, _)| *of == drawing && n.eq_ignore_ascii_case(&sel) && *w == place)
+        .filter(|(of, n, w, _)| {
+            let copied = || {
+                *w == BUILTIN
+                    && place == DRAWING
+                    && table.as_ref().zip(cadcraft_doc::PlotStyleTable::builtin(&sel)).is_some_and(|(x, b)| x.description == b.description)
+            };
+            *of == drawing && n.eq_ignore_ascii_case(&sel) && (*w == place || copied())
+        })
         .map(|(_, _, _, v)| v)
         .unwrap_or_else(|| table.as_ref().map(|x| x.description.clone()).unwrap_or_default());
     let busy = !matches!(temp::<Pop>(ctx, POP).unwrap_or_default(), Pop::None);
@@ -629,7 +638,7 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 let r = TextField::new(crate::tl!("Description"), Bind::bound(&mut description))
                     .limit(None)
                     .width_chars(49)
-                    .id_salt(("plot_description", drawing, &shown_sel, shown_place))
+                    .id_salt(("plot_description", drawing, &shown_sel, in_folder))
                     .submits()
                     .enabled(table.is_some())
                     .show(ui);
@@ -685,7 +694,11 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
         };
         let named = !table.is_color_dependent();
         // The same editor in the dialog and in the dock: it also lists the exact colours the
-        // drawing uses that the table has no entry for yet.
+        // drawing uses that the table has no entry for yet. Its widgets, and what is picked in them
+        // but not yet applied, belong to this drawing and to the folder or not: two drawings, or a
+        // drawing and the folder, can have tables and styles of the same names. A built-in table and
+        // the drawing's copy of it are never listed together and share them, as the first edit makes
+        // that copy while a value may still be being typed or dragged.
         if let Ok(doc) = app.session.state() {
             // Keep the folder and the new-style row visible when the dialog is
             // resized or the table controls wrap. The dock sizes its own grid.
@@ -693,7 +706,8 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, grid_height
                 let footer = 96.0 + if named { 40.0 } else { 0.0 } + if app.services.open_folder.is_some() { 30.0 } else { 0.0 };
                 (ui.clip_rect().bottom() - ui.cursor().top() - footer).clamp(120.0, limit)
             });
-            edits = grid::show(ui, table, &linetypes, d, (doc.uid, doc.revision), shown_place, height);
+            let key = (doc.uid, doc.revision);
+            edits = ui.push_id((drawing, in_folder), |ui| grid::show(ui, table, &linetypes, d, key, in_folder, height)).inner;
         }
         if named {
             crate::dialogs::rule(ui);

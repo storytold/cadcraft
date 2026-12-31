@@ -875,8 +875,9 @@ pub(super) struct PeditM {
     pub(super) breaking: bool,
     /// Edit vertex Tangent directions by vertex position, used by Fit.
     pub(super) tangents: Vec<(Vec2, Vec2)>,
-    /// Pieces split off by Break, with the history length after it (erased again by Undo).
-    pub(super) split_off: Vec<(usize, Vec<Handle>)>,
+    /// Pieces split off by Break as it made them, with the history length after it (erased again by
+    /// Undo).
+    pub(super) split_off: Vec<(usize, Vec<std::sync::Arc<Entity>>)>,
     /// The objects each Join took in, with the history length after it (put back by Undo).
     joined: Vec<(usize, Erased, Ties)>,
     /// The constraints on those objects, for all the Joins together.
@@ -1254,6 +1255,10 @@ impl Interactive for PeditM {
                         // routine asks again instead of going on as if Undo had happened. Constraints
                         // that wait for an Undo are not tried either.
                         if at == 0 && self.outdated {
+                            return Err(other(REFUSED));
+                        }
+                        // Erasing a piece that was edited since would take that edit away too.
+                        if self.split_changed(s)? {
                             return Err(other(REFUSED));
                         }
                         self.undo_split(s)?;

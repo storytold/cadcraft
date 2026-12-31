@@ -111,6 +111,9 @@ impl Foreign {
             if let Some(placed) = self.placements.get(from).cloned() {
                 self.placements.insert(*to, placed);
             }
+            if let Some(table) = self.tables.get(from).cloned() {
+                self.tables.insert(*to, table);
+            }
         }
         self.copy_geometry(copies);
     }
@@ -131,6 +134,7 @@ impl Foreign {
             text_fits: of(&self.text_fits, copies),
             text_fit_tags: of(&self.text_fit_tags, copies),
             placements: of(&self.placements, copies),
+            tables: of(&self.tables, copies),
             targets: self.targets.clone(),
             target_spellings: self.target_spellings.clone(),
             data_store: self.data_store.clone(),
@@ -159,6 +163,7 @@ impl Foreign {
         out.text_fits.retain(|h, _| new.contains(h));
         out.text_fit_tags.retain(|h, _| new.contains(h));
         out.placements.retain(|h, _| new.contains(h));
+        out.tables.retain(|h, _| new.contains(h));
         out.records.retain(|k, _| !self.records.contains_key(k));
         out.data_store = geometry_of(&out.data_store, &new);
         if out.objects.iter().any(|o| o.kind.eq_ignore_ascii_case("FIELD")) {

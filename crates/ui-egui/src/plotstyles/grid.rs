@@ -294,12 +294,12 @@ pub(super) fn show(
     linetypes: &[String],
     d: &Drawing,
     key: (u64, u64),
-    place: &str,
+    in_folder: bool,
     fixed_height: Option<f32>,
 ) -> Vec<Value> {
     let ctx = ui.ctx().clone();
     let named = !table.is_color_dependent();
-    let sel = format!("{}:{place}:{}", key.0, table.name);
+    let sel = format!("{}:{in_folder}:{}", key.0, table.name);
     let mut state =
         temp::<TableUiState>(&ctx, "pstyle_ui_state").filter(|s| s.table == sel).unwrap_or_else(|| TableUiState { table: sel, ..Default::default() });
     let mut action = Vec::new();
@@ -701,7 +701,7 @@ fn screening_drafts_stay_with_the_drawing() {
     let mut h =
         egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 500.0)).build_ui_state(
             |ui, uid: &mut u64| {
-                let edits = show(ui, &table, &[], &drawing, (*uid, 0), "drawing", None);
+                let edits = show(ui, &table, &[], &drawing, (*uid, 0), false, None);
                 assert!(edits.is_empty(), "a draft should not edit the other drawing");
             },
             1,

@@ -332,6 +332,7 @@ mod stretch_pickfirst;
 mod stretch_select;
 mod stretch_window_ortho;
 mod table_formulas;
+mod table_kept_content;
 mod table_malformed_handle;
 mod table_row_heights;
 mod table_styles;

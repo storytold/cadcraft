@@ -277,8 +277,10 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                 let mut fields = serde_json::Map::new();
                 // The first 70 is the record's flags; a later one is DIMTFILLCLR.
                 let flags = tg.iter().position(|x| x.code == 70);
+                // A DWG before 2007 has no DIMFXL: the bridge's 0 is not from the file.
+                let no_fixed_length = rx.from_dwg && crate::save_version(d) < crate::Version::R2007;
                 for (i, tag) in tg.iter().enumerate().take_while(|(_, x)| x.code < 1000) {
-                    if Some(i) == flags {
+                    if Some(i) == flags || (no_fixed_length && tag.code == 49) {
                         continue;
                     }
                     let Some((field, kind)) = crate::dxf_ext::dim_field(tag.code) else { continue };
