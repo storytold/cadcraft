@@ -8,6 +8,7 @@
 /// Commands that read or write files, each path held to the roots where the file is touched.
 pub const FILES: &[&str] = &[
     "-hatch",
+    "-image",
     "-linetype",
     "-pagesetup",
     "-plot",
@@ -129,6 +130,7 @@ pub const NO_FILES: &[&str] = &[
     "xclip",
     "xclipframe",
     "imageframe",
+    "frame",
     "imagepositionlock",
     "imageadjust",
     "zoom",
@@ -220,6 +222,7 @@ pub const NO_FILES: &[&str] = &[
     "mleader",
     "leader",
     "qleader",
+    "qleader.settings",
     "dimstyle.update",
     "dimoverride",
     "dimreassociate",
@@ -372,6 +375,7 @@ pub const NO_FILES: &[&str] = &[
     "laycur",
     "layiso",
     "layuniso",
+    "laywalk",
     "layfrz",
     "layoff",
     "laylck",

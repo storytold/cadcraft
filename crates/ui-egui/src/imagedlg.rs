@@ -147,7 +147,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 if [live.shared.brightness, live.shared.contrast, live.shared.fade].contains(&None) {
                     ui.colored_label(Tokens::get().text_dim, crate::tl!("*VARIES* values stay as each image has them until you change them."));
                 }
-                ui.separator();
+                crate::dialogs::rule(ui);
                 ui.horizontal(|ui| {
                     if ui.button(crate::tl!("OK")).clicked() {
                         action = Action::Ok;

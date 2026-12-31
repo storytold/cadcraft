@@ -267,6 +267,22 @@ fn two_hot_corners_of_one_rectangle_move_together() {
     assert!(near(w[0], Vec2::new(20.0, -10.0)) && near(w[2], Vec2::new(70.0, 40.0)), "{w:?}");
 }
 
+/// A dragged corner of the boundary ends where it was sent, also when a line dragged with it takes
+/// the reference itself along.
+#[test]
+fn a_hot_corner_ends_where_it_was_sent_when_its_reference_moves_too() {
+    let (mut s, r1, _) = setup();
+    s.execute("xclip", &json!({ "handle": r1.hex(), "rectangle": [[20, -10], [70, 10]] })).unwrap();
+    let r = s.execute("line", &json!({ "points": [[-50, 0], [0, 0]] })).unwrap();
+    let line = r["handles"][0].as_str().unwrap().to_string();
+    let grips = json!([[r1.hex(), 3], [line, 2]]);
+    s.execute("grip.stretch", &json!({ "grips": grips, "delta": [5, 7], "handles": [r1.hex(), line] })).unwrap();
+    let EntityKind::Insert(i) = &s.doc().unwrap().entity(r1).unwrap().kind else { panic!("not a reference") };
+    assert!(near(i.insert.xy(), Vec2::new(5.0, 7.0)), "{:?}", i.insert);
+    let w = world(&mut s, r1);
+    assert!(near(w[2], Vec2::new(75.0, 17.0)), "{w:?}");
+}
+
 /// A boundary of many vertices still takes a one-vertex edit: only the edges at that vertex are
 /// checked, which is linear, so the cap on the all-edges check does not apply.
 #[test]

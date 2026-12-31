@@ -6,6 +6,8 @@ use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle, MText};
 use serde_json::{Value, json};
 
+use crate::dim_block_text_below::{BELOW, dimension_with_magenta_lines, drawn_text};
+
 /// Draw a vertical dimension after `setup`, explode it, and return (drawn text height, drawn
 /// text angle, the exploded MTEXT).
 fn explode_vertical(setup: &[(&str, Value)]) -> (f64, f64, MText) {
@@ -120,4 +122,20 @@ fn exploded_text_below_the_line_keeps_its_percent_signs() {
     let plain = cadcraft_engine::fonts::plain_mtext(&exploded);
     let drawn: String = cadcraft_engine::fonts::decode_controls(&plain).into_iter().map(|(c, ..)| c).collect();
     assert_eq!(drawn, below, "the MTEXT {exploded:?}");
+}
+
+/// EXPLODE leaves the text below the line looking as the dimension drew it: the same characters in
+/// the same places and colours.
+#[test]
+fn exploded_text_below_the_line_looks_as_the_dimension_drew_it() {
+    for text in BELOW {
+        let (mut s, h) = dimension_with_magenta_lines(text);
+        let live = drawn_text(s.doc().unwrap());
+        assert!(!live.is_empty(), "{text:?}");
+        s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.entity(h).is_none(), "{text:?}: exploded");
+        let contents: Vec<_> = d.model.iter().filter_map(|e| if let EntityKind::MText(m) = &e.kind { Some(&m.contents) } else { None }).collect();
+        assert!(drawn_text(d) == live, "{text:?}: exploded to {contents:?}");
+    }
 }
