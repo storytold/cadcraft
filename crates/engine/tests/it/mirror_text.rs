@@ -685,3 +685,40 @@ fn a_text_moved_at_one_scale_is_mirrored_where_it_shows() {
         assert!(shown_insert(&s, h).dist(Vec2::new(13.0, 0.0)) < 1e-9, "MIRRTEXT {mirrtext}, hot grip: {:?}", shown_insert(&s, h));
     }
 }
+
+/// An annotative TEXT stored without a height (a DXF reader keeps 1e-9) shows at its style's height
+/// scaled by the annotation scale, and so do the previews of MIRROR and of a hot grip's MIRROR: the
+/// stored height is resolved before it is scaled, which would leave it invisibly small.
+#[test]
+fn a_text_stored_without_a_height_previews_at_the_size_it_shows() {
+    for mirrtext in [0, 1] {
+        let (mut s, h) = moved_at_one_scale();
+        s.execute("setvar", &json!({ "name": "MIRRTEXT", "value": mirrtext })).unwrap();
+        edit(&mut s, &h.hex(), |t| t.height = 1e-9);
+        let shown = match s.doc().unwrap().anno_shown(s.doc().unwrap().entity(h).unwrap()) {
+            EntityKind::Text(_) => s.doc().unwrap().text_height(&single_line(&s, &h.hex()).0) * 50.0,
+            k => panic!("not a TEXT: {k:?}"),
+        };
+        assert!(shown > 1.0, "the text shows at {shown}");
+        let previewed = |s: &Session, cursor: Vec2| {
+            s.preview(cursor).into_iter().find_map(|e| match e.kind {
+                EntityKind::Text(t) => Some(t),
+                _ => None,
+            })
+        };
+        s.set_selection(vec![h]);
+        s.cmdline("MIRROR").unwrap();
+        s.cmdline("0,0").unwrap();
+        let t = previewed(&s, Vec2::new(0.0, 100.0)).expect("the MIRROR preview shows the TEXT");
+        assert!((t.height - shown).abs() < 1e-9, "MIRRTEXT {mirrtext}, MIRROR preview: {} for {shown}", t.height);
+        s.cmdline("*Cancel*").unwrap();
+
+        s.start_grip_edit(&[(h, 0)]).unwrap();
+        for _ in 0..4 {
+            s.cmdline("").unwrap();
+        }
+        assert!(s.prompt_text().contains("MIRROR"), "{}", s.prompt_text());
+        let t = previewed(&s, Vec2::new(13.0, 100.0)).expect("the grip preview shows the TEXT");
+        assert!((t.height - shown).abs() < 1e-9, "MIRRTEXT {mirrtext}, grip preview: {} for {shown}", t.height);
+    }
+}
