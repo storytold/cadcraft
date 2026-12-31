@@ -157,6 +157,8 @@ fn a_pan_lost_to_rounding_is_refused_before_changing_the_view() {
         (json!([[x, 0], [x + 16_384.0, 0]]), json!([[target.x, target.y], [target.x + 8192.0, target.y]])),
         // The first point lands correctly, but the second loses its offset from the sheet centre.
         (json!([[0, 0], [x, 0]]), json!([[center.x - x, center.y], [target.x, target.y]])),
+        // A far sheet offset does not widen what is allowed: the quarter-unit pan is still lost.
+        (json!([[x + 4_294_967_296.0, 0]]), json!([[center.x + 4_294_967_296.0 - 0.25, center.y]])),
     ] {
         let err = s.execute("alignspace", &json!({ "handle": h.hex(), "model": model, "paper": paper })).unwrap_err();
         assert!(err.to_string().contains("precision"), "{err}");

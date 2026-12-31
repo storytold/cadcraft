@@ -63,15 +63,16 @@ fn aligned(v: &Viewport, model: &[Vec2], paper: &[Vec2]) -> Result<Viewport> {
         return Err(other("The view these points give is too small or too large."));
     }
     // Storing the centre can round away the pan. Judge the error in paper units, where the
-    // size of the viewport and the requested offset matter and large model coordinates cannot hide it.
+    // size of the viewport and large model coordinates cannot hide it.
     // The coordinates of a survey are rounded too, and a detail magnifies that: a millionth of the
-    // viewport allows for it, and is still less than a sheet shows.
+    // viewport allows for it, and is still less than a sheet shows. A requested sheet offset far
+    // from the sheet centre adds only the few units in the last place its own arithmetic can lose,
+    // so it never hides a pan of the size the view can show.
     for (&m, &p) in model.iter().zip(paper) {
         let offset = p - v.center.xy();
         let error = v.model_to_paper(m) - p;
-        let tolerance = 1e-6;
-        if !error.is_finite() || error.x.abs() > v.height.max(offset.x.abs()) * tolerance || error.y.abs() > v.height.max(offset.y.abs()) * tolerance
-        {
+        let tolerance = |offset: f64| v.height * 1e-6 + offset.abs() * 4.0 * f64::EPSILON;
+        if !error.is_finite() || error.x.abs() > tolerance(offset.x) || error.y.abs() > tolerance(offset.y) {
             return Err(other("The viewport cannot align these points at the current coordinate precision."));
         }
     }
