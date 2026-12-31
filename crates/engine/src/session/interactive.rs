@@ -882,6 +882,13 @@ impl Session {
                 run.machine.begin(self)
             }
         };
+        // An internal error puts the drawing back, so no copies are left to report on.
+        let left_out = std::mem::take(&mut self.groups_left_out);
+        if !matches!(step, Err(EngineError::Internal(..)))
+            && let Some(note) = cmd::groups::left_out_note(left_out)
+        {
+            self.echo(note);
+        }
         // Redraw what the command has added so far (LINE adds a segment per point), not only when it ends.
         if let Ok(st) = self.state_mut()
             && !Arc::ptr_eq(&run.before, &st.doc)
