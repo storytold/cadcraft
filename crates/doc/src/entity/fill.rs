@@ -68,13 +68,18 @@ pub struct Hatch {
 }
 
 impl Hatch {
+    /// Whether a hatch's angle and scale alone hold what `m` does to its pattern's lines: not a
+    /// mirror or an uneven scale, which change the line families themselves.
+    pub fn angle_and_scale_hold(m: &Mat3) -> bool {
+        m.similarity_scale().is_some() && !m.is_mirroring()
+    }
+
     /// Before `m` is applied: give a pattern fill that has no line families of its own the ones it
     /// draws in `d`, when its angle and scale can't hold what `m` does to them (a mirror or an
     /// uneven scale).
     pub fn keep_lines_for(&mut self, d: &crate::Drawing, m: &Mat3) {
         let solid = self.solid || self.gradient.is_some() || self.pattern.eq_ignore_ascii_case("SOLID");
-        let held = m.similarity_scale().is_some() && !m.is_mirroring();
-        if !solid && !held && self.pattern_lines.is_empty() {
+        if !solid && !Self::angle_and_scale_hold(m) && self.pattern_lines.is_empty() {
             self.pattern_lines = library::drawn_lines(d, &self.pattern);
         }
     }

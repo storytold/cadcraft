@@ -2,7 +2,7 @@
 //! reference drew.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::library::{USER_PATTERN, user_defined_lines};
+use cadcraft_engine::doc::library::{PatternLine, USER_PATTERN, user_defined_lines};
 use cadcraft_engine::doc::{Drawing, EntityKind, Handle, Hatch, Space};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
@@ -133,4 +133,97 @@ fn an_evenly_scaled_reference_leaves_a_library_hatch_without_lines_of_its_own() 
     let h = hatch(s.doc().unwrap()).1;
     assert!(h.pattern_lines.is_empty(), "{:?}", h.pattern_lines);
     assert!((h.scale - 10.0).abs() < 1e-9, "{}", h.scale);
+}
+
+/// The lines a new hatch called EXPLODE5541 gets in `s`, which is left as it was.
+fn new_hatch_lines(s: &mut Session) -> Vec<PatternLine> {
+    let before: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    let outline = s.execute("rectang", &json!({"p1": [200, 0], "p2": [210, 10]})).unwrap()["handle"].clone();
+    s.execute("hatch", &json!({"handles": [outline], "associative": false, "pattern": "EXPLODE5541", "scale": 2})).unwrap();
+    let is_new = |h: &Handle| !before.contains(h);
+    let made: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).filter(is_new).collect();
+    let lines =
+        made.iter().find_map(|h| if let EntityKind::Hatch(h) = &s.doc().unwrap().entity(*h)?.kind { Some(h.pattern_lines.clone()) } else { None });
+    let made: Vec<String> = made.iter().map(|h| h.hex()).collect();
+    s.execute("erase", &json!({ "handles": made })).unwrap();
+    lines.expect("a new hatch")
+}
+
+fn assert_same_lines(got: &[PatternLine], want: &[PatternLine], case: &str) {
+    let numbers = |lines: &[PatternLine]| -> Vec<f64> {
+        lines.iter().flat_map(|l| [l.angle, l.origin.0, l.origin.1, l.delta.0, l.delta.1].into_iter().chain(l.dashes.clone())).collect()
+    };
+    let (got, want) = (numbers(got), numbers(want));
+    assert!(got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-9), "{case}: {got:?}, not {want:?}");
+}
+
+/// A reference to a hatch of a custom pattern, stretched or mirrored, and the pattern's own lines.
+fn custom_reference(scale: [f64; 2]) -> (Session, Value, Vec<PatternLine>) {
+    let mut s = hatched(false, &json!({"pattern": "EXPLODE5541", "patternText": CUSTOM, "scale": 2}));
+    let own = hatch(s.doc().unwrap()).1.pattern_lines;
+    let reference = insert(&mut s, scale);
+    (s, reference, own)
+}
+
+#[test]
+fn a_new_hatch_does_not_take_the_lines_an_explode_changed() {
+    for at in SCALES {
+        let (mut s, reference, own) = custom_reference(at);
+        s.execute("explode", &json!({"handles": [reference]})).unwrap();
+        assert_same_lines(&new_hatch_lines(&mut s), &own, &format!("{at:?}"));
+        let changed = hatch(s.doc().unwrap()).1.pattern_lines;
+        let choices = cadcraft_engine::pattern_choices_in(s.doc().unwrap());
+        assert_same_lines(&choices.iter().find(|c| c.name == "EXPLODE5541").unwrap().lines, &own, "the pattern list");
+        // MATCHPROP gives the lines on, and the new owner is passed over as well.
+        let outline = s.execute("rectang", &json!({"p1": [0, 0], "p2": [10, 10]})).unwrap()["handle"].clone();
+        let source = hatch(s.doc().unwrap()).0;
+        s.execute("hatch", &json!({"handles": [outline], "associative": false, "pattern": "ANSI31"})).unwrap();
+        let hatches = |s: &Session| -> Vec<(Handle, Hatch)> {
+            s.doc()
+                .unwrap()
+                .model
+                .iter()
+                .filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some((e.handle, h.clone())) } else { None })
+                .collect()
+        };
+        let target = hatches(&s).into_iter().find(|h| h.0 != source).unwrap().0;
+        s.execute("matchprop", &json!({"source": source.hex(), "targets": [target.hex()]})).unwrap();
+        s.execute("erase", &json!({"handles": [source.hex()]})).unwrap();
+        assert_same_lines(&hatch(s.doc().unwrap()).1.pattern_lines, &changed, "MATCHPROP");
+        assert_same_lines(&new_hatch_lines(&mut s), &own, &format!("{at:?} after MATCHPROP"));
+        // The mark is in the file.
+        let d = reopened(s.doc().unwrap());
+        s.open_drawing(d, "reopened.dxf", None);
+        assert_same_lines(&new_hatch_lines(&mut s), &own, &format!("{at:?} once reopened"));
+    }
+}
+
+#[test]
+fn a_new_hatch_does_not_take_the_lines_ncopy_changed() {
+    for at in SCALES {
+        let (mut s, reference, own) = custom_reference(at);
+        s.execute("ncopy", &json!({"handle": reference})).unwrap();
+        assert_same_lines(&new_hatch_lines(&mut s), &own, &format!("NCOPY at {at:?}"));
+    }
+}
+
+/// REFEDIT takes a mirrored reference, not a stretched one.
+#[test]
+fn a_new_hatch_does_not_take_the_lines_refedit_shows() {
+    for at in [[-1.0, 1.0], [1.0, -1.0]] {
+        let (mut s, reference, own) = custom_reference(at);
+        s.execute("refedit", &json!({"handle": reference})).unwrap();
+        assert!(s.doc().unwrap().refedit.is_some());
+        assert_same_lines(&new_hatch_lines(&mut s), &own, &format!("{at:?}"));
+    }
+}
+
+/// An evenly scaled reference leaves the pattern's lines alone, so the piece still defines it.
+#[test]
+fn an_evenly_scaled_piece_still_defines_its_pattern() {
+    let (mut s, reference, own) = custom_reference([2.0, 2.0]);
+    s.execute("explode", &json!({"handles": [reference]})).unwrap();
+    let h = hatch(s.doc().unwrap()).0;
+    assert!(s.doc().unwrap().entity(h).unwrap().common.xdata.is_empty());
+    assert_same_lines(&new_hatch_lines(&mut s), &own, "even");
 }

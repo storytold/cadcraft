@@ -258,6 +258,7 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
                 h.keep_lines_for(d, &m);
             }
             ne.kind.transform(&m);
+            crate::cmd::hatch::mark_changed_lines(&mut ne, &m);
             vec![ne]
         });
         for ne in &mut pieces {
