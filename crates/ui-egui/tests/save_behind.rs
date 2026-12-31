@@ -473,6 +473,29 @@ fn a_command_that_writes_a_drawing_file_comes_after_the_save_under_way() {
     }
 }
 
+/// The answers typed at the prompts of a command come after a save that started since it did.
+#[test]
+fn a_file_written_from_a_prompt_comes_after_the_save_under_way() {
+    let mut c = Case::new("prompts", LARGE, &[]);
+    let block = json!({ "name": "PART", "base": [0, 5], "handles": [c.app.session.docs[0].doc.model.iter().last().unwrap().handle.hex()] });
+    c.app.session.execute("block", &block).unwrap();
+    let target = c.path.with_file_name("Part.dxf");
+    let path = target.to_string_lossy().into_owned();
+    c.draw();
+    c.save();
+    c.app.session.execute("-wblock", &json!({ "path": path, "name": "PART" })).unwrap();
+    assert!(c.app.session.saving().is_none() && target.exists());
+    std::fs::remove_file(&target).unwrap();
+    for answer in ["-wblock", &path, "", "PART"] {
+        assert!(!target.exists());
+        c.save();
+        assert!(c.app.session.saving().is_some());
+        assert_eq!(c.app.cmdline(answer), None);
+        assert!(c.app.session.saving().is_none(), "{answer}");
+    }
+    assert!(target.exists());
+}
+
 #[test]
 fn a_save_as_that_failed_drops_the_save_that_waits_also_when_another_save_starts_first() {
     let mut c = Case::new("fail-then-other", LARGE, &["HOLD", "FAIL"]);
@@ -562,4 +585,67 @@ fn a_close_that_waits_stops_also_when_something_else_took_the_failure_in() {
     // It stops that close only.
     c.app.request_close(None);
     assert!(c.app.close_prompt().is_some());
+}
+
+/// REFCLOSE Save can write the file of a reference, so it waits; Discard writes none.
+#[test]
+fn an_edited_reference_is_saved_after_the_save_under_way() {
+    for typed in [false, true] {
+        for option in ["Discard", "Save"] {
+            let mut c = Case::new("refclose", LARGE, &["HOLD"]);
+            // Another drawing, with a reference being edited.
+            c.app.session.open_drawing(Drawing::new_metric(), "Other.dxf", None);
+            let s = &mut c.app.session;
+            let line = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+            let h = line["handles"][0].as_str().or(line["handle"].as_str()).unwrap().to_string();
+            s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [h], "keep": "convert" })).unwrap();
+            let reference = s.docs[1].doc.model.iter().last().unwrap().handle.hex();
+            s.execute("refedit", &json!({ "handle": reference })).unwrap();
+            s.active = 0;
+            c.save();
+            assert!(c.app.session.saving().is_some());
+            c.app.session.active = 1;
+            if option == "Save" {
+                c.go();
+            }
+            if typed {
+                assert_eq!((c.app.cmdline("refclose"), c.app.cmdline(option)), (None, None));
+            } else {
+                c.app.session.execute("refclose", &json!({ "option": option.to_lowercase() })).unwrap();
+            }
+            assert!(c.app.session.docs[1].doc.refedit.is_none());
+            assert_eq!(c.app.session.saving().is_some(), option == "Discard", "{option}, typed: {typed}");
+        }
+    }
+}
+
+/// Saving a drawing without changes writes it all the same: its file may be gone.
+#[test]
+fn a_drawing_without_changes_is_saved_too_once_the_save_under_way_is_over() {
+    let mut c = Case::new("clean", LARGE, &["HOLD"]);
+    let other = c.path.with_file_name("Other.dxf");
+    std::fs::write(&other, ORIGINAL).unwrap();
+    c.app.session.open_drawing(Drawing::new_metric(), "Other.dxf", Some(other.to_string_lossy().into_owned()));
+    c.app.session.active = 0;
+    c.save();
+    assert!(c.app.session.saving().is_some());
+    std::fs::remove_file(&other).unwrap();
+    c.app.session.active = 1;
+    assert!(!c.app.session.docs[1].is_dirty());
+    c.save();
+    c.go();
+    c.until("the other is there", |_| other.exists());
+    // An edit undone meanwhile leaves nothing to write once more.
+    c.until("over", |a| a.session.saving().is_none());
+    std::fs::remove_file(format!("{}.go", c.path.display())).unwrap();
+    c.app.session.active = 0;
+    c.draw();
+    c.save();
+    c.draw();
+    c.save();
+    c.app.session.execute("undo", &json!({})).unwrap();
+    c.go();
+    c.until("over", |a| a.session.saving().is_none());
+    c.frame();
+    assert!(c.app.session.saving().is_none() && !c.dirty());
 }
