@@ -251,16 +251,18 @@ fn run_annoupdate(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("annoupdate", "nothing selected"));
     }
     let d = s.doc()?;
-    let (hs, left_out) = LeftOut::split(s, hs.into_iter().filter(|h| d.entity(*h).is_some()).collect())?;
     let cur = d.current_anno_scale();
     // Hatches have no style: HPANNOTATIVE only sets new ones.
-    let plan: Vec<(Handle, bool)> = hs
+    let changing = hs
         .iter()
         .filter_map(|h| d.entity(*h))
         .filter(|e| cadcraft_doc::can_be_annotative(&e.kind) && !matches!(e.kind, EntityKind::Hatch(_)))
-        .map(|e| (e.handle, d.annotative_by_style(&e.kind)))
-        .filter(|(h, want)| d.entity(*h).is_some_and(|e| is_annotative(e) != *want))
+        .filter(|e| is_annotative(e) != d.annotative_by_style(&e.kind))
+        .map(|e| e.handle)
         .collect();
+    // Only what would change counts as left out.
+    let (changing, left_out) = LeftOut::split(s, changing)?;
+    let plan: Vec<(Handle, bool)> = changing.iter().filter_map(|h| d.entity(*h)).map(|e| (e.handle, d.annotative_by_style(&e.kind))).collect();
     let d = s.doc_mut()?;
     for (h, want) in &plan {
         d.modify_entity(*h, |e| cadcraft_doc::set_annotative(e, *want, &cur))?;

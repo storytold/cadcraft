@@ -155,16 +155,22 @@ pub(super) fn locked_reference_count(d: &cadcraft_doc::Drawing, name: &str) -> u
 }
 
 /// Apply an edit to every reference of block `name` in model space, layouts and other blocks,
-/// except those in model space and layouts that are on locked layers. References inside other
-/// blocks are parts of a definition and follow whatever their layer. Returns how many references
-/// were edited and how many were left on locked layers.
-pub(super) fn update_reference_entities(d: &mut cadcraft_doc::Drawing, name: &str, mut update: impl FnMut(&mut Entity)) -> (usize, usize) {
+/// except, unless `include_locked`, those in model space and layouts that are on locked layers.
+/// References inside other blocks are parts of a definition and follow whatever their layer.
+/// Returns how many references were edited and how many were left on locked layers.
+pub(super) fn update_reference_entities(
+    d: &mut cadcraft_doc::Drawing,
+    name: &str,
+    include_locked: bool,
+    mut update: impl FnMut(&mut Entity),
+) -> (usize, usize) {
     let (mut n, mut locked) = (0, 0);
     let spaces: Vec<cadcraft_doc::Space> =
         std::iter::once(cadcraft_doc::Space::Model).chain(d.layouts.iter().map(|l| cadcraft_doc::Space::Paper(l.name.clone()))).collect();
     for sp in spaces {
         let Some(store) = d.space(&sp) else { continue };
-        let (left, hs): (Vec<Handle>, Vec<Handle>) = references(d, store.iter(), name).into_iter().partition(|h| on_locked_layer(d, store, *h));
+        let (left, hs): (Vec<Handle>, Vec<Handle>) =
+            references(d, store.iter(), name).into_iter().partition(|h| !include_locked && on_locked_layer(d, store, *h));
         locked += left.len();
         let Some(store) = d.space_mut(&sp) else { continue };
         for h in hs {
@@ -201,7 +207,9 @@ pub(super) fn reference_count(d: &cadcraft_doc::Drawing, name: &str) -> usize {
 pub(super) fn rename_tag(s: &mut Session, name: &str, old: &str, new: &str, sync_now: bool) -> Result<()> {
     let old = old.trim();
     let mut linked = false;
-    update_reference_entities(s.doc_mut()?, name, |e| {
+    // With sync deferred only the label's link data changes, nothing drawn or entered, so locked
+    // references record the rename too: without it a later ATTSYNC would drop their values.
+    update_reference_entities(s.doc_mut()?, name, !sync_now, |e| {
         if let Some(area) = super::roomtag::rename_attribute(e, old, new) {
             linked |= area;
         } else if sync_now && let EntityKind::Insert(ins) = &mut e.kind {
@@ -276,7 +284,7 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, usize,
     super::roomtag::check_unit_change(s.doc()?, &key, &blk, None, true, "attsync")?;
     let lost = conflicts(s.doc()?, &key, &defs);
     let d = s.doc_mut()?;
-    let (n, locked) = update_reference_entities(d, &key, |e| {
+    let (n, locked) = update_reference_entities(d, &key, false, |e| {
         super::roomtag::prepare_field_sync(e);
         let Entity { common, kind, .. } = &mut *e;
         if let EntityKind::Insert(ins) = kind {

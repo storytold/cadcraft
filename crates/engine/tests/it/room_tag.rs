@@ -779,6 +779,21 @@ fn a_typed_area_is_put_back_and_other_fields_are_kept() {
 }
 
 #[test]
+fn a_tag_renamed_without_sync_keeps_the_value_on_a_locked_label() {
+    let mut d = plain();
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({ "block": "TAG", "outline": o.hex(), "attribs": { "NAME": "Kitchen" } })));
+    run(&mut s, "layer.new", json!({ "name": "KEEP" }));
+    run(&mut s, "properties.set", json!({ "handles": [t.hex()], "layer": "KEEP" }));
+    run(&mut s, "layer.set", json!({ "name": "KEEP", "locked": true }));
+    run(&mut s, "battman", json!({ "name": "TAG", "action": "edit", "tag": "NAME", "newTag": "TITLE", "sync": false }));
+    run(&mut s, "layer.set", json!({ "name": "KEEP", "locked": false }));
+    run(&mut s, "attsync", json!({ "name": "TAG" }));
+    assert_eq!(field(&s, t, "TITLE"), "Kitchen");
+}
+
+#[test]
 fn layers_do_not_stop_the_area() {
     for state in [json!({ "locked": true }), json!({ "frozen": true }), json!({ "on": false }), json!({ "plot": false })] {
         for layered in ["outline", "label"] {

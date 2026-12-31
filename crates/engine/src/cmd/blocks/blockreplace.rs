@@ -70,7 +70,7 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
     let defs = attdefs(&blk);
     let scale = d.current_anno_scale();
     let d = s.doc_mut()?;
-    let (n, locked) = update_reference_entities(d, &old, |e| {
+    let (n, locked) = update_reference_entities(d, &old, false, |e| {
         super::roomtag::prepare_field_sync(e);
         let Entity { common, kind, .. } = &mut *e;
         if let EntityKind::Insert(ins) = kind {

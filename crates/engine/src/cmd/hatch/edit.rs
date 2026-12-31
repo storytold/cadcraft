@@ -483,13 +483,11 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
 
 pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     check_numbers(p)?;
-    let (hs, left_out) = LeftOut::split(s, hatches(s, p)?)?;
-    if hs.is_empty() {
-        let mut r = json!({ "changed": 0, "handles": [], "messages": [] });
-        left_out.add_to(&mut r, 0);
-        return Ok(r);
-    }
-    let (added, removed) = boundary_changes(s, p, &hs)?;
+    let all = hatches(s, p)?;
+    let (hs, left_out) = LeftOut::split(s, all.clone())?;
+    // With every hatch locked, the parameters are still checked, against the hatches named.
+    let checked = if hs.is_empty() { &all } else { &hs };
+    let (added, removed) = boundary_changes(s, p, checked)?;
     let style = match str_param(p, "style") {
         Some(t) => Some(island_style(t).ok_or_else(|| bad("hatchedit", "`style` is \"normal\", \"outer\" or \"ignore\""))?),
         None => None,
@@ -520,7 +518,7 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
         && !defined_pattern(&up)
     {
         let d = s.doc()?;
-        let own = hs.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if x.pattern == up));
+        let own = checked.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if x.pattern == up));
         if !own {
             return Err(bad("hatchedit", format!("unknown pattern {up}")));
         }
@@ -533,7 +531,12 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     let associate = bool_or(p, "associate", false);
     if recreate {
         // Every hatch before the first change, so a refused call leaves nothing behind.
-        hs.iter().try_for_each(|h| check_in_current_space(s, "hatchedit", *h))?;
+        checked.iter().try_for_each(|h| check_in_current_space(s, "hatchedit", *h))?;
+    }
+    if hs.is_empty() {
+        let mut r = json!({ "changed": 0, "handles": [], "messages": [] });
+        left_out.add_to(&mut r, 0);
+        return Ok(r);
     }
     let mut created = Vec::new();
     let mut notes = Vec::new();

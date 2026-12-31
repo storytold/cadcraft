@@ -221,8 +221,8 @@ fn refuse_locked_references(s: &Session, name: &str) -> Result<()> {
     let (key, _) = entry(s, name)?;
     let why = match locked_reference_count(s.doc()?, &key) {
         0 => return Ok(()),
-        1 => "1 reference is on a locked layer; unlock it or use sync: false".to_string(),
-        n => format!("{n} references are on a locked layer; unlock them or use sync: false"),
+        1 => "1 reference is on a locked layer; unlock it or turn off sync".to_string(),
+        n => format!("{n} references are on a locked layer; unlock them or turn off sync"),
     };
     Err(EngineError::Other(why))
 }
