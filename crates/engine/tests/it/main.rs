@@ -185,6 +185,7 @@ mod lisp_entmod_hatch;
 mod lisp_findfile;
 mod lisp_getangle_inputs;
 mod lisp_getenv_roots;
+mod lisp_load_order;
 mod lisp_textbox;
 mod lisp_undo_in_routine;
 mod lisp_without_drawing;
