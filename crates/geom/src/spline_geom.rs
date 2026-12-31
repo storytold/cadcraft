@@ -211,16 +211,10 @@ fn forward_edges(points: &[Vec2]) -> bool {
 impl Spline {
     /// Agreement between quadrature rules can miss a short return between
     /// samples. Check the control polygon independently before displaying it.
-    pub(crate) fn check_span_length(
-        &self,
-        span: (usize, f64, f64),
-        estimate: f64,
-        measure: &impl Fn(f64, f64) -> Option<f64>,
-        splits: &mut usize,
-    ) -> Option<f64> {
+    pub(crate) fn check_span_length(&self, span: (usize, f64, f64), estimate: f64, reach: f64, splits: &mut usize) -> Option<f64> {
         let (j, lo, hi) = span;
         let points = self.control.get(j..=j + self.degree)?;
-        if forward_edges(points) {
+        if self.weights.is_empty() && forward_edges(points) {
             return Some(estimate);
         }
 
@@ -253,7 +247,7 @@ impl Spline {
             if high - low <= tolerance {
                 length += f64::midpoint(low, high);
             } else if forward_edges(&piece.ctrl) {
-                let value = measure(piece.u0, piece.u1)?;
+                let value = if piece.u0 == lo && piece.u1 == hi { estimate } else { self.display_panel(piece.u0, piece.u1, reach, splits)? };
                 if value < low - tolerance || value > high + tolerance {
                     return None;
                 }

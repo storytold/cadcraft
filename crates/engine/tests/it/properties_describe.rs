@@ -107,7 +107,9 @@ fn spline_length_rejects_unreliable_measurements_but_keeps_a_real_zero() {
     shifted.knots = vec![1e16, 1e16, 1e16, 1e16 + 2.0, 1e16 + 2.0, 1e16 + 2.0];
     let mut weighted_fold = Spline::from_control(vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::ZERO], 2);
     weighted_fold.weights = vec![1.0, 1e5, 1.0];
-    for curve in [missing, shifted, skewed, weighted_fold] {
+    let mut abrupt = Spline::from_control(vec![Vec2::ZERO, Vec2::X, Vec2::new(1.0, 1.0)], 2);
+    abrupt.weights = vec![1.0, 1e9, 1e9];
+    for curve in [missing, shifted, skewed, weighted_fold, abrupt] {
         let h = s.add_entity(EntityKind::Spline(curve)).unwrap().hex();
         for (handles, key) in [(json!([h]), "length"), (json!([good, h]), "totalLength")] {
             let desc = describe(&mut s, json!({ "handles": handles }));
