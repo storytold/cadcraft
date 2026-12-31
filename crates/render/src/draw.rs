@@ -692,7 +692,7 @@ fn draw_dimension(
             if !b.expand() {
                 break;
             }
-            if fill_pending && starts_text_marks(be, &g) {
+            if fill_pending && starts_text_marks(be, off, &g) {
                 for corners in &boxes {
                     dim_text_fill(b, ctx, e, &style, corners);
                 }

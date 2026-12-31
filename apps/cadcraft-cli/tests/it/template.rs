@@ -257,6 +257,30 @@ fn named_bindings_as_append_to_and_refs_feed_commands() {
     assert!(approx(x0, -20.0), "mirrored bar at x=-20 is the leftmost line; moved post is at -10: min x {x0}");
 }
 
+/// `append_to` takes every handle XCLIP's `polyline` returned: the reference and the polyline it drew (#5479).
+#[test]
+fn append_to_takes_the_polyline_xclip_draws() {
+    let s = Scratch::new("xclip");
+    let commands = s.write_json(
+        "xclip.json",
+        &json!([
+            {"command":"circle","params":{"center":[0,0],"radius":5},"as":"circle"},
+            {"command":"block","params":{"name":"B","base":[0,0],"handles":["{ref:circle}"],"keep":"delete"}},
+            {"command":"insert","params":{"name":"B","at":[0,0]},"as":"reference"},
+            {"command":"xclip","params":{"handles":["{ref:reference}"],"rectangle":[[-1,-1],[1,1]]}},
+            {"command":"xclip","params":{"handles":["{ref:reference}"],"option":"polyline"},"append_to":"both"},
+            {"command":"entities"},
+            {"command":"erase","params":{"handles":"{ref:both}"}},
+            {"command":"entities"}
+        ]),
+    );
+    let r = invoke(&["run", "--metric", "--commands", &commands]);
+    assert_eq!(r.code, 0, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+    let results = json_lines(&r.stdout);
+    assert_eq!(results[5]["count"].as_u64(), Some(2), "the reference and the polyline: {}", results[5]);
+    assert_eq!(results[7]["count"].as_u64(), Some(0), "both were in the group: {}", results[7]);
+}
+
 /// If a command changes the active drawing, earlier bindings are stale: a later `{ref:name}` fails
 /// at runtime with exit 1 and no output is saved.
 #[test]
