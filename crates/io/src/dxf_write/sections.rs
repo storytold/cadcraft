@@ -354,7 +354,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
     w.s(0, "ENDTAB");
 }
 
-fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize {
+fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool, arrows: &HashMap<String, String>) -> usize {
     w.s(0, "SECTION");
     w.s(2, "HEADER");
     w.s(9, "$ACADVER");
@@ -368,7 +368,7 @@ fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize
         w.s(9, "$EXTMAX");
         w.p(10, ext.max.to3(0.0));
     }
-    header_vars(w, d, version, bridge);
+    header_vars(w, d, version, bridge, arrows);
     let seed_pos = w.t.len();
     w.s(9, "$HANDSEED");
     w.s(5, "0");
@@ -1591,13 +1591,15 @@ fn arrow_block_definitions(
     for s in &d.dim_styles {
         arrow_names.extend([s.arrow_block.clone(), s.arrow_block1.clone(), s.arrow_block2.clone(), s.leader_arrow_block.clone()]);
     }
-    for e in every {
-        // The arrowheads a dimension's or a leader's own overrides name.
-        let overrides = match &e.kind {
-            EntityKind::Dimension(dm) => &dm.overrides,
-            EntityKind::Leader(l) => &l.overrides,
-            _ => continue,
-        };
+    // The arrowheads a dimension's or a leader's own overrides name, and those set for new
+    // dimensions beside the current style: a DWG header holds them as handles of their blocks.
+    let set = d.dim_overrides();
+    let own = every.iter().filter_map(|e| match &e.kind {
+        EntityKind::Dimension(dm) => Some(&dm.overrides),
+        EntityKind::Leader(l) => Some(&l.overrides),
+        _ => None,
+    });
+    for overrides in std::iter::once(&set).chain(own) {
         for (k, v) in overrides {
             let Some(f) = DimStyle::field_name(k).filter(|f| f.starts_with("arrowBlock") || *f == "leaderArrowBlock") else { continue };
             if let Some(s) = dxf_ext::canonical(f, v).as_ref().and_then(|v| v.as_str()) {
@@ -1915,6 +1917,16 @@ pub(super) fn tags_kept_for(
     // arrow walk's reuse of user blocks is unaffected).
     let arrow_taken: HashSet<String> = layout_names.iter().cloned().chain(dim_defs.iter().map(|(n, _, _)| n.to_ascii_uppercase())).collect();
     let mut arrow_defs = arrow_block_definitions(d, &every, &user_blocks, &arrow_taken, &mut w, &mut cx);
+    let arrow_blocks: HashMap<&str, &str> =
+        user_blocks.iter().map(|(n, h, _)| (h.as_str(), n.as_str())).chain(arrow_defs.iter().map(|(n, h, _)| (h.as_str(), n.as_str()))).collect();
+    let mut arrow_names: HashMap<String, String> =
+        cx.arrows.iter().filter_map(|(key, h)| Some((key.clone(), (*arrow_blocks.get(h.as_str())?).to_string()))).collect();
+    // Blocks can differ only in the case of their names: a block of the exact name comes first.
+    let exact = user_blocks.iter().map(|(n, _, _)| n).filter(|n| {
+        let key = n.to_ascii_uppercase();
+        cx.arrows.contains_key(&key) && !arrow_taken.contains(&key)
+    });
+    arrow_names.extend(exact.map(|n| (n.clone(), n.clone())));
     let mut table_defs = table_block_definitions(d, &every, &ps_brs, &mut w, &mut cx);
     // Image definitions (IMAGEDEF objects) of raster images anywhere in the drawing, and the
     // drawing's IMAGEFRAME, which the RASTERVARIABLES object holds.
@@ -2040,7 +2052,7 @@ pub(super) fn tags_kept_for(
     let model_layout = w.h();
     let layout_handles: Vec<String> = ps_brs.iter().map(|_| w.h()).collect();
 
-    let seed_pos = write_header(&mut w, d, version, bridge);
+    let seed_pos = write_header(&mut w, d, version, bridge, &arrow_names);
 
     write_classes(&mut w, d, &cx, &every, wipeout_frame.is_some());
 
