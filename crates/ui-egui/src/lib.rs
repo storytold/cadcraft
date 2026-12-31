@@ -83,6 +83,7 @@ pub mod palettes;
 pub mod parametric;
 pub mod plotstyles;
 pub mod quick;
+pub mod ribbon;
 pub mod save_changed;
 pub mod save_loss;
 pub mod saveas;
@@ -123,6 +124,8 @@ pub struct UiState {
 
     pub interface_language: i18n::Preference,
     pub show_toolsets: bool,
+    /// The Ribbon under the menu bar (Home tab). Off by default: Options > Display.
+    pub show_ribbon: bool,
     pub show_palettes: bool,
     pub show_toolbar: bool,
     pub show_file_tabs: bool,
@@ -229,6 +232,7 @@ impl Default for UiState {
 
             interface_language: i18n::Preference::default(),
             show_toolsets: true,
+            show_ribbon: false,
             show_palettes: true,
             show_toolbar: true,
             show_file_tabs: true,
@@ -1787,6 +1791,9 @@ impl CadApp {
         let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
         if self.session.docs.is_empty() {
             self.canvas.drawings_closed();
+        }
+        if has_doc && self.ui.show_ribbon {
+            ribbon::show(self, ui);
         }
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);

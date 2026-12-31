@@ -23,6 +23,7 @@
 //! | `rightClickCommand` | a right-click while a command runs, with the time-sensitive right-click off: `"menu"` (default), `"enter"`, or `"menuWithOptions"` (the menu when the prompt has options, else Enter) |
 //! | `dockCommandLine` | the command line has a strip of its own below the drawing; `false`: it floats over the drawing (default) |
 //! | `systemCursor` | keep the system cursor visible over the drawing area |
+//! | `showRibbon` | the Ribbon under the menu bar (default: off) |
 //! | `systemTitleBar` | where the desktop leaves the window frame to the app (GNOME on Wayland), keep the desktop's frame instead of the framework's title bar with the window buttons |
 //! | `historyLines` | command-line history lines, 0–12 |
 //! | `commandLineWidth` | the floating command line's width in points, 360–8192; `null`: it follows the drawing area's (default) |
@@ -299,6 +300,7 @@ struct UiChanges {
     right_click_edit: Option<IdleClick>,
     right_click_command: Option<CommandClick>,
     interface_scale: Option<f32>,
+    show_ribbon: Option<bool>,
     dim_style: Option<Map<String, Value>>,
     dim_defaults: Option<Map<String, Value>>,
     font_alt: Option<String>,
@@ -361,6 +363,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
             c.save_version = Some(crate::SaveVersion::parse(name.trim()).ok_or("saveVersion must be 2000, 2004, 2007, 2010, 2013 or 2018")?);
         }
         "timeSensitiveRightClick" => c.time_sensitive_right_click = Some(v.as_bool().ok_or("timeSensitiveRightClick must be true or false")?),
+        "showRibbon" => c.show_ribbon = Some(v.as_bool().ok_or("showRibbon must be true or false")?),
         "dimStyle" => c.dim_style = Some(dim_map(key, v)?),
         "dimDefaults" => c.dim_defaults = Some(dim_map(key, v)?),
         "dockCommandLine" => c.dock_command_line = Some(v.as_bool().ok_or("dockCommandLine must be true or false")?),
@@ -424,6 +427,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("interfaceLanguage".into(), json!(app.ui.interface_language.code()));
     m.insert("saveFormat".into(), json!(app.ui.save_format.as_str()));
     m.insert("systemCursor".into(), json!(app.ui.system_cursor));
+    m.insert("showRibbon".into(), json!(app.ui.show_ribbon));
     m.insert("systemTitleBar".into(), json!(app.ui.system_title_bar));
     m.insert("historyLines".into(), json!(app.ui.history_lines));
     m.insert("commandLineWidth".into(), json!(app.ui.cmdline_width));
@@ -572,6 +576,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if let Some(b) = ui.time_sensitive_right_click {
         app.options.time_sensitive_right_click = b;
     }
+    if let Some(b) = ui.show_ribbon {
+        app.ui.show_ribbon = b;
+    }
     if let Some(b) = ui.hover_details {
         app.options.hover_details = b;
     }
@@ -686,6 +693,7 @@ impl CadApp {
             "rightClickEdit": self.options.right_click_edit.as_str(),
             "rightClickCommand": self.options.right_click_command.as_str(),
             "interfaceScale": self.options.interface_scale,
+            "showRibbon": self.ui.show_ribbon,
             "dimDefaults": self.session.dim_defaults,
             "FONTALT": cadcraft_fonts::ttf::font_alt(),
             "FONTFALLBACK": cadcraft_fonts::ttf::fallback_fonts(),
@@ -729,6 +737,7 @@ impl CadApp {
             "rightClickEdit",
             "rightClickCommand",
             "interfaceScale",
+            "showRibbon",
             "dimDefaults",
             "FONTALT",
             "FONTFALLBACK",
@@ -766,6 +775,9 @@ impl CadApp {
         apply_right_click(&mut self.options, &c);
         if let Some(n) = c.interface_scale {
             self.options.interface_scale = n;
+        }
+        if let Some(b) = c.show_ribbon {
+            self.ui.show_ribbon = b;
         }
         if let Some(b) = c.check_updates_at_start {
             self.options.check_updates_at_start = b;
