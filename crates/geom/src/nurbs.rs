@@ -740,34 +740,65 @@ impl Spline {
         if self.weights.iter().any(|w| !w.is_finite() || w.is_sign_negative() != negative || w.abs() <= floor) {
             return None;
         }
+        // A common factor cancels in the curve but can overflow or erase
+        // all coordinate-weight products in the derivative. The floor above
+        // bounds the rescaled weights to [1, 1/ε), also suitable for Bézier
+        // extraction. Leave editing operations and the source spline alone.
+        if let Some(least) = self.weights.iter().map(|w| w.abs()).reduce(f64::min)
+            && (negative || least != 1.0)
+        {
+            return Self {
+                degree: self.degree,
+                knots: self.knots.clone(),
+                control: self.control.clone(),
+                weights: self.weights.iter().map(|w| w.abs() / least).collect(),
+                ..Self::default()
+            }
+            .display_length();
+        }
+        self.display_length()
+    }
+
+    fn display_length(&self) -> Option<f64> {
         let (lo, hi) = self.domain();
         if !(lo.is_finite() && hi.is_finite() && lo < hi) {
             return None;
         }
-        let quadratic = self.degree == 2 && self.weights.iter().all(|w| w.abs() == largest);
+        let quadratic = self.degree == 2 && self.weights.iter().all(|w| *w == 1.0);
         let measure = |a, b| {
             let panel = self.panel_estimate(a, b);
             panel.converged.then_some(panel.value)
         };
+        // length_intervals gives four panels per nonempty span. Short spans
+        // that could disappear when forming these groups were rejected above.
+        let mut panels = self.length_intervals(lo, hi).into_iter();
+        // At most 128 extra Bézier splits over the whole spline. These
+        // checks also run for a selection of many curves on the UI thread.
+        let mut splits = 128;
         let mut length = 0.0;
-        for (mut a, b) in self.length_intervals(lo, hi) {
-            // A reversal a fraction f from an end adds at most 4f² of the
-            // panel length (unit width and velocity slope: f² added, at least
-            // 1/4 in all). Keep this two orders below the 1e-10 tolerance.
-            let margin = (b - a) * 5e-7;
-            if quadratic && let Some(offset) = self.quadratic_turn_offset(a, b, margin) {
-                let turn = a + offset;
-                let can_measure = |lo, hi| {
-                    let mid = f64::midpoint(lo, hi);
-                    resolved_panel(lo, mid) && resolved_panel(mid, hi)
-                };
-                if ((turn - a) - offset).abs() > margin || !can_measure(a, turn) || !can_measure(turn, b) {
-                    return None;
+        for span in self.indexed_knot_spans() {
+            let mut estimate = 0.0;
+            for _ in 0..4 {
+                let (mut a, b) = panels.next()?;
+                // A reversal a fraction f from an end adds at most 4f² of the
+                // panel length (unit width and velocity slope: f² added, at least
+                // 1/4 in all). Keep this two orders below the 1e-10 tolerance.
+                let margin = (b - a) * 5e-7;
+                if quadratic && let Some(offset) = self.quadratic_turn_offset(a, b, margin) {
+                    let turn = a + offset;
+                    let can_measure = |lo, hi| {
+                        let mid = f64::midpoint(lo, hi);
+                        resolved_panel(lo, mid) && resolved_panel(mid, hi)
+                    };
+                    if ((turn - a) - offset).abs() > margin || !can_measure(a, turn) || !can_measure(turn, b) {
+                        return None;
+                    }
+                    estimate += measure(a, turn)?;
+                    a = turn;
                 }
-                length += measure(a, turn)?;
-                a = turn;
+                estimate += measure(a, b)?;
             }
-            length += measure(a, b)?;
+            length += if quadratic || self.degree == 1 { estimate } else { self.check_span_length(span, estimate, &measure, &mut splits)? };
         }
         length.is_finite().then_some(length)
     }
@@ -1376,6 +1407,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn spline_length_sees_a_return_outside_the_quadrature_samples() {
+        // Degree elevation preserves x = 2t - 200t². For a middle weight w
+        // the turn solves 198(w-1)t² + (198+2w)t - w = 0.
+        let cubic = Spline::from_control([0.0, 2.0 / 3.0, -196.0 / 3.0, -198.0].map(|x| Vec2::new(x, 0.0)).to_vec(), 3);
+        assert!((cubic.converged_length().unwrap() - 198.01).abs() < 1e-9);
+        for weight in [0.2, 0.9, 1.1] {
+            let mut curve = Spline::from_control(vec![Vec2::ZERO, Vec2::X, Vec2::new(-198.0, 0.0)], 2);
+            curve.weights = vec![1.0, weight, 1.0];
+            let slope = 198.0 + 2.0 * weight;
+            let turn = 2.0 * weight / (slope + (slope * slope + 792.0 * (weight - 1.0) * weight).sqrt());
+            let expected = 198.0 + 2.0 * curve.eval(turn).x;
+            assert!((curve.converged_length().unwrap() - expected).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn spline_length_checks_between_two_nearby_reversals_in_both_directions() {
+        // The derivative 3(t-a)(t-b) has the same sign at both ends.
+        // On the return it integrates to -(b-a)³/2. Rotate by a 3:4 slope.
+        let (a, b) = (0.496_f64, 0.504_f64);
+        let last = 1.0 - 1.5 * (a + b) + 3.0 * a * b;
+        let xs = [0.0, a * b, 2.0 * a * b - (a + b) / 2.0, last];
+        let mut curve = Spline::from_control(xs.map(|x| Vec2::new(3.0 * x, 4.0 * x)).to_vec(), 3);
+        let expected = 5.0 * (last + (b - a).powi(3));
+        for _ in 0..2 {
+            assert!((curve.converged_length().unwrap() - expected).abs() < 1e-10);
+            curve.control.reverse();
+        }
+    }
+
+    #[test]
+    fn spline_length_keeps_a_monotone_cubic_with_stationary_points() {
+        for xs in [[0.0, 1.0, 2.0, 3.0], [0.0, 0.0, 3.0, 3.0], [0.0, 3.0, 0.0, 3.0]] {
+            let curve = Spline::from_control(xs.map(|x| Vec2::new(x, 0.0)).to_vec(), 3);
+            assert!((curve.converged_length().unwrap() - 3.0).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn spline_length_preserves_an_arc_at_extreme_common_weight_scales() {
+        for (size, weight) in [(1e-120, -1e-250), (1e120, 1e250)] {
+            let mut curve = Spline::from_control(vec![Vec2::new(size, 0.0), Vec2::new(size, size), Vec2::new(0.0, size)], 2);
+            curve.weights = vec![weight, weight * std::f64::consts::FRAC_1_SQRT_2, weight];
+            assert!((curve.converged_length().unwrap() / size - FRAC_PI_2).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn spline_length_keeps_a_smooth_cubic_and_stops_at_the_split_limit() {
+        // Speed 3((1-t)² + t²) integrates to 2.
+        let arch = Spline::from_control(vec![Vec2::ZERO, Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::X], 3);
+        assert!((arch.converged_length().unwrap() - 2.0).abs() < 1e-10);
+
+        // Many connected copies of a cubic with a hidden turn. No partial sum.
+        let mut curve = Spline { degree: 3, control: vec![Vec2::ZERO], knots: vec![0.0; 4], ..Spline::default() };
+        for i in 0..10 {
+            let start = -198.0 * f64::from(i);
+            curve.control.extend([2.0 / 3.0, -196.0 / 3.0, -198.0].map(|x| Vec2::new(start + x, 0.0)));
+            curve.knots.extend([f64::from(i + 1); 3]);
+        }
+        curve.knots.push(10.0);
+        assert!(curve.is_valid());
+        assert_eq!(curve.converged_length(), None);
     }
 
     #[test]

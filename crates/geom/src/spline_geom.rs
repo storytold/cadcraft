@@ -192,6 +192,87 @@ fn extract_span_bezier(sp: &Spline, lo: f64, hi: f64, scale: f64, span_j: usize,
     }
 }
 
+/// With weights of one sign, increasing the parameter shifts the basis
+/// weights towards later controls. The tangent is a nonnegative combination
+/// of the control edges. Within a common 90° cone they cannot double back.
+fn forward_edges(points: &[Vec2]) -> bool {
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return false };
+    if first == last {
+        return points.iter().all(|p| *p == first);
+    }
+    let chord = last - first;
+    let axis = chord / chord.len();
+    points.windows(2).all(|pair| {
+        let edge = pair[1] - pair[0];
+        edge.dot(axis) >= edge.cross(axis).abs()
+    })
+}
+
+impl Spline {
+    /// Agreement between quadrature rules can miss a short return between
+    /// samples. Check the control polygon independently before displaying it.
+    pub(crate) fn check_span_length(
+        &self,
+        span: (usize, f64, f64),
+        estimate: f64,
+        measure: &impl Fn(f64, f64) -> Option<f64>,
+        splits: &mut usize,
+    ) -> Option<f64> {
+        let (j, lo, hi) = span;
+        let points = self.control.get(j..=j + self.degree)?;
+        if forward_edges(points) {
+            return Some(estimate);
+        }
+
+        // Extract just this span. Work near zero to preserve small differences.
+        // The caller has already scaled all rational weights to at least 1.
+        let origin = *points.first()?;
+        let local = Spline {
+            degree: self.degree,
+            knots: self.knots.get(j..=j + 2 * self.degree + 1)?.to_vec(),
+            control: points.iter().map(|p| *p - origin).collect(),
+            weights: self.weights.get(j..=j + self.degree).unwrap_or_default().to_vec(),
+            ..Spline::default()
+        };
+        let root = extract_span_bezier(&local, lo, hi, 1.0, 0, lo, hi)?;
+        let chord = |p: &[Vec2]| Some(p.first()?.dist(*p.last()?));
+        let tolerance = 1e-13 * chord(&root.ctrl)?;
+        let mut pending = vec![root];
+        let mut length = 0.0;
+        while let Some(piece) = pending.pop() {
+            if !piece.positive_w {
+                return None;
+            }
+            // Chord and control polygon bound a positive-weight Bézier's
+            // length. Even 129 such gaps cost less than 1e-10 of this span.
+            let low = chord(&piece.ctrl)?;
+            let high: f64 = piece.ctrl.windows(2).map(|p| p[0].dist(p[1])).sum();
+            if !high.is_finite() {
+                return None;
+            }
+            if high - low <= tolerance {
+                length += f64::midpoint(low, high);
+            } else if forward_edges(&piece.ctrl) {
+                let value = measure(piece.u0, piece.u1)?;
+                if value < low - tolerance || value > high + tolerance {
+                    return None;
+                }
+                length += value;
+            } else {
+                if !spend(splits, 1) {
+                    return None;
+                }
+                let (left, right) = piece.split_mid();
+                if !(piece.u0 < left.u1 && left.u1 < piece.u1) {
+                    return None;
+                }
+                pending.extend([right, left]);
+            }
+        }
+        Some(length)
+    }
+}
+
 /// Reusable span-indexed NURBS spline prepared for bounded intersection queries inside snap/modify.
 ///
 /// The `_in_box` queries take what they do, in subdivision nodes, from `work`: several queries can
