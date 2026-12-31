@@ -1,9 +1,12 @@
 use cadcraft_color::{Color, aci_rgb};
 use cadcraft_doc::{Drawing, Entity, EntityKind};
+use craft::behavior::Proposal;
+use craft::behavior::overlay::MinWidth;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show, Sizing};
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _, Sizing, Trigger};
 use craft::ui::display::Text;
+use craft::ui::popover::Popover;
 use craft::ui::text::NumberField;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -452,7 +455,17 @@ pub(super) fn show(
                     headings[i].to_owned()
                 };
                 let rect = cell(ui, widths[i], |ui| {
-                    if Button::new(label).show(ui).clicked() {
+                    let help = match i {
+                        4 => Some(crate::tl!("Use object linetype")),
+                        5 => Some(crate::tl!("Use object lineweight")),
+                        _ => None,
+                    };
+                    let reserve = if help.is_some() { 18.0 } else { 0.0 };
+                    let mut button = Button::new(label);
+                    let ideal = button.measure_in(ui, Proposal::Ideal);
+                    let width = ideal.x.min((ui.available_width() - reserve).max(0.0));
+                    let (_, btn_rect) = ui.allocate_space(egui::vec2(width, ideal.y));
+                    if button.show_at(ui, btn_rect).clicked() {
                         let secondary = ui.input(|input| input.modifiers.shift) && state.sort.is_some_and(|(c, _)| c != i);
                         let next = match if secondary { state.secondary } else { state.sort } {
                             Some((c, false)) if c == i => Some((i, true)),
@@ -466,11 +479,8 @@ pub(super) fn show(
                             state.secondary = None;
                         }
                     }
-                    if i == 4 {
-                        Text::new("?").show(ui).on_hover_text(crate::tl!("Use object linetype"));
-                    }
-                    if i == 5 {
-                        Text::new("?").show(ui).on_hover_text(crate::tl!("Use object lineweight"));
+                    if let Some(tip) = help {
+                        Text::new("?").show(ui).on_hover_text(tip);
                     }
                 });
                 resize_handle(ui, rect, i, widths[i], &mut columns, fitted[i]);
@@ -531,23 +541,23 @@ pub(super) fn show(
                             if let Some(rgb) = st.color {
                                 swatch(ui, egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2));
                             }
-                            let response = Button::new(format!("{text} {}", label(1))).painted(text).show(ui).response;
-                            egui::Popup::from_toggle_button_response(&response)
-                                .id(id)
-                                .width(310.0)
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                                .show(|ui| {
-                                    // The popup must not inherit the clipped grid cell: the RGB
-                                    // picker paints its gradient outside the cell's bounds.
-                                    ui.set_clip_rect(ui.ctx().content_rect());
+                            let mut button = Button::new(format!("{text} {}", label(1))).painted(text);
+                            let ideal = button.measure_in(ui, Proposal::Ideal);
+                            let width = ideal.x.min(ui.available_width().max(0.0));
+                            let (_, btn_rect) = ui.allocate_space(egui::vec2(width, ideal.y));
+                            let response = button.show_at(ui, btn_rect).response;
+                            Popover::new(crate::tl!("Color"), Bind::kept())
+                                .id(id.with("popover"))
+                                .overlay(|o| o.opened_by(&response, Trigger::Click).min_width(MinWidth::Points(310.0)))
+                                .show(ui, |ui, cx| {
                                     if Button::new(crate::tl!("Object color")).show(ui).clicked() {
                                         edit("color", Value::Null);
-                                        ui.close();
+                                        cx.request_close();
                                     }
                                     if let Some(picked) = crate::layers::color_palette(ui, id, current, false) {
                                         let rgb = picked_rgb(picked);
                                         edit("color", json!(rgb.hex()));
-                                        ui.close();
+                                        cx.request_close();
                                     }
                                 });
                         });

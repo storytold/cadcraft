@@ -5,10 +5,13 @@
 
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Handle, Layer, Lineweight};
+use craft::behavior::overlay::MinWidth;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _, Sizing, Trigger};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::menu::MenuItem;
+use craft::ui::popover::Popover;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
@@ -69,12 +72,15 @@ pub fn color_button_resolved(ui: &mut egui::Ui, id: egui::Id, current: Color, re
     swatch_rgb(p, Rect::from_min_size(pos2(rect.left() + 3.0, rect.center().y - 6.0), vec2(12.0, 12.0)), resolved);
     p.text(pos2(rect.left() + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, crate::i18n::t(label), crate::theme::body(), t.text);
     let mut out = None;
-    egui::Popup::from_toggle_button_response(&resp).id(id).width(300.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        out = color_palette(ui, id, current, by);
-        if out.is_some() {
-            ui.close();
-        }
-    });
+    Popover::new(crate::tl!("Select Color"), Bind::kept())
+        .id(id.with("popover"))
+        .overlay(|o| o.opened_by(&resp, Trigger::Click).min_width(MinWidth::Points(300.0)))
+        .show(ui, |ui, cx| {
+            out = color_palette(ui, id, current, by);
+            if out.is_some() {
+                cx.request_close();
+            }
+        });
     out
 }
 
@@ -526,11 +532,10 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             resp
         })
         .inner;
-    egui::Popup::from_toggle_button_response(&lt_resp)
+    Popover::new(crate::tl!("Linetype"), Bind::kept())
         .id(egui::Id::unique(("lpm_lt", &name)))
-        .width(240.0)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
+        .overlay(|o| o.opened_by(&lt_resp, Trigger::Click).min_width(MinWidth::Points(240.0)))
+        .show(ui, |ui, cx| {
             Text::new(crate::tl!("Loaded linetypes")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             for lt in linetypes.iter().filter(|x| !["bylayer", "byblock"].contains(&x.name.to_ascii_lowercase().as_str())) {
                 let (r, resp) = ui.allocate_exact_size(vec2(230.0, 20.0), Sense::click());
@@ -541,27 +546,29 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
                 ui.painter().text(pos2(r.left() + 62.0, r.center().y), egui::Align2::LEFT_CENTER, &lt.name, crate::theme::body(), t.text);
                 if resp.on_hover_text(&lt.description).clicked() {
                     actions.push(("layer.set", json!({ "name": name, "linetype": lt.name })));
-                    ui.close();
+                    cx.request_close();
                 }
             }
             if !library.is_empty() {
                 crate::dialogs::rule(ui);
                 let load = Button::new(crate::tl!("Load...")).show(ui).response;
-                craft::ui::menu::Menu::new(crate::tl!("Load..."))
-                    .id_salt(("linetype_load", &name))
-                    .opened_by(&load, craft::ui::contract::Trigger::Click)
-                    .show(ui, |ui, _| {
+                craft::ui::menu::Menu::new(crate::tl!("Load...")).id_salt(("linetype_load", &name)).opened_by(&load, Trigger::Click).show(
+                    ui,
+                    |ui, _| {
                         for n in library {
-                            if craft::ui::menu::MenuItem::new(n.to_string()).show(ui).ran {
+                            if MenuItem::new(n.to_string()).show(ui).ran {
                                 actions.push(("linetype", json!({ "load": n })));
                                 actions.push(("layer.set", json!({ "name": name, "linetype": n })));
+                                cx.request_close();
                             }
                         }
-                        craft::ui::display::Divider::horizontal().show(ui);
-                        if craft::ui::menu::MenuItem::new(crate::tl!("Load all")).show(ui).ran {
+                        Divider::horizontal().show(ui);
+                        if MenuItem::new(crate::tl!("Load all")).show(ui).ran {
                             actions.push(("linetype", json!({ "load": "*" })));
+                            cx.request_close();
                         }
-                    });
+                    },
+                );
             }
         });
     // Lineweight.
@@ -768,18 +775,15 @@ fn layer_identity(
             if r.double_clicked() && name != "0" && !name.eq_ignore_ascii_case("Defpoints") {
                 st.renaming = Some((name.clone(), name.clone(), true));
             }
-            r.context_menu(|ui| {
-                if Button::new(crate::tl!("Set Current")).show(ui).clicked() {
+            crate::framework::context_menu(ui, crate::tl!("Layer"), &r, ("lpm_row_menu", &name), |ui| {
+                if MenuItem::new(crate::tl!("Set Current")).show(ui).ran {
                     actions.push(("layer.current", json!({ "name": name })));
-                    ui.close();
                 }
-                if Button::new(crate::tl!("Rename Layer")).show(ui).clicked() {
+                if MenuItem::new(crate::tl!("Rename Layer")).show(ui).ran {
                     st.renaming = Some((name.clone(), name.clone(), true));
-                    ui.close();
                 }
-                if Button::new(crate::tl!("Delete Layer")).show(ui).clicked() {
+                if MenuItem::new(crate::tl!("Delete Layer")).show(ui).ran {
                     actions.push(("layer.delete", json!({ "name": name })));
-                    ui.close();
                 }
             });
         }

@@ -2,12 +2,15 @@
 
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::EntityKind;
+use craft::behavior::overlay::MinWidth;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::overlay::{Dismiss, OpenerEscape};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{SliderField, SliderFieldLayout};
 use craft::ui::popover::Popover;
+use craft::ui::runtime::focus::Initial;
 use craft::ui::text::TextField;
 use egui::{Color32, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
@@ -224,18 +227,21 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
                         toggle_group = Some(name.to_string());
                     }
                     let hidden = |cmd: &str| app.ui.hidden_tools.iter().any(|h| h == cmd);
-                    egui::Popup::from_toggle_button_response(&gresp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                        Text::new(crate::tl!("Show in Tool Sets")).show(ui);
-                        for (_, cmd, tip) in large.iter().chain(small.iter()) {
-                            let mut shown = !hidden(cmd);
-                            if Checkbox::new(Bind::bound(&mut shown)).label((*tip).to_string()).show(ui).response.changed() {
-                                tool_visible = Some((cmd.to_string(), shown));
+                    Popover::new(format!("{name} options"), Bind::kept())
+                        .id_salt(("ts_gear_popup", name))
+                        .overlay(|o| o.opened_by(&gresp, Trigger::Click))
+                        .show(ui, |ui, _| {
+                            Text::new(crate::tl!("Show in Tool Sets")).show(ui);
+                            for (_, cmd, tip) in large.iter().chain(small.iter()) {
+                                let mut shown = !hidden(cmd);
+                                if Checkbox::new(Bind::bound(&mut shown)).label((*tip).to_string()).show(ui).response.changed() {
+                                    tool_visible = Some((cmd.to_string(), shown));
+                                }
                             }
-                        }
-                        if Button::new(crate::tl!("Show All")).show(ui).clicked() {
-                            restore = large.iter().chain(small.iter()).map(|(_, cmd, _)| cmd.to_string()).collect();
-                        }
-                    });
+                            if Button::new(crate::tl!("Show All")).show(ui).clicked() {
+                                restore = large.iter().chain(small.iter()).map(|(_, cmd, _)| cmd.to_string()).collect();
+                            }
+                        });
                     if !collapsed {
                         ui.add_space(4.0);
                         // Large icons.
@@ -398,7 +404,7 @@ fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui
 /// the keys to a focused row before the host reads its own input.
 fn layer_key(ctx: &egui::Context) -> Option<egui::Key> {
     craft::ui::runtime::keys::pass_events(ctx).into_iter().find_map(|(_, event)| match event {
-        egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.any() => Some(key),
+        egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if !modifiers.any() && (!repeat || key != egui::Key::Enter) => Some(key),
         _ => None,
     })
 }
@@ -525,40 +531,44 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
         }
         let combo_focused = resp.has_focus();
-        egui::Popup::from_toggle_button_response(&resp).width(w).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
-            egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
-                let mut rows = Vec::with_capacity(layers.len());
-                let key = layer_key(ui.ctx());
-                for (name, on, frozen, locked, color) in &layers {
-                    ui.horizontal(|ui| {
-                        let on_off = layer_row_icon(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, "On/Off", name);
-                        if on_off.clicked() {
-                            toggle = Some((name.clone(), "on", !*on));
-                        }
-                        let freeze = layer_row_icon(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, "Freeze/Thaw", name);
-                        if freeze.clicked() {
-                            toggle = Some((name.clone(), "frozen", !*frozen));
-                        }
-                        let lock = layer_row_icon(ui, if *locked { Icon::Lock } else { Icon::Unlock }, "Lock/Unlock", name);
-                        if lock.clicked() {
-                            toggle = Some((name.clone(), "locked", !*locked));
-                        }
-                        let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        swatch(ui.painter(), sr, *color);
-                        let row = crate::dialogs::choice(ui, name, name.eq_ignore_ascii_case(&cur), false);
-                        let label = row.edit.response;
-                        let focused = |r: &egui::Response| craft::ui::runtime::focus::is_focused(ui.ctx(), r.id) || r.has_focus();
-                        if row.clicks > 0 || (key == Some(egui::Key::Enter) && focused(&label)) {
-                            set_current = Some(name.clone());
-                        }
-                        let focused = [&on_off, &freeze, &lock, &label].into_iter().any(focused);
-                        rows.push((label, focused));
-                    });
-                }
-                arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(&cur)), key);
+        Popover::new(crate::tl!("Current layer"), Bind::kept())
+            .id_salt("layers_current_popover")
+            .initial_focus(Initial::Keep)
+            .overlay(|o| o.opened_by(&resp, Trigger::Click).min_width(MinWidth::Points(w)).dismiss(Dismiss::new().opener_escape(OpenerEscape::Close)))
+            .show(ui, |ui, _| {
+                // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
+                egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                    let mut rows = Vec::with_capacity(layers.len());
+                    let key = layer_key(ui.ctx());
+                    for (name, on, frozen, locked, color) in &layers {
+                        ui.horizontal(|ui| {
+                            let on_off = layer_row_icon(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, "On/Off", name);
+                            if on_off.clicked() {
+                                toggle = Some((name.clone(), "on", !*on));
+                            }
+                            let freeze = layer_row_icon(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, "Freeze/Thaw", name);
+                            if freeze.clicked() {
+                                toggle = Some((name.clone(), "frozen", !*frozen));
+                            }
+                            let lock = layer_row_icon(ui, if *locked { Icon::Lock } else { Icon::Unlock }, "Lock/Unlock", name);
+                            if lock.clicked() {
+                                toggle = Some((name.clone(), "locked", !*locked));
+                            }
+                            let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                            swatch(ui.painter(), sr, *color);
+                            let row = crate::dialogs::choice(ui, name, name.eq_ignore_ascii_case(&cur), false);
+                            let label = row.edit.response;
+                            let focused = |r: &egui::Response| craft::ui::runtime::focus::is_focused(ui.ctx(), r.id) || r.has_focus();
+                            if row.clicks > 0 || label.clicked() || (key == Some(egui::Key::Enter) && focused(&label)) {
+                                set_current = Some(name.clone());
+                            }
+                            let focused = [&on_off, &freeze, &lock, &label].into_iter().any(focused);
+                            rows.push((label, focused));
+                        });
+                    }
+                    arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(&cur)), key);
+                });
             });
-        });
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -580,24 +590,30 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
         icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
-        egui::Popup::from_toggle_button_response(&resp).width(w).show(|ui| {
-            egui::ScrollArea::vertical().id_salt("layer_states_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
-                let mut rows = Vec::with_capacity(d.layer_states.len());
-                for (i, s) in d.layer_states.iter().enumerate() {
-                    let row = crate::dialogs::choice(ui, s.name.clone(), shown == Some(i), false).response.clone();
-                    if row.clicked() {
-                        restore_state = Some(s.name.clone());
-                        ui.close();
+        Popover::new(crate::tl!("Layer States"), Bind::kept())
+            .id_salt("layer_states_popover")
+            .initial_focus(Initial::Keep)
+            .overlay(|o| o.opened_by(&resp, Trigger::Click).min_width(MinWidth::Points(w)).dismiss(Dismiss::new().opener_escape(OpenerEscape::Close)))
+            .show(ui, |ui, cx| {
+                egui::ScrollArea::vertical().id_salt("layer_states_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                    let mut rows = Vec::with_capacity(d.layer_states.len());
+                    let key = layer_key(ui.ctx());
+                    for (i, s) in d.layer_states.iter().enumerate() {
+                        let choice = crate::dialogs::choice(ui, s.name.clone(), shown == Some(i), false);
+                        let row = choice.edit.response;
+                        let focused = craft::ui::runtime::focus::is_focused(ui.ctx(), row.id) || row.has_focus();
+                        if choice.clicks > 0 || row.clicked() || (key == Some(egui::Key::Enter) && focused) {
+                            restore_state = Some(s.name.clone());
+                            cx.request_close();
+                        }
+                        rows.push((row, focused));
                     }
-                    let focused = row.has_focus();
-                    rows.push((row, focused));
-                }
-                arrow_through_layer_names(ui, &rows, combo_focused, shown, layer_key(ui.ctx()));
-                if d.layer_states.is_empty() {
-                    Text::new(crate::tl!("No saved layer states")).shade(Shade::Muted).show(ui);
-                }
+                    arrow_through_layer_names(ui, &rows, combo_focused, shown, key);
+                    if d.layer_states.is_empty() {
+                        Text::new(crate::tl!("No saved layer states")).shade(Shade::Muted).show(ui);
+                    }
+                });
             });
-        });
     });
     ui.add_space(4.0);
     let label = if app.ui.show_layer_list { "Hide Layer List" } else { "Show Layer List" };
@@ -771,14 +787,13 @@ fn edit_field(ui: &mut egui::Ui, label: &str, id: egui::Id, value: String) -> Op
     let typed = ui.data(|d| d.get_temp::<(u64, String)>(draft)).filter(|(at, _)| *at + 1 >= pass);
     let pending = typed.is_some();
     let mut text = typed.map_or_else(|| value.clone(), |(_, text)| text);
-    let resp = TextField::new(crate::i18n::t(label).to_owned(), Bind::bound(&mut text))
-        .id(id.with("te"))
-        .sizing(Sizing::FillWidth)
-        .limit(None)
-        .submits()
-        .show(ui);
-    if !resp.escaped && !resp.submitted && craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te")) {
-        note_typing(ui);
+    let te = id.with("te");
+    let resp =
+        TextField::new(crate::i18n::t(label).to_owned(), Bind::bound(&mut text)).id(te).sizing(Sizing::FillWidth).limit(None).submits().show(ui);
+    if !resp.escaped && !resp.submitted && crate::framework::text_field_active(ui.ctx(), te) {
+        if craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
+            note_typing(ui);
+        }
         if pending || resp.events.value().is_some() {
             ui.data_mut(|d| d.insert_temp(draft, (pass, text)));
         }
@@ -829,8 +844,10 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
     if resp.submitted {
         crate::framework::return_focus_to_drawing(ui.ctx());
     }
-    if !resp.submitted && committed.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
-        note_typing(ui);
+    if !resp.submitted && committed.is_none() && crate::framework::text_field_active(ui.ctx(), te) {
+        if craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
+            note_typing(ui);
+        }
         ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf }));
     } else {
         ui.data_mut(|d| d.remove::<PendingAttr>(id));
@@ -875,8 +892,10 @@ fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, tag: &str, shown: &str, s
     if !replaced && resp.submitted {
         crate::framework::return_focus_to_drawing(ui.ctx());
     }
-    if !replaced && !resp.submitted && committed.is_none() && craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
-        note_typing(ui);
+    if !replaced && !resp.submitted && committed.is_none() && crate::framework::text_field_active(ui.ctx(), te) {
+        if craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
+            note_typing(ui);
+        }
         ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf }));
     } else {
         ui.data_mut(|d| d.remove::<PendingMulti>(id));
@@ -898,10 +917,15 @@ fn take_stale_pending(ui: &mut egui::Ui, id: egui::Id, current: Option<&cadcraft
         *stale |= p.text != p.row.value;
         ui.data_mut(|d| d.remove::<PendingAttr>(id));
     }
-    if craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te"))
-        && let Some(widget) = ui.memory(|m| m.focused())
-    {
-        ui.memory_mut(|m| m.surrender_focus(widget));
+    let te = id.with("te");
+    if crate::framework::text_field_active(ui.ctx(), te) {
+        if let Some(widget) = ui.memory(|m| m.focused()) {
+            ui.memory_mut(|m| m.surrender_focus(widget));
+        }
+        let menu = craft::ui::runtime::memory::sub(te, ("popup", craft::ui::contract::EDIT_MENU));
+        if craft::ui::runtime::overlay::is_open(ui.ctx(), menu) {
+            craft::ui::runtime::overlay::request_close(ui.ctx(), menu, craft::ui::runtime::overlay::CloseReason::Requested);
+        }
     }
     true
 }

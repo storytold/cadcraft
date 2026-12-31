@@ -1536,8 +1536,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let middle_clicked = inside && !app.session.settings.mbuttonpan && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Middle));
     crate::context_menu::middle_snap_menu(app, ui, &resp, middle_clicked);
     // Right-click on a grip with options (polyline vertex, line end…) opens the grip menu.
+    let mut grip_menu_opened = false;
     if inside && pressed_secondary && idle && !app.canvas.snap_menu {
         app.canvas.grip_menu = grip_at(app, &xf, hover_pos).filter(|g| !grip_options(app, *g).is_empty());
+        grip_menu_opened = app.canvas.grip_menu.is_some();
     }
     let enter = crate::context_menu::in_command(app, ui, &resp, inside, pressed_secondary);
     if enter {
@@ -1550,7 +1552,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     crate::dyngrips::menu(app, ui.ctx(), &xf);
     if idle && !app.canvas.snap_menu && app.canvas.grip_menu.is_some() {
-        grip_menu(app, &resp);
+        grip_menu(app, ui, &resp, grip_menu_opened);
     } else if (idle && !enter) || app.canvas.snap_menu {
         crate::context_menu::show(app, ui, &resp);
     }

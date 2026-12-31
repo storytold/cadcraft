@@ -160,13 +160,9 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     let max_x = (rect.right() - width - 8.0).max(rect.left());
     let pos = pos2(at.x.clamp(rect.left(), max_x), at.y.clamp(rect.top() + st.top, (rect.bottom() - 120.0).max(rect.top() + st.top)));
 
-    // Read before the editor draws: a list closes itself on an Escape while it is drawn.
+    // Read before the editor draws: a list or field edit menu closes itself on Escape while it is drawn.
     let craft_popup = !craft::ui::runtime::overlay::open_popups(ctx).is_empty();
     let popup_open = egui::Popup::is_any_open(ctx) || craft_popup;
-    if craft_popup && !craft::ui::runtime::keys::escape_places(ctx).is_empty() && !crate::keys::recording(ctx) {
-        craft::ui::runtime::overlay::close_popups(ctx);
-        st.focused = false;
-    }
     let mut done = Done::No;
     let top_start = pos.y - st.top;
     egui::Area::new(egui::Id::unique("mtext_editor_area")).order(egui::Order::Foreground).fixed_pos(pos2(pos.x, top_start)).show(ctx, |ui| {
@@ -620,19 +616,19 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
             .tooltip(crate::tl!("Text color"))
             .show(ui)
             .response;
-        craft::ui::popover::Popover::new(crate::tl!("Text color"), Bind::kept())
+        let color_popup = craft::ui::popover::Popover::new(crate::tl!("Text color"), Bind::kept())
             .id_salt("mtext_color")
             .overlay(|overlay| overlay.opened_by(&opener, craft::ui::contract::Trigger::Click))
-            .show(ui, |ui, _| {
+            .show(ui, |ui, cx| {
                 if Button::new(crate::tl!("ByLayer")).show(ui).clicked() {
                     change(st, |c| c.color = Some(MTextColor::Aci(256)));
                     refocus = true;
-                    craft::ui::runtime::overlay::close_popups(ui.ctx());
+                    cx.request_close();
                 }
                 if Button::new(crate::tl!("Object color")).show(ui).clicked() {
                     change(st, |c| c.color = None);
                     refocus = true;
-                    craft::ui::runtime::overlay::close_popups(ui.ctx());
+                    cx.request_close();
                 }
                 ui.horizontal(|ui| {
                     for v in SWATCHES {
@@ -642,7 +638,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
                         if swatch.clicked {
                             change(st, |c| c.color = Some(MTextColor::Aci(v)));
                             refocus = true;
-                            craft::ui::runtime::overlay::close_popups(ui.ctx());
+                            cx.request_close();
                         }
                     }
                 });
@@ -652,6 +648,9 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
                     change(st, |c| c.color = Some(MTextColor::Rgb(v)));
                 }
             });
+        if color_popup.output.closed == Some(craft::ui::runtime::overlay::CloseReason::Escape) {
+            refocus = true;
+        }
         Divider::vertical().show(ui);
         // Paragraph alignment
         let para = st.fmt.para(st.fmt.paragraph_of(range.start));

@@ -12,6 +12,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Grid;
 use craft::ui::sections::{DialogRole, FooterButton, Section};
 use craft::ui::style::TypeRole;
+use craft::ui::text::SelectableText;
 use serde_json::{Value, json};
 
 use crate::CadApp;
@@ -290,7 +291,7 @@ pub fn failure_notice(app: &mut CadApp, ctx: &egui::Context) {
 fn details(ui: &mut egui::Ui, message: &str) {
     ui.add_space(4.0);
     Section::new(crate::tl!("Details")).quiet_header().initially_open(false).show(ui, |ui, _| {
-        Text::new(message.to_owned()).shade(Shade::Muted).role(TypeRole::Mono).show(ui);
+        SelectableText::new(crate::tl!("Details"), message).multiline().mono().shade(Shade::Muted).show(ui);
     });
 }
 

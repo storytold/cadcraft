@@ -7,6 +7,9 @@ use std::hash::{Hash, Hasher};
 use cadcraft_color::Color;
 use cadcraft_doc::{Drawing, MAX_MLINE_ELEMENTS, MLineCaps, MLineElement, MLineStyle, STANDARD_MLINE_STYLE};
 use cadcraft_engine::cmd::{mline_style_in_use, usable_mline_style_name};
+use craft::behavior::overlay::MinWidth;
+use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
+use craft::ui::popover::Popover;
 use egui::{RichText, vec2};
 use serde_json::{Map, Value, json};
 
@@ -445,12 +448,15 @@ fn color(ui: &mut egui::Ui, id: egui::Id, value: &mut Color, name: &str) {
     let swatch = RichText::new("■").color(egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2));
     let r = ui.add(egui::Button::new((swatch, RichText::new(crate::i18n::t(&shown)))).min_size(vec2(90.0, 20.0)));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{name}: {}", crate::i18n::t(&shown))));
-    egui::Popup::from_toggle_button_response(&r).id(id).width(300.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        if let Some(c) = crate::layers::color_palette(ui, id, *value, true) {
-            *value = c;
-            ui.close();
-        }
-    });
+    Popover::new(name.to_owned(), Bind::kept())
+        .id(id.with("popover"))
+        .overlay(|o| o.opened_by(&r, Trigger::Click).min_width(MinWidth::Points(300.0)))
+        .show(ui, |ui, cx| {
+            if let Some(c) = crate::layers::color_palette(ui, id, *value, true) {
+                *value = c;
+                cx.request_close();
+            }
+        });
 }
 
 fn fill(ui: &mut egui::Ui, style: &mut MLineStyle) {

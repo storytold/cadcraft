@@ -227,6 +227,7 @@ pub(crate) fn context_menu(
             state.shown = true;
             state.epoch = state.epoch.wrapping_add(1);
             state.at_pointer = by_pointer;
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_context_menu_opened_frame"), frame));
         }
         state.last_frame = frame;
     }
@@ -451,10 +452,32 @@ pub(crate) fn overlay_open(app: &CadApp, ctx: &egui::Context) -> bool {
         || !overlay::open_popups(ctx).is_empty()
 }
 
+/// Whether a [`context_menu`] already opened earlier in `frame`, so an outer region fallback menu
+/// gives child context menus priority.
+pub(crate) fn context_menu_opened_in_frame(ctx: &egui::Context, frame: u64) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("cc_context_menu_opened_frame"))) == Some(frame)
+}
+
+/// Whether the Craft text field `id` currently holds editing focus, including while its shared
+/// right-click edit menu is open (which moves keyboard focus into the menu layer without ending
+/// the edit).
+pub(crate) fn text_field_active(ctx: &egui::Context, id: egui::Id) -> bool {
+    let menu = craft::ui::runtime::memory::sub(id, ("popup", craft::ui::contract::EDIT_MENU));
+    let menu_active = overlay::is_open(ctx, menu) || overlay::opening(ctx, menu);
+    if menu_active {
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_context_menu_opened_frame"), frame));
+    }
+    craft::ui::runtime::focus::is_focused(ctx, id) || menu_active
+}
+
 /// Whether a widget other than the drawing has the keyboard. The command line and CADCraft's shortcuts have it
-/// otherwise: with nothing focused, and while the drawing is the focused Tab stop.
+/// otherwise: with nothing focused, while the drawing is the focused Tab stop, and while read-only selectable text
+/// holds a press-only focus (Craft's input hook still routes Copy, Cut and Select All to that text).
 pub(crate) fn widget_has_keyboard(ctx: &egui::Context) -> bool {
-    ctx.egui_wants_keyboard_input() && !ctx.memory(|memory| memory.has_focus(drawing_id()))
+    ctx.egui_wants_keyboard_input()
+        && !ctx.memory(|memory| memory.has_focus(drawing_id()))
+        && !craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.press_only)
 }
 
 /// Returns keyboard focus to the drawing (or releases it when no drawing widget is mounted), so

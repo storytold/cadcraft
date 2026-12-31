@@ -136,10 +136,10 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         // (Alt on its own does too). The title bar and the tool buttons take their own clicks. Not
         // focusable, so Tab still starts at the first tool button.
         if !app.native_menus && !app.ui.in_window_menu {
-            ui.interact(r, ui.scope_id().with("restore_menu_bar"), Sense::CLICK).context_menu(|ui| {
-                if Button::new(crate::tl!("Show Menu Bar")).show(ui).clicked() {
+            let restore = ui.interact(r, ui.scope_id().with("restore_menu_bar"), Sense::CLICK);
+            crate::framework::context_menu(ui, crate::tl!("Menu bar"), &restore, "restore_menu_bar", |ui| {
+                if MenuItem::new(crate::tl!("Show Menu Bar")).show(ui).ran {
                     app.ui.in_window_menu = true;
-                    ui.close();
                 }
             });
         }

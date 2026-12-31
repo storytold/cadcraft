@@ -463,11 +463,6 @@ fn craft_context_menu(h: &Harness<'_, CadApp>) -> bool {
     h.query_all_by_role(Role::Menu).next().is_some()
 }
 
-/// Whether a grip popup of the drawing is open.
-fn drawing_popup(h: &Harness<'_, CadApp>) -> bool {
-    drawing().is_some_and(|id| egui::Popup::is_id_open(&h.ctx, id.with("popup")))
-}
-
 /// Presses Enter or Space as the keyboard does, Space with its text.
 fn enter_or_space(h: &mut Harness<'_, CadApp>, key: Key) {
     let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
@@ -535,11 +530,11 @@ fn enter_and_space_leave_the_drawings_menus_open() {
     let others = h.query_all_by_label("Lengthen").count();
     let grip = at(&h, 100.0, 0.0);
     right_click(&mut h, grip, Modifiers::NONE);
-    assert!(drawing_popup(&h), "the right-click opens the grip menu");
+    assert!(craft_context_menu(&h), "the right-click opens the grip menu");
     assert_eq!(focused(&h), drawing());
     for key in [Key::Enter, Key::Space] {
         enter_or_space(&mut h, key);
-        assert!(drawing_popup(&h) && h.query_all_by_label("Lengthen").count() > others, "{key:?} with the grip menu open");
+        assert!(craft_context_menu(&h) && h.query_all_by_label("Lengthen").count() > others, "{key:?} with the grip menu open");
     }
 }
 

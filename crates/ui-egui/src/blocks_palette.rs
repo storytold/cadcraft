@@ -27,6 +27,7 @@ use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props, Show, Sizing};
 use craft::ui::display::{Shade, Text};
+use craft::ui::menu::MenuItem;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, NumberFit, TextField};
 use egui::{Color32, Pos2, Sense, Stroke, vec2};
@@ -1120,13 +1121,11 @@ fn libraries_bar(ui: &mut egui::Ui, st: &mut State, act: &mut Option<Act>) {
 fn gallery(ui: &mut egui::Ui, view: View, items: &[&Item], act: &mut Option<Act>, selected: &mut Option<String>, painting: &mut Painting<'_>) {
     let t = crate::theme::Tokens::get();
     let on_menu = |ui: &mut egui::Ui, item: &Item, act: &mut Option<Act>| {
-        if Button::new(crate::tl!("Insert")).show(ui).clicked() {
+        if MenuItem::new(crate::tl!("Insert")).show(ui).ran {
             *act = Some(Act::Insert { item: item.clone(), explode: false });
-            ui.close();
         }
-        if Button::new(crate::tl!("Insert and Explode")).show(ui).clicked() {
+        if MenuItem::new(crate::tl!("Insert and Explode")).show(ui).ran {
             *act = Some(Act::Insert { item: item.clone(), explode: true });
-            ui.close();
         }
     };
     let react = |resp: &egui::Response, item: &Item, act: &mut Option<Act>, selected: &mut Option<String>| {
@@ -1169,7 +1168,7 @@ fn gallery(ui: &mut egui::Ui, view: View, items: &[&Item], act: &mut Option<Act>
                     let resp = resp.on_hover_text(tip);
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.to_string()));
                     react(&resp, item, act, selected);
-                    resp.context_menu(|ui| on_menu(ui, item, act));
+                    crate::framework::context_menu(ui, crate::tl!("Block"), &resp, ("block_menu", &item.id), |ui| on_menu(ui, item, act));
                 }
             });
         }
@@ -1200,7 +1199,7 @@ fn gallery(ui: &mut egui::Ui, view: View, items: &[&Item], act: &mut Option<Act>
                 }
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.to_string()));
                 react(&resp, item, act, selected);
-                resp.context_menu(|ui| on_menu(ui, item, act));
+                crate::framework::context_menu(ui, crate::tl!("Block"), &resp, ("block_menu", &item.id), |ui| on_menu(ui, item, act));
             }
         }
     }

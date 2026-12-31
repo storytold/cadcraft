@@ -967,7 +967,7 @@ fn expression_editor(
 }
 
 fn editing(ui: &egui::Ui, id: egui::Id, resp: &craft::ui::contract::EditResponse<String>) -> bool {
-    !resp.submitted && !resp.escaped && craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te"))
+    !resp.submitted && !resp.escaped && crate::framework::text_field_active(ui.ctx(), id.with("te"))
 }
 
 /// A docked editor owns its draft even when the panel is hidden.

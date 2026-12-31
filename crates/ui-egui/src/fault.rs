@@ -13,6 +13,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::runtime::focus::Initial;
 use craft::ui::sections::{DialogRole, FooterButton, Section};
 use craft::ui::style::TypeRole;
+use craft::ui::text::SelectableText;
 
 use crate::{CadApp, now_ms};
 
@@ -146,10 +147,11 @@ fn saved_text(autosaved: usize) -> String {
 fn details(ui: &mut egui::Ui, message: &str) {
     ui.add_space(4.0);
     Section::new(crate::tl!("Details")).quiet_header().initially_open(false).show(ui, |ui, _| {
-        Text::new(message.to_owned()).shade(Shade::Muted).role(TypeRole::Mono).show(ui);
+        SelectableText::new(crate::tl!("Details"), message).multiline().mono().shade(Shade::Muted).show(ui);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = report::last() {
-            Text::new(crate::tf!("Report: {path}", path = path.display())).shade(Shade::Muted).role(TypeRole::Mono).show(ui);
+            let report = crate::tf!("Report: {path}", path = path.display());
+            SelectableText::new(crate::tl!("Report"), &report).multiline().mono().shade(Shade::Muted).show(ui);
         }
     });
 }

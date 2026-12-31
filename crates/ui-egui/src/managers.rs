@@ -875,7 +875,7 @@ fn size_rows(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, unit_mm: f64, id
         let mut buf = held.clone().unwrap_or_else(|| fmt_num(sheet[i] / unit_mm));
         let field = TextField::new(label, Bind::bound(&mut buf)).id(id.with("te")).limit(None).submits().show(ui);
         field.response.labelled_by(label_id);
-        let focused = craft::ui::runtime::focus::is_focused(ui.ctx(), id.with("te"));
+        let focused = crate::framework::text_field_active(ui.ctx(), id.with("te"));
         let finished = field.submitted || field.events.committed().is_some() || (!focused && held.is_some());
         if field.escaped || (finished && buf.trim() == fmt_num(sheet[i] / unit_mm)) {
             // Left as shown: the size stays exactly as it is, not as rounded for display.
