@@ -403,6 +403,7 @@ impl EntityKind {
                     // `rot` is twice the mirror line's angle, so `a` lands at `rot - a`.
                     *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
                 }
+                d.kind.transform_ordinate_axis(m);
                 d.marks.transform(&t3, rot, s, mirror);
                 d.block = None;
             }
