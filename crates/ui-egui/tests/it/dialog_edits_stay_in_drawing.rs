@@ -169,17 +169,34 @@ fn an_unapplied_true_color_stays_out_of_the_other_drawing() {
     };
     let mut h = harness("stylesmanager", &table);
     open_true_color(&mut h);
-    let typed = 12.0;
-    h.get_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_none()).expect("the red field").set_value_accesskit(typed);
+    let typed = 12u8;
+    fn hex_field<'a>(h: &'a Harness<'_, CadApp>) -> egui_kittest::Node<'a> {
+        h.get_all_by_role(Role::TextInput)
+            .find(|n| !n.accesskit_node().is_hidden() && n.accesskit_node().label().as_deref() == Some("Hex color"))
+            .expect("the hex color field")
+    }
+    hex_field(&h).focus();
     h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text(format!("{typed:02X}0000")));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(hex_field(&h).accesskit_node().value().as_deref(), Some("0C0000"), "drawing 1 holds the unapplied true color draft");
     h.key_press(Key::Escape);
     h.run_steps(2);
+    if h.query_by_label("Apply true color").is_some() {
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+    }
     other_drawing(&mut h);
     open_true_color(&mut h);
+    assert_ne!(hex_field(&h).accesskit_node().value().as_deref(), Some("0C0000"), "other drawing does not inherit drawing 1's true color draft");
     h.get_by_label("Apply true color").click();
     h.run_steps(3);
     let applied = color(&h, 0).expect("Apply gave the style a colour");
-    assert_ne!(f64::from(applied.0), typed, "Apply used the red typed in the other drawing");
+    assert_ne!(applied.0, typed, "Apply used the red typed in the other drawing");
     assert_eq!(color(&h, 1), None, "the drawing the red was typed in kept its style");
 }
 
@@ -195,10 +212,22 @@ fn a_value_typed_into_a_built_in_table_is_not_cut_off_by_its_first_edit() {
     }
     h.get_by_label("Screening Color_1").focus();
     h.run_steps(2);
+    // First edit keeps a copy of the built-in table in the drawing; a follow-up edit in the same
+    // focused field must keep both focus and the multi-row selection across that copy.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("5".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
     for digit in ["5", "0"] {
         h.event(egui::Event::Text(digit.into()));
-        h.run_steps(3);
+        h.run_steps(2);
     }
+    h.key_press(Key::Enter);
+    h.run_steps(3);
     let tables = &h.state().session.docs[1].doc.plot_style_tables;
     let table = tables.iter().find(|t| t.name == "default.ctb").expect("the edit kept a copy in the drawing");
     for style in ["Color_1", "Color_2"] {

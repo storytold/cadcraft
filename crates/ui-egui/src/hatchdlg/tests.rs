@@ -257,7 +257,7 @@ fn the_dialog_fits_on_screen_with_its_buttons() {
         let (mut app, _) = app_with_rect();
         open_create(&mut app, gradient);
         let ctx = frames(&mut app);
-        let r = ctx.memory(|m| m.area_rect(egui::Id::unique("hatch_dialog"))).unwrap();
+        let r = craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("hatch_dialog")).map(|entry| entry.rect).unwrap();
         // The screen is 1000 points high: the window keeps to its content.
         assert!(r.height() < 700.0, "gradient {gradient}: {r:?}");
     }
@@ -707,7 +707,7 @@ fn gallery_filters_by_description_and_selects_the_pattern_in_list_view() {
     use egui_kittest::{Harness, kittest::Queryable};
     let mut session = Session::new();
     session.execute("hatch.patterns", &json!({"text":"*GALLERY_TEST, Quarry sample\n0,0,0,0,1\n"})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(360., 420.)).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(360., 420.)).build_ui_state(
         |ui, selected: &mut String| {
             if let Some(name) = crate::palettes::patterns::manager(ui, selected, &cadcraft_engine::pattern_choices()) {
                 *selected = name;
@@ -717,9 +717,9 @@ fn gallery_filters_by_description_and_selects_the_pattern_in_list_view() {
     );
     h.get_by_label("Filter").click();
     h.run_steps(3);
-    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput).predicate(|node| !node.is_hidden())).click();
     h.run_steps(2);
-    h.get_by_role(egui::accesskit::Role::TextInput).type_text("quarry");
+    h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput).predicate(|node| !node.is_hidden())).type_text("quarry");
     h.run_steps(3);
     assert!(h.query_by_label("ANSI31").is_none());
     h.get_by_role(egui::accesskit::Role::ComboBox).click();

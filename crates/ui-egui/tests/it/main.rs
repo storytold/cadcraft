@@ -14,6 +14,7 @@ mod context_menus;
 mod control_cmdline;
 mod control_cmdline_key;
 mod control_methods;
+mod craft_ui_audit;
 mod cursor_over_menus;
 mod dialog_dispatch;
 mod dialog_edits_stay_in_drawing;
