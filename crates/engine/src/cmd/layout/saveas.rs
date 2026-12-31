@@ -12,7 +12,7 @@ use cadcraft_doc::{Common, Drawing, Entity, EntityKind, EntityStore, Point};
 use cadcraft_geom::Vec3;
 use serde_json::{Value, json};
 
-use super::super::file::{drops_unknown, dwg_notes, io, lost_writing, own_version, report_dwg_notes, report_lost};
+use super::super::file::{check_save_refedit, drops_unknown, dwg_notes, io, lost_writing, own_version, report_dwg_notes, report_lost};
 use super::super::{bad, str_param};
 use super::layout_name;
 use super::prompts::current_layout;
@@ -115,9 +115,7 @@ pub(super) fn template_of(d: &Drawing, layouts: &[String]) -> Result<Drawing> {
 /// `layout.saveas {name?, path}`: write a layout as a drawing template.
 pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let path = template_path(str_param(p, "path").ok_or_else(|| bad("layout.saveas", "`path` is required"))?)?;
-    if s.doc()?.refedit.is_some() {
-        return Err(bad("layout.saveas", "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
-    }
+    check_save_refedit(s.state()?, true).map_err(|why| bad("layout.saveas", why))?;
     let name = match str_param(p, "name") {
         Some(n) => n.to_string(),
         None => current_layout(s).ok_or_else(|| bad("layout.saveas", "the drawing has no layout"))?,

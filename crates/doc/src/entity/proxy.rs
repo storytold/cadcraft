@@ -414,6 +414,11 @@ impl crate::Drawing {
                 store.modify(h, fix);
             }
         }
+        // What REFSET Remove took out of a block's REFEDIT goes back into the block from here. An
+        // xref's can name what its own file has.
+        if let Some(r) = self.refedit.as_mut().filter(|r| r.xref.is_none()) {
+            r.released.iter_mut().for_each(fix);
+        }
     }
 }
 

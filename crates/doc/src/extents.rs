@@ -61,6 +61,16 @@ pub fn ole_frame(tags: &[crate::RawTag]) -> Option<[Vec2; 5]> {
     Some([a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y), a])
 }
 
+/// The Z of an OLE2FRAME: its first group 30 outside application groups, 0 when it has none (or an unreadable one).
+pub fn ole_frame_z(tags: &[crate::RawTag]) -> f64 {
+    outside_app(tags)
+        .filter_map(|i| tags.get(i))
+        .find(|t| t.code == 30)
+        .and_then(|t| t.value.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
+}
+
 /// The groups 310 that hold an OLE object's data: those after the `AcDbOle2Frame` marker when the entity has one (a DXF
 /// file also keeps the 310 groups of the entity's own section, which are not the object), else all outside
 /// application groups.

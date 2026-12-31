@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, point_param, str_param};
+use super::{CommandSpec, always, bad, has_doc, point_param, str_param};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -14,6 +14,14 @@ fn toggle(s: &mut Session, p: &Value, get: fn(&mut crate::Settings) -> &mut bool
     let on = *v;
     s.touch();
     Ok(json!({ "on": on, "message": format!("<{name} {}>", if on { "on" } else { "off" }) }))
+}
+
+/// LWDISPLAY is saved in the drawing, so turning it is an edit of the drawing.
+fn run_lwdisplay(s: &mut Session, p: &Value) -> Result<Value> {
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!s.lwdisplay());
+    crate::sysvars::set(s, "LWDISPLAY", &json!(on))?;
+    s.touch();
+    Ok(json!({ "on": on, "message": format!("<Lineweight {}>", if on { "on" } else { "off" }) }))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -54,11 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo()
             .transparent(),
-        CommandSpec::new("lwdisplay", "Show/Hide Lineweight", |s, p| toggle(s, p, |st| &mut st.lwdisplay, "Lineweight"))
-            .params("{on?: bool}")
-            .enabled(always)
-            .noundo()
-            .transparent(),
+        CommandSpec::new("lwdisplay", "Show/Hide Lineweight", run_lwdisplay).params("{on?: bool}").enabled(has_doc).transparent(),
         CommandSpec::new("isodraft", "Isometric Drafting", iso::run_isodraft)
             .params("{on?: bool, plane?: \"left\"|\"top\"|\"right\"|\"orthographic\"} (neither: toggle)")
             .enabled(always)

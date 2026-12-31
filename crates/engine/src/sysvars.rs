@@ -195,7 +195,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "DYNPIFORMAT" => json!(i32::from(st.dynpi_cartesian)),
         "DYNPICOORDS" => json!(i32::from(st.dynpi_absolute)),
         "DYNPROMPT" => json!(i32::from(st.dynprompt)),
-        "LWDISPLAY" => json!(i32::from(st.lwdisplay)),
+        "LWDISPLAY" => json!(i32::from(s.lwdisplay())),
         "PLOTTRANSPARENCYOVERRIDE" => json!(st.plot_transparency_override),
         // Negative while turned off, so the toggle keeps the display it turns back on.
         "SELECTIONCYCLING" => {
@@ -525,7 +525,10 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "DYNPIFORMAT" => st.dynpi_cartesian = as_bool(v).ok_or_else(bad)?,
         "DYNPICOORDS" => st.dynpi_absolute = as_bool(v).ok_or_else(bad)?,
         "DYNPROMPT" => st.dynprompt = as_bool(v).ok_or_else(bad)?,
-        "LWDISPLAY" => st.lwdisplay = as_bool(v).ok_or_else(bad)?,
+        "LWDISPLAY" => {
+            let on = as_bool(v).ok_or_else(bad)?;
+            set_header_if_changed(s, &n, HVal::Int(on.into()))?;
+        }
         "PLOTTRANSPARENCYOVERRIDE" => {
             st.plot_transparency_override = as_i(v).filter(|i| (0..=2).contains(i)).and_then(|i| u8::try_from(i).ok()).ok_or_else(bad)?
         }
@@ -647,8 +650,15 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 // A real style field (DIMJOGANG, DIMSCALE...) is a real variable, even set to a
                 // whole number first, so a later fraction still fits. It takes the value the style
                 // took.
-                if let Some(f) = serde_json::to_value(&st).ok().and_then(|j| j.get(*field).filter(|f| f.is_f64()).and_then(|f| f.as_f64())) {
-                    return set_header_if_changed(s, &n, HVal::Real(f));
+                // A name or other text stays text, even when it reads as a number (a text style
+                // `025`).
+                let value = match serde_json::to_value(&st).ok().and_then(|j| j.get(*field).cloned()) {
+                    Some(Value::Number(f)) if f.is_f64() => f.as_f64().map(HVal::Real),
+                    Some(Value::String(t)) => Some(HVal::Str(t)),
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    return set_header_if_changed(s, &n, value);
                 }
             }
             let val = match v {
@@ -665,8 +675,10 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 Value::Array(_) | Value::Object(_) => HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)),
                 _ => return Err(bad()),
             };
-            // Normalize the input to the existing header type before checking for a change.
-            let value = match d.header.get(&n) {
+            // Normalize the input to the existing header type before checking for a change. A new
+            // drawing has no CMLSTYLE yet; it is a name.
+            let no_name = HVal::Str(String::new());
+            let value = match d.header.get(&n).or((n == "CMLSTYLE").then_some(&no_name)) {
                 Some(HVal::Real(_)) => HVal::Real(val.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?),
                 Some(HVal::Int(_)) => HVal::Int(match val {
                     HVal::Int(i) => i,
@@ -709,7 +721,7 @@ pub fn list(s: &Session) -> Value {
         }
     }
     // The session's values last: a drawing's header can carry the same names (ORTHOMODE,
-    // LWDISPLAY, an AREA), and `get` reads the session's.
+    // an AREA), and `get` reads the session's.
     for n in SESSION_VARS {
         if let Some(v) = get(s, n) {
             m.insert((*n).to_string(), v);

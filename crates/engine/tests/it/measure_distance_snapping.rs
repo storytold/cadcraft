@@ -554,3 +554,44 @@ fn a_twisted_viewport_offers_the_visible_perpendicular_when_a_nearer_one_is_off_
     assert_eq!(hit.mode, mode::PER);
     assert!(hit.point.near(Vec2::new(9.3, 3.0), 1e-9), "{hit:?}");
 }
+
+/// A snap through a viewport is on the sheet, at world Z 0, also when the UCS of the layout is
+/// raised and a LISP routine asked for the point (#3787). A plain pick there is on the UCS plane.
+#[test]
+fn a_routines_snap_through_a_viewport_stays_on_the_sheet_in_a_raised_ucs() {
+    let points = |s: &Session| -> Vec<Vec3> {
+        let paper = s.doc().unwrap().space(&s.space()).unwrap();
+        paper.iter().filter_map(|e| if let EntityKind::Point(p) = &e.kind { Some(p.p) } else { None }).collect()
+    };
+    let start = |code: &str| {
+        let mut s = session(drawing().0);
+        s.execute("ucs", &json!({"option":"origin","origin":[0,0,5]})).unwrap();
+        s.cmdline(code).unwrap();
+        s
+    };
+    for code in [r#"(command "_.POINT" pause)"#, r#"(command "_.POINT" (getpoint))"#, r#"(progn (command "_.POINT") (princ))"#] {
+        let mut s = start(code);
+        s.input_snapped(pick(&s, Vec2::new(95.0, 50.0), mode::END)).unwrap();
+        assert_eq!(points(&s), vec![Vec3::new(95.0, 50.0, 0.0)], "{code}");
+
+        let mut s = start(code);
+        s.input(Input::Point(Vec2::new(95.0, 50.0))).unwrap();
+        assert_eq!(points(&s), vec![Vec3::new(95.0, 50.0, 5.0)], "a plain pick, {code}");
+    }
+}
+
+/// The same for a snap typed for each point of M2P, which hands its point to the frame below.
+#[test]
+fn m2p_between_snaps_through_a_viewport_stays_on_the_sheet_in_a_raised_ucs() {
+    let mut s = session(drawing().0);
+    s.execute("ucs", &json!({"option":"origin","origin":[0,0,5]})).unwrap();
+    s.cmdline(r#"(command "_.POINT" pause)"#).unwrap();
+    s.cmdline("m2p").unwrap();
+    for (snap, x) in [("end", 95.0), ("int", 100.0)] {
+        s.cmdline(snap).unwrap();
+        s.input(Input::Point(Vec2::new(x + 0.01, 50.01))).unwrap();
+    }
+    let paper = s.doc().unwrap().space(&s.space()).unwrap();
+    let points: Vec<Vec3> = paper.iter().filter_map(|e| if let EntityKind::Point(p) = &e.kind { Some(p.p) } else { None }).collect();
+    assert_eq!(points, vec![Vec3::new(97.5, 50.0, 0.0)]);
+}

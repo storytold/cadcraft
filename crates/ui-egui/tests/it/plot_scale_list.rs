@@ -119,6 +119,16 @@ fn plot_opened_in_another_app_keeps_this_apps_plot_dialog() {
     assert_ne!(listed(&h), "1/4\" = 1'-0\"");
 }
 
+/// Use Close beside Print, independently of the title bar's close action.
+fn close_preview(h: &Harness<'_, CadApp>) {
+    let preview = h.get_by_role_and_label(Role::Dialog, "Plot Preview");
+    let print = preview.get_by_role_and_label(Role::Button, "Print...").rect();
+    let close =
+        preview.get_all_by_role_and_label(Role::Button, "Close").find(|b| print.y_range().contains(b.rect().center().y)).expect("Close beside Print");
+    assert!(print.is_positive() && close.rect().is_positive(), "both preview actions are visible");
+    close.click();
+}
+
 /// PREVIEW in a second app leaves the preview this app's Plot dialog opened alone: it still goes
 /// back to the dialog. PREVIEW started in this app makes it a preview of its own.
 #[test]
@@ -131,14 +141,14 @@ fn preview_opened_in_another_app_keeps_this_apps_way_back_to_plot() {
     let mut other = CadApp::new(Session::new(), Services::default());
     other.start("preview");
     h.run_steps(5);
-    h.get_by_label("Close").click();
+    close_preview(&h);
     h.run_steps(5);
     assert!(h.query_by_label("Fit to paper").is_some(), "back in the Plot dialog");
     h.get_by_label("Preview").click();
     h.run_steps(5);
     h.state_mut().start("preview");
     h.run_steps(5);
-    h.get_by_label("Close").click();
+    close_preview(&h);
     h.run_steps(5);
     assert!(h.query_by_label("Fit to paper").is_none(), "PREVIEW's own window does not open Plot");
 }

@@ -527,10 +527,14 @@ fn path_output(path: &str) -> Option<PlotOutput> {
     PlotOutput::parse(&std::path::Path::new(path).extension()?.to_string_lossy())
 }
 
-/// Why `dev` cannot write the file `path`: the path's extension asks for another format than the
-/// device writes. `None` for a path the device can write (its own format, or an extension that
-/// names none).
-pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
+/// A plot must not replace a drawing, even when the device or command fixes the format.
+/// A name with no extension is still allowed when the format is known.
+pub(crate) fn path_refusal(dev: Option<&PlotterConfig>, path: &str) -> Option<String> {
+    let file = std::path::Path::new(path.trim_end_matches([' ', '.']));
+    if file.extension().is_some() && cadcraft_doc::Format::from_path(file).is_some_and(cadcraft_doc::Format::is_drawing) {
+        return Some(format!("cannot plot to the drawing file `{path}`"));
+    }
+    let dev = dev?;
     let want = path_output(path)?;
     (dev.output != want).then(|| format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str()))
 }
@@ -568,6 +572,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     // The path's extension names the format, like EXPORT, unless a device is given; a given
     // device that writes another format is refused. EXPORTPDF always writes PDF.
     let by_path = if cmd == "exportpdf" { None } else { str_param(p, "path").and_then(path_output) };
+    let chosen = dev.as_ref().filter(|_| cmd == "plot" && given.is_some_and(|n| !n.is_empty()));
+    if let Some(why) = str_param(p, "path").and_then(|path| path_refusal(chosen, path)) {
+        return Err(bad(cmd, why));
+    }
     // A path whose extension names no format (or has none) would hold a PDF under that name:
     // refuse it, as EXPORT does, unless `output` or a device says what to write.
     if cmd == "plot"
@@ -580,11 +588,6 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             cmd,
             format!("can't tell the format of `{path}`: give a path ending in .png, .jpg, .svg or .pdf, or set `output` to png, jpg, svg or pdf"),
         ));
-    }
-    if let (Some(_), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
-        && let Some(why) = str_param(p, "path").and_then(|path| path_refusal(dev, path))
-    {
-        return Err(bad(cmd, why));
     }
     // An `output` that says another format than the path's extension is refused too, as a device
     // that does is: either way the file would not hold what its name says.

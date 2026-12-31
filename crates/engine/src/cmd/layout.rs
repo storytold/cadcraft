@@ -523,8 +523,10 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
             (2..=10_000).map(|i| format!("{from} ({i})")).find(|n| d.layout(n).is_none()).ok_or_else(|| bad("layout.copy", "no free name"))?
         }
     };
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     let Some(src) = d.layouts.iter().find(|l| l.name == from).cloned() else { return Err(bad("layout.copy", "no such layout")) };
+    let groups = super::groups::prepare_group_copies(d, src.entities.iter().map(|e| e.handle), "layout.copy")?;
+    let d = s.doc_mut()?;
     let order = d.layouts.iter().map(|l| l.tab_order).max().unwrap_or(0).saturating_add(1);
     let copies: std::collections::HashMap<Handle, Handle> = src.entities.iter().map(|e| (e.handle, d.new_handle())).collect();
     let mut store = EntityStore::new();
@@ -557,8 +559,13 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
         flags: src.flags,
         block_name: None,
     });
+    let copies: Vec<(Handle, Handle)> = copies.into_iter().collect();
     // The labels of the copy follow the copies of their outlines.
-    super::blocks::roomtag::relink(d, &copies.into_iter().collect::<Vec<_>>());
+    super::blocks::roomtag::relink(d, &copies);
+    // The sheet's groups come along, as unnamed groups of the copies.
+    let had = d.groups.len();
+    super::groups::replicate_groups_from(d, &groups, &copies);
+    super::groups::tell_added(s, had);
     Ok(json!({ "name": to }))
 }
 

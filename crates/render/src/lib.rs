@@ -77,7 +77,8 @@ pub use dim::{
 pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
 pub use hatch::{
     fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
-    styled_loops as hatch_styled_loops,
+    styled_loops as hatch_styled_loops, styled_loops_preserving_arcs as hatch_styled_loops_preserving_arcs,
+    styled_loops_with_budget as hatch_styled_loops_with_budget,
 };
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
@@ -147,8 +148,9 @@ struct Ctx<'a> {
     /// Extra linetype scale for model space seen through a viewport: 1 / viewport scale when
     /// `PSLTSCALE` is on (dashes keep their paper-space length at any viewport scale), else 1.
     lt_factor: f64,
-    /// The window block contents are culled to (model space seen through a layout viewport): an
-    /// object of a block that cannot reach it is not built (#1719). `None`: nothing is culled.
+    /// The window block contents are culled to (model space seen through a layout viewport or
+    /// plotted over a window, a pick near a point): an object of a block that cannot reach it is
+    /// not built (#1719). `None`: nothing is culled.
     cull: Option<&'a Cull<'a>>,
     /// Named plot style (table index) of the block reference being expanded, for `ByBlock`.
     block_pstyle: Option<usize>,
@@ -232,15 +234,15 @@ impl Fade {
     }
 }
 
-/// The window a build culls block contents to, in the space a context's `xf` maps to (paper
-/// units for model space seen through a viewport), with the block bounds it has measured: a plain
-/// shape in a block ([`Cull::boxed`]) whose box, through the transform it is drawn with, misses the
-/// window is not built, where it used to be built whole and clipped away (#1719), unless it draws
-/// past its box (text or shapes of its linetype, wide ends from a plot style: `draws_past_box` in
-/// `blocks.rs`). A spline with a conservative sample box ([`spline_cull_box`]) is also culled.
-/// Anything else in a block is
-/// drawn as before, a nested reference having its own shapes culled in turn; an object it can't
-/// measure is built.
+/// The window a build culls block contents to, and a model-space plot its top-level objects too, in
+/// the space a context's `xf` maps to (paper units for model space seen through a viewport), with
+/// the block bounds it has measured: a plain shape ([`Cull::boxed`]) whose box, through the
+/// transform it is drawn with, misses the window is not built, where it used to be built whole and
+/// clipped away (#1719), unless it draws past its box (text or shapes of its linetype, wide ends
+/// from a plot style: `draws_past_box` in `blocks.rs`). A spline with a conservative sample box
+/// ([`spline_cull_box`]) is also culled. Anything else is drawn as before, a block reference
+/// having its own shapes culled in turn, except that the attributes of an arrayed reference are
+/// left out of the copies where they miss the window; an object it can't measure is built.
 struct Cull<'a> {
     /// Called with each object [`Cull::reaches`] is asked about: a test cancels the build from it.
     #[cfg(test)]
