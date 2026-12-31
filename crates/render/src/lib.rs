@@ -60,6 +60,7 @@ pub mod pen;
 mod plotstyle;
 mod point;
 pub mod raster;
+mod reach;
 mod text;
 mod tolerance;
 pub mod units;
@@ -577,14 +578,20 @@ impl<'a> Cull<'a> {
 
     /// For [`BlockBoxes`], the box of what the text `e` in a block draws, measured once by drawing
     /// it (its box is otherwise only estimated, so every build drew and laid it out again: 30 ms
-    /// for one MTEXT on each move of the cursor), widened by a fiftieth of its size for the
-    /// detail it is drawn at. In a block a text draws the same wherever the block is placed (an
-    /// annotative one is scaled only at the top level), so not one that is annotative; nor one
-    /// that draws nothing here (on a layer turned off), which may draw where its block is.
+    /// for one MTEXT on each move of the cursor). In a block a text draws the same wherever the
+    /// block is placed (an annotative one is scaled only at the top level), so not one that is
+    /// annotative.
     fn drawn_text_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
         if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || cadcraft_doc::is_annotative(e) {
             return None;
         }
+        Self::drawn_box(d, e)
+    }
+
+    /// The box of what `e` draws on its own, without the text and shapes of its linetype, measured
+    /// by drawing it and widened by a fiftieth of its size for the detail it is drawn at. `None`
+    /// for one that draws nothing here (on a layer turned off), which may draw where its block is.
+    fn drawn_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
         let list = pipeline::build_entities_in_viewport(d, std::iter::once(e), &Options { linetypes: false, ..Default::default() }, &[]);
         // Every primitive's points: strokes (SHX letters, underlines) and fills (TrueType letters).
         let b = Bounds2::from_points(list.prims.iter().flat_map(|p| list.points(p).iter().copied()));
@@ -594,11 +601,17 @@ impl<'a> Cull<'a> {
     /// The box [`Cull::reaches`] tests of `e` at nesting depth `depth`, in the coordinates it is
     /// drawn in: `None` for an object that may draw past any box known of it.
     fn cull_box(&self, e: &Entity, depth: usize) -> Option<Bounds2> {
+        Self::shape_box(e, || self.bounds(e, depth))
+    }
+
+    /// The box of what the shape `e` draws, `bounds` being the document's box of it; `None` for an
+    /// object that may draw past any box known of it.
+    fn shape_box(e: &Entity, bounds: impl FnOnce() -> Bounds2) -> Option<Bounds2> {
         Some(match &e.kind {
             // The sampled entity box can miss a bulge. Use a conservative
             // control-point box or retain the spline for ordinary clipping.
             EntityKind::Spline(s) => spline_cull_box(s)?,
-            _ if Self::boxed(e) => self.bounds(e, depth),
+            _ if Self::boxed(e) => bounds(),
             // A polyline with width draws its band, which its box holds, and mitred corners,
             // each at most `MITER_LIMIT` half widths from its vertex (`fill::corner`).
             EntityKind::LwPolyline(p) => {
@@ -610,7 +623,7 @@ impl<'a> Cull<'a> {
                 if !reach.is_finite() {
                     return None;
                 }
-                self.bounds(e, depth).expand(reach)
+                bounds().expand(reach)
             }
             _ => return None,
         })
