@@ -86,7 +86,7 @@ pub(super) fn lost_with_dxf_data(d: &Drawing, dwg: Version) -> BTreeMap<String, 
             o.tags.iter_mut().filter(|t| t.code == 70).for_each(|t| t.value = "0".into());
         }
     }
-    let kept = |d: &Drawing| super::sections::tags_kept_for(d, Version::R2000, dwg, false, true, true).1;
+    let kept = |d: &Drawing| super::sections::tags_kept_for(d, Version::R2000, dwg, false, true, true, None).1;
     let (all, written) = (kept(&without_rule), kept(&d));
     for o in d.foreign.objects.iter().filter(|o| all.contains(&o.handle) && !written.contains(&o.handle) && !left_out_for_dxf_data(o)) {
         let n: &mut usize = out.entry(o.kind.trim().to_ascii_uppercase()).or_default();

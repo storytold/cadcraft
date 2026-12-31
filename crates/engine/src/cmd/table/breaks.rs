@@ -305,6 +305,9 @@ fn fill(t: &mut Table, start: usize, data: &[Vec<String>]) {
     let col_w = t.col_widths.last().copied().unwrap_or(2.5);
     // Keep merges above the data, cut at the new size.
     let a: Vec<_> = anchors(t).into_iter().filter(|(r, ..)| *r < start).collect();
+    let origin = t.origin_mut();
+    origin.rows.resize(rows, None);
+    origin.columns.resize(cols, None);
     t.row_heights.resize(rows, row_h);
     t.col_widths.resize(cols, col_w);
     t.cells.resize_with(rows, Vec::new);

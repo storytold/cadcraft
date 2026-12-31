@@ -25,7 +25,7 @@ fn harness() -> Harness<'static, CadApp> {
 
 /// Runs `n` frames as the desktop app does, each through its raw input hook; the first takes the events queued in
 /// `input_mut`.
-fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
+pub(super) fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
     for _ in 0..n {
         let ctx = h.ctx.clone();
         let mut raw = std::mem::take(h.input_mut());
@@ -37,7 +37,7 @@ fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
 }
 
 /// Queues a press and release of `key` with `modifiers`.
-fn tap(h: &mut Harness<'_, CadApp>, key: Key, modifiers: Modifiers) {
+pub(super) fn tap(h: &mut Harness<'_, CadApp>, key: Key, modifiers: Modifiers) {
     let events = &mut h.input_mut().events;
     events.push(egui::Event::ModifiersChanged(modifiers));
     for pressed in [true, false] {
@@ -70,7 +70,7 @@ fn press(h: &mut Harness<'_, CadApp>, mods: Modifiers) {
     steps(h, 2);
 }
 
-fn focused(h: &Harness<'_, CadApp>) -> Option<egui::Id> {
+pub(super) fn focused(h: &Harness<'_, CadApp>) -> Option<egui::Id> {
     h.ctx.memory(|memory| memory.focused())
 }
 
@@ -210,7 +210,7 @@ fn the_focused_drawing_leaves_typing_to_the_command_line_and_keeps_tab_only_for_
 }
 
 /// The drawing's widget.
-fn drawing() -> Option<egui::Id> {
+pub(super) fn drawing() -> Option<egui::Id> {
     Some(egui::Id::unique("cadcraft-drawing"))
 }
 
@@ -456,13 +456,11 @@ fn right_click(h: &mut Harness<'_, CadApp>, at: egui::Pos2, modifiers: Modifiers
     }
     h.input_mut().events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
     steps(h, 2);
-    assert!(drawing_menu(h), "the right-click opens the menu");
-    assert_eq!(focused(h), drawing());
 }
 
-/// Whether a right-click menu of the drawing is open.
-fn drawing_menu(h: &Harness<'_, CadApp>) -> bool {
-    drawing().is_some_and(|id| egui::Popup::is_id_open(&h.ctx, id.with("popup")))
+/// Whether any Craft context menu (or submenu) is open.
+fn craft_context_menu(h: &Harness<'_, CadApp>) -> bool {
+    h.query_all_by_role(Role::Menu).next().is_some()
 }
 
 /// Presses Enter or Space as the keyboard does, Space with its text.
@@ -477,32 +475,51 @@ fn enter_or_space(h: &mut Harness<'_, CadApp>, key: Key) {
     steps(h, 3);
 }
 
-/// Enter and Space with a menu of the focused drawing open go to the command line and close no menu.
+/// The drawing's Craft context menus keep open when a submenu row is clicked and return focus to
+/// the drawing on Escape; Enter and Space leave the grip menu open.
 #[test]
 fn enter_and_space_leave_the_drawings_menus_open() {
     let mut h = harness();
     h.state_mut().options.time_sensitive_right_click = false;
     let empty = at(&h, -150.0, -120.0);
-    // The shortcut menu, with nothing typed and no command to repeat.
+    // The shortcut menu opens as a Craft menu; clicking its Clipboard submenu row keeps it open,
+    // and Escape closes the submenu then the menu and returns focus to the drawing so typing
+    // reaches the command line.
     right_click(&mut h, empty, Modifiers::NONE);
-    for key in [Key::Enter, Key::Space] {
-        enter_or_space(&mut h, key);
-        assert!(drawing_menu(&h), "{key:?} with the shortcut menu open");
+    assert!(craft_context_menu(&h), "the right-click opens the shortcut menu");
+    h.get_by_role_and_label(Role::MenuItem, "Clipboard").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Paste").is_some(), "clicking Clipboard keeps the shortcut menu open with its submenu");
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    steps(&mut h, 3);
+    if craft_context_menu(&h) {
+        tap(&mut h, Key::Escape, Modifiers::NONE);
+        steps(&mut h, 3);
     }
+    assert!(!craft_context_menu(&h), "Escape closes the shortcut menu");
+    assert_eq!(focused(&h), drawing(), "Escape returns focus to the drawing");
     type_text(&mut h, "LINE");
     enter_or_space(&mut h, Key::Space);
     assert_eq!(running(&h), Some("line"), "Space enters what was typed");
+    // Shift+right-click during a command opens the object snap menu; clicking Point Filters keeps
+    // it open with its submenu, and Escape closes the menu (and returns focus to the drawing).
+    right_click(&mut h, empty, Modifiers::SHIFT);
+    assert!(craft_context_menu(&h), "Shift+right-click opens the object snap menu");
+    h.get_by_role_and_label(Role::MenuItem, "Point Filters").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::MenuItem, ".X").is_some(), "clicking Point Filters keeps the snap menu open with its submenu");
     tap(&mut h, Key::Escape, Modifiers::NONE);
     steps(&mut h, 3);
-    // The object snap menu stays through the command Enter or Space repeats.
-    for key in [Key::Enter, Key::Space] {
-        right_click(&mut h, empty, Modifiers::SHIFT);
-        enter_or_space(&mut h, key);
-        assert_eq!((running(&h), drawing_menu(&h)), (Some("line"), true), "{key:?} with the object snap menu open");
+    if craft_context_menu(&h) {
         tap(&mut h, Key::Escape, Modifiers::NONE);
         steps(&mut h, 3);
-        assert_eq!((running(&h), drawing_menu(&h)), (None, false), "Escape");
     }
+    assert!(!craft_context_menu(&h), "Escape closes the object snap menu");
+    assert_eq!(focused(&h), drawing(), "Escape returns focus to the drawing");
+    // Escape now cancels LINE.
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    steps(&mut h, 3);
+    assert_eq!(running(&h), None, "Escape cancels LINE");
     // The menu of a line's end grip.
     let (from, to) = (world(&h, 100.0, 0.0), world(&h, 200.0, -60.0));
     h.state_mut().run("line", serde_json::json!({"points": [from, to]})).unwrap();
@@ -513,8 +530,163 @@ fn enter_and_space_leave_the_drawings_menus_open() {
     let others = h.query_all_by_label("Lengthen").count();
     let grip = at(&h, 100.0, 0.0);
     right_click(&mut h, grip, Modifiers::NONE);
+    assert!(craft_context_menu(&h), "the right-click opens the grip menu");
+    assert_eq!(focused(&h), drawing());
     for key in [Key::Enter, Key::Space] {
         enter_or_space(&mut h, key);
-        assert!(drawing_menu(&h) && h.query_all_by_label("Lengthen").count() > others, "{key:?} with the grip menu open");
+        assert!(craft_context_menu(&h) && h.query_all_by_label("Lengthen").count() > others, "{key:?} with the grip menu open");
     }
+}
+
+/// A right-click leaves typing with the drawing until the user enters a submenu.
+#[test]
+fn typing_with_a_pointer_opened_menu_still_drives_the_command_line() {
+    let mut h = harness();
+    h.state_mut().options.time_sensitive_right_click = false;
+    let empty = at(&h, -150.0, -120.0);
+    right_click(&mut h, empty, Modifiers::NONE);
+    assert!(craft_context_menu(&h));
+    assert_eq!(focused(&h), drawing());
+    for key in [Key::Enter, Key::Space] {
+        enter_or_space(&mut h, key);
+        assert!(craft_context_menu(&h), "{key:?} with the shortcut menu open");
+    }
+    type_text(&mut h, "LINE");
+    enter_or_space(&mut h, Key::Space);
+    assert_eq!(running(&h), Some("line"));
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    steps(&mut h, 3);
+    for key in [Key::Enter, Key::Space] {
+        right_click(&mut h, empty, Modifiers::SHIFT);
+        assert_eq!(focused(&h), drawing());
+        enter_or_space(&mut h, key);
+        assert_eq!((running(&h), craft_context_menu(&h)), (Some("line"), true), "{key:?} with the object snap menu open");
+        tap(&mut h, Key::Escape, Modifiers::NONE);
+        steps(&mut h, 3);
+        assert_eq!((running(&h), craft_context_menu(&h)), (None, false));
+    }
+}
+
+fn popup_click(h: &mut Harness<'_, CadApp>, at: egui::Pos2, button: egui::PointerButton) {
+    move_to(h, at);
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE });
+        steps(h, 2);
+    }
+    steps(h, 2);
+}
+
+fn choose_row(h: &mut Harness<'_, CadApp>, label: &str) {
+    let center = h.get_by_role_and_label(Role::MenuItem, label).rect().center();
+    click(h, center);
+    steps(h, 2);
+}
+
+#[test]
+fn submenu_click_in_drawing_repeats_recent_command() {
+    let mut h = harness();
+    h.state_mut().options.time_sensitive_right_click = false;
+    h.state_mut().cmdline("CIRCLE 0,0 2");
+    let place = at(&h, -120.0, -130.0);
+    popup_click(&mut h, place, egui::PointerButton::Secondary);
+    choose_row(&mut h, "Recent Commands");
+    choose_row(&mut h, "CIRCLE");
+    assert_eq!(running(&h), Some("circle"));
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Recent Commands").is_none());
+}
+
+#[test]
+fn submenu_click_on_command_line_sets_history_height() {
+    let mut h = harness();
+    let place = h.state().cmd.ime_rect.unwrap().0.center();
+    popup_click(&mut h, place, egui::PointerButton::Secondary);
+    choose_row(&mut h, "Lines of Command History");
+    choose_row(&mut h, "8");
+    assert_eq!(h.state().ui.history_lines, 8);
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Lines of Command History").is_none());
+}
+
+fn pick_point_filter(button: egui::PointerButton) {
+    let mut h = harness();
+    h.state_mut().options.time_sensitive_right_click = false;
+    h.state_mut().cmdline("MBUTTONPAN 0");
+    h.state_mut().cmdline("LINE 0,0");
+    steps(&mut h, 3);
+    let place = at(&h, -120.0, -130.0);
+    popup_click(&mut h, place, button);
+    if button == egui::PointerButton::Secondary {
+        choose_row(&mut h, "Snap Overrides");
+    }
+    choose_row(&mut h, "Point Filters");
+    choose_row(&mut h, ".X");
+    assert!(h.state().session.prompt_text().contains(".X of"));
+    assert!(h.state().session.doc().unwrap().model.is_empty());
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Point Filters").is_none());
+}
+
+#[test]
+fn submenu_click_on_middle_button_menu_sets_filter() {
+    pick_point_filter(egui::PointerButton::Middle);
+}
+
+#[test]
+fn submenu_click_on_command_menu_sets_filter_two_levels_down() {
+    pick_point_filter(egui::PointerButton::Secondary);
+}
+
+#[test]
+fn multiline_edit_text_grows_with_content_up_to_a_limit() {
+    let mut h = harness();
+    let mut heights = vec![];
+    for lines in [1, 7, 25, 100] {
+        let content = vec!["Line"; lines].join(r"\P");
+        let note = h.state_mut().run("mtext", serde_json::json!({"at":[0,0],"text":content,"height":1})).unwrap();
+        h.state_mut().ui.dialog = Some(format!("textedit:{}", note["handle"].as_str().unwrap()));
+        steps(&mut h, 6);
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Edit Text");
+        heights.push(dialog.get_by_role_and_label(Role::MultilineTextInput, "Text").rect().height());
+        assert!(dialog.rect().contains_rect(dialog.get_by_role_and_label(Role::Button, "Cancel").rect()));
+        h.state_mut().ui.dialog = None;
+        steps(&mut h, 4);
+    }
+    assert!(heights[1] > heights[0] && heights[2] > heights[1]);
+    assert_eq!(heights[2], heights[3]);
+}
+
+#[test]
+fn write_block_takes_clicks_the_first_time_it_opens() {
+    let mut h = harness();
+    let line = h.state_mut().run("line", serde_json::json!({"points":[[0, 0],[5, 0]]})).unwrap()["handles"][0].clone();
+    h.state_mut().run("block", serde_json::json!({"name":"B1","base":[0, 0],"handles":[line],"keep":"delete"})).unwrap();
+    h.state_mut().start("wblock");
+    steps(&mut h, 5);
+    h.get_by_role_and_label(Role::RadioButton, "Block").click();
+    steps(&mut h, 3);
+    h.get_by_role_and_label(Role::ComboBox, "Block name").click();
+    steps(&mut h, 3);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "B1").is_some());
+}
+
+#[test]
+fn drafting_settings_takes_clicks_the_first_time_it_opens() {
+    let mut h = harness();
+    let before = h.state().session.settings.snapmode;
+    h.state_mut().ui.dialog = Some("dsettings".into());
+    steps(&mut h, 5);
+    h.get_by_role_and_label(Role::CheckBox, "Snap On (F9)").click();
+    steps(&mut h, 3);
+    assert_ne!(h.state().session.settings.snapmode, before);
+}
+
+#[test]
+fn quick_select_shows_its_footer_the_first_time_it_opens() {
+    let mut h = harness();
+    h.state_mut().ui.dialog = Some("qselect".into());
+    steps(&mut h, 5);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Quick Select");
+    let cancel = dialog.get_by_role_and_label(Role::Button, "Cancel");
+    assert!(cancel.rect().is_positive() && dialog.rect().contains_rect(cancel.rect()));
+    cancel.click();
+    steps(&mut h, 3);
+    assert!(h.state().ui.dialog.is_none());
 }

@@ -60,6 +60,7 @@ pub struct Settings {
     /// DYNPROMPT: Dynamic Input shows the prompt beside the cursor, and Down Arrow opens the
     /// prompt's options there (on by default).
     pub dynprompt: bool,
+    /// LWDISPLAY in a drafting settings snapshot; stored in the drawing header.
     pub lwdisplay: bool,
     /// TRANSPARENCYDISPLAY: draw objects with their transparency on screen (on by default).
     pub transparency_display: bool,
