@@ -293,19 +293,47 @@ fn text_seen_through_a_hidden_viewport_counts_for_its_layout() {
     assert_eq!(s.execute("texts", &json!({ "layout": layout })).unwrap()["count"], 1);
 }
 
+/// The viewport each view of the model names.
+fn named_viewports(d: &Drawing) -> Vec<Option<Handle>> {
+    d.model.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(u.view_viewport()) } else { None }).collect()
+}
+
 #[test]
-fn a_pasted_view_names_no_viewport() {
+fn a_view_pasted_in_its_own_drawing_keeps_its_viewport() {
     let mut s = session(&file("VIEW_A", "1"));
     let original = view(s.doc().unwrap()).0;
     s.execute("copyclip", &json!({ "handles": [original.hex()] })).unwrap();
     s.execute("pasteclip", &json!({ "at": [500, 500] })).unwrap();
-    let d = s.doc().unwrap();
-    let ports: Vec<_> = d
-        .model
-        .iter()
-        .filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some((e.handle == original, u.view_viewport())) } else { None })
-        .collect();
-    assert_eq!(ports, [(true, Some(Handle(0xA2))), (false, Some(Handle(0)))]);
+    assert_eq!(named_viewports(s.doc().unwrap()), [Some(Handle(0xA2)), Some(Handle(0xA2))]);
+}
+
+#[test]
+fn a_view_pasted_in_another_drawing_names_no_viewport() {
+    let mut s = session(&file("VIEW_A", "1"));
+    let original = view(s.doc().unwrap()).0;
+    s.execute("copyclip", &json!({ "handles": [original.hex()] })).unwrap();
+    s.open_drawing(Drawing::new_imperial(), "Other", None);
+    s.execute("pasteclip", &json!({ "at": [500, 500] })).unwrap();
+    assert_eq!(named_viewports(s.doc().unwrap()), [Some(Handle(0))]);
+}
+
+#[test]
+fn editing_a_block_in_place_keeps_the_viewport_of_a_view_in_it() {
+    let mut s = session(&file("VIEW_A", "1"));
+    let d = s.doc_mut().unwrap();
+    let id = view(d).0;
+    let record = d.entity(id).unwrap().kind.clone();
+    d.remove_entity(id);
+    let mut holder = Block::new("HOLDER");
+    holder.entities.push(Entity::new(Handle(0x700), record));
+    d.blocks.insert("HOLDER".into(), Arc::new(holder));
+    let r = s.execute("insert", &json!({ "name": "HOLDER", "at": [0, 0] })).unwrap();
+    s.execute("refedit", &json!({ "handle": r["handle"] })).unwrap();
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let held = s.doc().unwrap().block("HOLDER").unwrap();
+    let named: Vec<_> =
+        held.entities.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(u.view_viewport()) } else { None }).collect();
+    assert_eq!(named, [Some(Handle(0xA2))]);
 }
 
 #[test]

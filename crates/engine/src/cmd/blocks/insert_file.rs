@@ -424,6 +424,10 @@ pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames:
         foreign.adopt_tree(&src.foreign, &tree, &fresh, e.handle);
         foreign.entities.entry(e.handle).or_default().xdict = fresh.first().copied();
     }
+    // No viewport comes along from the other drawing.
+    if let EntityKind::Unknown(u) = &mut e.kind {
+        u.forget_view_viewport();
+    }
     rename_object_blocks(&mut e, renames);
     e
 }

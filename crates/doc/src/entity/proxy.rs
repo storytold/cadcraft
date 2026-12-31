@@ -127,14 +127,24 @@ impl Unknown {
         part.into_iter().position(|t| t.code == 330).map(|i| start + i)
     }
 
-    /// A drawing view copied with new handles follows the copy of its viewport (`copies`, old
-    /// handle to new). Without one it names none: in the drawing it goes to, the old handle can
-    /// be another viewport's.
+    /// A drawing view copied with new handles follows its viewport when that is copied with it
+    /// (`copies`, old handle to new), and keeps naming it otherwise.
     pub fn relink_view_viewport(&mut self, copies: &BTreeMap<Handle, Handle>) {
+        if let Some(&to) = self.view_viewport().and_then(|h| copies.get(&h)) {
+            self.set_view_viewport(to);
+        }
+    }
+
+    /// A drawing view copied into another drawing names no viewport: there the old handle can be
+    /// another viewport's.
+    pub fn forget_view_viewport(&mut self) {
+        self.set_view_viewport(Handle(0));
+    }
+
+    fn set_view_viewport(&mut self, to: Handle) {
         let Some(at) = self.view_viewport_tag() else { return };
-        let to = self.view_viewport().and_then(|h| copies.get(&h)).map_or_else(|| "0".to_string(), |h| h.hex());
         if let Some(t) = self.tags.get_mut(at) {
-            t.value = to;
+            t.value = to.hex();
         }
     }
 

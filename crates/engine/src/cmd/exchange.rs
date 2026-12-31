@@ -497,7 +497,7 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     match &mut e.kind {
         EntityKind::Dimension(dm) => dm.assoc.clear(),
         // No viewport comes along.
-        EntityKind::Unknown(u) => u.relink_view_viewport(&Default::default()),
+        EntityKind::Unknown(u) => u.forget_view_viewport(),
         _ => {}
     }
     crate::cmd::merge::rename_object_blocks(&mut e, renames);

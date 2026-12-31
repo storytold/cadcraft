@@ -102,6 +102,8 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let (mut pasted, copies) = adopt_all(&mut d, ents, &renames);
     if from_active(s) {
         keep_own_boundaries(&mut pasted, ents, &copies);
+    } else {
+        forget_viewports(&mut pasted);
     }
     super::blocks::roomtag::check_transfer(&d, "pasteclip", &pasted)?;
     let out: Vec<Handle> = pasted.iter().map(|e| e.handle).collect();
@@ -136,6 +138,15 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
     Ok(out)
+}
+
+/// Drawing views pasted from another drawing name no viewport here ([`Unknown::forget_view_viewport`]).
+fn forget_viewports(pasted: &mut [Entity]) {
+    for e in pasted {
+        if let EntityKind::Unknown(u) = &mut e.kind {
+            u.forget_view_viewport();
+        }
+    }
 }
 
 /// Whether an xdata handle of a pasted object keeps naming what it does (`links`: old and new handle
@@ -175,7 +186,10 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
-    let (pasted, copies) = adopt_all(&mut d, ents, &renames);
+    let (mut pasted, copies) = adopt_all(&mut d, ents, &renames);
+    if !from_active(s) {
+        forget_viewports(&mut pasted);
+    }
     links.extend(copies);
     super::blocks::roomtag::check_transfer(&d, "pasteblock", &pasted)?;
     for e in pasted {
