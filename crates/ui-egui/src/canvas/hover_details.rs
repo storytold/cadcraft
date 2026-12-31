@@ -127,6 +127,23 @@ pub(crate) fn path_len(points: &[cadcraft_geom::Vec3], closed: bool) -> f64 {
     }
 }
 
+/// For a continuous, clamped polynomial spline the chord and control polygon
+/// bound its length from below and above. Keep an estimate only where those
+/// bounds agree. Even sampling every knot can miss a bend between knots.
+fn straight_spline_length(s: &cadcraft_geom::Spline) -> Option<f64> {
+    let active = s.knots.get(s.degree..=s.control.len())?;
+    if s.closed || !s.weights.is_empty() || active.first() != s.knots.first() || active.last() != s.knots.last() {
+        return None;
+    }
+    // Restrict the fallback to simple interior knots, so there are no jumps.
+    if !active.is_sorted_by(|a, b| a < b) {
+        return None;
+    }
+    let chord = s.control.first()?.dist(*s.control.last()?);
+    let polygon: f64 = s.control.windows(2).map(|w| w[0].dist(w[1])).sum();
+    (chord > 0.0 && chord.is_finite() && chord == polygon).then_some(chord)
+}
+
 /// The card's title and rows for object `h`, with the polyline segment under `at` (world).
 pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(String, Vec<(String, String)>, Option<usize>)> {
     let doc = app.session.doc().ok()?;
@@ -181,7 +198,17 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
                 segment = Some(i);
             }
         }
-        EntityKind::Spline(_) => rows.push(row(crate::tl!("Length"), f.len(curve_len()?))),
+        EntityKind::Spline(s) => {
+            use cadcraft_engine::properties::{SplineLengthError, spline_length};
+            let shown = match spline_length(&[s]) {
+                Ok(length) => Some(f.len(length)),
+                Err(SplineLengthError::TooComplex | SplineLengthError::ShortSpan) => {
+                    straight_spline_length(s).map(|l| crate::tf!("Approx. {length}", length = f.len(l)))
+                }
+                Err(_) => None,
+            };
+            rows.push(row(crate::tl!("Length"), shown.unwrap_or_else(|| crate::tl!("Not available").to_string())));
+        }
         // These two leave the XY plane, and `Chain` measures in plan: measure along them in 3D.
         EntityKind::Polyline3d(p) => rows.push(row(crate::tl!("Length"), f.len(path_len(&p.points, p.closed)))),
         EntityKind::Helix(hx) => {
@@ -382,6 +409,51 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-3
+    }
+
+    /// A rational quarter circle has length 5π. At eight places the chords
+    /// used to draw it fall short of that length (#3976).
+    #[test]
+    fn spline_length_on_hover_is_the_arc_length() {
+        let mut s = Session::new();
+        s.execute("setvar", &json!({ "name": "LUPREC", "value": 8 })).unwrap();
+        let arc =
+            cadcraft_geom::Spline::from_conic_arc(Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0), 0.0, std::f64::consts::FRAC_PI_2).unwrap();
+        s.add_entity(EntityKind::Spline(arc)).unwrap();
+        let (_, rows) = card(s, None);
+        assert!((number(&rows, "Length") - 5.0 * std::f64::consts::PI).abs() <= 5e-9, "{rows:?}");
+    }
+
+    /// Keep a labelled estimate for straight splines outside the interactive
+    /// budget or with knot spans too short for the arc-length integrator.
+    #[test]
+    fn spline_length_on_hover_marks_approximations() {
+        use cadcraft_geom::Spline;
+        let mut tiny = Spline::from_line(Vec2::ZERO, Vec2::new(3.0, 4.0), 1);
+        tiny.knots = vec![0.0, 0.0, 1e-16, 1e-16];
+        let large = Spline::from_control((0..2048).map(|i| Vec2::new(f64::from(i), 0.0)).collect(), 3);
+        // Sampling only every fourth vertex of this zigzag gives 56,000 instead of 200,000.
+        let zigzag = Spline::from_control((0..=8000).map(|i| Vec2::new(f64::from(7 * i), f64::from(24 * (i % 2)))).collect(), 1);
+        // Even sampling every span boundary misses this cubic's first bend.
+        // The chords total less than 4.2, but the rise and fall alone exceed 750.
+        let control = (0..4003).map(|i| Vec2::new(f64::from(i) / 1000.0, if i == 1 { 1000.0 } else { 0.0 })).collect();
+        let mut cubic = Spline::from_control(control, 3);
+        cubic.knots = vec![0.0; 4];
+        cubic.knots.extend([1.0, 1.01]);
+        cubic.knots.extend((3..4000).map(f64::from));
+        cubic.knots.extend([4000.0; 4]);
+        assert!(cubic.eval(0.5).y > 375.0);
+        // A jump is not part of the length, even with collinear controls.
+        let mut jump = Spline::from_control((0..4).map(|i| Vec2::new(f64::from(i), 0.0)).collect(), 1);
+        jump.knots = vec![0.0, 0.0, 1e-16, 1e-16, 1.0, 1.0];
+        for (curve, expected) in
+            [(tiny, "Approx. 5.0000"), (large, "Approx. 2047.0000"), (zigzag, "Not available"), (cubic, "Not available"), (jump, "Not available")]
+        {
+            let mut s = Session::new();
+            s.add_entity(EntityKind::Spline(curve)).unwrap();
+            let (_, rows) = card(s, None);
+            assert!(rows.iter().any(|(l, v)| l == "Length" && v == expected), "{rows:?}");
+        }
     }
 
     #[test]

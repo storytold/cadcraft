@@ -1,9 +1,9 @@
 //! What the Properties palette shows for a selection: groups of rows, each with the
-//! `properties.set` key that changes it, the value the objects share (or *VARIES*), how the
+//! key for `properties.set` when editable, the value (shared, *VARIES* or a total), how the
 //! value reads in the drawing's units, and whether it can be edited. `properties.describe`
 //! returns the same description, so the palette, Quick Properties and agents read one list.
 //!
-//! Text, MText, Dimension, images and layout viewports have their own groups; other objects have the
+//! Text, MText, Dimension, splines, images and layout viewports have their own groups; other objects have the
 //! General group only (the palette draws their rows itself). Dimension rows are the dimension style variables,
 //! valued as the dimension draws them (its style with its overrides); setting one stores a
 //! per-dimension override, as AutoCAD's Properties palette does (DIMOVERRIDE).
@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use cadcraft_doc::{
     Attrib, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Image, Lineweight, MText, Text, Transparency, VAlign, Viewport,
 };
+use cadcraft_geom::Spline;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -59,11 +60,11 @@ pub struct Group {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
-    /// The `properties.set` key that changes it.
+    /// The row's identifier, also the `properties.set` key for an editable row.
     pub key: &'static str,
     pub label: &'static str,
     pub kind: Kind,
-    /// The value every described object has; `null` when they differ.
+    /// The shared value or selection total. Null when values differ or measurement is unavailable.
     pub value: Value,
     pub varies: bool,
     /// The value as shown: lengths in the drawing's units (LUNITS/LUPREC), angles in its angle
@@ -188,6 +189,7 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
             ents.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(v) } else { None }).filter(|v| !v.is_sheet()).collect();
         let attdefs: Vec<&Attrib> = ents.iter().filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a) } else { None }).collect();
         let images: Vec<&Image> = ents.iter().filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i) } else { None }).collect();
+        let splines: Vec<&Spline> = ents.iter().filter_map(|e| if let EntityKind::Spline(s) = &e.kind { Some(s) } else { None }).collect();
         // Type groups only when every described object is of that type (AutoCAD shows the
         // common properties of a mixed selection).
         if texts.len() == ents.len() {
@@ -202,9 +204,65 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
             groups.push(image_group(&c, &images));
         } else if attdefs.len() == ents.len() {
             groups.extend(attdef_groups(&c, &ents, &attdefs));
+        } else if splines.len() == ents.len() {
+            let (key, label) = if ents.len() == 1 { ("length", "Length") } else { ("totalLength", "Total length") };
+            let length = spline_length(&splines);
+            let mut row = c.row(key, label, Kind::Distance, [json!(length.ok())]).read_only();
+            if let Err(error) = length {
+                row.display = "Not available".into();
+                row.note = Some(error.note().into());
+            }
+            groups.push(Group { name: "Geometry", rows: vec![row] });
         }
     }
     Description { types, filter, count: ents.len(), groups }
+}
+
+/// Why an interactive measurement has no reliable arc length (#3976).
+#[derive(Clone, Copy, Debug)]
+pub enum SplineLengthError {
+    TooComplex,
+    ShortSpan,
+    Invalid,
+}
+
+impl SplineLengthError {
+    fn note(self) -> &'static str {
+        match self {
+            Self::TooComplex => "The selection is too complex to measure here.",
+            Self::ShortSpan => "A spline knot span is too short to measure reliably.",
+            Self::Invalid => "The spline length cannot be measured.",
+        }
+    }
+}
+
+/// Arc length for Properties and the hover card, measured as LENGTHEN does.
+/// Check the whole selection before integrating any of it. One missing length rules out a total.
+pub fn spline_length(splines: &[&Spline]) -> Result<f64, SplineLengthError> {
+    use SplineLengthError::{Invalid, ShortSpan, TooComplex};
+    // Both views run on the UI thread. Integration visits each knot span, with
+    // work quadratic in the degree per sample. Allow GEOMETRY_CAP cubic Béziers
+    // (four controls, four basis functions), or 1,024 cubic controls in all.
+    let mut budget = GEOMETRY_CAP * 4 * 16;
+    for s in splines {
+        if !s.is_valid() || !s.knots.iter().chain(&s.weights).all(|x| x.is_finite()) || !s.control.iter().all(|p| p.x.is_finite() && p.y.is_finite())
+        {
+            return Err(Invalid);
+        }
+        let active = s.knots.get(s.degree..=s.control.len()).ok_or(Invalid)?;
+        if active.first() == active.last() {
+            return Err(Invalid);
+        }
+        budget = budget.checked_sub(s.control.len().saturating_mul((s.degree + 1).pow(2))).ok_or(TooComplex)?;
+        if s.has_short_length_span() {
+            return Err(ShortSpan);
+        }
+    }
+    let mut total: f64 = 0.0;
+    for s in splines {
+        total += s.converged_length().ok_or(Invalid)?;
+    }
+    if splines.is_empty() || !total.is_finite() { Err(Invalid) } else { Ok(total) }
 }
 
 /// Unit settings and the drawing, for formatting rows.

@@ -35,13 +35,18 @@ fn poly_len(pts: &[Vec2]) -> f64 {
     pts.windows(2).filter_map(|w| Some(w.first()?.dist(*w.get(1)?))).sum()
 }
 
+/// A smaller denominator is treated as zero by the spline derivative.
+const MIN_WEIGHT_SUM: f64 = 1e-300;
+const MIN_LENGTH_SPAN: f64 = 1e-15;
+const OUTER_NODE: f64 = 0.906_179_845_938_664;
+
 /// Five-point Gauss–Legendre nodes and weights on [-1, 1].
 const GAUSS: [(f64, f64); 5] = [
     (0.0, 0.568_888_888_888_888_9),
     (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
     (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
-    (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
-    (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    (-OUTER_NODE, 0.236_926_885_056_189_1),
+    (OUTER_NODE, 0.236_926_885_056_189_1),
 ];
 
 #[expect(clippy::many_single_char_names, reason = "Gauss–Legendre quadrature uses conventional a/b/f/m/h/x/w notation.")]
@@ -58,17 +63,57 @@ const MAX_GAUSS_DEPTH: usize = 10;
 /// is far off on a tight bend, and the arc-length inverse must agree with the measure. `floor`
 /// is the smallest size the agreement is measured against, for an integrand that may sum to
 /// about zero (a signed area); 0 for one that can't (a length).
+fn adaptive_gauss(a: f64, b: f64, whole: f64, f: &impl Fn(f64) -> f64, depth: usize, floor: f64) -> f64 {
+    gauss_estimate(a, b, whole, f, depth, floor).value
+}
+
+/// Editing operations keep the best estimate at the depth limit. A measurement
+/// should also know whether every panel met the requested tolerance.
+struct Integral {
+    value: f64,
+    converged: bool,
+}
+
+/// If even the outermost nodes are strictly inside the panel, the five
+/// samples are distinct. A large offset can otherwise round them to the ends.
+fn resolved_panel(a: f64, b: f64) -> bool {
+    let mid = f64::midpoint(a, b);
+    let offset = (b - a) * 0.5 * OUTER_NODE;
+    a < mid - offset && mid + offset < b
+}
+
+// Check the actual rounded gaps of the ten samples on the two halves,
+// including the ends, even on Bézier subpieces.
+fn samples_cover(a: f64, b: f64, reach: f64) -> bool {
+    if b - a <= reach {
+        return true;
+    }
+    let covered = |lo, hi| {
+        let mid = f64::midpoint(lo, hi);
+        let half = (hi - lo) * 0.5;
+        let [center, inner_left, inner_right, left, right] = GAUSS.map(|(node, _)| mid + half * node);
+        let nodes = [left, inner_left, center, inner_right, right];
+        (left - lo).max(hi - right) <= reach && nodes.windows(2).all(|pair| pair[1] - pair[0] <= 2.0 * reach)
+    };
+    let mid = f64::midpoint(a, b);
+    covered(a, mid) && covered(mid, b)
+}
+
 #[expect(
     clippy::many_single_char_names,
     reason = "Adaptive quadrature keeps the panel endpoints, midpoint and left/right integrals in mathematical notation."
 )]
-fn adaptive_gauss(a: f64, b: f64, whole: f64, f: &impl Fn(f64) -> f64, depth: usize, floor: f64) -> f64 {
+fn gauss_estimate(a: f64, b: f64, whole: f64, f: &impl Fn(f64) -> f64, depth: usize, floor: f64) -> Integral {
     let m = f64::midpoint(a, b);
     let (l, r) = (gauss(a, m, f), gauss(m, b, f));
-    if depth == 0 || !(l + r).is_finite() || (l + r - whole).abs() <= 1e-10 * (l + r).abs().max(floor) {
-        return l + r;
+    let value = l + r;
+    let accurate = (value - whole).abs() <= 1e-10 * value.abs().max(floor);
+    if depth == 0 || !value.is_finite() || accurate {
+        return Integral { value, converged: accurate && value.is_finite() && resolved_panel(a, m) && resolved_panel(m, b) };
     }
-    adaptive_gauss(a, m, l, f, depth - 1, floor) + adaptive_gauss(m, b, r, f, depth - 1, floor)
+    let left = gauss_estimate(a, m, l, f, depth - 1, floor);
+    let right = gauss_estimate(m, b, r, f, depth - 1, floor);
+    Integral { value: left.value + right.value, converged: left.converged && right.converged }
 }
 
 /// Clamped knots over Bézier pieces meeting at `breaks`, for degree `p`.
@@ -228,7 +273,7 @@ impl Spline {
             da += *c * (dn * wi);
             dw += dn * wi;
         }
-        if w.abs() < 1e-300 {
+        if w.abs() < MIN_WEIGHT_SUM {
             return Vec2::ZERO;
         }
         (da - a / w * dw) / w
@@ -596,7 +641,7 @@ impl Spline {
         let mut cuts = vec![a];
         cuts.extend(self.knots.iter().copied().filter(|k| *k > a && *k < b));
         cuts.push(b);
-        cuts.dedup_by(|x, y| (*x - *y).abs() < 1e-15);
+        cuts.dedup_by(|x, y| (*x - *y).abs() < MIN_LENGTH_SPAN);
         let mut out = Vec::with_capacity(cuts.len() * 4);
         for w in cuts.windows(2) {
             let (Some(&x0), Some(&x1)) = (w.first(), w.get(1)) else { continue };
@@ -612,9 +657,13 @@ impl Spline {
     /// ([`Spline::integrated_length`]/[`Spline::param_at_length`]) before any panel is measured,
     /// to avoid re-scanning the knots per sample.
     fn panel_length(&self, a: f64, b: f64) -> f64 {
+        self.panel_estimate(a, b).value
+    }
+
+    fn panel_estimate(&self, a: f64, b: f64) -> Integral {
         let speed = |t: f64| self.velocity(t).len();
         // adaptive_gauss measures against 1e-10 of `floor`: the absolute floor, scaled up to that.
-        adaptive_gauss(a, b, gauss(a, b, speed), &speed, MAX_GAUSS_DEPTH, self.length_floor(a, b) * 1e10)
+        gauss_estimate(a, b, gauss(a, b, speed), &speed, MAX_GAUSS_DEPTH, self.length_floor(a, b) * 1e10)
     }
 
     /// The absolute length error below which the panel [a, b] counts as converged: rounding of the
@@ -676,6 +725,159 @@ impl Spline {
         let (lo, hi) = self.domain();
         let l = self.integrated_length(lo, hi);
         l.is_finite().then_some(l)
+    }
+
+    /// True if an active knot span is merged by length integration (a positive
+    /// width below 1e-15), or rounding loses samples in its first or last panel.
+    /// Repeated knots and knots outside the domain do not count.
+    pub fn has_short_length_span(&self) -> bool {
+        self.indexed_knot_spans().any(|(_, a, b)| {
+            // Four initial panels, each compared with its two halves.
+            let step = (b - a) / 8.0;
+            b - a < MIN_LENGTH_SPAN || !resolved_panel(a, a + step) || !resolved_panel(b - step, b)
+        })
+    }
+
+    /// Arc length for display. Unlike [`Self::checked_length`], returns `None`
+    /// for an empty or unresolved domain or a panel that fails to converge.
+    /// Rational curves need one finite weight per control point, all of one
+    /// sign. Each magnitude must exceed both the derivative cutoff (1e-300)
+    /// and one `f64::EPSILON` times the largest magnitude.
+    pub fn converged_length(&self) -> Option<f64> {
+        if !self.is_valid() || self.has_short_length_span() || (!self.weights.is_empty() && self.weights.len() != self.control.len()) {
+            return None;
+        }
+        // A denominator near zero makes the derivative read zero. A weight
+        // lost to rounding beside the largest can also hide a narrow turn
+        // from both quadrature estimates, so even their agreement is unsafe.
+        // Negating every weight leaves the curve unchanged.
+        let negative = self.weights.first().is_some_and(|w| w.is_sign_negative());
+        let largest = self.weights.iter().map(|w| w.abs()).fold(0.0, f64::max);
+        let floor = MIN_WEIGHT_SUM.max(largest * f64::EPSILON);
+        if self.weights.iter().any(|w| !w.is_finite() || w.is_sign_negative() != negative || w.abs() <= floor) {
+            return None;
+        }
+        // A common factor cancels in the curve but can overflow or erase
+        // all coordinate-weight products in the derivative. The floor above
+        // bounds the rescaled weights to [1, 1/ε), also suitable for Bézier
+        // extraction. Leave editing operations and the source spline alone.
+        if let Some(least) = self.weights.iter().map(|w| w.abs()).reduce(f64::min)
+            && (negative || least != 1.0)
+        {
+            return Self {
+                degree: self.degree,
+                knots: self.knots.clone(),
+                control: self.control.clone(),
+                weights: self.weights.iter().map(|w| w.abs() / least).collect(),
+                ..Self::default()
+            }
+            .display_length();
+        }
+        self.display_length()
+    }
+
+    // The denominator W blends adjacent weights on the degree-(p−1) basis.
+    // Its derivative uses the same basis on p Δw / (U[i+p]−U[i]). Bound
+    // |(log W)'| term by term, permitting at most a doubling between any
+    // point and a quadrature sample, even with nonuniform knot spacing.
+    fn weight_reach(&self, j: usize) -> Option<f64> {
+        if self.weights.is_empty() {
+            return Some(f64::INFINITY);
+        }
+        let weights = self.weights.get(j..=j + self.degree)?;
+        let mut reach = f64::INFINITY;
+        for (offset, pair) in weights.windows(2).enumerate() {
+            let i = j + offset + 1;
+            let width = self.knots.get(i + self.degree)? - self.knots.get(i)?;
+            let change = (pair[1] - pair[0]).abs() / pair[0].min(pair[1]);
+            if change > 0.0 {
+                reach = reach.min(width / change);
+            }
+        }
+        Some(reach * (std::f64::consts::LN_2 / f64::from(u32::try_from(self.degree).ok()?)))
+    }
+
+    /// The two quadrature estimates can agree after missing the same rapid
+    /// start or end. Use the same split allowance as the Bézier checks.
+    pub(crate) fn display_panel(&self, a: f64, b: f64, reach: f64, splits: &mut usize) -> Option<f64> {
+        if samples_cover(a, b, reach) {
+            let panel = self.panel_estimate(a, b);
+            return panel.converged.then_some(panel.value);
+        }
+        // Ten checked nodes cover at most twenty radii per panel.
+        let mid = f64::midpoint(a, b);
+        let panels = 1.0 + f64::from(u32::try_from(*splits).ok()?);
+        if *splits == 0 || !(a < mid && mid < b) || b - a > 20.0 * reach * panels {
+            return None;
+        }
+        *splits -= 1;
+        Some(self.display_panel(a, mid, reach, splits)? + self.display_panel(mid, b, reach, splits)?)
+    }
+
+    fn display_length(&self) -> Option<f64> {
+        let (lo, hi) = self.domain();
+        if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+            return None;
+        }
+        let quadratic = self.degree == 2 && self.weights.iter().all(|w| *w == 1.0);
+        // length_intervals gives four panels per nonempty span. Short spans
+        // that could disappear when forming these groups were rejected above.
+        let mut panels = self.length_intervals(lo, hi).into_iter();
+        // At most 128 extra splits over the whole spline. These
+        // checks also run for a selection of many curves on the UI thread.
+        let mut splits = 128;
+        let mut length = 0.0;
+        for span in self.indexed_knot_spans() {
+            let reach = self.weight_reach(span.0)?;
+            let mut estimate = 0.0;
+            for _ in 0..4 {
+                let (mut a, b) = panels.next()?;
+                // A reversal a fraction f from an end adds at most 4f² of the
+                // panel length (unit width and velocity slope: f² added, at least
+                // 1/4 in all). Keep this two orders below the 1e-10 tolerance.
+                let margin = (b - a) * 5e-7;
+                if quadratic && let Some(offset) = self.quadratic_turn_offset(a, b, margin) {
+                    let turn = a + offset;
+                    let can_measure = |lo, hi| {
+                        let mid = f64::midpoint(lo, hi);
+                        resolved_panel(lo, mid) && resolved_panel(mid, hi)
+                    };
+                    if ((turn - a) - offset).abs() > margin || !can_measure(a, turn) || !can_measure(turn, b) {
+                        return None;
+                    }
+                    estimate += self.display_panel(a, turn, reach, &mut splits)?;
+                    a = turn;
+                }
+                estimate += self.display_panel(a, b, reach, &mut splits)?;
+            }
+            length += if quadratic || (self.degree == 1 && self.weights.is_empty()) {
+                estimate
+            } else {
+                self.check_span_length(span, estimate, reach, &mut splits)?
+            };
+        }
+        length.is_finite().then_some(length)
+    }
+
+    /// On a polynomial quadratic span the velocity is affine. Split at its
+    /// minimum magnitude before sampling: a reversal gives speed a corner
+    /// that can defeat convergence or fall outside both rules' samples.
+    fn quadratic_turn_offset(&self, a: f64, b: f64, margin: f64) -> Option<f64> {
+        // Interior samples stay on this span even at a repeated knot.
+        let mid = f64::midpoint(a, b);
+        let left = f64::midpoint(a, mid);
+        let right = f64::midpoint(mid, b);
+        let velocity = self.velocity(left);
+        let change = self.velocity(right) - velocity;
+        let size = change.len();
+        if size == 0.0 {
+            return None;
+        }
+        // Compute the gap locally: with a large knot offset even a significant
+        // turn can round to a panel boundary when converted back to a parameter.
+        let width = b - a;
+        let offset = (left - a) - (right - left) * (velocity.dot(change / size) / size);
+        (offset > margin && width - offset > margin).then_some(offset)
     }
 
     /// Arc length between `a` and `b`, infinite or NaN when it overflows (the length, or the speed
@@ -1210,6 +1412,195 @@ mod tests {
         let mut invalid = l.clone();
         invalid.knots.reverse();
         assert_eq!(invalid.checked_length(), Some(0.0));
+    }
+
+    #[test]
+    fn converged_length_counts_a_quadratic_turn_before_the_first_sample() {
+        // y = 2t - 200t² reaches 0.005 at t = 1/200. Both Gauss rules can
+        // miss that excursion and agree on the endpoint distance instead.
+        let mut curve = Spline::from_control(vec![Vec2::ZERO, Vec2::Y, Vec2::new(0.0, -198.0)], 2);
+        for _ in 0..2 {
+            assert!((curve.converged_length().unwrap() - 198.01).abs() < 1e-9);
+            curve.control.reverse();
+        }
+    }
+
+    #[test]
+    fn a_turn_next_to_a_panel_boundary_still_has_a_length() {
+        // The turning point lies just two representable steps past 1/4.
+        let turn = 0.25 + f64::EPSILON / 2.0;
+        let curve = Spline::from_control(vec![Vec2::ZERO, Vec2::new(turn, 0.0), Vec2::new(2.0 * turn - 1.0, 0.0)], 2);
+        let expected = turn * turn + (1.0 - turn) * (1.0 - turn);
+        assert!((curve.converged_length().unwrap() - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn shifted_knots_can_hide_a_turn_only_below_the_length_tolerance() {
+        // x = 2t·u − u² turns at u = t. The return adds twice the
+        // squared distance of t from the nearest panel boundary.
+        let tiny = 2.0_f64.powi(-27);
+        let larger = 2.0_f64.powi(-16);
+        // The first two differ only by a knot shift. Larger returns need
+        // both resolvable samples and a representable split.
+        for (shift, gap, measurable) in [
+            (0.0, tiny, true),
+            (2.0_f64.powi(22), tiny, true),
+            (-2.0_f64.powi(18), 1.3 * 2.0_f64.powi(-29), true),
+            (2.0_f64.powi(33), larger, false),
+            (2.0_f64.powi(38), larger, false),
+            (2.0_f64.powi(36), 1.8 * 2.0_f64.powi(-11), false),
+        ] {
+            for turn in [0.25 + gap, 0.75 - gap] {
+                let mut curve = Spline::from_control(vec![Vec2::ZERO, Vec2::new(turn, 0.0), Vec2::new(2.0 * turn - 1.0, 0.0)], 2);
+                curve.knots = vec![shift, shift, shift, shift + 1.0, shift + 1.0, shift + 1.0];
+                assert!(!curve.has_short_length_span());
+                let length = curve.converged_length();
+                if measurable {
+                    let expected = turn * turn + (1.0 - turn) * (1.0 - turn);
+                    assert!((length.unwrap() - expected).abs() < 1e-12);
+                } else {
+                    assert_eq!(length, None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spline_length_sees_a_return_outside_the_quadrature_samples() {
+        // Degree elevation preserves x = 2t - 200t². For a middle weight w
+        // the turn solves 198(w-1)t² + (198+2w)t - w = 0.
+        let cubic = Spline::from_control([0.0, 2.0 / 3.0, -196.0 / 3.0, -198.0].map(|x| Vec2::new(x, 0.0)).to_vec(), 3);
+        assert!((cubic.converged_length().unwrap() - 198.01).abs() < 1e-9);
+        for weight in [0.2, 0.9, 1.1] {
+            let mut curve = Spline::from_control(vec![Vec2::ZERO, Vec2::X, Vec2::new(-198.0, 0.0)], 2);
+            curve.weights = vec![1.0, weight, 1.0];
+            let slope = 198.0 + 2.0 * weight;
+            let turn = 2.0 * weight / (slope + (slope * slope + 792.0 * (weight - 1.0) * weight).sqrt());
+            let expected = 198.0 + 2.0 * curve.eval(turn).x;
+            assert!((curve.converged_length().unwrap() - expected).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn spline_length_checks_between_two_nearby_reversals_in_both_directions() {
+        // The derivative 3(t-a)(t-b) has the same sign at both ends.
+        // On the return it integrates to -(b-a)³/2. Rotate by a 3:4 slope.
+        let (a, b) = (0.496_f64, 0.504_f64);
+        let last = 1.0 - 1.5 * (a + b) + 3.0 * a * b;
+        let xs = [0.0, a * b, 2.0 * a * b - (a + b) / 2.0, last];
+        let mut curve = Spline::from_control(xs.map(|x| Vec2::new(3.0 * x, 4.0 * x)).to_vec(), 3);
+        let expected = 5.0 * (last + (b - a).powi(3));
+        for _ in 0..2 {
+            assert!((curve.converged_length().unwrap() - expected).abs() < 1e-10);
+            curve.control.reverse();
+        }
+    }
+
+    #[test]
+    fn spline_length_keeps_a_monotone_cubic_with_stationary_points() {
+        for xs in [[0.0, 1.0, 2.0, 3.0], [0.0, 0.0, 3.0, 3.0], [0.0, 3.0, 0.0, 3.0]] {
+            let curve = Spline::from_control(xs.map(|x| Vec2::new(x, 0.0)).to_vec(), 3);
+            assert!((curve.converged_length().unwrap() - 3.0).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn spline_length_preserves_an_arc_at_extreme_common_weight_scales() {
+        for (size, weight) in [(1e-120, -1e-250), (1e120, 1e250)] {
+            let mut curve = Spline::from_control(vec![Vec2::new(size, 0.0), Vec2::new(size, size), Vec2::new(0.0, size)], 2);
+            curve.weights = vec![weight, weight * std::f64::consts::FRAC_1_SQRT_2, weight];
+            assert!((curve.converged_length().unwrap() / size - FRAC_PI_2).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn spline_length_keeps_a_smooth_cubic_and_stops_at_the_split_limit() {
+        // Speed 3((1-t)² + t²) integrates to 2.
+        let arch = Spline::from_control(vec![Vec2::ZERO, Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::X], 3);
+        assert!((arch.converged_length().unwrap() - 2.0).abs() < 1e-10);
+
+        // Many connected copies of a cubic with a hidden turn. No partial sum.
+        let mut curve = Spline { degree: 3, control: vec![Vec2::ZERO], knots: vec![0.0; 4], ..Spline::default() };
+        for i in 0..10 {
+            let start = -198.0 * f64::from(i);
+            curve.control.extend([2.0 / 3.0, -196.0 / 3.0, -198.0].map(|x| Vec2::new(start + x, 0.0)));
+            curve.knots.extend([f64::from(i + 1); 3]);
+        }
+        curve.knots.push(10.0);
+        assert!(curve.is_valid());
+        assert_eq!(curve.converged_length(), None);
+    }
+
+    #[test]
+    fn spline_length_rejects_an_unresolved_endpoint_on_either_side_of_a_span() {
+        let corner = Vec2::new(1.0, 1.0);
+        let mut quadratic = Spline::from_control(vec![Vec2::ZERO, Vec2::X, corner], 2);
+        quadratic.weights = vec![1.0, 1e9, 1e9];
+        // The cubic's false estimate of 1.528 even fits the chord and polygon
+        // bounds. Two chords through its midpoint already exceed 1.58.
+        let mut cubic = Spline::from_control(vec![Vec2::ZERO, Vec2::new(0.1, 0.0), Vec2::new(1.0, 0.05), Vec2::new(1.05, 1.0)], 3);
+        cubic.weights = vec![1.0, 1e12, 1e12, 1e12];
+        let joined = Spline {
+            degree: 2,
+            control: vec![Vec2::new(-1.0, 0.0), Vec2::new(-0.5, 0.0), Vec2::ZERO, Vec2::X, corner],
+            knots: vec![0.0, 0.0, 0.0, 0.25, 0.25, 1.0, 1.0, 1.0],
+            weights: vec![1.0, 1.0, 1.0, 1e9, 1e9],
+            ..Spline::default()
+        };
+        for mut curve in [quadratic, cubic, joined] {
+            for _ in 0..2 {
+                assert!(curve.is_valid());
+                assert_eq!(curve.converged_length(), None);
+                curve.control.reverse();
+                curve.weights.reverse();
+                curve.knots.reverse();
+                for u in &mut curve.knots {
+                    *u = 1.0 - *u;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spline_length_keeps_resolved_rational_spans() {
+        let mut curve = Spline::from_control(vec![Vec2::ZERO, Vec2::X, Vec2::new(1.0, 1.0)], 2);
+        curve.weights = vec![1.0, 2.0, 2.0];
+        assert!((curve.converged_length().unwrap() - 1.679_958_660_962_35).abs() < 1e-10);
+        // Inserting an interior knot at t leaves this rational curve unchanged.
+        let t = 0.125;
+        curve.control = vec![Vec2::ZERO, Vec2::new(2.0 * t / (1.0 + t), 0.0), Vec2::new(1.0, t), Vec2::new(1.0, 1.0)];
+        curve.knots = vec![0.0, 0.0, 0.0, t, 1.0, 1.0, 1.0];
+        curve.weights = vec![1.0, 1.0 + t, 2.0, 2.0];
+        assert!((curve.converged_length().unwrap() - 1.679_958_660_962_35).abs() < 1e-10);
+        // Geometric weights reparameterize the arch by rt/(1-t+rt), preserving its length.
+        let mut arch = Spline::from_control(vec![Vec2::ZERO, Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0), Vec2::X], 3);
+        for r in [2.0, 8.0] {
+            arch.weights = vec![1.0, r, r * r, r * r * r];
+            assert!((arch.converged_length().unwrap() - 2.0).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn converged_length_allows_either_common_weight_sign() {
+        let mut line = Spline::from_control(vec![Vec2::ZERO, Vec2::new(3.0, 4.0)], 1);
+        line.weights = vec![-1.0, -2.0];
+        assert!((line.converged_length().unwrap() - 5.0).abs() < 1e-9);
+        for weights in [[-1.0, 2.0], [1.0, -2.0], [0.0, 2.0]] {
+            line.weights = weights.to_vec();
+            assert_eq!(line.converged_length(), None, "{weights:?}");
+        }
+    }
+
+    #[test]
+    fn a_finite_estimate_at_the_depth_limit_need_not_be_a_measurement() {
+        let mut line = Spline::from_control(vec![Vec2::ZERO, Vec2::new(3.0, 4.0)], 1);
+        line.weights = vec![1.0, 2.0];
+        assert!((line.converged_length().unwrap() - 5.0).abs() < 1e-9);
+        for weights in [[1.0, 1e8], [1e8, 1.0], [1.0, 1e20], [1e-310, 1e-310]] {
+            line.weights = weights.to_vec();
+            assert!(line.checked_length().is_some());
+            assert_eq!(line.converged_length(), None, "{weights:?}");
+        }
     }
 
     #[test]

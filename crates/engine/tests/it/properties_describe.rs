@@ -26,6 +26,124 @@ fn group_names(desc: &Value) -> Vec<String> {
     desc["groups"].as_array().unwrap().iter().map(|g| g["name"].as_str().unwrap().to_string()).collect()
 }
 
+/// A selection can name a curve twice. Only the distinct splines in the
+/// described set count, and a mixed set has no total (#3976).
+#[test]
+fn spline_length_counts_each_filtered_curve_once() {
+    use cadcraft_doc::EntityKind;
+    use cadcraft_geom::{Spline, Vec2};
+    let mut s = Session::new();
+    let [a, b] =
+        [Vec2::new(3.0, 4.0), Vec2::new(0.0, 12.0)].map(|end| s.add_entity(EntityKind::Spline(Spline::from_line(Vec2::ZERO, end, 2))).unwrap().hex());
+    let circle = handle(&s.execute("circle", &json!({ "center": [0, 0], "radius": 4 })).unwrap());
+    let one = describe(&mut s, json!({ "handles": [a, a] }));
+    let length = row(&one, "Geometry", "length");
+    assert!((length["value"].as_f64().unwrap() - 5.0).abs() < 1e-10);
+    assert_eq!(length["editable"], false);
+    let mut mixed = json!({ "handles": [a, b, circle, a] });
+    assert_eq!(group_names(&describe(&mut s, mixed.clone())), ["General"]);
+    mixed["type"] = json!("spline");
+    let filtered = describe(&mut s, mixed);
+    assert_eq!(filtered["count"], 2);
+    let sum = row(&filtered, "Geometry", "totalLength");
+    assert_eq!(sum["display"], "17.0000");
+    assert_eq!(sum["editable"], false);
+    assert_eq!(sum["varies"], false);
+}
+
+/// Extra knots outside the active interval cannot hide a valid measurement.
+#[test]
+fn spline_length_checks_only_the_active_span() {
+    use cadcraft_doc::EntityKind;
+    use cadcraft_geom::{Spline, Vec2};
+    let mut s = Session::new();
+    for (knots, expected) in [(vec![-1e-16, 0.0, 1.0, 1.0], "5.0000"), (vec![0.0; 4], "Not available")] {
+        let mut line = Spline::from_line(Vec2::ZERO, Vec2::new(3.0, 4.0), 1);
+        line.knots = knots;
+        let h = s.add_entity(EntityKind::Spline(line)).unwrap().hex();
+        let one = describe(&mut s, json!({ "handles": [h] }));
+        assert_eq!(row(&one, "Geometry", "length")["display"], expected);
+    }
+}
+
+/// The curve doubles back at t = 10/17, where x = 100/17. The length
+/// includes the return from there to x = 3, even in a selection total.
+#[test]
+fn spline_length_counts_both_sides_of_a_fold() {
+    use cadcraft_doc::EntityKind;
+    use cadcraft_geom::{Spline, Vec2};
+    let mut s = Session::new();
+    let fold = Spline::from_control(vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(3.0, 0.0)], 2);
+    let line = Spline::from_control(vec![Vec2::ZERO, Vec2::new(3.0, 4.0)], 1);
+    let [a, b] = [fold, line].map(|curve| s.add_entity(EntityKind::Spline(curve)).unwrap().hex());
+    let one = describe(&mut s, json!({ "handles": [a] }));
+    let both = describe(&mut s, json!({ "handles": [a, b] }));
+    let length = row(&one, "Geometry", "length")["value"].as_f64().unwrap();
+    let sum = row(&both, "Geometry", "totalLength")["value"].as_f64().unwrap();
+    assert!((length - 149.0 / 17.0).abs() < 1e-9);
+    assert!((sum - length - 5.0).abs() < 1e-9);
+}
+
+/// A finite integral can be a false zero, a missed turn, or an unfinished
+/// approximation. None of those lengths belongs in a selection total.
+#[test]
+fn spline_length_rejects_unreliable_measurements_but_keeps_a_real_zero() {
+    use cadcraft_doc::EntityKind;
+    use cadcraft_geom::{Spline, Vec2};
+    let mut s = Session::new();
+    let line = Spline::from_control(vec![Vec2::ZERO, Vec2::new(3.0, 4.0)], 1);
+    let good = s.add_entity(EntityKind::Spline(line.clone())).unwrap().hex();
+    let mut point = Spline::from_control(vec![Vec2::ZERO; 2], 1);
+    point.weights = vec![1.0, 2.0];
+    let zero = s.add_entity(EntityKind::Spline(point)).unwrap().hex();
+    let one = describe(&mut s, json!({ "handles": [zero] }));
+    assert_eq!(row(&one, "Geometry", "length")["value"].as_f64(), Some(0.0));
+    let mut missing = line.clone();
+    missing.weights = vec![0.0, 0.0];
+    let mut skewed = line;
+    skewed.weights = vec![1.0, 1e8];
+    let mut shifted = Spline::from_control(vec![Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)], 2);
+    shifted.weights = vec![1.0, std::f64::consts::FRAC_1_SQRT_2, 1.0];
+    shifted.knots = vec![1e16, 1e16, 1e16, 1e16 + 2.0, 1e16 + 2.0, 1e16 + 2.0];
+    let mut weighted_fold = Spline::from_control(vec![Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::ZERO], 2);
+    weighted_fold.weights = vec![1.0, 1e5, 1.0];
+    let mut abrupt = Spline::from_control(vec![Vec2::ZERO, Vec2::X, Vec2::new(1.0, 1.0)], 2);
+    abrupt.weights = vec![1.0, 1e9, 1e9];
+    for curve in [missing, shifted, skewed, weighted_fold, abrupt] {
+        let h = s.add_entity(EntityKind::Spline(curve)).unwrap().hex();
+        for (handles, key) in [(json!([h]), "length"), (json!([good, h]), "totalLength")] {
+            let desc = describe(&mut s, json!({ "handles": handles }));
+            let value = row(&desc, "Geometry", key);
+            assert!(value["value"].is_null() && value["note"].is_string(), "{value}");
+            assert_eq!(value["display"], "Not available");
+        }
+    }
+}
+
+/// Never add just the curves we could measure (#3976). A full budget of
+/// cubic control points fits on its own, but not with another curve.
+#[test]
+fn spline_length_is_unavailable_for_the_whole_set_if_one_cannot_be_measured() {
+    use cadcraft_doc::EntityKind;
+    use cadcraft_geom::{Spline, Vec2};
+    let mut s = Session::new();
+    let line = Spline::from_line(Vec2::ZERO, Vec2::new(3.0, 4.0), 1);
+    let mut tiny = line.clone();
+    tiny.knots = vec![0.0, 0.0, 1e-16, 1e-16];
+    let large = Spline::from_control((0..1024).map(|i| Vec2::new(f64::from(i), 0.0)).collect(), 3);
+    let huge = Spline::from_control(vec![Vec2::new(-1e308, 0.0), Vec2::new(1e308, 0.0)], 1);
+    let [a, b, t, h] = [line, large, tiny, huge].map(|spline| s.add_entity(EntityKind::Spline(spline)).unwrap().hex());
+    let one = describe(&mut s, json!({ "handles": [b] }));
+    assert_eq!(row(&one, "Geometry", "length")["display"], "1023.0000");
+    for (other, reason) in [(b, "too complex"), (t, "knot"), (h, "cannot")] {
+        let desc = describe(&mut s, json!({ "handles": [a, other] }));
+        let total = row(&desc, "Geometry", "totalLength");
+        assert_eq!(total["display"], "Not available");
+        assert!(total["value"].is_null() && total["editable"] == false && total["varies"] == false);
+        assert!(total["note"].as_str().unwrap().contains(reason), "{total}");
+    }
+}
+
 #[test]
 fn text_rows_share_values_and_vary() {
     let mut s = Session::new();

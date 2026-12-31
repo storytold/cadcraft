@@ -2708,6 +2708,50 @@ mod tests {
         assert!(h.query_all_by_value(VARIES).count() > 0, "radii 2 and 2.000001 vary");
     }
 
+    /// The two halves of a quarter circle add up to the arc on the hover card.
+    /// Adding their displayed lengths instead would lose the last digit (#3976).
+    #[test]
+    fn spline_length_in_properties_follows_the_selection_edits_and_units() {
+        use cadcraft_geom::{Spline, Vec2};
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("setvar", json!({ "name": "LUPREC", "value": 8 })).unwrap();
+        app.run("circle", json!({ "center": [0, 0], "radius": 4 })).unwrap();
+        let circle = *app.session.doc().unwrap().model.handles().last().unwrap();
+        let arc = Spline::from_conic_arc(Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0), 0.0, std::f64::consts::FRAC_PI_2).unwrap();
+        let (lo, hi) = arc.domain();
+        let (a, b) = arc.split_at(f64::midpoint(lo, hi)).unwrap();
+        let [a, b] = [a, b].map(|s| app.session.add_entity(EntityKind::Spline(s)).unwrap());
+        app.session.set_selection(vec![a]);
+        let mut h = palette(app);
+        h.get_by_label("Length: 7.85398163");
+        h.state_mut().session.set_selection(vec![a, b]);
+        h.run_steps(3);
+        h.get_by_label("Total length: 15.70796327");
+        h.state_mut().run("scale", json!({ "handles": [a.hex()], "base": [0, 0], "factor": 2 })).unwrap();
+        h.state_mut().session.set_selection(vec![a, b]);
+        h.run_steps(3);
+        h.get_by_label("Total length: 23.56194490");
+        h.state_mut().session.undo().unwrap();
+        h.state_mut().session.set_selection(vec![a, b]);
+        h.run_steps(3);
+        h.get_by_label("Total length: 15.70796327");
+        h.state_mut().run("setvar", json!({ "name": "LUPREC", "value": 2 })).unwrap();
+        h.run_steps(3);
+        h.get_by_label("Total length: 15.71");
+        h.state_mut().run("setvar", json!({ "name": "LUNITS", "value": 3 })).unwrap();
+        h.run_steps(3);
+        h.get_by_label("Total length: 1'-3.71\"");
+        h.state_mut().session.set_selection(vec![a, b, circle]);
+        h.run_steps(3);
+        assert!(h.query_by_label("Total length: 1'-3.71\"").is_none());
+        let mut tiny = Spline::from_line(Vec2::ZERO, Vec2::new(3.0, 4.0), 1);
+        tiny.knots = vec![0.0, 0.0, 1e-16, 1e-16];
+        let t = h.state_mut().session.add_entity(EntityKind::Spline(tiny)).unwrap();
+        h.state_mut().session.set_selection(vec![a, t]);
+        h.run_steps(3);
+        h.get_by_label("Total length: Not available. A spline knot span is too short to measure reliably.");
+    }
+
     /// The palette, for one line and for several, and Quick Properties show a sloped line's 3D
     /// length, as LIST does (#4505).
     #[test]
