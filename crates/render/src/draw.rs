@@ -483,7 +483,7 @@ fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
         return Vec::new();
     }
     let segments = if p.closed { n } else { n - 1 };
-    let thin = |i: usize| p.vertices.get(i).is_some_and(|v| v.start_width <= 0.0 && v.end_width <= 0.0);
+    let thin = |i: usize| p.vertices.get(i).is_some_and(|v| [v.start_width, v.end_width].iter().all(|w| crate::fill::drawn_width(*w) == 0.0));
     let mut runs = Vec::new();
     let mut i = 0;
     while i < segments {
@@ -512,7 +512,12 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
         }
         b.polyline(ctx, rgb, lw, &pts);
         if let (Some(a), Some(n)) = (pts.first(), pts.get(1)) {
-            b.tris(ctx, rgb, &dim::arrow(*a, (*a - *n).normalized(), m.arrow_size));
+            let head = dim::arrow(*a, (*a - *n).normalized(), m.arrow_size);
+            b.tris(ctx, rgb, &head);
+            // A selection along a fence takes the sides of the filled arrowhead.
+            if b.straight {
+                b.polyline(ctx, rgb, lw, &head.iter().chain(head.first()).copied().collect::<Vec<_>>());
+            }
         }
     }
     if let Some(t) = &m.text {

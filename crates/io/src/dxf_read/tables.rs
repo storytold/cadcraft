@@ -277,8 +277,10 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                 let mut fields = serde_json::Map::new();
                 // The first 70 is the record's flags; a later one is DIMTFILLCLR.
                 let flags = tg.iter().position(|x| x.code == 70);
+                // A DWG before 2007 has no DIMFXL: the bridge's 0 is not from the file.
+                let no_fixed_length = rx.from_dwg && crate::save_version(d) < crate::Version::R2007;
                 for (i, tag) in tg.iter().enumerate().take_while(|(_, x)| x.code < 1000) {
-                    if Some(i) == flags {
+                    if Some(i) == flags || (no_fixed_length && tag.code == 49) {
                         continue;
                     }
                     let Some((field, kind)) = crate::dxf_ext::dim_field(tag.code) else { continue };
@@ -332,6 +334,19 @@ fn view3d(t: &T) -> Option<View3d> {
     Some(View3d { direction, target, center, lens_length, front_clip, back_clip, mode })
 }
 
+/// A block record's insertion units: group 70, else (0 or none, as before R2007 and from the DWG
+/// reader) the units in its `ACAD` `DesignCenter Data` xdata, else unitless.
+fn block_units(record: &T, tags: &[Tag]) -> u8 {
+    let group = record.i(70).and_then(|units| u8::try_from(units).ok()).unwrap_or(0);
+    if group != 0 {
+        return group;
+    }
+    let list = crate::dxf_ext::xdata_list(crate::dxf_ext::xdata(tags, "ACAD"), "DesignCenter Data");
+    // The list holds a version, then the units.
+    let units = list.iter().filter(|t| t.code == 1070).nth(1).and_then(|t| u8::try_from(t.i64()).ok());
+    units.filter(|units| *units <= 24).unwrap_or(0)
+}
+
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
     // Per-handle counters for generated blank-record names (see below).
     let mut generated_seq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -357,7 +372,7 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                 rx.styles.insert(handle.trim().to_ascii_uppercase(), name);
             }
             "BLOCK_RECORD" => {
-                let units = table.i(70).and_then(|units| u8::try_from(units).ok()).unwrap_or(0);
+                let units = block_units(&table, tags);
                 let props = BlockProps {
                     units,
                     explodable: table.i(280).unwrap_or(1) != 0,

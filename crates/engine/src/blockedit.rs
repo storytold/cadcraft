@@ -389,7 +389,11 @@ impl DocState {
     }
     /// Whether the Block Editor is open on the block that `name` means.
     pub fn edits_block(&self, name: &str) -> bool {
-        self.block_edit.as_ref().is_some_and(|b| b.edits(&self.doc, name.trim()))
+        self.edits_block_key(name.trim())
+    }
+    /// BLOCK has already resolved the name. Spaces in the key are significant.
+    pub(crate) fn edits_block_key(&self, key: &str) -> bool {
+        self.block_edit.as_ref().is_some_and(|b| b.edits(&self.doc, key))
     }
     /// The edited block's key in the editor's block table.
     pub fn edited_key(&self) -> Option<&str> {
