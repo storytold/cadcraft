@@ -29,14 +29,11 @@ fn segments(p: &LwPolyline, tol: f64, budget: &mut usize) -> Vec<Vec<Sample>> {
         }
         let mut run = Vec::with_capacity(m);
         let mut s = 0.0;
-        for (k, q) in pts.iter().enumerate() {
+        for (k, (q, dir)) in pts.iter().zip(crate::fill::directions(seg, &pts)).enumerate() {
             if let Some(prev) = k.checked_sub(1).and_then(|j| pts.get(j)) {
                 s += prev.dist(*q);
             }
             let t = k as f64 / (m - 1) as f64;
-            let dir = if k + 1 < m { pts.get(k + 1).map(|nx| *nx - *q) } else { pts.get(k.wrapping_sub(1)).map(|pv| *q - *pv) }
-                .unwrap_or(Vec2::X)
-                .normalized();
             run.push(Sample { p: *q, dir, hw: (w0 + (w1 - w0) * t) / 2.0, s });
         }
         out.push(run);
@@ -54,7 +51,7 @@ fn at(run: &[Sample], s: f64) -> Option<Sample> {
         return Some(a);
     }
     let t = ((s - a.s) / len).clamp(0.0, 1.0);
-    let dir = (b.p - a.p).normalized();
+    let dir = (a.dir + (b.dir - a.dir) * t).normalized();
     Some(Sample { p: a.p + (b.p - a.p) * t, dir, hw: a.hw + (b.hw - a.hw) * t, s })
 }
 
@@ -195,6 +192,7 @@ fn thin_parts(pts: &[Sample]) -> Vec<Vec<Sample>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadcraft_geom::PolyVertex;
 
     /// The centre-line samples of a dashed wide polyline stop at the budget as the filled band's
     /// do (#1922): every segment keeps a run, past the budget its two ends.
@@ -205,5 +203,33 @@ mod tests {
         let samples: usize = runs.iter().map(Vec::len).sum();
         assert_eq!(runs.len(), 99);
         assert!(samples <= 1000 + 4096 + 2 * 99, "{samples}");
+    }
+
+    /// The dashes of a wide arc are cut along its radii, at their ends as inside them, so their
+    /// edges lie on the circles of the band.
+    #[test]
+    fn the_dashes_of_a_wide_arc_are_cut_radially() {
+        struct Free;
+        impl linetype::Budget for Free {
+            fn take(&mut self, _: usize) -> bool {
+                true
+            }
+            fn refused(&mut self) {}
+        }
+        let lt = Linetype::simple("DASHED", "", &[0.5, -0.25]);
+        for bulge in [1.0, -1.0] {
+            let vertices = [-5.0, 5.0].map(|x| PolyVertex { bulge, ..PolyVertex::new(Vec2::new(x, 0.0)) }).to_vec();
+            let p = LwPolyline { vertices, closed: true, const_width: 4.0, elevation: 0.0, plinegen: false };
+            // A coarse tolerance: few samples, so a direction off the tangent is far off it.
+            let tris = dashed(&p, 0.1, &lt, 1.0, 0.0, &mut Free).tris;
+            assert!(!tris.is_empty());
+            // Each quad is [a0, a1, b1, a0, b1, b0]: (a0, a1) and (b0, b1) go across the band.
+            for q in tris.chunks(6) {
+                for (l, r) in [(q[0], q[1]), (q[5], q[2])] {
+                    let off = l.normalized().cross(r.normalized()).abs();
+                    assert!(off < 1e-3, "bulge {bulge}: {l:?} {r:?} {off}");
+                }
+            }
+        }
     }
 }
