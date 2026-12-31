@@ -217,7 +217,8 @@ fn a_closed_fit_list_ending_with_its_first_point_survives_a_save() {
 }
 
 /// A DWG keeps a fit spline as its fit points and end tangents, with nothing that says it is closed:
-/// one that ends at its first fit point is closed only with its tangent where it closes at both ends.
+/// one that ends at its first fit point is open when an end has no tangent, and closed otherwise, as
+/// a closed one is written with a tangent at both ends.
 #[test]
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 fn a_dwg_keeps_a_fit_spline_that_ends_where_it_starts_open_and_a_closed_one_closed() {
@@ -225,13 +226,17 @@ fn a_dwg_keeps_a_fit_spline_that_ends_where_it_starts_open_and_a_closed_one_clos
     let (a, b, c) = (Vec2::ZERO, Vec2::new(10.0, 5.0), Vec2::new(5.0, 10.0));
     let free = FitOptions::default();
     let start = FitOptions { start_tangent: Some(Vec2::X), ..free };
+    // A closed spline whose curve has a corner where it closes, with no fit point given twice
+    // there: its two end tangents differ, as an open spline's do.
+    let mut cornered = Spline::fit_with(&[a, b, c, a], false, free);
+    (cornered.closed, cornered.fit) = (true, vec![a, b, c]);
     let cases = [
         ("free ends", Spline::fit_with(&[a, b, c, a], false, free)),
         ("three points", Spline::fit_with(&[a, b, a], false, free)),
         ("a start tangent", Spline::fit_with(&[a, b, c, a], false, start)),
-        ("two tangents", Spline::fit_with(&[a, b, c, a], false, FitOptions { end_tangent: Some(Vec2::new(0.0, -1.0)), ..start })),
         ("closed", Spline::fit_with(&[a, b, c], true, free)),
-        ("closed at a corner", Spline::fit_with(&[a, a, b, c], true, free)),
+        ("closed, a fit point twice", Spline::fit_with(&[a, a, b, c], true, free)),
+        ("closed with a corner", cornered),
     ];
     for (name, sp) in cases {
         let mut d = Drawing::new_metric();
@@ -244,6 +249,10 @@ fn a_dwg_keeps_a_fit_spline_that_ends_where_it_starts_open_and_a_closed_one_clos
             assert_eq!(r.closed, sp.closed, "{name}, {version:?}");
             // An open one still ends with its first point; a closed one implies it, as before.
             assert_eq!(r.fit, sp.fit, "{name}, {version:?}");
+            // A DWG keeps the fit data, not the curve: one that its fit data does not give is rebuilt.
+            if name == "closed with a corner" {
+                continue;
+            }
             let (lo, hi) = sp.domain();
             let (rlo, rhi) = r.domain();
             for i in 0..=20 {
