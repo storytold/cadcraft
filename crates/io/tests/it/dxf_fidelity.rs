@@ -725,6 +725,11 @@ fn val(t: &[Tag], code: i32) -> Option<String> {
     t.iter().find(|x| x.code == code).map(|x| x.str().trim().to_string())
 }
 
+/// The last group `code` of a record: a LAYOUT's name and block record come after its plot settings'.
+fn last(t: &[Tag], code: i32) -> Option<String> {
+    t.iter().rfind(|x| x.code == code).map(|x| x.str().trim().to_string())
+}
+
 fn handle_of(t: &[Tag]) -> Option<String> {
     t.iter().find(|x| x.code == 5 || x.code == 105).map(|x| x.str().trim().to_ascii_uppercase())
 }
@@ -821,6 +826,25 @@ fn a_handle_now_in_use_is_not_taken_back() {
     assert!(handle_counts(&out).values().all(|n| *n == 1), "duplicate handles");
 }
 
+/// A kept object keeps its handle when no record has it, also the one right above the highest
+/// record that takes its handle back: the header's next free handle, which that raises, holds
+/// no record.
+#[test]
+fn a_kept_object_just_above_the_highest_restored_record_keeps_its_handle() {
+    // CADCraft's own file, whose saved next handle is below the handles a program later gave.
+    let own = save(&read_dxf(fixture().as_bytes()).expect("read")).replace("\r\n", "\n");
+    let walls = find(&own, "LAYER", 2, "WALLS").expect("WALLS");
+    let note = find(&own, "XRECORD", 1, "acme-data").expect("the kept XRECORD");
+    let (high, above) = ("2000", "2001");
+    let moved = |text: &str, from: &str, to: &str| text.replace(&format!("\n{from}\n"), &format!("\n{to}\n"));
+    let src = moved(&moved(&own, &walls, high), &note, above);
+    assert_ne!(src, own);
+    let out = save(&read_dxf(src.as_bytes()).expect("read"));
+    assert_eq!(find(&out, "LAYER", 2, "WALLS").as_deref(), Some(high));
+    assert_eq!(find(&out, "XRECORD", 1, "acme-data").as_deref(), Some(above));
+    assert_numbered(&out);
+}
+
 /// The handle-keeping pass with hostile handles: every role's handle at the top of the range,
 /// handles that don't parse, a seed below everything. Nothing panics and the output reads.
 #[test]
@@ -884,10 +908,33 @@ fn a_new_handle_for_a_kept_object_is_not_a_later_ones() {
     assert!(xrecord(&out, "acme-data").is_some_and(|h| h != own && h != *given));
 }
 
-/// Every record with a handle: (section, type, handle).
-fn numbered(text: &str) -> Vec<(String, String, String)> {
-    let mut out: Vec<_> = recs(text).into_iter().filter(|(s, _, _)| s != "HEADER").filter_map(|(s, k, t)| Some((s, k, handle_of(&t)?))).collect();
+/// What a record holds: its section, type and groups.
+type Content = (String, String, Vec<(i32, String)>);
+
+/// Every record with a handle, by that handle, with what it holds: a record that has another's
+/// handle shows in the groups that differ. Not the record of CADCraft's saved next handle, which
+/// holds the number that moves with every object added.
+fn numbered(text: &str) -> HashMap<String, Content> {
+    let held = |s: String, k: String, t: Vec<Tag>| (s, k, t.iter().map(|g| (g.code, g.str().trim().to_string())).collect());
+    let seed_record = recs(text).iter().find_map(|(_, _, t)| {
+        let at = t.iter().position(|g| g.code == 3 && g.str().trim() == "CADCRAFT_HANDSEED")?;
+        t.get(at + 1).map(|g| g.str().trim().to_ascii_uppercase())
+    });
+    let all = recs(text).into_iter().filter(|(s, _, _)| s != "HEADER");
+    all.filter_map(|(s, k, t)| Some((handle_of(&t)?, held(s, k, t)))).filter(|(h, _)| Some(h) != seed_record.as_ref()).collect()
+}
+
+/// The handles whose record is not as it was in `before` (or is gone).
+fn differing(before: &HashMap<String, Content>, after: &HashMap<String, Content>) -> Vec<String> {
+    let mut out: Vec<String> = before.iter().filter(|(h, r)| after.get(*h) != Some(r)).map(|(h, r)| format!("{h} {} {}", r.0, r.1)).collect();
     out.sort();
+    out
+}
+
+/// [`numbered`] without the record of handle `h`.
+fn numbered_without(text: &str, h: &str) -> HashMap<String, Content> {
+    let mut out = numbered(text);
+    out.remove(h);
     out
 }
 
@@ -954,7 +1001,8 @@ fn links_to_records_without_a_name_stay() {
     for text in [second, third] {
         let written: Vec<String> = record(&text, "30C").iter().filter(|t| t.code == 1005).map(|t| t.str().trim().to_string()).collect();
         assert_eq!(written[1..], links, "after the link to layer WALLS");
-        assert_eq!(numbered(&text), numbered(&first));
+        // The LINE gained the links.
+        assert_eq!(differing(&numbered_without(&first, "30C"), &numbered_without(&text, "30C")), Vec::<String>::new());
     }
 }
 
@@ -967,7 +1015,7 @@ fn saving_again_renumbers_nothing() {
         assert!(recs(&first).iter().any(|r| r.1 == kind), "{kind}");
     }
     let second = save(&read_dxf(first.as_bytes()).expect("reopen"));
-    assert_eq!(numbered(&second), numbered(&first));
+    assert_eq!(differing(&numbered(&first), &numbered(&second)), Vec::<String>::new());
     assert_numbered(&second);
     // Nor after objects are added, whatever that does to the next free handle.
     let mut d = read_dxf(first.as_bytes()).expect("reopen");
@@ -977,7 +1025,7 @@ fn saving_again_renumbers_nothing() {
     }
     let third = save(&d);
     let now = numbered(&third);
-    let changed: Vec<_> = numbered(&first).into_iter().filter(|r| !now.contains(r)).collect();
+    let changed = differing(&numbered(&first), &now);
     assert!(changed.is_empty(), "renumbered {changed:?}");
     assert_numbered(&third);
 }
@@ -1042,6 +1090,107 @@ fn layouts_keep_their_block_records_whatever_their_numbering() {
     };
     let out = save(&read_dxf(src.as_bytes()).expect("read"));
     assert_eq!(block_of(&out), block_of(&src));
+    assert_numbered(&out);
+}
+
+/// `src` with an XRECORD of another program per `(handle, text, link)`, listed in the named object
+/// dictionary, whose group 340 is `link`.
+fn with_notes(src: &str, notes: &[(String, String, String)]) -> String {
+    let src = src.replace("\r\n", "\n");
+    let root = recs(&src).into_iter().find(|(s, k, _)| s == "OBJECTS" && k == "DICTIONARY").and_then(|(_, _, t)| handle_of(&t)).expect("root");
+    let entries: String = notes.iter().enumerate().map(|(i, (h, _, _))| format!("3\nACME_NOTE{i}\n350\n{h}\n")).collect();
+    let records: String =
+        notes.iter().map(|(h, text, link)| format!("0\nXRECORD\n5\n{h}\n330\n{root}\n100\nAcDbXrecord\n280\n1\n1\n{text}\n340\n{link}\n")).collect();
+    let at = src.find("100\nAcDbDictionary\n").expect("the root dictionary") + "100\nAcDbDictionary\n".len();
+    // The last section is OBJECTS: the records go before its end, whose `0` group starts a line.
+    let end = src.rfind("ENDSEC").expect("the end of the objects");
+    let end = src[..end].trim_end_matches('\n').rfind('\n').map_or(0, |n| n + 1);
+    format!("{}{entries}{}{records}{}", &src[..at], &src[at..end], &src[end..])
+}
+
+/// Making the other layout the active one exchanges the written names `*Paper_Space` and
+/// `*Paper_Space0`: a link in another program's object to either layout's block record still
+/// names that layout's.
+#[test]
+fn switching_the_active_layout_keeps_links_to_each_paper_space() {
+    let mut d = Drawing::new_imperial();
+    while d.layouts.len() < 2 {
+        let n = u32::try_from(d.layouts.len()).expect("few layouts");
+        d.layouts.push(Layout::new(&format!("Sheet{n}"), n + 1));
+    }
+    let names: Vec<String> = d.layouts.iter().map(|l| l.name.clone()).collect();
+    let src = save(&d);
+    // The block record of each layout, as the layout's own record names it.
+    let block_of = |text: &str, layout: &str| -> String {
+        let layout_record = recs(text).into_iter().find(|(_, k, t)| k == "LAYOUT" && last(t, 1).as_deref() == Some(layout));
+        last(&layout_record.expect("LAYOUT").2, 330).expect("its block record")
+    };
+    let layout_of = |text: &str, block_record: &str| -> String {
+        let layout = recs(text).into_iter().find(|(_, k, t)| k == "LAYOUT" && last(t, 330).as_deref() == Some(block_record));
+        last(&layout.expect("a layout of the record").2, 1).expect("its name")
+    };
+    // One note of another program per layout, naming the layout's block record.
+    let notes: Vec<(String, String, String)> =
+        names.iter().enumerate().map(|(i, n)| (format!("7A0{i}"), format!("note-{n}"), block_of(&src, n))).collect();
+    let src = with_notes(&src, &notes);
+    let linked = |text: &str| -> Vec<String> {
+        names
+            .iter()
+            .map(|n| layout_of(text, &val(&record(text, &find(text, "XRECORD", 1, &format!("note-{n}")).expect("note")), 340).expect("link")))
+            .collect()
+    };
+    assert_eq!(linked(&src), names);
+    let mut d = read_dxf(src.as_bytes()).expect("read");
+    for active in names.iter().rev() {
+        d.active_layout = Some(active.clone());
+        let out = save(&d);
+        assert_eq!(linked(&out), names, "with {active} active");
+        assert_numbered(&out);
+    }
+}
+
+/// A clipped reference: the filter is read into the model and written again as a new object; a link
+/// in another program's object to the filter or its dictionary still names them, and when the clip
+/// is gone it names nothing.
+#[test]
+fn links_to_a_clip_filter_follow_it() {
+    let mut d = Drawing::new_metric();
+    let block = cadcraft_doc::Block::new("Plan");
+    d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+    let clip = cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-2.0, -1.0), Vec2::new(2.0, 1.0)]);
+    let insert = cadcraft_doc::Insert { block: "Plan".into(), clip: Some(clip), ..cadcraft_doc::Insert::default() };
+    let reference = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("insert");
+    let written = save(&d);
+    let filter = recs(&written).into_iter().find(|r| r.1 == "SPATIAL_FILTER").and_then(|r| handle_of(&r.2)).expect("SPATIAL_FILTER");
+    let dictionary = recs(&written)
+        .into_iter()
+        .find(|(_, k, t)| k == "DICTIONARY" && val(t, 3).as_deref() == Some("SPATIAL"))
+        .and_then(|r| handle_of(&r.2))
+        .expect("ACAD_FILTER");
+    let src =
+        with_notes(&written, &[("7A01".into(), "note-filter".into(), filter.clone()), ("7A02".into(), "note-dictionary".into(), dictionary.clone())]);
+    let link = |text: &str, note: &str| val(&record(text, &find(text, "XRECORD", 1, note).expect("note")), 340).expect("link");
+    let mut d = read_dxf(src.as_bytes()).expect("read");
+    assert!(matches!(&d.entity(reference).expect("the reference").kind, EntityKind::Insert(i) if i.clip.is_some()), "the filter is modelled");
+    // Unchanged, then saved again after a reopen.
+    let first = save(&d);
+    let second = save(&read_dxf(first.as_bytes()).expect("reopen"));
+    for out in [first, second] {
+        let (was, now) = ((&filter, &dictionary), (find(&out, "SPATIAL_FILTER", 100, "AcDbFilter"), find(&out, "DICTIONARY", 3, "SPATIAL")));
+        assert_eq!((Some(was.0.clone()), Some(was.1.clone())), now, "the filter and its dictionary keep their handles");
+        assert_eq!((link(&out, "note-filter"), link(&out, "note-dictionary")), (filter.clone(), dictionary.clone()));
+        assert_numbered(&out);
+    }
+    // Deleted: nothing is named any more, and the links are cleared, not left to the next object.
+    d.modify_entity(reference, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.clip = None;
+        }
+    })
+    .expect("the reference");
+    let out = save(&d);
+    assert!(!recs(&out).iter().any(|r| r.1 == "SPATIAL_FILTER"), "no filter");
+    assert_eq!((link(&out, "note-filter"), link(&out, "note-dictionary")), ("0".to_string(), "0".to_string()));
     assert_numbered(&out);
 }
 

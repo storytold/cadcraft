@@ -126,8 +126,9 @@ fn up_name(name: &str) -> String {
     name.trim().to_ascii_uppercase()
 }
 
-/// The roles of the records `d` itself holds by name, of its references' attributes and of its
-/// images' files: what a change is compared by to find the records it removed.
+/// The roles of the records `d` itself holds by name, of its references' attributes, of its
+/// linetypes' shape files and of its images' files: what a change is compared by to find the
+/// records it removed.
 fn record_roles(d: &crate::Drawing) -> HashSet<ForeignKey> {
     let mut out: HashSet<ForeignKey> = HashSet::new();
     let mut put = |kind: &str, name: &str| {
@@ -154,6 +155,12 @@ fn record_roles(d: &crate::Drawing) -> HashSet<ForeignKey> {
     d.scales.iter().for_each(|x| put("SCALE", &x.name));
     // A layer state: an entry under the LAYER table's extension dictionary.
     d.layer_states.iter().for_each(|x| put(XDICT_ROLE, &format!("TABLE:LAYER/ACAD_LAYERSTATES/{}", up_name(&x.name))));
+    // The unnamed style of a shape file that no named text style stands for, one per file however
+    // many linetypes use it: the writer makes it from the linetypes' shape elements.
+    let shapes = d.linetypes.iter().flat_map(|l| &l.pattern).filter(|el| el.text.is_none() && el.shape.is_some());
+    for file in shapes.filter_map(|el| el.style.as_deref()).map(str::trim).filter(|f| !f.is_empty() && d.text_style(f).is_none()) {
+        put("SHAPE_STYLE", file);
+    }
     let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     // Each once, however many images share it.
     let mut images: HashSet<(&str, &str)> = HashSet::new();

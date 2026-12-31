@@ -18,7 +18,14 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 /// The post-command pass for records a command removed (PURGE, a delete, a merge): their file
 /// handles are released ([`Foreign::release_handles`]), so a record made later under the same name
 /// is not saved with the old one's. Undo brings both back with the drawing.
-pub(crate) fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, uid: Option<u64>) {
+///
+/// The commands that put an earlier or later drawing back (UNDO, U, REDO, MREDO) are skipped: what
+/// the drawing they leave lacks, compared with the one they started from, was not removed, and the
+/// handles it holds are those of that snapshot.
+pub(crate) fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, uid: Option<u64>, id: &str) {
+    if ["u", "undo", "redo", "mredo"].iter().any(|h| id.eq_ignore_ascii_case(h)) {
+        return;
+    }
     let (Some(st), Some(before)) = (s.try_state_mut(), before) else { return };
     if uid.is_some_and(|u| u != st.uid) || st.doc.foreign.handles.is_empty() || Arc::ptr_eq(before, &st.doc) {
         return;

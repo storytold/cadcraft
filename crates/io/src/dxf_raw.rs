@@ -149,6 +149,19 @@ pub(crate) fn is_pointer(code: i32) -> bool {
     cadcraft_doc::foreign::is_handle_group(code)
 }
 
+/// The records of every section called `name`, in file order: a record that ends a section is not
+/// followed by the next section's first (a mark of no record is between them).
+fn all_sections<'a>(secs: &[SectionRef<'a>], name: &str) -> Recs<'a> {
+    let mut out: Recs<'a> = Vec::new();
+    for s in secs.iter().filter(|s| s.name == name) {
+        if !out.is_empty() {
+            out.push(("SECTION", 0, &[]));
+        }
+        out.extend(split(s.tags));
+    }
+    out
+}
+
 /// The records of a run of tags: (type, index of the record's `0` group, groups after it).
 fn split(tags: &[Tag]) -> Recs<'_> {
     let mut out = Vec::new();
@@ -658,24 +671,42 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
     // the DWG writer must read as the file's version, and nearly every file has some (ACAD).
     let appids = tables.iter().filter(|(k, _, _)| *k == "APPID").filter_map(|(_, _, t)| val(t, 2)).map(|n| n.trim().to_string());
     f.appids = appids.take(MAX_OBJECTS).collect();
-    // The file's handles of the objects CADCraft writes itself (AutoLISP's `handent`; saving
-    // gives them back), in file order, so that the same ones are kept over the limit.
-    let numbered = tables.iter().chain(&blocks).chain(&entities).chain(&objects).filter_map(|(_, _, t)| {
-        let h = head(t).handle?;
-        let role = ids.get(&h)?.clone();
-        Some((h, role))
-    });
-    let mut seen = HashSet::new();
-    f.handles = numbered
-        .chain(other_records(&tables, &blocks, &entities, &objects, &ids, MAX_PATH_BYTES))
-        .filter_map(|(h, k)| Some((handle(&h)?, k)))
-        .filter(|(h, _)| !ents.contains_key(h) && seen.insert(*h))
-        .take(MAX_OBJECTS)
-        .collect();
+    f.handles = file_roles(secs, (&tables, &objects), ids, &ents);
     f.keep_handles = true;
     if !f.is_empty() || !f.handles.is_empty() || !f.kept.is_empty() {
         d.foreign = Arc::new(f);
     }
+}
+
+/// The file's handles of the objects CADCraft writes itself (AutoLISP's `handent`; saving gives
+/// them back), in file order, so that the same ones are kept over the limit. `ids` are the roles
+/// [`identities`] gave the records of the first BLOCKS and ENTITIES sections; every such section
+/// counts, as the entity reader takes them (a damaged file can split its entities over several).
+fn file_roles(
+    secs: &[SectionRef<'_>],
+    (tables, objects): (&Recs, &Recs),
+    ids: HashMap<String, ForeignKey>,
+    ents: &HashMap<Handle, bool>,
+) -> BTreeMap<Handle, ForeignKey> {
+    let (blocks, entities) = (all_sections(secs, "BLOCKS"), all_sections(secs, "ENTITIES"));
+    let several = |name: &str| secs.iter().filter(|s| s.name == name).count() > 1;
+    let mut ids = if several("BLOCKS") || several("ENTITIES") { identities(tables, &blocks, &entities, objects) } else { ids };
+    // The roles of the records that [`identities`] gives none first, which reads them. Then each
+    // identity goes to the first record that has its handle, and the records that repeat that
+    // handle copy nothing: a long name is not copied once per record.
+    let others = other_records(tables, &blocks, &entities, objects, &ids, MAX_PATH_BYTES);
+    let numbered = tables.iter().chain(&blocks).chain(&entities).chain(objects).filter_map(|(_, _, t)| {
+        let h = head(t).handle?;
+        let role = ids.remove(&h)?;
+        Some((h, role))
+    });
+    let mut seen = HashSet::new();
+    numbered
+        .chain(others)
+        .filter_map(|(h, k)| Some((handle(&h)?, k)))
+        .filter(|(h, _)| !ents.contains_key(h) && seen.insert(*h))
+        .take(MAX_OBJECTS)
+        .collect()
 }
 
 /// The `$ACADVER` the file's own HEADER section declares, if it does. Not the drawing's: a new
@@ -2338,7 +2369,8 @@ pub(crate) struct BlockRenames<'a> {
     pub dim: &'a HashMap<String, String>,
     /// Layout written block name → stored source block name, for layouts the
     /// writer emitted under a different name (active `*Paper_Space` ownership,
-    /// collision renumbering).
+    /// collision renumbering), also when another layout is written under that
+    /// source name (two layouts exchanging their names).
     pub layout: &'a HashMap<String, String>,
     /// Every layout's written block name → the block name its file had, if it came from one.
     pub paper: &'a HashMap<String, Option<String>>,
@@ -2392,6 +2424,9 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
                 srcs.insert(up(&b.name));
             }
         }
+        // The names layouts held in their file and are written under others: no other record has
+        // their extras.
+        srcs.extend(layout_src.values().cloned());
         (inv, srcs)
     };
     let renamed = RenamedSource { out: &renamed_out, src: &renamed_src, layout: layout_src };
@@ -2409,7 +2444,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // is found by the name its space is written under, which a source role (a renamed block's
     // original name) may also be, for another record (a layout that kept it).
     let written_roles = roles.clone();
-    add_source_roles(&mut roles, d, &renames, layout_src);
+    add_source_roles(&mut roles, &written_roles, d, &renames, layout_src);
     // Group 5 of the header is `$HANDSEED`, the next free handle, not a record's.
     let mut written: HashSet<String> = recs.iter().filter(|r| r.sec != "HEADER").filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
@@ -2548,7 +2583,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // active dependency with its group 330 remapped to "0" breaks the associative reactor invariant.
     let entities: HashSet<String> = all_entities(d).map(|e| e.handle.hex()).filter(|h| written.contains(h)).collect();
     prune_dependencies(f, &objs, &own, &hard, &roles, &entities, &mut alive_memo);
-    // New handles for the written kept objects, above every written handle and the seed.
+    // New handles for the written kept objects, from the seed up and above every written handle; the
+    // seed moves past them all below.
     let mut fresh = Fresh::new(tags);
     // The entities of unmodeled types join the records only below, so their handles are not in
     // `tags` yet: no kept object may take one of them.
@@ -2851,7 +2887,12 @@ fn restore_handles(
         let b = body(r);
         let Some(text) = own_handle_at(b).and_then(|i| b.get(i)).map(|t| norm(&t.str())) else { continue };
         let Some(h) = handle(&text) else { continue };
-        *used.entry(h.0).or_default() += 1;
+        let n = used.entry(h.0).or_default();
+        *n += 1;
+        // A handle written twice goes back to no record, whatever its roles: nothing is copied for it.
+        if *n > 1 {
+            continue;
+        }
         let Some(mut key) = ids.get(&text).or_else(|| others.get(&text)).cloned() else { continue };
         if matches!(key.0.as_str(), "BLOCK_RECORD" | "BLOCK" | "ENDBLK") {
             let Some(name) = file_block(&key.1) else { continue };
@@ -2900,10 +2941,19 @@ fn restore_handles(
 
 /// Renamed layout records and user blocks keep their source roles: a retained
 /// pointer to a source record resolves to the written record.
-fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, renames: &BlockRenames<'_>, layout_src: &HashMap<String, String>) {
-    for (written, source) in layout_src {
+fn add_source_roles(
+    roles: &mut HashMap<ForeignKey, String>,
+    written: &HashMap<ForeignKey, String>,
+    d: &Drawing,
+    renames: &BlockRenames<'_>,
+    layout_src: &HashMap<String, String>,
+) {
+    // Every source role takes the handle of the record written under its name, as `written` (the
+    // roles by written name) has it: two layouts that exchange their names (the active layout
+    // takes `*Paper_Space`) each get the other's, and neither overwrites what the other reads.
+    for (name, source) in layout_src {
         for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
-            if let Some(h) = roles.get(&(kind.to_string(), up(written))).cloned() {
+            if let Some(h) = written.get(&(kind.to_string(), up(name))).cloned() {
                 roles.insert((kind.to_string(), source.clone()), h);
             }
         }
@@ -2911,7 +2961,7 @@ fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, rename
     for b in d.blocks.values() {
         if let Some(out) = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))) {
             for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
-                if let Some(h) = roles.get(&(kind.to_string(), up(out))).cloned() {
+                if let Some(h) = written.get(&(kind.to_string(), up(out))).cloned() {
                     roles.insert((kind.to_string(), up(&b.name)), h);
                 }
             }
@@ -3371,7 +3421,7 @@ fn add_appids(out: &mut Vec<Tag>, kept: &[String], file: impl Iterator<Item = u6
     if missing.is_empty() {
         return;
     }
-    // New handles above the seed, which is then moved past them.
+    // New handles from the seed up, which is then moved past them.
     let mut fresh = Fresh::new(out);
     fresh.used.extend(file);
     // An arbitrary handle saved as read ([`Map::group`]) names no record: these must not take its number.
@@ -3431,8 +3481,8 @@ pub(crate) fn seed_past_arbitrary_handles(tags: &mut [Tag]) {
     }
 }
 
-/// New handles for records added to written tags: above the seed and every handle written, and
-/// never one a record already holds. A file may hold the top handle (#913): then counting on from
+/// New handles for records added to written tags: from the seed up, above every handle written, and
+/// never one a record already holds (the seed itself holds none). A file may hold the top handle (#913): then counting on from
 /// it would give every added record that same handle, so past the top of the range the numbering
 /// goes on in the reserved band above [`cadcraft_doc::HANDLE_LIMIT`], skipping the handles there.
 struct Fresh {
@@ -3442,8 +3492,17 @@ struct Fresh {
 
 impl Fresh {
     fn new(tags: &[Tag]) -> Self {
-        let used: HashSet<u64> =
-            tags.iter().filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0).collect();
+        // The header's next free handle is no record's: it is the floor the numbering starts from,
+        // so a kept object may keep a handle that is the seed's, or above it. The seed is moved past
+        // every handle once they are all numbered.
+        let floor = seed_index(tags);
+        let used: HashSet<u64> = tags
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| (t.code == 5 || t.code == 105) && Some(*i) != floor)
+            .filter_map(|(_, t)| Handle::parse_hex(&t.str()))
+            .map(|h| h.0)
+            .collect();
         let above = used.iter().max().map_or(0, |h| h.checked_add(1).unwrap_or(cadcraft_doc::HANDLE_LIMIT));
         Fresh { next: seed(tags).max(above), used }
     }

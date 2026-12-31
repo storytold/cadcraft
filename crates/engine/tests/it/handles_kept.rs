@@ -169,6 +169,41 @@ fn undo_of_a_removal_gives_the_handles_back() {
     assert_eq!(walls_and_door(&saved(&s), "Walls", "Door"), AS_READ);
 }
 
+/// The unnamed style of a shape file goes with the last linetype that uses the file: purging one of
+/// two keeps its handle, purging the last gives it up so a linetype loaded again gets a new one,
+/// and UNDO brings it back.
+#[test]
+fn a_shape_files_style_gives_its_handle_up_with_its_last_linetype() {
+    let dir = TempDir::new("handles-shape");
+    let mut s = session();
+    s.execute("linetype", &json!({ "load": "SOFT_INSULATION_100" })).unwrap();
+    // A second linetype of the same shape file.
+    let d = s.doc_mut().unwrap();
+    let mut second = d.linetype("SOFT_INSULATION_100").expect("loaded").clone();
+    second.name = "SOFT_TWO".into();
+    d.linetypes.push(second);
+    let file = reopened(&mut s, &dir, "a.dxf");
+    let shape_styles = |text: &str| -> Vec<String> { records(text).into_iter().filter(|r| r.0 == "STYLE" && r.1.is_empty()).map(|r| r.2).collect() };
+    let old = shape_styles(&file);
+    assert_eq!(old.len(), 1, "one style for the file");
+    let purge = |s: &mut Session, name: &str| s.execute("purge", &json!({ "type": "linetypes", "names": name })).unwrap();
+    purge(&mut s, "SOFT_TWO");
+    assert_eq!(shape_styles(&saved(&s)), old, "the other linetype still uses the file");
+    purge(&mut s, "SOFT_INSULATION_100");
+    assert!(s.doc().unwrap().linetype("SOFT_INSULATION_100").is_none(), "purged");
+    s.execute("linetype", &json!({ "load": "SOFT_INSULATION_100" })).unwrap();
+    let out = saved(&s);
+    let new = shape_styles(&out);
+    assert!(new.len() == 1 && new != old, "{old:?} {new:?}");
+    assert_numbered(&out);
+    for _ in 0..2 {
+        s.execute("undo", &json!({})).unwrap();
+    }
+    let back = saved(&s);
+    assert_eq!(shape_styles(&back), old);
+    assert_numbered(&back);
+}
+
 /// WBLOCK writes another drawing: its records get new handles, and what another program's xdata
 /// points at is followed there.
 #[test]
@@ -339,6 +374,25 @@ fn another_file_takes_no_erased_image_definitions_handle() {
 #[test]
 fn another_file_written_first_takes_no_image_definitions_handle() {
     second_file_under_one_name(false);
+}
+
+/// UNDO of a paste puts the earlier drawing back as it was: the file that lost its image under the
+/// shared name is not a removal of the first one's definition, so its handle stays and the drawing
+/// is as clean as the one saved.
+#[test]
+fn undo_of_a_paste_under_a_shared_image_name_keeps_the_definitions_handle() {
+    set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let dir = TempDir::new("handles-image-undo");
+    let mut s = session();
+    s.execute("imageattach", &json!({ "path": "a/map.png", "data": PNG })).unwrap();
+    let file = reopened(&mut s, &dir, "a.dxf");
+    let first = definitions(&file)["a/map.png"].clone();
+    paste_another_map(&mut s, &dir);
+    s.execute("undo", &json!({})).unwrap();
+    let out = saved(&s);
+    assert_eq!(definitions(&out)["a/map.png"], first);
+    assert!(!s.state().unwrap().is_dirty(), "the drawing is the one that was opened");
+    assert_numbered(&out);
 }
 
 /// Layers Walls and B, each with an extension dictionary of another program.
