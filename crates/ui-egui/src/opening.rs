@@ -13,11 +13,13 @@
 //! ([`failed_alert`]).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use cadcraft_engine::cmd::file::{ReadFile, read_file_with};
 use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
+use cadcraft_engine::file_access::{AutomationRoots, confine, current};
 use egui::{RichText, vec2};
 
 use crate::CadApp;
@@ -54,6 +56,19 @@ struct Job {
     control: ReadControl,
     /// Asked for by an agent only: a failure queues no alert.
     unattended: bool,
+    /// The agent folders in force when the open was asked for. They hold for the read and for what
+    /// the drawing refers to, which later frames load.
+    roots: Option<Arc<AutomationRoots>>,
+}
+
+/// A finished read.
+pub(crate) struct Finished {
+    pub path: PathBuf,
+    pub outcome: Outcome,
+    /// Only an agent waits for it. One path can have two reads, an agent's and the user's.
+    pub unattended: bool,
+    /// The agent folders its open is held to.
+    pub roots: Option<Arc<AutomationRoots>>,
 }
 
 /// The files being read in the background, oldest first.
@@ -101,8 +116,10 @@ impl Opening {
 
     /// [`Self::start`] with the reader `read`.
     pub(crate) fn start_with(&mut self, path: &Path, read: Reader) {
-        // Repeated events can arrive before the first background read completes.
-        if let Some(job) = self.jobs.iter_mut().find(|j| same_path(&j.path, path)) {
+        let roots = current();
+        // Repeated events can arrive before the first background read completes. The user's own open
+        // doesn't join one held to an agent's folders, which leaves out xrefs and images outside them.
+        if let Some(job) = self.jobs.iter_mut().find(|j| (j.roots.is_none() || roots.is_some()) && same_path(&j.path, path)) {
             // The user asking for a file an agent asked for is told when it fails.
             job.unattended &= self.unattended;
             return;
@@ -112,28 +129,25 @@ impl Opening {
         let (tx, rx) = channel();
         let p = path.to_path_buf();
         let reader = control.clone();
+        // The folders are kept per thread, so the worker is given them.
+        let held = roots.clone();
         let spawned = std::thread::Builder::new().name("cadcraft-open".into()).spawn(move || {
             // Nobody listens any more once the open was cancelled: the result is dropped here.
-            let _ = tx.send(read(&p, &reader));
+            let _ = tx.send(confine(held.as_ref(), || read(&p, &reader)));
         });
         if spawned.is_err() {
             // No thread to read on: report it like any other failed open.
             let (tx, rx2) = channel();
             let _ = tx.send(Err(format!("open: {}: could not start a reader thread", path.display())));
-            self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control, unattended: self.unattended });
+            self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx: rx2, control, unattended: self.unattended, roots });
             return;
         }
-        self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx, control, unattended: self.unattended });
+        self.jobs.push(Job { path: path.to_path_buf(), started: Instant::now(), rx, control, unattended: self.unattended, roots });
     }
 
     /// Whether any file is still being read.
     pub fn busy(&self) -> bool {
         !self.jobs.is_empty()
-    }
-
-    /// The reads only an agent waits for.
-    pub(crate) fn unattended_paths(&self) -> Vec<PathBuf> {
-        self.jobs.iter().filter(|j| j.unattended).map(|j| j.path.clone()).collect()
     }
 
     /// Drop the alert and what it listed.
@@ -165,17 +179,18 @@ impl Opening {
         self.cancelled = Some((message, Instant::now()));
     }
 
-    /// The finished reads, as (path, result). A reader that died without answering is an error.
-    pub fn poll(&mut self) -> Vec<(PathBuf, Outcome)> {
+    /// The finished reads. A reader that died without answering is an error.
+    pub(crate) fn poll(&mut self) -> Vec<Finished> {
         let mut done = Vec::new();
+        let finished = |j: &Job, outcome| Finished { path: j.path.clone(), outcome, unattended: j.unattended, roots: j.roots.clone() };
         self.jobs.retain(|j| match j.rx.try_recv() {
             Ok(r) => {
-                done.push((j.path.clone(), r));
+                done.push(finished(j, r));
                 false
             }
             Err(TryRecvError::Empty) => true,
             Err(TryRecvError::Disconnected) => {
-                done.push((j.path.clone(), Err(format!("open: {}: the file could not be read", j.path.display()))));
+                done.push(finished(j, Err(format!("open: {}: the file could not be read", j.path.display()))));
                 false
             }
         });
@@ -341,6 +356,7 @@ mod tests {
 
     use cadcraft_engine::Session;
     use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
+    use cadcraft_engine::file_access::{AutomationRoots, confine, current};
     use egui::vec2;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -512,6 +528,52 @@ mod tests {
         assert!(app.shows_modal(), "the person chose that file");
     }
 
+    /// The same with the agent held to its folders: the user's read is one of its own then, and the
+    /// agent's doesn't keep its failure quiet.
+    #[test]
+    fn a_failed_open_of_the_users_is_reported_beside_an_agents_held_one() {
+        let dir = temp("held-alert");
+        let roots = AutomationRoots::new(Some(&dir), None).unwrap();
+        let missing = dir.join("missing.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.opening.unattended = true;
+        confine(roots.as_ref(), || app.open_path(&missing));
+        app.opening.unattended = false;
+        app.open_path(&missing);
+        assert_eq!(app.opening.paths().len(), 2, "one read each");
+        // Both are ready for the first look.
+        std::thread::sleep(Duration::from_millis(50));
+        let t = Instant::now();
+        while app.opening.busy() && t.elapsed() < Duration::from_secs(10) {
+            app.finish_opening();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.shows_modal(), "the user is told");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reader runs on a thread of its own with the agent folders its open was asked under, and
+    /// the finished read still carries them; an open asked without any has none.
+    #[test]
+    fn the_reader_is_held_to_the_folders_of_its_open() {
+        let dir = temp("held-reader");
+        let roots = AutomationRoots::new(Some(&dir), None).unwrap();
+        let report: super::Reader = |_, _| Err(if current().is_some() { "held".into() } else { "free".into() });
+        for (roots, want) in [(roots, "held"), (None, "free")] {
+            let mut o = super::Opening::default();
+            confine(roots.as_ref(), || o.start_with(&dir.join("a.dxf"), report));
+            let t = Instant::now();
+            let mut done = Vec::new();
+            while done.is_empty() && t.elapsed() < Duration::from_secs(10) {
+                done = o.poll();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(done[0].outcome.as_ref().err().map(String::as_str), Some(want));
+            assert_eq!(done[0].roots.is_some(), roots.is_some());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A deep path with no spaces wraps inside the alert instead of widening it off the screen.
     #[test]
     fn a_long_path_wraps_inside_the_alert() {
@@ -636,7 +698,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(done.len(), 1);
-        assert!(done[0].1.as_ref().err().is_some_and(|e| e.contains("second read")), "{:?}", done[0].1.as_ref().err());
+        assert!(done[0].outcome.as_ref().err().is_some_and(|e| e.contains("second read")), "{:?}", done[0].outcome.as_ref().err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -655,8 +717,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(done.len(), 1);
-        assert_eq!(done[0].0, a);
-        assert!(done[0].1.as_ref().err().is_some_and(|e| e.contains("stand-in read")));
+        assert_eq!(done[0].path, a);
+        assert!(done[0].outcome.as_ref().err().is_some_and(|e| e.contains("stand-in read")));
         assert_eq!(seen(&a), Some(false));
         assert!(!o.busy());
         let _ = std::fs::remove_dir_all(&dir);
