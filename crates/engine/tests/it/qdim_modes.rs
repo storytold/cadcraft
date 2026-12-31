@@ -217,3 +217,39 @@ fn qdim_ordinate_keeps_the_world_datum_in_a_turned_ucs() {
         assert!(placed.iter().all(|dm| dm.defpt.xy().dist(Vec2::ZERO) < 1e-9), "placed at {deg} degrees: {placed:?}");
     }
 }
+
+/// Issue #5584: of two corners above each other the extension line starts at the one nearer the
+/// dimension line, whichever comes first in the object.
+#[test]
+fn extension_lines_start_at_the_points_nearest_the_dimension_line() {
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [30, 100] })).unwrap();
+    let hs = [s.doc().unwrap().model.iter().next().unwrap().handle.hex()];
+    for mode in ["continuous", "staggered", "baseline"] {
+        for (at, from, to) in [
+            ([15.0, 120.0], Vec2::new(0.0, 100.0), Vec2::new(30.0, 100.0)),
+            ([15.0, -20.0], Vec2::new(0.0, 0.0), Vec2::new(30.0, 0.0)),
+            ([50.0, 50.0], Vec2::new(30.0, 0.0), Vec2::new(30.0, 100.0)),
+            ([-20.0, 50.0], Vec2::new(0.0, 0.0), Vec2::new(0.0, 100.0)),
+        ] {
+            let r = s.execute("qdim", &json!({ "handles": hs, "at": at, "mode": mode })).unwrap();
+            let got: Vec<_> = dims(&s, &r).iter().map(|d| (d.p13.xy(), d.p14.xy())).collect();
+            assert_eq!(got, [(from, to)], "{mode} at {at:?}");
+        }
+    }
+    let r = s.execute("qdim", &json!({ "handles": hs, "at": [15, 120], "mode": "ordinate" })).unwrap();
+    let got: Vec<_> = dims(&s, &r).iter().map(|d| d.p13.xy()).collect();
+    assert_eq!(got, [Vec2::new(0.0, 100.0), Vec2::new(30.0, 100.0)], "leaders of ordinate dimensions");
+}
+
+/// A datum point picked at a corner away from the dimension line still names that corner's column.
+#[test]
+fn a_baseline_datum_far_from_the_dimension_line_keeps_its_column() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [0, 100]] })).unwrap();
+    s.execute("line", &json!({ "points": [[30, 20], [60, 20]] })).unwrap();
+    let hs: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    let r = s.execute("qdim", &json!({ "handles": hs, "at": [15, 120], "mode": "baseline", "datum": [0, 0] })).unwrap();
+    let got: Vec<_> = dims(&s, &r).iter().map(|d| (d.p13.xy(), d.p14.x)).collect();
+    assert_eq!(got, [(Vec2::new(0.0, 100.0), 30.0), (Vec2::new(0.0, 100.0), 60.0)]);
+}
