@@ -432,7 +432,18 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
             }
         }
     });
-    handle_scroll_zoom(app, ui, nav, inside);
+    // The wheel over an options menu that scrolls moves the menu, not the view; over a short one,
+    // or the selection cycling list, it zooms as before. This is the one decision: the menu takes
+    // the points handed to it here when it is drawn later this frame, and nothing else.
+    let on_scrolling_menu = p.hover_pos.is_some_and(|at| app.cmd.on_scrolling_options_menu(at));
+    app.cmd.menu_wheel = if on_scrolling_menu {
+        let opts = ui.ctx().options(|o| o.input_options);
+        let page = app.cmd.options_menu_rect().map_or(nav.rect.height(), |m| m.height());
+        ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, page))
+    } else {
+        0.0
+    };
+    handle_scroll_zoom(app, ui, nav, inside && !on_scrolling_menu);
     handle_button_navigation(app, nav, inside);
     // Shift+left over the drawing area is a zoom modifier, with or without a command running: a
     // drag sets a region (Zoom Window) and a double-click goes back (Zoom Previous). A plain
@@ -1206,10 +1217,11 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 if !inside || !rect.contains(pos) || middle_down || layout_mode {
                     continue;
                 }
-                // A press on the Dynamic Input options menu is the menu's (picked on release);
-                // elsewhere it closes the menu and counts as usual.
+                // A press on the Dynamic Input options menu is the menu's (a row is picked on
+                // release; the scroll bar and border do nothing); elsewhere it closes the menu and
+                // counts as usual.
                 if app.cmd.options.is_some() {
-                    if app.cmd.option_at(pos).is_some() {
+                    if app.cmd.on_options_menu(pos) {
                         continue;
                     }
                     app.cmd.options = None;
@@ -1478,7 +1490,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // Layout mode takes the pointer: the drawing's own objects are not picked meanwhile.
     let layout_mode = crate::layout_mode::interact(app, ui, &xf, inside);
 
-    // A click on the Dynamic Input options menu picks the keyword; elsewhere it closes the menu.
+    // A click on a row of the Dynamic Input options menu picks its keyword; one on the rest of the
+    // menu (the scroll bar, the border) does nothing; elsewhere it closes the menu.
     let mut picked = false;
     if pressed_primary && app.cmd.options.is_some() {
         match hover_pos.and_then(|h| app.cmd.option_at(h)) {
@@ -1486,6 +1499,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 crate::cmdline::pick_option(app, k);
                 picked = true;
             }
+            None if hover_pos.is_some_and(|h| app.cmd.on_options_menu(h)) => picked = true,
             None => app.cmd.options = None,
         }
     }
