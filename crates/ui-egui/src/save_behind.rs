@@ -148,6 +148,11 @@ impl CadApp {
         if f.result.is_err() && self.session.docs.iter().any(|d| d.uid == f.uid && d.path.as_deref() != Some(f.path.as_str())) {
             self.after_save.saves.retain(|a| a.uid != f.uid);
         }
+        // The file has all there is to save: what was edited since is undone. A drawing without
+        // changes that this file is not of is still saved, as its own file may be gone.
+        if f.result.is_ok() && self.session.docs.iter().any(|d| d.uid == f.uid && d.path.as_deref() == Some(f.path.as_str()) && !d.is_dirty()) {
+            self.after_save.saves.retain(|a| a.uid != f.uid);
+        }
     }
 
     /// Take in a save that has finished, and go on with what waited for it. Every frame.
@@ -194,10 +199,6 @@ impl CadApp {
         let uid = self.session.state().ok()?.uid;
         let at = self.after_save.saves.iter().position(|a| a.uid == uid)?;
         let Again { roots, .. } = self.after_save.saves.remove(at);
-        // Undone, or saved by another route, meanwhile.
-        if !self.session.state().is_ok_and(|st| st.is_dirty()) {
-            return None;
-        }
         Some(file_access::confine(roots.as_ref(), || {
             if self.session.state().is_ok_and(|st| st.path.is_some()) { self.save_checked() } else { self.run("qsave", Value::Null) }
         }))
