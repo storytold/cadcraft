@@ -23,8 +23,8 @@
   Windows, Linux and FreeBSD, and in the browser via WebAssembly.<br>
 
 
-- **الخطوط:** خطوط عربية وإنجليزية مدمجة في البرنامج، مع إمكانية إضافة خطوط إضافية بامتدادات `.ttf` / `.otf` / `.ttc` / `.otc` / `.shx` في مجلد `fonts`.
-- **Fonts:** Built-in Arabic and English fonts, with the ability to add extra `.ttf` / `.otf` / `.ttc` / `.otc` / `.shx` fonts in the `fonts` folder.
+- **الخطوط:** خطوط عربية وإنجليزية مدمجة في البرنامج، مع إمكانية إضافة خطوط إضافية بامتدادات `.ttf` / `.otf` / `.ttc` / `.otc` بتثبيتها في مجلد خطوط النظام (في ويندوز: `C:\Windows\Fonts`) أو في مجلد يُضاف من **Options ▸ Fonts**، ثم إعادة تشغيل CADCraft؛ إذ تُفحص الخطوط مرة واحدة عند بدء التشغيل، ولا تُقرأ خطوط `.shx` بعد.
+- **Fonts:** Built-in Arabic and English fonts, with the ability to add extra `.ttf` / `.otf` / `.ttc` / `.otc` fonts installed in the system font folder (on Windows: `C:\Windows\Fonts`) or in a folder added under **Options ▸ Fonts**. Restart CADCraft after adding fonts; they are scanned once at startup, and `.shx` fonts are not read yet.
 
 
 ### إصلاحات هذه النسخة / Fixes in this version
@@ -59,7 +59,7 @@ A modified version aimed at ease of use: lightweight, and helpful for opening ol
 
 > نسخة تجريبية معدلة من CADCraft مفتوح المصدر، تضيف أدوات للكهرباء والإحداثيات.
 >
-> An experimental modified version of the open-source CADCraft, adding electrical and coordinate tools.
+> **Download CADCraft Pixel Fix18 (experimental, Windows):** [release page](https://github.com/alraaid-pixel/cadcraft/releases/tag/v0.22.3-elec4-fix6) · [Portable ZIP](https://github.com/alraaid-pixel/cadcraft/releases/download/v0.22.3-elec4-fix6/CADCraft-Pixel-Portable-Public.zip) · [Setup ZIP](https://github.com/alraaid-pixel/cadcraft/releases/download/v0.22.3-elec4-fix6/CADCraft-Pixel-Setup.zip). The electrical LISP tools are included in these packages; there is no separate LISP download in this repository.  **تحميل CADCraft Pixel Fix18 (تجريبي، ويندوز):** من [صفحة الإصدار](https://github.com/alraaid-pixel/cadcraft/releases/tag/v0.22.3-elec4-fix6)، وتشمل الحزم أدوات الليسب الكهربائية، ولا يوجد تحميل منفصل لليسبات في هذا المستودع.  An experimental modified version of the open-source CADCraft, adding electrical and coordinate tools.
 
 ### إمكانيات المشروع
 
@@ -82,14 +82,14 @@ A modified version aimed at ease of use: lightweight, and helpful for opening ol
 
 ### كيفية إضافة خطوط / How to add fonts
 
-1. أنشئ أو افتح مجلدًا باسم `fonts` بجوار ملف البرنامج التنفيذي.
-2. انسخ إليه ملفات الخطوط بامتدادات `.ttf` أو `.otf` أو `.ttc` أو `.otc` أو `.shx`.
-3. أعد تشغيل البرنامج ليقرأ الخطوط الجديدة.
+1. ثبّت الخط في مجلد خطوط النظام (في ويندوز: `C:\Windows\Fonts`)، أو ضعه في أي مجلد وأضف ذلك المجلد من **Options ▸ Fonts**. لا تستخدم مجلد `fonts` بجوار الملف التنفيذي؛ فالبرنامج لا يبحث فيه.
+2. استخدم ملفات خطوط بامتدادات `.ttf` أو `.otf` أو `.ttc`؛ ولا تُقرأ خطوط `.shx` بعد.
+3. أعد تشغيل CADCraft ليفحص الخطوط الجديدة (تُفحص الخطوط مرة واحدة عند بدء التشغيل).
 4. اختر الخط من **Text Style**.
 
-1. Create or open a folder named `fonts` next to the program executable file.
-2. Copy font files with `.ttf`, `.otf`, `.ttc`, `.otc` or `.shx` extensions into it.
-3. Restart the program so it reads the new fonts.
+1. Install the font in the system font folder (on Windows: `C:\Windows\Fonts`), or put it in any folder and add that folder under **Options ▸ Fonts**. Do not use a `fonts` folder next to the executable — CADCraft does not search there.
+2. Use `.ttf`, `.otf` or `.ttc` font files; `.shx` fonts are not read yet.
+3. Restart CADCraft so it scans the new fonts (fonts are scanned once at startup).
 4. Choose the font from **Text Style**.
 - Arabic and English font support.
 - **Side by Side** view for comparing drawings.
