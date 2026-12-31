@@ -936,3 +936,44 @@ fn escape_in_live_array_number_field_restores_previous_count() {
     h.run_steps(3);
     assert_eq!(h.state().session.array_live().unwrap().rows, before_rows, "Escape restores previous live array rows");
 }
+
+#[test]
+fn escape_in_refused_polar_fill_angle_restores_value_and_clears_error() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let (mut app, _) = ready(ArrayLiveKind::Polar);
+    app.session.input(cadcraft_engine::Input::Point(Vec2::new(3.0, 4.0))).unwrap();
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+
+    assert_eq!(h.state().session.array_live().unwrap().fill, 360.0);
+    h.get_by_role_and_label(Role::SpinButton, "Fill angle").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("0".into()));
+    h.run_steps(3);
+
+    let err = h.state().array_dlg.as_ref().and_then(|s| s.error.clone()).expect("refused fill angle sets an error");
+    assert_eq!(err, "Requires a fill angle between -360 and 360 degrees (not 0).");
+    assert!(h.query_by_label(&err).is_some(), "the refusal message is displayed");
+    assert_eq!(h.state().session.array_live().unwrap().fill, 360.0);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    let fill = h.get_by_role_and_label(Role::SpinButton, "Fill angle");
+    assert!(fill.is_focused(), "focus stays in Fill angle after Escape");
+    assert_eq!(fill.accesskit_node().numeric_value(), Some(360.0), "Escape restores 360 in Fill angle");
+    assert_eq!(h.state().session.array_live().unwrap().fill, 360.0);
+    assert_eq!(h.state().array_dlg.as_ref().and_then(|s| s.error.as_deref()), None, "Escape clears the refusal error");
+    assert!(h.query_by_label(&err).is_none(), "the refusal message is no longer displayed");
+}

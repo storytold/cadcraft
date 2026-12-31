@@ -666,10 +666,20 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
         }
         _ => {
             let text = if l.description.is_empty() { "—" } else { &l.description };
+            let hint = crate::tl!("Double-click to edit the description");
+            let tip = if l.description.is_empty() { hint.to_owned() } else { format!("{}\n{hint}", l.description) };
             let (rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 20.0), Sense::hover());
-            let r = craft::ui::buttons::ToggleButton::new(text.to_owned(), Bind::given(false))
-                .tooltip(crate::tl!("Double-click to edit the description"))
+            let r = Button::new(crate::tl!("Description"))
+                .id_salt(("lpm_desc_cell", &name))
+                .variant(craft::theme::Variant::GHOST)
+                .align(craft::ui::primitives::HAlign::Start)
+                .ink(if l.description.is_empty() { craft::ui::style::TextInk::Dimmed } else { craft::ui::style::TextInk::Normal })
+                .painted(text.to_owned())
+                .tooltip(tip)
                 .show_at(ui, rect);
+            ui.ctx().accesskit_node_builder(r.response.id, |node| {
+                node.set_value(l.description.clone());
+            });
             if r.clicks >= 2 || r.response.double_clicked() {
                 st.describing = Some((name.clone(), l.description.clone(), true));
             }
@@ -868,5 +878,80 @@ mod tests {
         }
         let (first, last) = (heights[5], heights[29]);
         assert!(first > 0.0 && first < 700.0 && (last - first).abs() < 0.5, "window height drifted: {heights:?}");
+    }
+
+    #[test]
+    fn description_cell_is_named_button_without_toggle_and_shows_full_text_in_tooltip() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let long_desc = "Exterior load-bearing masonry walls with continuous thermal insulation and vapour barrier";
+        let mut session = cadcraft_engine::Session::new();
+        session.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+        session.execute("layer.set", &json!({ "name": "Walls", "description": long_desc })).unwrap();
+        let app = CadApp::new(session, crate::Services::default());
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(1600.0, 900.0))
+            .with_step_dt(0.1)
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    let mut open = true;
+                    dialog(app, ui.ctx(), &mut open);
+                },
+                app,
+            );
+        h.run_steps(4);
+
+        let layer_count = h.state().session.doc().unwrap().layers.len();
+        let cells: Vec<_> = h.get_all_by_role_and_label(Role::Button, "Description").collect();
+        assert_eq!(cells.len(), layer_count, "each layer row exposes a Description button");
+        assert!(h.query_by_role_and_label(Role::Button, "—").is_none(), "empty description is not named by its placeholder dash");
+
+        let mut saw_empty = false;
+        let mut saw_long = false;
+        let mut empty_center = None;
+        let mut long_center = None;
+        for cell in cells {
+            let node = cell.accesskit_node();
+            assert_eq!(node.role(), Role::Button);
+            assert_eq!(node.label().as_deref(), Some("Description"));
+            assert_eq!(node.toggled(), None, "description cell must not announce a toggle state");
+            match node.value().as_deref() {
+                Some("") => {
+                    saw_empty = true;
+                    empty_center = Some(cell.rect().center());
+                }
+                Some(v) if v == long_desc => {
+                    saw_long = true;
+                    long_center = Some(cell.rect().center());
+                }
+                other => panic!("unexpected description value: {other:?}"),
+            }
+        }
+        assert!(saw_empty, "blank description reports an empty accessible value");
+        assert!(saw_long, "populated description reports its full text as accessible value");
+
+        let hint = "Double-click to edit the description";
+        h.event(egui::Event::PointerMoved(long_center.unwrap()));
+        h.run_steps(10);
+        let tip_label = h
+            .query_all_by_role(Role::Tooltip)
+            .find_map(|n| {
+                let label = n.accesskit_node().label()?.to_string();
+                label.contains(long_desc).then_some(label)
+            })
+            .expect("hovering a long description shows a tooltip with the full description");
+        assert!(tip_label.contains(hint), "tooltip includes the edit hint: {tip_label:?}");
+        assert!(tip_label.find(long_desc) < tip_label.find(hint), "full description precedes the edit hint: {tip_label:?}");
+
+        h.event(egui::Event::PointerMoved(empty_center.unwrap()));
+        h.run_steps(10);
+        assert!(h.query_by_role_and_label(Role::Tooltip, hint).is_some(), "hovering an empty description shows only the edit hint");
     }
 }

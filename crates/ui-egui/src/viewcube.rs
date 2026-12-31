@@ -136,8 +136,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     // The UCS pill (painted by the canvas, wide enough for a cut-short UCS name) opens the
     // coordinate-system menu.
     let pill = ui.interact(l.pill, ui.scope_id().with("viewcube_wcs"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
-    let pill = pill.on_hover_text("Coordinate system");
-    ucs_menu(app, ui, Menu::new("Coordinate system").id_salt("ucs_pill").opened_by(&pill, Trigger::Click));
+    let pill = pill.on_hover_text(crate::tl!("Coordinate system"));
+    ucs_menu(app, ui, Menu::new(crate::tl!("Coordinate system")).id_salt("ucs_pill").opened_by(&pill, Trigger::Click));
 }
 
 /// A small house, drawn in code.
@@ -347,7 +347,7 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
         let closed = ucs_menu(
             app,
             ui,
-            Menu::new("Coordinate system").id(menu_id).opened_by(&resp, Trigger::Manual).anchor(anchor).open(Bind::bound(&mut shown)),
+            Menu::new(crate::tl!("Coordinate system")).id(menu_id).opened_by(&resp, Trigger::Manual).anchor(anchor).open(Bind::bound(&mut shown)),
         );
         if closed.is_some() {
             shown = false;
@@ -734,5 +734,55 @@ mod tests {
 
         tap(&mut h, egui::Key::F10, egui::Modifiers::SHIFT);
         assert!(ucs_menu_open(&h), "Shift+F10 on focused UCS icon opens its menu");
+    }
+
+    #[test]
+    fn coordinate_system_menus_expose_translated_menu_name() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = CadApp::new(Session::empty(), crate::Services::default());
+        app.ui.in_window_menu = true;
+        app.ui.interface_language = crate::i18n::Preference::German;
+        app.start("ui.sample");
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(5);
+
+        let expected = crate::i18n::tr("de", "Coordinate system");
+        let c = canvas(h.state());
+        let l = Layout::new(c);
+        let m = egui::Modifiers::NONE;
+
+        // WCS pill under the ViewCube opens the coordinate system menu.
+        let pill = l.pill.center();
+        h.event(egui::Event::PointerMoved(pill));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: pill, button: egui::PointerButton::Primary, pressed, modifiers: m });
+            h.run_steps(2);
+        }
+        assert!(h.query_by_role_and_label(Role::Menu, expected).is_some(), "WCS pill menu is named {expected:?}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::Menu, expected).is_none());
+
+        // UCS icon also opens the coordinate system menu with the same translated name.
+        let xf = h.state().canvas.xf.expect("laid out");
+        let place = IconPlace::of(h.state(), c, xf.twist, |p| xf.to_screen(p));
+        let arm = place.origin + place.x * 40.0;
+        h.event(egui::Event::PointerMoved(arm));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Primary, pressed, modifiers: m });
+            h.run_steps(2);
+        }
+        assert!(h.query_by_role_and_label(Role::Menu, expected).is_some(), "UCS icon menu is named {expected:?}");
     }
 }

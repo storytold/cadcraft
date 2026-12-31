@@ -157,6 +157,8 @@ fn count_field(ui: &mut egui::Ui, name: &'static str, v: &mut u32, label: egui::
 
 /// Array geometry updates while the user types. Craft's changed flag covers a
 /// commit, while a valid partial edit can already carry the next preview value.
+/// Also reports when focus left the text part or Escape abandoned the edit so
+/// a refused-value error clears without requiring another edit.
 fn live_number(edit: craft::ui::contract::EditResponse<f64>, value: &mut f64, label: egui::Id) -> (bool, bool) {
     let next = edit.events.landed().copied();
     let mut response = edit.response;
@@ -166,7 +168,7 @@ fn live_number(edit: craft::ui::contract::EditResponse<f64>, value: &mut f64, la
         *value = next;
         response.mark_changed();
     }
-    (response.labelled_by(label).changed(), edit.text_lost_focus)
+    (response.labelled_by(label).changed(), edit.text_lost_focus || edit.escaped)
 }
 
 /// The fields both kinds have; the counts come back through the caller's locals.
@@ -450,12 +452,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
     // Only the running command draws; a refused value is reported and the old one stays.
     apply_live(app, &edited, changed);
-    // A field change must repaint now so the canvas picks up the new revision on the next frame.
-    if changed {
-        ctx.request_repaint();
-    }
+    let had_error = app.array_dlg.as_ref().is_some_and(|s| s.error.is_some());
     if let Some(s) = app.array_dlg.as_mut() {
         s.end_frame(lost_focus);
+    }
+    // A field change (or clearing a displayed error) must repaint now so the canvas and dialog update.
+    if changed || (had_error && app.array_dlg.as_ref().is_none_or(|s| s.error.is_none())) {
+        ctx.request_repaint();
     }
     match action {
         Action::Ok => {

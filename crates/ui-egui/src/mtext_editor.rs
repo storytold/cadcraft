@@ -1199,28 +1199,35 @@ mod tests {
     #[test]
     fn font_button_keeps_its_width_and_alt_down_opens_search() {
         let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(600.0, 450.0)).build_ui_state(
-            |ui, family: &mut String| {
-                ui.horizontal(|ui| font_list(ui, Some(family.as_str()), "Arial"));
+            |ui, (family, height): &mut (String, f64)| {
+                ui.horizontal(|ui| {
+                    font_list(ui, Some(family.as_str()), "Arial");
+                    height_field(ui, height, 2.5);
+                });
             },
-            String::from("Arial"),
+            (String::from("Arial"), 2.5_f64),
         );
         h.run_steps(3);
         let width = h.get_by_role_and_label(Role::ComboBox, "Font").rect().width();
-        *h.state_mut() = "A family name much longer than the available space".into();
+        h.state_mut().0 = "A family name much longer than the available space".into();
         h.run_steps(2);
         let opener = h.get_by_role_and_label(Role::ComboBox, "Font");
         assert_eq!(opener.rect().width(), width);
         assert_eq!(width, 120.0);
         opener.focus();
         h.run_steps(2);
+        // Installed system fonts may include scripts absent from the bundled fallback faces.
+        h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
         h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
         h.run_steps(5);
-        assert!(h.get_by_label("Search fonts").rect().is_positive());
-        let search_focus = h.ctx.memory(|m| m.focused());
-        assert!(search_focus.is_some());
+        let search = h.get_by_role_and_label(Role::TextInput, "Search fonts");
+        assert!(search.rect().is_positive());
+        assert!(search.is_focused(), "Search fonts has focus before Tab");
         h.key_press(egui::Key::Tab);
         h.run_steps(4);
-        assert_ne!(h.ctx.memory(|m| m.focused()), search_focus);
+        assert!(h.query_by_label("Search fonts").is_none(), "Tab closes the font list");
+        assert!(craft::ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "Tab closes the font popup");
+        assert!(h.get_by_role_and_label(Role::SpinButton, "Text height").is_focused(), "Tab moves focus to Text height");
     }
 
     /// The height DragValue has no visible caption, so its AccessKit label must be set explicitly.

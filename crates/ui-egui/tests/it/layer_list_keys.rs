@@ -128,7 +128,7 @@ fn escape_closes_layer_name_and_description_inline_editors_with_nothing_typed() 
     h.run_steps(3);
     assert!(h.query_by_role_and_label(Role::TextInput, "Name").is_none(), "Escape closes untouched layer rename box");
     // 2. Double-clicking the description cell opens the inline Description editor with nothing typed.
-    let desc = h.get_all_by_role_and_label(Role::Button, "—").next().unwrap().rect().center();
+    let desc = h.get_all_by_role_and_label(Role::Button, "Description").next().unwrap().rect().center();
     h.event(egui::Event::PointerMoved(desc));
     h.run_steps(2);
     for _ in 0..2 {
