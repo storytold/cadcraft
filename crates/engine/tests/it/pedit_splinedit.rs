@@ -899,3 +899,117 @@ fn pedit_undo_after_join_is_refused_whole() {
     refused(&mut s, "cannot come back");
     assert_eq!(shapes(&s), before, "the polyline keeps the part that was the line");
 }
+
+#[test]
+fn pedit_decurve_keeps_segments_joined_in_the_same_session() {
+    // Join then Decurve (#5359): the joined segment stays instead of disappearing.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [10, 0]]), false);
+    s.execute("line", &json!({ "points": [[10, 0], [10, 10]] })).unwrap();
+    for t in ["PEDIT 0,0", "J", "10,5", "", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    let ps = polys(&s);
+    assert_eq!(ps.len(), 1);
+    assert_eq!(pts(&ps[0]), vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+    assert!(ps[0].vertices.iter().all(|v| v.bulge == 0.0));
+
+    // Join, Fit, then Decurve: Decurve restores the post-Join frame (all three vertices).
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [10, 0]]), false);
+    s.execute("line", &json!({ "points": [[10, 0], [10, 10]] })).unwrap();
+    for t in ["PEDIT 0,0", "J", "10,5", "", "F"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(polys(&s)[0].vertices.len() > 3, "Fit adds curve vertices");
+    for t in ["D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(pts(&polys(&s)[0]), vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)]);
+
+    // Fit, Join, then Decurve: the joined segment stays and curves are straightened.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [5, 3], [10, 0]]), false);
+    s.execute("line", &json!({ "points": [[10, 0], [10, 10]] })).unwrap();
+    for t in ["PEDIT 0,0", "F", "J", "10,5", "", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    let pl = &polys(&s)[0];
+    assert!(pl.vertices.iter().any(|v| v.p.near(Vec2::new(10.0, 10.0), 1e-9)), "joined segment kept: {:?}", pts(pl));
+    assert!(pl.vertices.iter().all(|v| v.bulge == 0.0));
+
+    // Fit, Join, Undo (reverses Join), then Decurve: restores the pre-Fit vertices again.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [5, 3], [10, 0]]), false);
+    s.execute("line", &json!({ "points": [[10, 0], [10, 10]] })).unwrap();
+    for t in ["PEDIT 0,0", "F", "J", "10,5", "", "U", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(pts(&polys(&s)[0]), vec![(0.0, 0.0), (5.0, 3.0), (10.0, 0.0)]);
+    assert_eq!(s.doc().unwrap().model.len(), 2, "the undone line returned");
+
+    // Fit, Join that joins nothing, then Decurve: restores the pre-Fit vertices.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [5, 3], [10, 0]]), false);
+    s.execute("line", &json!({ "points": [[50, 50], [60, 50]] })).unwrap();
+    for t in ["PEDIT 0,0", "F", "J", "55,50", "", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(pts(&polys(&s)[0]), vec![(0.0, 0.0), (5.0, 3.0), (10.0, 0.0)]);
+}
+
+#[test]
+fn pedit_decurve_keeps_vertex_edits_and_reverse_in_the_same_session() {
+    // Edit vertex Move then Decurve keeps the moved vertex.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [10, 0], [10, 10]]), false);
+    for t in ["PEDIT 5,0", "E", "N", "M", "10,-5", "X", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(pts(&polys(&s)[0]), vec![(0.0, 0.0), (10.0, -5.0), (10.0, 10.0)]);
+
+    // Edit vertex Insert then Decurve keeps the inserted vertex.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [10, 0]]), false);
+    for t in ["PEDIT 5,0", "E", "I", "5,4", "X", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(pts(&polys(&s)[0]), vec![(0.0, 0.0), (5.0, 4.0), (10.0, 0.0)]);
+
+    // Edit vertex Straighten then Decurve keeps the removed vertices gone.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [5, 3], [10, 0], [15, 3]]), false);
+    for t in ["PEDIT 2.5,1.5", "E", "S", "N", "N", "G", "X", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(pts(&polys(&s)[0]), vec![(0.0, 0.0), (10.0, 0.0), (15.0, 3.0)]);
+
+    // Edit vertex Break then Decurve does not restore the broken-off vertices over the split piece.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [10, 0], [10, 10], [0, 10]]), false);
+    for t in ["PEDIT 5,0", "E", "N", "B", "N", "G", "X", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    let mut ps = polys(&s);
+    ps.sort_by(|a, b| a.vertices[0].p.y.total_cmp(&b.vertices[0].p.y));
+    assert_eq!(ps.len(), 2);
+    assert_eq!(pts(&ps[0]), vec![(0.0, 0.0), (10.0, 0.0)]);
+    assert_eq!(pts(&ps[1]), vec![(10.0, 10.0), (0.0, 10.0)]);
+
+    // Edit vertex Width then Decurve keeps the segment's width.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [10, 0], [10, 10]]), false);
+    for t in ["PEDIT 5,0", "E", "W", "1.5", "2.5", "X", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    let v0 = polys(&s)[0].vertices[0];
+    assert_eq!((v0.start_width, v0.end_width), (1.5, 2.5));
+
+    // Fit, Reverse, then Decurve restores the original vertices in the reversed order.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [5, 3], [10, 0]]), false);
+    for t in ["PEDIT 0,0", "F", "R", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(pts(&polys(&s)[0]), vec![(10.0, 0.0), (5.0, 3.0), (0.0, 0.0)]);
+}

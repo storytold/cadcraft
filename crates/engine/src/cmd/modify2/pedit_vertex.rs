@@ -99,6 +99,7 @@ impl PeditM {
                 match break_poly(s, h, &pl, self.vertex, self.mark2) {
                     // Undoing the break erases the piece split off again.
                     Ok(hs) => {
+                        self.original = None;
                         let d = s.doc()?;
                         let made = hs.iter().skip(1).filter_map(|h| d.entity(*h).cloned()).collect();
                         self.split_off.push((self.history.len(), made));
@@ -115,6 +116,7 @@ impl PeditM {
             }
             "go" | "g" => {
                 self.apply(s, "vertex", json!({ "action": "straighten", "index": self.vertex, "index2": self.mark2 }))?;
+                self.original = None;
                 let len = self.poly(s).map(|p| p.vertices.len()).unwrap_or(1);
                 self.vertex = self.vertex.min(self.mark2).min(len.saturating_sub(1));
                 self.phase = PPhase::Vertex;
