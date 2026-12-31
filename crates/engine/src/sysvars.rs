@@ -647,8 +647,15 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 // A real style field (DIMJOGANG, DIMSCALE...) is a real variable, even set to a
                 // whole number first, so a later fraction still fits. It takes the value the style
                 // took.
-                if let Some(f) = serde_json::to_value(&st).ok().and_then(|j| j.get(*field).filter(|f| f.is_f64()).and_then(|f| f.as_f64())) {
-                    return set_header_if_changed(s, &n, HVal::Real(f));
+                // A name or other text stays text, even when it reads as a number (a text style
+                // `025`).
+                let value = match serde_json::to_value(&st).ok().and_then(|j| j.get(*field).cloned()) {
+                    Some(Value::Number(f)) if f.is_f64() => f.as_f64().map(HVal::Real),
+                    Some(Value::String(t)) => Some(HVal::Str(t)),
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    return set_header_if_changed(s, &n, value);
                 }
             }
             let val = match v {
@@ -665,8 +672,10 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 Value::Array(_) | Value::Object(_) => HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)),
                 _ => return Err(bad()),
             };
-            // Normalize the input to the existing header type before checking for a change.
-            let value = match d.header.get(&n) {
+            // Normalize the input to the existing header type before checking for a change. A new
+            // drawing has no CMLSTYLE yet; it is a name.
+            let no_name = HVal::Str(String::new());
+            let value = match d.header.get(&n).or((n == "CMLSTYLE").then_some(&no_name)) {
                 Some(HVal::Real(_)) => HVal::Real(val.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?),
                 Some(HVal::Int(_)) => HVal::Int(match val {
                     HVal::Int(i) => i,
