@@ -459,12 +459,9 @@ fn a_list_for_a_window_takes_edits_in_and_off_it() {
     let new = build(&after, &Space::Model, &opts);
     let mut list = old.clone();
     assert_eq!(rebuild_changed(&mut list, &before, &after, &Space::Model, &opts, VIEW), Updated::Yes);
-    // What the build leaves out aside, both hold the same primitives with the same points.
-    let shown: std::collections::HashSet<Handle> = new.prims.iter().map(|p| p.handle).collect();
-    let drawn = |l: &DisplayList| {
-        let prims = l.prims.iter().filter(|p| shown.contains(&p.handle));
-        prims.map(|p| (p.handle, p.color, p.len, l.points(p).to_vec())).collect::<Vec<_>>()
-    };
+    // Both hold the same primitives with the same points, and nothing of what was erased or moved
+    // out of the window.
+    let drawn = |l: &DisplayList| l.prims.iter().map(|p| (p.handle, p.color, p.len, l.points(p).to_vec())).collect::<Vec<_>>();
     assert_ne!(drawn(&old), drawn(&new));
     assert_eq!(drawn(&list), drawn(&new));
 }
