@@ -76,3 +76,24 @@ pub struct Gradient {
     #[serde(default)]
     pub centered: bool,
 }
+
+impl Gradient {
+    /// Turn from [`Self::angle`] to the direction of the gradient's highlight side, matching the
+    /// renderer: `-90°` for `HEMISPHERICAL`/`INVHEMISPHERICAL`, `+135°` for off-centre
+    /// `SPHERICAL`/`INVSPHERICAL`, and `0` otherwise.
+    pub fn highlight_turn(&self) -> f64 {
+        let name = self.name.trim().to_ascii_uppercase();
+        match name.strip_prefix("INV").unwrap_or(&name) {
+            "HEMISPHERICAL" => -std::f64::consts::FRAC_PI_2,
+            "SPHERICAL" if !self.centered => 3.0 * std::f64::consts::FRAC_PI_4,
+            _ => 0.0,
+        }
+    }
+
+    /// Angle of this gradient after a reflection whose `rot` is twice the mirror line's angle
+    /// (`PI` reflects across the Y axis, `0` across the X axis), so the highlight side mirrors
+    /// with the boundary.
+    pub fn mirrored_angle(&self, rot: f64) -> f64 {
+        cadcraft_geom::norm_angle(rot - self.angle - 2.0 * self.highlight_turn())
+    }
+}

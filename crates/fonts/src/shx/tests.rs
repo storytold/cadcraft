@@ -479,6 +479,39 @@ fn unifont_text_and_specials() {
     assert!((crate::text_width(&f, "%%c", 6.0, 1.0) - 2.0).abs() < 1e-9);
 }
 
+/// A `\f` font that isn't installed leaves the text in its style's font, a found one switches it.
+#[test]
+fn a_missing_inline_mtext_font_keeps_the_styles_font() {
+    reg("cadcraft-test-inline.shx", UNI_FONT);
+    let style = TextFont::resolve("cadcraft-test-inline.shx");
+    let width = |contents: &str| {
+        let p = crate::MTextParams { font: style.clone(), ..crate::MTextParams::new(Vec2::ZERO, 6.0) };
+        crate::layout_mtext_with(contents, &p).bounds.width()
+    };
+    let (plain, stroke) = (width("AAAA"), width(&format!("\\f{};AAAA", crate::BUILTIN_FONT)));
+    assert!((plain - stroke).abs() > 0.1, "the two fonts differ in width");
+    assert!((width("{\\fNoSuchFontAnywhere|b0|i0|c161|p34;AAAA}") - plain).abs() < 1e-9);
+    // Not the font in effect before the switch, which is another inline one here.
+    assert!((width(&format!("\\f{};\\fNoSuchFontAnywhere;AAAA", crate::BUILTIN_FONT)) - plain).abs() < 1e-9);
+}
+
+/// `\F` can name an SHX font and its big font, which both draw the text that follows.
+#[test]
+fn an_inline_mtext_font_pair_switches_both_fonts() {
+    reg("cadcraft-test-pair.shx", UNI_FONT);
+    reg("cadcraft-test-pair-big.shx", BIG_FONT);
+    let strokes = |font: TextFont, contents: &str| {
+        let p = crate::MTextParams { font, ..crate::MTextParams::new(Vec2::ZERO, 6.0) };
+        crate::layout_mtext_with(contents, &p).strokes
+    };
+    let text = "AA\u{3042}";
+    let pair = TextFont::resolve_style("cadcraft-test-pair.shx", "cadcraft-test-pair-big.shx", false);
+    let inline = strokes(TextFont::Stroke, &format!("\\Fcadcraft-test-pair,cadcraft-test-pair-big;{text}"));
+    assert_ne!(inline, strokes(TextFont::Stroke, text));
+    // The strokes, not the width: a fallback font can draw \u{3042} as wide as the big font does.
+    assert_eq!(inline, strokes(pair, text));
+}
+
 #[test]
 fn big_font_draws_double_byte_characters() {
     reg("cadcraft-test-main.shx", TEXT_FONT);

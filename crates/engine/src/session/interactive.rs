@@ -70,6 +70,7 @@ impl Session {
         if self.running.is_some() {
             self.cancel();
         }
+        self.lisp_autoload_before("command")?;
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
         enabled(self).map_err(|m| EngineError::Disabled(id.into(), m))?;
@@ -84,10 +85,21 @@ impl Session {
         }
         self.echo(format!("Command: {}", id.to_ascii_uppercase()));
         let guarded = guard::Guarded::wrap(machine);
+        self.lisp_command = self.program_input;
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: id.to_string(), machine: guarded, before, started, selection_before, doc_uid: st.uid });
+        self.running = Some(Running {
+            id: id.to_string(),
+            machine: guarded,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing_id,
+            points_in: None,
+            mods_in: None,
+        });
         self.pending_window = None;
         self.point_mods.clear();
         self.feed(None)?;
@@ -310,9 +322,10 @@ impl Session {
             if !transparent && let Some(f) = self.lisp_command(&lower) {
                 return self.start_lisp_command(&lower, f);
             }
-            // A bare system variable name (ORTHOMODE, GRIDMODE…) acts as SETVAR on that variable.
+            // A bare system variable name (ORTHOMODE, GRIDMODE…) acts as SETVAR on that variable. It takes
+            // the `_` and `.` a command takes; a `-` asks for a command-line form, and a variable has none.
             let var = lower.to_ascii_uppercase();
-            if !name.starts_with(['_', '.', '-']) && sysvars::get(self, &var).is_some() {
+            if !name.trim_start_matches(['_', '.']).starts_with('-') && sysvars::get(self, &var).is_some() {
                 self.start_from(if transparent { "'setvar" } else { "setvar" }, origin)?;
                 return self.input(Input::Text(var));
             }
@@ -375,6 +388,9 @@ impl Session {
             if let Some(target) = history_target {
                 self.require_history_target(target, spec.id)?;
             }
+            // The drawing's startup LISP runs before the first command waits in it, not at an
+            // expression typed at that command's prompt.
+            self.lisp_autoload_before("command")?;
             self.commands_started = self.commands_started.wrapping_add(1);
             self.command_origin = origin;
         }
@@ -405,12 +421,24 @@ impl Session {
                 let before = st.doc.clone();
                 let started = before.clone();
                 let selection_before = st.selection.clone();
-                let doc_uid = st.uid;
+                let (doc_uid, drawing) = (st.uid, st.shown_drawing_id);
                 if nested {
                     self.suspended = self.running.take();
-                    self.suspended_input = self.take_pending_input();
+                    self.suspended_input = self.take_pending_input(spec.id);
+                } else {
+                    self.lisp_command = self.program_input;
                 }
-                self.running = Some(Running { id: spec.id.to_string(), machine, before, started, selection_before, doc_uid });
+                self.running = Some(Running {
+                    id: spec.id.to_string(),
+                    machine,
+                    before,
+                    started,
+                    selection_before,
+                    doc_uid,
+                    drawing,
+                    points_in: None,
+                    mods_in: None,
+                });
                 self.pending_window = None;
                 // Some commands complete immediately (e.g. ERASE with a pickfirst selection).
                 self.feed(None)?;
@@ -446,19 +474,24 @@ impl Session {
         self.lisp_settle_answer();
         let source = hit.viewport.filter(|_| self.point_mods.iter().all(|f| matches!(f, pointmod::Frame::Snap { mode } if *mode != 0)));
         let previous = std::mem::replace(&mut self.picked_viewport, source);
-        // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
-        // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
-        // picked through a layout viewport stays at z = 0.
-        self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { 0.0 };
+        self.point_z = self.hit_z(&hit);
         let result = self.input(hit.input());
-        self.point_z = 0.0;
+        self.point_z = None;
         self.picked_viewport = previous;
         result
     }
 
+    /// The Z that comes with a pick. An object snap gives the Z of what it snapped to, as in
+    /// AutoCAD: a survey point's level, a contour's elevation (OSNAPZ 1 uses the current elevation
+    /// instead). A point picked through a layout viewport is on the sheet, at z = 0, also in a
+    /// raised UCS. `None` for a plain pick, which names no Z ([`Self::point_z`]).
+    pub(crate) fn hit_z(&self, hit: &snap::SnapHit) -> Option<f64> {
+        if hit.viewport.is_some() { Some(0.0) } else { (hit.mode != 0).then(|| self.snap_z(hit)) }
+    }
+
     /// The Z an object snap gives a point: the Z of the object it snapped to at that point (of
     /// the object found there, [`cmd::inquiry::z_at`], when the snap doesn't say), or ELEVATION
-    /// with OSNAPZ on.
+    /// above [`Self::plane_z`] with OSNAPZ on.
     pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> f64 {
         let elevation = self.doc().map(|d| d.header.f64("ELEVATION", 0.0)).unwrap_or(0.0);
         let on_source = || {
@@ -474,15 +507,24 @@ impl Session {
             };
             z.filter(|z| z.is_finite())
         };
-        let z = if self.settings.osnapz { elevation } else { on_source().unwrap_or_else(|| cmd::inquiry::z_at(self, hit.point)) };
+        let z = if self.settings.osnapz { self.plane_z() + elevation } else { on_source().unwrap_or_else(|| cmd::inquiry::z_at(self, hit.point)) };
         if z.is_finite() { z } else { 0.0 }
     }
 
-    /// Make `p` LASTPOINT with Z 0, as a typed `x,y` at a prompt does: for a command that accepts
-    /// a point without it being fed in (a default taken with Enter).
+    /// Make `p` LASTPOINT with the Z a typed `x,y` at a prompt has ([`Session::point_z`]): for a
+    /// command that accepts a point without it being fed in (a default taken with Enter).
     pub fn set_last_point(&mut self, p: Vec2) {
         self.last_point = p;
-        self.last_point_z = (p, 0.0);
+        self.last_point_z = (p, self.point_z());
+    }
+
+    /// Run `f`, whose points a person did not give, and put LASTPOINT back as it was, its Z
+    /// included.
+    pub fn keeping_last_point<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let (point, z, vec, segment) = (self.last_point, self.last_point_z, self.last_point_vec, self.last_segment);
+        let r = f(self);
+        (self.last_point, self.last_point_z, self.last_point_vec, self.last_segment) = (point, z, vec, segment);
+        r
     }
 
     /// LASTPOINT with its Z (z = 0 unless the last point was typed with one, or relative to one).
@@ -494,8 +536,22 @@ impl Session {
     /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
+    /// A point given without a Z is at [`Self::plane_z`].
     pub fn point_z(&self) -> f64 {
-        self.point_z
+        self.point_z.unwrap_or_else(|| self.plane_z())
+    }
+
+    /// The Z of a point given without one: 0. While a LISP routine runs, and then until the
+    /// command it left running ends, it is that of the current UCS's XY plane, where the routine's
+    /// point lists are, so that the points of one command agree.
+    pub(crate) fn plane_z(&self) -> f64 {
+        if self.lisp_groups_undo() || self.lisp_command { self.input_ucs().origin.z } else { 0.0 }
+    }
+
+    /// The Z of the point being given as LISP sees it, measured from the current UCS's XY plane:
+    /// a point given without a Z lies on that plane.
+    pub(crate) fn lisp_point_z(&self, p: Vec2) -> f64 {
+        self.point_z.map_or(0.0, |z| self.input_ucs().to_ucs3(p.to3(z)).z)
     }
 
     /// Give an input to the running command. With no command running, `Enter` repeats the last
@@ -753,7 +809,56 @@ impl Session {
         Ok(None)
     }
 
+    /// The coordinates a point given now is in.
+    fn points_in(&self) -> Option<crate::running::PointsIn> {
+        let st = self.state().ok()?;
+        Some((st.uid, st.shown_drawing_id, st.edit_space()))
+    }
+
+    /// Whether the running command has points from another space of the drawing shown: the layout
+    /// tab, MSPACE or PSPACE, or the Block Editor changed it while the command waited.
+    /// In a space that is gone, the command refuses its points itself.
+    pub(crate) fn points_left_behind(&self) -> bool {
+        let Some(run) = &self.running else { return false };
+        let waiting = self.point_mods.iter().any(|f| f.has_point()) || self.tracking.has_temporary();
+        let mut kept = run.points_in.iter().chain(run.mods_in.as_ref().filter(|_| waiting)).peekable();
+        if kept.peek().is_none() {
+            return false;
+        }
+        self.points_in().is_some_and(|now| self.doc().is_ok_and(|d| d.space(&now.2).is_some()) && kept.any(|was| now.0 == was.0 && now != *was))
+    }
+
+    /// A point modifier now keeps a point in the space shown for the running command.
+    pub(crate) fn note_modifier_space(&mut self) {
+        let mods_in = self.points_in();
+        if let Some(run) = &mut self.running {
+            run.mods_in = mods_in;
+        }
+    }
+
+    /// End the running command, whose points lie in another space ([`Self::points_left_behind`]).
+    pub(crate) fn end_left_behind(&mut self) -> Result<()> {
+        self.point_mods.clear();
+        self.echo("The space changed since the last point was given; the command ended.");
+        let nested = self.suspended.is_some();
+        let r = self.feed(Some(Input::Cancel));
+        self.lisp_paused_command_ended(nested);
+        r
+    }
+
     pub(crate) fn feed(&mut self, input: Option<Input>) -> Result<()> {
+        // A text being typed in place is kept: ending the command would lose it.
+        if input.as_ref().is_some_and(|i| *i != Input::Cancel)
+            && self.points_left_behind()
+            && self.editing_mtext().is_none()
+            && self.text_editor().is_none()
+        {
+            return self.end_left_behind();
+        }
+        let point = matches!(input, Some(Input::Point(_) | Input::Deferred(_)));
+        // An object selected before the command, or at its prompt (picked, or by a keyword such as
+        // All), lies in a space too.
+        let select = matches!(input, None | Some(Input::Pick(_) | Input::Text(_) | Input::Keyword(_)));
         let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
         let step = match input {
@@ -774,9 +879,11 @@ impl Session {
                         if self.suspended.is_none() {
                             self.last_point_vec = typed.map(|(v, place)| (place, v));
                         }
-                        self.last_point_z = (*p, self.point_z);
+                        self.last_point_z = (*p, self.point_z());
                     }
-                    if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
+                    if self.suspended.is_none()
+                        && let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12)
+                    {
                         self.last_segment = Some((b, *p));
                     }
                     // A temporary tracking point (TT) serves one point.
@@ -791,9 +898,19 @@ impl Session {
             // A command starts with no modifiers pending.
             None => {
                 self.point_mods.clear();
+                if self.suspended.is_none() {
+                    self.tracking.release_temporary();
+                }
                 run.machine.begin(self)
             }
         };
+        // An internal error puts the drawing back, so no copies are left to report on.
+        let left_out = std::mem::take(&mut self.groups_left_out);
+        if !matches!(step, Err(EngineError::Internal(..)))
+            && let Some(note) = cmd::groups::left_out_note(left_out)
+        {
+            self.echo(note);
+        }
         // Redraw what the command has added so far (LINE adds a segment per point), not only when it ends.
         if let Ok(st) = self.state_mut()
             && !Arc::ptr_eq(&run.before, &st.doc)
@@ -802,6 +919,10 @@ impl Session {
         }
         match step {
             Ok(Step::Continue) => {
+                // A command that changes the space itself knows what its points mean there.
+                let taken = point || (select && run.machine.holds_object());
+                let held = (taken || run.points_in.is_some()) && run.machine.holds_point();
+                run.points_in = if held { self.points_in() } else { None };
                 self.running = Some(run);
                 Ok(())
             }
@@ -878,11 +999,34 @@ impl Session {
         // MSPACE/PSPACE run during the command (a program can run one) cleared the selection and
         // changed the space, so only objects in the space the drawing is in now come back; the
         // next command would otherwise take objects from another space as its selection.
-        if cancelled && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid) {
+        // The Block Editor's drawing and the one behind it share handles, so a selection of the one
+        // is not put back in the other.
+        let left = self.docs.iter().any(|d| d.uid == run.doc_uid && d.shown_drawing_id != run.drawing);
+        if cancelled
+            && !left
+            && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
+        {
             let space = st.edit_space();
             let mut kept = run.selection_before.clone();
             kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
             st.selection = kept;
+        }
+        // The Block Editor was opened or closed meanwhile: the drawing shown is not the one the
+        // command changed, and has its own Undo and Redo.
+        if cancelled && left {
+            self.pending_window = None;
+            if self.suspended.is_none()
+                && (host || !self.lisp_groups_undo())
+                && find_command(&run.id).is_some_and(|c| c.undoable)
+                && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
+            {
+                let label = find_command(&run.id).map_or("Command", |c| c.label).to_string();
+                st.push_host_undo(run.drawing, Snapshot { label, doc: run.before, selection: run.selection_before });
+            }
+            if host {
+                self.lisp_rebase();
+            }
+            return;
         }
         // A command outside undo that changed the drawing (UNDO, which swapped it for an earlier
         // one) records no undo step, as in `execute`.
@@ -952,6 +1096,9 @@ impl Session {
         let scale_xy = self.hatch_scale_xy.take();
         #[cfg(test)]
         crate::guard::tests::panic_if_armed();
+        if before.is_some_and(|b| self.state().is_ok_and(|st| only_lineweight_display_changed(b, &st.doc))) {
+            return;
+        }
         cmd::groups::after_command(self, before);
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
@@ -976,17 +1123,26 @@ impl Session {
                 if let Some(mode) = &mut pending.select_mode {
                     mode.pts.clear();
                 }
-                pending.last_point = None;
             }
+            self.restore_last_point(&pending);
             self.point_mods = pending.point_mods;
             self.pending_window = pending.window;
             self.select_mode = pending.select_mode;
             self.select_single = pending.select_single;
-            // The points given to the transparent command are not what `@` is measured from.
-            if let Some((p, z)) = pending.last_point {
-                self.last_point = p;
-                self.last_point_z = z;
-            }
+        } else if self.running.is_none() {
+            // Every way out of a command comes here; the one that ended may have started another.
+            self.lisp_command = false;
+        }
+    }
+
+    /// The points given to a transparent command are not what `@` is measured from after it, unless
+    /// it leaves the drawing or space they were given in.
+    fn restore_last_point(&mut self, pending: &PendingInput) {
+        if let Some((p, z)) = pending.last_point
+            && pending.space == self.pick_space()
+        {
+            self.last_point = p;
+            self.last_point_z = z;
         }
     }
 
@@ -1003,12 +1159,14 @@ impl Session {
         self.suspended_input.point_mods.len() + self.point_mods.len()
     }
 
-    /// Take what is pending at the prompt, for a transparent command to run inside it.
-    fn take_pending_input(&mut self) -> PendingInput {
+    /// Take what is pending at the prompt, for the transparent command `id` to run inside it.
+    fn take_pending_input(&mut self, id: &str) -> PendingInput {
+        // ID and DIST leave a point for `@`; what is already pending still comes first.
+        let sets_last_point = matches!(id, "id" | "dist");
         let has_points = self.pending_window.is_some() || self.select_mode.is_some() || self.point_mods.iter().any(|f| f.has_point());
         PendingInput {
             space: self.pick_space(),
-            last_point: has_points.then_some((self.last_point, self.last_point_z)),
+            last_point: (has_points || !sets_last_point).then_some((self.last_point, self.last_point_z)),
             point_mods: std::mem::take(&mut self.point_mods),
             window: self.pending_window.take(),
             select_mode: self.select_mode.take(),
@@ -1036,7 +1194,8 @@ impl Session {
                     self.finish(nested, true);
                 }
                 self.running = self.suspended.take();
-                self.suspended_input = PendingInput::default();
+                let pending = std::mem::take(&mut self.suspended_input);
+                self.restore_last_point(&pending);
             }
             let _ = self.feed(Some(Input::Cancel));
         } else {
@@ -1165,6 +1324,7 @@ impl Session {
         let mut common = self.current_common();
         let (kinds, mut out) = match (self.lisp_preview(cursor), &self.running) {
             (Some(k), _) => (k, Vec::new()),
+            (None, Some(_)) if self.points_left_behind() => (Vec::new(), Vec::new()),
             (None, Some(r)) => (r.machine.preview(self, cursor), r.machine.preview_objects(self, cursor)),
             (None, None) => (Vec::new(), Vec::new()),
         };
@@ -1219,7 +1379,7 @@ impl Session {
     /// What the running command will change wherever the cursor is, with each part's properties
     /// ([`Interactive::highlight_all`]: TRIM's Fence and Crossing). `None`: nothing of the kind.
     pub fn highlight_all(&self, cursor: Vec2) -> Option<Vec<Entity>> {
-        let parts = self.running.as_ref()?.machine.highlight_all(self, cursor)?;
+        let parts = self.running.as_ref().filter(|_| !self.points_left_behind())?.machine.highlight_all(self, cursor)?;
         let d = self.doc().ok()?;
         Some(parts.into_iter().filter_map(|(h, k)| Some(Entity { handle: h, common: d.entity(h)?.common.clone(), kind: k })).collect())
     }
@@ -1231,10 +1391,55 @@ impl Session {
         [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.display_only(self))
     }
 
+    /// The drawing the drawing area shows: the one being edited, unless the running command shows
+    /// another in its place ([`Interactive::shown_doc`]), also while a transparent command
+    /// interrupts it.
+    pub fn shown_doc(&self) -> Result<Arc<Drawing>> {
+        match [&self.running, &self.suspended].into_iter().flatten().find_map(|r| r.machine.shown_doc(self)) {
+            Some(d) => Ok(d),
+            None => Ok(self.state()?.doc.clone()),
+        }
+    }
+
+    /// The state of LAYWALK while it runs, for its window; `None` also while a transparent
+    /// command interrupts it.
+    pub fn layer_walk(&self) -> Option<crate::LayerWalk> {
+        self.running.as_ref()?.machine.layer_walk(self)
+    }
+
+    /// Show `chosen` (lower-case layer names) and the `held` layers in the running LAYWALK.
+    pub fn set_layer_walk(&mut self, chosen: Option<std::collections::HashSet<String>>, held: std::collections::HashSet<String>) {
+        if let Some(mut r) = self.running.take() {
+            r.machine.set_layer_walk(self, chosen, held);
+            self.running = Some(r);
+        }
+    }
+
+    /// Tell the waiting commands, the running one and the one a transparent command interrupts, that
+    /// a program's edit changed the drawing ([`Interactive::doc_edited`]).
+    /// `uid` is the drawing that was edited: only the commands of the drawing on show hear of it.
+    pub(super) fn notify_doc_edited(&mut self, uid: u64) {
+        if !self.state().is_ok_and(|st| st.uid == uid) {
+            return;
+        }
+        if let Some(mut r) = self.running.take() {
+            if r.doc_uid == uid {
+                r.machine.doc_edited(self);
+            }
+            self.running = Some(r);
+        }
+        if let Some(mut r) = self.suspended.take() {
+            if r.doc_uid == uid {
+                r.machine.doc_edited(self);
+            }
+            self.suspended = Some(r);
+        }
+    }
+
     /// The active command's preview as a transform of existing objects (see
     /// [`Interactive::drag`]), with its extra rubber-band geometry as entities.
     pub fn drag(&self, cursor: Vec2) -> Option<(Drag, Vec<Entity>)> {
-        let r = self.running.as_ref()?;
+        let r = self.running.as_ref().filter(|_| !self.points_left_behind())?;
         let d = r.machine.drag(self, cursor)?;
         let common = self.current_common();
         let extra = d.extra.iter().map(|k| Entity { handle: Handle(0), common: common.clone(), kind: k.clone() }).collect();
@@ -1320,4 +1525,19 @@ impl Session {
         self.feed(Some(Input::Keyword("eXit".into())))?;
         Ok(self.running.is_none())
     }
+}
+
+/// Whether LWDISPLAY is all that differs. It only changes what is shown, so no pass after a command
+/// may answer it by changing the drawing, such as by solving constraints that were loaded unmet.
+fn only_lineweight_display_changed(before: &Drawing, after: &Drawing) -> bool {
+    let was = before.header.vars.get("LWDISPLAY");
+    if was == after.header.vars.get("LWDISPLAY") {
+        return false;
+    }
+    let mut same = after.clone();
+    match was {
+        Some(v) => same.header.vars.insert("LWDISPLAY".into(), v.clone()),
+        None => same.header.vars.remove("LWDISPLAY"),
+    };
+    same == *before
 }

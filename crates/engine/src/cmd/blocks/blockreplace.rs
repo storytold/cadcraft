@@ -71,9 +71,11 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
     let d = s.doc_mut()?;
     let n = update_reference_entities(d, &old, |e| {
         super::roomtag::prepare_field_sync(e);
-        if let EntityKind::Insert(ins) = &mut e.kind {
+        let Entity { common, kind, .. } = &mut *e;
+        if let EntityKind::Insert(ins) = kind {
             ins.block.clone_from(&new);
             ins.attribs = synced(&blk, &defs, ins);
+            super::raise_attributes(common, ins, blk.base.z);
         }
         super::roomtag::complete_field_sync(e);
         // A reference of an annotative block is annotative, as INSERT makes it.

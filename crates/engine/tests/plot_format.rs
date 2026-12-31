@@ -25,12 +25,18 @@ fn magic(path: &std::path::Path) -> Vec<u8> {
 }
 
 #[test]
-fn the_extension_picks_png_svg_or_pdf() {
+fn the_extension_picks_the_format() {
     let mut s = session();
     let dir = std::env::temp_dir().join(format!("cadcraft-plot-format-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let cases: [(&str, &[u8], &str); 4] =
-        [("a.png", b"\x89PNG\r", "png"), ("b.svg", b"<svg ", "svg"), ("c.pdf", b"%PDF-", "pdf"), ("D.PNG", b"\x89PNG\r", "png")];
+    let cases: [(&str, &[u8], &str); 6] = [
+        ("a.png", b"\x89PNG\r", "png"),
+        ("b.svg", b"<svg ", "svg"),
+        ("c.pdf", b"%PDF-", "pdf"),
+        ("D.PNG", b"\x89PNG\r", "png"),
+        ("e.jpg", b"\xff\xd8\xff\xe0\0", "jpg"),
+        ("F.JPEG", b"\xff\xd8\xff\xe0\0", "jpg"),
+    ];
     for (name, head, format) in cases {
         let out = dir.join(name);
         let r = s.execute("plot", &json!({ "path": out.to_string_lossy(), "layout": "Model" })).unwrap();
@@ -39,6 +45,7 @@ fn the_extension_picks_png_svg_or_pdf() {
     }
     // No path: PDF data as before. An extension that names no format is refused, like EXPORT.
     assert_eq!(s.execute("plot", &json!({ "layout": "Model" })).unwrap()["format"], "pdf");
+    assert_eq!(s.execute("plot", &json!({ "layout": "Model", "output": "jpeg" })).unwrap()["format"], "jpg", "one name for the format");
     let other = dir.join("e.plt");
     let e = s.execute("plot", &json!({ "path": other.to_string_lossy(), "layout": "Model" })).unwrap_err().to_string();
     assert!(e.contains("png") && e.contains("svg") && e.contains("pdf"), "{e}");
@@ -243,4 +250,26 @@ fn plot_display_uses_the_visible_rectangle_in_a_turned_view() {
     };
     assert_eq!(colors("window", json!([[-40, -30], [60, 70]])), (false, true), "an explicit window still uses world coordinates");
     assert_eq!(colors("display", Value::Null), (true, false), "Display must plot the red mark visible in the turned view, not the blue mark");
+}
+
+#[test]
+fn a_plot_never_replaces_a_drawing_with_plot_bytes() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-plot-drawing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (cmd, name, mut params) in [
+        ("plot", "plan.DwG", json!({ "output": "pdf" })),
+        ("-plot", "plan.dxf", json!({ "device": "CADCraft PNG" })),
+        ("exportpdf", "plan.dwt", json!({})),
+        ("publish", "plan.dwg", json!({ "singlePdf": true, "layouts": ["Model"] })),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, b"original").unwrap();
+        params["path"] = json!(path);
+        let result = s.execute(cmd, &params);
+        assert_eq!(std::fs::read(&path).unwrap(), b"original", "{cmd}: {result:?}");
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("drawing") && error.contains(name), "{error}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -21,7 +21,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             .menu(&["Modify", "Clip", "Xref"])
             .alias(&["xc"])
             .params("{handles? | handle? (block or xref references, default the selection), option?: new|on|off|invert|delete|polyline|clipdepth|query (default new with a boundary, else query), rectangle?: [[x,y],[x,y]] | points?: [[x,y],…] (3 to 4096, drawing coordinates) | polyline?: handle of a closed polyline, invert?: bool (hide what is inside)} → {handles, option} (query: {clips: [{handle, boundary, enabled, inverted}]}; polyline: {polylines})")
-            .report_only_if(|p| is_query(&option_of(p)))
+            .report_only_if(|p| changes_nothing(&option_of(p)))
             .enabled(has_doc)
             .interactive(|_| Ok(Box::new(XclipM::default()))),
         CommandSpec::new("xclipframe", "Xref Clip Frame", run_frame)
@@ -95,6 +95,15 @@ fn option_of(p: &Value) -> String {
 /// Whether `option` describes the clips and changes nothing.
 fn is_query(option: &str) -> bool {
     matches!(option, "query" | "?")
+}
+
+/// Whether `option` leaves the drawing as it is: a query, or clip depth, which is ignored.
+fn changes_nothing(option: &str) -> bool {
+    is_query(option) || is_clip_depth(option)
+}
+
+fn is_clip_depth(option: &str) -> bool {
+    matches!(option, "clipdepth" | "c")
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
@@ -192,7 +201,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(json!({ "handles": hexes(&hs), "option": "polyline", "polylines": made }));
         }
         // Front and back clipping planes have no meaning in 2D: nothing changes.
-        "clipdepth" | "c" => return Ok(json!({ "handles": hexes(&hs), "option": "clipdepth", "ignored": true })),
+        o if is_clip_depth(o) => return Ok(json!({ "handles": hexes(&hs), "option": "clipdepth", "ignored": true })),
         o if is_query(o) => {
             let clips: Vec<Value> = hs
                 .iter()
