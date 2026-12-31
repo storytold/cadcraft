@@ -3159,6 +3159,31 @@ fn byblock_attribute_on_an_unlocked_layer_does_not_inherit_the_fade() {
     }
 }
 
+/// A segment of a wide polyline whose width is negative or no number is drawn as a thin line, and not
+/// as a band past the extents, with a dashed linetype too (#3515).
+#[test]
+fn a_negative_polyline_width_draws_no_band_past_the_extents() {
+    for width in [-2.0, f64::NEG_INFINITY, f64::NAN] {
+        for linetype in ["Continuous", "DASHED"] {
+            let mut d = Drawing::new_imperial();
+            d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|l| l.name == "DASHED"));
+            let at = |x: f64, y: f64, w: f64| PolyVertex { start_width: w, end_width: w, ..PolyVertex::new(Vec2::new(x, y)) };
+            let vertices = vec![at(0.0, 0.0, 2.0), at(10.0, 0.0, width), at(10.0, 10.0, 0.0)];
+            let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+            let common = Common { linetype: linetype.into(), ..Common::default() };
+            d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+            let extents = d.extents(&Space::Model);
+            let l = build(&d, &Space::Model, &Options::default());
+            let points: Vec<Vec2> = l.prims.iter().flat_map(|p| l.points(p).iter().copied()).collect();
+            let case = format!("width {width}, {linetype}");
+            assert!(points.iter().any(|p| p.y > 5.0), "{case}: the thin segment is drawn");
+            for p in points {
+                assert!(p.x <= extents.max.x + 1e-9 && p.y <= extents.max.y + 1e-9 && p.y >= extents.min.y - 1e-9, "{case}: {p:?} past {extents:?}");
+            }
+        }
+    }
+}
+
 /// #1434: a closed polyline with a global width narrower than a pixel loses whole sides at
 /// some zooms, while the same polyline with width 0 always shows every side.
 #[test]
