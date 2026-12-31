@@ -2235,13 +2235,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                 let beside = model && left_width >= LEFT;
                 let row = if beside { egui::Layout::left_to_right(egui::Align::Min) } else { egui::Layout::top_down(egui::Align::Min) };
                 left.with_layout(row, |ui| {
-                    let offset_width = if beside { 296.0 } else { left_width };
+                    let offset_width = if beside { 278.0 } else { left_width };
                     if model {
                         ui.allocate_ui_with_layout(vec2(offset_width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.set_width(offset_width);
                             plot_section(ui, crate::tl!("Plot offset"), |ui| {
                                 Text::new(crate::tl!("Origin: printable area")).shade(Shade::Muted).show(ui);
-                                egui::Grid::new("plot_offset_grid").num_columns(2).min_col_width(126.0).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
+                                egui::Grid::new("plot_offset_grid").num_columns(2).min_col_width(108.0).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
                                     let placement = Some((&mut st.center, &mut st.offset_mm, offset_supported));
                                     if let Some((k, v)) = page_rows(ui, id, &st.page, &NO_ROWS, &choices, placement, false) {
                                         st.change(k, &v, &choices.devices);
