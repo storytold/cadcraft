@@ -508,7 +508,7 @@ impl DimStyle {
     /// Set fields from a JSON object of field or DIM* variable names (numbers, booleans as
     /// 0/1, colours as ACI numbers or names). Returns the names that were not recognised or
     /// had unusable values. When several spellings name one field, the last one wins and the
-    /// superseded ones are not validated.
+    /// superseded ones are not validated: they are returned with it when it is refused.
     pub fn apply_fields(&mut self, src: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
         use serde_json::Value;
         let mut rejected = Vec::new();
@@ -567,6 +567,13 @@ impl DimStyle {
                     }
                 }
             }
+        }
+        // The other spellings of a refused field were passed over unchecked, so none is usable.
+        let refused: std::collections::HashSet<&str> = rejected.iter().filter_map(|k| DimStyle::field_name(k)).collect();
+        if !refused.is_empty() {
+            let superseded =
+                |k: &&String| DimStyle::field_name(k).is_some_and(|f| refused.contains(f) && last_spelling.get(f).is_some_and(|l| l != k));
+            rejected.extend(src.keys().filter(superseded).cloned());
         }
         rejected
     }

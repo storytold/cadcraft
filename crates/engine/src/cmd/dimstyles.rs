@@ -17,7 +17,7 @@ fn other(m: impl Into<String>) -> EngineError {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("dimoverride.clear", "Remove Style Overrides", run_clear)
-            .params("{handles?} (dimensions; they draw with their style's settings again) → {changed, locked: left as they are, message?}")
+            .params("{handles?} (dimensions and leaders; they draw with their style's settings again) → {changed, locked: left as they are, message?}")
             .interactive(|_| Ok(Box::new(SelectRun::new("dimoverride.clear", "DIMOVERRIDE")))),
         CommandSpec::new("dimstyle.saveas", "Save as New Style...", run_save_as)
             .params(
@@ -31,7 +31,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn run_clear(s: &mut Session, p: &Value) -> Result<Value> {
     let hs: Vec<String> = targets(s, p)?.iter().map(|h| h.hex()).collect();
-    super::props::dim_override(s, &json!({ "handles": hs, "clear": true }))
+    super::props::dim_and_leader_override(s, &json!({ "handles": hs, "clear": true }))
 }
 
 fn is_dim(s: &Session, h: Handle) -> bool {

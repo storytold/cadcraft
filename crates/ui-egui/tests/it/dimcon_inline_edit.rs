@@ -280,7 +280,7 @@ fn switching_drawing_tabs_drops_pending_edit_without_writing_to_other_drawing() 
 
     // Click the other drawing's tab: switching drawings before the canvas draws must drop the
     // pending inline edit instead of committing `99` to the other drawing's `d1`.
-    h.get_by_label("Second drawing").click();
+    h.get_by_role_and_label(Role::Tab, "Second drawing").click();
     h.run_steps(3);
 
     assert_eq!(h.state().session.active, second);
@@ -288,7 +288,7 @@ fn switching_drawing_tabs_drops_pending_edit_without_writing_to_other_drawing() 
     assert_eq!(d1_expr(&h), "10", "the second drawing's d1 was not overwritten");
     assert!((line_length(&h) - 10.0).abs() < 1e-6);
 
-    h.get_by_label("First drawing").click();
+    h.get_by_role_and_label(Role::Tab, "First drawing").click();
     h.run_steps(3);
     assert_eq!(h.state().session.active, first);
     assert_eq!(d1_expr(&h), "20", "the first drawing's pending edit was dropped");
@@ -339,4 +339,16 @@ fn enter_to_commit_does_not_repeat_last_command() {
     h.run_steps(3);
     assert_eq!(d1_expr(&h), "40");
     assert!(h.state().session.running.is_none(), "Enter must not repeat LINE");
+}
+
+#[test]
+fn escape_closes_inline_dimcon_editor_with_nothing_typed() {
+    let mut h = harness();
+    let pos = pill_pos(&h);
+    double_click_at(&mut h, pos);
+    assert!(h.get_by_role_and_label(Role::TextInput, "d1 =").is_focused());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "d1 =").is_none(), "Escape closes the untouched inline expression editor");
+    assert_eq!(d1_expr(&h), "20");
 }

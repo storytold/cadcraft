@@ -174,8 +174,13 @@ fn pick(s: &mut Session, p: Pick, n: &str, kept: &mut bool) -> Stage {
     };
     match p {
         Pick::Restore => {
-            if let Err(e) = super::state_restore(s, &json!({ "name": name }), kept) {
-                s.echo(message(&e));
+            match super::state_restore(s, &json!({ "name": name }), kept) {
+                Ok(done) => {
+                    if let Some(note) = done["message"].as_str() {
+                        s.echo(note);
+                    }
+                }
+                Err(e) => s.echo(message(&e)),
             }
             Stage::Option
         }

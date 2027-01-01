@@ -131,7 +131,7 @@ pub(super) fn findfile(a: &[Value]) -> R {
     Ok(if file_exists(&p) { Value::Str(p) } else { Value::Nil })
 }
 
-/// Read a regular text file up to 64 MiB, replacing invalid UTF-8 and returning `None` on read failure.
+/// Read a regular text file up to 64 MiB, returning `None` on read failure.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_text_file(path: impl AsRef<std::path::Path>) -> Option<String> {
     // Read through a byte-limited, regular-file-only reader so a path naming an endless device
@@ -139,7 +139,7 @@ pub fn read_text_file(path: impl AsRef<std::path::Path>) -> Option<String> {
     const MAX: usize = 64 * 1024 * 1024;
     crate::file_access::check_read(path.as_ref()).ok()?;
     let bytes = crate::capped_read::read_capped(path.as_ref(), MAX).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(crate::cmd::file::decode_script(&bytes).into_owned())
 }
 
 /// Return `None` on the web, where native filesystem paths are unavailable.
