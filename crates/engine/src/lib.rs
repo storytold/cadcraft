@@ -62,7 +62,7 @@ pub use cadcraft_geom as geom;
 pub use cadcraft_render as render;
 pub use cmd::blocks::WblockPicks;
 pub use cmd::blocks::attedit::{AttributeRow, attributes};
-pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
+pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, check_hatch_dialog_picks, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use cmd::{ImageAdjust, ImageSettings, LayerWalk, WalkLayer};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
@@ -245,6 +245,9 @@ pub struct Session {
     point_typed: Option<(Vec2, Vec2)>,
     /// `point_typed` on its way from `Session::input` to `feed`, which takes it.
     feed_typed: Option<(Vec2, Vec2)>,
+    /// During a command's input handler, the byte length before an opening quote in a decoded name.
+    /// `Some(0)` means the entire name was quoted. `None` is ordinary input.
+    quoted_name_prefix_len: Option<usize>,
     /// The last point entered in the command the user is in, `(place, vector)`, when it was typed
     /// ([`Session::first_point_as_displacement`]). A transparent command running inside it
     /// leaves it alone.
@@ -332,7 +335,7 @@ pub struct Session {
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
     pub bars_shown: cmd::interface::InterfaceBars,
-    /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
+    /// The bars MENUBAR, TOOLBAR or RESTOREINTERFACE asked to change, for the UI to apply.
     pub bars_request: cmd::interface::BarsRequest,
     /// The host has no file system (the web): a plotted or exported file a typed call gets back
     /// as base64 is not printed in the command history.
@@ -399,6 +402,7 @@ impl Session {
             point_z: None,
             point_typed: None,
             feed_typed: None,
+            quoted_name_prefix_len: None,
             last_point_vec: None,
             area: 0.0,
             perimeter: 0.0,

@@ -226,7 +226,9 @@ impl Interactive for RoomTagM {
 
     fn prompt(&self, s: &Session) -> Prompt {
         match self.ask {
-            Ask::Block => Prompt::new("Choose a room label block", Accept::TEXT).kw(&["Starter"]).takes_block().default(block_default(s)),
+            Ask::Block => {
+                Prompt::new("Choose a room label block", Accept::TEXT).quoted_name().kw(&["Starter"]).takes_block().default(block_default(s))
+            }
             Ask::Height => Prompt::new("Specify text height", Accept::NUMBER).default(height_default(s).to_string()),
             Ask::Field => {
                 let p = Prompt::new("Enter the area attribute tag", Accept::TEXT);

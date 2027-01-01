@@ -238,7 +238,13 @@ fn run_options(s: &mut Session, p: &Value) -> Result<Value> {
         s.settings = before;
         return Err(e);
     }
-    s.touch();
+    // Settings left as they were (the values they have, or a reset of defaults) redraw nothing.
+    // Drawing spacing is in the header, where a change makes its own revision
+    // ([`Session::execute`]). The desktop app's own settings, such as FONTALT, are taken out of
+    // the object before it gets here and redraw when they change.
+    if s.settings != before {
+        s.touch();
+    }
     Ok(profile(s))
 }
 
