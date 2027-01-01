@@ -2603,7 +2603,20 @@ fn explode_has_xp_and_xplode_aliases() {
 #[test]
 fn additional_tools_keeps_compatible_command_ids() {
     assert_eq!(crate::cmd::resolve_alias("-blockreplace"), "blockreplace");
-    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext", "tcase", "tcount", "torient", "textfit"] {
+    for id in [
+        "blockreplace",
+        "burst",
+        "breakline",
+        "mocoro",
+        "txt2mtxt",
+        "justifytext",
+        "scaletext",
+        "tcase",
+        "tcount",
+        "torient",
+        "textfit",
+        "alignspace",
+    ] {
         let command = crate::cmd::find_command(id).expect("existing command id");
         assert!(command.menu.contains(&"Additional Tools"), "{id}: {:?}", command.menu);
         assert!(!command.menu.contains(&"Express Tools"));

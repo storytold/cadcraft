@@ -19,6 +19,7 @@ pub(super) mod areas;
 mod plot_prompts;
 mod plotstyle;
 pub(crate) use plotstyle::keep_used_folder_copies;
+mod align_view;
 mod new_viewport;
 mod prompts;
 mod viewports;
@@ -67,6 +68,15 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Modify", "Clip", "Viewport"])
             .params("{handle?: viewport (default: selected or active), object?: closed object | points?: [[x,y]…] + bulges?, delete?: bool, layout?}")
             .interactive(|_| Ok(Box::new(viewports::VpclipM::default()))),
+        CommandSpec::new("alignspace", "Align Viewport to Points", align_view::run)
+            .menu(&["Tools", "Additional Tools", "Align Viewport to Points"])
+            .params(
+                "{model: [[x,y]] or [[x,y],[x,y]] (points in model space), paper: as many points of the sheet, where those go (one: the view is panned; \
+                 two: also scaled and turned), handle?: viewport (default: selected, active or only one), layout?} \
+                 → {handle, viewCenter, viewHeight, twist (degrees), scale, scaleName, changed, …}. \
+                 Gives an error if coordinate precision prevents the points from lining up.",
+            )
+            .interactive(|_| Ok(Box::new(align_view::AlignSpaceM::default()))),
         CommandSpec::new("vports", "New Viewports...", run_mview)
             .menu(&["View", "Viewports", "New Viewports..."])
             .params("{count?: 1-4, arrangement?, p1?, p2?, layout?} (typed in the Model tab: tiled viewports; their JSON form is -vports)")

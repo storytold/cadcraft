@@ -265,13 +265,24 @@ pub fn write_framed_noted_with_svg(
     window: Option<Bounds2>,
     options: svg::SvgOptions,
 ) -> Result<(Vec<u8>, Vec<String>)> {
+    write_framed_noted_with_layers(d, name, window, svg::SvgLayerOptions { svg: options, layer_groups: false })
+}
+
+/// Like [`write_framed_noted_with_svg`], with the objects of each layer in a group of their own
+/// when `options` ask for it (only at a true size). Other formats ignore the options.
+pub fn write_framed_noted_with_layers(
+    d: &Drawing,
+    name: impl AsRef<Path>,
+    window: Option<Bounds2>,
+    options: svg::SvgLayerOptions,
+) -> Result<(Vec<u8>, Vec<String>)> {
     let name = name.as_ref();
     // A drawing template (.dwt) is DWG content.
     let format = Format::from_path(name);
     if format == Some(Format::Dwt) {
         let mut dwg = name.as_os_str().to_owned();
         dwg.push(".dwg");
-        return write_framed_noted_with_svg(d, PathBuf::from(dwg), None, options);
+        return write_framed_noted_with_layers(d, PathBuf::from(dwg), None, options);
     }
     if let Some(w) = &window
         && is_image(name)
@@ -282,12 +293,17 @@ pub fn write_framed_noted_with_svg(
     let (bytes, undashed) = match format {
         Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
         Some(Format::Svg) => {
-            let output = match options.true_size {
-                Some(mm) => svg::render_true_size(d, &Space::Model, window, true, options.background, mm)?,
-                None => svg::render(d, &Space::Model, window, true, options.background),
+            let output = match options.svg.true_size {
+                Some(mm) => svg::render_true_size(d, &Space::Model, window, options, mm)?,
+                None => svg::render(d, &Space::Model, window, true, options.svg.background),
             };
             if !d.model.is_empty() && !output.has_geometry {
                 notes.push("SVG contains no drawing geometry. Check for hidden or unsupported entities in model space.".to_owned());
+            }
+            if output.covers_moved {
+                notes.push(
+                    "The objects are grouped by layer, so a fill, an image or a wipeout may hide other objects than in the drawing.".to_owned(),
+                );
             }
             (output.svg.into_bytes(), output.undashed)
         }
