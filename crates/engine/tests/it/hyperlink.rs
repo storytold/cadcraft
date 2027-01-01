@@ -513,17 +513,23 @@ fn what_a_link_may_not_open() {
         // The `www.` address gets `https://` in front, 8 bytes more.
         let len = if start.starts_with("www.") { 2_035 } else { 2_040 };
         let url = format!("{start}{}", "a".repeat(len - start.len()));
-        let with = |location: &str| link_target(&Hyperlink { url: url.clone(), location: location.into(), ..Hyperlink::default() }, Some(path), "");
-        assert!(matches!(with(""), LinkTarget::Page(_)), "{start}: fits alone");
-        let mail = start.starts_with("mailto:");
-        match with("Layout10") {
-            LinkTarget::Page(_) if mail => {}
-            LinkTarget::Other(_, why) => assert_eq!(why, "The address is too long to open.", "{start}"),
-            other => panic!("{start}: {other:?}"),
+        // With a base too: it is for relative links, and a web address is none.
+        for base in ["", "details"] {
+            let with =
+                |location: &str| link_target(&Hyperlink { url: url.clone(), location: location.into(), ..Hyperlink::default() }, Some(path), base);
+            assert!(matches!(with(""), LinkTarget::Page(_)), "{start} {base}: fits alone");
+            let mail = start.starts_with("mailto:");
+            match with("Layout10") {
+                LinkTarget::Page(_) if mail => {}
+                LinkTarget::Other(_, why) => assert_eq!(why, "The address is too long to open.", "{start} {base}"),
+                other => panic!("{start} {base}: {other:?}"),
+            }
         }
     }
     // A `www.` address is within the limit only with its `https://` in front.
     let url = format!("www.example.com/{}", "a".repeat(2_045 - "www.example.com/".len()));
-    let link = Hyperlink { url, ..Hyperlink::default() };
-    assert!(matches!(link_target(&link, Some(path), ""), LinkTarget::Other(_, why) if why == "The address is too long to open."));
+    for base in ["", "details"] {
+        let link = Hyperlink { url: url.clone(), ..Hyperlink::default() };
+        assert!(matches!(link_target(&link, Some(path), base), LinkTarget::Other(_, why) if why == "The address is too long to open."), "{base}");
+    }
 }

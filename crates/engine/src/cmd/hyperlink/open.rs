@@ -66,6 +66,10 @@ pub fn link_target(link: &Hyperlink, document: Option<&Path>, base: &str) -> Lin
     if let Some(page) = page(url) {
         return page;
     }
+    // Before the base is put in front: a `www.` address has no `:` and would count as relative.
+    if too_long_page(url) {
+        return LinkTarget::Other(join(url), "The address is too long to open.".into());
+    }
     // A relative link starts at the base; the base is the drawing's own word, and no more trusted.
     let base = base.trim();
     let relative = !url.contains(':') && !url.starts_with(['/', '\\']);
