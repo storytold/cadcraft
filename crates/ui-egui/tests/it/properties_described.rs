@@ -168,11 +168,11 @@ fn a_multileader_style_is_picked_for_every_selected_multileader() {
         app.run("mleaderstyle", json!({ "name": "Sheet", "textHeight": 5, "current": true })).unwrap();
         app.run("mleader", json!({ "points": [[0, 40], [20, 60]], "text": "Two" })).unwrap();
     });
-    h.get_by_role_and_label(Role::Button, "Multileader style: *VARIES*").click();
+    h.get(by().role(Role::ComboBox).label("Multileader style").value("*VARIES*")).click();
     h.run_steps(3);
     h.get_by_label("Sheet").click();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "Multileader style: Sheet");
+    h.get(by().role(Role::ComboBox).label("Multileader style").value("Sheet"));
     let d = h.state().session.doc().unwrap();
     let made: Vec<_> = d.model.iter().filter_map(|e| if let EntityKind::MLeader(m) = &e.kind { Some(m) } else { None }).collect();
     assert_eq!(made.len(), 2);
