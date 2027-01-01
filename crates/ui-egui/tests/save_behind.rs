@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{BEHIND_FROM, IoHooks, set_io, set_write_as};
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Point, Space};
+use cadcraft_engine::doc::{Block, Common, Drawing, EntityKind, Point, Space};
 use cadcraft_engine::file_access::{AutomationRoots, confine};
 use cadcraft_engine::geom::Vec3;
 use serde_json::{Value, json};
@@ -28,6 +28,21 @@ fn write(d: &Drawing, path: &str) -> Result<Vec<u8>, String> {
     if has("FAIL") { Err("the disk is full".into()) } else { Ok(format!("objects {}", d.model.len()).into_bytes()) }
 }
 
+/// Reads only an empty drawing and one that references Plan.dxf.
+fn read(bytes: &[u8], _: &str) -> Result<Drawing, String> {
+    let mut d = Drawing::new_metric();
+    match bytes {
+        b"empty" => {}
+        b"refers to the plan" => {
+            let mut b = Block::new("Plan");
+            b.xref_path = Some("Plan.dxf".into());
+            d.blocks.insert("Plan".into(), std::sync::Arc::new(b));
+        }
+        _ => return Err("no reader in this test".into()),
+    }
+    Ok(d)
+}
+
 struct Case {
     app: CadApp,
     ctx: egui::Context,
@@ -38,7 +53,7 @@ impl Case {
     /// A drawing of `n` points with unsaved changes, opened from a file; `layers` tell [`write`]
     /// what to do.
     fn new(tag: &str, n: usize, layers: &[&str]) -> Self {
-        set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write, plot: None });
+        set_io(IoHooks { read, write, plot: None });
         set_write_as(|d, path, _| write(d, path));
         let dir = std::env::temp_dir().join(format!("cadcraft-behind-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -648,4 +663,57 @@ fn a_drawing_without_changes_is_saved_too_once_the_save_under_way_is_over() {
     c.until("over", |a| a.session.saving().is_none());
     c.frame();
     assert!(c.app.session.saving().is_none() && !c.dirty());
+}
+
+/// The references of a drawing are read after the file being written, which one of them may be.
+#[test]
+fn a_drawing_opened_meanwhile_reads_its_references_once_the_file_is_there() {
+    let mut c = Case::new("references", LARGE, &["HOLD"]);
+    c.save();
+    for (contents, waits) in [("empty", false), ("refers to the plan", true)] {
+        let host = c.path.with_file_name("Host.dxf");
+        std::fs::write(&host, contents).unwrap();
+        let read = cadcraft_engine::cmd::file::read_file(&host).unwrap();
+        if waits {
+            c.go();
+        }
+        c.app.session.finish_open(read).unwrap();
+        assert_eq!(c.app.session.saving().is_none(), waits, "{contents}");
+    }
+    assert_eq!(c.on_disk(), format!("objects {LARGE}"));
+}
+
+/// A save that waited and then failed is in the status bar, not the one before it that went well.
+#[test]
+fn a_save_that_waited_and_failed_says_so_in_the_status_bar() {
+    let mut c = Case::new("waited", LARGE, &["HOLD"]);
+    c.save();
+    let other = c.path.with_file_name("Other.dxf");
+    std::fs::write(&other, ORIGINAL).unwrap();
+    c.app.session.open_drawing(Drawing::new_metric(), "Other.dxf", Some(other.to_string_lossy().into_owned()));
+    c.app.session.execute("layer.new", &json!({ "name": "FAIL" })).unwrap();
+    c.save();
+    c.go();
+    c.until("saved", |a| a.session.saving().is_none());
+    c.frame();
+    assert!(c.status().contains("the disk is full"), "{}", c.status());
+    assert!(!c.dirty() && c.app.session.docs[1].is_dirty());
+}
+
+/// QSAVE of a drawing without a file asks for one, and is the command Enter repeats all the same.
+#[test]
+fn a_first_save_is_in_the_history_and_enter_repeats_it() {
+    let mut c = Case::new("first", 10, &[]);
+    let file = c.path.with_file_name("First.dxf");
+    let picked = file.to_string_lossy().into_owned();
+    c.app.services.pick_save = Some(Box::new(move |_| Some(picked.clone())));
+    c.app.session.open_drawing(Drawing::new_metric(), "Drawing1", None);
+    c.draw();
+    c.save();
+    assert!(file.exists());
+    assert_eq!(c.app.session.log.iter().filter(|l| *l == "Command: QSAVE").count(), 1);
+    assert_eq!(c.app.session.repeat_command(), Some("qsave"));
+    c.draw();
+    c.app.cmdline("");
+    c.until("saved again", |a| !a.session.docs[1].is_dirty());
 }
