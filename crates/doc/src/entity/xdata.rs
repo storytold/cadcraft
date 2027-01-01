@@ -5,7 +5,7 @@
 //! list) before it goes onto an entity: input is hostile, so codes, values, brace nesting and
 //! sizes are all checked and nothing here panics.
 
-use super::RawTag;
+use super::{Mat3, RawTag, Vec2};
 
 /// Most xdata groups one object may carry (AutoCAD allows 16 KB of xdata per object).
 pub const MAX_XDATA_GROUPS: usize = 16_384;
@@ -229,6 +229,128 @@ pub fn set_xdata_app(xdata: &mut Vec<RawTag>, app: &str, groups: Option<&[RawTag
     *xdata = kept;
 }
 
+/// Carry xdata through `m` with its object. The group code says how a value follows, whatever the
+/// application: a position (`1011`) as a point of the object, a displacement (`1012`) without
+/// the translation, a direction (`1013`) turned and mirrored with its length kept, a distance
+/// (`1041`) and a scale factor (`1042`) by `m`'s scale (the mean one when `m` stretches
+/// unevenly). Every other group stays, the plain point `1010` and real `1040` included. A value
+/// that doesn't change keeps its text, and an incomplete point or unreadable number is left alone.
+pub fn transform_xdata(xdata: &mut [RawTag], m: &Mat3) {
+    let s = m.scale_factor();
+    for i in 0..xdata.len() {
+        let Some(code) = xdata.get(i).map(|t| t.code) else { continue };
+        match code {
+            1011..=1013 => {
+                let Some((v, _)) = point_at(xdata, i, code) else { continue };
+                let to = match code {
+                    1011 => m.apply(v),
+                    1012 => m.apply_vec(v),
+                    _ => turned(v, m),
+                };
+                if to.is_finite() {
+                    put_number(xdata, i, to.x);
+                    put_number(xdata, i + 1, to.y);
+                }
+            }
+            // A rotation's or a mirror's scale is 1 but for rounding.
+            1041 | 1042 if (s - 1.0).abs() > 1e-12 => {
+                if let Some(v) = number_at(xdata, i, code) {
+                    put_number(xdata, i, v * s);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Take `xdata` back with `back`, after an edit where [`transform_xdata`] by `to_shown` showed it.
+/// `original` is the object's xdata before the edit: each value still as that shows it in the same
+/// application's data gets its old text, since the way there and back would round it.
+pub fn transform_xdata_back(xdata: &mut [RawTag], original: &[RawTag], to_shown: &Mat3, back: &Mat3) {
+    let mut shown = original.to_vec();
+    transform_xdata(&mut shown, to_shown);
+    let (was, shown) = (xdata_apps(original), xdata_apps(&shown));
+    let edited = xdata.to_vec();
+    transform_xdata(xdata, back);
+    // The original groups of the application at hand and how they were shown.
+    let mut app: (&[RawTag], &[RawTag]) = (&[], &[]);
+    // What follows the last value found: where it is now, and where it was.
+    let mut next = (0, 0);
+    for (i, t) in edited.iter().enumerate() {
+        // How many of a value's groups change: a point's height doesn't.
+        let len = match t.code {
+            1001 => {
+                let same = was.iter().zip(&shown).find(|((name, _), _)| name.eq_ignore_ascii_case(t.value.trim()));
+                app = same.map_or((&[], &[]), |((_, was), (_, shown))| (*was, *shown));
+                next = (i + 1, 0);
+                continue;
+            }
+            1011..=1013 if point_at(&edited, i, t.code).is_some() => 2,
+            1041 | 1042 => 1,
+            _ => continue,
+        };
+        let (was, shown) = app;
+        let now = edited.get(i..i + len);
+        let unchanged = |at: &usize| shown.get(*at..*at + len) == now && (len == 1 || point_at(was, *at, t.code).is_some());
+        let height = |of: &[RawTag], at: usize| point_at(of, at, t.code).map(|(_, z)| z);
+        // Mostly as far from the last one as it was, else after it or anywhere, where other groups
+        // put in or taken out left it.
+        let places = || std::iter::once(next.1 + i.saturating_sub(next.0)).chain(next.1..was.len()).chain(0..was.len());
+        // Two points can be shown at the same x and y: the one at this height first.
+        let same = places().find(|at| unchanged(at) && height(shown, *at) == height(&edited, i));
+        if let Some(at) = same.or_else(|| places().find(unchanged))
+            && let (Some(to), Some(from)) = (xdata.get_mut(i..i + len), was.get(at..at + len))
+        {
+            to.clone_from_slice(from);
+            next = (i + len, at + len);
+        }
+    }
+}
+
+/// The heights of xdata scaled by `f` with the height `base_z` landing at `at_z`, as SCALE and ALIGN
+/// do their object's: a position's Z (`1031`) from `base_z`, a displacement's (`1032`) by `f` alone.
+/// A direction keeps its own.
+pub fn place_xdata_heights(xdata: &mut [RawTag], base_z: f64, f: f64, at_z: f64) {
+    for i in 0..xdata.len() {
+        if let Some((_, z)) = point_at(xdata, i, 1011) {
+            put_number(xdata, i + 2, at_z + (z - base_z) * f);
+        } else if let Some((_, z)) = point_at(xdata, i, 1012) {
+            put_number(xdata, i + 2, z * f);
+        }
+    }
+}
+
+/// `v` turned and mirrored as `m` does, without its scales: an uneven scale turns no direction.
+fn turned(v: Vec2, m: &Mat3) -> Vec2 {
+    // The rotation, or the reflection, nearest to `m`'s linear part.
+    let mirror = m.is_mirroring();
+    let u = if mirror { Vec2::new(m.a - m.d, m.b + m.c) } else { Vec2::new(m.a + m.d, m.b - m.c) };
+    let (cos, sin) = (u.x / u.len(), u.y / u.len());
+    if mirror { Vec2::new(cos * v.x + sin * v.y, sin * v.x - cos * v.y) } else { Vec2::new(cos * v.x - sin * v.y, sin * v.x + cos * v.y) }
+}
+
+/// The complete point whose first group is at `i`, when that group's code is `code`: its x and y,
+/// and its z.
+fn point_at(xdata: &[RawTag], i: usize, code: i32) -> Option<(Vec2, f64)> {
+    let xy = Vec2::new(number_at(xdata, i, code)?, number_at(xdata, i + 1, code + 10)?);
+    Some((xy, number_at(xdata, i + 2, code + 20)?))
+}
+
+/// The finite number at `i`, when that group's code is `code`.
+fn number_at(xdata: &[RawTag], i: usize, code: i32) -> Option<f64> {
+    xdata.get(i).filter(|t| t.code == code).and_then(|t| real(t).ok())
+}
+
+/// Store `v` at `i`, unless it is not finite or already there.
+fn put_number(xdata: &mut [RawTag], i: usize, v: f64) {
+    if let Some(t) = xdata.get_mut(i)
+        && v.is_finite()
+        && real(t).ok() != Some(v)
+    {
+        t.value = craft_dxf::format_real(v);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -260,6 +382,27 @@ mod tests {
         assert!(!is_model_xdata("ACME", &list, &leader), "another application's list is its own");
         assert!(!is_model_xdata("ACAD", &list, &line));
         assert!(is_model_xdata("CADCRAFT", &[], &leader) && is_model_xdata("CADCRAFT", &[], &line));
+    }
+
+    #[test]
+    fn an_uneven_scale_does_not_turn_a_direction() {
+        let uneven = Mat3 { a: 2.0, b: 0.0, c: 0.0, d: 3.0, e: 5.0, f: 0.0 };
+        let mut x = vec![t(1013, "1"), t(1023, "1"), t(1033, "0")];
+        let before = x.clone();
+        transform_xdata(&mut x, &uneven);
+        assert_eq!(x, before);
+        // Mirrored in x as well, it is only mirrored.
+        transform_xdata(&mut x, &Mat3 { a: -2.0, ..uneven });
+        assert!((number_at(&x, 0, 1013).unwrap() + 1.0).abs() < 1e-12 && (number_at(&x, 1, 1023).unwrap() - 1.0).abs() < 1e-12, "{x:?}");
+    }
+
+    #[test]
+    fn an_incomplete_point_is_left_alone() {
+        let before = vec![t(1011, "1"), t(1021, "2"), t(1070, "1"), t(1031, "4"), t(1012, "1"), t(1022, "2"), t(1032, "far")];
+        let mut x = before.clone();
+        transform_xdata(&mut x, &Mat3::scale_about(Vec2::ZERO, 2.0));
+        place_xdata_heights(&mut x, 0.0, 2.0, 1.0);
+        assert_eq!(x, before);
     }
 
     #[test]
@@ -337,5 +480,59 @@ mod tests {
             assert!(check_xdata_app_name(bad).is_err(), "{bad:?}");
         }
         assert!(is_reserved_xdata_app("cadcraft") && !is_reserved_xdata_app("ACAD"));
+    }
+
+    /// Back from an edit, only the values the edit changed go through the inverse; the others get
+    /// their old text, also when other groups or applications came before them.
+    #[test]
+    fn xdata_nobody_changed_comes_back_with_its_own_text() {
+        let (there, back) = (Mat3::translate(Vec2::new(-512345.67, 0.0)), Mat3::translate(Vec2::new(512345.67, 0.0)));
+        let point = |x: &str| [t(1011, x), t(1021, "0.10"), t(1031, "0.3")];
+        let original = [vec![t(1001, "A")], point("0.1").to_vec(), point("0.7").to_vec()].concat();
+        let mut shown = original.clone();
+        transform_xdata(&mut shown, &there);
+        assert_ne!(shown, original);
+
+        let mut x = [vec![t(1001, "B"), t(1041, "2")], shown.clone(), vec![t(1001, "C")], point("5").to_vec()].concat();
+        x.insert(3, t(1070, "1"));
+        x[5].value = "9".into();
+        transform_xdata_back(&mut x, &original, &there, &back);
+        let mut want = original.clone();
+        want.insert(1, t(1070, "1"));
+        want[3].value = "9".into();
+        // The first point was changed, so it alone went through the inverse.
+        assert_ne!(x[4], want[2]);
+        x[4] = want[2].clone();
+        assert_eq!(x[2..2 + want.len()], want[..]);
+        assert_eq!(x.last(), Some(&t(1031, "0.3")));
+        assert_eq!(real(&x[x.len() - 3]).ok(), Some(5.0 + 512345.67));
+    }
+
+    /// Points shown at the same x and y each get their own text back: told apart by their height,
+    /// else by their order.
+    #[test]
+    fn points_shown_at_the_same_place_keep_their_own_text() {
+        let (there, back) = (Mat3::translate(Vec2::new(-512345.67, 0.0)), Mat3::translate(Vec2::new(512345.67, 0.0)));
+        let point = |x: &str, z: &str| vec![t(1011, x), t(1021, "0"), t(1031, z)];
+        let there_and_back = |original: &[RawTag], edit: &dyn Fn(&mut Vec<RawTag>)| {
+            let mut x = original.to_vec();
+            transform_xdata(&mut x, &there);
+            assert_eq!(x[1].value, x[4].value, "shown at the same place");
+            edit(&mut x);
+            transform_xdata_back(&mut x, original, &there, &back);
+            x
+        };
+        let app = vec![t(1001, "A")];
+        let original = [app.clone(), point("0.1", "1"), point("0.09999999997671694", "2")].concat();
+        // The first point is taken out.
+        let x = there_and_back(&original, &|x| drop(x.drain(1..4)));
+        assert_eq!(x, [app.clone(), point("0.09999999997671694", "2")].concat());
+        // Only the height of the second is changed.
+        let x = there_and_back(&original, &|x| x[6].value = "7".into());
+        assert_eq!(x, [app.clone(), point("0.1", "1"), point("0.09999999997671694", "7")].concat());
+        // At one height, with a group put in between them.
+        let original = [app.clone(), point("0.1", "1"), point("0.100000000001", "1")].concat();
+        let x = there_and_back(&original, &|x| x.insert(4, t(1070, "1")));
+        assert_eq!(x, [app, point("0.1", "1"), vec![t(1070, "1")], point("0.100000000001", "1")].concat());
     }
 }

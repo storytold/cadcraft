@@ -21,6 +21,14 @@ impl Entity {
     pub fn new(handle: Handle, kind: EntityKind) -> Self {
         Entity { handle, common: Common::default(), kind }
     }
+
+    /// Move the object by `m` with what its properties keep in drawing coordinates
+    /// ([`Common::transform`]), which stays with an object that stays where it is.
+    pub fn transform(&mut self, m: &Mat3) {
+        if self.kind.try_transform(m) {
+            self.common.transform(m);
+        }
+    }
 }
 fn one() -> f64 {
     1.0
@@ -52,7 +60,8 @@ mod xdata;
 pub use hyperlink::{HYPERLINK_APP, Hyperlink, check_hyperlink_text, hyperlink_in, set_hyperlink_in};
 pub use xdata::{
     MAX_XDATA_APP_NAME, MAX_XDATA_CHUNK, MAX_XDATA_GROUPS, MAX_XDATA_STRING, RESERVED_XDATA_APPS, XdataError, check_xdata_app_name,
-    check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,
+    check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, place_xdata_heights, set_xdata_app,
+    transform_xdata, transform_xdata_back, xdata_apps, xdata_of,
 };
 
 pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, TagKey, mtext_literal};
@@ -513,9 +522,22 @@ impl EntityKind {
                 // Like text with MIRRTEXT = 0: a mirrored frame keeps reading left to right.
                 t.dir = Vec2::from_angle(readable_rotation(t.rotation(), rot, mirror)).to3(0.0);
             }
-            EntityKind::Unknown(u) if u.is_ole_frame() => u.transform_ole_frame(m),
+            EntityKind::Unknown(u) if u.is_ole_frame() => {
+                u.transform_ole_frame(m);
+            }
             EntityKind::Unknown(_) => {}
         }
+    }
+
+    /// [`EntityKind::transform`], and whether it moved the object: not one it never moves
+    /// ([`EntityKind::transforms`]), nor an OLE frame whose graphics can't take the move.
+    pub fn try_transform(&mut self, m: &Mat3) -> bool {
+        let moves = self.transforms();
+        if let EntityKind::Unknown(u) = self {
+            return u.is_ole_frame() && u.transform_ole_frame(m) && moves;
+        }
+        self.transform(m);
+        moves
     }
 
     /// Undo [`EntityKind::transform`] by `m`; false, with nothing changed, when `m` has no inverse.
@@ -571,9 +593,9 @@ impl EntityKind {
     }
 
     /// Whether [`EntityKind::transform`] moves this object. A proxy or other object kept only as
-    /// its file tags (`Unknown`) is left as it is, except an OLE frame.
+    /// its file tags (`Unknown`) is left as it is, except an OLE frame with its corners.
     pub fn transforms(&self) -> bool {
-        !matches!(self, EntityKind::Unknown(u) if !u.is_ole_frame())
+        !matches!(self, EntityKind::Unknown(u) if !u.is_ole_frame() || crate::ole_frame(&u.tags).is_none())
     }
 
     /// Scale every height of the object by `f` about the height `base_z`: the Z of its points,

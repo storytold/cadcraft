@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, EntityStore, Handle};
+use cadcraft_doc::{Block, Drawing, Entity, EntityStore, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 
 use crate::{DocState, EngineError, Result, Snapshot};
@@ -214,10 +214,25 @@ fn moved(store: &EntityStore, m: &Mat3) -> EntityStore {
     let mut out = EntityStore::new();
     for e in store.iter() {
         let mut e = (**e).clone();
-        e.kind.transform(m);
+        carry(&mut e, m);
         out.push(e);
     }
     out
+}
+
+/// Move `e` by `m` with its xdata, which stays with an object that can't be moved.
+pub(crate) fn carry(e: &mut Entity, m: &Mat3) {
+    if e.kind.try_transform(m) {
+        cadcraft_doc::transform_xdata(&mut e.common.xdata, m);
+    }
+}
+
+/// Move `e` back to its block with `back`, after an edit where `to_shown` showed the block.
+/// `source` is the block's own object: its xdata that nobody changed isn't rounded.
+pub(crate) fn carry_back(e: &mut Entity, source: Option<&Entity>, to_shown: &Mat3, back: &Mat3) {
+    if e.kind.try_transform(back) {
+        cadcraft_doc::transform_xdata_back(&mut e.common.xdata, source.map_or(&[], |o| &o.common.xdata), to_shown, back);
+    }
 }
 
 /// `saved`, the objects a save put into a block, for a step of the undo history: the objects that
@@ -274,14 +289,14 @@ impl BlockEdit {
         for e in editor.model.iter() {
             let unchanged = original.get(e.handle).filter(|o| {
                 let mut shown = (***o).clone();
-                shown.kind.transform(&to_editor);
+                carry(&mut shown, &to_editor);
                 shown == **e
             });
             match unchanged {
                 Some(o) => out.push((**o).clone()),
                 None => {
                     let mut saved = (**e).clone();
-                    saved.kind.transform(&back);
+                    carry_back(&mut saved, original.get(e.handle).map(|o| &**o), &to_editor, &back);
                     // Compare in editor coordinates, before the inverse translation loses low
                     // bits. Lock and appearance edits keep the original placement field for field. Use
                     // the last saved editor object too: another BSAVE must not accumulate drift.

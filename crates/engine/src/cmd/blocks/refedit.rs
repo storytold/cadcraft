@@ -95,15 +95,16 @@ fn active(s: &Session, cmd: &str) -> Result<RefEdit> {
 fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
-    c.kind.transform(to_world);
+    crate::blockedit::carry(&mut c, to_world);
     c
 }
 
-/// A drawing object as it belongs in the block, with the block object's handle `h`.
-fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
+/// A drawing object as it belongs in the block, with the block object's handle `h`. `source` is
+/// the block object it was copied from, if any.
+fn to_block(r: &RefEdit, inv: &Mat3, source: Option<&Entity>, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
-    c.kind.transform(inv);
+    crate::blockedit::carry_back(&mut c, source, &r.to_world, inv);
     c
 }
 
@@ -113,7 +114,7 @@ fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
 /// every representable placement change, including one smaller than the roundoff allowance.
 fn saved_object(inv: &Mat3, r: &RefEdit, original: &Entity, edited: &Entity) -> Entity {
     let original = r.released.iter().find(|e| e.handle == original.handle).unwrap_or(original);
-    let mut saved = to_block(inv, edited, original.handle);
+    let mut saved = to_block(r, inv, Some(original), edited, original.handle);
     let was_locked = crate::image_lock::is_locked(original);
     if was_locked || crate::image_lock::is_locked(edited) {
         let shown = to_host(&r.to_world, original, edited.handle);
@@ -165,9 +166,9 @@ fn detach_parted_hatches(nd: &Drawing, r: &RefEdit, blk: &Block, inv: &Mat3, ent
     let edited: HashSet<Handle> = ents
         .iter()
         .filter(|e| {
-            blk.entities
-                .get(e.handle)
-                .is_none_or(|was| e.kind != was.kind && e.kind != to_block(inv, &to_host(&r.to_world, was, was.handle), was.handle).kind)
+            blk.entities.get(e.handle).is_none_or(|was| {
+                e.kind != was.kind && e.kind != to_block(r, inv, Some(was), &to_host(&r.to_world, was, was.handle), was.handle).kind
+            })
         })
         .map(|e| e.handle)
         .collect();
@@ -707,7 +708,7 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             // Back to the block, edits kept, shown faded.
             let mut kept = match blk.entities.get(src) {
                 Some(original) => saved_object(&inv, &r, original, &e),
-                None => to_block(&inv, &e, src),
+                None => to_block(&r, &inv, None, &e, src),
             };
             // An object drawn during the edit has no handle in the block yet: a link to it keeps
             // naming its copy until REFCLOSE.
@@ -968,7 +969,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
         }
         if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
             let h = nd.new_handle();
-            ents.push(to_block(&inv, &c, h));
+            ents.push(to_block(r, &inv, None, &c, h));
             links.insert(i.copy, h);
             moved.push(i.copy);
             if i.imported || i.attached {
@@ -1168,7 +1169,7 @@ fn working_handles(r: &RefEdit, x: &XrefSource, before: Option<&Block>) -> HashS
     // A released object went to the drawing and back: one left alone is the block's own object
     // through the same two transforms.
     let changed = |e: &Entity| match (before.and_then(|b| b.entities.get(e.handle)), &inv) {
-        (Some(orig), Some(inv)) => *e != to_block(inv, &to_host(&r.to_world, orig, e.handle), e.handle),
+        (Some(orig), Some(inv)) => *e != to_block(r, inv, Some(orig), &to_host(&r.to_world, orig, e.handle), e.handle),
         _ => true,
     };
     let released = r.released.iter().filter(|e| changed(e)).map(|e| e.handle);
