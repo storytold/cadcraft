@@ -4,12 +4,19 @@ use super::{
 };
 use crate::cmd::own_undo::OwnUndo;
 
-/// How far the offset copy of a spline of this `size` may be from the exact parallel curve at
-/// `dist`: a hundredth of the distance, within what can be told apart at the size of the copy.
+/// The target error for fitting the offset of a spline of this `size` at `dist`: a hundredth of
+/// the distance, within what can be told apart at the size of the copy.
 fn spline_offset_tol(size: f64, dist: f64) -> f64 {
     let size = size + dist.abs();
     (dist.abs() * 1e-2).max(size * 1e-8).min(size * 1e-4)
 }
+
+/// Points of the smooth curve OFFSET draws through a spline's parallel curve when no spline
+/// follows it: at least [`FALLBACK_POINTS`], and [`FALLBACK_POINTS_PER_SPAN`] for each knot span
+/// of a long one, at most [`MAX_FALLBACK_POINTS`].
+const FALLBACK_POINTS: usize = 40;
+const FALLBACK_POINTS_PER_SPAN: usize = 8;
+const MAX_FALLBACK_POINTS: usize = 2000;
 
 /// Whether OFFSET can work on this kind of object at all.
 fn offsettable(k: &EntityKind) -> bool {
@@ -88,14 +95,17 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
             let segs: Vec<Segment> = pts.windows(2).filter_map(|w| Some(Segment::Line(Line::new(*w.first()?, *w.get(1)?)))).collect();
             let left = picked_left(&segs, sp.closed, side)?;
             let d = if left { dist } else { -dist };
-            // As few fit points as keep the copy this close to the exact parallel curve.
+            // The adaptive fit adds points where the error exceeds the target.
             let size = sp.bounds();
             let tol = spline_offset_tol(size.min.dist(size.max), dist);
             // At a corner, or past the centre of a bend, the parallel curve is not smooth: a
-            // spline through evenly spread points of it smooths it over. A closed spline stays
-            // closed (periodic) both ways, smooth across its start point.
+            // spline through evenly spread points of it smooths it over, with more points the
+            // more knot spans the spline has. A closed spline stays closed (periodic) both ways,
+            // smooth across its start point.
+            let spans = sp.knots.windows(2).filter(|w| matches!(w, [a, b] if b > a)).count();
+            let most = (spans * FALLBACK_POINTS_PER_SPAN).clamp(FALLBACK_POINTS, MAX_FALLBACK_POINTS);
             Some(EntityKind::Spline(
-                sp.offset(d, tol).unwrap_or_else(|| cadcraft_geom::Spline::from_fit(&decimate(&offset_points(&pts, d, sp.closed), 40), sp.closed)),
+                sp.offset(d, tol).unwrap_or_else(|| cadcraft_geom::Spline::from_fit(&decimate(&offset_points(&pts, d, sp.closed), most), sp.closed)),
             ))
         }
         EntityKind::XLine(r) | EntityKind::Ray(r) => {
