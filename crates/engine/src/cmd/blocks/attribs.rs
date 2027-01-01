@@ -379,7 +379,7 @@ impl Interactive for AttsyncM {
         match self.stage {
             Stage::Option => Prompt::new("Enter an option", KW).kw(&["?", "Name", "Select"]).default("Select"),
             Stage::List => Prompt::new("Enter block(s) to list", Accept::TEXT).default("*"),
-            Stage::Name => Prompt::new("Enter name of block to sync", Accept::TEXT).kw(&["?"]),
+            Stage::Name => Prompt::new("Enter name of block to sync", Accept::TEXT).quoted_name().kw(&["?"]),
             Stage::Select => Prompt::new("Select a block", Accept::SELECT),
             Stage::Confirm => Prompt::new(format!("ATTSYNC block {}?", self.picked), KW).kw(&["Yes", "No"]).default("Yes"),
         }
