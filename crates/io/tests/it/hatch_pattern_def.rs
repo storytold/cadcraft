@@ -382,3 +382,36 @@ fn signed_zero_dash_edit_does_not_reuse_stale_file_numbers() {
     assert_eq!(edited, fresh);
     assert!(edited.iter().any(|(c, v)| *c == 49 && v.starts_with('-') && v.trim_start_matches('-').parse::<f64>() == Ok(0.0)), "{edited:?}");
 }
+
+/// #5697: a hatch read in a mirrored OCS (extrusion 0,0,-1) is saved in the world frame, its
+/// pattern lines mirrored in x with its boundary. Unedited, each line writes back the numbers it
+/// was read with, mirrored and nothing more (angle 180 - a, x negated), not numbers worked out
+/// again from the unit-scale form, and a second save leaves them unchanged.
+#[test]
+fn mirrored_ocs_hatch_writes_back_the_pattern_numbers_it_read() {
+    // Two lines whose numbers, derived again through the hatch's angle and scale, drift.
+    let lines =
+        [(33.3, 0.1, 0.7, -0.123456789, 0.987654321, vec![0.3, -0.17, 0.0, -0.13]), (123.456, -1.234567, 2.345678, 0.311111, -0.733333, vec![])];
+    let mut src = String::from(
+        "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n-1\n2\nMINE\n70\n0\n71\n0\n91\n1\n\
+         92\n2\n72\n0\n73\n1\n93\n4\n10\n1\n20\n0\n10\n3\n20\n0\n10\n3\n20\n2\n10\n1\n20\n2\n97\n0\n\
+         75\n0\n76\n1\n52\n17.3\n41\n0.7\n77\n0\n78\n2\n",
+    );
+    for (a, bx, by, ox, oy, dashes) in &lines {
+        src += &format!("53\n{a}\n43\n{bx}\n44\n{by}\n45\n{ox}\n46\n{oy}\n79\n{}\n", dashes.len());
+        for d in dashes {
+            src += &format!("49\n{d}\n");
+        }
+    }
+    src += "98\n0\n0\nENDSEC\n0\nEOF\n";
+    let first = write_dxf(&read_dxf(src.as_bytes()).expect("read"));
+    let mut want = Vec::new();
+    for (a, bx, by, ox, oy, dashes) in &lines {
+        want.extend([(53, 180.0 - a), (43, -bx), (44, *by), (45, -ox), (46, *oy)]);
+        want.extend(dashes.iter().map(|d| (49, *d)));
+    }
+    let got: Vec<(i32, f64)> = line_groups(&first).iter().map(|(c, v)| (*c, v.parse().expect("number"))).collect();
+    assert_eq!(got, want, "the read numbers, mirrored");
+    let second = write_dxf(&read_dxf(first.as_bytes()).expect("read"));
+    assert_eq!(line_groups(&first), line_groups(&second), "a second save");
+}
