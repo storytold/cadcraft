@@ -341,7 +341,7 @@ pub(super) fn run_arc_continue(s: &mut Session, p: &Value) -> Result<Value> {
     let a = curves::arc_sed(st, e, dir).ok_or_else(|| bad("arc.continue", "end point is on the tangent line"))?;
     let h = s.add_entity(raised(arc(&a), z))?;
     // The next continuation starts where this arc was drawn to, not at its stored CCW end.
-    s.last_point = e;
+    s.set_last_point_with_height(e, crate::PointHeight::supplied(z));
     added(h)
 }
 

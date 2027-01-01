@@ -3,7 +3,7 @@
 //! don't keep it.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Handle, RawTag, Unknown};
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Handle, Line, RawTag, Unknown};
 use cadcraft_engine::geom::Vec3;
 use serde_json::json;
 
@@ -256,6 +256,34 @@ fn scale_from_a_height_keeps_a_position_level_with_a_polyline_facing_down() {
     let x = xdata_of(s.doc().unwrap(), h);
     let z = x.iter().find(|(c, _)| *c == 1031).unwrap().1.parse::<f64>().unwrap();
     assert_eq!((world(&s, h, 1011), z), (vec![2.0, 4.0], -11.0));
+}
+
+/// ALIGN takes the source height to the destination height: a position does the same, and a
+/// displacement is only scaled.
+#[test]
+fn align_takes_xdata_to_the_destination_height() {
+    let point = |code: i32| json!([[code, [3, 0, 5]]]);
+    // (second pair and scale, then the x, y and z of the position and of the displacement)
+    let cases = [
+        (json!({}), [7.0, 5.0, 11.0], [3.0, 0.0, 5.0]),
+        (json!({ "s2": [12, 0, 2], "d2": [28, 5, 8], "scale": true }), [10.0, 5.0, 14.0], [6.0, 0.0, 10.0]),
+    ];
+    for (more, position, displacement) in cases {
+        for (code, want) in [(1011, position), (1012, displacement)] {
+            let mut s = Session::new();
+            let h = s.add_entity(EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 2.0), b: Vec3::new(12.0, 0.0, 2.0) })).unwrap();
+            s.execute("properties.set", &json!({ "handles": [h.hex()], "xdata": { "DEMOAPP": point(code) } })).unwrap();
+            let mut params = json!({ "handles": [h.hex()], "s1": [0, 0, 2], "d1": [4, 5, 8] });
+            params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            s.execute("align", &params).unwrap();
+            let x = xdata_of(s.doc().unwrap(), h);
+            for (i, want) in want.into_iter().enumerate() {
+                let group = code + 10 * i as i32;
+                let got: f64 = x.iter().find(|t| t.0 == group).unwrap().1.parse().unwrap();
+                assert!((got - want).abs() < 1e-9, "{params}: {group} is {got}, not {want}");
+            }
+        }
+    }
 }
 
 /// An object taken out of REFEDIT's working set and put back goes to the block and comes again: its

@@ -307,12 +307,13 @@ pub fn transform_xdata_back(xdata: &mut [RawTag], original: &[RawTag], to_shown:
     }
 }
 
-/// The heights of xdata scaled by `f` about the height `base_z`, as SCALE does its object's: a
-/// position's Z (`1031`) about it, a displacement's (`1032`) by `f`. A direction keeps its own.
-pub fn scale_xdata_heights(xdata: &mut [RawTag], base_z: f64, f: f64) {
+/// The heights of xdata scaled by `f` with the height `base_z` landing at `at_z`, as SCALE and ALIGN
+/// do their object's: a position's Z (`1031`) from `base_z`, a displacement's (`1032`) by `f` alone.
+/// A direction keeps its own.
+pub fn place_xdata_heights(xdata: &mut [RawTag], base_z: f64, f: f64, at_z: f64) {
     for i in 0..xdata.len() {
         if let Some((_, z)) = point_at(xdata, i, 1011) {
-            put_number(xdata, i + 2, base_z + (z - base_z) * f);
+            put_number(xdata, i + 2, at_z + (z - base_z) * f);
         } else if let Some((_, z)) = point_at(xdata, i, 1012) {
             put_number(xdata, i + 2, z * f);
         }
@@ -400,7 +401,7 @@ mod tests {
         let before = vec![t(1011, "1"), t(1021, "2"), t(1070, "1"), t(1031, "4"), t(1012, "1"), t(1022, "2"), t(1032, "far")];
         let mut x = before.clone();
         transform_xdata(&mut x, &Mat3::scale_about(Vec2::ZERO, 2.0));
-        scale_xdata_heights(&mut x, 0.0, 2.0);
+        place_xdata_heights(&mut x, 0.0, 2.0, 1.0);
         assert_eq!(x, before);
     }
 

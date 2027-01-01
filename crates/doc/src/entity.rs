@@ -50,15 +50,17 @@ mod common;
 mod curves;
 mod dim;
 mod fill;
+mod hyperlink;
 mod layout;
 mod proxy;
 mod text;
 mod wipeout;
 mod xdata;
 
+pub use hyperlink::{HYPERLINK_APP, Hyperlink, check_hyperlink_text, hyperlink_in, set_hyperlink_in};
 pub use xdata::{
     MAX_XDATA_APP_NAME, MAX_XDATA_CHUNK, MAX_XDATA_GROUPS, MAX_XDATA_STRING, RESERVED_XDATA_APPS, XdataError, check_xdata_app_name,
-    check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, scale_xdata_heights, set_xdata_app,
+    check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, place_xdata_heights, set_xdata_app,
     transform_xdata, transform_xdata_back, xdata_apps, xdata_of,
 };
 

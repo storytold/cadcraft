@@ -138,6 +138,10 @@ pub struct Prompt {
     /// followed by text other than a comma is not read so: it is taken as typed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quoted_names: bool,
+    /// The prompt asks for a free text and has keywords too: a line of a script is one answer to it,
+    /// spaces included, as it is at a prompt for free text without keywords.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole_line: bool,
     /// Asks for one name or file name, which a script or a typed line may give in double quotes so
     /// that it can hold spaces: the quote opens the input, or follows `*` or `name=`, and the next
     /// quote closes it at the end or before a space. Further answers can follow a closed quote on
@@ -222,6 +226,11 @@ impl Prompt {
     /// Asks for names that may be typed in double quotes (the `quoted_names` field).
     pub fn quoted_names(mut self) -> Self {
         self.quoted_names = true;
+        self
+    }
+    /// Takes a line of a script as one answer in spite of its keywords (the `whole_line` field).
+    pub fn whole_line(mut self) -> Self {
+        self.whole_line = true;
         self
     }
     /// Asks for one name or file name that may be typed in double quotes (the `quoted_name` field).

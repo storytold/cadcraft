@@ -1,4 +1,5 @@
 use super::{EngineError, Input, Result, Session, Value, Vec2, Vec3, cmd, lisp, prompt, snap, units};
+use crate::{EnteredZ, PointHeight};
 
 impl Session {
     /// Process one line typed at the command line (Enter pressed). Spaces separate inputs as in a
@@ -96,7 +97,9 @@ impl Session {
                     return Ok(());
                 }
             } else if script
-                && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty())
+                && self
+                    .current_prompt()
+                    .is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && (p.keywords.is_empty() || p.whole_line))
                 // A name in quotes ends at its closing quote: more after it is the next input. Trailing
                 // blanks alone are not, as after a name without quotes.
                 && !(self.takes_quoted_name() && quoted_name_has_answers(rest))
@@ -244,7 +247,7 @@ impl Session {
             {
                 let at = self.parse_typed_point3(tt, self.last_point3());
                 self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
-                self.point_z = at.map(|p| p.z).filter(|z| has_z || *z != 0.0);
+                self.point_z = at.filter(|p| has_z || p.z != 0.0).map(|p| typed_z(tt, p.z, self.last_height()));
                 let r = self.input(Input::Point(v));
                 self.point_z = None;
                 self.point_typed = None;
@@ -259,7 +262,7 @@ impl Session {
             }
             if let Some(p) = self.parse_typed_point3(tt, last) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                self.point_z = (has_z || p.z != 0.0).then_some(p.z);
+                self.point_z = (has_z || p.z != 0.0).then(|| typed_z(tt, p.z, self.last_height()));
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
                 self.point_z = None;
@@ -271,7 +274,7 @@ impl Session {
             if let Some(dist) = units::parse_distance(tt).filter(|_| !prompt.accept.number)
                 && let Some((from, dir)) = self.tracking.last.as_ref().filter(|t| t.point.near(self.cursor, 1e-9)).and_then(|t| t.along())
             {
-                return self.input(Input::Point(from + dir * dist));
+                return self.input_distance_point(from + dir * dist);
             }
             // Direct distance entry along the rubber band.
             if let (Some(base), Some(dist)) = (prompt.base, units::parse_distance(tt))
@@ -283,10 +286,19 @@ impl Session {
                 }
                 let dir = (c - base).normalized();
                 let dir = if dir == Vec2::ZERO { Vec2::X } else { dir };
-                return self.input(Input::Point(base + dir * dist));
+                return self.input_distance_point(base + dir * dist);
             }
         }
         self.input(Input::Text(tt.to_string()))
+    }
+
+    /// An ordinary distance input can answer a LISP prompt while TK waits underneath it.
+    fn input_distance_point(&mut self, p: Vec2) -> Result<()> {
+        let input = Input::Point(p);
+        if self.lisp_prompt().is_some() {
+            return self.input(input);
+        }
+        self.with_tracking_distance_height(|s| s.input(input))
     }
 
     /// Answer the running command's prompt with the value of a LISP expression typed at it.
@@ -297,7 +309,7 @@ impl Session {
             lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
             lisp::value::Value::Str(s) => self.typed_token(&s, false),
             other => match other.as_point() {
-                Some(p) => self.input_lisp_point(p),
+                Some(point) => self.input_lisp_point(point, other.iter().nth(2).is_some()),
                 None => {
                     self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
                     Ok(())
@@ -307,10 +319,13 @@ impl Session {
     }
 
     /// Give the running command a point from LISP. It is in the current UCS, as typed coordinates
-    /// are, and keeps its Z, as a typed `x,y,z` does.
-    pub(crate) fn input_lisp_point(&mut self, [x, y, z]: [f64; 3]) -> Result<()> {
+    /// are, and keeps its Z, as a typed `x,y,z` does. `as_point` fills in zero for a list of two
+    /// numbers, so the caller says whether the list had a third (`has_z`): without it the point is
+    /// on the UCS plane but names no height ([`Session::point_height`] is `None`).
+    pub(crate) fn input_lisp_point(&mut self, [x, y, z]: [f64; 3], has_z: bool) -> Result<()> {
         let ucs = self.input_ucs();
-        self.point_z = Some(ucs.to_wcs3(Vec3::new(x, y, z)).z).filter(|z| z.is_finite());
+        let z = Some(ucs.to_wcs3(Vec3::new(x, y, z)).z).filter(|z| z.is_finite());
+        self.point_z = z.map(|z| PointHeight { entered: EnteredZ { z, given: has_z }, snap_fallback: false });
         let r = self.input(Input::Point(ucs.to_wcs(Vec2::new(x, y))));
         self.point_z = None;
         r
@@ -566,6 +581,17 @@ fn lisp_token_end(rest: &str) -> Option<Option<usize>> {
         }
     }
     Some(None)
+}
+
+/// The Z `z` a point typed as `text` was read with, `last` being LASTPOINT's. The point names it
+/// with a third number. A relative one has a height when LASTPOINT has one, or when it steps up
+/// or down from a base other than a snap with unknown height.
+fn typed_z(text: &str, z: f64, last: PointHeight) -> PointHeight {
+    let relative = text.trim_start().trim_start_matches('*').trim_start().starts_with('@');
+    let snap_fallback = relative && last.snap_fallback;
+    let given =
+        if relative { !snap_fallback && (last.entered.given || z != last.entered.z) } else { z != 0.0 || text.splitn(3, ',').nth(2).is_some() };
+    PointHeight { entered: EnteredZ { z, given }, snap_fallback }
 }
 
 #[cfg(test)]
