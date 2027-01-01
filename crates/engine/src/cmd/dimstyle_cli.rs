@@ -495,11 +495,11 @@ impl Interactive for DashDimStyle {
                 .kw(&["ANnotative", "Save", "Restore", "STatus", "Variables", "Apply", "?"])
                 .default("Restore"),
             Ask::Annotative => Prompt::new("Create annotative dimension style", curves::KW).kw(&["Yes", "No"]).default("Yes"),
-            Ask::SaveName { .. } => Prompt::new("Enter name for new dimension style or [?]", Accept::TEXT).kw(&["?"]),
+            Ask::SaveName { .. } => Prompt::new("Enter name for new dimension style or [?]", Accept::TEXT).quoted_name().kw(&["?"]),
             Ask::Redefine { .. } => Prompt::new("That name is already in use, redefine it?", curves::KW).kw(&["Yes", "No"]).default("No"),
-            Ask::RestoreName => Prompt::new("Enter a dimension style name, [?] or <select dimension>", Accept::TEXT).kw(&["?"]),
+            Ask::RestoreName => Prompt::new("Enter a dimension style name, [?] or <select dimension>", Accept::TEXT).quoted_name().kw(&["?"]),
             Ask::RestorePick | Ask::VariablesPick => Prompt::new("Select dimension", Accept::POINT),
-            Ask::VariablesName => Prompt::new("Enter a dimension style name, [?] or <select dimensions>", Accept::TEXT).kw(&["?"]),
+            Ask::VariablesName => Prompt::new("Enter a dimension style name, [?] or <select dimensions>", Accept::TEXT).quoted_name().kw(&["?"]),
             Ask::Apply => self.sel.prompt(),
             Ask::ListPattern => Prompt::new("Enter dimension style(s) to list", Accept::TEXT).default("*"),
         }

@@ -19,7 +19,12 @@ fn harness(setup: impl FnOnce(&mut CadApp), render: bool) -> Harness<'static, Ca
     let mut app = CadApp::new(Session::new(), Services::default());
     setup(&mut app);
     assert!(app.cmdline("MLSTYLE").is_none());
-    let builder = Harness::builder().with_size(vec2(1000.0, 640.0));
+    let builder = Harness::builder()
+        .with_context_setup(|ctx| {
+            cadcraft_ui_egui::framework::install_headless(ctx);
+            cadcraft_ui_egui::theme::install_fonts(ctx, "en")
+        })
+        .with_size(vec2(1000.0, 640.0));
     let builder = if render { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         move |ui, app: &mut CadApp| {

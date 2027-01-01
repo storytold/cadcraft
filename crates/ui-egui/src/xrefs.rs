@@ -3,7 +3,13 @@
 //! commands (`xref`, `-xref`, `xattach`, `xopen`): it reads the drawing and acts through
 //! [`CadApp::run`] / [`CadApp::start`].
 
-use egui::RichText;
+use craft::ui::buttons::Button;
+use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::contract::{Bind, Props, Show, ShowContainer, Sizing};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Row as RadioRow;
+use craft::ui::text::TextField;
+
 use serde_json::{Value, json};
 
 use crate::docking::Panel;
@@ -20,16 +26,33 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "xref" => Some(open_palette(app)),
         "xattach" => {
             app.services.pick_open.as_ref()?;
-            let was_prompting = app.session.prompting();
+            let (was_prompting, started) = (app.session.prompting(), app.session.commands_started);
             app.pick_then(Pick::Open, move |app, picked| {
                 let path = relative_to_host(app, &picked);
                 kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
-                app.start_after_pick("xattach", was_prompting)?;
+                // A command that replaced the one running when the dialog opened is left alone too.
+                app.start_after_pick("xattach", was_prompting && app.session.commands_started == started)?;
                 // Submit the picked filename as literal text, not through the command line: a
                 // path is attacker-controlled (the file picker returns whatever the user
                 // selected), and `cmdline` interprets command syntax, so a name like `'closeall`
                 // would run an engine command instead of naming the file (CWE-74).
-                app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+                let before = app.session.log_mark();
+                app.session.xattach_free_name = true;
+                let given = app.session.input(cadcraft_engine::Input::Text(path));
+                app.session.xattach_free_name = false;
+                given.map_err(|e| e.to_string())?;
+                // A file it can't attach leaves XATTACH asking for a file name to type. The file was
+                // picked in a dialog: end there and say why.
+                if !app.session.current_prompt().is_some_and(|p| p.accept.point) {
+                    let why = app.session.log_since(before).last().cloned();
+                    app.session.cancel();
+                    return Err(crate::blocks_palette::said(app, why.as_deref().unwrap_or(crate::tl!("The drawing could not be inserted."))));
+                }
+                let Some(name) = app.session.attached_xref.clone() else { return Ok(Value::Null) };
+                crate::placed::watch(app, &name);
+                if let Some(base) = crate::blocks_palette::place_by_corner(app, &name) {
+                    app.set_status(crate::blocks_palette::far_message(&name, base));
+                }
                 Ok(Value::Null)
             })
         }
@@ -55,16 +78,28 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             app.services.pick_image.as_ref()?;
             let was_prompting = app.session.prompting();
             app.pick_then(Pick::Image, move |app, picked| {
-                let path = relative_to_host(app, &picked);
-                kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
-                app.start_after_pick("imageattach", was_prompting)?;
-                // The picked name as literal text, as for XATTACH above (CWE-74).
-                app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+                attach_image(app, &picked, was_prompting)?;
                 Ok(Value::Null)
             })
         }
         _ => None,
     }
+}
+
+/// Whether `path` names an image file IMAGEATTACH reads.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_image_file(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| cadcraft_engine::cmd::is_image_ext(&e.to_string_lossy().to_ascii_lowercase()))
+}
+
+/// Feed a picked or dropped name through the same checks and placement prompts.
+pub(crate) fn attach_image(app: &mut CadApp, picked: &str, was_prompting: bool) -> Result<(), String> {
+    let path = relative_to_host(app, picked);
+    kept_by_a_prompt(&path).map_err(|why| app.refuse_pick(why))?;
+    app.start_after_pick("imageattach", was_prompting)?;
+    // The picked name as literal text, as for XATTACH above (CWE-74).
+    app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Show the palette. The first time it docks below Properties in the right dock; after that it
@@ -174,7 +209,6 @@ enum Act {
 
 /// The palette body.
 pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = crate::theme::Tokens::get();
     let rows = rows(app, ui);
     // The choice and the path being typed belong to this drawing, not to a reference of the same name in another.
     let drawing = crate::palettes::drawing_id(app);
@@ -188,10 +222,10 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        if ui.button(crate::tl!("Attach DWG...")).clicked() {
+        if Button::new(crate::tl!("Attach DWG...")).show(ui).clicked() {
             act = Some(Act::Start("xattach"));
         }
-        if ui.add_enabled(!rows.is_empty(), egui::Button::new(crate::tl!("Reload All"))).clicked() {
+        if Button::new(crate::tl!("Reload All")).enabled(!rows.is_empty()).show(ui).clicked() {
             act = Some(Act::Run("-xref", json!({ "option": "reload", "names": "*" })));
         }
     });
@@ -199,26 +233,27 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     if rows.is_empty() {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.label(RichText::new(crate::tl!("No external references are attached.")).color(t.text_dim));
+            Text::new(crate::tl!("No external references are attached.")).shade(Shade::Muted).show(ui);
         });
     } else {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             egui::Grid::new("xref-grid").num_columns(4).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
                 for h in [crate::tl!("Reference Name"), crate::tl!("Status"), crate::tl!("Type"), crate::tl!("Saved Path")] {
-                    ui.label(RichText::new(h).color(t.text_dim));
+                    Text::new(h.to_string()).shade(Shade::Muted).show(ui);
                 }
                 ui.end_row();
                 for r in &rows {
                     let on = selected.as_deref() == Some(r.name.as_str());
-                    if ui.selectable_label(on, &r.name).clicked() {
+                    if crate::dialogs::choice(ui, &r.name, on, false).clicks > 0 {
                         selected = Some(r.name.clone());
                         ui.data_mut(|d| d.remove::<PathDraft>(path_id));
                     }
                     let bad = matches!(r.status.as_str(), "Not Found" | "Unresolved");
-                    ui.label(RichText::new(crate::i18n::t(&r.status)).color(if bad { t.warn } else { t.text }));
-                    ui.label(crate::i18n::t(if r.overlay { "Overlay" } else { "Attach" }));
-                    ui.label(&r.path).on_hover_text(crate::tf!("References: {n}", n = r.references));
+                    let status = Text::new(crate::i18n::t(&r.status).to_owned());
+                    if bad { status.tone(craft::theme::variant::Tone::Warn) } else { status }.show(ui);
+                    Text::new(crate::i18n::t(if r.overlay { "Overlay" } else { "Attach" }).to_string()).show(ui);
+                    Text::new(r.path.to_string()).tooltip(crate::tf!("References: {n}", n = r.references)).show(ui);
                     ui.end_row();
                 }
             });
@@ -236,7 +271,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     });
     if let Some(r) = selected.as_ref().and_then(|s| rows.iter().find(|r| &r.name == s)) {
         ui.add_space(8.0);
-        ui.separator();
+        crate::dialogs::rule(ui);
         details(ui, r, path_id, &mut act);
     }
     match act {
@@ -265,55 +300,71 @@ fn details(ui: &mut egui::Ui, r: &Row, path_id: egui::Id, act: &mut Option<Act>)
     let op = |option: &str| json!({ "option": option, "names": name, "exact": true });
     ui.horizontal_wrapped(|ui| {
         ui.add_space(8.0);
-        if ui.button(crate::tl!("Reload")).clicked() {
+        if Button::new(crate::tl!("Reload")).show(ui).clicked() {
             *act = Some(Act::Run("-xref", op("reload")));
         }
-        if ui.add_enabled(r.status != "Unloaded", egui::Button::new(crate::tl!("Unload"))).clicked() {
+        if Button::new(crate::tl!("Unload")).enabled(r.status != "Unloaded").show(ui).clicked() {
             *act = Some(Act::Run("-xref", op("unload")));
         }
-        if ui.button(crate::tl!("Detach")).clicked() {
+        if Button::new(crate::tl!("Detach")).show(ui).clicked() {
             *act = Some(Act::Run("-xref", op("detach")));
         }
-        if ui
-            .add_enabled(loaded, egui::Button::new(crate::tl!("Bind")))
-            .on_hover_text(crate::tl!("Make it a block of this drawing; its layers become NAME$0$LAYER"))
+        if Button::new(crate::tl!("Bind"))
+            .enabled(loaded)
+            .tooltip(crate::tl!("Make it a block of this drawing; its layers become NAME$0$LAYER"))
+            .show(ui)
             .clicked()
         {
             *act = Some(Act::Run("-xref", op("bind")));
         }
-        if ui
-            .add_enabled(loaded, egui::Button::new(crate::tl!("Insert")))
-            .on_hover_text(crate::tl!("Make it a block of this drawing, keeping its layer names"))
+        if Button::new(crate::tl!("Insert"))
+            .enabled(loaded)
+            .tooltip(crate::tl!("Make it a block of this drawing, keeping its layer names"))
+            .show(ui)
             .clicked()
         {
             *act = Some(Act::Run("-xref", json!({ "option": "bind", "names": name, "exact": true, "insert": true })));
         }
-        if ui.add_enabled(r.status != "Not Found", egui::Button::new(crate::tl!("Open"))).clicked() {
+        if Button::new(crate::tl!("Open")).enabled(r.status != "Not Found").show(ui).clicked() {
             *act = Some(Act::Run("xopen", json!({ "name": name })));
         }
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.label(crate::tl!("Type"));
+        Text::new(crate::tl!("Type")).show(ui);
         let mut overlay = r.overlay;
-        let a = ui.radio_value(&mut overlay, false, crate::tl!("Attach")).clicked();
-        let o = ui.radio_value(&mut overlay, true, crate::tl!("Overlay")).clicked();
-        if (a || o) && overlay != r.overlay {
+        RadioGroup::new(crate::tl!("Type"), Bind::bound(&mut overlay)).show(ui, |ui, _| {
+            RadioRow::new().show(ui, |ui, _| {
+                Radio::new(false).label(crate::tl!("Attach")).show(ui);
+                Radio::new(true).label(crate::tl!("Overlay")).show(ui);
+            });
+        });
+        if overlay != r.overlay {
             *act = Some(Act::Run("-xref", json!({ "option": "type", "names": name, "exact": true, "overlay": overlay })));
         }
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        let label = ui.label(crate::tl!("Saved Path"));
+        let label = Text::new(crate::tl!("Saved Path")).show(ui);
         // After Detach or Undo another reference is selected without a click, or one of the same name has another path.
         let draft = ui.data(|d| d.get_temp::<PathDraft>(path_id)).filter(|draft| draft.of == r.name && draft.saved == r.path);
         let mut text = draft.map_or_else(|| r.path.clone(), |draft| draft.text);
         let w = (ui.available_width() - 70.0).max(60.0);
-        let edit = ui.add(egui::TextEdit::singleline(&mut text).id(path_id.with(&r.name)).desired_width(w)).labelled_by(label.id);
-        let apply = ui.add_enabled(!text.trim().is_empty() && text != r.path, egui::Button::new(crate::tl!("Apply"))).clicked()
-            || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && text != r.path);
+        let edit = ui
+            .allocate_ui(egui::vec2(w, 0.0), |ui| {
+                TextField::new(crate::tl!("Saved Path"), Bind::bound(&mut text))
+                    .limit(None)
+                    .sizing(Sizing::FillWidth)
+                    .id(path_id.with(&r.name))
+                    .submits()
+                    .show(ui)
+            })
+            .inner;
+        edit.response.labelled_by(label.id);
+        let apply = Button::new(crate::tl!("Apply")).enabled(!text.trim().is_empty() && text != r.path).show(ui).clicked()
+            || (edit.submitted && text != r.path);
         if apply {
             *act = Some(Act::Run("-xref", json!({ "option": "path", "names": name, "exact": true, "path": text.trim() })));
             ui.data_mut(|d| d.remove::<PathDraft>(path_id));

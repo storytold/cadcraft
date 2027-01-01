@@ -78,6 +78,14 @@ impl Arrowhead {
 pub struct ArrowGeom {
     pub lines: Vec<Vec<Vec2>>,
     pub tris: Vec<Vec2>,
+    /// The outline of a fill that has straight sides, closed: what a selection along a fence takes
+    /// of a filled head. A dot's fill is a disc, whose chords are not drawn edges, so it has none.
+    pub sides: Vec<Vec<Vec2>>,
+}
+
+/// `corners` closed back to the first one, as the one outline of a fill.
+fn closed(corners: &[Vec2]) -> Vec<Vec<Vec2>> {
+    corners.first().map(|first| corners.iter().copied().chain([*first]).collect()).into_iter().collect()
 }
 
 fn circle_pts(c: Vec2, r: f64) -> Vec<Vec2> {
@@ -105,8 +113,14 @@ pub fn arrowhead(kind: Arrowhead, tip: Vec2, dir: Vec2, size: f64) -> ArrowGeom 
     };
     let mut g = ArrowGeom::default();
     match kind {
-        Arrowhead::ClosedFilled => g.tris = arrow(tip, dir, size),
-        Arrowhead::Small => g.tris = arrow(tip, dir, size / 2.0),
+        Arrowhead::ClosedFilled => {
+            g.tris = arrow(tip, dir, size);
+            g.sides = closed(&g.tris);
+        }
+        Arrowhead::Small => {
+            g.tris = arrow(tip, dir, size / 2.0);
+            g.sides = closed(&g.tris);
+        }
         Arrowhead::ClosedBlank | Arrowhead::Closed => {
             let back = tip - dir * size;
             let w = n * (size / 6.0);
@@ -133,6 +147,7 @@ pub fn arrowhead(kind: Arrowhead, tip: Vec2, dir: Vec2, size: f64) -> ArrowGeom 
             let w = t.perp().normalized() * (size / 16.0);
             let (a, b) = (tip - t, tip + t);
             g.tris = vec![a - w, b - w, b + w, a - w, b + w, a + w];
+            g.sides = closed(&[a - w, b - w, b + w, a + w]);
         }
         Arrowhead::Integral => {
             // A small integral-sign wave through the tip.
@@ -163,6 +178,7 @@ pub fn arrowhead(kind: Arrowhead, tip: Vec2, dir: Vec2, size: f64) -> ArrowGeom 
             let q = [tip - u - v, tip + u - v, tip + u + v, tip - u + v];
             if kind == Arrowhead::BoxFilled {
                 g.tris = vec![q[0], q[1], q[2], q[0], q[2], q[3]];
+                g.sides = closed(&q);
             } else {
                 g.lines.push(vec![q[0], q[1], q[2], q[3], q[0]]);
             }
@@ -172,6 +188,7 @@ pub fn arrowhead(kind: Arrowhead, tip: Vec2, dir: Vec2, size: f64) -> ArrowGeom 
             let w = n * (size / 2.0);
             if kind == Arrowhead::DatumFilled {
                 g.tris = vec![tip + w, tip - w, apex];
+                g.sides = closed(&g.tris);
             } else {
                 g.lines.push(vec![tip + w, tip - w, apex, tip + w]);
             }

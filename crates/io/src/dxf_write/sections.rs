@@ -284,6 +284,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         let v = serde_json::to_value(s).unwrap_or_default();
         let defaults = serde_json::to_value(DimStyle::default()).unwrap_or_default();
         let mut newer = W {
+            dwg_text: None,
             t: Vec::new(),
             next: 0,
             used: HashSet::new(),
@@ -353,7 +354,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
     w.s(0, "ENDTAB");
 }
 
-fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize {
+fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool, arrows: &HashMap<String, String>) -> usize {
     w.s(0, "SECTION");
     w.s(2, "HEADER");
     w.s(9, "$ACADVER");
@@ -367,7 +368,7 @@ fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize
         w.s(9, "$EXTMAX");
         w.p(10, ext.max.to3(0.0));
     }
-    header_vars(w, d, version, bridge);
+    header_vars(w, d, version, bridge, arrows);
     let seed_pos = w.t.len();
     w.s(9, "$HANDSEED");
     w.s(5, "0");
@@ -562,11 +563,14 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
     w.s(4, page.paper.replace(' ', "_"));
     w.s(6, "");
     let (paper_w, paper_h, rotation) = cadcraft_render::paper::plot_paper(page);
+    // The page has the margins on the sheet as it lies, the file on the unturned media.
+    let mut margins = page.margins_mm;
+    margins.rotate_left(rotation.clamp(0, 3) as usize);
     for (c, v) in [
-        (40, page.margins_mm[0]),
-        (41, page.margins_mm[1]),
-        (42, page.margins_mm[2]),
-        (43, page.margins_mm[3]),
+        (40, margins[0]),
+        (41, margins[1]),
+        (42, margins[2]),
+        (43, margins[3]),
         (44, paper_w),
         (45, paper_h),
         (46, page.plot_offset[0]),
@@ -617,8 +621,18 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         };
         let kept_75 = kept.tags.iter().find(|tag| tag.code == 75).map(Tag::i64).filter(|_| written);
         let stale_75 = (kept_75 == Some(0), kept_75.filter(|c| (1..=32).contains(c))) != (page.scale_to_fit, file_standard);
+        let differs = |code| current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code);
+        // The margins are written for the generated rotation. Where the file's own was read as
+        // another one (it had no paper size to go with it), a change to either writes the margins,
+        // paper size and rotation together; kept in part, they would turn the margins wrongly.
+        let rotation = |groups: &[Tag]| groups.iter().find(|tag| tag.code == 73).map(Tag::i64);
+        let file_rotation = rotation(&kept.tags);
+        let read_rotation = file_rotation.filter(|r| (0..=3).contains(r)).unwrap_or(0);
+        let new_turn = rotation(&baseline) != Some(read_rotation)
+            && (file_rotation.is_some_and(|r| r != read_rotation) || [40, 41, 42, 43, 73].into_iter().any(differs));
         let changed = |code| {
             (code == 1 && name.is_some())
+                || (matches!(code, 40..=45 | 73) && new_turn)
                 || (code == 70 && no_flags)
                 || (code == 75 && stale_75)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
@@ -634,7 +648,7 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                                 .find(|tag| tag.code == 72)
                                 .zip(current.iter().find(|tag| tag.code == 72))
                                 .is_some_and(|(old, now)| matches!(old.i64(), 0 | 1) && old.i64() != now.i64()))))
-                || current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code)
+                || differs(code)
         };
         // A group 70 written without a kept one (a named setup's, or any changed one) goes where
         // the written order has it: before the first kept group that comes after it there.
@@ -1009,6 +1023,7 @@ fn kept_page_setup_dictionary(d: &Drawing) -> Option<usize> {
 /// The AcDbPlotSettings groups of a named page setup, as kept groups.
 fn plot_settings_groups(d: &Drawing, s: &NamedPageSetup, page: &PageSetup, name: Option<&str>) -> Vec<RawTag> {
     let mut w = W {
+        dwg_text: None,
         t: Vec::new(),
         next: 0,
         used: HashSet::new(),
@@ -1589,13 +1604,15 @@ fn arrow_block_definitions(
     for s in &d.dim_styles {
         arrow_names.extend([s.arrow_block.clone(), s.arrow_block1.clone(), s.arrow_block2.clone(), s.leader_arrow_block.clone()]);
     }
-    for e in every {
-        // The arrowheads a dimension's or a leader's own overrides name.
-        let overrides = match &e.kind {
-            EntityKind::Dimension(dm) => &dm.overrides,
-            EntityKind::Leader(l) => &l.overrides,
-            _ => continue,
-        };
+    // The arrowheads a dimension's or a leader's own overrides name, and those set for new
+    // dimensions beside the current style: a DWG header holds them as handles of their blocks.
+    let set = d.dim_overrides();
+    let own = every.iter().filter_map(|e| match &e.kind {
+        EntityKind::Dimension(dm) => Some(&dm.overrides),
+        EntityKind::Leader(l) => Some(&l.overrides),
+        _ => None,
+    });
+    for overrides in std::iter::once(&set).chain(own) {
         for (k, v) in overrides {
             let Some(f) = DimStyle::field_name(k).filter(|f| f.starts_with("arrowBlock") || *f == "leaderArrowBlock") else { continue };
             if let Some(s) = dxf_ext::canonical(f, v).as_ref().and_then(|v| v.as_str()) {
@@ -1814,6 +1831,7 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
 /// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
 /// `old_visual_styles`: whether visual styles in the older layout from files before 2013 are written.
+/// `dwg_text` is where the DWG save gets the first text a DWG can't place ([`W::dwg_text`]).
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,
@@ -1821,6 +1839,7 @@ pub(super) fn tags_kept_for(
     frozen_341: bool,
     bridge: bool,
     old_visual_styles: bool,
+    dwg_text: Option<&mut crate::Result<()>>,
 ) -> (Vec<Tag>, std::collections::HashSet<Handle>, usize) {
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
@@ -1828,8 +1847,12 @@ pub(super) fn tags_kept_for(
     // XCLIP boundaries go into the foreign data the raw writer places on the references.
     let clipped = crate::dxf_clip::prepare(d);
     let d: &Drawing = clipped.as_ref().unwrap_or(d);
+    // So does what an edited table's content object says.
+    let tables = crate::dxf_table_content::prepare(d);
+    let d: &Drawing = tables.as_ref().unwrap_or(d);
     // Structural handles start above every entity handle.
     let mut w = W {
+        dwg_text,
         t: Vec::new(),
         next: structural_start(d),
         used: entity_handles(d).collect(),
@@ -1907,6 +1930,16 @@ pub(super) fn tags_kept_for(
     // arrow walk's reuse of user blocks is unaffected).
     let arrow_taken: HashSet<String> = layout_names.iter().cloned().chain(dim_defs.iter().map(|(n, _, _)| n.to_ascii_uppercase())).collect();
     let mut arrow_defs = arrow_block_definitions(d, &every, &user_blocks, &arrow_taken, &mut w, &mut cx);
+    let arrow_blocks: HashMap<&str, &str> =
+        user_blocks.iter().map(|(n, h, _)| (h.as_str(), n.as_str())).chain(arrow_defs.iter().map(|(n, h, _)| (h.as_str(), n.as_str()))).collect();
+    let mut arrow_names: HashMap<String, String> =
+        cx.arrows.iter().filter_map(|(key, h)| Some((key.clone(), (*arrow_blocks.get(h.as_str())?).to_string()))).collect();
+    // Blocks can differ only in the case of their names: a block of the exact name comes first.
+    let exact = user_blocks.iter().map(|(n, _, _)| n).filter(|n| {
+        let key = n.to_ascii_uppercase();
+        cx.arrows.contains_key(&key) && !arrow_taken.contains(&key)
+    });
+    arrow_names.extend(exact.map(|n| (n.clone(), n.clone())));
     let mut table_defs = table_block_definitions(d, &every, &ps_brs, &mut w, &mut cx);
     // Image definitions (IMAGEDEF objects) of raster images anywhere in the drawing, and the
     // drawing's IMAGEFRAME, which the RASTERVARIABLES object holds.
@@ -2032,7 +2065,7 @@ pub(super) fn tags_kept_for(
     let model_layout = w.h();
     let layout_handles: Vec<String> = ps_brs.iter().map(|_| w.h()).collect();
 
-    let seed_pos = write_header(&mut w, d, version, bridge);
+    let seed_pos = write_header(&mut w, d, version, bridge, &arrow_names);
 
     write_classes(&mut w, d, &cx, &every, wipeout_frame.is_some());
 
@@ -2064,6 +2097,17 @@ pub(super) fn tags_kept_for(
             w.i(70, i64::from(b.units));
             w.i(280, i64::from(b.explodable));
             w.i(281, i64::from(b.scale_uniformly));
+            // Before R2007 readers take the units from the `ACAD` `DesignCenter Data` list (a
+            // version, then the units), not from group 70 (#5533). A DWG bridge to such a version needs
+            // it too: beside other `ACAD` data the DWG writer doesn't add its own.
+            if b.units != 0 && version < Version::R2007 && target < Version::R2007 {
+                w.s(1001, "ACAD");
+                w.s(1000, "DesignCenter Data");
+                w.s(1002, "{");
+                w.i(1070, 1);
+                w.i(1070, i64::from(b.units));
+                w.s(1002, "}");
+            }
             if b.annotative && !bridge {
                 annotative_xdata(w);
             }

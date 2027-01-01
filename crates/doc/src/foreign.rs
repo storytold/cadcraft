@@ -163,6 +163,10 @@ pub struct Foreign {
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
+    /// Tables with a kept content object (TABLECONTENT, a second copy of their cells), as they
+    /// were read: a table that differs from it now is saved with its content brought up to date.
+    /// By handle.
+    pub tables: BTreeMap<Handle, std::sync::Arc<KeptTable>>,
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
@@ -191,6 +195,15 @@ pub struct KeptGroups {
     /// multileader's one part holds all its own groups; a hatch's parts are its boundary
     /// loops, by index; an MTEXT's holds its defined height and extents).
     pub parts: Vec<(usize, Vec<RawTag>)>,
+}
+
+/// A table with a kept content object as read, and the form of the values in that object, which
+/// what is written into it later keeps, in whichever drawing the table is by then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptTable {
+    pub table: crate::Table,
+    /// The values are in the form of DXF 2007 and later (with flags, a unit and a format).
+    pub modern_values: bool,
 }
 
 /// A block reference as read: its insertion point, rotation (radians) and scale, and each of its
@@ -793,7 +806,7 @@ impl Foreign {
 
 /// The handle of the object that owns the one with these `tags`: its first group 330 outside the
 /// `102 {NAME` … `102 }` groups, which hold its reactors.
-fn owner_of(tags: &[RawTag]) -> Option<Handle> {
+pub fn owner_of(tags: &[RawTag]) -> Option<Handle> {
     let mut in_group = false;
     for t in tags {
         match t.code {

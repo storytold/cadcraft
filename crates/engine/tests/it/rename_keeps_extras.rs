@@ -219,6 +219,37 @@ fn a_rename_that_only_changes_case_keeps_everything() {
     assert!(dynamic_block(&d, "Door").is_some());
 }
 
+/// A table read with a content object (a second copy of its cells) is the one it was after its
+/// style is renamed, so the object is saved as read, with its formats.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_renamed_table_style_leaves_the_content_of_its_tables() {
+    use cadcraft_engine::doc::{Common, EntityKind, Space, Table, TableCell, TableStyle};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_imperial();
+    d.table_styles.push(TableStyle { name: "Parts".into(), ..TableStyle::default() });
+    let cell = |text: &str| TableCell { text: text.into(), ..TableCell::default() };
+    let table = Table {
+        style: "Parts".into(),
+        row_heights: vec![0.4],
+        col_widths: vec![2.0; 2],
+        cells: vec![vec![cell("alpha"), cell("beta")]],
+        ..Table::default()
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table)).unwrap();
+    let d = cadcraft_io::read(&cadcraft_io::write(&d, "t.dwg").unwrap(), "t.dwg").unwrap();
+    let content = |d: &Drawing| d.foreign.objects.iter().any(|o| o.kind == "TABLECONTENT");
+    assert!(content(&d));
+    let mut s = Session::empty();
+    s.open_drawing(d, "rename", None);
+    for (from, to) in [("Parts", "Parts2"), ("Parts2", "PARTS2")] {
+        s.execute("rename", &json!({ "table": "tablestyle", "from": from, "to": to })).unwrap();
+        let back = saved_and_read(&s);
+        assert!(content(&back), "{to}");
+        assert!(back.model.iter().any(|e| matches!(&e.kind, EntityKind::Table(t) if t.style == to)), "{to}");
+    }
+}
+
 /// Keep an object of another program that links to each `(dictionary, name, handle)`.
 fn keep_links(s: &mut Session, links: &[(&str, &str, u64)]) {
     let f = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign);

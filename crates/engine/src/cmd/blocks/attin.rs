@@ -377,7 +377,7 @@ impl Interactive for AttinM {
         "ATTIN"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        Prompt::new("Enter file name to import", Accept::TEXT).default(Self::default_file(s))
+        Prompt::new("Enter file name to import", Accept::TEXT).quoted_name().default(Self::default_file(s))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let file = match &i {

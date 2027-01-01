@@ -5,7 +5,10 @@ use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
 use egui::{Key, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::{Value, json};
 
 /// Two drawings that both ran `setup`, the second in front with the `dialog` window open.
@@ -143,6 +146,117 @@ fn a_new_or_renamed_plot_style_table_stays_out_of_the_other_drawing() {
             assert_eq!(tables(&h, 1) != before[1], !switch, "{button} works in its own drawing");
         }
     }
+}
+
+/// A True Color choice left unapplied in one drawing's plot style stays with it: in the other drawing, the style of
+/// the same name in a table of the same name starts from its own colour (#5474).
+#[test]
+fn an_unapplied_true_color_stays_out_of_the_other_drawing() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
+    let table = [
+        ("stylesmanager", json!({ "action": "new", "name": "T.ctb", "kind": "colorDependent", "where": "drawing" })),
+        ("pagesetup", json!({ "layout": "Model", "plotStyleTable": "T.ctb" })),
+    ];
+    let color = |h: &Harness<'_, CadApp>, i: usize| {
+        let table = h.state().session.docs[i].doc.plot_style_tables.iter().find(|t| t.name == "T.ctb").cloned();
+        table.and_then(|t| t.styles.iter().find(|s| s.name == "Color_1").and_then(|s| s.color))
+    };
+    let open_true_color = |h: &mut Harness<'_, CadApp>| {
+        h.get_by_label("Object Color Color_1").click();
+        h.run_steps(2);
+        h.get_by_label("True Color").click();
+        h.run_steps(2);
+    };
+    let mut h = harness("stylesmanager", &table);
+    open_true_color(&mut h);
+    let typed = 12u8;
+    fn hex_field<'a>(h: &'a Harness<'_, CadApp>) -> egui_kittest::Node<'a> {
+        h.get_all_by_role(Role::TextInput)
+            .find(|n| !n.accesskit_node().is_hidden() && n.accesskit_node().label().as_deref() == Some("Hex color"))
+            .expect("the hex color field")
+    }
+    hex_field(&h).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text(format!("{typed:02X}0000")));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(hex_field(&h).accesskit_node().value().as_deref(), Some("0C0000"), "drawing 1 holds the unapplied true color draft");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    if h.query_by_label("Apply true color").is_some() {
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+    }
+    other_drawing(&mut h);
+    open_true_color(&mut h);
+    assert_ne!(hex_field(&h).accesskit_node().value().as_deref(), Some("0C0000"), "other drawing does not inherit drawing 1's true color draft");
+    h.get_by_label("Apply true color").click();
+    h.run_steps(3);
+    let applied = color(&h, 0).expect("Apply gave the style a colour");
+    assert_ne!(applied.0, typed, "Apply used the red typed in the other drawing");
+    assert_eq!(color(&h, 1), None, "the drawing the red was typed in kept its style");
+}
+
+/// The first edit of a built-in table keeps a copy of it in the drawing. A value being typed then goes on into that
+/// copy, for every selected style.
+#[test]
+fn a_value_typed_into_a_built_in_table_is_not_cut_off_by_its_first_edit() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
+    let mut h = harness("stylesmanager", &[("pagesetup", json!({ "layout": "Model", "plotStyleTable": "default.ctb" }))]);
+    for style in ["Select Color_1", "Select Color_2"] {
+        h.get_by_label(style).click();
+        h.run_steps(2);
+    }
+    h.get_by_label("Screening Color_1").focus();
+    h.run_steps(2);
+    // First edit keeps a copy of the built-in table in the drawing; a follow-up edit in the same
+    // focused field must keep both focus and the multi-row selection across that copy.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("5".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    for digit in ["5", "0"] {
+        h.event(egui::Event::Text(digit.into()));
+        h.run_steps(2);
+    }
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let tables = &h.state().session.docs[1].doc.plot_style_tables;
+    let table = tables.iter().find(|t| t.name == "default.ctb").expect("the edit kept a copy in the drawing");
+    for style in ["Color_1", "Color_2"] {
+        assert_eq!(table.styles.iter().find(|s| s.name == style).map(|s| s.screening), Some(50), "{style}");
+    }
+}
+
+/// Dragging a value leaves the Description field focused: what was typed there for a built-in table goes on into the
+/// copy the drag keeps in the drawing.
+#[test]
+fn a_typed_description_is_not_dropped_when_a_drag_first_edits_a_built_in_table() {
+    cadcraft_engine::cmd::plotstyle_folder::set_plot_style_store(cadcraft_engine::cmd::plotstyle_folder::PlotStyleStore::memory());
+    let mut h = harness("stylesmanager", &[("pagesetup", json!({ "layout": "Model", "plotStyleTable": "default.ctb" }))]);
+    h.get_by_role_and_label(Role::TextInput, "Description").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Description").type_text("typed");
+    h.run_steps(2);
+    let from = h.get_by_label("Screening Color_1").rect().center();
+    h.drag_at(from);
+    h.run_steps(2);
+    h.hover_at(from - vec2(50.0, 0.0));
+    h.run_steps(2);
+    h.drop_at(from - vec2(50.0, 0.0));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let tables = &h.state().session.docs[1].doc.plot_style_tables;
+    let table = tables.iter().find(|t| t.name == "default.ctb").expect("the drag kept a copy in the drawing");
+    assert!(table.description.contains("typed"), "{}", table.description);
 }
 
 /// The Plot Style Manager's Delete and Replace questions asked in the Block Editor go with it: BCLOSE brings back the
