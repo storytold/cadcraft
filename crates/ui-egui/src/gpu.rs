@@ -886,6 +886,23 @@ pub fn install(rs: &egui_wgpu::RenderState, faults: &Arc<GpuFaults>, stencil: Op
     target
 }
 
+/// Free the vertex data of every layer; what is drawn next is uploaded again.
+pub(crate) fn free_meshes(renderer: &mut egui_wgpu::Renderer) {
+    let Some(res) = renderer.callback_resources.get_mut::<Resources>() else { return };
+    for l in &mut res.layers {
+        l.key = None;
+        (l.lines, l.tris, l.quads, l.breaks) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    }
+}
+
+/// Bytes of vertex data the layers hold.
+#[doc(hidden)]
+pub fn mesh_bytes(rs: &egui_wgpu::RenderState) -> u64 {
+    let renderer = rs.renderer.read();
+    let Some(res) = renderer.callback_resources.get::<Resources>() else { return 0 };
+    res.layers.iter().flat_map(|l| l.lines.iter().chain(&l.tris).chain(&l.quads)).map(|b| b.buffer.size()).sum()
+}
+
 /// Number of GPU mesh uploads completed on `layer` since [`install`].
 #[doc(hidden)]
 pub fn layer_uploads(rs: &egui_wgpu::RenderState, layer: usize) -> u64 {

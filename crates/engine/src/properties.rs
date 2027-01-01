@@ -3,7 +3,7 @@
 //! value reads in the drawing's units, and whether it can be edited. `properties.describe`
 //! returns the same description, so the palette, Quick Properties and agents read one list.
 //!
-//! Text, MText, Dimension and layout viewports have their own groups; other objects have the
+//! Text, MText, Dimension, Leader, images and layout viewports have their own groups; other objects have the
 //! General group only (the palette draws their rows itself). Dimension rows are the dimension style variables,
 //! valued as the dimension draws them (its style with its overrides); setting one stores a
 //! per-dimension override, as AutoCAD's Properties palette does (DIMOVERRIDE).
@@ -11,7 +11,8 @@
 use std::collections::HashSet;
 
 use cadcraft_doc::{
-    Attrib, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Lineweight, MText, Text, Transparency, VAlign, Viewport,
+    Attrib, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Image, Leader, Lineweight, MText, Text, Transparency, VAlign,
+    Viewport,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -125,6 +126,8 @@ pub enum Kind {
     Contents,
     /// A plain number (factors, scales).
     Number,
+    /// A whole number from 0 to 100.
+    Percent,
     /// A length in drawing units.
     Distance,
     /// A layout viewport's scale: `value` is paper units per model unit, `display` a ratio such
@@ -184,7 +187,9 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
         let only_viewports = ents.iter().all(|e| matches!(e.kind, EntityKind::Viewport(_)));
         let viewports: Vec<&Viewport> =
             ents.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(v) } else { None }).filter(|v| !v.is_sheet()).collect();
+        let leaders: Vec<&Leader> = ents.iter().filter_map(|e| if let EntityKind::Leader(l) = &e.kind { Some(l) } else { None }).collect();
         let attdefs: Vec<&Attrib> = ents.iter().filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a) } else { None }).collect();
+        let images: Vec<&Image> = ents.iter().filter_map(|e| if let EntityKind::Image(i) = &e.kind { Some(i) } else { None }).collect();
         // Type groups only when every described object is of that type (AutoCAD shows the
         // common properties of a mixed selection).
         if texts.len() == ents.len() {
@@ -193,8 +198,12 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
             groups.extend(mtext_groups(&c, &ents, &mtexts));
         } else if dims.len() == ents.len() {
             groups.extend(dimension_groups(&c, &ents, &dims));
+        } else if leaders.len() == ents.len() {
+            groups.push(leader_group(&c, &leaders));
         } else if only_viewports && !viewports.is_empty() {
             groups.push(viewport_group(&c, &viewports));
+        } else if images.len() == ents.len() {
+            groups.push(image_group(&c, &images));
         } else if attdefs.len() == ents.len() {
             groups.extend(attdef_groups(&c, &ents, &attdefs));
         }
@@ -287,6 +296,7 @@ fn general(c: &Ctx, ents: &[&Entity]) -> Group {
         c.row("ltscale", "Linetype scale", Kind::Number, ents.iter().map(|e| json!(e.common.ltscale))),
         c.row("lineweight", "Lineweight", Kind::Lineweight, ents.iter().map(|e| json!(e.common.lineweight.name()))),
         c.row("transparency", "Transparency", Kind::Transparency, ents.iter().map(|e| transparency_value(e.common.transparency))),
+        c.row("hyperlink", "Hyperlink", Kind::Text, ents.iter().map(|e| json!(e.common.hyperlink().map(|l| l.address()).unwrap_or_default()))),
     ];
     Group { name: "General", rows }
 }
@@ -477,6 +487,15 @@ fn scale_text(scale: f64) -> String {
 /// `None` when the text is no scale.
 pub fn parse_scale(text: &str) -> Option<f64> {
     crate::cmd::parse_scale(&json!(text))
+}
+
+/// Images: how they are shown.
+fn image_group(c: &Ctx, images: &[&Image]) -> Group {
+    let row = |key, label, value: fn(&Image) -> u8| c.row(key, label, Kind::Percent, images.iter().map(|i| json!(value(i))));
+    Group {
+        name: "Image",
+        rows: vec![row("brightness", "Brightness", |i| i.brightness), row("contrast", "Contrast", |i| i.contrast), row("fade", "Fade", |i| i.fade)],
+    }
 }
 
 /// Layout viewports: the lock, and the scale the lock keeps.
@@ -828,7 +847,12 @@ pub fn dim_value(p: &DimProp, st: &Value) -> Value {
 
 /// Whether dimension `dm` overrides style field `field`.
 fn overrides(dm: &Dimension, field: &str) -> bool {
-    dm.overrides.keys().any(|k| DimStyle::field_name(k) == Some(field))
+    has_override(&dm.overrides, field)
+}
+
+/// Whether a dimension's or leader's own overrides `o` hold style field `field`, under any spelling.
+fn has_override(o: &serde_json::Map<String, Value>, field: &str) -> bool {
+    o.keys().any(|k| DimStyle::field_name(k) == Some(field))
 }
 
 /// The prefix and suffix of a DIMPOST/DIMAPOST template: around `<>`, or the whole template
@@ -855,6 +879,17 @@ fn measurement_text(dm: &Dimension, st: &DimStyle, meas: f64, paper: bool) -> St
         }
         _ => cadcraft_render::format_linear_value(meas, &DimStyle { linear_factor: st.linear_factor_in(paper), ..st.clone() }),
     }
+}
+
+/// A leader's arrowhead: whether it has one, and its size (the leader's own, else its style's).
+fn leader_group(c: &Ctx, leaders: &[&Leader]) -> Group {
+    let mut rows = vec![c.row("arrow", "Arrow", Kind::Bool, leaders.iter().map(|l| json!(l.arrow)))];
+    if let Some(p) = dim_prop("arrowSize") {
+        let size = |l: &&Leader| json!(c.d.dim_style(&l.style).cloned().unwrap_or_default().with_overrides(&l.overrides).arrow_size);
+        let overridden = leaders.iter().any(|l| has_override(&l.overrides, p.field));
+        rows.push(c.row(p.field, p.label, Kind::Distance, leaders.iter().map(size)).overridden_if(overridden));
+    }
+    Group { name: "Lines & Arrows", rows }
 }
 
 fn dimension_groups(c: &Ctx, ents: &[&Entity], dims: &[&Dimension]) -> Vec<Group> {

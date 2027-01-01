@@ -323,7 +323,7 @@ fn ok_commits_once_the_polar_centre_is_given() {
 fn suspended_array_keeps_the_window_and_draws_nothing() {
     let (mut app, _) = ready(ArrayLiveKind::Rectangular);
     let ctx = frames(&mut app);
-    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_some());
+    assert!(craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("array_dialog")).map(|entry| entry.rect).is_some());
     // A transparent 'ZOOM suspends the array.
     app.session.start("'zoom").unwrap();
     assert!(app.session.array_live().is_none());
@@ -338,8 +338,13 @@ fn suspended_array_keeps_the_window_and_draws_nothing() {
 
     // A full frame draws no array window while the array is suspended.
     let ctx = frames(&mut app);
-    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_none());
+    assert!(craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("array_dialog")).map(|entry| entry.rect).is_none());
     assert!(app.array_dlg.is_some());
+
+    // Cmd+W does not take the window from the array that goes on later.
+    crate::menus::activate_native(&mut app, &ctx, "close");
+    frames(&mut app);
+    assert_eq!(app.ui.dialog.as_deref(), Some("array"));
 }
 
 #[test]
@@ -430,6 +435,41 @@ fn ok_with_a_refusal_blocks_until_the_field_loses_focus() {
     assert!(app.array_dlg.is_none());
     assert!(app.session.running.is_none());
     assert!(app.session.array_live().is_none());
+}
+
+#[test]
+fn leaving_a_refused_polar_angle_allows_ok_without_another_edit() {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let (mut app, _) = ready(ArrayLiveKind::Polar);
+    app.session.input(cadcraft_engine::Input::Point(Vec2::new(3.0, 4.0))).unwrap();
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::SpinButton, "Fill angle").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    for digit in ["4", "0", "0"] {
+        h.event(egui::Event::Text(digit.into()));
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().session.array_live().unwrap().fill, 40.0);
+    assert!(h.state().array_dlg.as_ref().unwrap().error.is_some());
+    h.get_by_role_and_label(Role::SpinButton, "Rows").focus();
+    h.run_steps(2);
+    assert!(h.state().array_dlg.as_ref().unwrap().error.is_none());
+    assert_eq!(h.state().session.array_live().unwrap().fill, 40.0);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(3);
+    assert!(h.state().array_dlg.is_none());
+    assert!(h.state().session.array_live().is_none());
 }
 
 #[test]
@@ -637,11 +677,8 @@ fn edit_x_keeps_the_changes_like_esc() {
     v.cols = 2;
     apply_live(&mut app, &v, true);
     assert_eq!(app.session.array_live().unwrap().cols, 2);
-    let ctx = frames(&mut app);
-    let mut open = true;
-    dialog(&mut app, &ctx, &mut open);
-    open = false; // the X
-    dialog(&mut app, &ctx, &mut open);
+    let mut window = close_edit_window(app);
+    let app = window.state_mut();
     assert!(app.array_dlg.is_none(), "the X closes the window");
     assert!(app.session.running.is_none(), "the X ends the edit command");
     let stored_cols = |app: &CadApp| {
@@ -652,11 +689,11 @@ fn edit_x_keeps_the_changes_like_esc() {
             ArrayKind::Polar(_) => panic!("the edited array is rectangular"),
         }
     };
-    assert_eq!(stored_cols(&app), 2, "the X keeps the applied change");
+    assert_eq!(stored_cols(app), 2, "the X keeps the applied change");
     assert_eq!(app.session.state().unwrap().undo.len(), undo_before + 1, "exactly one undo step");
     let label = app.session.undo().unwrap();
     assert_eq!(label.as_deref(), Some("Edit Array"));
-    assert_eq!(stored_cols(&app), 3, "one UNDO restores the array from before ARRAYEDIT");
+    assert_eq!(stored_cols(app), 3, "one UNDO restores the array from before ARRAYEDIT");
     assert!(!app.session.state().unwrap().redo.is_empty(), "redo is available after UNDO");
 }
 
@@ -669,11 +706,8 @@ fn edit_x_clean_pushes_no_undo() {
     app.session.set_selection(vec![a]);
     app.cmdline("arrayedit");
     let undo_before = app.session.state().unwrap().undo.len();
-    let ctx = frames(&mut app);
-    let mut open = true;
-    dialog(&mut app, &ctx, &mut open);
-    open = false; // the X
-    dialog(&mut app, &ctx, &mut open);
+    let mut window = close_edit_window(app);
+    let app = window.state_mut();
     assert!(app.array_dlg.is_none(), "a clean X closes the window");
     assert!(app.session.running.is_none(), "a clean X ends the edit command");
     assert_eq!(app.session.state().unwrap().undo.len(), undo_before, "a clean X pushes no undo step");
@@ -692,11 +726,8 @@ fn edit_x_with_undo_control_none_closes_cleanly() {
     let mut v = app.session.array_live().unwrap();
     v.cols = 2;
     apply_live(&mut app, &v, true);
-    let ctx = frames(&mut app);
-    let mut open = true;
-    dialog(&mut app, &ctx, &mut open);
-    open = false; // the X
-    dialog(&mut app, &ctx, &mut open);
+    let mut window = close_edit_window(app);
+    let app = window.state_mut();
     assert!(app.array_dlg.is_none(), "the X closes the window");
     assert!(app.session.running.is_none(), "the X ends the edit command");
     let st = app.session.state().unwrap();
@@ -720,7 +751,7 @@ fn edit_suspended_keeps_the_window_and_the_values() {
     app.cmdline("arrayedit");
     let before = app.session.array_live().unwrap();
     let ctx = frames(&mut app);
-    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_some());
+    assert!(craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("array_dialog")).is_some());
     // A transparent 'ZOOM suspends the array.
     app.session.start("'zoom").unwrap();
     assert!(app.session.array_live().is_none());
@@ -729,7 +760,7 @@ fn edit_suspended_keeps_the_window_and_the_values() {
     assert!(!open, "the caller's open is untouched");
     assert!(app.array_dlg.is_some(), "the state stays");
     let ctx = frames(&mut app);
-    assert!(ctx.memory(|m| m.area_rect(egui::Id::unique("array_dialog"))).is_none(), "no window while suspended");
+    assert!(craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("array_dialog")).is_none(), "no window while suspended");
     assert!(app.array_dlg.is_some());
     // 'ZOOM Enter (realtime) then Enter (end).
     app.session.input(cadcraft_engine::Input::Enter).unwrap();
@@ -856,4 +887,93 @@ fn edit_window_keeps_the_center_after_an_external_move() {
     let app = h.state();
     assert_eq!(app.session.array_live().unwrap().items, 6);
     assert_eq!(app.session.array_live().unwrap().center, Some(moved), "the external move is kept");
+}
+
+/// Use the title-bar control so that the overlay receives the close on its own pass.
+fn close_edit_window(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut h =
+        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::Dialog, "Edit Array").get_by_role_and_label(Role::Button, "Close").click();
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn escape_in_live_array_number_field_restores_previous_count() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let (app, _) = ready(ArrayLiveKind::Rectangular);
+    let before_rows = app.session.array_live().unwrap().rows;
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+
+    h.get_by_role_and_label(Role::SpinButton, "Rows").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("7".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().session.array_live().unwrap().rows, 7, "typing updates live array rows");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().session.array_live().unwrap().rows, before_rows, "Escape restores previous live array rows");
+}
+
+#[test]
+fn escape_in_refused_polar_fill_angle_restores_value_and_clears_error() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let (mut app, _) = ready(ArrayLiveKind::Polar);
+    app.session.input(cadcraft_engine::Input::Point(Vec2::new(3.0, 4.0))).unwrap();
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(5);
+
+    assert_eq!(h.state().session.array_live().unwrap().fill, 360.0);
+    h.get_by_role_and_label(Role::SpinButton, "Fill angle").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("0".into()));
+    h.run_steps(3);
+
+    let err = h.state().array_dlg.as_ref().and_then(|s| s.error.clone()).expect("refused fill angle sets an error");
+    assert_eq!(err, "Requires a fill angle between -360 and 360 degrees (not 0).");
+    assert!(h.query_by_label(&err).is_some(), "the refusal message is displayed");
+    assert_eq!(h.state().session.array_live().unwrap().fill, 360.0);
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    let fill = h.get_by_role_and_label(Role::SpinButton, "Fill angle");
+    assert!(fill.is_focused(), "focus stays in Fill angle after Escape");
+    assert_eq!(fill.accesskit_node().numeric_value(), Some(360.0), "Escape restores 360 in Fill angle");
+    assert_eq!(h.state().session.array_live().unwrap().fill, 360.0);
+    assert_eq!(h.state().array_dlg.as_ref().and_then(|s| s.error.as_deref()), None, "Escape clears the refusal error");
+    assert!(h.query_by_label(&err).is_none(), "the refusal message is no longer displayed");
 }

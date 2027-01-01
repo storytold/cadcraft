@@ -4,8 +4,9 @@
 
 use cadcraft_color::Color;
 use cadcraft_doc::{Common, DimKind, DimStyle, Dimension, Drawing, EntityKind, Space};
-use cadcraft_geom::Vec3;
+use cadcraft_geom::{Vec2, Vec3};
 use cadcraft_io::{SaveOptions, Version};
+use cadcraft_render::{DisplayList, Kind};
 
 fn filled() -> DimStyle {
     DimStyle { name: "Fill".into(), text_fill: 2, text_fill_color: Color::Index(3), ..DimStyle::default() }
@@ -198,6 +199,105 @@ fn dimension_block_holds_the_text_background() {
     let solid = ents.iter().position(|e| matches!(e.kind, EntityKind::Solid(_)) && e.common.color == Color::Index(3));
     let mtext = ents.iter().position(|e| matches!(e.kind, EntityKind::MText(_)));
     assert!(solid.is_some() && solid < mtext, "the background before the text: {solid:?}, {mtext:?}");
-    let lines_after = ents.iter().skip(solid.unwrap_or(0)).filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
-    assert_eq!(lines_after, 6, "the frame after the background, the other lines before it");
+    // Top and bottom are a LINE each, an end is one polyline of two segments.
+    let segments = |e: &cadcraft_doc::Entity| match &e.kind {
+        EntityKind::Line(_) => 1,
+        EntityKind::LwPolyline(p) => p.vertices.len() - 1,
+        _ => 0,
+    };
+    let segments_after: usize = ents.iter().skip(solid.unwrap_or(0)).map(|e| segments(e)).sum();
+    assert_eq!(segments_after, 6, "the frame after the background, the other lines before it");
+}
+
+/// Saved as DXF and reopened, see [`a_dashed_arc_symbol_stays_as_drawn`].
+#[test]
+fn a_dashed_arc_symbol_survives_a_dxf_round_trip() {
+    a_dashed_arc_symbol_stays_as_drawn("x.dxf");
+}
+
+/// The same as DWG.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_dashed_arc_symbol_survives_a_dwg_round_trip() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    a_dashed_arc_symbol_stays_as_drawn("x.dwg");
+}
+
+/// Saves an arc length dimension with a dashed symbol over its text and DIMTFILL 1 as `file` and
+/// reads it back: the symbol is one polyline of the `*D` block, drawn from that block it comes
+/// after the text's background and the dimension line before it, and every line and dash lies
+/// where the unsaved dimension draws it.
+fn a_dashed_arc_symbol_stays_as_drawn(file: &str) {
+    let mut d = Drawing::new_imperial();
+    let dashed = cadcraft_doc::library::standard_linetypes_for(&d).into_iter().find(|l| l.name == "DASHED").unwrap();
+    d.linetypes.push(dashed);
+    // Text large enough that the symbol over it is several dashes long.
+    let style = DimStyle { name: "Fill".into(), text_fill: 1, arc_symbol: 1, dim_linetype: "DASHED".into(), text_height: 4.0, ..DimStyle::default() };
+    d.dim_styles.push(style);
+    let dm = Dimension {
+        kind: DimKind::ArcLength,
+        defpt: Vec3::new(0.0, 60.0, 0.0),
+        p13: Vec3::new(50.0, 0.0, 0.0),
+        p14: Vec3::new(-50.0, 0.0, 0.0),
+        style: "Fill".into(),
+        ..linear()
+    };
+    let g = cadcraft_render::dimension_in(&d, &dm);
+    let [symbol] = g.text_marks.as_slice() else { panic!("one mark: {:?}", g.text_marks) };
+    let dim_lines: Vec<_> = g.curves.iter().filter(|i| *i != symbol).map(|i| &g.lines[*i]).collect();
+    let symbol = &g.lines[*symbol];
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dm)).unwrap();
+
+    let back = cadcraft_io::read(&cadcraft_io::write(&d, file).unwrap(), file).unwrap();
+    let name = back
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Dimension(dm) => dm.block.clone(),
+            _ => None,
+        })
+        .expect("read with its block");
+    let same = |a: &[Vec2], b: &[Vec2]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.dist(*b) < 1e-6);
+    let polylines = back
+        .block(&name)
+        .unwrap()
+        .entities
+        .iter()
+        .filter(|e| matches!(&e.kind, EntityKind::LwPolyline(p) if same(&p.vertices.iter().map(|v| v.p).collect::<Vec<_>>(), symbol)))
+        .count();
+    assert_eq!(polylines, 1, "the symbol is one polyline of the block");
+
+    // The places in the drawing order of the lines drawn along `run`.
+    let along = |list: &DisplayList, run: &[Vec2]| -> Vec<usize> {
+        let on_run = |q: &Vec2| {
+            run.windows(2).any(|s| {
+                let v = s[1] - s[0];
+                let t = ((*q - s[0]).dot(v) / v.dot(v)).clamp(0.0, 1.0);
+                q.dist(s[0] + v * t) < 1e-4
+            })
+        };
+        list.prims.iter().enumerate().filter(|(_, p)| p.kind == Kind::Polyline && list.points(p).iter().all(on_run)).map(|(i, _)| i).collect()
+    };
+    let list = cadcraft_render::build(&back, &Space::Model, &cadcraft_render::Options::default());
+    let mask = list.prims.iter().position(|p| p.kind == Kind::Mask).expect("a background");
+    let marks = along(&list, symbol);
+    assert!(!marks.is_empty() && marks.iter().all(|i| *i > mask), "the symbol {marks:?} after the background {mask}");
+    let before: Vec<usize> = dim_lines.iter().flat_map(|run| along(&list, run)).collect();
+    assert!(!before.is_empty() && before.iter().all(|i| *i < mask), "the dimension line {before:?} before the background {mask}");
+
+    // Text left out: every line, so each dash of a patterned one.
+    let options = cadcraft_render::Options { text: false, ..Default::default() };
+    let lines = |d: &Drawing| -> Vec<Vec<Vec2>> {
+        let list = cadcraft_render::build(d, &Space::Model, &options);
+        list.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| list.points(p).to_vec()).collect()
+    };
+    let unsaved = cadcraft_render::build(&d, &Space::Model, &options);
+    assert!(along(&unsaved, symbol).len() > 1, "the symbol is dashed");
+    let (unsaved, reopened) = (lines(&d), lines(&back));
+    let missing = |a: &[Vec<Vec2>], b: &[Vec<Vec2>]| a.iter().filter(|a| !b.iter().any(|b| same(a, b))).count();
+    assert_eq!(
+        (unsaved.len(), missing(&unsaved, &reopened), missing(&reopened, &unsaved)),
+        (reopened.len(), 0, 0),
+        "lines unsaved, not drawn after reopening, and new after reopening"
+    );
 }

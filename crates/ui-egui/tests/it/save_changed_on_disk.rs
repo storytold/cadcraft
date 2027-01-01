@@ -185,6 +185,27 @@ fn save_anyway_in_the_lossy_save_warning_asks_too() {
     assert_eq!(on_disk(&path), WRITTEN);
 }
 
+/// Overwrite is no answer about content the save came to lose while the question was up: that is
+/// asked before anything is written (#4933).
+#[test]
+fn overwrite_asks_about_a_loss_that_came_up_meanwhile() {
+    let dir = Folder::new("disk-new-loss");
+    let (mut app, path) = opened(&dir, "plan.dwg", Services::default());
+    std::fs::write(&path, THEIRS).unwrap();
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_changed.is_some());
+    let mline = EntityKind::Unknown(Unknown { dxf_type: "MLINE".into(), tags: vec![RawTag { code: 8, value: "0".into() }], graphics: Vec::new() });
+    app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), mline).unwrap();
+
+    app.answer_save_changed(Choice::Overwrite);
+    assert!(app.save_loss.is_some());
+    assert_eq!(on_disk(&path), THEIRS);
+
+    app.answer_save_loss(save_loss::Choice::SaveAnyway);
+    app.answer_save_changed(Choice::Overwrite);
+    assert_eq!(on_disk(&path), WRITTEN);
+}
+
 /// Overwrite answers for the file the question named. A save under another name while the
 /// question is up (the control channel, a script) moves the drawing to another file; QSAVE would
 /// then write there, so the answer saves nothing.
@@ -207,4 +228,52 @@ fn overwrite_never_writes_to_a_file_the_question_did_not_name() {
     assert_eq!(on_disk(&other), elsewhere, "the drawing's new file was not named in the question");
     assert_eq!(on_disk(&path), THEIRS, "the file it named is no longer the drawing's");
     assert!(dirty(&app), "the drawing keeps its changes");
+}
+
+#[test]
+fn enter_does_not_answer_save_changed_or_save_loss_prompts() {
+    use egui::{Key, vec2};
+    use egui_kittest::Harness;
+
+    let run = |app: CadApp| {
+        let mut h =
+            Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1000.0, 700.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(5);
+        h
+    };
+
+    // 1. Changed-on-disk prompt ignores Enter and cancels on Escape.
+    let dir = Folder::new("disk-enter-off");
+    let (mut app, path) = opened(&dir, "plan.dxf", Services::default());
+    std::fs::write(&path, THEIRS).unwrap();
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_changed.is_some());
+    let mut h = run(app);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().save_changed.is_some(), "Enter must not pick Save As on changed-on-disk prompt");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().save_changed.is_none(), "Escape cancels changed-on-disk prompt");
+
+    // 2. Content-loss prompt ignores Enter and cancels on Escape.
+    let dir2 = Folder::new("loss-enter-off");
+    let (mut app, _) = opened(&dir2, "plan.dwg", Services::default());
+    let mline = EntityKind::Unknown(Unknown { dxf_type: "MLINE".into(), tags: vec![RawTag { code: 8, value: "0".into() }], graphics: Vec::new() });
+    app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), mline).unwrap();
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_loss.is_some());
+    let mut h = run(app);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().save_loss.is_some(), "Enter must not pick Save As on content-loss prompt");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().save_loss.is_none(), "Escape cancels content-loss prompt");
 }
