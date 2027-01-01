@@ -103,6 +103,21 @@ fn a_text_registered_under_roots_is_not_read_by_the_persons_startup_file() {
     assert_eq!(a.s.lisp_var("FROM").as_number(), Some(1.0), "by the person");
 }
 
+/// A startup file loads a file that loads one named like the startup file: each name is that file,
+/// not the startup file over again, and one that is not there is reported as missing (#3678).
+#[test]
+fn a_file_named_like_the_startup_file_is_not_the_startup_file() {
+    let mut a = setup(&[("acaddoc.lsp", "(load \"office/start\")")]);
+    std::fs::create_dir(a.support.join("office")).unwrap();
+    let elsewhere = TempDir::new("startup-elsewhere");
+    let gone = elsewhere.path_str("acaddoc").replace('\\', "/");
+    a.support.file("office/start.lsp", format!("(load \"office/acaddoc\") (setq gone (load \"{gone}\" 5))"));
+    a.support.file("office/acaddoc.lsp", "(setq office 1)");
+    a.s.lisp_tick();
+    assert_eq!(a.s.lisp_var("OFFICE").as_number(), Some(1.0), "{:?}", a.s.log);
+    assert_eq!(a.s.lisp_var("GONE").as_number(), Some(5.0), "{:?}", a.s.log);
+}
+
 /// A script's `new` then `circle`: the startup file has run before CIRCLE waits, so its commands
 /// are not taken as CIRCLE's answers.
 #[test]
