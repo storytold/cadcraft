@@ -933,18 +933,31 @@ pub(crate) fn with_fallback_face<R>(name: &str, face: &Face, f: impl FnOnce() ->
         g.registered.insert(k.clone());
         g.resolved.clear();
     }
-    let before = fallback_fonts();
+    // Dropped before `_prefs`, also when `f` panics, as a failing assertion does.
+    let _restore = RestoreFallback { key: k, before: fallback_fonts() };
     set_fallback_fonts(name);
-    let r = f();
-    set_fallback_fonts(&before);
-    {
-        let mut g = lock();
-        g.files.remove(&k);
-        g.registered.remove(&k);
-        g.resolved.clear();
+    f()
+}
+
+/// Puts the FONTFALLBACK list back and removes the face [`with_fallback_face`] registered.
+#[cfg(test)]
+struct RestoreFallback {
+    key: String,
+    before: String,
+}
+
+#[cfg(test)]
+impl Drop for RestoreFallback {
+    fn drop(&mut self) {
+        set_fallback_fonts(&self.before);
+        {
+            let mut g = lock();
+            g.files.remove(&self.key);
+            g.registered.remove(&self.key);
+            g.resolved.clear();
+        }
+        changed();
     }
-    changed();
-    r
 }
 
 /// Normalise a style font name ("arial.ttf", "Arial", "ARIALBD.TTF") to a lookup key.

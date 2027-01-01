@@ -278,7 +278,9 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
             }
             _ => {}
         }
-        base = Some((pen_x, pen_x + adv - gap));
+        if !bidi::is_mark(character) {
+            base = Some((pen_x, pen_x + adv - gap));
+        }
         pen_x += adv;
     }
     // The stroke font's gap after the last character isn't part of the line; a fallback glyph
@@ -369,14 +371,15 @@ pub fn line_width(s: &str, height: f64, width_factor: f64) -> f64 {
             return sh.width;
         }
     }
-    let (mut n, mut last) = (0.0, None);
+    let (mut n, mut last, mut based) = (0.0, None, false);
     for (c, _, _) in decode_controls(s) {
         // A combining mark from a fallback font after a letter takes no width (`shape_stroke`).
-        if bidi::is_format_control(c) || (last.is_some() && bidi::is_mark(c) && draws_fallback(c)) {
+        if bidi::is_format_control(c) || (based && bidi::is_mark(c) && draws_fallback(c)) {
             continue;
         }
         n += stroke_advance(c, height, width_factor);
         last = Some(c);
+        based |= !bidi::is_mark(c);
     }
     // The stroke font's gap after the last character isn't part of the line; a fallback glyph
     // has none.
@@ -1022,6 +1025,19 @@ mod tests {
             assert!((marked.width - plain).abs() < 1e-9, "advance {advance}: the mark adds no width");
             assert!((measured - marked.width).abs() < 1e-9);
         }
+    }
+
+    /// Fallback marks with no letter before them have nothing to be drawn on: each keeps its
+    /// width, as in TrueType and SHX text, measured or drawn.
+    #[test]
+    fn fallback_marks_without_a_stroke_letter_keep_their_widths() {
+        let mark = ttf::synthetic_face(&[('\u{301}', 1000)]);
+        let (one, two, measured) = ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || {
+            (shape_stroke("\u{301}", 1.0, 1.0, 0.0), shape_stroke("\u{301}\u{301}", 1.0, 1.0, 0.0), line_width("\u{301}\u{301}", 1.0, 1.0))
+        });
+        assert!(one.width > 0.0, "the mark is drawn with a width");
+        assert!((two.width - 2.0 * one.width).abs() < 1e-9, "width {} for two marks of {}", two.width, one.width);
+        assert!((measured - two.width).abs() < 1e-9);
     }
 
     /// An underline or overline toggled on or off at a combining mark drawn on its letter stays
