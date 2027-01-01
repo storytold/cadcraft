@@ -199,6 +199,23 @@ pub(crate) fn create(s: &mut Session, name: Option<&str>, description: &str, hs:
     Ok(name)
 }
 
+/// Refuse when `d` has no room for `n` more groups.
+pub(super) fn room_for(d: &Drawing, n: usize, cmd: &str) -> Result<()> {
+    if d.groups.len().saturating_add(n) > MAX_GROUPS { Err(bad(cmd, "the drawing has too many groups")) } else { Ok(()) }
+}
+
+/// Make an unnamed group of each of `members`, all at once; [`room_for`] them was made sure of.
+pub(super) fn add_unnamed(s: &mut Session, members: Vec<Vec<Handle>>, description: &str) -> Result<()> {
+    if members.is_empty() {
+        return Ok(());
+    }
+    let had = s.doc()?.groups.len();
+    let groups = members.into_iter().map(|members| Group { name: String::new(), description: description.into(), selectable: true, members });
+    append_group_copies(s.doc_mut()?, groups.collect());
+    tell_added(s, had);
+    Ok(())
+}
+
 /// Remove the groups at `idx`; their objects stay. Returns the names removed.
 pub(crate) fn ungroup(s: &mut Session, idx: &[usize]) -> Result<Vec<String>> {
     let names: Vec<String> = idx.iter().filter_map(|i| s.try_doc()?.groups.get(*i).map(|g| g.name.clone())).collect();

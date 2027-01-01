@@ -336,6 +336,12 @@ impl LeftOut {
         Err(crate::EngineError::Other(why.into()))
     }
 
+    /// Counts what `other` left out too.
+    pub(in crate::cmd) fn join(&mut self, other: &LeftOut) {
+        self.locked += other.locked;
+        self.outside += other.outside;
+    }
+
     /// Counts `e` when it can't be edited; whether it was counted.
     fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
         if working.is_some_and(|w| !w.contains(&h)) {

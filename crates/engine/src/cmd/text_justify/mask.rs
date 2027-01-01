@@ -1,0 +1,411 @@
+//! TEXTMASK and TEXTUNMASK: a mask behind a text, so that what is drawn under it does not run
+//! through the words.
+//!
+//! A mask is an object of its own, a wipeout or a solid, on the layer of its text. It carries the
+//! mark [`APP`] as extended data and is in a group with its text: so they are picked, moved and
+//! copied together, and a saved drawing keeps the pair. A text and the marked objects it is alone
+//! in a group with are what these commands replace and take away.
+
+use std::collections::{HashMap, HashSet};
+
+use cadcraft_color::Color;
+use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, RawTag, Solid, Transparency, Wipeout, set_xdata_app, xdata_of};
+use cadcraft_geom::Vec2;
+use serde_json::{Value, json};
+
+use super::enclose::{TextBox, offset_factor};
+use crate::cmd::curves::KW;
+use crate::cmd::groups;
+use crate::cmd::helpers::lwpoly;
+use crate::cmd::machines::{SelOutcome, SelectPhase, SelectRun, number};
+use crate::cmd::props::{LeftOut, parse_color};
+use crate::cmd::{CommandSpec, bad, str_param, targets};
+use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
+
+pub(super) fn specs() -> [CommandSpec; 2] {
+    [
+        CommandSpec::new("textmask", "Mask Behind Text", run_mask)
+            .menu(&["Tools", "Additional Tools", "Mask Behind Text"])
+            .params(
+                "{handles? (default the selection; TEXT and MTEXT of the current space), \
+                 type?: \"wipeout\" (default: the background colour) | \"solid\", color? (of a solid: name, number 1-255 or \"r,g,b\"; default 8), \
+                 offset? (how far the mask reaches past the text, as a factor of the text height; default 0.35)} \
+                 → {handles (the masks, in draw order), ignored, locked}. Mask and text come to the front of the draw order, on the text's \
+                 layer and in one group; a text that has a mask gets a new one in its place",
+            )
+            .interactive(|s| Ok(Box::new(MaskM::new(s)))),
+        CommandSpec::new("textunmask", "Remove Mask Behind Text", run_unmask)
+            .menu(&["Tools", "Additional Tools", "Remove Mask Behind Text"])
+            .params("{handles? (default the selection; texts with a mask of TEXTMASK, or the masks)} → {removed (masks), locked}. The texts stay")
+            .interactive(|_| Ok(Box::new(SelectRun::new("textunmask", "TEXTUNMASK")))),
+    ]
+}
+
+/// The extended data that marks a mask.
+const APP: &str = "CADCRAFT_TEXTMASK";
+
+/// TEXTMASK's settings, kept for the next time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskOptions {
+    /// A solid in `color` instead of a wipeout.
+    pub solid: bool,
+    pub color: Color,
+    /// How far the mask reaches past the text, as a factor of the text height.
+    pub offset: f64,
+}
+
+impl Default for MaskOptions {
+    fn default() -> Self {
+        // Grey 8: black and white letters are both read on it.
+        MaskOptions { solid: false, color: Color::Index(8), offset: 0.35 }
+    }
+}
+
+/// A colour a mask can have: one of its own, not its layer's or block's.
+fn own_color(c: Color) -> Option<Color> {
+    matches!(c, Color::Index(_) | Color::True(_)).then_some(c)
+}
+
+fn is_mask(e: &Entity) -> bool {
+    matches!(e.kind, EntityKind::Wipeout(_) | EntityKind::Solid(_)) && xdata_of(&e.common.xdata, APP).is_some()
+}
+
+fn is_text(e: &Entity) -> bool {
+    matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_))
+}
+
+/// The masks of a text and the groups that tie them to it.
+#[derive(Default)]
+struct Masks {
+    handles: Vec<Handle>,
+    groups: Vec<usize>,
+}
+
+/// The texts that have masks: each alone with them in a group.
+fn masked(d: &Drawing) -> HashMap<Handle, Masks> {
+    let mut out: HashMap<Handle, Masks> = HashMap::new();
+    for (i, g) in d.groups.iter().enumerate() {
+        let (mut text, mut masks) = (None, Vec::new());
+        // Stops at the first other member, so that large groups cost nothing.
+        let pair = g.members.iter().filter_map(|h| d.entity(*h)).all(|e| {
+            if is_mask(e) {
+                masks.push(e.handle);
+                return true;
+            }
+            is_text(e) && text.replace(e.handle).is_none()
+        });
+        if let Some(t) = text.filter(|_| pair && !masks.is_empty()) {
+            let m = out.entry(t).or_default();
+            m.handles.extend(masks);
+            m.groups.push(i);
+        }
+    }
+    out
+}
+
+/// The corners of the mask of a text in `b`, round it.
+fn corners(b: &TextBox, offset: f64) -> [Vec2; 4] {
+    let half = b.half + Vec2::new(1.0, 1.0) * (offset * b.text_height);
+    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| b.center + Vec2::new(x * half.x, y * half.y).rotate(b.rot))
+}
+
+fn mask(b: &TextBox, o: &MaskOptions) -> EntityKind {
+    let c = corners(b, o.offset);
+    if o.solid {
+        // A solid's corners go across, not round.
+        return EntityKind::Solid(Solid { corners: [c[0], c[1], c[3], c[2]].map(|p| p.to3(b.z)) });
+    }
+    EntityKind::Wipeout(Wipeout { boundary: c.to_vec() })
+}
+
+/// What TEXTMASK did.
+struct Done {
+    masks: Vec<Handle>,
+    ignored: usize,
+    left_out: LeftOut,
+}
+
+/// A text to mask.
+struct Item {
+    text: Handle,
+    layer: String,
+    visible: bool,
+    mask: EntityKind,
+}
+
+/// Put masks behind the texts among `hs`, in place of those they have.
+fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
+    let space = s.space();
+    let d = s.doc()?;
+    let mut had = masked(d);
+    // A mask is picked with its text: it is no object left out.
+    let hs = hs.into_iter().filter(|h| !d.entity(*h).is_some_and(|e| is_mask(e))).collect();
+    let (free, mut left_out) = LeftOut::split(s, hs)?;
+    let old: Vec<Handle> = free.iter().filter_map(|h| had.get(h)).flat_map(|m| m.handles.iter().copied()).collect();
+    let (gone, kept) = LeftOut::split(s, old)?;
+    left_out.join(&kept);
+    let gone: HashSet<Handle> = gone.into_iter().collect();
+    // A mask that can't be taken away would stay beside the new one.
+    let stuck = |h: &Handle| had.get(h).is_some_and(|m| m.handles.iter().any(|m| !gone.contains(m)));
+    let wanted: HashSet<Handle> = free.iter().copied().filter(|h| !stuck(h)).collect();
+    let mut items = Vec::new();
+    for e in d.space(&space).into_iter().flat_map(|st| st.iter()).filter(|e| wanted.contains(&e.handle) && is_text(e)) {
+        let Some(b) = TextBox::of(d, s.anno_view(), e) else { continue };
+        if !corners(&b, o.offset).iter().all(|p| p.is_finite()) {
+            return Err(EngineError::Other("The masks would be too large.".into()));
+        }
+        items.push(Item { text: e.handle, layer: e.common.layer.clone(), visible: e.common.visible, mask: mask(&b, o) });
+    }
+    let ignored = wanted.len() - items.len();
+    if items.is_empty() {
+        return Err(EngineError::Other(left_out.note(0).unwrap_or_else(|| "No text to mask.".into())));
+    }
+    groups::room_for(d, items.iter().filter(|i| !had.contains_key(&i.text)).count(), "textmask")?;
+
+    let d = s.doc_mut()?;
+    let mut masks = Vec::with_capacity(items.len());
+    let mut pairs = Vec::new();
+    for item in items {
+        for h in had.get(&item.text).into_iter().flat_map(|m| &m.handles) {
+            d.remove_entity(*h);
+        }
+        let mut common =
+            Common { layer: item.layer, visible: item.visible, color: o.color, transparency: Transparency::Percent(0), ..Common::default() };
+        if !o.solid {
+            common.color = Color::ByLayer;
+        }
+        set_xdata_app(&mut common.xdata, APP, Some(&[RawTag { code: 1070, value: "1".into() }]));
+        let h = d.add(&space, common, item.mask)?;
+        masks.push(h);
+        pairs.push((item.text, h));
+    }
+    // The texts above all the masks: the mask of one does not cover the one beside it.
+    if let Some(st) = d.space_mut(&space) {
+        for (text, _) in &pairs {
+            st.bring_to_front(*text);
+        }
+    }
+    let mut new = Vec::new();
+    for (text, mask) in pairs {
+        match had.remove(&text) {
+            None => new.push(vec![text, mask]),
+            Some(m) => {
+                for i in &m.groups {
+                    if let Some(g) = d.groups.get_mut(*i) {
+                        g.members.retain(|h| !m.handles.contains(h));
+                        g.members.push(mask);
+                    }
+                }
+            }
+        }
+    }
+    groups::add_unnamed(s, new, "Text and its mask")?;
+    Ok(Done { masks, ignored, left_out })
+}
+
+fn run_mask(s: &mut Session, p: &Value) -> Result<Value> {
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    let mut o = MaskOptions::default();
+    if let Some(v) = given("offset") {
+        o.offset = v.as_f64().and_then(offset_factor).ok_or_else(|| bad("textmask", "`offset` must be a number, 0 or more"))?;
+    }
+    o.solid = match str_param(p, "type") {
+        None | Some("wipeout") => false,
+        Some("solid") => true,
+        Some(v) => return Err(bad("textmask", format!("`type` must be \"wipeout\" or \"solid\", got \"{v}\""))),
+    };
+    if let Some(v) = given("color") {
+        if !o.solid {
+            return Err(bad("textmask", "`color` is for a \"solid\" mask; a wipeout has the background colour"));
+        }
+        o.color = parse_color(v)
+            .and_then(own_color)
+            .ok_or_else(|| bad("textmask", "`color` must be a colour name, a number from 1 to 255 or \"r,g,b\""))?;
+    }
+    let hs = targets(s, p)?;
+    let done = apply(s, hs, &o)?;
+    let mut r = json!({ "handles": done.masks.iter().map(|h| h.hex()).collect::<Vec<_>>(), "ignored": done.ignored });
+    done.left_out.add_to(&mut r, done.masks.len());
+    Ok(r)
+}
+
+fn run_unmask(s: &mut Session, p: &Value) -> Result<Value> {
+    let hs: HashSet<Handle> = targets(s, p)?.into_iter().collect();
+    let d = s.doc()?;
+    let had = masked(d);
+    // A mask whose group was taken apart is still one when it is picked itself.
+    let mut masks: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| is_mask(e))).collect();
+    masks.extend(had.iter().filter(|(t, _)| hs.contains(t)).flat_map(|(_, m)| m.handles.iter().copied()));
+    let (gone, left_out) = LeftOut::split(s, masks)?;
+    if gone.is_empty() {
+        let mut r = json!({ "removed": 0 });
+        left_out.add_to(&mut r, 0);
+        if r.get("message").is_none() {
+            r["message"] = json!("No masked text selected.");
+        }
+        return Ok(r);
+    }
+    let erased: HashSet<Handle> = gone.iter().copied().collect();
+    // The groups TEXTMASK made hold nothing but the text now. One the user named stays.
+    let over: Vec<usize> = had
+        .values()
+        .filter(|m| m.handles.iter().all(|h| erased.contains(h)))
+        .flat_map(|m| m.groups.iter().copied())
+        .filter(|i| d.groups.get(*i).is_some_and(|g| g.name.starts_with('*')))
+        .collect();
+    groups::ungroup(s, &over)?;
+    let d = s.doc_mut()?;
+    for h in &gone {
+        d.remove_entity(*h);
+    }
+    let mut r = json!({ "removed": gone.len() });
+    left_out.add_to(&mut r, gone.len());
+    Ok(r)
+}
+
+/// The most masks shown before they are made.
+const MAX_PREVIEW: usize = 2000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Select,
+    Type,
+    Color,
+    Offset,
+}
+
+struct MaskM {
+    opts: MaskOptions,
+    ask: Ask,
+    sel: SelectPhase,
+    /// The boxes of the texts picked so far, to show the masks.
+    boxes: Vec<TextBox>,
+}
+
+impl MaskM {
+    fn new(s: &Session) -> Self {
+        MaskM { opts: s.last_used.text_mask, ask: Ask::Select, sel: SelectPhase::default(), boxes: Vec::new() }
+    }
+
+    fn type_name(&self) -> &'static str {
+        if self.opts.solid { "Solid" } else { "Wipeout" }
+    }
+
+    fn say_settings(&self, s: &mut Session) {
+        let color = if self.opts.solid { format!(", Color = {}", self.opts.color.name()) } else { String::new() };
+        s.echo(format!("Current settings: Mask type = {}{color}, Offset = {}", self.type_name(), self.opts.offset));
+    }
+
+    fn measure(&mut self, s: &Session) -> Result<()> {
+        let d = s.doc()?;
+        self.boxes = if self.sel.picked.len() > MAX_PREVIEW {
+            Vec::new()
+        } else {
+            self.sel.picked.iter().filter_map(|h| d.entity(*h)).filter(|e| is_text(e)).filter_map(|e| TextBox::of(d, s.anno_view(), e)).collect()
+        };
+        Ok(())
+    }
+
+    fn finish(&self, s: &mut Session, hs: Vec<Handle>) -> Result<Step> {
+        let done = match apply(s, hs, &self.opts) {
+            Ok(done) => done,
+            Err(EngineError::Other(why)) => {
+                s.echo(why);
+                return Ok(Step::Done);
+            }
+            Err(e) => return Err(e),
+        };
+        s.last_used.text_mask = self.opts;
+        let n = done.masks.len();
+        s.echo(if n == 1 { "1 text masked.".to_string() } else { format!("{n} texts masked.") });
+        if done.ignored > 0 {
+            s.echo(if done.ignored == 1 {
+                "1 object has no text to mask.".to_string()
+            } else {
+                format!("{} objects have no text to mask.", done.ignored)
+            });
+        }
+        if let Some(note) = done.left_out.note(n) {
+            s.echo(note);
+        }
+        if !self.opts.solid && s.doc()?.header.i64("WIPEOUTFRAME", 1) != 0 {
+            s.echo("The masks show their outlines; set WIPEOUTFRAME to 0 to hide them.");
+        }
+        s.set_selection(Vec::new());
+        Ok(Step::Done)
+    }
+
+    /// The answer `i` to a question about the settings; the prompt for the texts comes back.
+    fn set(&mut self, s: &mut Session, i: &Input) {
+        if *i == Input::Enter {
+            self.ask = if self.ask == Ask::Type && self.opts.solid { Ask::Color } else { Ask::Select };
+            return;
+        }
+        match (self.ask, i) {
+            (Ask::Type, Input::Keyword(k)) => {
+                self.opts.solid = k == "Solid";
+                self.ask = if self.opts.solid { Ask::Color } else { Ask::Select };
+            }
+            (Ask::Color, Input::Text(t)) => match Color::parse(t).and_then(own_color) {
+                Some(c) => {
+                    self.opts.color = c;
+                    self.ask = Ask::Select;
+                }
+                None => s.refuse("Requires a color name, a number from 1 to 255 or Red,Green,Blue."),
+            },
+            (Ask::Offset, Input::Text(t)) => match number(t).and_then(offset_factor) {
+                Some(f) => {
+                    self.opts.offset = f;
+                    self.ask = Ask::Select;
+                }
+                None => s.refuse("Requires a number, 0 or more."),
+            },
+            _ => s.refuse("Requires one of the options."),
+        }
+    }
+}
+
+impl Interactive for MaskM {
+    fn name(&self) -> &'static str {
+        "TEXTMASK"
+    }
+    fn holds_object(&self) -> bool {
+        !self.sel.picked.is_empty()
+    }
+    fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        self.say_settings(s);
+        self.sel = SelectPhase::begin(s);
+        if self.sel.done { self.finish(s, self.sel.picked.clone()) } else { Ok(Step::Continue) }
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        match self.ask {
+            Ask::Select => self.sel.prompt().kw(&["Type", "Offset"]),
+            Ask::Type => Prompt::new("Choose the type of mask", KW).kw(&["Wipeout", "Solid"]).default(self.type_name()),
+            Ask::Color => Prompt::new("Enter color name or number (1-255) or Red,Green,Blue", Accept::TEXT).default(self.opts.color.name()),
+            Ask::Offset => Prompt::new("Enter offset as a factor of the text height", Accept::NUMBER).default(self.opts.offset.to_string()),
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if i == Input::Cancel {
+            return Ok(Step::Cancel);
+        }
+        if self.ask != Ask::Select {
+            self.set(s, &i);
+            return Ok(Step::Continue);
+        }
+        match &i {
+            Input::Keyword(k) if k == "Type" => self.ask = Ask::Type,
+            Input::Keyword(k) if k == "Offset" => self.ask = Ask::Offset,
+            _ => match self.sel.feed(s, &i)? {
+                SelOutcome::More => self.measure(s)?,
+                SelOutcome::Empty => return Ok(Step::Done),
+                SelOutcome::Done(hs) => return self.finish(s, hs),
+            },
+        }
+        Ok(Step::Continue)
+    }
+    fn preview(&self, _s: &Session, _c: Vec2) -> Vec<EntityKind> {
+        let outline = |b: &TextBox| corners(b, self.opts.offset).map(cadcraft_geom::PolyVertex::new);
+        self.boxes.iter().map(outline).filter(|c| c.iter().all(|v| v.p.is_finite())).map(|c| lwpoly(c.to_vec(), true)).collect()
+    }
+}

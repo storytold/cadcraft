@@ -2618,6 +2618,8 @@ fn additional_tools_keeps_compatible_command_ids() {
         "torient",
         "textfit",
         "tcircle",
+        "textmask",
+        "textunmask",
         "alignspace",
     ] {
         let command = crate::cmd::find_command(id).expect("existing command id");

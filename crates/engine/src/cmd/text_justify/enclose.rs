@@ -62,13 +62,13 @@ impl Default for FrameOptions {
 
 /// The box around what a text draws, turned with it.
 #[derive(Clone, Copy, Debug)]
-struct TextBox {
-    center: Vec2,
+pub(super) struct TextBox {
+    pub(super) center: Vec2,
     /// Half its width, along the text, and half its height.
-    half: Vec2,
-    rot: f64,
-    text_height: f64,
-    z: f64,
+    pub(super) half: Vec2,
+    pub(super) rot: f64,
+    pub(super) text_height: f64,
+    pub(super) z: f64,
 }
 
 impl TextBox {
@@ -114,7 +114,7 @@ impl TextBox {
 
     /// The box of the text `e`, as it is drawn at the scale of `view`; none when it is not a text
     /// or draws nothing.
-    fn of(d: &Drawing, view: Option<f64>, e: &Entity) -> Option<TextBox> {
+    pub(super) fn of(d: &Drawing, view: Option<f64>, e: &Entity) -> Option<TextBox> {
         if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_)) {
             return None;
         }
@@ -227,7 +227,7 @@ fn drawable(k: &EntityKind) -> bool {
 }
 
 /// An offset factor: no gap at all up to any finite one.
-fn offset_factor(v: f64) -> Option<f64> {
+pub(super) fn offset_factor(v: f64) -> Option<f64> {
     (v.is_finite() && v >= 0.0).then_some(v)
 }
 

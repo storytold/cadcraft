@@ -7,9 +7,11 @@
 
 mod enclose;
 mod fit;
+mod mask;
 mod orient;
 
 pub use enclose::FrameOptions;
+pub use mask::MaskOptions;
 
 use cadcraft_doc::{Drawing, EntityKind, HAlign, Handle, MText, Text, VAlign};
 use cadcraft_fonts::{TextFont, TextParams, baseline_start};
@@ -23,7 +25,7 @@ use super::{CommandSpec, bad, f64_or, str_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut v = vec![
         CommandSpec::new("justifytext", "Justify Text", run_justifytext)
             .menu(&["Tools", "Additional Tools", "Justify Text"])
             .params(
@@ -44,7 +46,9 @@ pub fn specs() -> Vec<CommandSpec> {
         orient::spec(),
         fit::spec(),
         enclose::spec(),
-    ]
+    ];
+    v.extend(mask::specs());
+    v
 }
 
 /// A justification as asked for: the text's own, or one the TEXT command names.

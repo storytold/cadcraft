@@ -352,6 +352,7 @@ mod text_frames;
 mod text_generation_flags;
 mod text_insert_on_edit;
 mod text_left_justify;
+mod text_masks;
 mod text_style_creation;
 mod textstyle_cli;
 mod tolerance;

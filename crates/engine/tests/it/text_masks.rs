@@ -1,0 +1,261 @@
+//! TEXTMASK puts a mask behind texts and TEXTUNMASK takes it away (#5666).
+
+use cadcraft_color::Color;
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle};
+use cadcraft_engine::Session;
+use cadcraft_geom::{Vec2, point_in_polygon};
+use serde_json::{Value, json};
+
+fn session() -> Session {
+    let mut s = Session::new();
+    s.execute("new", &json!({})).unwrap();
+    s
+}
+
+fn handles(v: &Value) -> Vec<Handle> {
+    v["handles"].as_array().unwrap_or_else(|| panic!("no handles in {v}")).iter().map(|h| Handle::parse_hex(h.as_str().unwrap()).unwrap()).collect()
+}
+
+fn made(s: &mut Session, cmd: &str, p: Value) -> Handle {
+    let v = s.execute(cmd, &p).unwrap();
+    v.get("handle").map_or_else(|| handles(&v)[0], |h| Handle::parse_hex(h.as_str().unwrap()).unwrap())
+}
+
+fn text(s: &mut Session, x: f64, value: &str) -> Handle {
+    made(s, "text", json!({"at": [x, 0], "height": 2, "rotation": 30, "text": value}))
+}
+
+fn change(s: &mut Session, h: Handle, f: impl FnOnce(&mut Entity)) {
+    s.doc_mut().unwrap().modify_entity(h, f).unwrap();
+}
+
+fn set_text(s: &mut Session, h: Handle, value: &str) {
+    change(s, h, |e| {
+        let EntityKind::Text(t) = &mut e.kind else { panic!() };
+        t.value = value.into();
+    });
+}
+
+fn doc(s: &Session) -> &Drawing {
+    s.doc().unwrap()
+}
+
+fn with(hs: &[Handle], mut p: Value) -> Value {
+    p["handles"] = json!(hs.iter().map(|h| h.hex()).collect::<Vec<_>>());
+    p
+}
+
+fn mask(s: &mut Session, hs: &[Handle], p: Value) -> Vec<Handle> {
+    handles(&s.execute("textmask", &with(hs, p)).unwrap())
+}
+
+/// The mask's corners, round it.
+fn outline(d: &Drawing, h: Handle) -> Vec<Vec2> {
+    match &d.entity(h).unwrap().kind {
+        EntityKind::Wipeout(w) => w.boundary.clone(),
+        EntityKind::Solid(f) => [0, 1, 3, 2].map(|i| f.corners[i].xy()).to_vec(),
+        k => panic!("not a mask: {k:?}"),
+    }
+}
+
+fn covers(d: &Drawing, mask: Handle, text: Handle) -> bool {
+    let strokes = match &d.entity(text).unwrap().kind {
+        EntityKind::Text(t) => cadcraft_render::place_text_entity(d, t, &t.value).0.strokes,
+        EntityKind::MText(m) => cadcraft_render::layout_mtext_entity(d, m).strokes,
+        k => panic!("not text: {k:?}"),
+    };
+    let o = outline(d, mask);
+    let mut ink = strokes.into_iter().flatten().peekable();
+    assert!(ink.peek().is_some());
+    ink.all(|p| point_in_polygon(&o, p))
+}
+
+fn order(d: &Drawing) -> Vec<Handle> {
+    d.model.iter().map(|e| e.handle).collect()
+}
+
+#[test]
+fn masks_cover_their_texts_under_them_and_over_everything_else() {
+    let mut s = session();
+    let (a, b) = (text(&mut s, 0.0, "gym"), text(&mut s, 6.0, "A-101"));
+    let m = made(&mut s, "mtext", json!({"at": [40, 40], "height": 2, "text": "one\\Ptwo and more"}));
+    // Drawn after the texts, as a hatch over a finished plan is.
+    let line = made(&mut s, "line", json!({"points": [[0, 0], [50, 40]]}));
+    for p in [json!({}), json!({"type": "solid", "color": "red", "offset": 0.1})] {
+        let solid = p.get("type").is_some();
+        let masks = mask(&mut s, &[b, m, a], p);
+        let d = doc(&s);
+        assert!([a, b, m].iter().zip(&masks).all(|(t, k)| covers(d, *k, *t)), "the masks come in draw order");
+        assert_eq!(order(d), [&[line], &masks[..], &[a, b, m]].concat(), "no mask over a text");
+        for k in &masks {
+            let e = d.entity(*k).unwrap();
+            assert_eq!(matches!(e.kind, EntityKind::Solid(_)), solid);
+            assert_eq!(e.common.color == Color::Index(1), solid);
+        }
+    }
+    assert_eq!(doc(&s).model.len(), 7, "the solids took the place of the wipeouts");
+}
+
+#[test]
+fn a_larger_offset_makes_a_larger_mask() {
+    let mut s = session();
+    let t = text(&mut s, 0.0, "A");
+    let size = |s: &mut Session, offset: f64| {
+        let m = mask(s, &[t], json!({"offset": offset}))[0];
+        let o = outline(doc(s), m);
+        (o[0].dist(o[1]), o[1].dist(o[2]))
+    };
+    let (small, large) = (size(&mut s, 0.0), size(&mut s, 1.0));
+    assert!(large.0 > small.0 && large.1 > small.1, "{small:?} {large:?}");
+}
+
+#[test]
+fn text_and_mask_go_together_and_a_changed_text_gets_a_new_mask() {
+    let mut s = session();
+    let t = text(&mut s, 0.0, "A");
+    let first = mask(&mut s, &[t], json!({}))[0];
+    assert_eq!(doc(&s).groups.len(), 1);
+    s.execute("copy", &with(&[t, first], json!({"from": [0, 0], "to": [30, 0]}))).unwrap();
+    assert_eq!(doc(&s).groups.len(), 2, "the copy is a pair too");
+    let copy = doc(&s).groups[1].members.clone();
+    let copied = *copy.iter().find(|h| matches!(doc(&s).entity(**h).unwrap().kind, EntityKind::Text(_))).unwrap();
+
+    set_text(&mut s, copied, "a much longer text");
+    let new = mask(&mut s, &copy, json!({}))[0];
+    let d = doc(&s);
+    assert!(covers(d, new, copied));
+    assert!(d.entity(first).is_some(), "the mask of the first text is left alone");
+    assert_eq!((d.model.len(), d.groups.len()), (4, 2));
+    assert!(d.groups[1].members.contains(&copied) && d.groups[1].members.contains(&new));
+}
+
+#[test]
+fn textunmask_takes_away_the_masks_and_the_groups_made_for_them() {
+    let mut s = session();
+    let (a, b, c) = (text(&mut s, 0.0, "A"), text(&mut s, 20.0, "B"), text(&mut s, 40.0, "C"));
+    let own = made(&mut s, "wipeout", json!({"points": [[0, 0], [5, 0], [5, 5]]}));
+    s.execute("group", &with(&[c, own], json!({"name": "MINE"}))).unwrap();
+    let masks = mask(&mut s, &[a, b], json!({}));
+    // By its text or by itself.
+    let v = s.execute("textunmask", &with(&[a, masks[1], c, own], json!({}))).unwrap();
+    assert_eq!(v["removed"], 2, "{v}");
+    let d = doc(&s);
+    assert!(d.entity(own).is_some(), "a wipeout drawn by hand is no mask of TEXTMASK");
+    assert_eq!(d.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["MINE"]);
+    assert_eq!(d.model.len(), 4);
+    let undo = s.state().unwrap().undo.len();
+    let v = s.execute("textunmask", &with(&[a], json!({}))).unwrap();
+    assert!(v["removed"] == 0 && v["message"].is_string(), "{v}");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "nothing to undo");
+}
+
+#[test]
+fn a_saved_drawing_still_knows_its_masks() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut s = session();
+    let (a, b) = (text(&mut s, 0.0, "A"), text(&mut s, 30.0, "B"));
+    mask(&mut s, &[a], json!({}));
+    mask(&mut s, &[b], json!({"type": "solid"}));
+    for name in ["m.dxf", "m.dwg"] {
+        let bytes = cadcraft_io::write(doc(&s), name).unwrap();
+        let back = cadcraft_io::read(&bytes, name).unwrap();
+        let mut t = Session::empty();
+        t.open_drawing(back, name, None);
+        let kinds = |s: &Session| doc(s).model.iter().map(|e| std::mem::discriminant(&e.kind)).collect::<Vec<_>>();
+        assert_eq!(kinds(&t), kinds(&s), "{name}: each mask stays under its text");
+        let texts: Vec<Handle> = doc(&t).model.iter().filter(|e| matches!(e.kind, EntityKind::Text(_))).map(|e| e.handle).collect();
+        mask(&mut t, &texts, json!({}));
+        assert_eq!(doc(&t).model.len(), 4, "{name}: the masks are replaced");
+        t.execute("textunmask", &with(&texts, json!({}))).unwrap();
+        assert_eq!((order(doc(&t)), doc(&t).groups.len()), (texts, 0), "{name}");
+    }
+}
+
+#[test]
+fn a_mask_is_on_the_layer_of_its_text_and_locked_ones_stay() {
+    let mut s = session();
+    s.execute("layer.new", &json!({"name": "NOTES"})).unwrap();
+    let (a, b) = (text(&mut s, 0.0, "A"), text(&mut s, 20.0, "B"));
+    change(&mut s, a, |e| e.common.layer = "NOTES".into());
+    let m = mask(&mut s, &[a], json!({}))[0];
+    assert_eq!(doc(&s).entity(m).unwrap().common.layer, "NOTES");
+    s.execute("layer.set", &json!({"name": "NOTES", "locked": true})).unwrap();
+    let v = s.execute("textmask", &with(&[a, b], json!({}))).unwrap();
+    assert_eq!((handles(&v).len(), v["locked"].as_u64()), (1, Some(1)), "{v}");
+    let before = doc(&s).model.len();
+    assert!(s.execute("textmask", &with(&[a], json!({}))).is_err());
+    let v = s.execute("textunmask", &with(&[a], json!({}))).unwrap();
+    assert!(v["removed"] == 0 && v["locked"] == 1, "{v}");
+    // The text on another layer now, its mask still on the locked one.
+    change(&mut s, a, |e| e.common.layer = "0".into());
+    assert!(s.execute("textmask", &with(&[a], json!({}))).is_err(), "it would have two masks");
+    assert_eq!(doc(&s).model.len(), before);
+}
+
+#[test]
+fn what_can_not_be_masked_is_refused_or_counted() {
+    let mut s = session();
+    let t = text(&mut s, 0.0, "A");
+    let blank = text(&mut s, 9.0, "A");
+    set_text(&mut s, blank, "  ");
+    let line = made(&mut s, "line", json!({"points": [[0, 0], [5, 5]]}));
+    for p in [
+        json!({"offset": -1}),
+        json!({"offset": 1e308}),
+        json!({"type": "3dface"}),
+        json!({"color": 1}),
+        json!({"type": "solid", "color": "ByLayer"}),
+        json!({"type": "solid", "color": 300}),
+    ] {
+        assert!(s.execute("textmask", &with(&[t], p.clone())).is_err(), "{p}");
+    }
+    assert!(s.execute("textmask", &with(&[blank, line], json!({}))).is_err());
+    assert_eq!((doc(&s).model.len(), doc(&s).groups.len()), (3, 0));
+    let v = s.execute("textmask", &with(&[t, t, blank, line], json!({}))).unwrap();
+    assert_eq!((handles(&v).len(), v["ignored"].as_u64()), (1, Some(2)), "{v}");
+}
+
+#[test]
+fn typed_it_takes_the_settings_at_the_selection_and_keeps_them() {
+    let mut s = session();
+    let (a, b) = (text(&mut s, 0.0, "A"), text(&mut s, 20.0, "B"));
+    s.script("TEXTMASK\nT\nS\n").unwrap();
+    s.cmdline("bylayer").unwrap();
+    assert!(s.take_refusal().is_some(), "a mask has a colour of its own");
+    s.script("10,20,30\nO\n").unwrap();
+    s.cmdline("-2").unwrap();
+    assert!(s.take_refusal().is_some());
+    s.script("0.5\nALL\n").unwrap();
+    assert_eq!(s.preview(Vec2::ZERO).len(), 2, "the masks show before they are made");
+    s.script("\n").unwrap();
+    assert!(s.active_command_id().is_none());
+    assert_eq!(doc(&s).model.len(), 4);
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!((order(doc(&s)), doc(&s).groups.len()), (vec![a, b], 0), "one step takes all of it back");
+    // Selected first, it masks at once with the settings of the last time.
+    s.set_selection(vec![a]);
+    s.cmdline("TEXTMASK").unwrap();
+    assert!(s.active_command_id().is_none());
+    let d = doc(&s);
+    let m = d.model.iter().find(|e| matches!(e.kind, EntityKind::Solid(_))).unwrap();
+    assert_eq!(m.common.color, Color::parse("10,20,30").unwrap());
+    s.script("TEXTUNMASK\nALL\n\n").unwrap();
+    assert_eq!(order(doc(&s)), [b, a]);
+}
+
+/// The groups are found and made in one go, not once for each text.
+#[test]
+fn a_drawing_full_of_texts_is_masked_and_unmasked() {
+    let mut s = session();
+    let one = text(&mut s, 0.0, "1");
+    let e = doc(&s).entity(one).unwrap().as_ref().clone();
+    for _ in 0..3000 {
+        s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, e.common.clone(), e.kind.clone()).unwrap();
+    }
+    let texts = order(doc(&s));
+    assert_eq!(mask(&mut s, &texts, json!({})).len(), texts.len());
+    assert_eq!(mask(&mut s, &texts, json!({})).len(), texts.len());
+    assert_eq!((doc(&s).model.len(), doc(&s).groups.len()), (2 * texts.len(), texts.len()));
+    s.execute("textunmask", &with(&texts, json!({}))).unwrap();
+    assert_eq!((order(doc(&s)), doc(&s).groups.len()), (texts, 0));
+}

@@ -22,6 +22,8 @@ pub struct LastUsed {
     pub txt2mtxt: cmd::Txt2MtxtOptions,
     /// TCIRCLE's frames.
     pub text_frames: cmd::FrameOptions,
+    /// TEXTMASK's type, colour and offset.
+    pub text_mask: cmd::MaskOptions,
     /// MATCHPROP Settings: the properties it copies.
     pub matchprop: cmd::MatchProps,
     /// MLEADER placement order and Options.
@@ -49,6 +51,7 @@ impl Default for LastUsed {
             scale_factor: 1.0,
             txt2mtxt: cmd::Txt2MtxtOptions::default(),
             text_frames: cmd::FrameOptions::default(),
+            text_mask: cmd::MaskOptions::default(),
             matchprop: cmd::MatchProps::default(),
             mleader: MLeaderOptions::default(),
             mleader_block: String::new(),

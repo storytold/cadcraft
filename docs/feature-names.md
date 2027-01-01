@@ -18,6 +18,8 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Draw Frames Around Text** (`TCIRCLE`, 1 January 2027). It says what the command does in ordinary words: Microsoft Word, LibreOffice and Adobe InDesign speak of text frames. A web search for the name together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
 
+**Mask Behind Text** (`TEXTMASK`) and **Remove Mask Behind Text** (`TEXTUNMASK`, 1 January 2027). Both say what the command does in ordinary words. “Text Mask” alone is left out: nanoCAD and another CAD program label their commands so. A web search for “Mask Behind Text” together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
 ## Compatibility boundary
 
 Command IDs, aliases, prompts, drawing data, DXF/DWG identifiers and interoperability references are unchanged. No assets, attribution, dependencies or rendering behavior change.
