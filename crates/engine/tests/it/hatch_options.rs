@@ -166,12 +166,31 @@ fn hatchedit_links_a_boundary_drawn_another_way() {
     let notched = json!([[0, 0], [5, 5], [10, 0], [10, 10], [0, 10]]);
     let round = json!([[0, 0], { "p": [10, 0], "bulge": 1 }, [10, 10], [0, 10]]);
     let circle = json!([{ "p": [-1, 0], "bulge": 1 }, { "p": [1, 0], "bulge": 1 }]);
+    // Two arcs with a radius of 375 000, 0.27 high.
+    let (flat, half) = (0.0006, 0.000_299_999_973);
+    let slot = json!([[0, 0], [1000, 0], [1000, 10], [0, 10], { "p": [0, 7], "bulge": flat }, [900, 7], { "p": [900, 3], "bulge": -flat }, [0, 3]]);
     for (from, to, what) in [
         (&notched, json!([[10, 10], [10, 0], [5, 5], [0, 0], [0, 10]]), "reversed, from another corner"),
         (&notched, json!([[0, 0], [2, 2], [5, 5], [10, 0], [10, 4], [10, 7], [10, 10], [0, 10]]), "split edges"),
         (&round, json!([[0, 0], { "p": [10, 0], "bulge": eighth }, { "p": [15, 5], "bulge": eighth }, [10, 10], [0, 10]]), "a split arc"),
         (&round, json!([[0, 10], { "p": [10, 10], "bulge": -eighth }, { "p": [15, 5], "bulge": -eighth }, [10, 0], [0, 0]]), "a split arc, reversed"),
         (&circle, json!([{ "p": [r, r], "bulge": 1 }, { "p": [-r, -r], "bulge": 1 }]), "a circle from another point"),
+        (
+            &slot,
+            json!([
+                [0, 0],
+                [1000, 0],
+                [1000, 10],
+                [0, 10],
+                { "p": [0, 7], "bulge": half },
+                { "p": [450, 6.73], "bulge": half },
+                [900, 7],
+                { "p": [900, 3], "bulge": -half },
+                { "p": [450, 2.73], "bulge": -half },
+                [0, 3]
+            ]),
+            "split arcs with a large radius",
+        ),
     ] {
         let mut s = Session::new();
         let to = pline(&mut s, to);

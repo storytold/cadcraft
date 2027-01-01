@@ -163,14 +163,38 @@ fn same_measure(a: &[Vec2], b: &[Vec2], eps: f64) -> bool {
     (la - lb).abs() <= eps * a.len().min(b.len()) as f64 && (aa.abs() - ab.abs()).abs() <= eps * la.min(lb)
 }
 
+/// The closed outline of `vs` as points, its arcs cut into chords at most `tol` away. Unlike
+/// [`Polyline::tessellate`], also for an arc with a radius over a million times `tol`.
+fn flatten(vs: &[PolyVertex], tol: f64) -> Vec<Vec2> {
+    let mut out = Vec::with_capacity(vs.len());
+    for (v, w) in vs.iter().zip(vs.iter().cycle().skip(1)) {
+        out.push(v.p);
+        let (bulge, chord) = (v.bulge, v.p.dist(w.p));
+        if bulge.abs() < 1e-12 || chord <= 0.0 {
+            continue;
+        }
+        // Worked out from the chord, as the center of a large arc is too far away to be exact.
+        // The diameter has the sign of the bulge.
+        let sweep = 4.0 * bulge.atan();
+        let diameter = chord * (1.0 + bulge * bulge) / (2.0 * bulge);
+        let gap = diameter.abs() * sweep * sweep / 16.0;
+        let n = (1..4096_u32).find(|&n| gap <= tol * f64::from(n) * f64::from(n)).unwrap_or(4096);
+        let tangent = v.p.angle_to(w.p) - sweep / 2.0;
+        out.extend((1..n).map(|i| {
+            let turn = sweep / 2.0 * f64::from(i) / f64::from(n);
+            Vec2::polar(v.p, diameter * turn.sin(), tangent + turn)
+        }));
+    }
+    out
+}
+
 /// Whether two closed loops follow the same outline once within `eps`, wherever each one starts,
 /// whichever way it runs and however its edges are split.
 fn same_outline(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
     if same_vertices_within(a, b, LOOP_EPS, MAX_OUTLINE_WORK) {
         return true;
     }
-    let flat = |vs: &[PolyVertex]| Polyline { vertices: vs.to_vec(), closed: true }.tessellate(eps * 0.1);
-    let (pa, pb) = (flat(a), flat(b));
+    let (pa, pb) = (flatten(a, eps * 0.1), flatten(b, eps * 0.1));
     pa.len().saturating_mul(pb.len()) <= MAX_OUTLINE_WORK && same_measure(&pa, &pb, eps) && runs_along(&pa, &pb, eps) && runs_along(&pb, &pa, eps)
 }
 
