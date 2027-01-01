@@ -285,11 +285,12 @@ pub fn cmdline_state(app: &CadApp) -> Value {
     })
 }
 
-/// Build the `ui.inspect` snapshot: UI state and theme, animations, focus, canvas/window rects, view, cursor, snap, session summary, close prompt and performance counters.
+/// Build the `ui.inspect` snapshot: UI state, effective language, theme, animations, focus,
+/// canvas/window rects, view, cursor, snap, session summary, close prompt and performance counters.
 pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
     let view = app.session.state().map(|s| s.view()).ok();
-    json!({
+    let mut report = json!({
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
         "theme": if app.shown_theme() == egui::Theme::Light { "light" } else { "dark" },
         "animations": app.shows_animations(),
@@ -303,7 +304,9 @@ pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
         "closePrompt": app.close_prompt(),
         "agents": agents_json(app),
         "perf": {"frameMs": app.frame_ms, "buildMs": app.canvas.build_ms, "drawMs": app.canvas.draw_ms, "meshMs": app.canvas.mesh_ms, "building": app.canvas.building(), "renderer": if app.canvas.gpu.is_some() { "gpu" } else { "cpu" }, "prims": app.canvas.list.as_ref().map(|l| l.prims.len()), "truncated": app.canvas.list.as_ref().map(|l| l.truncated), "uiFrames": app.ui_frames, "passIndex": ctx.current_pass_index()},
-    })
+    });
+    app.report_interface_language(&mut report);
+    report
 }
 
 /// The agent link's state for `ui.inspect` (`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`).
@@ -522,13 +525,16 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             app.synthetic.push(egui::Event::Text(s("text").unwrap_or("").to_string()));
             ok(Value::Null)
         }
-        "ui.set" => match p.as_object() {
-            Some(src) => match app.set_ui_state(src) {
-                Ok(()) => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
-                Err(e) => err(e),
-            },
-            None => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
-        },
+        "ui.set" => {
+            if let Some(src) = p.as_object()
+                && let Err(e) = app.set_ui_state(src)
+            {
+                return err(e);
+            }
+            let mut report = serde_json::to_value(&app.ui).unwrap_or_default();
+            app.report_interface_language(&mut report);
+            ok(report)
+        }
         "ui.resize" => {
             let (Some(w), Some(h)) = (f("width"), f("height")) else { return err("missing width/height") };
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32, h as f32)));

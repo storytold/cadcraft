@@ -21,6 +21,7 @@ mod explode;
 mod extrim;
 mod fillet;
 mod mirror_attribs;
+pub(super) use mirror_attribs::has_mirror_shift;
 mod mirror_text;
 mod offset;
 mod oops;
@@ -45,9 +46,9 @@ use select_then::{DisplaceM, Op, SelectThen};
 pub(crate) use select_then::{extents_size, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents};
 use stretch::{StretchM, run_stretch};
 pub(crate) use transform::{
-    at_elevation, clip_pairs, coupled_count, holds_ole_frame, keep_read_records, mirror_size, ole_refusal, previewed_kind, read_records,
-    refuse_coupled_moved, refuse_ole_frames, say_skipped, scale_entities, skipped, skipped_json, transform_entities, transform_entities_paired,
-    transform_entities_quiet, transform_reading_forward,
+    align_entities, at_elevation, clip_pairs, coupled_count, holds_ole_frame, keep_read_records, mirror_size, ole_refusal, previewed_kind,
+    read_records, refuse_coupled_moved, refuse_ole_frames, say_skipped, scale_entities, skipped, skipped_json, transform_entities,
+    transform_entities_paired, transform_entities_quiet, transform_reading_forward,
 };
 use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, run_move, run_rotate, run_scale};
 #[cfg(test)]
