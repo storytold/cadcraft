@@ -176,6 +176,7 @@ mod layout_extents_sheet_viewport;
 mod layout_prompts;
 mod layout_template;
 mod layuniso_keeps_changes;
+mod leader_arrow_edit;
 mod leader_command;
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod leader_text_scale;
