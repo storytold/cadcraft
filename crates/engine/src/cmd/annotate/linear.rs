@@ -32,7 +32,7 @@ pub(super) fn run_ordinate(s: &mut Session, p: &Value) -> Result<Value> {
     let f = point_req("dimordinate", p, "feature")?;
     let l = point_req("dimordinate", p, "leader")?;
     let xtype = p.get("xtype").and_then(Value::as_bool).unwrap_or((l - f).y.abs() > (l - f).x.abs());
-    let k = dim(s, DimKind::Ordinate { x_type: xtype }, Vec2::ZERO, f, l, Vec2::ZERO, "");
+    let k = dim(s, DimKind::Ordinate { x_type: xtype, rotation: 0.0 }, Vec2::ZERO, f, l, Vec2::ZERO, "");
     Ok(json!({ "handle": add_dim(s, k)?.hex() }))
 }
 
@@ -332,10 +332,11 @@ pub(super) struct OrdinateM {
 
 impl OrdinateM {
     fn kind(&self, s: &Session, f: Vec2, l: Vec2) -> EntityKind {
-        let x = self.xtype.unwrap_or((l - f).y.abs() > (l - f).x.abs());
-        // The datum follows the current UCS origin, as the typed points are in that UCS.
-        let origin = s.ordinate_datum();
-        self.text.apply(dim(s, DimKind::Ordinate { x_type: x }, origin, f, l, Vec2::ZERO, ""))
+        // The datum and the axes are those of the current UCS, as the typed points are in it.
+        let (origin, rotation) = s.ordinate_frame();
+        let (leader, x_axis) = (l - f, Vec2::from_angle(rotation));
+        let x = self.xtype.unwrap_or(leader.dot(x_axis.perp()).abs() > leader.dot(x_axis).abs());
+        self.text.apply(dim(s, DimKind::Ordinate { x_type: x, rotation }, origin, f, l, Vec2::ZERO, ""))
     }
 }
 

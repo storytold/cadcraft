@@ -368,6 +368,8 @@ pub struct CadApp {
     pub(crate) alt_tap: menus::AltTap,
     pub session: Session,
     pub ui: UiState,
+    /// The last command reported for each reserved Restore Interface chord, kept across history trimming.
+    last_restore_shortcut_notices: Vec<(egui::KeyboardShortcut, String)>,
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
     pub services: Services,
@@ -570,6 +572,7 @@ impl CadApp {
             alt_tap: menus::AltTap::default(),
             session,
             ui: UiState::default(),
+            last_restore_shortcut_notices: Vec::new(),
             options: options::UiOptions::default(),
             services,
             file_providers: file_providers::Host::default(),
@@ -827,7 +830,7 @@ impl CadApp {
             return r;
         }
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
-        // MENUBAR or TOOLBAR request applied at once.
+        // MENUBAR, TOOLBAR or RESTOREINTERFACE request applied at once.
         self.sync_bars();
         let r = self.session.execute(id, &params).map_err(|error| match &error {
             cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "area" && msg == "Too many hatch islands to measure the filled area." => {
@@ -863,7 +866,8 @@ impl CadApp {
 
     /// Change interface state fields by name (`ui.set` and the Options dialog's All settings tab):
     /// `patch` is merged into [`UiState`]'s JSON and the result must still be a valid state, or
-    /// nothing changes.
+    /// nothing changes. Shortcuts reserved for Restore Interface are dropped, with the same
+    /// command history notice as when loading preferences.
     pub fn set_ui_state(&mut self, patch: &serde_json::Map<String, Value>) -> Result<(), String> {
         let mut cur = serde_json::to_value(&self.ui).map_err(|e| e.to_string())?;
         if let Some(o) = cur.as_object_mut() {
@@ -872,9 +876,8 @@ impl CadApp {
             }
         }
         let mut u: UiState = serde_json::from_value(cur).map_err(|e| e.to_string())?;
-        // Shortcuts are checked as the preferences check them.
-        u.shortcuts = keys::from_prefs(&serde_json::json!(u.shortcuts));
         docking::validate(&u.docking).map_err(|e| e.to_string())?;
+        u.shortcuts = keys::load(self, &serde_json::json!(u.shortcuts));
         self.ui = u;
         Ok(())
     }
@@ -1053,9 +1056,13 @@ impl CadApp {
         Some(e)
     }
 
-    /// Apply a menu bar / tool bar change MENUBAR or TOOLBAR asked for, and report the bars shown.
+    /// Apply a menu bar / tool bar change MENUBAR, TOOLBAR or RESTOREINTERFACE asked for, and report
+    /// the bars shown.
     fn sync_bars(&mut self) {
         let b = std::mem::take(&mut self.session.bars_request);
+        if b.restore {
+            options::restore_layout(self);
+        }
         if let Some(on) = b.menubar {
             self.ui.in_window_menu = on;
         }
@@ -1107,7 +1114,9 @@ impl CadApp {
         prefs.to_string()
     }
 
-    /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
+    /// Restore preferences saved by [`Self::prefs_json`]. Unknown or malformed values are ignored.
+    /// For each reserved Restore Interface chord, the command history names the first command
+    /// that would have kept it. Retries of the last reported binding for that chord are silent.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
         if let Some(patterns) = v["hatchPatterns"].as_object() {
@@ -1154,7 +1163,7 @@ impl CadApp {
             self.ui.last_pgp_dir = Some(dir.to_string());
         }
         if let Some(keys) = v.get("shortcuts").filter(|k| k.is_object()) {
-            self.ui.shortcuts = keys::from_prefs(keys);
+            self.ui.shortcuts = keys::load(self, keys);
         }
     }
 
