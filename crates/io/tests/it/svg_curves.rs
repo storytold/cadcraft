@@ -497,7 +497,7 @@ fn a_circle_and_an_arc_come_back_as_arcs() {
 
 #[test]
 fn a_spline_comes_back_as_the_same_spline() {
-    // One cubic; a chain of them is the import's own concern.
+    // One cubic; a chain is checked in `a_cornered_spline_opens_again_as_the_same_shape`.
     let spline = Spline::from_control(control()[..4].to_vec(), 3);
     let (kinds, offset) = round_trip(EntityKind::Spline(spline.clone()));
     let [EntityKind::Spline(back)] = kinds.as_slice() else { panic!("{kinds:?}") };
@@ -601,4 +601,30 @@ fn half_a_flat_far_ellipse_keeps_its_shape() {
     assert_eq!(letters(&steps), "MA");
     let far = all(&steps).iter().map(|q| center.x - q.x).fold(0.0, f64::max);
     assert!((far - 100.0).abs() <= 1e-3, "reaches {far}");
+}
+
+/// Two cubic spans with a corner between them come back from the written path as that shape.
+#[test]
+fn a_cornered_spline_opens_again_as_the_same_shape() {
+    let v = Vec2::new;
+    let control = vec![v(0.0, 0.0), v(0.0, 0.0), v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(10.0, 10.0), v(10.0, 10.0)];
+    let mut spline = Spline::from_control(control, 3);
+    spline.knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+    let mut d = Drawing::new_metric();
+    add(&mut d, EntityKind::Spline(spline.clone()));
+    let w = window(Vec2::ZERO);
+    let out = svg::export_window(&d, &Space::Model, Some(w));
+    let paths = stroked(&out);
+    assert_eq!(paths.len(), 1, "{out}");
+    let page =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path d="{}"/></svg>"#, paths[0]);
+    let back = cadcraft_io::read(page.as_bytes(), "a.svg").unwrap();
+    let read: Vec<&Spline> = back.model.iter().filter_map(|e| if let EntityKind::Spline(s) = &e.kind { Some(s) } else { None }).collect();
+    assert_eq!(read.len(), 1, "{out}");
+    let (lo, hi) = read[0].domain();
+    for i in 0..=40 {
+        let t = f64::from(i) / 40.0;
+        let (wanted, found) = (spline.eval(2.0 * t), read[0].eval(lo + (hi - lo) * t) + w.min);
+        assert!(found.dist(wanted) < 1e-2, "at {t}: {found:?}, not {wanted:?} in {out}");
+    }
 }
