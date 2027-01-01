@@ -124,6 +124,51 @@ fn a_dimension_is_drawn_with_the_linetype_of_the_name_it_has_spaces_included() {
     assert_eq!(block_pens(&s, h)[0].1, "GAP");
 }
 
+/// PURGE follows the same rule for a dimension style and the header's variable, which new dimensions
+/// take on.
+#[test]
+fn purge_keeps_the_linetype_a_dimension_style_is_drawn_with_spaces_included() {
+    for (defined, kept) in [(&["Gap", " Gap "][..], " Gap "), (&["Gap"], "Gap")] {
+        for in_style in [true, false] {
+            let mut s = Session::new();
+            s.execute("linetype", &json!({"load": "DASHED"})).unwrap();
+            let d = s.doc_mut().unwrap();
+            let dashed = d.linetype("DASHED").unwrap().clone();
+            for name in defined {
+                d.linetypes.push(cadcraft_engine::doc::Linetype { name: (*name).into(), ..dashed.clone() });
+            }
+            if in_style {
+                d.dim_styles.iter_mut().for_each(|t| t.ext_linetype1 = " Gap ".into());
+            } else {
+                d.header.set_str("DIMLTEX1", " Gap ");
+            }
+            s.execute("purge", &json!({"type": "linetypes"})).unwrap();
+            let left: Vec<&str> = s.doc().unwrap().linetypes.iter().map(|t| t.name.as_str()).filter(|n| n.trim() == "Gap").collect();
+            assert_eq!(left, [kept], "{defined:?}, in the style: {in_style}");
+        }
+    }
+}
+
+/// A pasted dimension is drawn as it was where it was copied, also when its override names `Gap`
+/// with spaces and the drawing pasted into has a linetype of that very name.
+#[test]
+fn a_pasted_dimension_keeps_the_linetype_its_override_was_drawn_with() {
+    let mut s = Session::new();
+    let h = dimension(&mut s, own_style());
+    let d = s.doc_mut().unwrap();
+    let gap = cadcraft_engine::doc::Linetype { name: "Gap".into(), ..d.linetype("DASHED").unwrap().clone() };
+    d.linetypes.push(gap);
+    s.execute("dimoverride", &json!({"handles": [h.hex()], "DIMLTYPE": " Gap "})).unwrap();
+    s.execute("copyclip", &json!({"handles": [h.hex()]})).unwrap();
+    s.execute("new", &json!({})).unwrap();
+    let d = s.doc_mut().unwrap();
+    let solid = cadcraft_engine::doc::Linetype { name: " Gap ".into(), ..d.linetype("Continuous").unwrap().clone() };
+    d.linetypes.push(solid);
+    s.execute("pasteclip", &json!({"at": [0, 0]})).unwrap();
+    let pasted = s.doc().unwrap().model.iter().last().unwrap().handle;
+    assert_eq!(block_pens(&s, pasted)[0].1, "GAP");
+}
+
 /// A linetype name a file brought without the linetype draws solid: no piece refers to it.
 #[test]
 fn dimension_pieces_do_not_refer_to_a_missing_linetype() {

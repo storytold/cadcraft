@@ -17,7 +17,7 @@ use std::sync::Arc;
 use cadcraft_doc::foreign::Foreign;
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, XrefStatus};
 
-use crate::cmd::blocks::purge::{is_linetype_override, override_linetype};
+use crate::cmd::blocks::purge::{is_linetype_override, override_linetype, with_drawn_linetypes};
 use crate::doc_path::{self, Refused};
 
 /// Why a file already being loaded further up is not loaded again.
@@ -676,7 +676,8 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
             let text_style = dep(Sym::Style, &t.text_style).unwrap_or_else(|| t.text_style.clone());
             let mut t = cadcraft_doc::DimStyle { name: n, text_style, ..t.clone() };
             for l in dim_style_linetypes(&mut t) {
-                *l = dep(Sym::Linetype, l).unwrap_or_else(|| l.clone());
+                let drawn = x.dim_linetype_name(l);
+                *l = dep(Sym::Linetype, drawn).unwrap_or_else(|| drawn.to_string());
             }
             d.dim_styles.push(t);
         }
@@ -699,7 +700,7 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         }
     }
     let adopt = |d: &mut Drawing, e: &Entity| {
-        let mut e = e.clone();
+        let mut e = with_drawn_linetypes(x, e).unwrap_or_else(|| e.clone());
         e.handle = d.new_handle();
         rename_refs(&mut e, &dep);
         if let EntityKind::Dimension(dm) = &mut e.kind {

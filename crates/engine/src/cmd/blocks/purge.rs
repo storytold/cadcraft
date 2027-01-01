@@ -236,15 +236,43 @@ pub(in crate::cmd) fn override_linetype(v: &Value) -> Option<String> {
     v.as_str().map(str::to_string).or_else(|| override_name(v))
 }
 
+/// `e` with the linetypes its dimension overrides name under the names `d` draws them with
+/// ([`Drawing::dim_linetype_name`]), or `None` when they already are. For an object going to another
+/// drawing, where the same text can find another linetype, or none.
+pub(in crate::cmd) fn with_drawn_linetypes(d: &Drawing, e: &cadcraft_doc::Entity) -> Option<cadcraft_doc::Entity> {
+    let (EntityKind::Dimension(cadcraft_doc::Dimension { overrides, .. }) | EntityKind::Leader(cadcraft_doc::Leader { overrides, .. })) = &e.kind
+    else {
+        return None;
+    };
+    let mut to = overrides.clone();
+    for (_, v) in to.iter_mut().filter(|(k, _)| is_linetype_override(k)) {
+        if let Some(n) = override_linetype(v)
+            && let drawn = d.dim_linetype_name(&n)
+            && drawn != n
+        {
+            *v = drawn.into();
+        }
+    }
+    if to == *overrides {
+        return None;
+    }
+    let mut e = e.clone();
+    if let EntityKind::Dimension(cadcraft_doc::Dimension { overrides, .. }) | EntityKind::Leader(cadcraft_doc::Leader { overrides, .. }) = &mut e.kind
+    {
+        *overrides = to;
+    }
+    Some(e)
+}
+
 /// The linetypes an object names besides its own: its attributes' overrides, its dimension
 /// overrides (a leader has them too), and the copy of its style a multiline keeps. An override
-/// names the linetype of `d` it is drawn with ([`Drawing::dim_linetype`]).
+/// names the linetype of `d` it is drawn with ([`Drawing::dim_linetype_name`]).
 pub(in crate::cmd) fn linetypes_inside(d: &Drawing, e: &cadcraft_doc::Entity) -> Vec<String> {
     let in_overrides = |o: &serde_json::Map<String, Value>| -> Vec<String> {
         o.iter()
             .filter(|(k, _)| is_linetype_override(k))
             .filter_map(|(_, v)| override_linetype(v))
-            .map(|n| d.dim_linetype(&n).map_or(n, |t| t.name.clone()))
+            .map(|n| d.dim_linetype_name(&n).to_string())
             .collect()
     };
     let mut out: Vec<String> = super::object_attribs(e).iter().filter_map(|a| a.props.linetype.clone()).collect();
@@ -269,14 +297,14 @@ fn linetypes_in_use(d: &Drawing) -> impl Iterator<Item = String> + '_ {
     });
     let inside = entities(d).flat_map(|e| linetypes_inside(d, e));
     let layers = d.layers.iter().map(|l| l.linetype.clone());
-    // The dimension renderer trims these names before looking them up.
-    let dims = d.dim_styles.iter().flat_map(|t| [&t.dim_linetype, &t.ext_linetype1, &t.ext_linetype2].map(|name| name.trim().to_string()));
+    let dims =
+        d.dim_styles.iter().flat_map(|t| [&t.dim_linetype, &t.ext_linetype1, &t.ext_linetype2].map(|name| d.dim_linetype_name(name).to_string()));
     let mlines = d.mline_styles.iter().flat_map(|t| t.elements.iter().map(|e| e.linetype.trim().to_string()));
     // Orphaned snapshots do not protect a linetype: PURGE All can free a layer and then
     // its linetype. Removing the definition retires those saved references too.
     let saved_layers = d.layer_states.iter().flat_map(|s| s.layers.iter()).filter(|l| d.layer(&l.name).is_some()).map(|l| l.linetype.clone());
     let copies = super::super::layer::linetypes_in_copies(d);
-    let dim_vars = DIM_LINETYPE_VARS.into_iter().map(|key| d.header.str(key, "").trim().to_string());
+    let dim_vars = DIM_LINETYPE_VARS.into_iter().map(|key| d.dim_linetype_name(&d.header.str(key, "")).to_string());
     let plot_styles = d.plot_style_tables.iter().flat_map(|t| t.styles.iter()).filter_map(|style| style.linetype.clone());
     objects.chain(graphics).chain(inside).chain(layers).chain(saved_layers).chain(copies).chain(dims).chain(mlines).chain(dim_vars).chain(plot_styles)
 }

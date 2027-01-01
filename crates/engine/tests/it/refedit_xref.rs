@@ -1639,6 +1639,68 @@ fn space_padded_linetypes_in_xref_overrides_keep_their_names() {
     assert_eq!(named(&read(&file).model), [" Gap ", "Gap"]);
 }
 
+/// An override with spaces around a name that only exists without them is drawn with that linetype,
+/// and REFCLOSE Save keeps it: one of the host goes into the file, one of the xref is the file's own.
+#[test]
+fn a_space_padded_override_drawn_with_the_bare_name_is_saved_into_the_xref() {
+    for (padded, want) in [(" DASHED ", "DASHED"), (" site|Gap ", "Gap")] {
+        hooks();
+        let dir = folder("padded-override-saved");
+        let mut x = Session::new();
+        x.execute("linetype", &json!({ "load": "HIDDEN" })).unwrap();
+        x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap();
+        let d = x.doc_mut().unwrap();
+        let gap = cadcraft_doc::Linetype { name: "Gap".into(), ..d.linetype("HIDDEN").unwrap().clone() };
+        d.linetypes.push(gap);
+        let file = dir.join("site.dxf");
+        save(d, &file);
+        let host = dir.join("host.dxf");
+        save(&Drawing::new_metric(), &host);
+        let mut s = Session::new();
+        s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+        s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+        let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [100, 0] })).unwrap()["handle"].clone();
+        s.execute("refedit", &json!({ "handle": insert })).unwrap();
+        let dim = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle.hex();
+        s.execute("dimoverride", &json!({ "handles": [dim], "DIMLTYPE": padded })).unwrap();
+        s.execute("refclose", &json!({ "option": "save" })).unwrap();
+        let back = read(&file);
+        let EntityKind::Dimension(dm) = &back.model.iter().last().unwrap().kind else { panic!("a dimension") };
+        assert_eq!(dm.overrides.get("dimLinetype"), Some(&json!(want)), "{padded:?}");
+        assert!(!back.linetype(want).expect("the file has the linetype").pattern.is_empty(), "{padded:?}");
+    }
+}
+
+/// An override naming ByLayer with spaces means ByLayer, whatever the file's linetypes are called:
+/// in the file itself and when it is an xref.
+#[test]
+fn a_space_padded_bylayer_override_is_bylayer_in_an_xref_too() {
+    hooks();
+    let dir = folder("padded-bylayer");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    let dim = hx(x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap());
+    let d = x.doc_mut().unwrap();
+    let odd = cadcraft_doc::Linetype { name: " ByLayer ".into(), ..d.linetype("DASHED").unwrap().clone() };
+    d.linetypes.push(odd);
+    d.modify_entity(Handle::parse_hex(&dim).unwrap(), |e| {
+        let EntityKind::Dimension(dm) = &mut e.kind else { panic!("a dimension") };
+        dm.overrides = serde_json::Map::from_iter([("dimLinetype".into(), json!(" ByLayer "))]);
+    })
+    .unwrap();
+    let file = dir.join("site.dxf");
+    save(d, &file);
+    let named = |es: &cadcraft_doc::EntityStore| linetypes_named_inside(es.iter().map(|e| &**e));
+    assert_eq!(named(&read(&file).model), ["ByLayer"], "as the DXF writer saves it");
+
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("xattach", &json!({ "path": "site.dxf", "at": [100, 0] })).unwrap();
+    assert_eq!(named(&s.doc().unwrap().block("site").unwrap().entities), ["ByLayer"]);
+}
+
 /// A multiline naming a linetype its file doesn't define (another program's DXF can) doesn't stop
 /// XBIND of the block it is in.
 #[test]

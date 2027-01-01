@@ -258,8 +258,8 @@ impl Ctx {
     /// A dimension variable encoded with this file's handles; integers outside the 16-bit
     /// range of their groups are dropped.
     pub(super) fn encode(&self, kind: K, v: &serde_json::Value) -> Option<DimVal> {
-        // The name as it is first: a file can define both `Gap` and ` Gap `.
-        let ltype = |n: &str| [n, n.trim()].into_iter().find_map(|n| self.ltypes.get(&n.to_ascii_uppercase()).cloned());
+        let handle = |n: &str| self.ltypes.get(&n.to_ascii_uppercase());
+        let ltype = |n: &str| handle(cadcraft_doc::dim_linetype_name(n, |n| handle(n).is_some())).cloned();
         dxf_ext::encode(kind, v, &|n| self.style(n), &|n| self.arrow(n), &ltype)
             .filter(|x| !matches!(x, DimVal::Int(i) if i16::try_from(*i).is_err()))
     }
