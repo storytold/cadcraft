@@ -145,6 +145,26 @@ fn enter_as_the_window_opens_does_not_run_what_is_typed_on_the_command_line() {
     assert!(matches!(made(&h).as_slice(), [EntityKind::MText(_)]), "{:?}", made(&h));
 }
 
+/// Where the clipboard is not read first (the web; here a paste that is run as it was read), the window opens in the
+/// frame of the command, and the Enter that submitted the command does not accept it.
+#[test]
+fn the_enter_that_opened_the_window_on_the_spot_does_not_accept_it() {
+    let mut h = harness();
+    let line = h.state().session.doc().unwrap().model.handles();
+    h.state_mut().run("copyclip", json!({ "handles": [line[0].hex()] })).unwrap();
+    h.run_steps(2);
+    cadcraft_ui_egui::clipboard::run_read(h.state_mut(), "pastespec", None);
+    h.input_mut().events.push(press(Key::Enter));
+    h.step();
+    assert!(h.query_by_label("Paste Special").is_some(), "the window is shown");
+    assert!(h.state().session.running.is_none(), "the Enter did not accept it");
+    // The next Enter is the window's.
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Paste Special").is_none());
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("pastespec"));
+}
+
 /// Enter that comes with the Tab key that moves the keyboard from OK to Cancel is Cancel's.
 #[test]
 fn enter_in_the_batch_of_a_tab_key_belongs_to_where_the_keyboard_goes() {
