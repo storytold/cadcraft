@@ -709,3 +709,106 @@ fn escape_in_live_options_number_fields_restores_previous_setting_and_arrows_use
     h.run_steps(3);
     assert_eq!(h.state().options.right_click_hold_ms, ms_after_step, "Escape restores previous Longer click duration");
 }
+
+/// The open Options window on a screen of `size`, and what the tests below look at in it.
+mod window {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    use super::{CadApp, app};
+
+    pub const TABS: [&str; 10] =
+        ["Files", "Display", "Open and Save", "Drafting", "Dimensions", "Selection", "User Preferences", "Profiles", "All settings", "AI Agents"];
+
+    pub fn open(size: egui::Vec2) -> Harness<'static, CadApp> {
+        let mut a = app();
+        a.ui.dialog = Some("options".into());
+        let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(size).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+        h.run_steps(6);
+        h
+    }
+
+    pub fn turn_to(h: &mut Harness<'_, CadApp>, tab: &str) {
+        h.get_by_role_and_label(Role::Dialog, "Options").get_by_role_and_label(Role::Tab, tab).click();
+        h.run_steps(6);
+    }
+
+    pub fn rect(h: &Harness<'_, CadApp>) -> egui::Rect {
+        h.get_by_role_and_label(Role::Dialog, "Options").rect()
+    }
+
+    /// The first tab and the Close button of the action row.
+    pub fn tab_and_close(h: &Harness<'_, CadApp>) -> (egui::Rect, egui::Rect) {
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Options");
+        let middle = dialog.rect().center().y;
+        let tab = dialog.get_by_role_and_label(Role::Tab, TABS[0]).rect();
+        let close = dialog.get_all_by_role_and_label(Role::Button, "Close").find(|b| b.rect().top() > middle).expect("the Close button");
+        (tab, close.rect())
+    }
+}
+
+/// #5604: the window, its tabs and its Close button stay in place from tab to tab, also on a low
+/// screen, where the window stays on the screen.
+#[test]
+fn options_keeps_its_place_and_size_on_every_tab() {
+    for size in [egui::vec2(1280.0, 1000.0), egui::vec2(1280.0, 480.0)] {
+        let mut h = window::open(size);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let (before, (tab_before, close_before)) = (window::rect(&h), window::tab_and_close(&h));
+        assert!(screen.contains_rect(before), "{before:?} runs off {screen:?}");
+        assert!(before.contains_rect(tab_before) && before.contains_rect(close_before), "{tab_before:?} or {close_before:?} outside {before:?}");
+        let same = |a: egui::Pos2, b: egui::Pos2| (a - b).length() < 0.5;
+        for tab in window::TABS {
+            window::turn_to(&mut h, tab);
+            let (now, (first, close)) = (window::rect(&h), window::tab_and_close(&h));
+            assert!(same(now.min, before.min) && same(now.max, before.max), "{tab} at {size:?}: {before:?} -> {now:?}");
+            assert!(same(first.min, tab_before.min), "{tab} at {size:?}: the tabs move, {tab_before:?} -> {first:?}");
+            assert!(same(close.min, close_before.min), "{tab} at {size:?}: Close moves, {close_before:?} -> {close:?}");
+        }
+    }
+}
+
+/// #5604: on a low screen a long page scrolls to its end between the tabs and the action row.
+#[test]
+fn a_long_options_page_scrolls_between_the_tabs_and_close_on_a_low_screen() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut h = window::open(egui::vec2(1280.0, 480.0));
+    window::turn_to(&mut h, "Dimensions");
+    let last = "Forget defaults for new drawings";
+    h.get_by_label(last).scroll_to_me();
+    h.run_steps(10);
+    let (tab, close) = window::tab_and_close(&h);
+    let last = h.get_by_label(last).rect();
+    assert!(window::rect(&h).contains_rect(tab), "the tabs scroll away: {tab:?}");
+    assert!(last.top() >= tab.bottom() && last.bottom() <= close.top(), "{last:?} is not between {tab:?} and {close:?}");
+}
+
+/// #5604: the window can still be made taller by its edge, and keeps that height on the other tabs.
+#[test]
+fn options_keeps_the_height_the_user_gives_it() {
+    let mut h = window::open(egui::vec2(1280.0, 1000.0));
+    let before = window::rect(&h);
+    let (_, close_before) = window::tab_and_close(&h);
+    let from = before.center_bottom() - egui::vec2(0.0, 2.0);
+    let to = from + egui::vec2(0.0, 60.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let moved = egui::Event::PointerMoved;
+    for event in [moved(from), button(from, true), moved(from.lerp(to, 0.5)), moved(to), button(to, false)] {
+        h.event(event);
+        h.run_steps(2);
+    }
+    let taller = window::rect(&h);
+    assert!(taller.height() > before.height() + 30.0, "{before:?} -> {taller:?}");
+    assert!(window::tab_and_close(&h).1.top() > close_before.top() + 30.0, "the action row follows the edge");
+    window::turn_to(&mut h, "Profiles");
+    let other = window::rect(&h);
+    assert!((other.min - taller.min).length() < 0.5 && (other.max - taller.max).length() < 0.5, "{taller:?} -> {other:?}");
+}
