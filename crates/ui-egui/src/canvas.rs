@@ -83,7 +83,10 @@ impl Xf {
     /// The world box holding everything on screen (in a twisted view, the box of the rect's
     /// four corners).
     pub fn world_bounds(&self) -> Bounds2 {
-        let r = self.rect;
+        self.world_bounds_of(self.rect)
+    }
+    /// [`Self::world_bounds`] of the screen rect `r` (a part of the view) instead of the whole view.
+    pub fn world_bounds_of(&self, r: Rect) -> Bounds2 {
         Bounds2::from_points([r.left_bottom(), r.right_top(), r.left_top(), r.right_bottom()].map(|p| self.to_world(p)))
     }
     /// The GPU transform ([`crate::gpu::CanvasCallback::xform`]) that draws vertex data built at

@@ -156,7 +156,13 @@ pub(super) fn draw_list_on_background(p: &egui::Painter, xf: &Xf, list: &Display
 }
 
 fn draw_list_geometry(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb, ink: Option<Color32>, weights: Weights) {
-    let vis = xf.world_bounds();
+    // Only what reaches the part of the view this painter is clipped to: with a custom surround the
+    // list is drawn once per region, and each pass must not build shapes for the others.
+    let clip = p.clip_rect().intersect(xf.rect);
+    if clip.width() < 0.0 || clip.height() < 0.0 {
+        return;
+    }
+    let vis = xf.world_bounds_of(clip);
     let mut shapes: Vec<Shape> = Vec::with_capacity(list.prims.len());
     let px = 1.0 / xf.scale;
     let ppp = p.ctx().pixels_per_point();
@@ -187,6 +193,9 @@ fn draw_list_geometry(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb, i
                 }
             }
             Kind::Tris | Kind::Mask => {
+                if !Bounds2::from_points(pts.iter().copied()).intersects(&vis) {
+                    continue;
+                }
                 // A wipeout's mask covers what was drawn before it with the background colour,
                 // faded by the wipeout's transparency (a transparent wipeout fades, as in AutoCAD).
                 let col = if prim.kind == Kind::Mask { Color32::from_rgba_unmultiplied(bg.0, bg.1, bg.2, prim.alpha()) } else { col };
@@ -206,7 +215,7 @@ fn draw_list_geometry(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb, i
             }
             Kind::Point => {
                 if let Some(q) = pts.first()
-                    && vis.contains(*q)
+                    && vis.expand(px).contains(*q)
                 {
                     shapes.push(Shape::rect_filled(Rect::from_center_size(xf.to_screen(*q), vec2(1.5, 1.5)), 0.0, col));
                 }
