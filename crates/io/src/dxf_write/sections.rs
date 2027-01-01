@@ -1393,7 +1393,7 @@ fn write_annotation_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
     annos.sort_by_key(|(h, _)| **h);
     for (h, o) in annos {
         if let Some(e) = plan.d.entity(*h) {
-            w.t.extend(crate::dxf_anno::objects(plan.d, e, o, &|m| plan.cx.mleader_tags(plan.d, m)));
+            w.t.extend(crate::dxf_anno::objects(plan.d, e, o, plan.cx.bridge, &|m| plan.cx.mleader_tags(plan.d, m)));
         }
     }
 }
@@ -1471,7 +1471,7 @@ fn annotative_dimension_blocks(
     let (scales, default) = crate::dxf_anno::scales(d, e);
     let mut names = Vec::new();
     for s in &scales {
-        let at = crate::dxf_anno::at_scale(e, s.factor());
+        let at = crate::dxf_anno::at_scale(e, s.factor(), e.common.placement_at(&s.name));
         let EntityKind::Dimension(sdm) = &at.kind else { continue };
         let ents = dim_block_entities(d, sdm, &e.common.layer, in_paper(d, e));
         let name = fresh_dim_name(d, n, taken);
@@ -1485,9 +1485,9 @@ fn annotative_dimension_blocks(
 /// The dimensions' anonymous blocks, and the blocks of each annotative dimension by scale (from
 /// The scales annotative text, MText and dimensions support that the drawing's scale list lacks
 /// (each context names its SCALE object, so they are added to the list written).
-fn missing_anno_scales(d: &Drawing, all_spaces: &[&EntityStore]) -> Vec<cadcraft_doc::AnnoScale> {
+fn missing_anno_scales(d: &Drawing, all_spaces: &[&EntityStore], cx: &Ctx) -> Vec<cadcraft_doc::AnnoScale> {
     let mut extra: Vec<cadcraft_doc::AnnoScale> = Vec::new();
-    for e in all_spaces.iter().flat_map(|s| s.iter()).filter(|e| crate::dxf_anno::has_contexts(e)) {
+    for e in all_spaces.iter().flat_map(|s| s.iter()).filter(|e| cx.writes_contexts(d, e)) {
         for s in crate::dxf_anno::scales(d, e).0 {
             let known = |x: &cadcraft_doc::AnnoScale| x.is_valid() && x.name.eq_ignore_ascii_case(&s.name);
             if !d.scales.iter().any(known) && !extra.iter().any(known) && extra.len() < cadcraft_doc::MAX_SCALES {
@@ -1509,7 +1509,10 @@ fn plan_anno_contexts(
     cx: &mut Ctx,
 ) {
     let scale_handle = |name: &str| scales.iter().find(|(s, _)| s.name.eq_ignore_ascii_case(name)).map(|(_, h)| h.clone());
-    for e in all_spaces.iter().flat_map(|s| s.iter()).filter(|e| crate::dxf_anno::has_contexts(e)) {
+    for e in all_spaces.iter().flat_map(|s| s.iter()) {
+        if !cx.writes_contexts(d, e) {
+            continue;
+        }
         let xdict = cx.assoc.get(&e.handle).map(|a| a.xdict.clone());
         let blocks = anno_dim_blocks.get(&e.handle).map(Vec::as_slice);
         if let Some(o) = crate::dxf_anno::plan_one(d, e, scale_handle, xdict, blocks, || w.h()) {
@@ -1537,7 +1540,7 @@ fn dimension_block_definitions(
     for st in all_spaces {
         for e in st.iter() {
             if contexts
-                && crate::dxf_anno::has_contexts(e)
+                && cx.writes_contexts(d, e)
                 && let Some(names) = annotative_dimension_blocks(d, e, &mut n, taken, w, (cx, &mut dim_defs))
             {
                 anno_dim_blocks.insert(e.handle, names);
@@ -1909,10 +1912,10 @@ pub(super) fn tags_kept_for(
     cx.block_renames = block_renames;
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();
-    // Annotation scale contexts (from AutoCAD 2008, the 2007 format). Not through the DWG bridge
-    // yet, which doesn't convert them (storytold/craft-libs#2005): a DWG keeps CADCraft's own
-    // record of the scales instead, as an older format does.
-    let contexts = target >= Version::R2007 && !bridge;
+    // Annotation scale contexts (from AutoCAD 2008, the 2007 format). An older format keeps
+    // CADCraft's own record of the scales instead.
+    let contexts = target >= Version::R2007;
+    cx.list_anno_ratios(d, &all_spaces);
     // Generated dimension names also stay clear of renamed user-block output
     // names (a renamed `*D11` must not be reallocated to a dimension). The
     // arrow allocator keeps the layout-only set: its variant walk must still
@@ -2009,7 +2012,7 @@ pub(super) fn tags_kept_for(
     for (n, chunks) in dxf_ext::plot_style_records(&d.plot_style_tables).into_iter().enumerate() {
         xrecords.push((dxf_ext::plot_styles_key(n + 1), w.h(), chunks));
     }
-    if let Some(chunks) = dxf_ext::anno_chunks(d, contexts) {
+    if let Some(chunks) = dxf_ext::anno_chunks(d, |e| cx.writes_contexts(d, e)) {
         xrecords.push((dxf_ext::ANNOTATION_KEY.into(), w.h(), chunks));
     }
     // The annotation scale list: the ACAD_SCALELIST dictionary of SCALE objects.
@@ -2038,7 +2041,7 @@ pub(super) fn tags_kept_for(
     let wipeout_handle = wipeout_frame.map(|_| w.h());
     // Scales annotative objects support that the list lacks are added to it (each context names
     // its SCALE object).
-    let extra_scales = if contexts { missing_anno_scales(d, &all_spaces) } else { Vec::new() };
+    let extra_scales = if contexts { missing_anno_scales(d, &all_spaces, &cx) } else { Vec::new() };
     let scales: Vec<(&cadcraft_doc::AnnoScale, String)> =
         d.scales.iter().filter(|s| s.is_valid()).chain(extra_scales.iter()).map(|s| (s, w.h())).collect();
     if contexts {
@@ -2069,6 +2072,7 @@ pub(super) fn tags_kept_for(
 
     write_classes(&mut w, d, &cx, &every, wipeout_frame.is_some());
 
+    let bare = crate::dxf_raw::blocks_missing_contexts(d, bridge, scales.iter().map(|(s, _)| s.name.as_str()));
     let max_dashes = bridge.then_some(super::DWG_MAX_LINETYPE_ELEMENTS);
     let (ltype_handles, linetypes_cut) = write_tables(&mut w, TableWritePlan { d, version, cx: &mut cx, ext: d.extents(&Space::Model), max_dashes });
 
@@ -2090,9 +2094,9 @@ pub(super) fn tags_kept_for(
         w.s(340, layout.unwrap_or("0"));
         // User blocks: insertion units (70), explodability (280), uniform scaling (281) and
         // whether references are annotative (`AcadAnnotative` xdata: without it AutoCAD scales
-        // the references by their units instead of the annotation scale). Not in a DWG yet: the
-        // bridge drops the references' contexts, and the flag alone would have AutoCAD scale them
-        // by the annotation scale once more (storytold/craft-libs#2005).
+        // the references by their units instead of the annotation scale). Not in a DWG that holds
+        // no contexts for the references (one older than the contexts, or `bare`): the flag alone
+        // would have AutoCAD scale them by the annotation scale once more.
         if let Some(b) = blk {
             w.i(70, i64::from(b.units));
             w.i(280, i64::from(b.explodable));
@@ -2108,7 +2112,7 @@ pub(super) fn tags_kept_for(
                 w.i(1070, i64::from(b.units));
                 w.s(1002, "}");
             }
-            if b.annotative && !bridge {
+            if b.annotative && (!bridge || (contexts && !bare.contains(&b.name.to_ascii_uppercase()))) {
                 annotative_xdata(w);
             }
             if let Some(a) = &b.array {
@@ -2269,6 +2273,7 @@ pub(super) fn tags_kept_for(
             old_visual_styles,
             bridge,
             columns_from_xdata: bridge && target >= Version::R2018,
+            contexts: contexts || !bridge,
             renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
         },
     );

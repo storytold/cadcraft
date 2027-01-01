@@ -108,8 +108,7 @@ fn a_current_table_style_keeps_the_other_variables_on_the_way_to_a_dwg() {
     };
 
     // Saved as DXF, reopened and saved as DWG, the drawing gets what a direct DWG save gets. A
-    // direct save doesn't put CANNOSCALE, CMLEADERSTYLE or HIDETEXT of a new drawing in the
-    // variable dictionary; CADCraft has its own record for the multileader style.
+    // direct save doesn't put CMLEADERSTYLE or HIDETEXT of a new drawing in the variable dictionary; CADCraft has its own record for the multileader style.
     let direct = dwg(&d);
     let by_dxf = dwg(&through_dxf(&d));
     assert_eq!(variables(&read_dwg(&by_dxf)), variables(&read_dwg(&direct)));
@@ -125,7 +124,7 @@ fn a_current_table_style_keeps_the_other_variables_on_the_way_to_a_dwg() {
     let reopened = cadcraft_io::read(&by_dxf, "t.dwg").expect("open");
     assert_eq!(reopened.header.str("CTABLESTYLE", ""), "Doors");
     assert_eq!(reopened.header.str("CMLEADERSTYLE", ""), "Callout");
-    assert_eq!(reopened.header.str("CANNOSCALE", ""), "1:1");
+    assert_eq!(reopened.header.str("CANNOSCALE", ""), "1:2");
 
     // A DWG with every variable changed, opened, saved as DXF, reopened and saved as DWG again.
     let mut source = read_dwg(&direct);

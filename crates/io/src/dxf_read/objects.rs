@@ -464,7 +464,7 @@ impl<'a> Objects<'a> {
         }
     }
 
-    pub(super) fn apply(self, d: &mut Drawing, rx: &Rx) {
+    pub(super) fn apply(self, d: &mut Drawing, rx: &Rx) -> crate::dxf_anno::SharedPlaces {
         self.apply_page_setups(d);
         if let Some(v) = self.wipeout_frame {
             d.header.set_i64("WIPEOUTFRAME", v);
@@ -488,7 +488,9 @@ impl<'a> Objects<'a> {
         } else if d.header.i64("MEASUREMENT", 0) == 1 {
             d.scales = cadcraft_doc::metric_scales();
         }
-        if let Some(p) = self.xrecord_text(crate::dxf_ext::ANNOTATION_KEY).and_then(|t| crate::dxf_ext::parse_anno(&t)) {
+        let mut shared = Default::default();
+        if let Some(mut p) = self.xrecord_text(crate::dxf_ext::ANNOTATION_KEY).and_then(|t| crate::dxf_ext::parse_anno(&t)) {
+            shared = std::mem::take(&mut p.shared);
             crate::dxf_ext::apply_anno(d, p);
         }
         // Saved layer states: AutoCAD's, then those of CADCraft's own record (a file of an
@@ -521,6 +523,7 @@ impl<'a> Objects<'a> {
         for tags in &self.dimassocs {
             dimassoc(d, tags);
         }
+        shared
     }
 }
 

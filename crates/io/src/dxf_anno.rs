@@ -47,6 +47,35 @@ pub(crate) fn has_contexts(e: &Entity) -> bool {
     cadcraft_doc::is_annotative(e) && matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_))
 }
 
+/// Whether the DWG writer keeps the contexts of `e`. It (acadrust 0.6.9) writes a multileader's
+/// context without the flags that follow a leader count of 0, so nothing reads it back:
+/// CADCraft's own record keeps the scales of a multileader without leaders there. So it does
+/// those of an object with a scale whose name has another ratio in the list written (`listed`,
+/// [`listed_ratios`]) or doesn't fit in a SCALE: a context names its scale only, and the object
+/// would come back at that ratio or under the name cut short.
+pub(crate) fn dwg_keeps_contexts(listed: &HashMap<String, f64>, d: &Drawing, e: &Entity) -> bool {
+    let same_ratio = |s: &AnnoScale| {
+        crate::dxf_ext::xdata_str(&s.name) == s.name && listed.get(&s.name.to_ascii_uppercase()).is_some_and(|f| (f / s.factor() - 1.0).abs() < 1e-9)
+    };
+    !matches!(&e.kind, EntityKind::MLeader(m) if m.leaders.is_empty()) && scales(d, e).0.iter().all(same_ratio)
+}
+
+/// The ratio of each scale (by upper-case name) in the scale list of a file with contexts: the
+/// drawing's list, then the scales of `objects` it lacks, each as the first object with it has it.
+pub(crate) fn listed_ratios<'a>(d: &Drawing, objects: impl Iterator<Item = &'a Entity>) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    for s in d.scales.iter().filter(|s| s.is_valid()) {
+        out.entry(s.name.to_ascii_uppercase()).or_insert(s.factor());
+    }
+    let most = out.len() + cadcraft_doc::MAX_SCALES;
+    for s in objects.filter(|e| has_contexts(e)).flat_map(|e| &e.common.anno_scales) {
+        if s.is_valid() && !s.name.trim().is_empty() && out.len() < most {
+            out.entry(s.name.to_ascii_uppercase()).or_insert(s.factor());
+        }
+    }
+    out
+}
+
 /// The scales `e` is written at (valid, each name once) and which of them is the default: the
 /// current annotation scale when `e` supports it, else its first.
 pub(crate) fn scales(d: &Drawing, e: &Entity) -> (Vec<AnnoScale>, usize) {
@@ -68,39 +97,74 @@ fn by_alignment(t: &Text) -> bool {
 
 /// `e` at annotation scale `f`, as its groups are written there: sizes scaled (see
 /// [`cadcraft_doc::anno_scaled`]) and justified text's start point moved with its size about its
-/// alignment point. A dimension's definition gets that scale (DIMSCALE). The object's offset at
-/// that scale moves it there.
-pub(crate) fn at_scale(e: &Entity, f: f64) -> Entity {
+/// alignment point. A dimension's definition gets that scale (DIMSCALE). `by` moves it there: its
+/// offset at that scale, by the scale's name, as two scales can have one ratio.
+pub(crate) fn at_scale(e: &Entity, f: f64, by: Option<cadcraft_geom::Vec2>) -> Entity {
     let mut out = shared_at_scale(e, f);
-    cadcraft_doc::shift_position(&mut out.kind, e.common.moved_at_factor(f));
+    if let Some(by) = by {
+        cadcraft_doc::shift_position(&mut out.kind, by);
+        if let EntityKind::Dimension(dm) = &mut out.kind {
+            dm.user_text_pos = true;
+        }
+    }
     out
+}
+
+/// Whether `t` has the size that fits it between its two points, the same at every scale.
+fn sized_by_points(t: &Text) -> bool {
+    t.halign == HAlign::Aligned && t.align_pt.is_some()
 }
 
 /// [`at_scale`] at the object's shared position (without its offset there).
 fn shared_at_scale(e: &Entity, f: f64) -> Entity {
     let mut out = cadcraft_doc::anno_scaled(e, f);
-    if let (EntityKind::Text(t), EntityKind::Text(paper)) = (&mut out.kind, &e.kind)
-        && by_alignment(paper)
-        && let Some(a) = paper.align_pt
-    {
-        t.insert = a + (paper.insert - a) * f;
+    if let (EntityKind::Text(t), EntityKind::Text(paper)) = (&mut out.kind, &e.kind) {
+        if by_alignment(paper)
+            && let Some(a) = paper.align_pt
+        {
+            t.insert = a + (paper.insert - a) * f;
+        }
+        if sized_by_points(paper) {
+            t.height = paper.height;
+        }
     }
     out
 }
 
-/// The point that places `e` (as written at some scale): a text's start or alignment point, an
-/// MText's insertion point, a dimension's text position, a multileader's landing.
-fn anchor(d: &Drawing, e: &Entity) -> Option<cadcraft_geom::Vec2> {
+/// The point that places `e` (as written at some scale), which an offset there moves: a text's
+/// start or alignment point, an MText's insertion point, a dimension's text position, a
+/// multileader's landing.
+fn anchor(e: &Entity) -> Option<cadcraft_geom::Vec2> {
     let p = match &e.kind {
         EntityKind::Text(t) if by_alignment(t) => t.align_pt?.xy(),
         EntityKind::Text(t) => t.insert.xy(),
         EntityKind::MText(t) => t.insert.xy(),
-        EntityKind::Dimension(dm) if dm.user_text_pos => dm.text_mid.xy(),
-        EntityKind::Dimension(dm) => cadcraft_render::dimension_in(d, dm).text_pos,
+        EntityKind::Dimension(dm) => dm.text_mid.xy(),
         EntityKind::MLeader(m) => m.landing.xy(),
         _ => return None,
     };
     p.is_finite().then_some(p)
+}
+
+pub(crate) type SharedPlaces = std::collections::BTreeMap<String, SharedPlace>;
+
+/// A local move at the default scale, with the position it was saved at so a
+/// later native edit of that context takes precedence over this record.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct SharedPlace {
+    scale: String,
+    shown: cadcraft_geom::Vec2,
+    by: cadcraft_geom::Vec2,
+    automatic: bool,
+}
+
+pub(crate) fn shared_place(d: &Drawing, e: &Entity) -> Option<SharedPlace> {
+    let (list, i) = scales(d, e);
+    let s = list.get(i)?;
+    let by = e.common.placement_at(&s.name)?;
+    let shown = anchor(e)? + by;
+    let automatic = matches!(&e.kind, EntityKind::Dimension(dm) if !dm.user_text_pos);
+    shown.is_finite().then(|| SharedPlace { scale: s.name.clone(), shown, by, automatic })
 }
 
 /// The same point as a context of `e` holds it (`g`: the context's groups after its SCALE
@@ -119,8 +183,10 @@ fn context_anchor(e: &Entity, g: &[Tag]) -> Option<cadcraft_geom::Vec2> {
         // Only a text the user placed (294 = 0) holds its own position.
         EntityKind::Dimension(_) => g.iter().find(|t| t.code == 294).is_some_and(|t| t.i64() == 0).then(|| xy(10)).flatten(),
         EntityKind::MLeader(_) => {
+            // A DWG's text has the body in its braces, which AutoCAD's DXF leaves out.
+            let open = g.iter().position(|t| t.code == 300 && t.str().trim_start().starts_with("CONTEXT_DATA"));
             let mut tags = vec![Tag::s(100, "AcDbMLeader"), Tag::s(300, "CONTEXT_DATA{")];
-            tags.extend(g.iter().cloned());
+            tags.extend(g.iter().skip(open.map_or(0, |i| i + 1)).cloned());
             tags.push(Tag::s(301, "}"));
             let p = crate::dxf_mleader::read(&tags).landing.xy();
             p.is_finite().then_some(p)
@@ -129,11 +195,34 @@ fn context_anchor(e: &Entity, g: &[Tag]) -> Option<cadcraft_geom::Vec2> {
     }
 }
 
+/// Whether a dimension's context (`g`: its groups after its SCALE handle) places the text by
+/// itself (294 = 1), not where the user put it.
+fn places_text(g: &[Tag]) -> bool {
+    g.iter().find(|t| t.code == 294).is_some_and(|t| t.i64() != 0)
+}
+
+/// Give a dimension written at annotation scale `f` the text place its scales share: the one the
+/// text takes by itself when it does so at some of them (`automatic`), else where the user put it.
+fn share_text_place(d: &Drawing, e: &mut Entity, f: f64, automatic: bool) {
+    let EntityKind::Dimension(dm) = &mut e.kind else { return };
+    dm.user_text_pos = !automatic;
+    let EntityKind::Dimension(shown) = shared_at_scale(e, f).kind else { return };
+    let at = cadcraft_render::dimension_in(d, &shown).text_pos;
+    if automatic
+        && at.is_finite()
+        && let EntityKind::Dimension(dm) = &mut e.kind
+    {
+        dm.text_mid = at.to3(dm.text_mid.z);
+    }
+}
+
 /// One context: its handle, the SCALE object's handle and the scale.
 pub(crate) struct Context {
     handle: String,
     scale: String,
     factor: f64,
+    /// The object's offset at the scale.
+    by: Option<cadcraft_geom::Vec2>,
     default: bool,
     /// A dimension's `*D` block at this scale.
     block: Option<String>,
@@ -202,7 +291,7 @@ pub(crate) fn plan_one(
     for (i, s) in scales.iter().enumerate() {
         let Some(scale) = scale_handle(&s.name) else { continue };
         let block = blocks.and_then(|b| b.get(i)).cloned();
-        contexts.push(Context { handle: String::new(), scale, factor: s.factor(), default: i == default, block });
+        contexts.push(Context { handle: String::new(), scale, factor: s.factor(), by: e.common.placement_at(&s.name), default: i == default, block });
     }
     if contexts.is_empty() {
         return None;
@@ -224,6 +313,12 @@ pub(crate) fn plan_one(
 /// The factor `e` is written at (its default context's).
 pub(crate) fn default_factor(o: &Obj) -> f64 {
     o.contexts.iter().find(|c| c.default).map_or(1.0, |c| c.factor)
+}
+
+/// `e` as its own groups are written: at the scale of its default context.
+pub(crate) fn at_default(e: &Entity, o: &Obj) -> Entity {
+    let by = o.contexts.iter().find(|c| c.default).and_then(|c| c.by);
+    at_scale(e, default_factor(o), by)
 }
 
 /// `AcadAnnotative` xdata marking an annotative object.
@@ -263,8 +358,10 @@ fn dictionary(out: &mut Vec<Tag>, h: &str, owner: &str, cloning: bool, entries: 
 
 /// The objects of annotative object `e` planned as `o`: its extension dictionary (unless the
 /// DIMASSOC's holds the manager), the context manager, the dictionary of contexts and the
-/// contexts. `mleader` gives a multileader's groups as the entity writer writes them.
-pub(crate) fn objects(d: &Drawing, e: &Entity, o: &Obj, mleader: &dyn Fn(&MLeader) -> Vec<Tag>) -> Vec<Tag> {
+/// contexts. `mleader` gives a multileader's groups as the entity writer writes them. For the DWG
+/// `bridge` a multileader's context keeps its `CONTEXT_DATA{` braces, by which the DWG writer
+/// finds it.
+pub(crate) fn objects(d: &Drawing, e: &Entity, o: &Obj, bridge: bool, mleader: &dyn Fn(&MLeader) -> Vec<Tag>) -> Vec<Tag> {
     let mut out = Vec::new();
     let eh = e.handle.hex();
     if o.own_xdict {
@@ -284,15 +381,15 @@ pub(crate) fn objects(d: &Drawing, e: &Entity, o: &Obj, mleader: &dyn Fn(&MLeade
         out.push(Tag::i(290, i64::from(c.default)));
         out.push(Tag::s(100, "AcDbAnnotScaleObjectContextData"));
         out.push(Tag::s(340, c.scale.clone()));
-        context_groups(&mut out, d, &at_scale(e, c.factor), c, mleader);
+        context_groups(&mut out, d, &at_scale(e, c.factor, c.by), c, bridge, mleader);
     }
     out
 }
 
 /// What a context holds of `e` (already at the context's scale).
-fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, mleader: &dyn Fn(&MLeader) -> Vec<Tag>) {
+fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, bridge: bool, mleader: &dyn Fn(&MLeader) -> Vec<Tag>) {
     match &e.kind {
-        // The multileader's `CONTEXT_DATA{` body, without its braces.
+        // The multileader's `CONTEXT_DATA{` body, without its braces unless for the bridge.
         EntityKind::MLeader(m) => {
             let mut tags = mleader(m);
             mleader_at(&mut tags, c.factor);
@@ -301,7 +398,8 @@ fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, mlea
             if let (Some(a), Some(b)) = (open, close)
                 && a < b
             {
-                out.extend(tags.get(a + 1..b).unwrap_or(&[]).iter().cloned());
+                let body = if bridge { a..b + 1 } else { a + 1..b };
+                out.extend(tags.get(body).unwrap_or(&[]).iter().cloned());
             }
         }
         EntityKind::Text(t) => {
@@ -442,7 +540,7 @@ fn all_entries(tags: &[Tag]) -> Vec<Handle> {
 /// layouts: each becomes annotative with the scales of its contexts (in their order), and
 /// its sizes are taken back to paper size from the default scale. Contexts of other objects, and
 /// contexts whose scale is unknown, are passed over.
-pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
+pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing, shared: &SharedPlaces) {
     let Some(objects) = secs.iter().find(|s| s.name == "OBJECTS") else { return };
     let mut objs: HashMap<Handle, (String, &[Tag])> = HashMap::new();
     each_record(objects.tags, |kind, tags| {
@@ -484,6 +582,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
         let Some((_, dict)) = dict else { continue };
         let mut list: Vec<(AnnoScale, bool)> = Vec::new();
         let mut placed: Vec<(String, f64, cadcraft_geom::Vec2)> = Vec::new();
+        let mut automatic = false;
         for c in all_entries(dict) {
             let Some((_, t)) = objs.get(&c).filter(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) else { continue };
             let g = own(t);
@@ -494,6 +593,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             {
                 list.push((s.clone(), default));
                 let after = g.iter().position(|t| t.code == 340).map_or(&[][..], |i| g.get(i + 1..).unwrap_or(&[]));
+                automatic |= places_text(after);
                 if let Some(at) = context_anchor(e, after) {
                     placed.push((s.name.clone(), s.factor(), at));
                 }
@@ -503,26 +603,54 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
             continue;
         }
         // The object's groups were written at the default context's scale.
-        let f = list.iter().find(|(_, default)| *default).or(list.first()).map_or(1.0, |(s, _)| s.factor());
+        let Some((default, _)) = list.iter().find(|(_, default)| *default).or(list.first()) else { continue };
+        let f = default.factor();
+        let saved = shared.get(&h.hex()).filter(|p| {
+            p.scale.eq_ignore_ascii_case(&default.name)
+                && p.by.is_finite()
+                && (p.shown - p.by).is_finite()
+                && placed.iter().any(|(name, _, at)| name.eq_ignore_ascii_case(&p.scale) && at.dist(p.shown) < 1e-6)
+                && anchor(e).is_some_and(|at| at.dist(p.shown) < 1e-6)
+        });
         let list: Vec<AnnoScale> = list.into_iter().map(|(s, _)| s).collect();
         let _ = d.modify_entity(h, |e| {
             e.common.anno_scales = list;
+            e.common.anno_moves.clear();
             to_paper(e, f);
+            if let Some(p) = saved {
+                cadcraft_doc::shift_position(&mut e.kind, -p.by);
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.user_text_pos = !p.automatic;
+                }
+            }
         });
+        let Some(mut e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+        if !placed.is_empty() && matches!(e.kind, EntityKind::Dimension(_)) {
+            if saved.is_none() || (automatic && !saved.is_some_and(|p| p.automatic)) {
+                share_text_place(d, &mut e, f, automatic);
+            }
+            let _ = d.modify_entity(h, |x| x.kind = e.kind.clone());
+        }
         // A context placing the object elsewhere than its scale would: its offset there.
-        let Some(e) = d.entity(h).map(|e| (**e).clone()) else { continue };
+        let manual = matches!(&e.kind, EntityKind::Dimension(dm) if !dm.user_text_pos);
         let moves: Vec<(String, cadcraft_geom::Vec2)> = placed
             .iter()
             .filter_map(|(name, f, at)| {
-                let by = *at - anchor(d, &shared_at_scale(&e, *f))?;
-                let tol = 1e-6 * (1.0 + at.len());
-                (by.is_finite() && by.len() > tol).then(|| (name.clone(), by))
+                let by = *at - anchor(&shared_at_scale(&e, *f))?;
+                // Rounding only: of the coordinates far from the origin (survey coordinates), grown
+                // by the scale where the place is worked out from the paper size.
+                let tol = 1e-6 + 16.0 * f64::EPSILON * at.len() * f.max(1.0);
+                (by.is_finite() && (manual || by.len() > tol)).then(|| (name.clone(), by))
             })
             .collect();
         if !moves.is_empty() {
             let _ = d.modify_entity(h, |e| {
                 for (name, by) in &moves {
-                    e.common.move_at(name, *by);
+                    if manual && e.common.anno_moves.len() < cadcraft_doc::MAX_SCALES {
+                        e.common.anno_moves.push(cadcraft_doc::AnnoMove { scale: name.clone(), by: *by });
+                    } else {
+                        e.common.move_at(name, *by);
+                    }
                 }
             });
         }
@@ -579,7 +707,9 @@ fn to_paper(e: &mut Entity, f: f64) {
             {
                 t.insert = a + (t.insert - a) * inv;
             }
-            t.height *= inv;
+            if !sized_by_points(t) {
+                t.height *= inv;
+            }
         }
         EntityKind::MText(t) => {
             t.height *= inv;

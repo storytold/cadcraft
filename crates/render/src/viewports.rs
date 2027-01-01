@@ -321,7 +321,7 @@ fn reference_room(cull: &Cull, me: &Entity, view: f64) -> Bounds2 {
 /// viewport).
 fn shown_at(d: &Drawing, e: &Entity, view: f64) -> EntityKind {
     match cadcraft_doc::anno_draw(e, view, d.anno_all_visible()) {
-        cadcraft_doc::AnnoDraw::Scaled { factor, by } => d.anno_placed(e, factor, by).kind,
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => d.anno_placed_in(e, Some(view), factor, by).kind,
         _ => e.kind.clone(),
     }
 }

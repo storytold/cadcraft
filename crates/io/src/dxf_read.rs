@@ -459,7 +459,7 @@ fn read_budgeted(
     // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
     // tag another writer put in HEADER must not decide what the drawing does.
     let image_frame = frame::image_frame(bytes, &tags);
-    objs.apply(&mut d, &rx);
+    let shared = objs.apply(&mut d, &rx);
     crate::dxf_ext::drop_rounded_dim_colors(&mut d, &rx.set_dim_colors);
     d.header.vars.remove("IMAGEFRAME");
     if let Some(mode) = image_frame {
@@ -472,7 +472,7 @@ fn read_budgeted(
     mtext_dxf::narrow_linked_columns(&secs, &mut d);
     // Annotation scale contexts, after CADCraft's own record (they are newer when AutoCAD edited
     // the file since).
-    crate::dxf_anno::resolve(&secs, &mut d);
+    crate::dxf_anno::resolve(&secs, &mut d, &shared);
     // Keep handles unique against the header's seed.
     let seed = d.header.str("HANDSEED", "");
     if let Some(h) = own_seed.or_else(|| Handle::parse_hex(&seed)) {

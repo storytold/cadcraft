@@ -681,7 +681,7 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
         return with(stretch_grip(&e.kind, index, to)?);
     };
-    let shown = d.anno_placed(e, factor, by).kind;
+    let shown = d.anno_placed_in(e, view, factor, by).kind;
     let from = *shown.grips().get(index)?;
     let delta = to - from;
     if !delta.is_finite() {

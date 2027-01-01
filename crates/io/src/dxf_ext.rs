@@ -1379,6 +1379,8 @@ pub(crate) struct AnnoPayload {
     blocks: Vec<String>,
     #[serde(default)]
     objects: Vec<AnnoObject>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shared: crate::dxf_anno::SharedPlaces,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1386,8 +1388,7 @@ struct AnnoObject {
     handle: String,
     scales: Vec<cadcraft_doc::AnnoScale>,
     /// Where the object sits at a scale when it was moved there alone (see `Common::anno_moves`):
-    /// a format without annotation scale contexts (or a DWG, whose bridge doesn't convert them
-    /// yet) keeps them here.
+    /// a format without annotation scale contexts keeps them here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     moves: Vec<cadcraft_doc::AnnoMove>,
 }
@@ -1396,9 +1397,9 @@ struct AnnoObject {
 const MAX_ANNO_OBJECTS: usize = 1_000_000;
 
 /// JSON chunks for the annotative scaling XRECORD, or `None` when nothing differs from a new
-/// drawing (1:1, ANNOALLVISIBLE 1, no annotative objects or blocks). With `contexts` the objects
-/// written with AutoCAD's annotation scale contexts (`dxf_anno`) are left to them.
-pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing, contexts: bool) -> Option<Vec<String>> {
+/// drawing (1:1, ANNOALLVISIBLE 1, no annotative objects or blocks). The objects written with
+/// AutoCAD's annotation scale contexts (`contexts`, see `dxf_anno`) are left to them.
+pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing, contexts: impl Fn(&cadcraft_doc::Entity) -> bool) -> Option<Vec<String>> {
     let cannoscale = d.header.str("CANNOSCALE", "1:1");
     let annoallvisible = d.header.i64("ANNOALLVISIBLE", 1);
     let blocks: Vec<String> = d.blocks.values().filter(|b| b.annotative).map(|b| b.name.clone()).collect();
@@ -1406,13 +1407,22 @@ pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing, contexts: bool) -> Option<V
         .model
         .iter()
         .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
-        .filter(|e| cadcraft_doc::is_annotative(e) && !(contexts && crate::dxf_anno::has_contexts(e)))
+        .filter(|e| cadcraft_doc::is_annotative(e) && !contexts(e))
         .map(|e| AnnoObject { handle: e.handle.hex(), scales: e.common.anno_scales.clone(), moves: e.common.anno_moves.clone() })
         .collect();
-    if cannoscale == "1:1" && annoallvisible == 1 && blocks.is_empty() && objects.is_empty() {
+    // Native contexts describe existing scales only. A moved default would otherwise
+    // become the starting position for a scale added after reopening.
+    let shared: crate::dxf_anno::SharedPlaces = d
+        .model
+        .iter()
+        .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
+        .filter(|e| !e.common.anno_moves.is_empty() && contexts(e))
+        .filter_map(|e| Some((e.handle.hex(), crate::dxf_anno::shared_place(d, e)?)))
+        .collect();
+    if cannoscale == "1:1" && annoallvisible == 1 && blocks.is_empty() && objects.is_empty() && shared.is_empty() {
         return None;
     }
-    let p = AnnoPayload { version: 1, cannoscale: Some(cannoscale), annoallvisible: Some(annoallvisible), blocks, objects };
+    let p = AnnoPayload { version: 1, cannoscale: Some(cannoscale), annoallvisible: Some(annoallvisible), blocks, objects, shared };
     Some(json_chunks(&serde_json::to_string(&p).ok()?))
 }
 
@@ -1422,7 +1432,7 @@ pub(crate) fn parse_anno(text: &str) -> Option<AnnoPayload> {
         return None;
     }
     let p: AnnoPayload = serde_json::from_str(text).ok()?;
-    (p.version == 1 && p.objects.len() <= MAX_ANNO_OBJECTS && p.blocks.len() <= MAX_ANNO_OBJECTS).then_some(p)
+    (p.version == 1 && p.objects.len() <= MAX_ANNO_OBJECTS && p.shared.len() <= MAX_ANNO_OBJECTS && p.blocks.len() <= MAX_ANNO_OBJECTS).then_some(p)
 }
 
 /// Apply a parsed annotative scaling record: variables, annotative blocks and each object's

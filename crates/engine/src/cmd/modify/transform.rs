@@ -223,7 +223,7 @@ pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, size: Opti
 
 /// `e`'s kind as a preview of a reflection draws it: a TEXT as it shows at the view's annotation
 /// scale and place (`view`, [`Drawing::anno_draw_in`] for the scale and offset, then
-/// [`Drawing::anno_placed`], which resolves a height the text is stored without before scaling it,
+/// [`Drawing::anno_placed_in`], which resolves a height the text is stored without before scaling it,
 /// as the renderer does), which a preview in the current properties would lose; any other object
 /// as stored. Pass it to [`mirror_kind`] or [`transform_reading_forward`] with the [`mirror_size`]
 /// of `e` itself, which is what the command measures: the reflection moves a position offset with
@@ -231,7 +231,7 @@ pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, size: Opti
 pub(crate) fn previewed_kind(d: &Drawing, e: &Entity, view: Option<f64>) -> EntityKind {
     match e.kind {
         EntityKind::Text(_) => match d.anno_draw_in(e, view) {
-            AnnoDraw::Scaled { factor, by } => d.anno_placed(e, factor, by).kind,
+            AnnoDraw::Scaled { factor, by } => d.anno_placed_in(e, view, factor, by).kind,
             _ => e.kind.clone(),
         },
         _ => e.kind.clone(),

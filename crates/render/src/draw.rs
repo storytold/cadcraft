@@ -92,11 +92,17 @@ pub(crate) fn would_draw(ctx: &Ctx, e: &Entity, b: &Builder) -> bool {
 fn anno_mode(ctx: &Ctx, e: &Entity) -> AnnoDraw {
     if ctx.depth != 0 || !cadcraft_doc::is_annotative(e) {
         AnnoDraw::Plain
-    } else if ctx.top == VIEWPORT_CONTENT {
-        cadcraft_doc::anno_draw(e, 1.0 / ctx.xf.scale_factor().max(1e-12), ctx.d.anno_all_visible())
+    } else if let Some(view) = viewport_scale(ctx) {
+        cadcraft_doc::anno_draw(e, view, ctx.d.anno_all_visible())
     } else {
         ctx.d.anno_draw(e)
     }
+}
+
+/// The annotation scale of the viewport that `ctx` draws model space through; `None` for the
+/// drawing's own view.
+fn viewport_scale(ctx: &Ctx) -> Option<f64> {
+    (ctx.top == VIEWPORT_CONTENT).then(|| 1.0 / ctx.xf.scale_factor().max(1e-12))
 }
 
 /// Whether `e`, `visible` as resolved, is drawn: `None` not at all, `Some(true)` in full,
@@ -137,7 +143,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     match anno_mode(ctx, e) {
         AnnoDraw::Hidden => return,
         AnnoDraw::Scaled { factor, by } => {
-            let mut scaled = ctx.d.anno_placed(e, factor, by);
+            let mut scaled = ctx.d.anno_placed_in(e, viewport_scale(ctx), factor, by);
             scaled.common.anno_scales.clear();
             return entity_parts(b, ctx, &scaled);
         }

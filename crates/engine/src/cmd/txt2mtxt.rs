@@ -223,7 +223,7 @@ fn placed(d: &Drawing, view: Option<f64>, item: Item) -> Placed {
     let source = d.entity(item.0);
     let upright = source.is_some_and(|e| e.common.matches_layout_orientation());
     let scaled = source.and_then(|e| match d.anno_draw_in(e, view) {
-        cadcraft_doc::AnnoDraw::Scaled { factor, by } => Some(d.anno_placed(e, factor, by)),
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => Some(d.anno_placed_in(e, view, factor, by)),
         _ => None,
     });
     let drawn = |rotation: f64| if upright { 0.0 } else { rotation };
