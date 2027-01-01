@@ -511,7 +511,7 @@ impl EntityKind {
                 // Like text with MIRRTEXT = 0: a mirrored frame keeps reading left to right.
                 t.dir = Vec2::from_angle(readable_rotation(t.rotation(), rot, mirror)).to3(0.0);
             }
-            EntityKind::Unknown(u) if u.is_ole_frame() => crate::ole_frame_transform(&mut u.tags, m),
+            EntityKind::Unknown(u) if u.is_ole_frame() => u.transform_ole_frame(m),
             EntityKind::Unknown(_) => {}
         }
     }
