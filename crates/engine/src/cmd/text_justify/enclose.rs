@@ -390,17 +390,13 @@ impl Interactive for EncloseM {
         match self.ask {
             Ask::Select => self.sel.prompt(),
             Ask::Offset => Prompt::new("Enter gap as a factor of the text height", Accept::NUMBER).default(o.offset.to_string()),
-            Ask::Shape => Prompt::new("Choose the shape of the frames", KW).kw(&["Circles", "Slots", "Rectangles"]).default(match o.shape {
+            Ask::Shape => Prompt::new("Enter frame shape", KW).kw(&["Circles", "Slots", "Rectangles"]).default(match o.shape {
                 FrameShape::Circle => "Circles",
                 FrameShape::Slot => "Slots",
                 FrameShape::Rectangle => "Rectangles",
             }),
-            Ask::Size => Prompt::new("Draw the frames in a constant or variable size", KW).kw(&["Constant", "Variable"]).default(if o.constant {
-                "Constant"
-            } else {
-                "Variable"
-            }),
-            Ask::Same => Prompt::new("Choose what stays constant", KW).kw(&["Width", "Height", "Both"]).default(match o.same {
+            Ask::Size => Prompt::new("Enter frame size", KW).kw(&["Constant", "Variable"]).default(if o.constant { "Constant" } else { "Variable" }),
+            Ask::Same => Prompt::new("Enter value to keep constant", KW).kw(&["Width", "Height", "Both"]).default(match o.same {
                 SameSize::Width => "Width",
                 SameSize::Height => "Height",
                 SameSize::Both => "Both",
