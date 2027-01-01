@@ -357,14 +357,26 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().unwrap_or(json!({}));
             let params = if params.is_null() { json!({}) } else { params };
-            wrap(app.run(id, params))
+            let saves = app.saves_asked();
+            let r = app.run(id, params);
+            // The app's own Save As is a user's save, and has to be over too.
+            match app.finish_user_save(saves) {
+                Some(e) => err(e),
+                None => wrap(r),
+            }
         }
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
+            let saves = app.saves_asked();
             crate::menus::activate(app, id);
+            let error = app.finish_user_save(saves);
             // A restore the item ran applies now, so a prompt still pending (MENUBAR's default) reads the bars as they are.
             app.sync_bars();
-            ok(cmdline_state(app))
+            let mut st = cmdline_state(app);
+            if let (Some(o), Some(e)) = (st.as_object_mut(), error) {
+                o.insert("error".into(), json!(e));
+            }
+            ok(st)
         }
         "cmdline.input" => {
             let text = s("text").unwrap_or("");
@@ -377,7 +389,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             let saves = app.saves_asked();
             let error = app.cmdline(text).or_else(|| app.session.take_refusal());
             // Who asked reads the file next: a save this line started is over when this returns.
-            let error = app.finish_typed_save(saves).or(error);
+            let error = app.finish_user_save(saves).or(error);
             let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
@@ -401,6 +413,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         }
         "cmdline.key" => {
             let before = app.session.log_mark();
+            let saves = app.saves_asked();
             let error = match s("key").unwrap_or("enter").to_ascii_lowercase().as_str() {
                 "escape" | "esc" => {
                     app.paste.cancel();
@@ -418,6 +431,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
                 }
             };
             let error = error.or_else(|| app.session.take_refusal());
+            // Enter can repeat QSAVE, or answer a command that saves.
+            let error = app.finish_user_save(saves).or(error);
             let out: Vec<String> = app.session.log_since(before).to_vec();
             let mut st = cmdline_state(app);
             if let Some(o) = st.as_object_mut() {
