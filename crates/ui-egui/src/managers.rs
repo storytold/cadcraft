@@ -126,7 +126,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
             && !ignored.is_empty()
         {
             let names: Vec<_> = ignored.iter().filter_map(Value::as_str).collect();
-            set_temp(ctx, &format!("{cmd}_err"), Some(format!("Ignored invalid value for: {}", names.join(", "))));
+            set_temp(ctx, &format!("{cmd}_err"), Some(StyleError::Ignored(names.join(", "))));
         }
     }
 }
@@ -159,8 +159,8 @@ fn set_temp<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: &str, v: 
 }
 
 fn no_drawing(ctx: &egui::Context, title: &str, open: &mut bool) {
-    crate::dialogs::tool(ctx, egui::Id::unique(title), Dialog::new(title.to_string()).opened(Bind::bound(open)), |ui| {
-        Text::new("Open a drawing first.").show(ui);
+    crate::dialogs::tool(ctx, egui::Id::unique(title), Dialog::new(crate::i18n::t(title).to_string()).opened(Bind::bound(open)), |ui| {
+        Text::new(crate::tl!("Open a drawing first.")).show(ui);
     });
 }
 
@@ -227,7 +227,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("Linetype Manager"),
-        Dialog::new("Linetype Manager").opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(520.0, 380.0))),
+        Dialog::new(crate::tl!("Linetype Manager")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(520.0, 380.0))),
         |ui| {
             Row::new().show(ui, |ui, _| {
                 let load = Button::new(crate::tl!("Load...")).show(ui);
@@ -248,15 +248,20 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     }
                 });
                 let is_current = sel.eq_ignore_ascii_case(&current);
-                if Button::new("Current").enabled(!is_current).tooltip("Draw new objects with the selected linetype").show(ui).clicked() {
+                if Button::new(crate::tl!("Current"))
+                    .enabled(!is_current)
+                    .tooltip(crate::tl!("Draw new objects with the selected linetype"))
+                    .show(ui)
+                    .clicked()
+                {
                     action = Some(("linetype", json!({ "current": sel })));
                 }
             });
-            Text::new(format!("Current linetype: {current}")).shade(Shade::Muted).show(ui);
+            Text::new(crate::tf!("Current linetype: {name}", name = current)).shade(Shade::Muted).show(ui);
             crate::dialogs::rule(ui);
             egui::ScrollArea::vertical().max_height(240.0).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("ltmgr_grid").striped(true).min_col_width(120.0).num_columns(3).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
-                    for h in ["Linetype", "Appearance", "Description"] {
+                    for h in [crate::tl!("Linetype"), crate::tl!("Appearance"), crate::tl!("Description")] {
                         Text::new(h.to_string()).role(TypeRole::BodyStrong).show(ui);
                     }
                     ui.end_row();
@@ -279,7 +284,7 @@ fn linetype(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             });
             crate::dialogs::rule(ui);
             Row::new().show(ui, |ui, _| {
-                let label = Text::new("Global scale factor").show(ui);
+                let label = Text::new(crate::tl!("Global scale factor")).show(ui);
                 if let Some(v) = num_field(ui, "ltmgr_scale", ltscale, Some(label.id)).filter(|v| *v > 0.0) {
                     action = Some(("ltscale", json!({ "scale": v })));
                 }
@@ -365,7 +370,7 @@ fn point_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action
     let size = if pdsize == 0.0 { 5.0 } else { pdsize.abs() };
     let set = |m: i64, size: f64, rel: bool| Some(("ddptype", json!({ "pdmode": m, "pdsize": if rel { -size } else { size } })));
     let mut action = None;
-    crate::dialogs::tool(ctx, egui::Id::unique("Point Style"), Dialog::new("Point Style").opened(Bind::bound(open)), |ui| {
+    crate::dialogs::tool(ctx, egui::Id::unique("Point Style"), Dialog::new(crate::tl!("Point Style")).opened(Bind::bound(open)), |ui| {
         egui::Grid::new("ptype_grid").spacing(vec2(6.0, 6.0)).show(ui, |ui| {
             for (i, v) in PDMODES.iter().enumerate() {
                 let (rect, r) = ui.allocate_exact_size(vec2(44.0, 36.0), Sense::click());
@@ -388,11 +393,11 @@ fn point_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action
         });
         ui.add_space(6.0);
         Row::new().show(ui, |ui, _| {
-            let label = Text::new("Point Size").show(ui);
+            let label = Text::new(crate::tl!("Point Size")).show(ui);
             if let Some(v) = num_field(ui, "ptype_size", size, Some(label.id)).filter(|v| *v > 0.0) {
                 action = set(mode, v, rel);
             }
-            Text::new((if rel { "%" } else { "units" }).to_string()).show(ui);
+            Text::new((if rel { "%" } else { crate::tl!("units") }).to_string()).show(ui);
         });
         let mut relative = rel;
         RadioGroup::new(crate::tl!("Point Size"), Bind::bound(&mut relative)).show(ui, |ui, _| {
@@ -437,6 +442,29 @@ enum Field {
 struct Style {
     name: String,
     fields: Vec<Field>,
+}
+
+/// Why a style manager left a typed value out, kept between passes in English and translated
+/// where it is drawn, so it follows a change of the UI language.
+#[derive(Clone)]
+enum StyleError {
+    /// The command ignored these parameters.
+    Ignored(String),
+    /// The field with this label got something other than a number.
+    NotANumber(&'static str),
+    /// The field with this label got a number its rule refuses, and why.
+    Refused(&'static str, &'static str),
+}
+
+impl StyleError {
+    /// The message in the UI language.
+    fn text(&self) -> String {
+        match self {
+            StyleError::Ignored(names) => format!("Ignored invalid value for: {names}"),
+            StyleError::NotANumber(label) => crate::tf!("{label}: Enter a valid number", label = crate::i18n::t(label)),
+            StyleError::Refused(label, why) => format!("{}: {}", crate::i18n::t(label), crate::i18n::t(why)),
+        }
+    }
 }
 
 fn table_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
@@ -502,21 +530,21 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
     let err_key = format!("{cmd}_err");
     let mut sel = temp::<String>(ctx, &sel_key).filter(|s| styles.iter().any(|x| x.name == *s)).unwrap_or_else(|| current.to_string());
     let mut new_name = temp::<String>(ctx, &new_key).unwrap_or_default();
-    let mut err_msg = temp::<Option<String>>(ctx, &err_key).flatten().or_else(|| temp::<String>(ctx, &err_key));
+    let mut err_msg = temp::<Option<StyleError>>(ctx, &err_key).flatten();
     let mut action = None;
     crate::dialogs::tool(
         ctx,
         egui::Id::unique(title),
-        Dialog::new(title.to_string())
+        Dialog::new(crate::i18n::t(title).to_string())
             .opened(Bind::bound(open))
             .resizable(true)
             .overlay(|layer| layer.size(vec2(540.0, if cmd == "tablestyle" { 214.0 } else { 242.0 }))),
         |ui| {
-            Text::new(format!("Current style: {current}")).shade(Shade::Muted).show(ui);
+            Text::new(crate::tf!("Current style: {name}", name = current)).shade(Shade::Muted).show(ui);
             crate::dialogs::rule(ui);
             ui.columns(2, |cols| {
                 let [left, right] = cols else { return };
-                Text::new("Styles").role(TypeRole::BodyStrong).show(left);
+                Text::new(crate::tl!("Styles")).role(TypeRole::BodyStrong).show(left);
                 egui::ScrollArea::vertical().id_salt((cmd, "list")).max_height(200.0).auto_shrink([false, true]).show(left, |ui| {
                     for s in styles {
                         if crate::dialogs::choice(ui, &s.name, s.name == sel, s.name.eq_ignore_ascii_case(current)).clicks > 0 {
@@ -525,7 +553,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                         }
                     }
                 });
-                if Button::new("Set Current").enabled(!sel.eq_ignore_ascii_case(current)).show(left).clicked() {
+                if Button::new(crate::tl!("Set Current")).enabled(!sel.eq_ignore_ascii_case(current)).show(left).clicked() {
                     action = Some((cmd, json!({ "name": sel })));
                     err_msg = None;
                 }
@@ -534,20 +562,20 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                         .limit(None)
                         .placeholder(crate::tl!("New style name"))
                         .width_chars(13)
-                        .tooltip("New style name")
+                        .tooltip(crate::tl!("New style name"))
                         .show(ui);
                     let name = new_name.trim().to_string();
                     let ok = !name.is_empty() && !styles.iter().any(|s| s.name.eq_ignore_ascii_case(&name));
-                    if Button::new("New").enabled(ok).show(ui).clicked() {
+                    if Button::new(crate::tl!("New")).enabled(ok).show(ui).clicked() {
                         action = Some((cmd, json!({ "name": name, "current": false })));
                         sel = name;
                         new_name.clear();
                         err_msg = None;
                     }
                 });
-                Text::new(format!("Properties of {sel}")).role(TypeRole::BodyStrong).show(right);
+                Text::new(crate::tf!("Properties of {name}", name = sel)).role(TypeRole::BodyStrong).show(right);
                 if let Some(err) = &err_msg {
-                    Text::new(err.to_string()).tone(Tone::Warn).show(right);
+                    Text::new(err.text()).tone(Tone::Warn).show(right);
                 }
                 let Some(style) = styles.iter().find(|s| s.name == sel) else { return };
                 egui::ScrollArea::vertical().id_salt((cmd, "props_scroll")).max_height(200.0).auto_shrink([false, true]).show(right, |right| {
@@ -555,7 +583,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                         for f in &style.fields {
                             let change = match f {
                                 Field::Num(key, label, v, rule) => {
-                                    let field_label = Text::new((*label).to_string()).show(ui);
+                                    let field_label = Text::new(crate::i18n::t(label).to_string()).show(ui);
                                     if let Some(parsed) = parse_num_field(ui, (cmd, &style.name, *key), *v, Some(field_label.id)) {
                                         match parsed {
                                             Ok(raw) => match rule.validate(raw) {
@@ -564,12 +592,12 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                                                     Some((*key, json!(valid)))
                                                 }
                                                 Err(why) => {
-                                                    err_msg = Some(format!("{label}: {why}"));
+                                                    err_msg = Some(StyleError::Refused(label, why));
                                                     None
                                                 }
                                             },
                                             Err(()) => {
-                                                err_msg = Some(format!("{label}: Enter a valid number"));
+                                                err_msg = Some(StyleError::NotANumber(label));
                                                 None
                                             }
                                         }
@@ -580,15 +608,16 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                                 Field::Bool(key, label, v) => {
                                     Text::new("").show(ui);
                                     let mut b = *v;
-                                    Checkbox::new(Bind::bound(&mut b)).label((*label).to_string()).show(ui).response.changed().then(|| {
+                                    let label = crate::i18n::t(label).to_string();
+                                    Checkbox::new(Bind::bound(&mut b)).label(label).show(ui).response.changed().then(|| {
                                         err_msg = None;
                                         (*key, json!(b))
                                     })
                                 }
                                 Field::Choice(key, label, v, choices) => {
-                                    Text::new((*label).to_string()).show(ui);
+                                    Text::new(crate::i18n::t(label).to_string()).show(ui);
                                     let options = choices.iter().map(|c| Entry::new(c.clone(), c.clone())).collect::<Vec<_>>();
-                                    let choice = crate::framework::select(*label, Bind::given(v.clone()), &options)
+                                    let choice = crate::framework::select(crate::i18n::t(label).to_string(), Bind::given(v.clone()), &options)
                                         .id_salt((cmd, *key))
                                         .sizing(Sizing::Content)
                                         .unlisted_label(v.clone())
@@ -656,15 +685,18 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
     crate::dialogs::tool(
         ctx,
         egui::Id::unique("Page Setup Manager"),
-        Dialog::new("Page Setup Manager").least_width(craft::ui::contract::LeastWidth::Points(682)).opened(Bind::bound(open)).resizable(true),
+        Dialog::new(crate::tl!("Page Setup Manager"))
+            .least_width(craft::ui::contract::LeastWidth::Points(682))
+            .opened(Bind::bound(open))
+            .resizable(true),
         |ui| {
             if layouts.is_empty() {
-                Text::new("This drawing has no layouts.").show(ui);
+                Text::new(crate::tl!("This drawing has no layouts.")).show(ui);
                 return;
             }
             ui.columns(2, |cols| {
                 let [left, right] = cols else { return };
-                Text::new("Layouts").role(TypeRole::BodyStrong).show(left);
+                Text::new(crate::tl!("Layouts")).role(TypeRole::BodyStrong).show(left);
                 // Another layout is shown from the next pass: this one's fields first keep what was
                 // typed in them when the click took their focus.
                 let mut clicked = None;
@@ -682,7 +714,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                     clicked = Some((layouts.iter().map(|l| l.1.clone()).collect(), sel.clone(), anchor.clone()));
                 }
                 let Some((_, name, page)) = layouts.iter().find(|l| l.1 == sel) else { return };
-                Text::new(format!("Page setup of {name}")).role(TypeRole::BodyStrong).show(right);
+                Text::new(crate::tf!("Page setup of {name}", name = name)).role(TypeRole::BodyStrong).show(right);
                 if chosen.len() > 1 {
                     Text::new(crate::tf!("{n} layouts selected: a change applies to all of them", n = chosen.len())).shade(Shade::Muted).show(right);
                 }
@@ -2070,35 +2102,36 @@ fn constraint_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -
     let types = cadcraft_doc::ParametricSettings::default().auto_types;
     let mut action = None;
     let set = |k: &str, v: Value| Some(("constraintsettings", json!({ k: v })));
-    crate::dialogs::tool(ctx, egui::Id::unique("Constraint Settings"), Dialog::new("Constraint Settings").opened(Bind::bound(open)), |ui| {
-        Text::new("Geometric").role(TypeRole::Heading).show(ui);
+    let dialog = Dialog::new(crate::tl!("Constraint Settings")).opened(Bind::bound(open));
+    crate::dialogs::tool(ctx, egui::Id::unique("Constraint Settings"), dialog, |ui| {
+        Text::new(crate::tl!("Geometric")).role(TypeRole::Heading).show(ui);
         let mut infer = s.infer;
-        if Checkbox::new(Bind::bound(&mut infer)).label("Infer geometric constraints").show(ui).response.changed() {
+        if Checkbox::new(Bind::bound(&mut infer)).label(crate::tl!("Infer geometric constraints")).show(ui).response.changed() {
             action = set("infer", json!(infer));
         }
         let mut bars = s.bars_visible;
-        if Checkbox::new(Bind::bound(&mut bars)).label("Show constraint bars").show(ui).response.changed() {
+        if Checkbox::new(Bind::bound(&mut bars)).label(crate::tl!("Show constraint bars")).show(ui).response.changed() {
             action = set("barsVisible", json!(bars));
         }
         Row::new().show(ui, |ui, _| {
-            let label = Text::new("Constraint bar transparency (%)").show(ui);
+            let label = Text::new(crate::tl!("Constraint bar transparency (%)")).show(ui);
             if let Some(v) = num_field(ui, "csettings_transp", f64::from(s.bar_transparency), Some(label.id)) {
                 action = set("barTransparency", json!(v));
             }
         });
         crate::dialogs::rule(ui);
-        Text::new("Dimensional").role(TypeRole::Heading).show(ui);
+        Text::new(crate::tl!("Dimensional")).role(TypeRole::Heading).show(ui);
         let mut dims = s.dims_visible;
-        if Checkbox::new(Bind::bound(&mut dims)).label("Show dynamic constraints").show(ui).response.changed() {
+        if Checkbox::new(Bind::bound(&mut dims)).label(crate::tl!("Show dynamic constraints")).show(ui).response.changed() {
             action = set("dimsVisible", json!(dims));
         }
         crate::dialogs::rule(ui);
-        Text::new("AutoConstrain").role(TypeRole::Heading).show(ui);
-        Text::new("Constraint types AUTOCONSTRAIN applies").shade(Shade::Muted).show(ui);
+        Text::new(crate::tl!("AutoConstrain")).role(TypeRole::Heading).show(ui);
+        Text::new(crate::tl!("Constraint types AUTOCONSTRAIN applies")).shade(Shade::Muted).show(ui);
         Grid::new(&[ColumnWidth::Content; 3]).fit(GridFit::Fixed).id_salt("csettings_types").show(ui, |ui, _| {
             for ty in &types {
                 let mut on = s.auto_types.iter().any(|a| a.eq_ignore_ascii_case(ty));
-                if Checkbox::new(Bind::bound(&mut on)).label(ty.as_str().to_string()).show(ui).response.changed() {
+                if Checkbox::new(Bind::bound(&mut on)).label(crate::i18n::t(ty).to_string()).show(ui).response.changed() {
                     let list: Vec<&String> =
                         types.iter().filter(|x| if *x == ty { on } else { s.auto_types.iter().any(|a| a.eq_ignore_ascii_case(x)) }).collect();
                     action = set("autoTypes", json!(list));
@@ -2106,12 +2139,12 @@ fn constraint_settings(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -
             }
         });
         Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("csettings_tol").show(ui, |ui, _| {
-            let label = Text::new("Distance tolerance").show(ui);
+            let label = Text::new(crate::tl!("Distance tolerance")).show(ui);
             if let Some(v) = num_field(ui, "csettings_dist", s.distance_tolerance, Some(label.id)) {
                 action = set("distanceTolerance", json!(v));
             }
 
-            let label = Text::new("Angle tolerance (degrees)").show(ui);
+            let label = Text::new(crate::tl!("Angle tolerance (degrees)")).show(ui);
             if let Some(v) = num_field(ui, "csettings_angle", s.angle_tolerance, Some(label.id)) {
                 action = set("angleTolerance", json!(v));
             }
@@ -2651,6 +2684,20 @@ mod plot_dialog_tests {
         assert_eq!(NumRule::Positive.validate(0.1), Ok(0.1));
         assert!(NumRule::Positive.validate(0.0).is_err());
         assert!(NumRule::Positive.validate(-1.0).is_err());
+    }
+
+    /// A kept field error is drawn in the language of the pass that draws it.
+    #[test]
+    fn a_style_error_follows_the_ui_language() {
+        let not_a_number = StyleError::NotANumber("Text height");
+        let refused = StyleError::Refused("Text height", "must be greater than 0");
+        assert_eq!(not_a_number.text(), "Text height: Enter a valid number");
+        assert_eq!(refused.text(), "Text height: must be greater than 0");
+        assert_eq!(StyleError::Ignored("margin, title".into()).text(), "Ignored invalid value for: margin, title");
+        crate::i18n::with_language("ru", || {
+            assert_eq!(not_a_number.text(), "Высота текста: введите допустимое число");
+            assert_eq!(refused.text(), "Высота текста: значение должно быть больше 0");
+        });
     }
 }
 

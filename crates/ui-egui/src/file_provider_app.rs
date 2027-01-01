@@ -56,7 +56,7 @@ fn capture(app: &mut CadApp, save_as: bool) -> Result<Value, String> {
         None => (file::io().ok_or("file formats are unavailable")?.write)(&drawing, &name)?,
     };
     let request = host.begin(vec![state.clone()], state.uid, state.revision, name, bytes, save_as)?;
-    app.set_status("Choose where to save the DXF drawing");
+    app.set_status(crate::i18n::tr(app.language(), "Choose where to save the DXF drawing"));
     Ok(json!({"pending":"fileProvider","requestId":request}))
 }
 pub(crate) fn tick(app: &mut CadApp) {
@@ -75,9 +75,9 @@ pub(crate) fn tick(app: &mut CadApp) {
                             doc.path = None;
                         }
                     }
-                    app.set_status("Drawing saved with file provider");
+                    app.set_status(crate::i18n::tr(app.language(), "Drawing saved with file provider"));
                 } else if status == "failed" {
-                    app.set_status("File provider save failed; drawing remains unsaved");
+                    app.set_status(crate::i18n::tr(app.language(), "File provider save failed; drawing remains unsaved"));
                 }
                 host.finish_save(&request, &capture, &status, &resource, alive);
             }

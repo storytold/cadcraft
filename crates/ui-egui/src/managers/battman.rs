@@ -39,6 +39,7 @@ fn set_temp<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: &str, v: 
 
 /// A text field committing on Enter / focus loss when changed (an empty value too).
 fn text_field(ui: &mut egui::Ui, id: egui::Id, value: &str, caption: &'static str) -> Option<String> {
+    let caption = crate::i18n::t(caption);
     let label = Text::new(caption).show(ui);
     let resp = TextField::new(caption, Bind::given(value.to_owned())).id(id.with("te")).width_chars(20).limit(None).submits().show(ui);
     resp.response.labelled_by(label.id);
@@ -56,9 +57,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         crate::dialogs::tool(
             ctx,
             egui::Id::unique("Block Attribute Manager"),
-            Dialog::new("Block Attribute Manager").least_width(craft::ui::contract::LeastWidth::Points(446)).opened(Bind::bound(open)),
+            Dialog::new(crate::tl!("Block Attribute Manager")).least_width(craft::ui::contract::LeastWidth::Points(446)).opened(Bind::bound(open)),
             |ui| {
-                Text::new("Open a drawing first.").show(ui);
+                Text::new(crate::tl!("Open a drawing first.")).show(ui);
             },
         );
         return None;
@@ -106,15 +107,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         }
         Some(("battman", p))
     };
-    let dialog = Dialog::new("Block Attribute Manager").least_width(craft::ui::contract::LeastWidth::Points(446)).opened(Bind::bound(open));
+    let dialog =
+        Dialog::new(crate::tl!("Block Attribute Manager")).least_width(craft::ui::contract::LeastWidth::Points(446)).opened(Bind::bound(open));
     crate::dialogs::tool(ctx, egui::Id::unique("Block Attribute Manager"), dialog, |ui| {
         ui.set_min_width(460.0_f32.min(ui.available_width()));
         if blocks.is_empty() {
-            Text::new("This drawing has no blocks with attributes.").show(ui);
+            Text::new(crate::tl!("This drawing has no blocks with attributes.")).show(ui);
             return;
         }
         UiRow::new().show(ui, |ui, _| {
-            Text::new("Block:").show(ui);
+            Text::new(crate::tl!("Block:")).show(ui);
             let choices = blocks.iter().map(|b| Entry::new(b.clone(), b.clone())).collect::<Vec<_>>();
             let pick = crate::framework::select(crate::tl!("Block"), Bind::given(block.clone()), &choices).show(ui);
             if let Some(picked) = pick.events.committed()
@@ -123,13 +125,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                 block.clone_from(picked);
                 sel = None;
             }
-            Text::new(format!("Found in drawing: {refs}")).shade(Shade::Muted).show(ui);
+            Text::new(crate::tf!("Found in drawing: {n}", n = refs)).shade(Shade::Muted).show(ui);
         });
         crate::dialogs::rule(ui);
         {
             egui::ScrollArea::vertical().max_height(180.0).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("battman_grid").striped(true).num_columns(4).spacing(vec2(16.0, 4.0)).show(ui, |ui| {
-                    for h in ["Tag", "Prompt", "Default", "Modes"] {
+                    for h in [crate::tl!("Tag"), crate::tl!("Prompt"), crate::tl!("Default"), crate::tl!("Modes")] {
                         Text::new(h.to_string()).role(TypeRole::BodyStrong).show(ui);
                     }
                     ui.end_row();
@@ -146,25 +148,25 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                 });
             });
             UiRow::new().show(ui, |ui, _| {
-                if Button::new("Sync").tooltip("Bring every reference in line with these definitions").show(ui).clicked() {
+                if Button::new(crate::tl!("Sync")).tooltip(crate::tl!("Bring every reference in line with these definitions")).show(ui).clicked() {
                     action = act(json!({ "name": block, "action": "sync" }), true);
                 }
                 let picked = sel.clone().unwrap_or_default();
                 let i = rows.iter().position(|r| r.tag == picked);
-                if Button::new("Move Up").enabled(i.is_some_and(|i| i > 0)).show(ui).clicked() {
+                if Button::new(crate::tl!("Move Up")).enabled(i.is_some_and(|i| i > 0)).show(ui).clicked() {
                     action = act(json!({ "name": block, "action": "up", "tag": picked }), apply);
                 }
-                if Button::new("Move Down").enabled(i.is_some_and(|i| i + 1 < rows.len())).show(ui).clicked() {
+                if Button::new(crate::tl!("Move Down")).enabled(i.is_some_and(|i| i + 1 < rows.len())).show(ui).clicked() {
                     action = act(json!({ "name": block, "action": "down", "tag": picked }), apply);
                 }
-                if Button::new("Remove").enabled(i.is_some()).show(ui).clicked() {
+                if Button::new(crate::tl!("Remove")).enabled(i.is_some()).show(ui).clicked() {
                     action = act(json!({ "name": block, "action": "remove", "tag": picked }), apply);
                 }
             });
         }
         crate::dialogs::rule(ui);
         if let Some(r) = sel.as_ref().and_then(|s| rows.iter().find(|r| r.tag == *s)) {
-            Text::new(format!("Edit attribute {}", r.tag)).role(TypeRole::BodyStrong).show(ui);
+            Text::new(crate::tf!("Edit attribute {name}", name = r.tag)).role(TypeRole::BodyStrong).show(ui);
             let edit = |key: &str, v: Value| json!({ "name": block, "action": "edit", "tag": r.tag, key: v });
             Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("battman_edit").show(ui, |ui, _| {
                 if let Some(v) = text_field(ui, egui::Id::unique(("battman_tag", drawing, &block, &r.tag)), &r.tag, "Tag") {
@@ -180,13 +182,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                     action = act(edit("default", json!(v)), apply);
                 }
 
-                Text::new("Mode").show(ui);
+                Text::new(crate::tl!("Mode")).show(ui);
                 UiRow::new().show(ui, |ui, _| {
                     let (mut inv, mut con) = (r.invisible, r.constant);
-                    if Checkbox::new(Bind::bound(&mut inv)).label("Invisible").show(ui).response.changed() {
+                    if Checkbox::new(Bind::bound(&mut inv)).label(crate::tl!("Invisible")).show(ui).response.changed() {
                         action = act(edit("invisible", json!(inv)), apply);
                     }
-                    if Checkbox::new(Bind::bound(&mut con)).label("Constant").show(ui).response.changed() {
+                    if Checkbox::new(Bind::bound(&mut con)).label(crate::tl!("Constant")).show(ui).response.changed() {
                         action = act(edit("constant", json!(con)), apply);
                     }
                 });
@@ -196,7 +198,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
                     action = act(edit("height", json!(h)), apply);
                 }
 
-                Text::new("Layer").show(ui);
+                Text::new(crate::tl!("Layer")).show(ui);
                 let choices = layers.iter().map(|l| Entry::new(l.clone(), l.clone())).collect::<Vec<_>>();
                 let pick =
                     crate::framework::select(crate::tl!("Layer"), Bind::given(r.layer.clone()), &choices).unlisted_label(r.layer.clone()).show(ui);
@@ -208,7 +210,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
             });
         }
         crate::dialogs::rule(ui);
-        Checkbox::new(Bind::bound(&mut apply)).label("Apply changes to existing references").show(ui);
+        Checkbox::new(Bind::bound(&mut apply)).label(crate::tl!("Apply changes to existing references")).show(ui);
     });
     set_temp(ctx, "battman_block", block);
     if let Some(s) = sel {
