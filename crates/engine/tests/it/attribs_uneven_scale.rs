@@ -299,6 +299,38 @@ fn scale_after_two_mirrors_keeps_the_reversed_attribute_on_its_side() {
     scale_reversed_attribute(1, &[[5, 6], [6, 5]]);
 }
 
+/// MIRROR keeps centred text readable and moves its point across the line by the text height, with
+/// its justification unchanged: the text is no longer where its reference places the definition, so
+/// Scale must not take its angle from the definition.
+#[test]
+fn scale_after_two_mirrors_keeps_the_centred_attribute_where_it_is() {
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [0, 0], "height": 2, "justify": "Center"})).unwrap();
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [last(&s)], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "B", "at": [5, 5], "scale": [1, -1]})).unwrap();
+    for end in [[5, 6], [6, 5]] {
+        s.execute("mirror", &json!({"handles": [last(&s)], "p1": [5, 5], "p2": end, "erase": true})).unwrap();
+    }
+    let h = last(&s);
+    let EntityKind::Insert(i) = &s.doc().unwrap().model.iter().last().unwrap().kind else { panic!("not a reference") };
+    let rotation = i.rotation.to_degrees();
+    let before = cadcraft_geom::Bounds2::from_points(drawn(&s));
+    s.execute("properties.set", &json!({"handles": [h], "scale": 2})).unwrap();
+    let after = cadcraft_geom::Bounds2::from_points(drawn(&s));
+    // The text keeps its side of the insertion point and doubles in size about it.
+    let at = Vec2::new(5.0, 5.0);
+    assert!(after.min.near(at + (before.min - at) * 2.0, 1e-6) && after.max.near(at + (before.max - at) * 2.0, 1e-6), "{before:?} to {after:?}");
+    // And it lies across the same lines as a new reference at the new scale has its text (which
+    // may face the other way, so its letters are not the same strokes).
+    let mut fresh = Session::new();
+    fresh.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [0, 0], "height": 2, "justify": "Center"})).unwrap();
+    fresh.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [last(&fresh)], "keep": "delete"})).unwrap();
+    fresh.execute("insert", &json!({"name": "B", "at": [5, 5], "scale": [2, 2], "rotation": rotation})).unwrap();
+    let want = cadcraft_geom::Bounds2::from_points(drawn(&fresh));
+    assert!((after.min.y - want.min.y).abs() < 1e-6 && (after.max.y - want.max.y).abs() < 1e-6, "{after:?} is not {want:?}");
+    assert!((after.width() - want.width()).abs() < 1e-6, "{after:?} is not as wide as {want:?}");
+}
+
 #[test]
 fn scale_after_a_mirror_with_negative_x_keeps_the_reversed_attribute_on_its_side() {
     scale_reversed_attribute(1, &[[5, 6]]);
