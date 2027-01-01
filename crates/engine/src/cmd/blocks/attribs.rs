@@ -252,6 +252,7 @@ fn conflicts(d: &cadcraft_doc::Drawing, name: &str, defs: &[&Attrib]) -> Vec<Val
 /// [`conflicts`] there were, which are echoed too.
 pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Value>)> {
     let (key, blk) = entry(s, name)?;
+    let blk = super::with_drawn_heights(s.doc()?, &blk);
     let defs = attdefs(&blk);
     super::roomtag::check_sync_tags(s.doc()?, &key, &defs, None, "attsync")?;
     super::roomtag::check_unit_change(s.doc()?, &key, &blk, None, true, "attsync")?;
@@ -379,7 +380,7 @@ impl Interactive for AttsyncM {
         match self.stage {
             Stage::Option => Prompt::new("Enter an option", KW).kw(&["?", "Name", "Select"]).default("Select"),
             Stage::List => Prompt::new("Enter block(s) to list", Accept::TEXT).default("*"),
-            Stage::Name => Prompt::new("Enter name of block to sync", Accept::TEXT).kw(&["?"]),
+            Stage::Name => Prompt::new("Enter name of block to sync", Accept::TEXT).quoted_name().kw(&["?"]),
             Stage::Select => Prompt::new("Select a block", Accept::SELECT),
             Stage::Confirm => Prompt::new(format!("ATTSYNC block {}?", self.picked), KW).kw(&["Yes", "No"]).default("Yes"),
         }

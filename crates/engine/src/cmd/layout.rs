@@ -19,6 +19,7 @@ pub(super) mod areas;
 mod plot_prompts;
 mod plotstyle;
 pub(crate) use plotstyle::keep_used_folder_copies;
+mod align_view;
 mod new_viewport;
 mod prompts;
 mod viewports;
@@ -67,6 +68,15 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Modify", "Clip", "Viewport"])
             .params("{handle?: viewport (default: selected or active), object?: closed object | points?: [[x,y]…] + bulges?, delete?: bool, layout?}")
             .interactive(|_| Ok(Box::new(viewports::VpclipM::default()))),
+        CommandSpec::new("alignspace", "Align Viewport to Points", align_view::run)
+            .menu(&["Tools", "Additional Tools", "Align Viewport to Points"])
+            .params(
+                "{model: [[x,y]] or [[x,y],[x,y]] (points in model space), paper: as many points of the sheet, where those go (one: the view is panned; \
+                 two: also scaled and turned), handle?: viewport (default: selected, active or only one), layout?} \
+                 → {handle, viewCenter, viewHeight, twist (degrees), scale, scaleName, changed, …}. \
+                 Gives an error if coordinate precision prevents the points from lining up.",
+            )
+            .interactive(|_| Ok(Box::new(align_view::AlignSpaceM::default()))),
         CommandSpec::new("vports", "New Viewports...", run_mview)
             .menu(&["View", "Viewports", "New Viewports..."])
             .params("{count?: 1-4, arrangement?, p1?, p2?, layout?} (typed in the Model tab: tiled viewports; their JSON form is -vports)")
@@ -264,7 +274,7 @@ impl Interactive for NewLayoutM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
-        Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
+        Prompt::new("Enter name of new layout", Accept::TEXT).quoted_name().default(next)
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let p = match i {
@@ -309,7 +319,7 @@ impl Interactive for NewLayoutAreaM {
         match (&self.name, self.first) {
             (None, _) => {
                 let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
-                Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
+                Prompt::new("Enter name of new layout", Accept::TEXT).quoted_name().default(next)
             }
             (Some(_), None) => {
                 Prompt::new("Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing", Accept::POINT)
@@ -429,6 +439,7 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
 /// The layout `name` of `run_new`, with its viewport unless `viewport` is false.
 fn add_layout(s: &mut Session, p: &Value, name: &str, page: PageSetup, order: u32, window: Option<Bounds2>) -> Result<Value> {
     s.doc_mut()?.layouts.push(Layout { page, ..Layout::new(name, order) });
+    forget_record_under_new_layout(s.doc_mut()?, name);
     let name = name.to_string();
     let mut vp = Value::Null;
     if bool_or(p, "viewport", true) {
@@ -461,13 +472,48 @@ fn show_window(s: &mut Session, h: Handle, w: Bounds2) -> Result<()> {
     Ok(())
 }
 
+/// Forget what a file kept for the layout block record `record` (its XDATA, say), whose layout is
+/// gone: a layout written under that name later must not take it over. UNDO brings it back. A name
+/// a block of the drawing has (RENAME can give it one, and the record is then the block's), or some
+/// layout's file gave it, stays.
+fn forget_layout_record(d: &mut cadcraft_doc::Drawing, record: &str) {
+    if d.block(record).is_some() || d.layouts.iter().any(|l| l.block_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(record))) {
+        return;
+    }
+    let name = record.to_ascii_uppercase();
+    cadcraft_doc::foreign::Foreign::forget_shared(&mut d.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], |n| n == name);
+}
+
+/// The block record name the layout `name` is written under: the one its file gave it, else the one
+/// the writer picks.
+fn written_record(d: &cadcraft_doc::Drawing, name: &str) -> Option<String> {
+    let layouts = d.paper_space_layouts();
+    let i = layouts.iter().position(|l| l.name == name)?;
+    Layout::block_record_names(&layouts).into_iter().nth(i)
+}
+
+/// [`forget_layout_record`] for the name the new layout `name` is written under: a record still
+/// kept under it belongs to a layout that isn't there.
+fn forget_record_under_new_layout(d: &mut cadcraft_doc::Drawing, name: &str) {
+    if let Some(record) = written_record(d, name) {
+        forget_layout_record(d, &record);
+    }
+}
+
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layout.delete", "`name` is required"))?;
     let name = layout_name("layout.delete", s.doc()?, name)?;
     if s.doc()?.layouts.len() <= 1 {
         return Err(bad("layout.delete", "a drawing must keep at least one layout"));
     }
-    s.doc_mut()?.layouts.retain(|l| l.name != name);
+    let d = s.doc_mut()?;
+    // Both names, as the one its file gave it is not the written one when another layout has it too.
+    let stored = d.layouts.iter().find(|l| l.name == name).and_then(|l| l.block_name.clone());
+    let written = written_record(d, &name);
+    d.layouts.retain(|l| l.name != name);
+    for record in stored.into_iter().chain(written) {
+        forget_layout_record(d, &record);
+    }
     let gone = Space::Paper(name.clone());
     let st = s.state_mut()?;
     st.views.retain(|(sp, _)| sp != &gone);
@@ -562,6 +608,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let copies: Vec<(Handle, Handle)> = copies.into_iter().collect();
     // The labels of the copy follow the copies of their outlines.
     super::blocks::roomtag::relink(d, &copies);
+    forget_record_under_new_layout(d, &to);
     // The sheet's groups come along, as unnamed groups of the copies.
     let had = d.groups.len();
     super::groups::replicate_groups_from(d, &groups, &copies);

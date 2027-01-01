@@ -56,6 +56,7 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
         EntityKind::LwPolyline(p) => {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             let segs = pl.segments();
+            let widths = pl.segment_widths();
             let total: f64 = segs.iter().map(Segment::len).sum();
             let lp = |q: Vec2| {
                 let mut acc = 0.0;
@@ -80,13 +81,13 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                     if lo < tol || lo > total - tol {
                         return Ok(vec![h]);
                     }
-                    vec![lwpoly(sub_polyline(&segs, 0.0, lo), false), lwpoly(sub_polyline(&segs, lo, total), false)]
+                    vec![lwpoly(sub_polyline(&segs, &widths, 0.0, lo), false), lwpoly(sub_polyline(&segs, &widths, lo, total), false)]
                 } else {
                     // The stretch between the points that doesn't run through the start vertex
                     // goes, whichever point came first; what is left runs from the later point
                     // round through the start vertex to the earlier one.
                     let doubled: Vec<Segment> = segs.iter().chain(segs.iter()).copied().collect();
-                    vec![lwpoly(sub_polyline(&doubled, hi, lo + total), false)]
+                    vec![lwpoly(sub_polyline(&doubled, &widths, hi, lo + total), false)]
                 }
             } else {
                 if t1 > t2 {
@@ -94,10 +95,10 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                 }
                 let mut v = Vec::new();
                 if t1 > 1e-12 {
-                    v.push(lwpoly(sub_polyline(&segs, 0.0, t1), false));
+                    v.push(lwpoly(sub_polyline(&segs, &widths, 0.0, t1), false));
                 }
                 if t2 < total - 1e-12 {
-                    v.push(lwpoly(sub_polyline(&segs, t2, total), false));
+                    v.push(lwpoly(sub_polyline(&segs, &widths, t2, total), false));
                 }
                 v
             }
@@ -252,16 +253,21 @@ pub(super) fn run_breakat(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// A saved selection can span layouts. JOIN can work in a space other than the current
 /// one, but must never erase objects in one space to extend a source in another.
-fn spans_spaces(d: &cadcraft_doc::Drawing, hs: &[Handle]) -> bool {
-    let mut spaces = hs.iter().filter_map(|h| d.space_of(*h));
+fn spans_spaces<'a>(d: &cadcraft_doc::Drawing, hs: impl IntoIterator<Item = &'a Handle>) -> bool {
+    let mut spaces = hs.into_iter().filter_map(|h| d.space_of(*h));
     spaces.next().is_some_and(|first| spaces.any(|space| space != first))
+}
+
+pub(crate) fn check_join_space<'a>(d: &cadcraft_doc::Drawing, hs: impl IntoIterator<Item = &'a Handle>) -> Result<()> {
+    if spans_spaces(d, hs) {
+        return Err(EngineError::Other("The objects are not in the same space.".into()));
+    }
+    Ok(())
 }
 
 /// Join lines/arcs/polylines that share endpoints into one polyline (or merge collinear lines).
 pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
-    if spans_spaces(s.doc()?, hs) {
-        return Err(EngineError::Other("The objects are not in the same space.".into()));
-    }
+    check_join_space(s.doc()?, hs)?;
     if let Some(h) = crate::cmd::modify2::join_curves(s, hs)? {
         return Ok(Some(h));
     }

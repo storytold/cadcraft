@@ -7,12 +7,34 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::{Foreign, removed_roles};
 use cadcraft_doc::{Block, Drawing, EntityKind, Handle, STANDARD_MLINE_STYLE};
 use serde_json::{Map, Value, json};
 
 use super::super::qselect::wildcard;
 use super::super::{bad, find_command, layer, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
+
+/// The post-command pass for records a command removed (PURGE, a delete, a merge): their file
+/// handles are released ([`Foreign::release_handles`]), so a record made later under the same name
+/// is not saved with the old one's. Undo brings both back with the drawing.
+///
+/// The commands that put an earlier or later drawing back (UNDO, U, REDO, MREDO) are skipped: what
+/// the drawing they leave lacks, compared with the one they started from, was not removed, and the
+/// handles it holds are those of that snapshot.
+pub(crate) fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, uid: Option<u64>, id: &str) {
+    if ["u", "undo", "redo", "mredo"].iter().any(|h| id.eq_ignore_ascii_case(h)) {
+        return;
+    }
+    let (Some(st), Some(before)) = (s.try_state_mut(), before) else { return };
+    if uid.is_some_and(|u| u != st.uid) || st.doc.foreign.handles.is_empty() || Arc::ptr_eq(before, &st.doc) {
+        return;
+    }
+    let gone = removed_roles(before, &st.doc);
+    if st.doc.foreign.handles.values().any(|k| gone.contains(k)) {
+        Foreign::release_handles(&mut Arc::make_mut(&mut st.doc).foreign, |k| gone.contains(k));
+    }
+}
 
 /// The named objects PURGE can remove. `USAGE` runs the same scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,10 +402,12 @@ pub(in crate::cmd) fn delete_linetype(s: &mut Session, name: &str) -> Result<Val
 
 /// Purge one named object. `false` when it is in use after all (or gone).
 fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
+    if kind == Kind::Layers {
+        return Ok(s.doc()?.layer(name).is_some() && call(s, "layer.delete", &json!({ "name": name })).is_ok());
+    }
     let d = s.doc_mut()?;
     let n = name.to_string();
     let gone = match kind {
-        Kind::Layers => return Ok(call(s, "layer.delete", &json!({ "name": n })).is_ok()),
         Kind::TextStyles => return Ok(call(s, "style.delete", &json!({ "name": n })).is_ok()),
         Kind::Blocks => d.blocks.remove(name).is_some(),
         Kind::Linetypes => remove_linetype(d, name),
@@ -392,7 +416,7 @@ fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
         Kind::MlineStyles => retain(&mut d.mline_styles, |t| &t.name, name),
         Kind::TableStyles => retain(&mut d.table_styles, |t| &t.name, name),
         Kind::Groups => retain(&mut d.groups, |g| &g.name, name),
-        Kind::ZeroLength | Kind::EmptyText | Kind::Absent | Kind::All => false,
+        Kind::Layers | Kind::ZeroLength | Kind::EmptyText | Kind::Absent | Kind::All => false,
     };
     Ok(gone)
 }
@@ -534,7 +558,7 @@ fn purge_kind(s: &mut Session, kind: Kind, names: &str, r: &mut Report) -> Resul
         Kind::Layers => {
             let mut gone = HashSet::new();
             for n in matching(s.doc()?, kind, names) {
-                if layer::delete(s, &n).is_ok() {
+                if s.doc()?.layer(&n).is_some() && layer::delete(s, &n).is_ok() {
                     r.add(kind, &n);
                     gone.insert(n.to_ascii_lowercase());
                 }
