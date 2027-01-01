@@ -30,8 +30,8 @@ pub(super) fn specs() -> [CommandSpec; 2] {
                 "{handles? (default the selection; TEXT and MTEXT of the current space), \
                  type?: \"wipeout\" (default: the background colour) | \"solid\", color? (of a solid: name, number 1-255 or \"r,g,b\"; default 8), \
                  offset? (how far the mask reaches past the text, as a factor of the text height; default 0.35)} \
-                 → {handles (the masks, in draw order), ignored, locked}. Mask and text come to the front of the draw order, on the text's \
-                 layer and in one group; a text that has a mask gets a new one in its place",
+                 → {handles (the masks, in draw order), ignored, locked}. The masks come to the front of the draw order and all masked texts \
+                 above them. Mask and text are on the text's layer and in one group; a text that has a mask gets a new one in its place",
             )
             .interactive(|s| Ok(Box::new(MaskM::new(s)))),
         CommandSpec::new("textunmask", "Remove Mask Behind Text", run_unmask)
@@ -179,10 +179,13 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
         masks.push(h);
         pairs.push((item.text, h));
     }
-    // The texts above all the masks: the mask of one does not cover the one beside it.
+    // The texts above all the masks, also those masked before: the mask of one does not cover the
+    // one beside it.
     if let Some(st) = d.space_mut(&space) {
-        for (text, _) in &pairs {
-            st.bring_to_front(*text);
+        let now: HashSet<Handle> = pairs.iter().map(|(text, _)| *text).collect();
+        let texts: Vec<Handle> = st.iter().map(|e| e.handle).filter(|h| now.contains(h) || had.contains_key(h)).collect();
+        for h in texts {
+            st.bring_to_front(h);
         }
     }
     let mut new = Vec::new();

@@ -130,6 +130,19 @@ fn text_and_mask_go_together_and_a_changed_text_gets_a_new_mask() {
 }
 
 #[test]
+fn a_new_mask_does_not_cover_a_text_masked_before() {
+    let mut s = session();
+    let (a, b, c) = (text(&mut s, 0.0, "A"), text(&mut s, 1.0, "B"), text(&mut s, 2.0, "C"));
+    mask(&mut s, &[a, b], json!({}));
+    for t in [a, c] {
+        let new = mask(&mut s, &[t], json!({}))[0];
+        let order = order(doc(&s));
+        let at = |h: Handle| order.iter().position(|o| *o == h).unwrap();
+        assert!(at(a) > at(new) && at(b) > at(new), "{order:?}");
+    }
+}
+
+#[test]
 fn textunmask_takes_away_the_masks_and_the_groups_made_for_them() {
     let mut s = session();
     let (a, b, c) = (text(&mut s, 0.0, "A"), text(&mut s, 20.0, "B"), text(&mut s, 40.0, "C"));
@@ -147,6 +160,13 @@ fn textunmask_takes_away_the_masks_and_the_groups_made_for_them() {
     let v = s.execute("textunmask", &with(&[a], json!({}))).unwrap();
     assert!(v["removed"] == 0 && v["message"].is_string(), "{v}");
     assert_eq!(s.state().unwrap().undo.len(), undo, "nothing to undo");
+
+    // Apart from its text, a mask is still one when it is picked itself.
+    let m = mask(&mut s, &[a], json!({}))[0];
+    s.execute("ungroup", &with(&[a], json!({}))).unwrap();
+    assert!(doc(&s).groups.iter().all(|g| !g.members.contains(&m)));
+    assert_eq!(s.execute("textunmask", &with(&[a], json!({}))).unwrap()["removed"], 0);
+    assert_eq!(s.execute("textunmask", &with(&[m], json!({}))).unwrap()["removed"], 1);
 }
 
 #[test]
