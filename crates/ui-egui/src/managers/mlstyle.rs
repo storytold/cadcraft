@@ -172,10 +172,12 @@ fn list_page(
             ui.label(&chosen.description);
         });
         ui.vertical(|ui| {
-            // One size for the column, with the labels at its reading start.
+            // One least size for the column, with the labels at its reading start; a longer label is wider.
             let button = |ui: &mut egui::Ui, on: bool, label: &str| {
-                let (rect, _) = ui.allocate_exact_size(vec2(110.0, 22.0), egui::Sense::hover());
-                Button::new(label.to_owned()).align(HAlign::Start).enabled(on).show_at(ui, rect).clicked()
+                let mut button = Button::new(label.to_owned()).align(HAlign::Start).enabled(on);
+                let width = button.measure_in(ui, craft::behavior::Proposal::Ideal).x.max(110.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), egui::Sense::hover());
+                button.show_at(ui, rect).clicked()
             };
             let is_current = chosen.name.eq_ignore_ascii_case(current);
             let standard = chosen.name.eq_ignore_ascii_case(STANDARD_MLINE_STYLE);
