@@ -17,7 +17,7 @@ pub const STROKE_ADV_MAX: f64 = 6.0;
 
 /// Positions in `tags` of the groups outside application-defined `102 {` .. `102 }` groups, whose
 /// codes are the application's own and not the entity's.
-fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
     let mut in_app = false;
     tags.iter().enumerate().filter_map(move |(i, t)| {
         if t.code == 102 {
@@ -75,9 +75,14 @@ pub fn ole_frame_z(tags: &[crate::RawTag]) -> f64 {
 /// file also keeps the 310 groups of the entity's own section, which are not the object), else all outside
 /// application groups.
 fn data_groups(tags: &[crate::RawTag]) -> impl Iterator<Item = &crate::RawTag> {
+    data_group_places(tags).filter_map(|i| tags.get(i))
+}
+
+/// Where the groups of [`data_groups`] are.
+fn data_group_places(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> {
     // The marker counts where the entity has it, not inside an application group (`102 {` .. `102 }`).
     let from = outside_app(tags).find(|&i| tags.get(i).is_some_and(|t| t.code == 100 && t.value.trim() == "AcDbOle2Frame")).map_or(0, |p| p + 1);
-    outside_app(tags).filter(move |&i| i >= from).filter_map(|i| tags.get(i)).filter(|t| t.code == 310)
+    outside_app(tags).filter(move |&i| i >= from && tags.get(i).is_some_and(|t| t.code == 310))
 }
 
 /// The value of a hexadecimal digit.
@@ -221,7 +226,7 @@ fn ole_data_transform(tags: &mut [crate::RawTag], new: [Vec2; 4], frame: [f64; 4
     let mut bytes: Vec<u8> = Vec::with_capacity(END);
     // The groups read, and how many leading bytes of each belong to the header.
     let mut spans: Vec<(usize, usize)> = Vec::new();
-    for i in outside_app(tags).filter(|&i| tags.get(i).is_some_and(|t| t.code == 310)) {
+    for i in data_group_places(tags) {
         if bytes.len() >= END {
             break;
         }

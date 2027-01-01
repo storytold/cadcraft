@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Handle, Insert, Layout, Line, RawTag, Space, Unknown, Viewport, entity_bounds};
+use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Handle, Insert, Layout, Line, RawTag, Space, Text, Unknown, Viewport, entity_bounds};
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use serde_json::json;
 
@@ -770,4 +770,44 @@ fn a_comparison_copies_a_view_with_the_block_of_its_own_drawing() {
     let ends: Vec<f64> =
         d.block(block).unwrap().entities.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.x) } else { None }).collect();
     assert_eq!(ends, [5.0], "the view draws {block}");
+}
+
+/// A view's picture is its block, so a strongly leaning text in it is drawn as through an
+/// INSERT: with the lean limit of ordinary text, not the longer one of proxy graphics.
+#[test]
+fn a_leaning_text_in_a_view_is_drawn_as_in_an_inserted_block() {
+    let mut d = read(&file("VIEW_A", "1"));
+    let text = Text {
+        insert: Vec3::ZERO,
+        align_pt: None,
+        height: 1.0,
+        value: "L".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 50.0_f64.atan(),
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    let mut block = Block::clone(d.block("VIEW_A").unwrap());
+    block.entities.push(Entity::new(Handle(0x702), EntityKind::Text(text)));
+    d.blocks.insert("VIEW_A".into(), Arc::new(block));
+    let mut plain = d.clone();
+    let (h, u) = view(&d);
+    let insert = u.graphics[0].kind.clone();
+    plain.remove_entity(h);
+    plain.add(&Space::Model, Default::default(), insert).unwrap();
+    let drawn = |d: &Drawing| cadcraft_render::build(d, &Space::Model, &Default::default()).verts;
+    assert_eq!(drawn(&d), drawn(&plain));
+}
+
+/// A handle inside an application group is that application's own, not the view's viewport.
+#[test]
+fn a_handle_in_an_application_group_is_not_the_viewport() {
+    let marker = "100\nAcDbViewRepBlockReference\n";
+    let grouped = file("VIEW_A", "1").replace(marker, &format!("{marker}102\n{{APP\n330\nFFF0\n102\n}}\n"));
+    let d = read(&grouped);
+    assert_eq!(view(&d).1.view_viewport(), Some(Handle(0xA2)));
 }
