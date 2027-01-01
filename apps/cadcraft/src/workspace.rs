@@ -348,7 +348,7 @@ mod tests {
         assert!(error.is_none());
         let restored = restored.unwrap();
         assert_eq!(restored.docking, app.ui.docking);
-        let path = directory.join("workspace-v5.json");
+        let path = workspace_paths(&directory, cadcraft_ui_egui::docking::LAYOUT_VERSION).0;
         fs::create_dir(&path).unwrap();
         assert!(store.save_if_changed(&restored, Instant::now()).is_err());
         fs::remove_dir(&path).unwrap();
@@ -364,6 +364,36 @@ mod tests {
         assert_eq!(restored.docking, app.ui.docking);
         assert!(restored.docking.layout().contains(&Panel::TextStyles));
         assert!(restored.docking.layout().contains(&Panel::Linetypes));
+        assert_eq!(fs::read(&older).unwrap(), original_bytes);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Version 5 is the layout from before the Layer Properties Manager's panel.
+    #[test]
+    fn a_v5_layout_keeps_its_panels_and_has_no_layer_manager_until_asked() {
+        use cadcraft_ui_egui::docking::{LAYOUT_VERSION, Panel};
+        let directory = temp_dir();
+        let older = directory.join("workspace-v5.json");
+        let mut app = cadcraft_ui_egui::CadApp::new(cadcraft_engine::Session::default(), Default::default());
+        app.run("ui.panel.linetypes", Value::Null).unwrap();
+        app.run("ui.dock", json!({"operation":"float","panel":"linetypes","rect":[440,160,350,480]})).unwrap();
+        let mut record = snapshot(&app.ui).unwrap();
+        record["dockingVersion"] = json!(5);
+        write(&older, &record).unwrap();
+        let original_bytes = fs::read(&older).unwrap();
+        let (mut store, restored, error) = Workspace::load(Some(&directory));
+        assert!(error.is_none());
+        let restored = restored.unwrap();
+        assert_eq!(restored.docking, app.ui.docking);
+        assert!(restored.docking.layout().contains(&Panel::Linetypes));
+        assert!(!restored.docking.layout().contains(&Panel::LayerManager));
+        assert!(restored.docking.hidden().iter().all(|(panel, _)| *panel != Panel::LayerManager));
+        app.ui = restored;
+        app.run("layer", Value::Null).unwrap();
+        assert!(app.ui.docking.layout().contains(&Panel::LayerManager));
+        assert!(app.ui.docking.layout().contains(&Panel::Linetypes));
+        store.save_on_exit(&app.ui).unwrap();
+        assert!(workspace_paths(&directory, LAYOUT_VERSION).0.is_file());
         assert_eq!(fs::read(&older).unwrap(), original_bytes);
         fs::remove_dir_all(directory).unwrap();
     }

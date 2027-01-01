@@ -222,8 +222,8 @@ Shift-Tab to traverse controls and Enter/Space to activate them. The observed re
 the operating system's accessibility tree and does not establish physical input or screen-reader
 acceptance. Unregistered controls still report their actual focus ID, with a null label/role.
 
-The native host restores layout choices from `workspace-v5.json` and saves changes atomically.
-On first use it can read the newest earlier file (`workspace-v4.json` down to `workspace.json`)
+The native host restores layout choices from `workspace-v6.json` and saves changes atomically.
+On first use it can read the newest earlier file (`workspace-v5.json` down to `workspace.json`)
 without replacing it. The web host likewise
 reads the previous panel layout record if its versioned record is absent. Older builds keep
 their own saved arrangement, so downgrading and upgrading does not destroy the new layout.
@@ -240,7 +240,10 @@ file before restarting to resume saving workspace choices.
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. The document/session view is protected. Layouts, active tabs, panel visibility, and floating rectangles are saved with the app's existing UI preferences. These operations do not edit document contents.
 
-Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`, `linetypes`. The protected center is `canvas`.
+Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`, `linetypes`, `layerManager`. The protected center is `canvas`.
+
+The Layer Properties Manager (`layerManager`) is an on-demand palette. Typed `LAYER`/`LA` and
+`ui.dialog.layers` open and activate it.
 
 `ui.dock` accepts `operation`; basic per-panel operations also require `panel`. The advanced `resizeSplit` operation below uses a split `path` instead of a panel. Basic operations are `open`, `close`, `activate`, `float` (with finite positive `rect: [x, y, width, height]`), or `move` (with `target` and `zone: center|tab|left|right|top|bottom|above|below`, default `center`). Center and tab group with the target; side zones split beside it; above and below add a group in a floating window. `open` and `activate` show a hidden panel at its last place and select it. `ui.dock.reset` restores the default arrangement. Invalid moves return an error without changing the layout.
 
