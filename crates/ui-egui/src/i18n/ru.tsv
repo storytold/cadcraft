@@ -40,7 +40,6 @@
 	A file path is required.	Требуется путь к файлу.
 	A multiline style with this name already exists.	Стиль мультилинии с таким именем уже существует.
 	A name has up to 31 characters and none of < > / \ " : ; ? * | , = `	Имя содержит не больше 31 символа и ни одного из знаков < > / \ " : ; ? * | , = `
-	A name has up to 31 characters and none of < > / \\ " : ; ? * | , = `	Имя содержит до 31 символа и не содержит < > / \\ " : ; ? * | , = `
 	A recovery copy of the drawing with unsaved changes was autosaved.	Копия для восстановления чертежа с несохраненными изменениями сохранена автоматически.
 	A recovery copy of the open drawing with unsaved changes was autosaved.	Копия для восстановления открытого чертежа с несохраненными изменениями сохранена автоматически.
 	A segment is too small for the tile capture precision.	Сегмент слишком мал для точности захвата плитки.
