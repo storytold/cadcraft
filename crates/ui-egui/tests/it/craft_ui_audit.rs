@@ -933,3 +933,54 @@ fn properties_color_transparency_and_hatch_pattern_return_focus_to_drawing() {
     type_into_cmdline(&mut h, "L");
     assert_eq!(h.state().cmd.buffer, "L", "typing after Hatch Pattern pick reaches command line");
 }
+
+#[test]
+fn middle_click_closes_only_the_pointed_drawing_tab() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("new", json!({})).unwrap();
+    app.run("new", json!({})).unwrap();
+    app.ui.start_tab = false;
+    let [first, second, current] = std::array::from_fn(|i| app.session.docs[i].title.clone());
+    let mut h = harness(app);
+    steps(&mut h, 5);
+
+    let start = h.get_by_role_and_label(Role::Tab, "Start").rect().center();
+    click_at(&mut h, start, PointerButton::Middle);
+    assert!(!h.state().ui.start_tab);
+    assert_eq!(h.state().session.docs.len(), 3);
+
+    let inactive = h.get_by_role_and_label(Role::Tab, &second).rect().center();
+    click_at(&mut h, inactive, PointerButton::Middle);
+    let session = &h.state().session;
+    assert_eq!(session.docs.len(), 2);
+    assert_eq!(session.docs[0].title, first);
+    assert_eq!(session.docs[session.active].title, current);
+
+    let active = h.get_by_role_and_label(Role::Tab, &current).rect().center();
+    click_at(&mut h, active, PointerButton::Middle);
+    assert_eq!(h.state().session.docs.len(), 1);
+    assert_eq!(h.state().session.docs[0].title, first);
+}
+
+#[test]
+fn middle_click_on_close_button_can_cancel_an_unsaved_drawing() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("line", json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let title = app.session.docs[0].title.clone();
+    app.run("new", json!({})).unwrap();
+    app.ui.start_tab = false;
+    let mut h = harness(app);
+    steps(&mut h, 5);
+    let tab = h.get_by_role_and_label(Role::Tab, &title).rect().center();
+    h.event(Event::PointerMoved(tab));
+    steps(&mut h, 2);
+    let close = h.get_by_role_and_label(Role::Button, &format!("Close {title}")).rect().center();
+    click_at(&mut h, close, PointerButton::Middle);
+    assert_eq!(h.state().close_prompt(), Some(title.as_str()));
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    steps(&mut h, 3);
+    assert!(h.state().close_prompt().is_none());
+    assert_eq!(h.state().session.docs.len(), 2);
+    assert!(h.state().session.docs[0].is_dirty());
+    assert_eq!(h.state().session.docs[0].title, title);
+}
