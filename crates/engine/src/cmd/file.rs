@@ -685,7 +685,7 @@ impl Interactive for ScriptM {
         "SCRIPT"
     }
     fn prompt(&self, _: &Session) -> Prompt {
-        Prompt::new("Enter name of script file", Accept::TEXT)
+        Prompt::new("Enter name of script file", Accept::TEXT).quoted_name()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if matches!(i, Input::Cancel | Input::Enter) {

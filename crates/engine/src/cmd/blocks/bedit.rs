@@ -346,6 +346,7 @@ impl Interactive for BeditM {
             return Prompt::new(format!("Save changes to block \"{name}\"?"), KW).kw(&["Yes", "No"]).default("Y");
         }
         Prompt::new("Enter block name or select a block reference [?]", Accept { point: true, number: false, text: true, select: true, enter: true })
+            .quoted_name()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(name) = self.pending.clone() {
@@ -434,7 +435,7 @@ impl Interactive for BsaveasM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match &self.name {
             Some(n) => Prompt::new(format!("Block \"{n}\" already exists. Redefine it?"), KW).kw(&["Yes", "No"]).default("N"),
-            None => Prompt::new("Enter block name", Accept::TEXT),
+            None => Prompt::new("Enter block name", Accept::TEXT).quoted_name(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

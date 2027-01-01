@@ -296,6 +296,7 @@ fn general(c: &Ctx, ents: &[&Entity]) -> Group {
         c.row("ltscale", "Linetype scale", Kind::Number, ents.iter().map(|e| json!(e.common.ltscale))),
         c.row("lineweight", "Lineweight", Kind::Lineweight, ents.iter().map(|e| json!(e.common.lineweight.name()))),
         c.row("transparency", "Transparency", Kind::Transparency, ents.iter().map(|e| transparency_value(e.common.transparency))),
+        c.row("hyperlink", "Hyperlink", Kind::Text, ents.iter().map(|e| json!(e.common.hyperlink().map(|l| l.address()).unwrap_or_default()))),
     ];
     Group { name: "General", rows }
 }

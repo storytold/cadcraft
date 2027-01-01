@@ -1,7 +1,7 @@
 use super::blocks::draws_past_box;
 use super::display::{DisplayList, Kind, NO_LAYER, PlotText, VIEWPORT_CONTENT};
-use super::draw::entity;
-use super::viewports::{MAX_VIEWPORTS, viewport};
+use super::draw::{entity, would_draw};
+use super::viewports::{MAX_VIEWPORTS, viewport, viewport_clip, viewport_shown, views_model};
 use super::{
     Bounds2, Builder, Color, Ctx, Cull, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS,
     MAX_DISPLAY_PRIMS, Mat3, Space, Vec2, paper, pen, plotstyle, point,
@@ -232,6 +232,13 @@ pub(crate) fn build_space_within(
                     if plotting {
                         take_viewport_layers(&mut b.list);
                     }
+                } else if viewport_shown(d, e, vp) {
+                    // Past the limit neither its model space nor its border is drawn. A clipped
+                    // viewport has no border of its own: the clip boundary draws itself.
+                    let border = top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]);
+                    let lost = (vp.on && views_model(vp)) || (viewport_clip(d, e.handle, vp).is_none() && would_draw(&border, e, &b));
+                    b.list.truncated |= lost;
+                    b.list.left_out |= lost;
                 }
                 continue;
             }

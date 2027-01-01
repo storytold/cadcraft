@@ -195,7 +195,7 @@ impl MLeaderM {
             LeaderOpt::MaxPoints => Prompt::new("Enter the maximum points for leader line", Accept::NUMBER),
             LeaderOpt::FirstAngle => Prompt::new("Enter first angle constraint", Accept::NUMBER),
             LeaderOpt::SecondAngle => Prompt::new("Enter second angle constraint", Accept::NUMBER),
-            LeaderOpt::BlockName => Prompt::new("Enter block name", kw),
+            LeaderOpt::BlockName => Prompt::new("Enter block name", kw).quoted_name(),
             LeaderOpt::BlockAttach => {
                 Prompt::new("Specify block attachment", kw).kw(&["Center extents", "Insertion point"]).default("Center extents")
             }
