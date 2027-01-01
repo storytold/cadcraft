@@ -110,6 +110,51 @@ fn separate_hatches_and_island_style() {
     assert!(s.execute("hatch", &json!({ "points": [[21, 1]], "originMode": "middle" })).is_err());
 }
 
+fn pline(s: &mut Session, vertices: Value) -> String {
+    handle(&s.execute("pline", &json!({ "vertices": vertices, "closed": true })).unwrap())
+}
+
+/// Hatch the closed polyline `from`, unlink the hatch, then link it to the object `to`.
+fn relink(s: &mut Session, from: Value, to: &str) -> (Hatch, Value) {
+    let old = pline(s, from);
+    let h = handle(&s.execute("hatch", &json!({ "handles": [old] })).unwrap());
+    s.execute("hatchedit", &json!({ "handles": [h.clone()], "associative": false })).unwrap();
+    let v = s.execute("hatchedit", &json!({ "handles": [h.clone()], "associative": true, "boundary": [to] })).unwrap();
+    (hatch(s, &h), v)
+}
+
+#[test]
+fn hatchedit_refuses_a_boundary_with_other_edges() {
+    let mut s = Session::new();
+    // The same five corners, extents and area: one is notched from below, the other from above.
+    let above = pline(&mut s, json!([[0, 0], [10, 0], [10, 10], [5, 5], [0, 10]]));
+    let (h, v) = relink(&mut s, json!([[0, 0], [5, 5], [10, 0], [10, 10], [0, 10]]), &above);
+    assert!(!h.associative && h.loops[0].sources.is_empty());
+    assert_eq!(v["messages"].as_array().unwrap().len(), 1, "{v}");
+}
+
+#[test]
+fn hatchedit_links_a_boundary_drawn_another_way() {
+    let eighth = (std::f64::consts::PI / 8.0).tan();
+    let r = std::f64::consts::FRAC_1_SQRT_2;
+    let notched = json!([[0, 0], [5, 5], [10, 0], [10, 10], [0, 10]]);
+    let round = json!([[0, 0], { "p": [10, 0], "bulge": 1 }, [10, 10], [0, 10]]);
+    let circle = json!([{ "p": [-1, 0], "bulge": 1 }, { "p": [1, 0], "bulge": 1 }]);
+    for (from, to, what) in [
+        (&notched, json!([[10, 10], [10, 0], [5, 5], [0, 0], [0, 10]]), "reversed, from another corner"),
+        (&notched, json!([[0, 0], [2, 2], [5, 5], [10, 0], [10, 4], [10, 7], [10, 10], [0, 10]]), "split edges"),
+        (&round, json!([[0, 0], { "p": [10, 0], "bulge": eighth }, { "p": [15, 5], "bulge": eighth }, [10, 10], [0, 10]]), "a split arc"),
+        (&round, json!([[0, 10], { "p": [10, 10], "bulge": -eighth }, { "p": [15, 5], "bulge": -eighth }, [10, 0], [0, 0]]), "a split arc, reversed"),
+        (&circle, json!([{ "p": [r, r], "bulge": 1 }, { "p": [-r, -r], "bulge": 1 }]), "a circle from another point"),
+    ] {
+        let mut s = Session::new();
+        let to = pline(&mut s, to);
+        let (h, v) = relink(&mut s, from.clone(), &to);
+        assert!(h.associative, "{what}: {v}");
+        assert_eq!(h.loops[0].sources, [Handle::parse_hex(&to).unwrap()], "{what}");
+    }
+}
+
 #[test]
 fn hatchedit_unlinks_relinks_and_recreates_boundaries() {
     let mut s = Session::new();

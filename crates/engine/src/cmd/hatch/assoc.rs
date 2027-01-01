@@ -571,7 +571,7 @@ fn shape_error(a: &[PolyVertex], b: &[PolyVertex]) -> Option<f64> {
 }
 
 /// Two loops cover the same area (same extents and area, within a small tolerance).
-pub(super) fn same_shape(a: &[PolyVertex], b: &[PolyVertex]) -> bool {
+fn same_shape(a: &[PolyVertex], b: &[PolyVertex]) -> bool {
     shape_error(a, b).is_some()
 }
 
