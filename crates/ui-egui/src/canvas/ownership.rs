@@ -4,7 +4,8 @@
 //! viewport on it ([`OnScreen`]) between a press and its release, or between the input hook and the
 //! canvas of one frame. The rule, for a mouse and for the virtual mouse of [`crate::touch`] alike: a
 //! button that went down on what was shown before does nothing here, wherever it comes up. A Shift+drag
-//! Zoom Window begun there goes, and so does a selection window that waits there for its second corner. A button that goes down here is
+//! Zoom Window begun there goes, and so does what waits there for a second click: a selection window,
+//! layout mode's grip or window, a list of a dynamic block's values. A button that goes down here is
 //! this drawing's, also in the frame of the change.
 //!
 //! [`settle`] applies it once a frame, after the frame's commands have run and before the canvas reads
@@ -79,12 +80,15 @@ pub(crate) fn settle(app: &mut CadApp, shown: Option<OnScreen>, ctx: &egui::Cont
             app.session.pending_window = None;
         }
         app.canvas.zoom_window = None;
+        app.canvas.layout.cancel();
+        app.canvas.dyn_menu = None;
     }
 }
 
 /// `resp`, of a widget of the drawing area, without the press, click or drag of a button that went
-/// down on another drawing. It is disabled then, as a context menu also asks egui itself whether its
-/// enabled opener was clicked.
+/// down on another drawing, and without egui's long touch (a right-click) while a touch holds a button
+/// at the crosshair: that is a drag about to start. It is disabled then, as a context menu also asks
+/// egui itself whether its enabled opener was clicked.
 pub(crate) fn of_this_drawing(app: &CadApp, mut resp: egui::Response) -> egui::Response {
     use egui::response::Flags;
     if app.canvas.ownership.foreign {
@@ -97,6 +101,9 @@ pub(crate) fn of_this_drawing(app: &CadApp, mut resp: egui::Response) -> egui::R
                 | Flags::DRAG_STOPPED
                 | Flags::IS_POINTER_BUTTON_DOWN_ON,
         );
+    }
+    if app.touch.pressing() {
+        resp.flags.remove(Flags::ENABLED | Flags::LONG_TOUCHED);
     }
     resp
 }

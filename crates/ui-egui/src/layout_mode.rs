@@ -126,7 +126,7 @@ impl LayoutMode {
         self.hot.is_some() || self.window.is_some()
     }
 
-    fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         self.hot = None;
         self.window = None;
         self.assign = None;

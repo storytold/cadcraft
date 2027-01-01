@@ -62,6 +62,17 @@ impl Touches {
         self.h.run_steps(1);
     }
 
+    /// One frame, in which a command that runs after the hook puts the next drawing on screen.
+    fn frame_that_switches(&mut self) {
+        self.now += STEP;
+        let mut raw = egui::RawInput { time: Some(self.now), ..Default::default() };
+        let ctx = self.h.ctx.clone();
+        self.h.state_mut().touch_hook(&ctx, &mut raw);
+        self.h.state_mut().run("document.next", json!({})).unwrap();
+        self.h.input_mut().events.extend(raw.events);
+        self.h.run_steps(1);
+    }
+
     fn wait(&mut self, secs: f64) {
         let until = self.now + secs;
         while self.now < until {
@@ -529,8 +540,8 @@ fn next_drawing() -> Vec<Event> {
     vec![Event::ModifiersChanged(modifiers), key(true), key(false), Event::ModifiersChanged(Modifiers::NONE)]
 }
 
-/// The frame that brings a tap's press or its release also changes the drawing, by a key read after
-/// the input hook and before the canvas.
+/// The frame that brings a tap's press or its release also changes the drawing, by a command that
+/// runs after the input hook and before the canvas.
 #[test]
 fn a_tap_whose_frame_changes_the_drawing_does_nothing_in_the_next_one() {
     let cases = [("press", false), ("release", true), ("release on the ViewCube", true), ("press on the UCS pill", false)];
@@ -562,7 +573,7 @@ fn a_tap_whose_frame_changes_the_drawing_does_nothing_in_the_next_one() {
             t.frame(Vec::new());
             assert!(t.h.ctx.input(|i| i.pointer.primary_pressed()), "{what}");
         }
-        t.frame(next_drawing());
+        t.frame_that_switches();
         assert!(t.h.ctx.input(|i| if release { i.pointer.primary_released() } else { i.pointer.primary_pressed() }), "{what}: in the same frame");
         assert_eq!(t.h.state().session.active, 1);
         let view = t.view();
@@ -785,5 +796,179 @@ fn a_finger_on_the_ucs_icon_opens_its_menu_with_no_hover_before_it() {
         t.web_tap(place.origin + (place.x + place.y) * 30.0);
         assert!(!t.menu_open());
         assert!(t.h.state().session.pending_window.is_some(), "twist {twist}: between the arms the tap clicks at the crosshair");
+    }
+}
+
+#[test]
+fn a_key_after_a_tap_comes_after_its_click() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    t.web_tap(at);
+    t.h.state_mut().start("line");
+    t.h.run_steps(2);
+    t.web_tap(at);
+    let by = vec2(80.0, 0.0);
+    t.frame(vec![touch(1, TouchPhase::Start, at)]);
+    t.wait(SETTLE_TIME);
+    t.frame(vec![touch(1, TouchPhase::Move, at + by)]);
+    t.frame(vec![touch(1, TouchPhase::End, at + by)]);
+    t.frame(vec![touch(1, TouchPhase::Start, at)]);
+    t.frame(vec![touch(1, TouchPhase::End, at)]);
+    let key = |pressed| Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    t.frame(vec![key(true)]);
+    t.frame(vec![key(false)]);
+    t.wait(0.5);
+    assert_eq!(t.running(), None, "Enter ends LINE");
+    assert_eq!(t.h.state().session.doc().unwrap().model.iter().count(), 1, "with the point tapped before it");
+    assert!(t.h.state().session.pending_window.is_none() && t.h.state().session.selection().is_empty(), "and no click is left over");
+}
+
+#[test]
+fn a_finger_makes_another_tiled_viewport_current() {
+    let mut t = Touches::new(true);
+    t.h.state_mut().run("-vports", json!({"option": "2", "arrangement": "vertical"})).unwrap();
+    t.h.run_steps(3);
+    let before = t.h.state().canvas.rect.unwrap();
+    let full = t.h.ctx.content_rect();
+    let side = if before.center().x > full.center().x - 100.0 { -1.0 } else { 1.0 };
+    t.web_tap(before.center() + vec2(side * before.width(), 0.0));
+    let after = t.h.state().canvas.rect.unwrap();
+    assert!((after.center().x - before.center().x) * side > 10.0, "{before:?} to {after:?}");
+}
+
+#[test]
+fn two_fingers_that_move_and_lift_in_one_frame_move_the_view() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(50.0, 50.0));
+    t.tap(at);
+    let world = t.canvas_point(at);
+    let height = t.view().height;
+    let (a, b) = (at - vec2(50.0, 0.0), at + vec2(50.0, 0.0));
+    // Moved by (40, 20) and twice as far apart.
+    let (to_a, to_b) = (at + vec2(-60.0, 20.0), at + vec2(140.0, 20.0));
+    t.frame(vec![touch(1, TouchPhase::Start, a), touch(2, TouchPhase::Start, b)]);
+    t.frame(vec![
+        touch(1, TouchPhase::Move, to_a),
+        touch(2, TouchPhase::Move, to_b),
+        touch(1, TouchPhase::End, to_a),
+        touch(2, TouchPhase::End, to_b),
+    ]);
+    t.wait(0.3);
+    assert!((t.view().height - height / 2.0).abs() < 1e-3 * height, "{height} to {}", t.view().height);
+    let now = t.screen_of(world);
+    assert!((now - (at + vec2(40.0, 20.0))).length() < 1.0, "the point under the fingers went with them: {now:?}");
+    assert!(!t.menu_open());
+}
+
+/// The row is picked when the finger lifts, where the release was: the pointer is not gone yet then.
+#[test]
+fn a_finger_picks_a_dynamic_input_option() {
+    let mut t = Touches::new(true);
+    t.h.state_mut().start("line");
+    for p in ["10,10", "40,10", "40,40"] {
+        t.h.state_mut().cmdline(p);
+    }
+    t.h.run_steps(2);
+    let at = t.screen_of(Vec2::new(50.0, 50.0));
+    t.web_tap(at);
+    let before = t.h.state().session.doc().unwrap().model.iter().count();
+    t.h.state_mut().cmd.options = cadcraft_ui_egui::dyninput::OptionsMenu::open(&["Close".to_string(), "Undo".to_string()]);
+    t.wait(0.1);
+    let row = t.h.state().cmd.option_rows.iter().find(|(_, name)| name == "Close").expect("the row is shown").0;
+    t.web_tap(row.center());
+    assert_eq!(t.running(), None, "Close ends LINE");
+    assert_eq!(t.h.state().session.doc().unwrap().model.iter().count(), before + 1);
+}
+
+#[test]
+fn a_button_held_long_at_the_crosshair_opens_no_menu_and_still_pans() {
+    let hold = |t: &mut Touches, at: Pos2| {
+        t.frame(vec![press(at, true), touch(1, TouchPhase::Start, at)]);
+        t.frame(vec![press(at, false), Event::PointerGone, touch(1, TouchPhase::End, at)]);
+        t.frame(vec![press(at, true), touch(1, TouchPhase::Start, at)]);
+        t.wait(1.5);
+    };
+    // With the crosshair on the ViewCube.
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    t.web_tap(at);
+    let by = Layout::new(t.h.state().canvas.rect.unwrap()).center - t.crosshair();
+    t.frame(vec![touch(1, TouchPhase::Start, at)]);
+    t.wait(SETTLE_TIME);
+    t.frame(vec![touch(1, TouchPhase::Move, at + by)]);
+    t.frame(vec![touch(1, TouchPhase::End, at + by)]);
+    hold(&mut t, at);
+    assert!(t.h.state().touch.pressing() && !t.menu_open());
+    // PAN, started after the hold would be a long touch to egui.
+    let mut t = Touches::new(true);
+    t.web_tap(at);
+    t.h.state_mut().start("pan");
+    t.h.run_steps(2);
+    assert!(t.h.state().session.realtime_pan_active());
+    let center = t.view().center;
+    hold(&mut t, at);
+    for i in 1..=4 {
+        t.frame(vec![touch(1, TouchPhase::Move, at + vec2(15.0 * i as f32, 0.0))]);
+    }
+    assert!((t.view().center.x - center.x).abs() > 1.0, "the drawing follows the finger");
+}
+
+#[test]
+fn a_double_tap_soon_after_a_tap_is_one_double_click() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    t.web_tap(at);
+    let mut clicks = Vec::new();
+    let mut frame = |t: &mut Touches, events: Vec<Event>| {
+        t.frame(events);
+        t.h.ctx.input(|i| {
+            if i.pointer.any_released() {
+                clicks.push(i.pointer.button_double_clicked(PointerButton::Primary));
+            }
+        });
+    };
+    let tap = |t: &mut Touches, frame: &mut dyn FnMut(&mut Touches, Vec<Event>)| {
+        frame(t, vec![touch(1, TouchPhase::Start, at)]);
+        frame(t, vec![touch(1, TouchPhase::End, at)]);
+    };
+    tap(&mut t, &mut frame);
+    let until = t.now + DOUBLE_TIME + STEP;
+    while t.now < until {
+        frame(&mut t, Vec::new());
+    }
+    tap(&mut t, &mut frame);
+    tap(&mut t, &mut frame);
+    for _ in 0..40 {
+        frame(&mut t, Vec::new());
+    }
+    assert_eq!(clicks, [false, false, true]);
+}
+
+#[test]
+fn a_cancelled_touch_on_a_control_lets_its_button_go_and_clicks_nothing() {
+    for native in [false, true] {
+        let mut t = Touches::new(true);
+        if native {
+            t.h.state_mut().touch = TouchMouse::native();
+        }
+        let at = t.screen_of(Vec2::new(30.0, 70.0));
+        t.h.state_mut().session.execute("circle", &json!({"center": [10, 10], "radius": 5})).unwrap();
+        t.h.run_steps(2);
+        let cube = Layout::new(t.h.state().canvas.rect.unwrap()).center;
+        let events = |phase, at| match (native, phase) {
+            (false, TouchPhase::Start) => vec![press(at, true), touch(1, phase, at)],
+            (false, TouchPhase::Cancel) => vec![touch(1, phase, at)],
+            (true, TouchPhase::Start) => vec![touch(1, phase, at), Event::PointerMoved(at), press(at, true)],
+            _ => vec![touch(1, phase, at), Event::PointerGone],
+        };
+        t.web_tap(at);
+        let view = t.view();
+        t.frame(events(TouchPhase::Start, cube));
+        t.frame(Vec::new());
+        assert!(t.h.ctx.input(|i| i.pointer.primary_down()), "native: {native}");
+        t.frame(events(TouchPhase::Cancel, cube));
+        t.wait(0.2);
+        assert!(!t.h.ctx.input(|i| i.pointer.any_down()), "native: {native}");
+        assert_eq!(t.view(), view, "native: {native}: the ViewCube was not clicked");
     }
 }

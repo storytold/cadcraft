@@ -949,8 +949,6 @@ fn a_press_held_from_before_a_command_dialog_is_no_click_on_release() {
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
     app.run("line", serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
     let line = app.session.doc().unwrap().model.handles()[0];
-    // The UCS icon would be on the grip, and take the press.
-    app.run("ucsicon", serde_json::json!({ "on": false })).unwrap();
     // The grip at (0, 0) well left of the dialog, which is centred on the window.
     app.session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(100.0, 0.0), height: 200.0, twist: 0.0 });
     app.session.set_selection(vec![line]);

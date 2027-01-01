@@ -313,3 +313,15 @@ fn a_mouse_button_acts_only_where_it_went_down() {
         }
     }
 }
+
+/// Layout mode's window waits for its second corner; that is no corner in another drawing.
+#[test]
+fn a_layout_mode_window_ends_with_its_drawing() {
+    let mut c = Canvas::new(Change::Drawing);
+    c.h.state_mut().run("ui.toggle.layoutmode", json!({"on": true})).unwrap();
+    c.wait(0.1);
+    c.tap();
+    assert!(c.h.state().canvas.layout.busy(), "its first corner");
+    c.frame(Vec::new(), Some(When::BeforeInput));
+    assert!(!c.h.state().canvas.layout.busy());
+}

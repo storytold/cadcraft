@@ -111,17 +111,6 @@ fn same_content(a: &ListKey, b: &ListKey) -> bool {
     (a.0, a.1, a.4, a.5, a.6, a.7) == (b.0, b.1, b.4, b.5, b.6, b.7)
 }
 
-/// How far two fingers have moved and pinched.
-#[derive(Clone, Copy, Debug)]
-struct TouchMotion {
-    /// The touch sequence they are ([`crate::touch::TouchMouse::sequence`]).
-    sequence: u64,
-    /// Their midpoint.
-    center: Pos2,
-    pan: egui::Vec2,
-    zoom: f32,
-}
-
 #[derive(Default)]
 pub struct CanvasState {
     pub list: Option<DisplayList>,
@@ -187,9 +176,6 @@ pub struct CanvasState {
     pub rect: Option<Rect>,
     /// The drawing area's own widget; overlays such as the ViewCube are widgets above it.
     widget: Option<egui::Id>,
-    /// The motion of two fingers that may still lift as a tap: it moves the view once they are known
-    /// to be none, and is dropped when they are one.
-    touch_held: Option<TouchMotion>,
     pub xf: Option<Xf>,
     pub hover: Option<Handle>,
     pub snap: Option<SnapHit>,
@@ -466,8 +452,14 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     // `handle_presses`), except the second click of a Shift+double-click; with no command running
     // it keeps its usual idle meaning (deselect, or a grip click).
     let shift_zoom = inside && p.mods.shift && !p.mods.ctrl && !p.mods.alt;
-    if !shift_zoom && nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
-        let _ = app.session.realtime_zoom(f64::from(nav.response.drag_delta().y));
+    // A button held still for long is no drag to egui on a touch screen, whatever it does next.
+    let held_by_touch = app.touch.pressing() && !app.canvas.ownership.foreign() && ui.input(|i| i.pointer.primary_down());
+    let drag = (held_by_touch || nav.response.dragged_by(egui::PointerButton::Primary)).then(|| ui.input(|i| i.pointer.delta()));
+    if !shift_zoom
+        && let Some(by) = drag
+        && app.session.realtime_zoom_active()
+    {
+        let _ = app.session.realtime_zoom(f64::from(by.y));
     }
     if shift_zoom && p.dbl_primary {
         let _ = app.run("zoom.previous", serde_json::json!({}));
@@ -501,8 +493,10 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     // current tile pans it: the canvas response covers every tile, and a drag from another one
     // would move this one's view.
     let pressed_here = ui.input(|i| i.pointer.press_origin()).is_some_and(|at| nav.rect.contains(at));
-    if pressed_here && nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_pan_active() {
-        let d = nav.response.drag_delta();
+    if pressed_here
+        && let Some(d) = drag
+        && app.session.realtime_pan_active()
+    {
         let _ = app.session.realtime_pan(f64::from(d.x), f64::from(d.y));
     }
     if p.pressed_primary
@@ -556,55 +550,32 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
         let _ = app.session.zoom_about(f64::from(pinch), about);
         app.canvas.zoomed_at = Some(ui.input(|i| i.time));
     }
-    handle_touch_navigation(app, nav, fingers);
+    handle_touch_navigation(app, nav);
 }
 
 /// Two fingers on the canvas zoom about their midpoint and pan with it, wherever the crosshair is;
 /// one finger drives the crosshair ([`crate::touch`]). Only under the virtual mouse: elsewhere the
 /// first finger is already a left drag.
-fn handle_touch_navigation(app: &mut CadApp, nav: &Navigation<'_>, fingers: Option<egui::MultiTouchInfo>) {
-    let (sequence, ended) = (app.touch.sequence(), app.touch.navigated());
-    let here = app.touch.is_on(app.on_screen().as_ref());
-    let held = app.canvas.touch_held.take().filter(|_| here);
-    // Both lifted before a frame came in which they were known to be no tap.
-    if let Some(motion) = held.filter(|m| Some(m.sequence) == ended) {
-        move_view(app, nav, motion);
-    }
-    if !here || !app.touch.gesturing() {
+fn handle_touch_navigation(app: &mut CadApp, nav: &Navigation<'_>) {
+    let motions = app.touch.take_motions();
+    if !app.touch.is_on(app.on_screen().as_ref()) {
         return;
     }
-    // Two fingers can lift and two others land between two frames: those did not make this motion.
-    let held = held.filter(|m| m.sequence == sequence);
-    let motion = match fingers {
-        Some(f) => {
-            let (pan, zoom) = held.map_or((egui::Vec2::ZERO, 1.0), |m| (m.pan, m.zoom));
-            Some(TouchMotion { sequence, center: f.center_pos, pan: pan + f.translation_delta, zoom: zoom * f.zoom_delta })
+    for crate::touch::Motion { from, pan, zoom } in motions {
+        // Not while they are off the drawing.
+        if !nav.rect.contains(from + pan) {
+            continue;
         }
-        // One has lifted; whether they were a tap shows when the other does.
-        None => held,
-    };
-    if !app.touch.navigating() {
-        app.canvas.touch_held = motion;
-    } else if let Some(motion) = motion {
-        move_view(app, nav, motion);
-    }
-}
-
-/// Zoom about where two fingers are and pan with them, unless they are off the drawing.
-fn move_view(app: &mut CadApp, nav: &Navigation<'_>, motion: TouchMotion) {
-    let TouchMotion { center, pan, zoom, .. } = motion;
-    if !nav.rect.contains(center) {
-        return;
-    }
-    if (zoom - 1.0).abs() > 1e-4 {
-        let _ = app.session.zoom_about(f64::from(zoom), nav.xf.to_world(center));
-        app.canvas.zoomed_at = Some(nav.response.ctx.input(|i| i.time));
-    }
-    if pan != egui::Vec2::ZERO
-        && let Ok(st) = app.session.state_mut()
-    {
-        let view = st.view();
-        st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(pan), ..view });
+        if (zoom - 1.0).abs() > 1e-4 {
+            let _ = app.session.zoom_about(f64::from(zoom), nav.xf.to_world(from));
+            app.canvas.zoomed_at = Some(nav.response.ctx.input(|i| i.time));
+        }
+        if pan != egui::Vec2::ZERO
+            && let Ok(st) = app.session.state_mut()
+        {
+            let view = st.view();
+            st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(pan / zoom), ..view });
+        }
     }
 }
 
@@ -1491,15 +1462,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let shown = app.on_screen();
     ownership::settle(app, shown, ui.ctx());
     let foreign = app.canvas.ownership.foreign();
-    let mut resp = of_this_drawing(app, ui.interact(full, crate::framework::drawing_id(), Sense::click_and_drag()));
+    let resp = of_this_drawing(app, ui.interact(full, crate::framework::drawing_id(), Sense::click_and_drag()));
     focus_on_press(&resp);
     app.canvas.widget = Some(resp.id);
-    if app.touch.pressing() {
-        // The button held at the crosshair is a drag about to start, not egui's long touch (which
-        // counts as a right-click). Disabled, as a context menu also asks egui itself whether its
-        // enabled opener was right-clicked.
-        resp.flags.remove(egui::response::Flags::LONG_TOUCHED | egui::response::Flags::ENABLED);
-    }
     settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);

@@ -116,15 +116,17 @@ pub(super) fn over_canvas_menu(app: &CadApp, p: Pos2) -> bool {
         || app.cmd.option_rows.iter().any(|(r, _)| r.expand(2.0).contains(p))
 }
 
-/// Whether a menu the canvas paints itself ([`over_canvas_menu`]) is open.
+/// Whether a menu of the canvas's own is open: one it paints ([`over_canvas_menu`]), or the list of a
+/// dynamic block's values.
 pub(super) fn canvas_menu_open(app: &CadApp) -> bool {
-    app.canvas.cycle.is_some() || app.cmd.options.is_some()
+    app.canvas.cycle.is_some() || app.cmd.options.is_some() || app.canvas.dyn_menu.is_some()
 }
 
-/// Close the menus the canvas paints itself.
+/// Close the canvas's own menus ([`canvas_menu_open`]).
 pub(crate) fn close_menus(app: &mut CadApp) {
     app.canvas.cycle = None;
     app.cmd.options = None;
+    app.canvas.dyn_menu = None;
 }
 
 /// The selection cycling list beside the click that opened it: a row per object, its type and
@@ -178,5 +180,19 @@ mod tests {
         app.touch_hook(&ctx, &mut egui::RawInput { time: Some(1.0), events: vec![start], ..Default::default() });
         assert!(app.canvas.cycle.is_none());
         assert_eq!(super::super::touch_target(&app, &ctx, beside), Target::Canvas);
+        // The list of a dynamic block's values.
+        let grip = cadcraft_engine::doc::dynblock::DynGrip {
+            node: 1,
+            part: cadcraft_engine::doc::dynblock::GripPart::At,
+            shape: cadcraft_engine::doc::dynblock::GripShape::List,
+            at: cadcraft_geom::Vec2::new(0.0, 0.0),
+            dir: cadcraft_geom::Vec2::new(0.0, 0.0),
+            property: "Visibility".into(),
+            choices: vec!["Open".into(), "Closed".into()],
+        };
+        app.canvas.dyn_menu = Some((cadcraft_engine::doc::Handle(1), grip));
+        assert_eq!(super::super::touch_target(&app, &ctx, beside), Target::Dismiss);
+        close_menus(&mut app);
+        assert!(app.canvas.dyn_menu.is_none());
     }
 }
