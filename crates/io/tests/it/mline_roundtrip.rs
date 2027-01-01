@@ -3,10 +3,10 @@
 //! `ACAD_MLINESTYLE` dictionary, as the DXF Reference describes. Foreign files read the same way,
 //! and hostile ones don't panic.
 
-use cadcraft_color::Color;
+use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Common, Drawing, EntityKind, MLine, MLineCaps, MLineCut, MLineElement, MLineJust, MLineStyle, Space};
-use cadcraft_dxf::{Tag, records, sections};
 use cadcraft_geom::Vec2;
+use craft_dxf::{Tag, records, sections};
 
 fn mlines(d: &Drawing) -> Vec<MLine> {
     d.model
@@ -31,6 +31,24 @@ fn wall() -> MLineStyle {
         end_caps: MLineCaps { line: false, outer_arc: true, inner_arcs: false, angle: std::f64::consts::FRAC_PI_2 },
         joints: true,
         fill: Some(Color::Index(3)),
+    }
+}
+
+/// The true colours of a style's fill and elements come back as they were, not as the nearest index.
+#[test]
+fn true_colours_of_a_style_survive_save_and_reopen() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    let mut style = wall();
+    style.fill = Some(Color::True(Rgb(200, 210, 190)));
+    style.elements[0].color = Color::True(Rgb(12, 34, 56));
+    d.mline_styles.push(style.clone());
+    d.add(&Space::Model, Common::default(), EntityKind::MLine(MLine::new(&style, &[Vec2::ZERO, Vec2::X], false, MLineJust::Zero, 1.0))).unwrap();
+    for file in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, file).unwrap(), file).unwrap();
+        let colours = |s: &MLineStyle| (s.fill, s.elements.iter().map(|e| e.color).collect::<Vec<_>>());
+        assert_eq!(colours(back.mline_style("Wall").unwrap()), colours(&style), "{file}");
+        assert_eq!(colours(&mlines(&back)[0].def), colours(&style), "{file}: the multiline");
     }
 }
 
@@ -84,7 +102,7 @@ fn mlines_and_styles_survive_save_and_reopen() {
     assert_eq!(back.header.f64("CMLSCALE", 0.0), 2.5);
 
     // The file links up as the DXF Reference describes.
-    let tags = cadcraft_dxf::parse(saved.as_bytes()).unwrap();
+    let tags = craft_dxf::parse(saved.as_bytes()).unwrap();
     let secs = sections(&tags);
     let recs = |name: &str| records(&secs.iter().find(|s| s.name == name).unwrap().tags);
     let val = |t: &[Tag], c: i32| t.iter().find(|g| g.code == c).map(Tag::str).unwrap_or_default();
@@ -284,6 +302,7 @@ fn hostile_mline_does_not_panic() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn mline_survives_dwg_save_and_reopen() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let mut d = Drawing::new_imperial();
     d.mline_styles.push(wall());
     let mut m = MLine::new(&wall(), &[Vec2::new(0.0, 0.0), Vec2::new(8.0, 0.0), Vec2::new(8.0, 6.0)], false, MLineJust::Top, 1.5);

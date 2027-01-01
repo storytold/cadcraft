@@ -1,16 +1,21 @@
 use super::{
     Accept, EntityKind, Input, Interactive, Point, PolyVertex, Prompt, RayLine, Result, Session, Step, Value, Vec2, added, bad, json, lwpoly, number,
-    point_param, point_req, points_param, size_param, v3,
+    point_req, point3_value, points3_param, size_param, v3,
 };
+use crate::cmd::inquiry::fmt_d;
 
 pub(super) fn run_point(s: &mut Session, p: &Value) -> Result<Value> {
-    let pts = match point_param(p, "at") {
+    let at = match p.get("at") {
+        Some(a) => point3_value("point", "at", a)?,
+        None => None,
+    };
+    let pts = match at {
         Some(a) => vec![a],
-        None => points_param(p, "points").ok_or_else(|| bad("point", "`at` or `points` is required"))?,
+        None => points3_param("point", p, "points")?.ok_or_else(|| bad("point", "`at` or `points` is required"))?,
     };
     let mut hs = Vec::new();
     for q in pts {
-        hs.push(s.add_entity(EntityKind::Point(Point { p: v3(q), angle: 0.0 }))?.hex());
+        hs.push(s.add_entity(EntityKind::Point(Point { p: q, angle: 0.0 }))?.hex());
     }
     Ok(json!({ "handles": hs }))
 }
@@ -50,12 +55,13 @@ pub(super) struct PointM {
 }
 
 impl Interactive for PointM {
+    fn holds_point(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "POINT"
     }
-    fn prompt(&self, s: &Session) -> Prompt {
-        let d = s.doc().ok();
-        let _ = d;
+    fn prompt(&self, _s: &Session) -> Prompt {
         Prompt::new("Specify a point", Accept::POINT)
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
@@ -66,7 +72,7 @@ impl Interactive for PointM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match i {
             Input::Point(p) => {
-                s.add_entity(EntityKind::Point(Point { p: v3(p), angle: 0.0 }))?;
+                s.add_entity(EntityKind::Point(Point { p: p.to3(s.point_z()), angle: 0.0 }))?;
                 Ok(if self.multiple { Step::Continue } else { Step::Done })
             }
             Input::Enter => Ok(Step::Done),
@@ -124,6 +130,9 @@ pub(super) struct DonutM {
 }
 
 impl Interactive for DonutM {
+    fn holds_point(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "DONUT"
     }
@@ -132,8 +141,8 @@ impl Interactive for DonutM {
         let di = d.map(|d| d.header.f64("DONUTID", 0.5)).unwrap_or(0.5);
         let dout = d.map(|d| d.header.f64("DONUTOD", 1.0)).unwrap_or(1.0);
         match (self.inside, self.outside) {
-            (None, _) => Prompt::new("Specify inside diameter of donut", Accept::NUMBER).default(format!("{di:.4}")),
-            (Some(_), None) => Prompt::new("Specify outside diameter of donut", Accept::NUMBER).default(format!("{dout:.4}")),
+            (None, _) => Prompt::new("Specify inside diameter of donut", Accept::NUMBER).default(fmt_d(s, di)),
+            (Some(_), None) => Prompt::new("Specify outside diameter of donut", Accept::NUMBER).default(fmt_d(s, dout)),
             _ => Prompt::new("Specify center of donut", Accept::POINT).kw(&[]),
         }
     }

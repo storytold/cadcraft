@@ -8,13 +8,18 @@
 //! The reader walks those sections with a level counter over the record's tags, so an
 //! unterminated or unbalanced section ends with the record; counts of leaders, lines,
 //! vertices and attribute values are capped.
+//!
+//! The text (304) takes MTEXT's caret codes and a block attribute value (302) a single-line
+//! string's, as [`mtext_dxf`] reads and writes them.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, Handle, Insert, MLeader, MLeaderStyle, MText};
-use cadcraft_dxf::Tag;
 use cadcraft_geom::Vec3;
+use craft_dxf::Tag;
+
+use crate::dxf_read::mtext_dxf;
 
 /// Most leader roots (landings) read per multileader.
 const MAX_ROOTS: usize = 256;
@@ -36,6 +41,8 @@ const NO_COLOR: i64 = -939_524_096;
 pub(crate) struct Pending {
     style: Option<String>,
     attribs: Vec<(String, String)>,
+    /// The record holds more leaders, lines, vertices or attribute values than are read.
+    pub(crate) cut: bool,
 }
 
 /// A point read group by group (x, then y and z).
@@ -109,14 +116,33 @@ struct Parsed {
     block_scale_ctx: P,
     block_rotation_ctx: Option<f64>,
     roots: Vec<Root>,
+    /// Something was past a cap and left out.
+    cut: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Level {
+pub(crate) enum Level {
     Entity,
     Context,
     Root,
     Line,
+}
+
+impl Level {
+    /// The level after group `t` of a multileader's record: the sections open and close as
+    /// [`parse`] reads them.
+    pub(crate) fn after(self, t: &Tag) -> Self {
+        let opens = |name: &str| t.str().trim_start().starts_with(name);
+        match (self, t.code) {
+            (Level::Entity, 300) if opens("CONTEXT_DATA") => Level::Context,
+            (Level::Context, 302) if opens("LEADER") => Level::Root,
+            (Level::Root, 304) if opens("LEADER_LINE") => Level::Line,
+            (Level::Context | Level::Root | Level::Line, 301) => Level::Entity,
+            (Level::Root | Level::Line, 303) => Level::Context,
+            (Level::Line, 305) => Level::Root,
+            _ => self,
+        }
+    }
 }
 
 fn handle(t: &Tag) -> Option<String> {
@@ -160,10 +186,12 @@ fn parse(tags: &[Tag]) -> Parsed {
                 // Block attribute values: ATTDEF handle (330), index, width, then the text (302).
                 330 => attrib = handle(t),
                 302 => {
-                    if let Some(h) = attrib.take()
-                        && p.attribs.len() < MAX_ATTRIBS
-                    {
-                        p.attribs.push((h, t.str()));
+                    if let Some(h) = attrib.take() {
+                        if p.attribs.len() < MAX_ATTRIBS {
+                            p.attribs.push((h, mtext_dxf::decode_line(&t.str())));
+                        } else {
+                            p.cut = true;
+                        }
                     }
                 }
                 _ => {}
@@ -172,6 +200,7 @@ fn parse(tags: &[Tag]) -> Parsed {
                 301 => lvl = Level::Entity,
                 302 if t.str().trim_start().starts_with("LEADER") => {
                     root_kept = p.roots.len() < MAX_ROOTS;
+                    p.cut |= !root_kept;
                     if root_kept {
                         p.roots.push(Root::default());
                     }
@@ -183,7 +212,7 @@ fn parse(tags: &[Tag]) -> Parsed {
                 41 => p.text_height = finite(f),
                 140 => p.arrow_ctx = finite(f),
                 290 => p.has_text = Some(t.i64() != 0),
-                304 => p.text = Some(t.str()),
+                304 => p.text = Some(mtext_dxf::decode_contents(&t.str())),
                 340 => p.text_style_ctx = handle(t),
                 12 | 22 | 32 => {
                     p.text_location.take(12, c, f);
@@ -214,6 +243,7 @@ fn parse(tags: &[Tag]) -> Parsed {
                 301 => lvl = Level::Entity,
                 304 if t.str().trim_start().starts_with("LEADER_LINE") => {
                     line_kept = root_kept && lines < MAX_LINES;
+                    p.cut |= !line_kept;
                     if line_kept && let Some(r) = p.roots.last_mut() {
                         r.lines.push(Vec::new());
                         lines += 1;
@@ -239,6 +269,7 @@ fn parse(tags: &[Tag]) -> Parsed {
                 301 => lvl = Level::Entity,
                 10 => {
                     vertex_kept = line_kept && vertices < MAX_VERTICES;
+                    p.cut |= !vertex_kept;
                     if vertex_kept && let Some(l) = p.roots.last_mut().and_then(|r| r.lines.last_mut()) {
                         l.push(Vec3::new(f, 0.0, 0.0));
                         vertices += 1;
@@ -310,6 +341,7 @@ pub(crate) fn read(tags: &[Tag]) -> MLeader {
             line_spacing: pos(p.line_spacing).unwrap_or(1.0),
             line_spacing_exact: p.line_spacing_style == Some(2),
             columns: None,
+            background: None,
         }
     });
     let block = has_block.then(|| {
@@ -325,6 +357,7 @@ pub(crate) fn read(tags: &[Tag]) -> MLeader {
             rows: 1,
             col_spacing: 0.0,
             row_spacing: 0.0,
+            clip: None,
         }
     });
     MLeader {
@@ -371,7 +404,7 @@ pub(crate) fn resolve(tags: &[Tag], m: &mut MLeader, styles: &HashMap<String, St
             None => m.block = None,
         }
     }
-    Pending { style: p.style, attribs: p.attribs }
+    Pending { style: p.style, attribs: p.attribs, cut: p.cut }
 }
 
 /// Multileader style names (by MLEADERSTYLE handle, from the ACAD_MLEADERSTYLE dictionary) and
@@ -452,9 +485,12 @@ fn attribs(d: &Drawing, ins: &Insert, values: &[(String, String)]) -> Vec<Attrib
 }
 
 /// What a MULTILEADER record points at in the file being written.
-pub(crate) struct Refs {
+pub(crate) struct Refs<'a> {
     /// MLEADERSTYLE handle.
     pub style: String,
+    /// The drawing's style of the multileader's style name (the first of that name, ignoring
+    /// case), when it has one.
+    pub style_def: Option<&'a MLeaderStyle>,
     /// STYLE record handle of the text.
     pub text_style: Option<String>,
     /// BLOCK_RECORD handle of the content block.
@@ -462,7 +498,7 @@ pub(crate) struct Refs {
 }
 
 /// The groups of a MULTILEADER record after its `AcDbMLeader` marker.
-pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs) -> Vec<Tag> {
+pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
     let mut t: Vec<Tag> = Vec::new();
     let s = |t: &mut Vec<Tag>, c: i32, v: &str| t.push(Tag::s(c, v));
     let f = |t: &mut Vec<Tag>, c: i32, v: f64| t.push(Tag::f(c, v));
@@ -472,7 +508,7 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs) -> Vec<Tag> {
         t.push(Tag::f(c + 10, v.y));
         t.push(Tag::f(c + 20, v.z));
     };
-    let style = d.mleader_styles.iter().find(|x| x.name.eq_ignore_ascii_case(&m.style)).cloned().unwrap_or_default();
+    let style = r.style_def.cloned().unwrap_or_default();
     // Block content wins over text when an entity has both (DXF has one content type).
     let block = m.block.as_ref().zip(r.block.as_ref());
     let text = if block.is_some() { None } else { m.text.as_ref() };
@@ -500,7 +536,7 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs) -> Vec<Tag> {
     i(&mut t, 177, 1);
     i(&mut t, 290, i64::from(text.is_some()));
     if let Some(x) = text {
-        s(&mut t, 304, &x.contents);
+        s(&mut t, 304, &mtext_dxf::encode_contents(&x.contents));
         p(&mut t, 11, Vec3::Z);
         if let Some(h) = &r.text_style {
             s(&mut t, 340, h);
@@ -616,24 +652,21 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs) -> Vec<Tag> {
         p(&mut t, 10, b.scale);
         f(&mut t, 43, b.rotation);
         i(&mut t, 176, 1);
-        // Attribute values by their ATTDEF in the block.
-        let defs: Vec<(Handle, &str)> = d
-            .block(&b.block)
-            .map(|blk| {
-                blk.entities
-                    .iter()
-                    .filter_map(|e| if let EntityKind::AttDef(ad) = &e.kind { Some((e.handle, ad.tag.as_str())) } else { None })
-                    .collect()
-            })
+        // Attribute values by their ATTDEF in the block, the definitions gathered by tag once.
+        let blk = d.block(&b.block);
+        let defs = blk.map(|blk| blk.attdefs_by_tag()).unwrap_or_default();
+        // 177 is the ATTDEF's place among the block's definitions, counting from 1, as AutoCAD
+        // writes it. AutoCAD reads a DWG multileader whose index is 0 as having no value and shows
+        // the definition's default text instead.
+        let place: HashMap<Handle, i64> = blk
+            .map(|blk| blk.entities.iter().filter(|e| matches!(e.kind, EntityKind::AttDef(_))).zip(1..).map(|(e, k)| (e.handle, k)).collect())
             .unwrap_or_default();
-        let mut n = 0i64;
         for a in &b.attribs {
-            let Some((h, _)) = defs.iter().find(|(_, tag)| tag.eq_ignore_ascii_case(&a.tag)) else { continue };
-            s(&mut t, 330, &h.hex());
-            i(&mut t, 177, n);
+            let Some(def) = defs.get(&cadcraft_doc::TagKey(&a.tag)) else { continue };
+            s(&mut t, 330, &def.handle.hex());
+            i(&mut t, 177, place.get(&def.handle).copied().unwrap_or(1));
             f(&mut t, 44, 0.0);
-            s(&mut t, 302, &a.text.value);
-            n += 1;
+            s(&mut t, 302, &mtext_dxf::encode_line(&a.text.value));
         }
     }
     i(&mut t, 293, 0);

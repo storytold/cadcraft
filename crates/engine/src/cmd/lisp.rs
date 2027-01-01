@@ -35,7 +35,7 @@ fn source(p: &Value) -> Result<(String, String)> {
     }
     if let Some(data) = str_param(p, "data") {
         let bytes = super::file::base64_decode(data).ok_or_else(|| bad("appload", "invalid base64"))?;
-        return Ok((str_param(p, "name").unwrap_or("untitled.lsp").to_string(), String::from_utf8_lossy(&bytes).into_owned()));
+        return Ok((str_param(p, "name").unwrap_or("untitled.lsp").to_string(), super::file::decode_script(&bytes).into_owned()));
     }
     // The path is read as it is given (a JSON caller may name a file or folder with spaces);
     // only a path of blanks alone is refused.
@@ -50,8 +50,8 @@ fn source(p: &Value) -> Result<(String, String)> {
 }
 
 /// The result of a blocking LISP run as JSON, with the lines it printed.
-fn report(s: &Session, from_log: usize, r: Option<std::result::Result<Lv, String>>) -> Value {
-    let output: Vec<String> = s.log.get(from_log..).map(|l| l.to_vec()).unwrap_or_default();
+fn report(s: &Session, from_log: u64, r: Option<std::result::Result<Lv, String>>) -> Value {
+    let output: Vec<String> = s.log_since(from_log).to_vec();
     match r {
         Some(Ok(v)) => json!({ "value": to_text(&v, true), "output": output }),
         Some(Err(e)) => json!({ "error": e, "output": output }),
@@ -62,7 +62,7 @@ fn report(s: &Session, from_log: usize, r: Option<std::result::Result<Lv, String
 fn run_appload(s: &mut Session, p: &Value) -> Result<Value> {
     let (name, text) = source(p)?;
     let before = s.lisp_commands();
-    let from = s.log.len();
+    let from = s.log_mark();
     let r = s.lisp_load(&name, &text, true)?;
     let mut out = report(s, from, r);
     // The commands the file defined, so a caller can run them next (a failed file may still
@@ -82,7 +82,7 @@ fn input_value(v: &Value) -> Lv {
 fn run_lisp(s: &mut Session, p: &Value) -> Result<Value> {
     let code = str_param(p, "code").ok_or_else(|| bad("lisp", "`code` is required"))?;
     let inputs = p.get("inputs").and_then(Value::as_array).map(|a| a.iter().map(input_value).collect()).unwrap_or_default();
-    let from = s.log.len();
+    let from = s.log_mark();
     let r = s.lisp_eval(code, false, true, inputs).map_err(|e| match e {
         EngineError::Other(m) => bad("lisp", m),
         e => e,

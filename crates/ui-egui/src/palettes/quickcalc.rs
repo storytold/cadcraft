@@ -2,11 +2,19 @@
 //! variables are evaluated by `cal`; values are read from the drawing by `quickcalc.pick`, whose
 //! point prompts run on the command line like any other command.
 
-use egui::{RichText, vec2};
+use craft::behavior::ColumnWidth;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer, Sizing};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row};
+use craft::ui::sections::Section;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+use egui::vec2;
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// What `quickcalc.pick` writes to the command history before the value it read.
 const PICKED: &str = "QuickCalc: ";
@@ -14,10 +22,14 @@ const PICKED: &str = "QuickCalc: ";
 const MAX_HISTORY: usize = 100;
 /// Variables kept.
 const MAX_VARS: usize = 50;
+/// Bound each saved expression/result and variable name, including hand-edited preferences.
+// CAL accepts expressions up to 10,000 bytes, including a variable's name on its own.
+const MAX_TEXT_BYTES: usize = 10_000;
+const MAX_NAME_BYTES: usize = MAX_TEXT_BYTES;
 const KINDS: [(&str, &str); 4] = [("length", "Length"), ("area", "Area"), ("volume", "Volume"), ("angle", "Angle")];
 
 #[derive(Clone, Default)]
-struct State {
+pub(crate) struct State {
     input: String,
     /// (expression, result) newest last.
     history: Vec<(String, String)>,
@@ -39,8 +51,17 @@ struct State {
     pending: Option<usize>,
 }
 
-fn id() -> egui::Id {
-    egui::Id::unique("cadcraft-quickcalc")
+fn valid_name(name: &str) -> bool {
+    name.len() <= MAX_NAME_BYTES
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !["pi", "e", "ans"].contains(&name)
+}
+
+/// CAL variables are finite numbers or 2D points; no nested arrays or objects.
+fn valid_value(value: &Value) -> bool {
+    let number = |v: &Value| v.as_f64().is_some_and(f64::is_finite);
+    number(value) || value.as_array().is_some_and(|a| a.len() == 2 && a.iter().all(number))
 }
 
 /// A variable's value as typed into an expression: a number, or a point as `[x,y]`.
@@ -57,6 +78,61 @@ fn result_value(r: &Value) -> Option<Value> {
 }
 
 impl State {
+    /// Only durable calculator data: never resume an in-flight drawing pick after a restart.
+    pub(crate) fn prefs(&self) -> Value {
+        let history: Vec<_> = self
+            .history
+            .iter()
+            .rev()
+            .take(MAX_HISTORY)
+            .filter(|(expr, result)| expr.len() <= MAX_TEXT_BYTES && result.len() <= MAX_TEXT_BYTES)
+            .collect();
+        let vars: Vec<_> = self.vars.iter().filter(|(name, value)| valid_name(name) && valid_value(value)).take(MAX_VARS).collect();
+        json!({"history": history.into_iter().rev().collect::<Vec<_>>(), "vars": vars,
+            "ans": self.ans.as_ref().filter(|v| valid_value(v))})
+    }
+
+    /// Restore bounded, independently validated entries; older preferences have no calculator.
+    pub(crate) fn load_prefs(&mut self, value: &Value) {
+        if !value.is_object() {
+            return;
+        }
+        if let Some(history) = value.get("history").and_then(Value::as_array) {
+            self.history = history
+                .iter()
+                .rev()
+                .take(MAX_HISTORY)
+                .filter_map(|entry| {
+                    let pair = entry.as_array().filter(|a| a.len() == 2)?;
+                    let expr = pair.first()?.as_str().filter(|s| s.len() <= MAX_TEXT_BYTES)?;
+                    let result = pair.get(1)?.as_str().filter(|s| s.len() <= MAX_TEXT_BYTES)?;
+                    Some((expr.to_string(), result.to_string()))
+                })
+                .collect();
+            self.history.reverse();
+        }
+        if let Some(vars) = value.get("vars").and_then(Value::as_array) {
+            self.vars.clear();
+            for entry in vars {
+                // Only valid entries count toward the limit.
+                if self.vars.len() >= MAX_VARS {
+                    break;
+                }
+                let Some(pair) = entry.as_array().filter(|a| a.len() == 2) else { continue };
+                let Some(name) = pair.first().and_then(Value::as_str).filter(|s| s.len() <= MAX_NAME_BYTES) else { continue };
+                let name = name.to_ascii_lowercase();
+                let Some(value) = pair.get(1).filter(|v| valid_value(v)) else { continue };
+                if valid_name(&name) {
+                    self.vars.retain(|(key, _)| key != &name);
+                    self.vars.push((name, value.clone()));
+                }
+            }
+        }
+        if let Some(ans) = value.get("ans") {
+            self.ans = valid_value(ans).then(|| ans.clone());
+        }
+    }
+
     fn vars_json(&self) -> Value {
         let mut m = serde_json::Map::new();
         for (k, v) in &self.vars {
@@ -88,9 +164,7 @@ impl State {
     }
     fn add_var(&mut self, app: &mut CadApp) {
         let name = self.var_name.trim().to_ascii_lowercase();
-        let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && !["pi", "e", "ans"].contains(&name.as_str());
+        let valid = valid_name(&name);
         if !valid {
             self.error = Some(crate::tl!("A variable name starts with a letter and has only letters, digits and _").into());
             return;
@@ -186,7 +260,7 @@ impl State {
 /// Hiding the panel leaves its expression, history and variables intact.
 pub(crate) fn toggle(app: &mut CadApp) -> Result<Value, String> {
     let panel = crate::docking::Panel::QuickCalc;
-    if app.ui.docking.layout.contains(&panel) {
+    if app.ui.docking.layout().contains(&panel) {
         crate::docking::command(app, false, &json!({ "operation": "close", "panel": panel.id() }))
     } else {
         open(app)
@@ -197,7 +271,7 @@ pub(crate) fn toggle(app: &mut CadApp) -> Result<Value, String> {
 /// returns where it was closed.
 pub fn open(app: &mut CadApp) -> Result<Value, String> {
     let panel = crate::docking::Panel::QuickCalc;
-    let first = !app.ui.docking.layout.contains(&panel) && !app.ui.docking.hidden.iter().any(|(p, _)| *p == panel);
+    let first = !app.ui.docking.layout().contains(&panel) && !app.ui.docking.hidden().iter().any(|(p, _)| *p == panel);
     let r = crate::docking::command(app, false, &json!({ "operation": "open", "panel": panel.id() }))?;
     if !first {
         return Ok(r);
@@ -212,46 +286,57 @@ pub fn open(app: &mut CadApp) -> Result<Value, String> {
 /// AccessKit label becomes "Value"), and the placeholder repeats the meaning instead of the
 /// unexplained "1" example.
 fn value_row(ui: &mut egui::Ui, value: &mut String) {
-    let label = ui.label(crate::tl!("Value"));
-    ui.add(egui::TextEdit::singleline(value).hint_text(crate::tl!("Value")).desired_width(120.0)).labelled_by(label.id);
+    let label = Text::new(crate::tl!("Value")).show(ui);
+    let field = TextField::new(crate::tl!("Value"), Bind::bound(value))
+        .limit(None)
+        .placeholder(crate::tl!("Value"))
+        .width_chars(13)
+        .show(ui)
+        .response
+        .labelled_by(label.id);
+    // The visible field owns the accessible name. Also expose the hint that the
+    // text adapter puts on its hidden editor.
+    ui.ctx().accesskit_node_builder(field.id, |node| node.set_placeholder(crate::tl!("Value")));
 }
 
 /// Quick Calculator dock body: expression entry with evaluation, variables and unit conversion.
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = Tokens::get();
-    let mut st: State = ui.ctx().data_mut(|d| d.get_temp(id())).unwrap_or_default();
+    let mut st = std::mem::take(&mut app.quickcalc);
     st.collect(app);
     egui::ScrollArea::vertical().id_salt("dock-quickcalc").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(6.0);
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         // The expression and its buttons.
-        let w = ui.available_width() - 12.0;
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            let field = egui::TextEdit::singleline(&mut st.input).hint_text(crate::tl!("Expression")).font(crate::theme::mono()).desired_width(w);
-            let r = ui.add(field);
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let r = TextField::new(crate::tl!("Expression"), Bind::bound(&mut st.input))
+                .limit(None)
+                .placeholder(crate::tl!("Expression"))
+                .sizing(Sizing::FillWidth)
+                .mono()
+                .submits()
+                .show(ui);
+            if r.submitted {
                 st.evaluate(app);
-                r.request_focus();
             }
         });
         if let Some(e) = &st.error {
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new(e).color(t.text_dim).font(crate::theme::small()));
+                Text::new(e.to_string()).shade(Shade::Muted).role(TypeRole::Caption).show(ui);
             });
         }
         ui.horizontal_wrapped(|ui| {
             ui.add_space(6.0);
-            if ui.button("=").on_hover_text(crate::tl!("Evaluate")).clicked() {
+            if Button::new("=").show(ui).response.on_hover_text(crate::tl!("Evaluate")).clicked() {
                 st.evaluate(app);
             }
-            if ui.button(crate::tl!("Clear")).clicked() {
+            if Button::new(crate::tl!("Clear")).show(ui).clicked() {
                 st.input.clear();
                 st.error = None;
             }
             let has_value = !st.input.trim().is_empty();
-            if ui.add_enabled(has_value, egui::Button::new(crate::tl!("Paste to Command Line"))).clicked() {
+            if Button::new(crate::tl!("Paste to Command Line")).enabled(has_value).show(ui).clicked() {
                 let v = st.input.trim().trim_start_matches('[').trim_end_matches(']').to_string();
                 app.cmdline(&v);
             }
@@ -259,7 +344,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         // Values read from the drawing.
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new(crate::tl!("Get from the Drawing")).color(t.text_dim));
+            Text::new(crate::tl!("Get from the Drawing")).shade(Shade::Muted).show(ui);
         });
         ui.horizontal_wrapped(|ui| {
             ui.add_space(6.0);
@@ -269,25 +354,21 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 ("Angle", crate::tl!("Angle")),
                 ("Intersection", crate::tl!("Intersection")),
             ] {
-                if ui.add_enabled(st.pending.is_none(), egui::Button::new(label)).clicked() {
+                if Button::new(label.to_string()).enabled(st.pending.is_none()).show(ui).clicked() {
                     st.pick(app, mode);
                 }
             }
         });
-        ui.separator();
         // History: click an entry to reuse its expression, its result with the second button.
-        egui::CollapsingHeader::new(crate::tl!("History")).id_salt("qc-history").default_open(true).show(ui, |ui| {
+        Section::new(crate::tl!("History")).id_salt("qc-history").show(ui, |ui, _| {
             let mut reuse = None;
             for (expr, result) in st.history.iter().rev().take(20) {
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Label::new(RichText::new(expr).font(crate::theme::mono())).sense(egui::Sense::click())).clicked() {
+                Row::new().show(ui, |ui, _| {
+                    if Button::new(expr.to_string()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui).clicked() {
                         reuse = Some(expr.clone());
                     }
-                    ui.label(RichText::new("=").color(t.text_dim));
-                    if ui
-                        .add(egui::Label::new(RichText::new(result).font(crate::theme::mono()).color(t.accent)).sense(egui::Sense::click()))
-                        .clicked()
-                    {
+                    Text::new("=").shade(Shade::Muted).show(ui);
+                    if Button::new(result.to_string()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui).clicked() {
                         reuse = Some(if result.contains(',') { format!("[{result}]") } else { result.clone() });
                     }
                 });
@@ -295,65 +376,68 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if let Some(e) = reuse {
                 st.input = e;
             }
-            if !st.history.is_empty() && ui.small_button(crate::tl!("Clear History")).clicked() {
+            if !st.history.is_empty() && Button::new(crate::tl!("Clear History")).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                 st.history.clear();
             }
         });
         // Units conversion.
-        egui::CollapsingHeader::new(crate::tl!("Units Conversion")).id_salt("qc-units").default_open(true).show(ui, |ui| {
+        Section::new(crate::tl!("Units Conversion")).id_salt("qc-units").show(ui, |ui, _| {
             let tables = st.units(app);
-            egui::Grid::new("qc-units-grid").num_columns(2).spacing(vec2(6.0, 4.0)).show(ui, |ui| {
-                ui.label(crate::tl!("Type"));
-                let kind_label = KINDS.get(st.kind).map_or("", |k| k.1);
-                craft_ui::ComboBox::from_id_salt("qc-kind").selected_text(crate::i18n::t(kind_label)).show_ui(ui, |ui| {
-                    for (i, (_, label)) in KINDS.iter().enumerate() {
-                        if ui.selectable_label(st.kind == i, crate::i18n::t(label)).clicked() {
-                            st.kind = i;
-                            st.default_pair();
-                            st.conv_result.clear();
-                        }
-                    }
+            Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("qc-units-grid").show(ui, |ui, _| {
+                Text::new(crate::tl!("Type")).show(ui);
+                let kinds = KINDS.iter().enumerate().map(|(i, (_, label))| Entry::new(i, crate::i18n::t(label))).collect::<Vec<_>>();
+                let pick = crate::framework::show_palette_select(ui, "qc_kind", |ui, epoch| {
+                    crate::framework::select(crate::tl!("Type"), Bind::given(st.kind), &kinds).id_salt(("qc_kind", epoch)).show(ui)
                 });
-                ui.end_row();
-                let list = tables.get(st.kind).map(|(_, l)| l.clone()).unwrap_or_default();
-                for (label, salt, which) in [(crate::tl!("From"), "qc-from", 0), (crate::tl!("To"), "qc-to", 1)] {
-                    ui.label(label);
-                    let sel = if which == 0 { &mut st.from } else { &mut st.to };
-                    let shown = list.get(*sel).map(|u| u.1.clone()).unwrap_or_default();
-                    craft_ui::ComboBox::from_id_salt(salt).selected_text(shown).show_ui(ui, |ui| {
-                        for (i, (_, sym)) in list.iter().enumerate() {
-                            if ui.selectable_label(*sel == i, sym).clicked() {
-                                *sel = i;
-                            }
-                        }
+                if let Some(&kind) = pick.events.committed()
+                    && kind != st.kind
+                {
+                    st.kind = kind;
+                    st.default_pair();
+                    st.conv_result.clear();
+                }
+
+                let units = tables
+                    .get(st.kind)
+                    .into_iter()
+                    .flat_map(|(_, list)| list.iter())
+                    .enumerate()
+                    .map(|(i, (_, sym))| Entry::new(i, sym.clone()))
+                    .collect::<Vec<_>>();
+                for (label, salt, sel) in [(crate::tl!("From"), "qc-from", &mut st.from), (crate::tl!("To"), "qc-to", &mut st.to)] {
+                    Text::new(label).show(ui);
+                    let pick = crate::framework::show_palette_select(ui, salt, |ui, epoch| {
+                        crate::framework::select(label, Bind::given(*sel), &units).id_salt((salt, epoch)).show(ui)
                     });
-                    ui.end_row();
+                    if let Some(&unit) = pick.events.committed() {
+                        *sel = unit;
+                    }
                 }
                 value_row(ui, &mut st.conv_value);
-                ui.end_row();
-                if ui.button(crate::tl!("Convert")).clicked() {
+            });
+            // The label column can be narrower than the action, especially in a dock.
+            Row::new().wrap(true).show(ui, |ui, _| {
+                if Button::new(crate::tl!("Convert")).sizing(Sizing::Content).show(ui).clicked() {
                     st.convert(app);
                 }
                 if !st.conv_result.is_empty() {
-                    let r = ui
-                        .add(egui::Label::new(RichText::new(&st.conv_result).font(crate::theme::mono()).color(t.accent)).sense(egui::Sense::click()));
+                    let r = Button::new(st.conv_result.clone()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui);
                     if r.clicked() {
                         st.input.push_str(&st.conv_result);
                     }
                 }
-                ui.end_row();
             });
         });
         // Variables: click one to put its name into the expression.
-        egui::CollapsingHeader::new(crate::tl!("Variables")).id_salt("qc-vars").default_open(true).show(ui, |ui| {
+        Section::new(crate::tl!("Variables")).id_salt("qc-vars").show(ui, |ui, _| {
             let mut remove = None;
             for (i, (name, v)) in st.vars.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Label::new(RichText::new(name).font(crate::theme::mono())).sense(egui::Sense::click())).clicked() {
+                Row::new().show(ui, |ui, _| {
+                    if Button::new(name.to_string()).size(craft::theme::ControlSize::Sm).sizing(Sizing::Content).show(ui).clicked() {
                         st.input.push_str(name);
                     }
-                    ui.label(RichText::new(format!("= {}", var_text(v))).font(crate::theme::mono()).color(t.text_dim));
-                    if ui.small_button("×").on_hover_text(crate::tl!("Delete")).clicked() {
+                    Text::new(format!("= {}", var_text(v))).role(TypeRole::Mono).shade(Shade::Muted).show(ui);
+                    if Button::new("×").size(craft::theme::ControlSize::Sm).show(ui).response.on_hover_text(crate::tl!("Delete")).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -361,35 +445,122 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if let Some(i) = remove {
                 st.vars.remove(i);
             }
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.var_name).hint_text(crate::tl!("Name")).desired_width(60.0));
-                ui.label("=");
-                ui.add(egui::TextEdit::singleline(&mut st.var_expr).hint_text(crate::tl!("Expression")).desired_width(110.0));
-                if ui.button(crate::tl!("Add")).clicked() {
+            Row::new().show(ui, |ui, _| {
+                TextField::new(crate::tl!("Name"), Bind::bound(&mut st.var_name)).limit(None).placeholder(crate::tl!("Name")).width_chars(6).show(ui);
+                Text::new("=").show(ui);
+                TextField::new(crate::tl!("Expression"), Bind::bound(&mut st.var_expr))
+                    .limit(None)
+                    .placeholder(crate::tl!("Expression"))
+                    .width_chars(11)
+                    .show(ui);
+                if Button::new(crate::tl!("Add")).show(ui).clicked() {
                     st.add_var(app);
                 }
             });
         });
     });
-    ui.ctx().data_mut(|d| d.insert_temp(id(), st));
+    app.quickcalc = st;
 }
 
 #[cfg(test)]
 mod tests {
+    use cadcraft_engine::Session;
     use egui::accesskit::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
-    use super::value_row;
+    use super::{MAX_HISTORY, MAX_TEXT_BYTES, MAX_VARS, State, value_row};
+    use crate::{CadApp, Services};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn preferences_restore_numbers_points_history_and_ans_without_pending_input() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let mut state = State { var_name: "Width".into(), var_expr: "2+3".into(), ..State::default() };
+        state.add_var(&mut app);
+        state.var_name = "origin".into();
+        state.var_expr = "[3,4]".into();
+        state.add_var(&mut app);
+        state.input = "origin*width".into();
+        state.evaluate(&mut app);
+        state.pending = Some(123);
+        state.error = Some("transient error".into());
+        app.quickcalc = state;
+
+        let mut restarted = CadApp::new(Session::default(), Services::default());
+        let drawing = restarted.session.doc().unwrap().clone();
+        restarted.load_prefs(&app.prefs_json());
+        let mut state = std::mem::take(&mut restarted.quickcalc);
+        assert_eq!(state.history, [("origin*width".into(), "15,20".into())]);
+        assert_eq!(state.vars, [("width".into(), json!(5.0)), ("origin".into(), json!([3.0, 4.0]))]);
+        assert_eq!(state.ans, Some(json!([15.0, 20.0])));
+        assert!(state.pending.is_none());
+        assert!(state.error.is_none());
+        assert!(state.input.is_empty());
+        state.input = "ans+origin".into();
+        state.evaluate(&mut restarted);
+        assert_eq!(state.ans, Some(json!([18.0, 24.0])));
+        assert_eq!(restarted.session.doc().unwrap(), &drawing);
+        assert!(restarted.session.running.is_none());
+    }
+
+    #[test]
+    fn malformed_entries_do_not_hide_valid_calculator_data_or_other_preferences() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        app.load_prefs(
+            &json!({"theme": "light", "quickcalc": {
+                "history": [null, ["bad"], [false, 3], ["2+3", "5"]],
+                "vars": [["PI", 3], ["1bad", 5], ["nested", [[1,2],3]], ["bad", [1,2,3]],
+                    ["object", {"x":1}], ["WIDTH", 4], ["width", 5], ["origin", [3,4]]],
+                "ans": "NaN"
+            }})
+            .to_string(),
+        );
+        assert_eq!(app.ui.theme.as_str(), "light");
+        assert_eq!(app.quickcalc.history, [("2+3".into(), "5".into())]);
+        assert_eq!(app.quickcalc.vars, [("width".into(), json!(5)), ("origin".into(), json!([3, 4]))]);
+        assert!(app.quickcalc.ans.is_none());
+        let saved = app.prefs_json();
+        for malformed in ["not JSON", "{}", r#"{"quickcalc":null}"#, r#"{"quickcalc":{"vars":false,"history":0}}"#] {
+            app.load_prefs(malformed);
+            assert_eq!(app.prefs_json(), saved);
+        }
+    }
+
+    #[test]
+    fn stored_calculator_data_is_bounded_and_cleared_data_stays_cleared() {
+        let mut state = State::default();
+        let history: Vec<_> = (0..MAX_HISTORY + 10).map(|i| json!([i.to_string(), i.to_string()])).collect();
+        let vars: Vec<_> = (0..MAX_VARS + 10).map(|i| json!([format!("v{i}"), i])).collect();
+        state.load_prefs(&json!({"history": history, "vars": vars, "ans": 5}));
+        assert_eq!(state.history.len(), MAX_HISTORY);
+        assert_eq!(state.history.first().unwrap().0, "10");
+        assert_eq!(state.history.last().unwrap().0, (MAX_HISTORY + 9).to_string());
+        assert_eq!(state.vars.len(), MAX_VARS);
+        let oversized = "x".repeat(MAX_TEXT_BYTES + 1);
+        state.load_prefs(&json!({"history": [[oversized, "1"]], "vars": [[oversized, 1]]}));
+        assert!(state.history.is_empty());
+        assert!(state.vars.is_empty());
+        let mut restored = State { history: vec![("old".into(), "1".into())], vars: vec![("old".into(), json!(1))], ..State::default() };
+        restored.load_prefs(&state.prefs());
+        assert!(restored.history.is_empty());
+        assert!(restored.vars.is_empty());
+        assert_eq!(restored.ans, Some(json!(5)));
+        // An invalid answer is discarded rather than reused as a calculator value.
+        restored.load_prefs(&json!({"ans": [1, null]}));
+        assert_eq!(restored.ans, None);
+        assert_eq!(restored.prefs()["ans"], Value::Null);
+    }
 
     /// The conversion value field is named by its visible label under bundled fonts only, so a
     /// system face cannot hide a missing glyph and a bare "1" placeholder cannot pass as a name.
     #[test]
     fn value_field_is_named_by_its_visible_label() {
-        let mut harness = Harness::builder().with_size(egui::vec2(320.0, 80.0)).build_ui(|ui| {
-            let mut value = String::new();
-            value_row(ui, &mut value);
-        });
+        let mut harness =
+            Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(320.0, 80.0)).build_ui(|ui| {
+                let mut value = String::new();
+                value_row(ui, &mut value);
+            });
         harness.run();
         let field = harness.get_by_role_and_label(Role::TextInput, "Value");
         assert!(field.accesskit_node().labelled_by().next().is_some(), "named by the visible Value label");

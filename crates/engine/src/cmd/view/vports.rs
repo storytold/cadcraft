@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::Foreign;
 use cadcraft_doc::{Drawing, EntityKind, Space, VportConfig, VportTile};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
@@ -104,7 +105,7 @@ fn rect(t: &VportTile) -> Rect {
 }
 
 fn view_of(t: &VportTile) -> View {
-    View { center: t.center, height: t.height }
+    View { center: t.center, height: t.height, twist: if t.twist.is_finite() { t.twist } else { 0.0 } }
 }
 
 fn active_config(d: &Drawing) -> Option<&VportConfig> {
@@ -117,7 +118,7 @@ fn live(st: &DocState, px: (f64, f64)) -> (Vec<VportTile>, usize) {
     let now = st.views.iter().find(|(sp, _)| *sp == Space::Model).map(|(_, v)| *v).unwrap_or_default();
     let Some(cfg) = active_config(&st.doc) else {
         let aspect = px.0 / px.1.max(1.0);
-        return (vec![VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: now.center, height: now.height, aspect }], 0);
+        return (vec![VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: now.center, height: now.height, aspect, twist: now.twist }], 0);
     };
     let mut tiles = cfg.tiles.clone();
     let synced =
@@ -125,11 +126,11 @@ fn live(st: &DocState, px: (f64, f64)) -> (Vec<VportTile>, usize) {
     let active = if synced { st.tiles.active.min(tiles.len() - 1) } else { 0 };
     if synced {
         for (t, v) in tiles.iter_mut().zip(&st.tiles.views) {
-            (t.center, t.height) = (v.center, v.height);
+            (t.center, t.height, t.twist) = (v.center, v.height, v.twist);
         }
     }
     if let Some(t) = tiles.get_mut(active) {
-        (t.center, t.height) = (now.center, now.height);
+        (t.center, t.height, t.twist) = (now.center, now.height, now.twist);
     }
     // Screen aspects from the current tile's size in pixels.
     if let Some(cur) = tiles.get(active).copied() {
@@ -171,7 +172,7 @@ fn summary(s: &Session) -> Result<Value> {
     let rows: Vec<Value> = tiles
         .iter()
         .enumerate()
-        .map(|(i, t)| json!({ "index": i + 1, "min": [t.min.x, t.min.y], "max": [t.max.x, t.max.y], "center": [t.center.x, t.center.y], "height": t.height, "current": i == active }))
+        .map(|(i, t)| json!({ "index": i + 1, "min": [t.min.x, t.min.y], "max": [t.max.x, t.max.y], "center": [t.center.x, t.center.y], "height": t.height, "twist": t.twist.to_degrees(), "current": i == active }))
         .collect();
     Ok(json!({ "tiles": rows }))
 }
@@ -349,13 +350,14 @@ fn run_vports(s: &mut Session, p: &Value) -> Result<Value> {
             if pats.is_empty() {
                 return Err(bad("-vports", "`names` is required"));
             }
+            let editing_block = s.state()?.edited_key().is_some();
             let d = s.doc_mut()?;
             let gone: Vec<String> =
                 d.vports.iter().filter(|c| !c.is_active() && pats.iter().any(|q| wildcard(q, &c.name))).map(|c| c.name.clone()).collect();
             if gone.is_empty() {
                 return Err(EngineError::Other("No matching viewport configurations found.".into()));
             }
-            d.vports.retain(|c| !gone.contains(&c.name));
+            delete_configs(d, &gone, editing_block);
             return Ok(json!({ "deleted": gone, "message": format!("{} viewport configuration(s) deleted.", gone.len()) }));
         }
         "list" | "?" => {
@@ -385,6 +387,20 @@ fn run_vports(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad("-vports", "option must be single, 2, 3, 4, join, save, restore, delete or list")),
     }
     summary(s)
+}
+
+/// Deleting a saved configuration retires the extra data tied to its name. A later
+/// configuration with that name must not inherit the deleted one's data. In the Block
+/// Editor, BCLOSE restores the drawing's configurations, so their data must stay.
+fn delete_configs(d: &mut Drawing, gone: &[String], editing_block: bool) {
+    d.vports.retain(|c| c.is_active() || !gone.contains(&c.name));
+    if !editing_block {
+        // Kept data is shared by configurations with the same name ignoring case.
+        let left = &d.vports;
+        Foreign::forget_shared(&mut d.foreign, &["VPORT"], |name| {
+            gone.iter().any(|old| name.eq_ignore_ascii_case(old.trim())) && !left.iter().any(|c| name.eq_ignore_ascii_case(c.name.trim()))
+        });
+    }
 }
 
 fn run_activate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -417,7 +433,8 @@ fn run_named(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|c| c.name.clone())
         .ok_or_else(|| EngineError::Other(format!("Could not find viewport configuration \"{}\".", name.chars().take(64).collect::<String>())))?;
     if delete {
-        s.doc_mut()?.vports.retain(|c| c.is_active() || c.name != saved);
+        let editing_block = s.state()?.edited_key().is_some();
+        delete_configs(s.doc_mut()?, std::slice::from_ref(&saved), editing_block);
         return Ok(json!({ "deleted": saved, "message": format!("Viewport configuration \"{saved}\" deleted.") }));
     }
     if s.layout_space() != Space::Model || p.get("layout").is_some() {
@@ -446,6 +463,19 @@ impl Session {
         let st = self.state().ok()?;
         let (tiles, _) = live(st, self.viewport_px);
         st.doc.vports.iter().filter(|c| !c.is_active()).find(|c| same_places(&c.tiles, &tiles)).map(|c| c.name.clone())
+    }
+
+    /// The Model tab's view a drawing file opens on, as it is now: the first tile's (the first
+    /// `*Active` record, which a reader takes the view from and opens current), the model view
+    /// itself when there is no tiling. In the Block Editor it is the drawing's, as it was left,
+    /// not the block's. `None` when the Model tab has no view yet.
+    pub(crate) fn opening_view(&self) -> Option<View> {
+        let st = self.state().ok()?;
+        let st = st.block_edit.as_ref().map_or(st, |b| &b.host);
+        if !st.views.iter().any(|(sp, _)| *sp == Space::Model) {
+            return None;
+        }
+        live(st, self.viewport_px).0.first().map(view_of)
     }
 
     /// The model space tiles to draw (empty: one view, or not in the Model tab).

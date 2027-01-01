@@ -122,14 +122,14 @@ fn subcommand_help_requests() {
                 "convert --help",
                 &["convert", "--help"],
                 0,
-                Line("Convert a drawing; OUT's extension picks the format (dxf, dwg, dwt, svg, png, pdf)"),
+                Line("Convert a drawing; OUT's extension picks the format (dxf, dwg, dwt, svg, png, jpg, pdf)"),
                 Empty,
             ),
             case(
                 "convert -h",
                 &["convert", "-h"],
                 0,
-                Line("Convert a drawing; OUT's extension picks the format (dxf, dwg, dwt, svg, png, pdf)"),
+                Line("Convert a drawing; OUT's extension picks the format (dxf, dwg, dwt, svg, png, jpg, pdf)"),
                 Empty,
             ),
             case(
@@ -151,7 +151,9 @@ fn subcommand_help_requests() {
                 "mcp --help",
                 &["mcp", "--help"],
                 0,
-                Line("Run the MCP server on stdio: a headless drawing session, or a bridge to the running app"),
+                Line(
+                    "Run the MCP server on stdio: the open CADCraft window while ArtCraft Launcher › Settings › AI agents lets agents use it, otherwise a headless drawing session",
+                ),
                 Empty,
             ),
             case(
@@ -188,10 +190,23 @@ fn subcommand_help_requests() {
             ),
             case("help after an extra argument", &["info", "{b}", "extra", "-h"], 0, Line("Print a drawing's summary as JSON"), Empty),
             case("--help after -- is a file name", &["run", "--", "--help"], 1, Empty, Starts("error: invalid parameters for `open`: --help:")),
-            case("run --version", &["run", "--version"], 2, Empty, Line("error: unexpected argument '--version' found")),
-            case("info --version", &["info", "--version"], 2, Empty, Line("error: unexpected argument '--version' found")),
         ],
     );
+}
+
+/// RFC-0018 rule 1.1: `--version` and `-V` work on every subcommand, print one line on stdout and
+/// return without running it (`mcp` would otherwise wait for a client).
+#[test]
+fn every_subcommand_prints_the_version() {
+    for sub in ["info", "convert", "run", "commands", "mcp", "perf", "sample", "roundtrip"] {
+        for flag in ["--version", "-V"] {
+            let top = invoke(&[flag]);
+            let release = top.stdout.strip_prefix("cadcraft-cli ").unwrap_or_else(|| panic!("{:?}", top.stdout));
+            let got = invoke(&[sub, flag]);
+            assert_eq!((got.code, got.stderr.as_str()), (0, ""), "{sub} {flag}");
+            assert_eq!(got.stdout, format!("cadcraft-cli-{sub} {release}"), "{sub} {flag}");
+        }
+    }
 }
 
 #[test]
@@ -562,28 +577,28 @@ fn repeated_and_combined_flags() {
                 &["convert", "{b}", "{dir}/o.dxf", "--window", "0,0,1,1"],
                 2,
                 Empty,
-                Line("error: --window only applies to image output (png, svg, pdf), not `{dir}/o.dxf`"),
+                Line("error: --window only applies to image output (png, jpg, svg, pdf), not `{dir}/o.dxf`"),
             ),
             case(
                 "--view with a dxf output",
                 &["convert", "{b}", "{dir}/o.dxf", "--view", "extents"],
                 2,
                 Empty,
-                Line("error: --view only applies to image output (png, svg, pdf), not `{dir}/o.dxf`"),
+                Line("error: --view only applies to image output (png, jpg, svg, pdf), not `{dir}/o.dxf`"),
             ),
             case(
                 "run --window with a dxf export",
                 &["run", "--sample", "--window", "0,0,1,1", "--export", "{dir}/o.dxf"],
                 2,
                 Empty,
-                Line("error: --window only applies to image output (png, svg, pdf), not `{dir}/o.dxf`"),
+                Line("error: --window only applies to image output (png, jpg, svg, pdf), not `{dir}/o.dxf`"),
             ),
             case(
                 "run --view with a dxf export",
                 &["run", "--sample", "--view", "current", "--export", "{dir}/o.dxf"],
                 2,
                 Empty,
-                Line("error: --view only applies to image output (png, svg, pdf), not `{dir}/o.dxf`"),
+                Line("error: --view only applies to image output (png, jpg, svg, pdf), not `{dir}/o.dxf`"),
             ),
         ],
     );
@@ -778,6 +793,7 @@ fn bad_values() {
                 Line("error: --cmd erase: `{last}` needs an earlier --cmd in this run to have returned a handle"),
             ),
             case("--script-file missing", &["run", "--sample", "--script-file", "missing.scr"], 1, Empty, Starts("error: missing.scr:")),
+            case("--commands missing", &["run", "--sample", "--commands", "missing.json"], 1, Empty, Starts("error: --commands missing.json:")),
         ],
     );
 }
@@ -818,12 +834,14 @@ fn non_unicode_arguments() {
     assert!(err.starts_with("error: invalid UTF-8 was detected"), "{err}");
 }
 
-/// An output name that isn't valid Unicode is written as given: only its extension picks the format.
+/// An output name that isn't valid Unicode reaches the filesystem unchanged: only its extension
+/// picks the format. Filesystems that reject the name must report their write error.
 #[cfg(unix)]
 #[test]
 fn non_unicode_output_names() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
+    cadcraft_io::dwg_worker::allow_in_process();
     let s = Scratch::new("nonunicode-out");
     let latin1 = |ext: &str| {
         let mut n = b"caf\xe9.".to_vec();
@@ -835,6 +853,18 @@ fn non_unicode_output_names() {
         let code = cadcraft_cli::run(args, &mut out, &mut err);
         (code, String::from_utf8_lossy(&err).into_owned())
     };
+    // APFS rejects invalid UTF-8 names (EILSEQ), although Unix paths can represent them.
+    // Probe this scratch filesystem rather than assuming every macOS volume behaves alike.
+    let probe = latin1("probe");
+    let rejected_name: Option<String> = match std::fs::write(&probe, b"") {
+        Ok(()) => {
+            std::fs::remove_file(&probe).expect("remove filename probe");
+            None
+        }
+        #[cfg(target_os = "macos")]
+        Err(e) if e.raw_os_error() == Some(92) => Some(e.to_string()), // Darwin EILSEQ
+        Err(e) => panic!("unexpected filename probe error: {e}"),
+    };
     let b = s.0.join("b.dxf");
     let cases: [(Vec<OsString>, std::path::PathBuf); 3] = [
         (vec!["sample".into(), "bracket".into(), latin1("dxf").into()], latin1("dxf")),
@@ -843,6 +873,12 @@ fn non_unicode_output_names() {
     ];
     for (args, path) in cases {
         let (code, err) = run(args.clone());
+        if let Some(ref filesystem_error) = rejected_name {
+            assert_eq!(code, 1, "{args:?}: {err}");
+            assert!(err.contains(filesystem_error), "{args:?}: {err}");
+            assert!(!path.exists(), "{path:?}");
+            continue;
+        }
         assert_eq!(code, 0, "{args:?}: {err}");
         assert!(path.exists(), "{path:?}");
         assert!(std::fs::metadata(&path).expect("stat output").len() > 0, "{path:?}");
@@ -851,6 +887,110 @@ fn non_unicode_output_names() {
     let (code, err) = run(vec!["info".into(), latin1("dxf").into()]);
     assert_eq!(code, 1);
     assert!(err.contains("not valid Unicode"), "{err}");
+}
+
+fn drawing_with_block(s: &Scratch) -> String {
+    let path = s.expand("{dir}/host.dxf");
+    let r = invoke(&[
+        "run",
+        "--cmd",
+        r#"line {"points":[[2,12],[8,12]]}"#,
+        "--cmd",
+        r#"block {"name":"Rail","base":[2,12],"handles":["{last}"]}"#,
+        "--cmd",
+        r#"circle {"center":[20,15],"radius":3}"#,
+        "--save",
+        &path,
+    ]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    path
+}
+
+#[test]
+fn drawing_output_in_block_editor_keeps_the_host() {
+    let s = Scratch::new("bedit");
+    let host = drawing_with_block(&s);
+    let copy = s.expand("{dir}/copy.dxf");
+    let model = |path: &str| {
+        let d = cadcraft_io::read(&std::fs::read(path).expect("read drawing"), path).expect("open drawing");
+        d.model.iter().map(|e| e.kind.type_name()).collect::<Vec<_>>()
+    };
+    let before = model(&host);
+    let r = invoke(&["run", &host, "--cmd", r#"bedit {"name":"Rail"}"#, "--save", &host, "--in-place", "--export", &copy]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(model(&host), before, "--save --in-place");
+    assert_eq!(model(&copy), before, "--export");
+}
+
+/// Block changes BSAVE has not saved are not in the drawing written; the run says so, and says
+/// nothing once BSAVE has put them in.
+#[test]
+fn drawing_output_says_when_block_changes_are_left_out() {
+    let s = Scratch::new("bedit-unsaved");
+    let host = drawing_with_block(&s);
+    let edit = r#"circle {"center":[1,1],"radius":1}"#;
+    let block = |path: &str| {
+        let d = cadcraft_io::read(&std::fs::read(path).expect("read drawing"), path).expect("open drawing");
+        d.block("Rail").expect("Rail block").entities.iter().map(|e| e.kind.type_name()).collect::<Vec<_>>()
+    };
+    let before = block(&host);
+    for (bsave, flag) in [(false, "--save"), (false, "--export"), (true, "--save"), (true, "--export")] {
+        // A name per run, so no run is checked against the file an earlier one wrote.
+        let out = s.expand(&format!("{{dir}}/out{flag}-{bsave}.dxf"));
+        let mut args = vec!["run", &host, "--cmd", r#"bedit {"name":"Rail"}"#, "--cmd", edit];
+        if bsave {
+            args.extend(["--cmd", "bsave {}"]);
+        }
+        args.extend([flag, &out]);
+        let r = invoke(&args);
+        assert_eq!(r.code, 0, "{flag}: {}", r.stderr);
+        assert_eq!(r.stderr.contains("changes that are not in this file"), !bsave, "{flag}, bsave {bsave}: {}", r.stderr);
+        let mut expected = before.clone();
+        if bsave {
+            expected.push("Circle");
+        }
+        assert_eq!(block(&out), expected, "{flag}, bsave {bsave}: the block written");
+    }
+}
+
+#[test]
+fn drawing_output_during_refedit_leaves_input_untouched() {
+    let s = Scratch::new("refedit");
+    let host = drawing_with_block(&s);
+    let before = std::fs::read(&host).expect("read input");
+    for flag in ["--save", "--export"] {
+        let r = invoke(&["run", &host, "--cmd", r#"refedit {"name":"Rail"}"#, "--in-place", flag, &host]);
+        assert_eq!(r.code, 1, "{flag}: {}", r.stderr);
+        assert!(r.stderr.contains("REFCLOSE"), "{}", r.stderr);
+        assert_eq!(std::fs::read(&host).expect("read input"), before);
+    }
+}
+
+/// A REFCLOSE inside the Block Editor ends the edit in the editor's copy only: the drawing written
+/// is the host's, which still has the edit open, so the output is refused the same way.
+#[test]
+fn drawing_output_after_refclose_in_block_editor_leaves_input_untouched() {
+    let s = Scratch::new("refclose-in-editor");
+    let host = drawing_with_block(&s);
+    let before = std::fs::read(&host).expect("read input");
+    for flag in ["--save", "--export"] {
+        let r = invoke(&[
+            "run",
+            &host,
+            "--cmd",
+            r#"refedit {"name":"Rail"}"#,
+            "--cmd",
+            r#"bedit {"name":"<Current Drawing>"}"#,
+            "--cmd",
+            r#"refclose {"option":"save"}"#,
+            "--in-place",
+            flag,
+            &host,
+        ]);
+        assert_eq!(r.code, 1, "{flag}: {}", r.stderr);
+        assert!(r.stderr.contains("REFCLOSE"), "{}", r.stderr);
+        assert_eq!(std::fs::read(&host).expect("read input"), before);
+    }
 }
 
 /// An output that is an input file is refused before any work (exit 2, the input untouched) unless
@@ -947,4 +1087,12 @@ fn json_output_is_pretty_unless_compact() {
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert_eq!(r.stdout.lines().count(), 2, "one line per --cmd result: {}", r.stdout);
     assert_eq!(invoke(&["run", "--sample", "--compact"]).code, 2, "run takes no --compact");
+}
+
+#[test]
+fn roundtrip_progress_uses_the_requested_stderr() {
+    run_cases(
+        "roundtrip-progress",
+        &[case("roundtrip progress", &["roundtrip", "{b}", "--same-format", "--no-census"], 0, Starts("b.dxf: opened;"), Line("[1/1] b.dxf"))],
+    );
 }

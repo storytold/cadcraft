@@ -127,3 +127,63 @@ fn typed_cell_style() {
     assert_eq!((c.text_height, c.fill, c.align, c.format), (0.3, Some(Color::Index(4)), 8, CellFormat::Percent));
     assert_eq!(c.name, "Notes");
 }
+
+#[test]
+fn repeating_cell_style_edits_keeps_the_previous_undo_step() {
+    let long_name = "x".repeat(256);
+    let mut s = Session::new();
+    s.execute("tablestyle.cellstyle", &json!({ "name": "Data", "fill": "red" })).unwrap();
+    // Data is not last in the stored list, so repeating it must not reorder the styles either.
+    s.execute("tablestyle.cellstyle", &json!({ "name": long_name, "fill": "blue" })).unwrap();
+    let before = style(&s, "Standard");
+    for (cmd, params) in [
+        ("tablestyle", json!({ "name": "Standard", "cellStyle": { "name": "Data", "fill": "red" } })),
+        ("tablestyle", json!({ "name": "standard", "cellStyle": { "name": "Data", "fill": "red" } })),
+        ("tablestyle.cellstyle", json!({ "name": "Data", "fill": "red" })),
+        ("tablestyle.cellstyle", json!({ "name": "Header", "delete": true })),
+        ("tablestyle.cellstyle", json!({ "name": long_name, "fill": "blue" })),
+    ] {
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute(cmd, &params).unwrap();
+        assert_eq!(style(&s, "Standard"), before);
+        assert_eq!(s.doc().unwrap().header.str("CTABLESTYLE", "Standard"), "Standard");
+        s.undo().unwrap();
+        assert!(s.doc().unwrap().model.is_empty(), "a repeated {cmd} must not consume the line's undo step");
+    }
+
+    // A real cell style change still has its own Undo step (with the preceding line intact).
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.execute("tablestyle", &json!({ "name": "Standard", "cellStyle": { "name": "Data", "fill": "green" } })).unwrap();
+    assert_eq!(style(&s, "Standard").cell_style("Data").fill, Some(Color::Index(3)));
+    s.undo().unwrap();
+    assert_eq!(style(&s, "Standard"), before);
+    assert_eq!(s.doc().unwrap().model.iter().count(), 1);
+}
+
+#[test]
+fn cell_style_refresh_of_a_stale_formula_is_not_a_noop() {
+    for (cmd, params) in [
+        ("tablestyle", json!({ "name": "Standard", "cellStyle": { "name": "Data", "format": "decimal" } })),
+        ("tablestyle.cellstyle", json!({ "name": "Data", "format": "decimal" })),
+    ] {
+        let mut s = Session::new();
+        s.execute(cmd, &params).unwrap();
+        let r = s.execute("table", &json!({ "at": [0, 0], "cells": [["7", ""]] })).unwrap();
+        let h = r["handle"].as_str().unwrap();
+        s.execute("table.set", &json!({ "handle": h, "row": 0, "col": 1, "text": "=A1*3" })).unwrap();
+        let original = table(&s, h).cells[0][1].text.clone();
+        // Simulate a stale cached result, independently of how FIND or an import produced it.
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(Handle::parse_hex(h).unwrap(), |e| {
+                if let EntityKind::Table(t) = &mut e.kind {
+                    t.cells[0][0].text = "11".into();
+                }
+            })
+            .unwrap();
+        s.execute(cmd, &params).unwrap();
+        assert_ne!(table(&s, h).cells[0][1].text, original);
+        s.undo().unwrap();
+        assert_eq!(table(&s, h).cells[0][1].text, original, "an actual refresh is undoable");
+    }
+}

@@ -1,7 +1,7 @@
 //! Plotter configurations: output devices with their paper sizes and printable areas.
 //!
 //! A configuration is a file in our own format (`*.plotter.json`, UTF-8 JSON with a format
-//! marker, see `docs/plotters.md`). It names the output (PDF, PNG or SVG), the paper sizes the
+//! marker, see `docs/plotters.md`). It names the output (PDF, PNG, JPEG or SVG), the paper sizes the
 //! device offers (each with the margins that bound its printable area), the raster resolution
 //! and the default orientation. Binary `.pc3` files are not read.
 
@@ -28,6 +28,8 @@ pub enum PlotOutput {
     #[default]
     Pdf,
     Png,
+    #[serde(alias = "jpeg")]
+    Jpg,
     Svg,
 }
 
@@ -36,14 +38,20 @@ impl PlotOutput {
         match self {
             PlotOutput::Pdf => "pdf",
             PlotOutput::Png => "png",
+            PlotOutput::Jpg => "jpg",
             PlotOutput::Svg => "svg",
         }
     }
-    /// Parse `pdf`, `png` or `svg` (any case).
+    /// Whether the device writes one image of one sheet, not PDF pages.
+    pub fn is_image(self) -> bool {
+        self != PlotOutput::Pdf
+    }
+    /// Parse `pdf`, `png`, `jpg` (or `jpeg`) or `svg` (any case).
     pub fn parse(s: &str) -> Option<PlotOutput> {
         match s.trim().to_ascii_lowercase().as_str() {
             "pdf" => Some(PlotOutput::Pdf),
             "png" => Some(PlotOutput::Png),
+            "jpg" | "jpeg" => Some(PlotOutput::Jpg),
             "svg" => Some(PlotOutput::Svg),
             _ => None,
         }
@@ -79,15 +87,21 @@ impl Default for DevicePaper {
 impl DevicePaper {
     /// The paper with hostile values fixed: finite sizes within 1..=[`MAX_PAPER_MM`] mm
     /// (portrait), margins 0..=1000 mm that leave a printable area (else none), a name of at
-    /// most [`MAX_PLOTTER_NAME`] characters.
+    /// most [`MAX_PLOTTER_NAME`] characters. A sheet wider than tall is stored turned 90° and
+    /// its margins turn with it, so the printable area the caller measured against the sheet it
+    /// named is the one the stored portrait paper holds.
     pub fn sanitized(mut self) -> DevicePaper {
         let side = |v: f64| if v.is_finite() { v.clamp(1.0, MAX_PAPER_MM) } else { 1.0 };
         let (w, h) = (side(self.width), side(self.height));
-        self.width = w.min(h);
-        self.height = w.max(h);
         for m in &mut self.margins {
             *m = if m.is_finite() { m.clamp(0.0, 1000.0) } else { 0.0 };
         }
+        if w > h {
+            let [l, b, r, t] = self.margins;
+            self.margins = [b, r, t, l];
+        }
+        self.width = w.min(h);
+        self.height = w.max(h);
         let [l, b, r, t] = self.margins;
         if l + r >= self.width || b + t >= self.height {
             self.margins = [0.0; 4];
@@ -107,12 +121,16 @@ pub struct PlotterConfig {
     pub name: String,
     pub description: String,
     pub output: PlotOutput,
-    /// Raster resolution (dots per inch) for PNG output.
+    /// Raster resolution (dots per inch) for PNG and JPEG output.
     pub resolution: u32,
     pub orientation: Orientation,
     /// Name of the paper chosen when a page setup switches to this device.
     pub default_paper: String,
     pub papers: Vec<DevicePaper>,
+    /// A printer of the operating system (listed by the host, never read from or written to a
+    /// file): a plot to it is a PDF the host prints rather than a file.
+    #[serde(skip)]
+    pub system: bool,
 }
 
 impl Default for PlotterConfig {
@@ -125,6 +143,7 @@ impl Default for PlotterConfig {
             orientation: Orientation::Landscape,
             default_paper: String::new(),
             papers: Vec::new(),
+            system: false,
         }
     }
 }
@@ -243,6 +262,9 @@ mod tests {
         assert_eq!(back.papers[1].margins, [0.0, 1000.0, 0.0, 5.0], "hostile margins clamped");
         let wide = DevicePaper { margins: [150.0, 0.0, 100.0, 0.0], ..DevicePaper::default() }.sanitized();
         assert_eq!(wide.margins, [0.0; 4], "margins wider than the paper are dropped");
+        let turned = DevicePaper { name: "Banner".into(), width: 400.0, height: 200.0, margins: [150.0, 0.0, 150.0, 0.0] }.sanitized();
+        assert_eq!((turned.width, turned.height), (200.0, 400.0), "portrait");
+        assert_eq!(turned.margins, [0.0, 150.0, 0.0, 150.0], "margins turn with the sheet");
         assert!(back.paper("a3 BORDERLESS").is_some());
         assert!(PlotterConfig::from_file_text("{}").is_err());
         assert!(PlotterConfig::from_file_text(r#"{"cadcraftPlotter": 1}"#).is_err(), "needs a name");

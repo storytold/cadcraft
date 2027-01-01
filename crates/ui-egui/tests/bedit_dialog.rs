@@ -49,6 +49,7 @@ fn bedit_without_a_selected_reference_opens_the_dialog() {
 
     app.bedit.name = "door".into();
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     app.logic(&ctx);
     painted(&mut app, &ctx);
     let text = painted(&mut app, &ctx);
@@ -77,6 +78,7 @@ fn a_new_name_starts_a_new_block_and_a_bad_one_keeps_the_dialog() {
 
     app.bedit.name = " Skylight ".into();
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     app.logic(&ctx);
     painted(&mut app, &ctx);
     assert!(painted(&mut app, &ctx).contains("New block"));
@@ -144,6 +146,7 @@ fn opening_a_drawing_with_authoring_elements_offers_the_block_editor() {
     app.finish_opening();
     assert_eq!(app.ui.dialog.as_deref(), Some("authoring"));
     let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
     app.logic(&ctx);
     painted(&mut app, &ctx);
     let text = painted(&mut app, &ctx);
@@ -213,18 +216,26 @@ fn in_the_block_editor_the_dialog_switches_blocks_asking_to_save_first() {
     app.bedit.name = "door".into();
     assert!(!bedit::confirm(&mut app), "asks first");
     assert!(app.bedit.ask_save);
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
     h.run_steps(2);
     assert!(h.query_by_label_contains("Save changes to block \"Window\"").is_some());
     h.get_by_label("Cancel").click();
     h.run_steps(2);
     assert!(!h.state().bedit.ask_save, "back to the list");
+    // Cmd+W on the question is its Cancel too.
+    assert!(!bedit::confirm(h.state_mut()));
+    let ctx = h.ctx.clone();
+    cadcraft_ui_egui::menus::activate_native(h.state_mut(), &ctx, "close");
+    h.run_steps(2);
+    assert!(!h.state().bedit.ask_save);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("bedit"));
     assert_eq!(h.state().session.state().unwrap().block_editor(), Some("Window"));
     assert!(h.state().session.state().unwrap().block_unsaved(), "nothing lost");
 
@@ -237,4 +248,22 @@ fn in_the_block_editor_the_dialog_switches_blocks_asking_to_save_first() {
     assert!(h.state().ui.dialog.is_none(), "the dialog closed");
     let window = h.state().session.doc().unwrap().block("Window").map(|b| b.entities.len());
     assert_eq!(window, Some(2), "Window saved with its new line before switching");
+}
+
+#[test]
+fn the_dialog_shows_the_spelling_chosen() {
+    let mut app = app_with_blocks();
+    for name in ["TAG", "tag"] {
+        let mut b = cadcraft_engine::doc::Block::new(name);
+        b.description = format!("described as {name}");
+        app.session.doc_mut().unwrap().blocks.insert(name.into(), std::sync::Arc::new(b));
+    }
+    app.cmdline("BEDIT");
+    app.bedit.name = "tag".into();
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    painted(&mut app, &ctx);
+    let text = painted(&mut app, &ctx);
+    assert!(text.contains("described as tag") && !text.contains("described as TAG"), "{text}");
 }

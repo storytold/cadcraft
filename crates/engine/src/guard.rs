@@ -10,7 +10,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{Drawing, EntityKind};
 use cadcraft_geom::Vec2;
 
 use crate::cmd::Factory;
@@ -44,6 +44,50 @@ impl Guarded {
 }
 
 impl Interactive for Guarded {
+    fn vertex_markers(&self, s: &Session) -> Vec<(Vec2, bool)> {
+        if self.broken.get().is_some() {
+            return Vec::new();
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.vertex_markers(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in vertex markers"));
+            Vec::new()
+        })
+    }
+    /// Whether the pending point identifies a vertex directly under the pointer.
+    fn picks_raw_vertex(&self) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.picks_raw_vertex())).unwrap_or(false)
+    }
+
+    fn exclusive_undo_batch(&self) -> bool {
+        if self.broken.get().is_some() {
+            return true;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.exclusive_undo_batch())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in undo batch"));
+            true
+        })
+    }
+
+    fn holds_point(&self) -> bool {
+        self.broken.get().is_some() || catch_unwind(AssertUnwindSafe(|| self.inner.holds_point())).unwrap_or(true)
+    }
+
+    fn holds_object(&self) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.holds_object())).unwrap_or(false)
+    }
+
+    fn group_named(&mut self, old: &str, new: Option<&str>) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.group_named(old, new))).is_err() {
+            self.broken.set(Some("panic in group name"));
+        }
+    }
+
+    fn parameter_named(&mut self, was: &Drawing, old: &str, new: &str) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.parameter_named(was, old, new))).is_err() {
+            self.broken.set(Some("panic in parameter name"));
+        }
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }
@@ -61,10 +105,27 @@ impl Interactive for Guarded {
         if let Some(m) = self.broken.get() {
             return Err(EngineError::Internal(self.inner.name().to_ascii_lowercase(), m.into()));
         }
-        catch_unwind(AssertUnwindSafe(|| self.inner.input(s, i))).unwrap_or_else(|p| Err(self.internal(&*p)))
+        catch_unwind(AssertUnwindSafe(|| {
+            self.inner.before_input(s);
+            let step = self.inner.input(s, i);
+            self.inner.after_input(s);
+            step
+        }))
+        .unwrap_or_else(|p| Err(self.internal(&*p)))
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         catch_unwind(AssertUnwindSafe(|| self.inner.begin(s))).unwrap_or_else(|p| Err(self.internal(&*p)))
+    }
+    fn adopt_clipboard(&mut self, s: &Session) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.adopt_clipboard(s))).unwrap_or(false)
+    }
+    fn cancelled(&mut self, s: &mut Session) {
+        if self.broken.get().is_none()
+            && let Err(p) = catch_unwind(AssertUnwindSafe(|| self.inner.cancelled(s)))
+        {
+            let e = self.internal(&*p);
+            s.echo(e.to_string());
+        }
     }
     fn preview(&self, s: &Session, cursor: Vec2) -> Vec<EntityKind> {
         if self.broken.get().is_some() {
@@ -82,6 +143,42 @@ impl Interactive for Guarded {
         catch_unwind(AssertUnwindSafe(|| self.inner.preview_objects(s, cursor))).unwrap_or_else(|_| {
             self.broken.set(Some("panic in preview"));
             Vec::new()
+        })
+    }
+    fn live_value(&self, s: &Session, cursor: Vec2) -> Option<String> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.live_value(s, cursor))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
+        })
+    }
+    fn live_factor(&self, s: &Session, cursor: Vec2) -> Option<f64> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.live_factor(s, cursor))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
+        })
+    }
+    fn highlight(&self, s: &Session, h: cadcraft_doc::Handle, cursor: Vec2) -> Option<Vec<EntityKind>> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.highlight(s, h, cursor))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
+        })
+    }
+    fn highlight_all(&self, s: &Session, cursor: Vec2) -> Option<Vec<(cadcraft_doc::Handle, EntityKind)>> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.highlight_all(s, cursor))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
         })
     }
     fn drag(&self, s: &Session, cursor: Vec2) -> Option<crate::prompt::Drag> {
@@ -102,12 +199,194 @@ impl Interactive for Guarded {
             None
         })
     }
+    fn text_editor(&self) -> Option<crate::TextEditor> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.text_editor())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn display_only(&self, s: &Session) -> Option<crate::prompt::DisplayOnly> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.display_only(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
+        })
+    }
+    fn shown_doc(&self, s: &Session) -> Option<std::sync::Arc<cadcraft_doc::Drawing>> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.shown_doc(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
+        })
+    }
+    fn layer_walk(&self, s: &Session) -> Option<crate::LayerWalk> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.layer_walk(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn set_layer_walk(&mut self, s: &mut Session, chosen: Option<std::collections::HashSet<String>>, held: std::collections::HashSet<String>) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.set_layer_walk(s, chosen, held))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
+    }
+    fn doc_edited(&mut self, s: &mut Session) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.doc_edited(s))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
+    }
+    fn attribute_entry(&self) -> Option<crate::prompt::AttribEntry> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.attribute_entry())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn settings_dialog(&self) -> Option<&'static str> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.settings_dialog())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.image_adjust())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn set_image_adjust(&mut self, set: crate::ImageSettings) {
+        if self.broken.get().is_some() {
+            return;
+        }
+        if catch_unwind(AssertUnwindSafe(|| self.inner.set_image_adjust(set))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
+    }
+    fn array_live(&self) -> Option<crate::ArrayLive> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.array_live())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn array_live_in(&self, s: &Session) -> Option<crate::ArrayLive> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.array_live_in(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn array_alive(&self, s: &Session) -> bool {
+        if self.broken.get().is_some() {
+            return false;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.array_alive(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            false
+        })
+    }
+    fn set_array_live(&mut self, s: &mut Session, v: &crate::ArrayLive) -> Result<()> {
+        if let Some(m) = self.broken.get() {
+            return Err(EngineError::Internal(self.inner.name().to_ascii_lowercase(), m.into()));
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.set_array_live(s, v))).unwrap_or_else(|p| Err(self.internal(&*p)))
+    }
+    fn array_set_main(&mut self) -> bool {
+        if self.broken.get().is_some() {
+            return false;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.array_set_main())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            false
+        })
+    }
+    fn array_pick_center(&mut self) -> bool {
+        if self.broken.get().is_some() {
+            return false;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.array_pick_center())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            false
+        })
+    }
+    fn viewport_edit_target(&self) -> Option<cadcraft_doc::Handle> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.viewport_edit_target())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Running;
+
+    thread_local! {
+        static PANIC_AFTER_COMMAND: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Called at the start of the passes after a command, which nothing can make panic on demand.
+    pub(crate) fn panic_if_armed() {
+        assert!(!PANIC_AFTER_COMMAND.get(), "a pass after the command panicked");
+    }
+
+    /// A panic in the passes after a JSON command: an error, and the drawing as it was.
+    #[test]
+    fn a_panic_after_a_command_restores_the_drawing() {
+        let mut s = Session::new();
+        s.execute("line", &serde_json::json!({"points": [[0, 0], [1, 0]]})).unwrap();
+        let undo = s.state().unwrap().undo.len();
+        PANIC_AFTER_COMMAND.set(true);
+        let r = s.execute("circle", &serde_json::json!({"center": [0, 0], "radius": 1}));
+        PANIC_AFTER_COMMAND.set(false);
+        assert!(matches!(&r, Err(EngineError::Internal(id, m)) if id == "circle" && m.contains("after the command")), "{r:?}");
+        assert_eq!(points(&s), 1, "the circle is gone with the failed command");
+        assert_eq!(s.state().unwrap().undo.len(), undo, "no undo step for it");
+        s.execute("circle", &serde_json::json!({"center": [0, 0], "radius": 1})).unwrap();
+        assert_eq!(points(&s), 2, "the session still works");
+    }
+
+    /// The same at the end of an interactive command, where nothing returns the error to a caller.
+    #[test]
+    fn a_panic_after_an_interactive_command_restores_the_drawing() {
+        let mut s = Session::new();
+        s.cmdline("line 0,0 1,0").unwrap();
+        PANIC_AFTER_COMMAND.set(true);
+        let r = s.input(Input::Enter);
+        PANIC_AFTER_COMMAND.set(false);
+        assert!(r.is_ok(), "{r:?}");
+        assert!(s.running.is_none());
+        assert_eq!(points(&s), 0, "the drawing is restored");
+        assert!(s.log.iter().any(|l| l.contains("Internal error in line")), "{:?}", s.log);
+        s.cmdline("line 0,0 1,0").unwrap();
+        assert!(s.running.is_some(), "the session still works");
+    }
 
     fn dot(p: Vec2) -> EntityKind {
         EntityKind::Point(cadcraft_doc::Point { p: p.to3(0.0), angle: 0.0 })
@@ -155,7 +434,18 @@ mod tests {
         let machine = Guarded::create("panictest", factory, s)?;
         let st = s.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        s.running = Some(Running { id: "panictest".into(), machine, before, selection_before });
+        let started = before.clone();
+        s.running = Some(Running {
+            id: "panictest".into(),
+            machine,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing_id,
+            points_in: None,
+            mods_in: None,
+        });
         s.feed(None)
     }
 

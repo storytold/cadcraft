@@ -2,6 +2,21 @@ use super::{
     Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Polyline, Prompt, Result, Segment, Session, Step,
     Value, Vec2, arc, bad, bool_or, ccw_sweep, circle, f64_req, intersect_ext, json, line, lwpoly, number, point_req, str_param, targets, v3,
 };
+use crate::cmd::own_undo::OwnUndo;
+
+/// The target error for fitting the offset of a spline of this `size` at `dist`: a hundredth of
+/// the distance, within what can be told apart at the size of the copy.
+fn spline_offset_tol(size: f64, dist: f64) -> f64 {
+    let size = size + dist.abs();
+    (dist.abs() * 1e-2).max(size * 1e-8).min(size * 1e-4)
+}
+
+/// Points of the smooth curve OFFSET draws through a spline's parallel curve when no spline
+/// follows it: at least [`FALLBACK_POINTS`], and [`FALLBACK_POINTS_PER_SPAN`] for each knot span
+/// of a long one, at most [`MAX_FALLBACK_POINTS`].
+const FALLBACK_POINTS: usize = 40;
+const FALLBACK_POINTS_PER_SPAN: usize = 8;
+const MAX_FALLBACK_POINTS: usize = 2000;
 
 /// Whether OFFSET can work on this kind of object at all.
 fn offsettable(k: &EntityKind) -> bool {
@@ -18,13 +33,21 @@ fn offsettable(k: &EntityKind) -> bool {
     )
 }
 
+/// `ln` moved by `dist` towards `side`. `None` for a line without a direction seen from above, an
+/// upright one: its copy would land on it.
+fn offset_line(ln: &Line, dist: f64, side: Vec2) -> Option<Line> {
+    if (ln.b - ln.a).normalized() == Vec2::ZERO {
+        return None;
+    }
+    Some(ln.offset(if ln.side(side) >= 0.0 { dist } else { -dist }))
+}
+
 /// Offset an entity by `dist` towards `side`. Returns the new geometry.
-pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2) -> Option<EntityKind> {
+/// `gap` is OFFSETGAPTYPE, used by polylines only.
+pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Option<EntityKind> {
     match k {
         EntityKind::Line(l) => {
-            let ln = Line::new(l.a.xy(), l.b.xy());
-            let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
-            let o = ln.offset(dist * sgn);
+            let o = offset_line(&Line::new(l.a.xy(), l.b.xy()), dist, side)?;
             Some(line(o.a, o.b))
         }
         EntityKind::Circle(c) => {
@@ -57,14 +80,9 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2) -> Option<Entit
         }
         EntityKind::LwPolyline(p) => {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
-            // Side: compare with the nearest segment.
-            let segs = pl.segments();
-            let nearest = segs.iter().min_by(|a, b| a.closest(side).dist(side).total_cmp(&b.closest(side).dist(side)))?;
-            let c = nearest.closest(side);
-            let t = nearest.tangent(0.5);
-            let left = t.cross(side - c) > 0.0;
+            let left = picked_left(&pl.segments(), p.closed, side)?;
             let d = if left { dist } else { -dist };
-            offset_polyline(&pl, d).map(|vs| {
+            offset_polyline(&pl, d, gap).map(|vs| {
                 let mut k = lwpoly(vs, p.closed);
                 if let EntityKind::LwPolyline(n) = &mut k {
                     n.const_width = p.const_width;
@@ -74,23 +92,89 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2) -> Option<Entit
         }
         EntityKind::Spline(sp) => {
             let pts = sp.tessellate(1e-3);
-            let n = pts.len();
-            let mid = pts.get(n / 2).copied()?;
-            let next = pts.get((n / 2 + 1).min(n.saturating_sub(1))).copied()?;
-            let left = (next - mid).cross(side - mid) > 0.0;
-            let off = offset_points(&pts, if left { dist } else { -dist }, sp.closed);
-            // A closed spline stays closed (periodic), smooth across its start point.
-            Some(EntityKind::Spline(cadcraft_geom::Spline::from_fit(&decimate(&off, 40), sp.closed)))
+            let segs: Vec<Segment> = pts.windows(2).filter_map(|w| Some(Segment::Line(Line::new(*w.first()?, *w.get(1)?)))).collect();
+            let left = picked_left(&segs, sp.closed, side)?;
+            let d = if left { dist } else { -dist };
+            // The adaptive fit adds points where the error exceeds the target.
+            let size = sp.bounds();
+            let tol = spline_offset_tol(size.min.dist(size.max), dist);
+            // At a corner, or past the centre of a bend, the parallel curve is not smooth: a
+            // spline through evenly spread points of it smooths it over, with more points the
+            // more knot spans the spline has. A closed spline stays closed (periodic) both ways,
+            // smooth across its start point.
+            let spans = sp.knots.windows(2).filter(|w| matches!(w, [a, b] if b > a)).count();
+            let most = (spans * FALLBACK_POINTS_PER_SPAN).clamp(FALLBACK_POINTS, MAX_FALLBACK_POINTS);
+            Some(EntityKind::Spline(
+                sp.offset(d, tol).unwrap_or_else(|| cadcraft_geom::Spline::from_fit(&decimate(&offset_points(&pts, d, sp.closed), most), sp.closed)),
+            ))
         }
         EntityKind::XLine(r) | EntityKind::Ray(r) => {
-            let ln = Line::new(r.base.xy(), r.base.xy() + r.dir.xy());
-            let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
-            let o = ln.offset(dist * sgn);
+            let o = offset_line(&Line::new(r.base.xy(), r.base.xy() + r.dir.xy()), dist, side)?;
             let rl = cadcraft_doc::RayLine { base: v3(o.a), dir: r.dir };
             Some(if matches!(k, EntityKind::XLine(_)) { EntityKind::XLine(rl) } else { EntityKind::Ray(rl) })
         }
         _ => None,
     }
+}
+
+/// Whether `side` is left of the path `segs`, judged at the point nearest it. At a vertex the two
+/// segments meeting there are equally near, so the side is judged against their mean direction, or
+/// where the path turns straight back, by which side of the narrow gap between them it is on.
+fn picked_left(segs: &[Segment], closed: bool, side: Vec2) -> Option<bool> {
+    // Zero-length segments have no direction.
+    let segs: Vec<&Segment> = segs.iter().filter(|s| s.len() > 1e-12).collect();
+    let (i, seg) = segs.iter().enumerate().min_by(|(_, a), (_, b)| a.closest(side).dist(side).total_cmp(&b.closest(side).dist(side)))?;
+    let c = seg.closest(side);
+    // An open path whose ends meet goes on across them too.
+    let closed =
+        closed || matches!((segs.first(), segs.last()), (Some(a), Some(b)) if segs.len() > 1 && a.start().dist(b.end()) <= 1e-9 * (1.0 + a.len()));
+    let tangent_at = |s: &Segment, p: Vec2| match s {
+        Segment::Line(l) => l.dir(),
+        Segment::Arc { arc, ccw } => {
+            let r = (p - arc.center).perp().normalized();
+            if *ccw { r } else { -r }
+        }
+    };
+    let own = tangent_at(seg, c);
+    let n = segs.len();
+    let near = |p: Vec2| c.dist(p) <= 1e-9 * (1.0 + seg.len());
+    let prev = if i > 0 {
+        segs.get(i - 1)
+    } else if closed {
+        segs.get(n.saturating_sub(1))
+    } else {
+        None
+    };
+    let next = if i + 1 < n {
+        segs.get(i + 1)
+    } else if closed {
+        segs.first()
+    } else {
+        None
+    };
+    // The segments before and after the vertex, when the nearest point is one.
+    let (before, after) = if near(seg.start())
+        && let Some(s) = prev
+    {
+        (*s, *seg)
+    } else if near(seg.end())
+        && let Some(s) = next
+    {
+        (*seg, *s)
+    } else {
+        return Some(own.cross(side - c) > 0.0);
+    };
+    let mut t = tangent_at(before, before.end()) + tangent_at(after, after.start());
+    if t.len() < 1e-6 {
+        // Straight back: the directions cancel, so take the way across the gap, from a point on
+        // the segment before the vertex to one as far from it on the segment after.
+        let d = 1e-3 * before.len().min(after.len());
+        t = (after.at(d / after.len()) - c).normalized() - (before.at(1.0 - d / before.len()) - c).normalized();
+        if t.len() < 1e-9 {
+            t = own; // A line folded back on itself.
+        }
+    }
+    Some(t.cross(side - c) > 0.0)
 }
 
 fn decimate(pts: &[Vec2], max: usize) -> Vec<Vec2> {
@@ -105,7 +189,7 @@ fn decimate(pts: &[Vec2], max: usize) -> Vec<Vec2> {
     v
 }
 
-fn offset_points(pts: &[Vec2], d: f64, closed: bool) -> Vec<Vec2> {
+pub(super) fn offset_points(pts: &[Vec2], d: f64, closed: bool) -> Vec<Vec2> {
     let n = pts.len();
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -135,35 +219,50 @@ fn offset_points(pts: &[Vec2], d: f64, closed: bool) -> Vec<Vec2> {
     out
 }
 
-/// Offset a polyline: offset each segment, then join neighbours at their intersections.
-pub(crate) fn offset_polyline(pl: &Polyline, d: f64) -> Option<Vec<PolyVertex>> {
-    let segs: Vec<Segment> = pl.segments().iter().filter_map(|s| s.offset(d)).collect();
-    if segs.is_empty() {
+/// Offset a polyline: offset each segment, then join neighbours at their intersections. `gap`
+/// (OFFSETGAPTYPE) fills the gap at the outside of a corner between two lines: 0 extends both
+/// copies to meet, 1 inserts an arc of radius `d` centred on the corner, 2 inserts a chamfer line.
+pub(crate) fn offset_polyline(pl: &Polyline, d: f64, gap: i64) -> Option<Vec<PolyVertex>> {
+    let pairs: Vec<(Segment, Segment)> = pl.segments().iter().filter_map(|s| s.offset(d).map(|o| (*s, o))).collect();
+    if pairs.is_empty() {
         return None;
     }
+    let segs: Vec<Segment> = pairs.iter().map(|(_, o)| *o).collect();
     let n = segs.len();
-    // Where each offset segment starts after joining it to the previous one.
-    let mut starts: Vec<Vec2> = Vec::with_capacity(n);
+    // At each joint: where the previous copy ends, an optional fill vertex (its start and bulge),
+    // and where this copy starts.
+    let mut joints: Vec<(Vec2, Option<PolyVertex>, Vec2)> = Vec::with_capacity(n);
     for i in 0..n {
         let s = segs.get(i)?;
-        starts.push(if i == 0 && !pl.closed {
-            s.start()
+        joints.push(if i == 0 && !pl.closed {
+            (s.start(), None, s.start())
         } else {
             let prev = segs.get((i + n - 1) % n)?;
-            join_point(prev, s).unwrap_or(s.start())
+            let corner = pairs.get(i)?.0.start();
+            // Only two segments that meet in the source have a corner to fill (a collapsed arc
+            // between them leaves none).
+            let adjacent = pairs.get((i + n - 1) % n)?.0.end().near(corner, 1e-9);
+            match gap_fill(prev, s, corner, d.abs(), if adjacent { gap } else { 0 }) {
+                Some((a, fill, b)) => (a, Some(fill), b),
+                None => {
+                    let j = join_point(prev, s).unwrap_or(s.start());
+                    (j, None, j)
+                }
+            }
         });
     }
     let mut verts: Vec<PolyVertex> = Vec::new();
     for i in 0..n {
         let s = segs.get(i)?;
-        let start = *starts.get(i)?;
-        let end = if i + 1 < n {
-            *starts.get(i + 1)?
+        let start = joints.get(i)?.2;
+        let next = if i + 1 < n {
+            joints.get(i + 1)
         } else if pl.closed {
-            *starts.first()?
+            joints.first()
         } else {
-            s.end()
+            None
         };
+        let end = next.map_or(s.end(), |j| j.0);
         let bulge = match s {
             Segment::Line(_) => 0.0,
             Segment::Arc { arc, ccw } => {
@@ -179,11 +278,48 @@ pub(crate) fn offset_polyline(pl: &Polyline, d: f64) -> Option<Vec<PolyVertex>> 
             }
         };
         verts.push(PolyVertex { p: start, bulge, start_width: 0.0, end_width: 0.0 });
+        if let Some(fill) = next.and_then(|j| j.1) {
+            verts.push(fill);
+        }
     }
     if !pl.closed {
         verts.push(PolyVertex::new(segs.last()?.end()));
     }
     Some(verts)
+}
+
+/// The OFFSETGAPTYPE fill between the offset copies `a` and `b` of two lines meeting at `corner`,
+/// when the copies leave a gap (the outside of the turn): where `a` ends, the fill vertex, and
+/// where `b` starts. `None` keeps the extended join.
+fn gap_fill(a: &Segment, b: &Segment, corner: Vec2, d: f64, gap: i64) -> Option<(Vec2, PolyVertex, Vec2)> {
+    let (Segment::Line(la), Segment::Line(lb)) = (a, b) else { return None };
+    if gap == 0 || la.a.near(la.b, 1e-12) || lb.a.near(lb.b, 1e-12) || a.end().near(b.start(), 1e-9) {
+        return None;
+    }
+    let (ta, tb) = (la.dir(), lb.dir());
+    let j = join_point(a, b)?;
+    if (j - la.b).dot(ta) <= 1e-9 {
+        return None;
+    }
+    let (ra, rb) = (la.b - corner, lb.a - corner);
+    match gap {
+        1 => {
+            let sweep = ra.cross(rb).atan2(ra.dot(rb));
+            Some((la.b, PolyVertex::with_bulge(la.b, cadcraft_geom::arc_to_bulge(sweep)), lb.a))
+        }
+        2 => {
+            // The chamfer is the line at distance `d` from the corner, square to the bisector.
+            let m = (ra + rb).normalized();
+            let (ka, kb) = (ta.dot(m), tb.dot(m));
+            if ka.abs() < 1e-9 || kb.abs() < 1e-9 {
+                return None;
+            }
+            let pa = la.b + ta * ((d - ra.dot(m)) / ka);
+            let pb = lb.a + tb * ((d - rb.dot(m)) / kb);
+            Some((pa, PolyVertex::new(pa), pb))
+        }
+        _ => None,
+    }
 }
 
 fn join_point(a: &Segment, b: &Segment) -> Option<Vec2> {
@@ -202,7 +338,8 @@ pub(super) fn run_offset(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let side = point_req("offset", p, "side")?;
     let e = s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| bad("offset", "no such object"))?;
-    let k = offset_kind(&e.kind, dist.abs(), side).ok_or_else(|| bad("offset", "cannot offset that object"))?;
+    let gap = s.doc()?.header.i64("OFFSETGAPTYPE", 0);
+    let k = offset_kind(&e.kind, dist.abs(), side, gap).ok_or_else(|| bad("offset", "cannot offset that object"))?;
     let current_layer = match str_param(p, "layer").map(str::to_ascii_lowercase).as_deref() {
         None | Some("source") => false,
         Some("current") => true,
@@ -212,12 +349,35 @@ pub(super) fn run_offset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handle": nh.hex() }))
 }
 
+/// The copy at the source's height, as AutoCAD 2024's OFFSET makes it: a line's end Zs, an arc's
+/// or circle's centre Z, a polyline's elevation (an ellipse's offset, a polyline, at its centre Z).
+fn keep_z(src: &EntityKind, k: &mut EntityKind) {
+    match (src, k) {
+        (EntityKind::Line(s), EntityKind::Line(l)) => {
+            l.a.z = s.a.z;
+            l.b.z = s.b.z;
+        }
+        (EntityKind::Circle(s), EntityKind::Circle(c)) => c.center.z = s.center.z,
+        (EntityKind::Arc(s), EntityKind::Arc(a)) => a.center.z = s.center.z,
+        (EntityKind::LwPolyline(s), EntityKind::LwPolyline(p)) => p.elevation = s.elevation,
+        (EntityKind::Ellipse(s), EntityKind::LwPolyline(p)) => p.elevation = s.center.z,
+        (EntityKind::Ray(s) | EntityKind::XLine(s), EntityKind::Ray(r) | EntityKind::XLine(r)) => r.base.z = s.base.z,
+        _ => {}
+    }
+}
+
 /// Add the offset copy `k` of `src` (on the current layer instead of the source's when
-/// `current_layer`), then erase the source when `erase` and its layer is not locked.
-fn add_offset(s: &mut Session, src: &Entity, k: EntityKind, current_layer: bool, erase: bool) -> Result<Handle> {
+/// `current_layer`), then erase the source when `erase` and its layer is not locked. The copy is
+/// at the source's height ([`keep_z`]); a circle's or arc's copy has no thickness, a polyline's
+/// keeps it, as AutoCAD 2024 makes them.
+fn add_offset(s: &mut Session, src: &Entity, mut k: EntityKind, current_layer: bool, erase: bool) -> Result<Handle> {
+    keep_z(&src.kind, &mut k);
     let space = s.space();
     let d = s.doc_mut()?;
     let mut common = src.common.clone();
+    if matches!(k, EntityKind::Circle(_) | EntityKind::Arc(_)) {
+        common.thickness = 0.0;
+    }
     if current_layer {
         common.layer = d.header.str("CLAYER", "0");
     }
@@ -248,13 +408,13 @@ pub(super) struct OffsetM {
     /// Multiple mode: each side point offsets the newest copy again, until Enter.
     multiple: bool,
     /// Undo: the drawing before each offset, with the object picked then.
-    undo: Vec<(std::sync::Arc<cadcraft_doc::Drawing>, Option<Handle>)>,
+    undo: OwnUndo<Option<Handle>>,
 }
 
 impl OffsetM {
     pub(super) fn new(s: &Session) -> Self {
         let _ = s;
-        OffsetM { dist: None, distance_first: None, through: false, picked: None, ask: None, multiple: false, undo: Vec::new() }
+        OffsetM { dist: None, distance_first: None, through: false, picked: None, ask: None, multiple: false, undo: OwnUndo::default() }
     }
 
     fn set_distance(&mut self, s: &mut Session, distance: f64) -> Result<()> {
@@ -271,10 +431,16 @@ impl OffsetM {
 /// OFFSET's remembered options: erase the source (OFFSETERASE) and put copies on the current
 /// layer instead of the source's (kept in the drawing header beside it).
 fn offset_options(s: &Session) -> (bool, bool) {
-    s.doc().map(|d| (d.header.i64("OFFSETERASE", 0) != 0, d.header.i64("OFFSETLAYER", 0) != 0)).unwrap_or((false, false))
+    s.try_doc().map(|d| (d.header.i64("OFFSETERASE", 0) != 0, d.header.i64("OFFSETLAYER", 0) != 0)).unwrap_or((false, false))
 }
 
 impl Interactive for OffsetM {
+    fn holds_object(&self) -> bool {
+        self.picked.is_some()
+    }
+    fn holds_point(&self) -> bool {
+        self.picked.is_some() || (self.distance_first.is_some() && self.dist.is_none())
+    }
     fn name(&self) -> &'static str {
         "OFFSET"
     }
@@ -298,9 +464,10 @@ impl Interactive for OffsetM {
         }
         let (erase, current) = offset_options(s);
         s.echo(format!(
-            "Current settings: Erase source={}  Layer={}  OFFSETGAPTYPE=0",
+            "Current settings: Erase source={}  Layer={}  OFFSETGAPTYPE={}",
             if erase { "Yes" } else { "No" },
-            if current { "Current" } else { "Source" }
+            if current { "Current" } else { "Source" },
+            s.try_doc().map(|d| d.header.i64("OFFSETGAPTYPE", 0)).unwrap_or(0)
         ));
         Ok(Step::Continue)
     }
@@ -323,7 +490,7 @@ impl Interactive for OffsetM {
             }
             None => {}
         }
-        let last = s.doc().map(|d| d.header.f64("OFFSETDIST", -1.0)).unwrap_or(-1.0);
+        let last = s.try_doc().map(|d| d.header.f64("OFFSETDIST", -1.0)).unwrap_or(-1.0);
         if self.dist.is_none()
             && !self.through
             && let Some(base) = self.distance_first
@@ -334,7 +501,7 @@ impl Interactive for OffsetM {
             (false, _) => Prompt::new("Specify offset distance", Accept::POINT_OR_NUMBER).kw(&["Through", "Erase", "Layer"]).default(if last < 0.0 {
                 "Through".to_string()
             } else {
-                format!("{last:.4}")
+                crate::cmd::inquiry::fmt_d(s, last)
             }),
             (true, None) => Prompt::new("Select object to offset", Accept::POINT).kw(&["Exit", "Undo"]).default("Exit"),
             (true, Some(_)) if self.multiple => {
@@ -344,6 +511,12 @@ impl Interactive for OffsetM {
             (true, Some(_)) if self.through => Prompt::new("Specify through point", Accept::POINT).kw(&["Exit", "Multiple", "Undo"]).default("Exit"),
             (true, Some(_)) => Prompt::new("Specify point on side to offset", Accept::POINT).kw(&["Exit", "Multiple", "Undo"]).default("Exit"),
         }
+    }
+    fn before_input(&mut self, s: &Session) {
+        self.undo.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.undo.leave(s);
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(ask) = self.ask {
@@ -412,18 +585,15 @@ impl Interactive for OffsetM {
             }
             (_, Input::Keyword(k)) if k == "Undo" => {
                 match self.undo.pop() {
-                    Some((doc, picked)) => {
-                        // Settings changed meanwhile stay.
-                        let header = s.doc()?.header.clone();
-                        s.state_mut()?.doc = doc;
-                        s.doc_mut()?.header = header;
+                    Ok((doc, picked)) => {
+                        crate::cmd::own_undo::put_back(s, doc)?;
                         self.picked = if self.multiple { picked } else { None };
                         if self.picked.is_none() {
                             self.multiple = false;
                         }
                         s.set_selection(self.picked.into_iter().collect());
                     }
-                    None => s.echo("Nothing to undo."),
+                    Err(why) => s.echo(why),
                 }
                 Ok(Step::Continue)
             }
@@ -468,12 +638,12 @@ impl Interactive for OffsetM {
                                 .fold(f64::INFINITY, f64::min)
                         }
                     };
-                    match offset_kind(&e.kind, dist, p) {
+                    match offset_kind(&e.kind, dist, p, s.doc()?.header.i64("OFFSETGAPTYPE", 0)) {
                         Some(k) => {
                             let before = s.state()?.doc.clone();
                             let (erase, current) = offset_options(s);
                             made = Some(add_offset(s, &e, k, current, erase)?);
-                            self.undo.push((before, Some(h)));
+                            self.undo.push(before, Some(h));
                         }
                         None => s.echo("Cannot offset that object."),
                     }
@@ -498,6 +668,6 @@ impl Interactive for OffsetM {
             Some(x) => x,
             None => crate::select::entity_distance(d, e, c, 1e-3),
         };
-        offset_kind(&e.kind, dist, c).into_iter().collect()
+        offset_kind(&e.kind, dist, c, d.header.i64("OFFSETGAPTYPE", 0)).into_iter().collect()
     }
 }

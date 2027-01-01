@@ -1,15 +1,19 @@
 //! The navigation overlays on the drawing area: the ViewCube (Top face, Home, compass ring and
-//! the WCS menu) and the UCS icon.
+//! the UCS menu) and the UCS icon.
 //!
 //! Every overlay registers a widget that senses clicks *and* drags, so egui hands the pointer to
 //! the overlay instead of the canvas underneath (a click on the ViewCube must never also pick or
 //! start a selection window in the drawing). What the overlays do goes through commands:
-//! `zoom.extents` (Top face, Home), `ui.toggle.viewcube`, `ui.toggle.ucsicon`.
+//! `zoom.extents` (Top face, Home), `ui.toggle.viewcube`, `ui.toggle.ucsicon`, `ucs`.
 //!
-//! CADCraft's model view is a 2D plan view of the World Coordinate System: there is no view
-//! twist, no 3D view direction and no user coordinate system yet, so the compass ring explains
-//! that instead of rotating, and the WCS menu lists the only coordinate system there is.
+//! CADCraft's model view is a 2D plan view: there is no view twist and no 3D view direction yet,
+//! so the compass ring explains that instead of rotating. The UCS menu lists World and the
+//! drawing's named UCSs.
 
+use craft::ui::contract::overlay::Anchor;
+use craft::ui::contract::{Bind, Props as _, Show, ShowContainer, Trigger};
+use craft::ui::display::Divider;
+use craft::ui::menu::{Menu, MenuItem};
 use egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -42,7 +46,7 @@ impl Layout {
             ring,
             face: Rect::from_center_size(center, vec2(44.0, 44.0)),
             home: Rect::from_center_size(center + vec2(-ring + 2.0, -ring + 2.0), vec2(20.0, 20.0)),
-            pill: Rect::from_center_size(center + vec2(0.0, ring + 26.0), vec2(56.0, 16.0)),
+            pill: Rect::from_center_size(center + vec2(0.0, ring + 26.0), vec2(84.0, 16.0)),
             bounds: Rect::from_center_size(center, vec2(2.0 * (ring + 10.0), 2.0 * (ring + 10.0))),
         }
     }
@@ -118,23 +122,22 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
         app.session.echo(NO_TWIST);
     }
     let mut action = None;
-    resp.context_menu(|ui| {
-        if ui.button("Home").clicked() {
+    crate::framework::context_menu(ui, "ViewCube", &resp, "viewcube_menu", |ui| {
+        if MenuItem::new("Home").show(ui).ran {
             action = Some(("zoom.extents", json!({})));
-            ui.close();
         }
-        if ui.button("Hide ViewCube").clicked() {
+        if MenuItem::new("Hide ViewCube").show(ui).ran {
             action = Some(("ui.toggle.viewcube", json!({"on": false})));
-            ui.close();
         }
     });
     if let Some((id, params)) = action {
         let _ = app.run(id, params);
     }
-    // The WCS pill (painted by the canvas) opens the coordinate-system menu.
+    // The UCS pill (painted by the canvas, wide enough for a cut-short UCS name) opens the
+    // coordinate-system menu.
     let pill = ui.interact(l.pill, ui.scope_id().with("viewcube_wcs"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
-    let pill = pill.on_hover_text("Coordinate system");
-    ucs_menu(app, egui::Popup::menu(&pill));
+    let pill = pill.on_hover_text(crate::tl!("Coordinate system"));
+    ucs_menu(app, ui, Menu::new(crate::tl!("Coordinate system")).id_salt("ucs_pill").opened_by(&pill, Trigger::Click));
 }
 
 /// A small house, drawn in code.
@@ -143,7 +146,7 @@ fn paint_home(p: &egui::Painter, r: Rect, hot: bool) {
     if hot {
         p.rect_filled(r, 3.0, t.control_hover);
     }
-    let st = Stroke::new(1.3, if hot { t.text } else { t.text_dim });
+    let st = Stroke::new(1.3, if hot { t.text } else { t.canvas_ink });
     let c = r.center();
     let roof = [c + vec2(-6.5, 0.5), c + vec2(0.0, -6.0), c + vec2(6.5, 0.5)];
     p.line(roof.to_vec(), st);
@@ -153,46 +156,257 @@ fn paint_home(p: &egui::Painter, r: Rect, hot: bool) {
     p.line_segment([c + vec2(-1.2, 2.5), c + vec2(1.2, 2.5)], st);
 }
 
-/// The UCS icon's arms (as drawn by the canvas at the lower-left corner): the X arm and the Y arm.
-pub fn ucs_arms(canvas: Rect) -> [Rect; 2] {
-    let o = pos2(canvas.left() + 36.0, canvas.bottom() - 34.0);
-    [Rect::from_min_max(o + vec2(-8.0, -8.0), o + vec2(80.0, 8.0)), Rect::from_min_max(o + vec2(-8.0, -82.0), o + vec2(8.0, 8.0))]
+/// How long the UCS icon's arms are, in points.
+pub const ARM: f32 = 60.0;
+/// How far past an arm's end its X or Y label reaches, in points.
+const LABEL: f32 = 16.0;
+/// How close to an arm a pointer counts as on the icon, in points.
+const HIT: f32 = 8.0;
+
+/// Where the UCS icon is drawn: the point its arms start from, the screen directions of its X
+/// and Y arms (unit vectors: the current UCS's axes seen in the plan view) and whether the UCS is
+/// the World UCS (the icon then has a square at its corner).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IconPlace {
+    pub origin: Pos2,
+    pub x: egui::Vec2,
+    pub y: egui::Vec2,
+    pub world: bool,
 }
 
-/// Make the UCS icon clickable: hovering highlights it, a click (either button) opens the
-/// coordinate-system menu.
-pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
+impl IconPlace {
+    /// The World UCS's icon at the lower-left corner of the drawing area.
+    pub fn corner(canvas: Rect) -> IconPlace {
+        IconPlace { origin: pos2(canvas.left() + 36.0, canvas.bottom() - 34.0), x: vec2(1.0, 0.0), y: vec2(0.0, -1.0), world: true }
+    }
+
+    /// The icon for the current UCS: at its origin when UCSICON asks for that (ORigin) and the
+    /// whole icon fits there, else at the corner. `to_screen` maps a point of the space shown, and
+    /// `twist` is the view's twist (radians counterclockwise, `Xf::twist`).
+    pub fn of(app: &CadApp, canvas: Rect, twist: f64, to_screen: impl Fn(cadcraft_geom::Vec2) -> Pos2) -> IconPlace {
+        let u = app.session.input_ucs();
+        // An axis as the screen shows it: a twisted view (DVIEW TWist) turns the arms too.
+        let dir = |v: cadcraft_geom::Vec3, or: egui::Vec2| {
+            let t = if twist.is_finite() && twist != 0.0 { v.xy().rotate(twist) } else { v.xy() };
+            let d = vec2(t.x as f32, -(t.y as f32));
+            let l = d.length();
+            if l.is_finite() && l > 1e-6 { d / l } else { or }
+        };
+        let mut place = IconPlace::corner_turned(canvas, dir(u.x, vec2(1.0, 0.0)), dir(u.y, vec2(0.0, -1.0)), u.is_world());
+        // At the origin only where the screen shows the space the UCS belongs to (not from paper
+        // space into an active viewport).
+        let same_space = app.session.space() == app.session.layout_space();
+        if app.session.ucsicon_bits() & 2 != 0 && same_space {
+            let at = to_screen(u.origin.xy());
+            let reach = ARM + LABEL;
+            let inner = canvas.shrink(12.0);
+            if [at, at + place.x * reach, at + place.y * reach].iter().all(|p| p.x.is_finite() && p.y.is_finite() && inner.contains(*p)) {
+                place.origin = at;
+            }
+        }
+        place
+    }
+
+    /// The icon with arms along `x` and `y` at the lower-left corner: placed so the arms and their
+    /// labels take the corner the World UCS's icon does, whichever way they point.
+    pub fn corner_turned(canvas: Rect, x: egui::Vec2, y: egui::Vec2, world: bool) -> IconPlace {
+        let home = IconPlace::corner(canvas).origin;
+        let reach = ARM + LABEL;
+        let (ends_x, ends_y) = ([0.0, x.x * reach, y.x * reach], [0.0, x.y * reach, y.y * reach]);
+        // The World icon's arms run right and up from `home`: shift so the turned arms' left and
+        // bottom edges sit where those do.
+        let left = ends_x.iter().copied().fold(0.0f32, f32::min);
+        let bottom = ends_y.iter().copied().fold(0.0f32, f32::max);
+        let origin = pos2(home.x - left, home.y - bottom);
+        IconPlace { origin: if origin.x.is_finite() && origin.y.is_finite() { origin } else { home }, x, y, world }
+    }
+
+    /// The icon's arms out to their labels: the X arm and the Y arm, as screen segments.
+    pub fn arms(&self) -> [[Pos2; 2]; 2] {
+        let o = self.origin;
+        [[o, o + self.x * (ARM + 20.0)], [o, o + self.y * (ARM + 22.0)]]
+    }
+
+    /// Whether `p` is on the icon: within [`HIT`] of an arm (labels included), not merely in the
+    /// box around a turned arm.
+    pub fn hit(&self, p: Pos2) -> bool {
+        self.arms().iter().any(|[a, b]| {
+            let ab = *b - *a;
+            let t = if ab.length_sq() > 0.0 { ((p - *a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+            (*a + ab * t - p).length() <= HIT
+        })
+    }
+}
+
+/// How the current UCS is named on screen.
+fn ucs_label(app: &CadApp) -> String {
+    let (u, name) = app.session.ucs_named();
+    if u.is_world() && name.is_empty() {
+        "World Coordinate System".into()
+    } else if name.is_empty() {
+        "Unnamed UCS".into()
+    } else {
+        name
+    }
+}
+
+/// State for the UCS icon's coordinate-system menu, opened on left-click, secondary click
+/// (never a right-button drag ending over an arm), or keyboard request.
+#[derive(Clone, Copy, Default)]
+struct UcsIconMenuState {
+    shown: bool,
+    epoch: u64,
+    at_pointer: bool,
+    last_frame: u64,
+}
+
+/// Make the UCS icon clickable: hovering highlights it, a click (either button) or keyboard
+/// activation opens the coordinate-system menu.
+pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconPlace) {
     let t = Tokens::get();
-    let [x, y] = ucs_arms(canvas);
-    let rx = ui.interact(x, ui.scope_id().with("ucs_x"), Sense::click_and_drag());
-    let ry = ui.interact(y, ui.scope_id().with("ucs_y"), Sense::click_and_drag());
-    let resp = (rx | ry).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("UCS icon: World Coordinate System");
-    if resp.hovered() {
-        let o = pos2(x.left() + 8.0, x.center().y);
+    // The arms' boxes, but only a pointer near an arm takes clicks (a turned arm's box is mostly
+    // drawing). The widget stays every frame so its menu, once open, keeps its anchor.
+    let rx_id = ui.scope_id().with("ucs_x");
+    let ry_id = ui.scope_id().with("ucs_y");
+    let ctx = ui.ctx().clone();
+    let state_id = ui.scope_id().with("ucs_icon_menu_state");
+    let frame = ctx.cumulative_frame_nr();
+    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(&ctx);
+    let mut state = ui.data(|d| d.get_temp::<UcsIconMenuState>(state_id)).unwrap_or_default();
+    if state.shown && state.last_frame.saturating_add(1) < frame {
+        state.shown = false;
+    }
+    let near = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| place.hit(p));
+    let had_focus = ctx.memory(|m| m.has_focus(rx_id) || m.has_focus(ry_id));
+    let keep_focusable = had_focus || (state.shown && !state.at_pointer);
+    let sense = if near {
+        Sense::click_and_drag()
+    } else if keep_focusable {
+        Sense::focusable_noninteractive()
+    } else {
+        Sense::hover()
+    };
+    let [x, y] = place.arms().map(|[a, b]| Rect::from_two_pos(a, b).expand(HIT));
+    let rx = ui.interact(x, rx_id, sense);
+    let ry = ui.interact(y, ry_id, sense);
+    let mut resp = rx | ry;
+    if near {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("UCS icon: {}", ucs_label(app)));
+    }
+    if near && resp.hovered() {
+        let o = place.origin;
         let st = Stroke::new(2.0, t.hover);
         let p = ui.painter_at(canvas);
-        p.line_segment([o, o + vec2(60.0, 0.0)], st);
-        p.line_segment([o, o + vec2(0.0, -60.0)], st);
+        p.line_segment([o, o + place.x * ARM], st);
+        p.line_segment([o, o + place.y * ARM], st);
     }
-    // Opened with `Bool(true)`: a pointer-anchored popup records its position only then.
-    let open = (resp.clicked() || resp.secondary_clicked()).then_some(egui::SetOpenCommand::Bool(true));
-    ucs_menu(app, egui::Popup::menu(&resp).open_memory(open).at_pointer_fixed());
+    if resp.enabled() {
+        craft::ui::contract::overlay::offer_context_menu(&ctx, resp.id);
+        ctx.accesskit_node_builder(resp.id, |node| node.add_action(egui::accesskit::Action::ShowContextMenu));
+    }
+    if real {
+        // The arms bound a rectangle of drawing as well: pointer clicks count only on an arm, and
+        // the right button requires a genuine secondary click rather than a drag ending there.
+        let by_left = near && resp.clicked() && resp.interact_pointer_pos().is_some();
+        let by_right = near && resp.secondary_clicked();
+        let by_key_click = resp.clicked() && resp.interact_pointer_pos().is_none();
+        let by_key_activate = resp.has_focus()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || i.consume_key(egui::Modifiers::NONE, egui::Key::Space));
+        let by_intent = {
+            let mut intents = craft::ui::runtime::keys::intents_of(&ctx, Some(resp.id), false);
+            let taken = intents.take(craft::ui::runtime::keys::Intent::ContextMenu);
+            if taken {
+                craft::ui::runtime::keys::settle(&ctx, Some(resp.id), &intents);
+            }
+            taken
+        };
+        let by_egui_context = resp.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        let by_accesskit_context = ui.input(|i| i.has_accesskit_action_request(resp.id, egui::accesskit::Action::ShowContextMenu));
+        let by_key = by_key_click || by_key_activate || by_intent || by_egui_context || by_accesskit_context;
+        let was_shown = state.shown;
+        let was_at_pointer = state.at_pointer;
+        if by_right {
+            state.shown = true;
+            state.epoch = state.epoch.wrapping_add(1);
+            state.at_pointer = true;
+        } else if by_left || by_key {
+            state.shown = !state.shown;
+            if state.shown {
+                state.epoch = state.epoch.wrapping_add(1);
+                state.at_pointer = by_left;
+            } else if was_shown && was_at_pointer {
+                crate::framework::return_focus_to_drawing(&ctx);
+            }
+        }
+        state.last_frame = frame;
+    }
+    if state.shown {
+        let mut shown = state.shown;
+        let menu_id = egui::Id::unique((state_id, state.epoch));
+        let anchor = if state.at_pointer { Anchor::Pointer } else { Anchor::Response };
+        let closed = ucs_menu(
+            app,
+            ui,
+            Menu::new(crate::tl!("Coordinate system")).id(menu_id).opened_by(&resp, Trigger::Manual).anchor(anchor).open(Bind::bound(&mut shown)),
+        );
+        if closed.is_some() {
+            shown = false;
+        }
+        if real {
+            state.shown = shown;
+            if !shown {
+                let icon_hidden = app.session.ucsicon_bits() & 1 == 0;
+                if state.at_pointer || icon_hidden {
+                    if !matches!(closed, Some(craft::ui::runtime::overlay::CloseReason::FocusLeft(_))) {
+                        crate::framework::return_focus_to_drawing(&ctx);
+                    }
+                } else if !matches!(
+                    closed,
+                    Some(craft::ui::runtime::overlay::CloseReason::FocusLeft(_) | craft::ui::runtime::overlay::CloseReason::Outside)
+                ) {
+                    ctx.memory_mut(|m| m.request_focus(resp.id));
+                }
+            }
+            ui.data_mut(|d| d.insert_temp(state_id, state));
+        }
+    } else if real {
+        ui.data_mut(|d| d.insert_temp(state_id, state));
+    }
 }
 
-/// The coordinate-system menu: the WCS (the only coordinate system so far) and the icon switch.
-fn ucs_menu(app: &mut CadApp, popup: egui::Popup<'_>) {
-    let mut hide = false;
-    popup.show(|ui| {
-        ui.radio(true, "World (WCS)").on_hover_text("CADCraft draws in the World Coordinate System; user coordinate systems aren't available yet.");
-        ui.separator();
-        if ui.button("Hide UCS Icon").clicked() {
-            hide = true;
-            ui.close();
+/// The coordinate-system menu: World, the drawing's named UCSs (picking one makes it current,
+/// through the UCS command) and the icon switch.
+fn ucs_menu(app: &mut CadApp, ui: &mut egui::Ui, popup: Menu<'_>) -> Option<craft::ui::runtime::overlay::CloseReason> {
+    let (u, current) = app.session.ucs_named();
+    let names: Vec<String> = app.session.doc().map(|d| d.ucss.iter().map(|u| u.name.clone()).collect()).unwrap_or_default();
+    let mut action: Option<(&str, serde_json::Value)> = None;
+    let out = popup.show(ui, |ui, _| {
+        if MenuItem::new("World (WCS)").radio_mark(u.is_world() && current.is_empty()).show(ui).ran {
+            action = Some(("ucs.world", json!({})));
+        }
+        for n in &names {
+            if MenuItem::new(n.replace('&', "&&")).radio_mark(current.eq_ignore_ascii_case(n)).show(ui).ran {
+                action = Some(("ucs", json!({"option": "named", "action": "restore", "name": n})));
+            }
+        }
+        if !u.is_world() && current.is_empty() {
+            MenuItem::new("Unnamed").radio_mark(true).enabled(false).show(ui);
+        }
+        Divider::horizontal().show(ui);
+        if MenuItem::new("Hide UCS Icon").show(ui).ran {
+            action = Some(("ui.toggle.ucsicon", json!({"on": false})));
         }
     });
-    if hide {
-        let _ = app.run("ui.toggle.ucsicon", json!({"on": false}));
+    if let Some((id, params)) = action {
+        menu_action(app, id, params);
     }
+    out.output.closed
+}
+
+/// Run a coordinate-system menu pick. A failure is already in the command history:
+/// [`CadApp::run`] echoes it (and the icon switch runs UCSICON through it).
+fn menu_action(app: &mut CadApp, id: &str, params: serde_json::Value) {
+    let _ = app.run(id, params);
 }
 
 #[cfg(test)]
@@ -206,6 +420,7 @@ mod tests {
         app.ui.in_window_menu = true;
         app.start("ui.sample");
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         frame(&mut app, &ctx, Vec::new());
         frame(&mut app, &ctx, Vec::new());
         (app, ctx)
@@ -236,6 +451,22 @@ mod tests {
 
     fn canvas(app: &CadApp) -> Rect {
         app.canvas.rect.unwrap_or(Rect::NOTHING)
+    }
+
+    /// A menu pick that fails (a tilted named UCS) tells the user once, not twice.
+    #[test]
+    fn a_failed_menu_pick_is_reported_once() {
+        let (mut app, _ctx) = app_and_ctx();
+        let tilted = cadcraft_engine::doc::Ucs {
+            name: "T".into(),
+            origin: cadcraft_engine::geom::Vec3::ZERO,
+            x_axis: cadcraft_engine::geom::Vec3::new(1.0, 0.0, 0.0),
+            y_axis: cadcraft_engine::geom::Vec3::new(0.0, 0.0, 1.0),
+        };
+        app.session.doc_mut().unwrap().ucss.push(tilted);
+        menu_action(&mut app, "ucs", json!({"option": "named", "action": "restore", "name": "T"}));
+        let told = app.session.log.iter().filter(|l| l.contains("tilted out of the XY plane")).count();
+        assert_eq!(told, 1, "{:?}", app.session.log);
     }
 
     fn view(app: &CadApp) -> (f64, f64, f64) {
@@ -282,15 +513,284 @@ mod tests {
     }
 
     #[test]
+    fn the_ucs_icon_follows_the_ucs() {
+        let (mut app, _ctx) = app_and_ctx();
+        let c = canvas(&app);
+        // A plain mapping: the canvas centre is world (0, 0), one point per unit.
+        let to_screen = |p: cadcraft_geom::Vec2| pos2(c.center().x + p.x as f32, c.center().y - p.y as f32);
+        let world = IconPlace::of(&app, c, 0.0, to_screen);
+        assert!(world.world && (world.x - vec2(1.0, 0.0)).length() < 1e-6 && (world.y - vec2(0.0, -1.0)).length() < 1e-6);
+        // At the World origin (on screen, with ORigin on by default).
+        assert!((world.origin - c.center()).length() < 1e-3, "{:?} vs {:?}", world.origin, c.center());
+        // A view twisted 90° (DVIEW TWist) turns the arms with the drawing: world X points up.
+        let twisted = IconPlace::of(&app, c, std::f64::consts::FRAC_PI_2, to_screen);
+        assert!((twisted.x - vec2(0.0, -1.0)).length() < 1e-6 && (twisted.y - vec2(-1.0, 0.0)).length() < 1e-6, "{twisted:?}");
+        // A UCS turned 90° at (20, 10): the X arm points up the screen, the Y arm left.
+        app.run("ucs", json!({"option": "origin", "origin": [20, 10]})).unwrap();
+        app.run("ucs", json!({"option": "z", "angle": 90})).unwrap();
+        let p = IconPlace::of(&app, c, 0.0, to_screen);
+        assert!(!p.world);
+        assert!((p.x - vec2(0.0, -1.0)).length() < 1e-6 && (p.y - vec2(-1.0, 0.0)).length() < 1e-6, "{p:?}");
+        assert!((p.origin - pos2(c.center().x + 20.0, c.center().y - 10.0)).length() < 1e-3);
+        // Its click areas lie along the turned arms.
+        assert!(p.hit(p.origin + p.x * 40.0) && p.hit(p.origin + p.y * 40.0));
+        // Noorigin, or an origin off screen: the corner, the turned icon in the World icon's place.
+        let corner = IconPlace::corner_turned(c, p.x, p.y, false).origin;
+        app.run("ucsicon", json!({"origin": false})).unwrap();
+        assert_eq!(IconPlace::of(&app, c, 0.0, to_screen).origin, corner);
+        app.run("ucsicon", json!({"origin": true})).unwrap();
+        app.run("ucs", json!({"option": "origin", "origin": [1e6, 0]})).unwrap();
+        assert_eq!(IconPlace::of(&app, c, 0.0, to_screen).origin, corner);
+        app.run("ucs", json!({"option": "world"})).unwrap();
+        app.run("ucs", json!({"option": "origin", "origin": [1e6, 0]})).unwrap();
+        assert_eq!(IconPlace::of(&app, c, 0.0, to_screen).origin, IconPlace::corner(c).origin, "unturned: where it always was");
+        // The menu switch turns UCSICON off through its command.
+        app.run("ui.toggle.ucsicon", json!({"on": false})).unwrap();
+        assert_eq!(app.session.ucsicon_bits() & 1, 0);
+        app.run("ui.toggle.ucsicon", json!({})).unwrap();
+        assert_eq!(app.session.ucsicon_bits() & 1, 1, "a toggle without `on` flips it");
+        app.run("ui.toggle.ucsicon.origin", json!({"on": false})).unwrap();
+        assert_eq!(app.session.ucsicon_bits(), 1);
+    }
+
+    /// At the corner, a turned icon's arms and labels stay on the canvas at every angle, inside
+    /// the World icon's corner box.
+    #[test]
+    fn a_turned_corner_icon_stays_on_the_canvas() {
+        let c = Rect::from_min_size(pos2(100.0, 50.0), vec2(800.0, 600.0));
+        let home = IconPlace::corner(c).origin;
+        let reach = ARM + LABEL;
+        let (box_left, box_bottom) = (home.x, home.y);
+        for deg in (0..360).step_by(15) {
+            let a = (deg as f32).to_radians();
+            // Screen y runs down: the Y arm is the X arm turned a quarter counterclockwise on screen.
+            let (x, y) = (vec2(a.cos(), -a.sin()), vec2(-a.sin(), -a.cos()));
+            let p = IconPlace::corner_turned(c, x, y, false);
+            for end in [p.origin, p.origin + x * reach, p.origin + y * reach] {
+                assert!(c.contains(end), "{deg}°: {end:?} off {c:?}");
+                assert!(end.x >= box_left - 1e-3 && end.y <= box_bottom + 1e-3, "{deg}°: {end:?}");
+            }
+        }
+        // Unturned, exactly where the World icon always was.
+        assert_eq!(IconPlace::corner_turned(c, vec2(1.0, 0.0), vec2(0.0, -1.0), true).origin, home);
+    }
+
+    /// Only a pointer near an arm is on the icon: on a 45° UCS the corner of the arm's box, well
+    /// away from the arm, is drawing.
+    #[test]
+    fn ucs_icon_hits_follow_the_arms_not_their_boxes() {
+        let s = std::f32::consts::FRAC_1_SQRT_2;
+        let p = IconPlace { origin: pos2(200.0, 200.0), x: vec2(s, -s), y: vec2(-s, -s), world: false };
+        assert!(p.hit(p.origin) && p.hit(p.origin + p.x * 50.0) && p.hit(p.origin + p.y * (ARM + 20.0)));
+        assert!(p.hit(p.origin + p.x * 30.0 + p.y * 7.0), "within reach of the X arm");
+        // The X arm's box spans 200..257 across; its far corner is 40 points from the arm.
+        let box_corner = pos2(200.0 + (ARM + 20.0) * s, 200.0);
+        assert!(!p.hit(box_corner), "{box_corner:?}");
+        assert!(!p.hit(p.origin + p.x * (ARM + 40.0)), "past the label");
+        assert!(!p.hit(pos2(f32::NAN, 0.0)));
+    }
+
+    #[test]
     fn ucs_icon_and_wcs_pill_open_the_coordinate_system_menu() {
         let (mut app, ctx) = app_and_ctx();
-        let [x, _] = ucs_arms(canvas(&app));
-        click(&mut app, &ctx, x.center(), egui::PointerButton::Primary);
+        // Where the canvas drew it: at the World origin when that is on screen (UCSICON 3).
+        let xf = app.canvas.xf.expect("laid out");
+        let place = IconPlace::of(&app, canvas(&app), xf.twist, |p| xf.to_screen(p));
+        click(&mut app, &ctx, place.origin + place.x * 40.0, egui::PointerButton::Primary);
         assert!(menu_shown(&ctx), "UCS icon menu");
         assert!(app.session.pending_window.is_none(), "the click stayed on the icon");
         let l = Layout::new(canvas(&app));
         click(&mut app, &ctx, l.pill.center(), egui::PointerButton::Primary);
         assert!(menu_shown(&ctx), "WCS menu");
         assert!(app.session.pending_window.is_none());
+    }
+
+    #[test]
+    fn ucs_icon_ignores_right_drag_and_opens_on_clicks_and_keyboard() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = CadApp::new(Session::empty(), crate::Services::default());
+        app.ui.in_window_menu = true;
+        app.start("ui.sample");
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(5);
+
+        let xf = h.state().canvas.xf.expect("laid out");
+        let c = canvas(h.state());
+        let place = IconPlace::of(h.state(), c, xf.twist, |p| xf.to_screen(p));
+        let arm = place.origin + place.x * 40.0;
+        let drawing = c.center() + vec2(120.0, -120.0);
+        assert!(!place.hit(drawing), "start is in the drawing, away from the icon");
+        let m = egui::Modifiers::NONE;
+        let ucs_menu_open = |h: &Harness<'_, CadApp>| h.query_by_role_and_label(Role::MenuItem, "Hide UCS Icon").is_some();
+        let steps = |h: &mut Harness<'_, CadApp>, n: usize| {
+            let ctx = h.ctx.clone();
+            for _ in 0..n {
+                let mut raw = std::mem::take(h.input_mut());
+                h.state_mut().raw_input_hook(&ctx, &mut raw);
+                h.state_mut().before_input(&ctx);
+                *h.input_mut() = raw;
+                h.run_steps(1);
+            }
+        };
+        let tap = |h: &mut Harness<'_, CadApp>, key: egui::Key, modifiers: egui::Modifiers| {
+            if modifiers != egui::Modifiers::NONE {
+                h.input_mut().events.push(egui::Event::ModifiersChanged(modifiers));
+            }
+            for pressed in [true, false] {
+                h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+            }
+            if modifiers != egui::Modifiers::NONE {
+                h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            }
+            steps(h, 3);
+        };
+        let verify_keyboard_returned_to_drawing = |h: &mut Harness<'_, CadApp>, opener: &str| {
+            h.event(egui::Event::PointerMoved(drawing));
+            steps(h, 2);
+            h.input_mut().events.push(egui::Event::Text("L".into()));
+            steps(h, 2);
+            assert_eq!(h.state().cmd.buffer, "L", "typing L after {opener} + Escape reaches the command line");
+            tap(h, egui::Key::Escape, m);
+            assert!(h.state().cmd.buffer.is_empty(), "Escape clears the command line after {opener}");
+            tap(h, egui::Key::Enter, m);
+            assert!(!ucs_menu_open(h), "Enter after {opener} + Escape does not reopen the UCS menu");
+        };
+
+        // Right-button drag starting in the drawing and ending on an arm must not open the menu.
+        h.event(egui::Event::PointerMoved(drawing));
+        steps(&mut h, 2);
+        h.event(egui::Event::PointerButton { pos: drawing, button: egui::PointerButton::Secondary, pressed: true, modifiers: m });
+        steps(&mut h, 2);
+        h.event(egui::Event::PointerMoved(arm));
+        steps(&mut h, 2);
+        h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Secondary, pressed: false, modifiers: m });
+        steps(&mut h, 3);
+        assert!(!ucs_menu_open(&h), "right-button drag ending on UCS icon must not open its menu");
+
+        // A genuine right-click on an arm still opens the menu, and Escape returns focus to the drawing.
+        h.event(egui::Event::PointerMoved(arm));
+        steps(&mut h, 2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Secondary, pressed, modifiers: m });
+            steps(&mut h, 2);
+        }
+        assert!(ucs_menu_open(&h), "right-click on UCS icon opens its menu");
+
+        tap(&mut h, egui::Key::Escape, m);
+        assert!(!ucs_menu_open(&h), "Escape closes right-clicked UCS icon menu");
+        verify_keyboard_returned_to_drawing(&mut h, "right-click");
+
+        // Left-click opens the menu, and Escape also returns focus to the drawing.
+        h.event(egui::Event::PointerMoved(arm));
+        steps(&mut h, 2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Primary, pressed, modifiers: m });
+            steps(&mut h, 2);
+        }
+        assert!(ucs_menu_open(&h), "left-click on UCS icon opens its menu");
+
+        tap(&mut h, egui::Key::Escape, m);
+        assert!(!ucs_menu_open(&h), "Escape closes left-clicked UCS icon menu");
+        verify_keyboard_returned_to_drawing(&mut h, "left-click");
+
+        // Focus the UCS icon explicitly for keyboard activation: keyboard-opened menus keep focus on the icon.
+        h.event(egui::Event::PointerMoved(arm));
+        steps(&mut h, 2);
+        let [x_arm, _] = place.arms();
+        let x_rect = Rect::from_two_pos(x_arm[0], x_arm[1]).expand(HIT);
+        let ucs_icon_id = h
+            .ctx
+            .viewport(|v| {
+                v.prev_pass
+                    .widgets
+                    .layers()
+                    .flat_map(|(_, ws)| ws.iter())
+                    .find(|w| (w.rect.min - x_rect.min).length() < 1.0 && (w.rect.max - x_rect.max).length() < 1.0)
+                    .map(|w| w.id)
+            })
+            .expect("UCS icon X arm widget");
+        h.ctx.memory_mut(|mem| mem.request_focus(ucs_icon_id));
+        steps(&mut h, 2);
+        h.event(egui::Event::PointerMoved(drawing));
+        steps(&mut h, 2);
+        assert!(h.ctx.memory(|mem| mem.has_focus(ucs_icon_id)), "explicitly focused UCS icon keeps focus");
+
+        tap(&mut h, egui::Key::Enter, m);
+        assert!(ucs_menu_open(&h), "keyboard Enter on focused UCS icon opens its menu");
+
+        // Close with Escape (keeping focus on the icon because keyboard opened it), then Shift+F10 opens it too.
+        tap(&mut h, egui::Key::Escape, m);
+        assert!(!ucs_menu_open(&h), "Escape closes Enter-opened UCS icon menu");
+        assert!(h.ctx.memory(|mem| mem.has_focus(ucs_icon_id)), "Escape keeps focus on the icon after a keyboard-opened menu");
+
+        tap(&mut h, egui::Key::F10, egui::Modifiers::SHIFT);
+        assert!(ucs_menu_open(&h), "Shift+F10 on focused UCS icon opens its menu");
+    }
+
+    #[test]
+    fn coordinate_system_menus_expose_translated_menu_name() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        const ENGLISH: &str = "Coordinate system";
+        const GERMAN: &str = "Koordinatensystem";
+        crate::i18n::with_test_translation("de", ENGLISH, GERMAN, || {
+            let mut app = CadApp::new(Session::empty(), crate::Services::default());
+            app.ui.in_window_menu = true;
+            app.ui.interface_language = crate::i18n::Preference::German;
+            app.start("ui.sample");
+            let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(5);
+
+            let expected = crate::i18n::tr("de", ENGLISH);
+            assert_eq!(expected, GERMAN);
+            assert_ne!(expected, ENGLISH);
+            let c = canvas(h.state());
+            let l = Layout::new(c);
+            let m = egui::Modifiers::NONE;
+
+            // WCS pill under the ViewCube opens the coordinate system menu.
+            let pill = l.pill.center();
+            h.event(egui::Event::PointerMoved(pill));
+            h.run_steps(2);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: pill, button: egui::PointerButton::Primary, pressed, modifiers: m });
+                h.run_steps(2);
+            }
+            assert!(h.query_by_role_and_label(Role::Menu, expected).is_some(), "WCS pill menu is named {expected:?}");
+            assert!(h.query_by_role_and_label(Role::Menu, ENGLISH).is_none(), "WCS pill menu must not stay untranslated English");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(h.query_by_role_and_label(Role::Menu, expected).is_none());
+
+            // UCS icon also opens the coordinate system menu with the same translated name.
+            let xf = h.state().canvas.xf.expect("laid out");
+            let place = IconPlace::of(h.state(), c, xf.twist, |p| xf.to_screen(p));
+            let arm = place.origin + place.x * 40.0;
+            h.event(egui::Event::PointerMoved(arm));
+            h.run_steps(2);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: arm, button: egui::PointerButton::Primary, pressed, modifiers: m });
+                h.run_steps(2);
+            }
+            assert!(h.query_by_role_and_label(Role::Menu, expected).is_some(), "UCS icon menu is named {expected:?}");
+            assert!(h.query_by_role_and_label(Role::Menu, ENGLISH).is_none(), "UCS icon menu must not stay untranslated English");
+        });
     }
 }
