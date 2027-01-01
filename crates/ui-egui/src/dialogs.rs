@@ -233,6 +233,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         });
         ctx.request_repaint();
     }
+    crate::layers::clear_inactive_delete_alert(app);
     if app.ui.dialog.as_deref() != Some("dsettings") {
         ctx.data_mut(|d| d.remove::<BadAngleList>(egui::Id::unique("dsettings_polaraddang_bad")));
     }

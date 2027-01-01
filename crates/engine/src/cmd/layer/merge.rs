@@ -98,6 +98,15 @@ fn references_layer(e: &cadcraft_doc::Entity, set: &HashSet<String>) -> bool {
         || object_attribs(e).iter().any(|a| a.props.layer.as_ref().is_some_and(|l| set.contains(&l.to_ascii_lowercase())))
 }
 
+/// The proxy objects, wherever they are, with graphics on one of the `set` layers.
+fn proxies_on(d: &Drawing, set: &HashSet<String>) -> HashSet<Handle> {
+    let drawn_on =
+        |e: &Entity| matches!(&e.kind, EntityKind::Unknown(u) if u.graphics.iter().any(|g| set.contains(&g.common.layer.to_ascii_lowercase())));
+    let blocks = d.blocks.values().flat_map(|b| b.entities.iter());
+    let layouts = d.layouts.iter().flat_map(|l| l.entities.iter());
+    d.model.iter().chain(layouts).chain(blocks).filter(|e| drawn_on(e)).map(|e| e.handle).collect()
+}
+
 fn on_layers<'a>(store: &'a EntityStore, set: &'a HashSet<String>) -> impl Iterator<Item = Handle> + 'a {
     store.iter().filter(|e| set.contains(&e.common.layer.to_ascii_lowercase())).map(|e| e.handle)
 }
@@ -340,7 +349,8 @@ fn lower_set(names: &[String]) -> HashSet<String> {
 }
 
 /// `laymrg {from: [names] | name, to}`: move every object on the `from` layers to `to`, then
-/// delete the `from` layers. Merging away the current layer makes the target current.
+/// delete the `from` layers. Merging away the current layer makes the target current. If a hatch
+/// loses its association, the reply includes the warning in `notes`.
 pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     let to = str_param(p, "to").ok_or_else(|| bad("laymrg", "`to` is required"))?;
     let d = s.doc()?;
@@ -365,12 +375,15 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     let set = lower_set(&sources);
     let edited = s.state()?.edited_key().map(str::to_string);
     let d = s.doc_mut()?;
+    // The objects that change layer, and those whose proxy graphics do, which the hatch check needs.
+    let mut changed = proxies_on(d, &set);
     let moved = for_each_store(d, &set, edited.as_deref(), |store| {
         let hs: Vec<Handle> = store.iter().filter(|e| references_layer(e, &set)).map(|e| e.handle).collect();
         for h in &hs {
             store.modify(*h, |e| {
                 if set.contains(&e.common.layer.to_ascii_lowercase()) {
                     e.common.layer.clone_from(&target);
+                    changed.insert(*h);
                 }
                 for a in object_attribs_mut(e).into_iter().flatten() {
                     if a.props.layer.as_ref().is_some_and(|l| set.contains(&l.to_ascii_lowercase())) {
@@ -386,6 +399,9 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     for source in &sources {
         d.rename_proxy_layer(source, &target);
     }
+    // Check hatch exclusions once everything drawn on a merged layer is on the target.
+    let into: HashMap<String, String> = set.iter().map(|l| (l.clone(), target.clone())).collect();
+    let notes = crate::cmd::hatch::reconcile_traced_layers(d, &into, &lower_set(std::slice::from_ref(&target)), Some(&changed));
     d.layers.retain(|l| !set.contains(&l.name.to_ascii_lowercase()));
     super::forget_in_copies(d, |l| set.contains(&l.to_ascii_lowercase()));
     let mut msg = format!("Merged {} into \"{target}\": {} moved.", quoted(&sources), plural(moved, "object"));
@@ -396,7 +412,12 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
         d.header.set_str("CLAYER", &target);
         msg.push_str(&format!("\nLayer \"{target}\" is now current."));
     }
-    Ok(json!({ "merged": sources, "into": target, "moved": moved, "message": msg }))
+    let mut result = json!({ "merged": sources, "into": target, "moved": moved, "message": msg });
+    if !notes.is_empty() {
+        result["notes"] = json!(notes);
+    }
+    notes.into_iter().for_each(|n| s.echo(n));
+    Ok(result)
 }
 
 /// `laydel {names: [...] | name}`: delete the layers, every object on them and the block

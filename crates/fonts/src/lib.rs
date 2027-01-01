@@ -768,9 +768,38 @@ pub fn fit_params(font: &TextFont, s: &str, p: &TextParams) -> TextParams {
     fitted
 }
 
+/// The shear the shapers keep (`tan` of the oblique angle, either way): text leans no further than this.
+const SHEAR_LIMIT: f64 = 10.0;
+/// The shear [`place_leaning`] gives text in all: a matrix may lean text a long way, a hostile one further than
+/// anything can draw.
+const LEANING_LIMIT: f64 = 1e6;
+
+/// The shear `oblique` asks for beyond what the shapers keep, within [`LEANING_LIMIT`]: what [`place_leaning`]
+/// adds to the shaped geometry. 0 for an angle whose shear is within [`SHEAR_LIMIT`] and for one that isn't an angle.
+fn excess_shear(oblique: f64) -> f64 {
+    let shear = oblique.tan();
+    if !shear.is_finite() {
+        return 0.0;
+    }
+    let shear = shear.clamp(-LEANING_LIMIT, LEANING_LIMIT);
+    shear - shear.clamp(-SHEAR_LIMIT, SHEAR_LIMIT)
+}
+
 /// Place a single-line TEXT in world coordinates with any font. Returns the shaped text and its
 /// bounding box.
 pub fn place(font: &TextFont, s: &str, p: &TextParams) -> (Shaped, Bounds2) {
+    place_with(font, s, p, false)
+}
+
+/// [`place`] for text that a transform leans further than ordinary text may lean (the proxy graphics of an OLE
+/// object in a turned frame): the shapers clamp the shear of `oblique` to ±10, and what lies beyond is applied to
+/// the shaped geometry, about the baseline and before the rotation. Text within the limit is placed as [`place`]
+/// does.
+pub fn place_leaning(font: &TextFont, s: &str, p: &TextParams) -> (Shaped, Bounds2) {
+    place_with(font, s, p, true)
+}
+
+fn place_with(font: &TextFont, s: &str, p: &TextParams, leaning: bool) -> (Shaped, Bounds2) {
     let fitted = fit_params(font, s, p);
     let p = &fitted;
     let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
@@ -786,8 +815,9 @@ pub fn place(font: &TextFont, s: &str, p: &TextParams) -> (Shaped, Bounds2) {
     };
     let local = justify_offset(font, &sh, height, p.h, p.v);
     let (mx, my) = (if p.backwards { -1.0 } else { 1.0 }, if p.upside_down { -1.0 } else { 1.0 });
+    let excess = if leaning { excess_shear(p.oblique) } else { 0.0 };
     let xf = |q: Vec2| {
-        let l = q + local;
+        let l = Vec2::new(q.x + q.y * excess, q.y) + local;
         origin + Vec2::new(l.x * mx, l.y * my).rotate(rot)
     };
     sh.map(xf);
@@ -1295,5 +1325,37 @@ mod justify_tests {
         let (sh, _) = placed(&font, "Tg 1234 ABC", Align::Middle, VAlign::Baseline);
         let (lo, hi) = ink_y(&sh);
         assert!((f64::midpoint(lo, hi)).abs() < 1e-9, "{name}: {lo}..{hi}");
+    }
+
+    /// Text that a transform leans past the shapers' limit keeps all of its lean when placed with
+    /// [`place_leaning`]: each stroke point lands where the lean puts it, turned by the rotation. Placed
+    /// with [`place`] the lean stops at the limit, and text within it is placed alike by both.
+    #[test]
+    fn leaning_text_keeps_the_lean_beyond_the_shear_limit() {
+        let (at, height, rotation, shear) = (Vec2::new(0.4, 0.1), 0.5, 0.7, 49.995_f64);
+        let params = |oblique: f64| TextParams { rotation, oblique, ..TextParams::new(at, height) };
+        let scale = height / stroke::CAP;
+        let spec = stroke::glyph('L').unwrap().1;
+        let expected = |shear: f64| -> Vec<Vec2> {
+            stroke::strokes(spec)
+                .iter()
+                .flatten()
+                .map(|&(gx, gy)| at + Vec2::new(gx * scale + gy * scale * shear, gy * scale).rotate(rotation))
+                .collect()
+        };
+        let points = |sh: &Shaped| -> Vec<Vec2> { sh.strokes.iter().flatten().copied().collect() };
+        let same = |got: &[Vec2], want: &[Vec2]| got.len() == want.len() && got.iter().zip(want).all(|(g, w)| g.dist(*w) < 1e-9);
+        let (leaning, _) = place_leaning(&TextFont::Stroke, "L", &params(shear.atan()));
+        assert!(same(&points(&leaning), &expected(shear)), "{:?} against {:?}", points(&leaning), expected(shear));
+        // The negative lean, too.
+        let (leaning, _) = place_leaning(&TextFont::Stroke, "L", &params((-shear).atan()));
+        assert!(same(&points(&leaning), &expected(-shear)), "{:?} against {:?}", points(&leaning), expected(-shear));
+        let (clamped, _) = place(&TextFont::Stroke, "L", &params(shear.atan()));
+        assert!(same(&points(&clamped), &expected(SHEAR_LIMIT)) && !same(&points(&clamped), &expected(shear)));
+        for oblique in [0.0, 0.3, -0.3, 9.0_f64.atan()] {
+            let (a, abb) = place(&TextFont::Stroke, "L", &params(oblique));
+            let (b, bbb) = place_leaning(&TextFont::Stroke, "L", &params(oblique));
+            assert!(a == b && abb == bbb, "oblique {oblique}");
+        }
     }
 }

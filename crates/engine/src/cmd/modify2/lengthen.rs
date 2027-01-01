@@ -187,7 +187,7 @@ pub(super) struct LengthenM {
     phase: LPhase,
     mode: Option<LenMode>,
     dynamic: bool,
-    history: Vec<(Handle, EntityKind)>,
+    history: super::ObjectUndo,
 }
 
 impl Interactive for LengthenM {
@@ -289,19 +289,17 @@ impl Interactive for LengthenM {
                 }
                 let mode = self.mode.ok_or_else(|| other("No lengthen mode."))?;
                 let k = lengthen_entity(s, h, Some(*p), mode)?;
-                self.history.push((h, k));
+                self.history.record(s, h, k)?;
                 Ok(Step::Continue)
             }
             (LPhase::DynEnd(h, pick), Input::Point(p)) => {
                 let k = lengthen_entity(s, h, Some(pick), LenMode::To(*p))?;
-                self.history.push((h, k));
+                self.history.record(s, h, k)?;
                 self.phase = LPhase::Change;
                 Ok(Step::Continue)
             }
             (LPhase::Change, Input::Keyword(_)) => {
-                if let Some((h, k)) = self.history.pop() {
-                    set_kind(s, h, k)?;
-                }
+                self.history.undo(s)?;
                 Ok(Step::Continue)
             }
             (_, Input::Enter) => Ok(Step::Done),

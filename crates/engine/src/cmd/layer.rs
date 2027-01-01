@@ -18,7 +18,7 @@ use super::blocks::xref::load::{Sym, rename_refs};
 use super::machines::SelectRun;
 use super::{CommandSpec, bad, bool_or, ok, str_param, targets};
 
-use crate::{Result, Session};
+use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -101,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("layerstate.rename", "Rename Layer State", run_state_rename).params("{from, to}"),
         CommandSpec::new("laymrg", "Layer Merge", merge::run_laymrg)
             .menu(&["Format", "Layer Tools", "Layer Merge"])
-            .params("{from: [names], to} (the from layers' objects move to `to`, then the from layers are deleted)")
+            .params("{from: [names], to} (moves the objects to `to`, then deletes the source layers) → {merged, into, moved, message, notes? (warnings for hatches that lost their links)}")
             .interactive(|_| Ok(Box::new(merge::LayerRemove::merge()))),
         CommandSpec::new("laydel", "Layer Delete", merge::run_laydel)
             .menu(&["Format", "Layer Tools", "Layer Delete"])
@@ -523,32 +523,48 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?;
-    let name = delete(s, name)?;
-    forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    if let Some(name) = delete(s, name)? {
+        forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    }
     ok()
 }
 
-/// `layer.delete` but for [`forget_in_copies`], which a caller deleting many layers does once.
-/// Returns the deleted layer's name as the drawing has it.
-pub(crate) fn delete(s: &mut Session, name: &str) -> Result<String> {
+/// Delete a layer if present, leaving [`forget_in_copies`] to the caller so bulk deletions can
+/// update the copies once. Returns the deleted layer's name as the drawing has it, or `None` if
+/// there was no such layer.
+pub(crate) fn delete(s: &mut Session, name: &str) -> Result<Option<String>> {
+    // Check refusals and existence before `doc_mut`, which alone records an undo step.
     let d = s.doc()?;
+    let found = d.layer(name).or_else(|| d.layer(name.trim())).map(|l| l.name.clone());
+    let layer = found.as_deref().unwrap_or(name);
+    // A refusal is a sentence the Layer Properties Manager shows as it is (#2860), so it names
+    // the layer and the reason, not the command and its parameters.
+    let refuse = |why: &str| Err(EngineError::Other(format!("Layer \"{name}\" was not deleted: {why}.")));
     if d.refedit.is_some() {
-        return Err(bad("layer.delete", "finish REFEDIT before deleting layers"));
+        return refuse("finish REFEDIT before deleting layers");
     }
-    let name = d.layer(name).or_else(|| d.layer(name.trim())).ok_or_else(|| bad("layer.delete", "unknown layer"))?.name.clone();
-    if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {
-        return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
+    if layer == "0" {
+        return refuse("layer 0 can't be deleted");
     }
-    if merge::xref_layer(&name) {
-        return Err(bad("layer.delete", "cannot delete an xref-dependent layer"));
+    if layer.eq_ignore_ascii_case("Defpoints") {
+        return refuse("the Defpoints layer can't be deleted");
     }
-    if used_layers(d).contains(&name.to_ascii_lowercase()) {
-        return Err(bad("layer.delete", "layer has objects on it"));
+    if d.header.str("CLAYER", "0").eq_ignore_ascii_case(layer) {
+        return refuse("it is the current layer");
     }
+    if merge::xref_layer(layer) {
+        return refuse("it is an xref-dependent layer");
+    }
+    if used_layers(d).contains(&layer.to_ascii_lowercase()) {
+        return refuse("it has objects on it");
+    }
+    let Some(layer) = found else {
+        return Ok(None);
+    };
     let d = s.doc_mut()?;
-    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&name));
-    merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
-    Ok(name)
+    d.layers.retain(|l| !l.name.eq_ignore_ascii_case(&layer));
+    merge::forget_in_viewports(d, &std::collections::HashSet::from([layer.to_ascii_lowercase()]));
+    Ok(Some(layer))
 }
 
 fn obj_layers(s: &Session, p: &Value) -> Result<Vec<String>> {
@@ -1376,8 +1392,21 @@ mod tests {
         s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [l], "keep": "delete" })).unwrap();
         s.execute("layer.current", &json!({ "name": "0" })).unwrap();
         s.execute("insert", &json!({ "name": "B", "at": [5, 5] })).unwrap();
-        assert!(s.execute("layer.delete", &json!({ "name": "A" })).is_err());
+        let e = s.execute("layer.delete", &json!({ "name": "A" })).unwrap_err();
+        assert_eq!(e.to_string(), "Layer \"A\" was not deleted: it has objects on it.");
         s.execute("purge", &json!({})).unwrap();
+        assert!(s.doc().unwrap().layer("A").is_some());
+    }
+
+    /// #2860: each refusal names the layer and says why, as the Layer Properties Manager shows it.
+    #[test]
+    fn delete_says_which_layer_was_kept_and_why() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A", "current": true })).unwrap();
+        let why = |s: &mut Session, name: &str| s.execute("layer.delete", &json!({ "name": name })).unwrap_err().to_string();
+        assert_eq!(why(&mut s, "0"), "Layer \"0\" was not deleted: layer 0 can't be deleted.");
+        assert_eq!(why(&mut s, "defpoints"), "Layer \"defpoints\" was not deleted: the Defpoints layer can't be deleted.");
+        assert_eq!(why(&mut s, "a"), "Layer \"a\" was not deleted: it is the current layer.");
         assert!(s.doc().unwrap().layer("A").is_some());
     }
 
@@ -1464,6 +1493,39 @@ mod tests {
         });
         assert_eq!(linetype.as_deref(), Some("DASH2"));
         assert_eq!(d.proxy_linetypes, ["Continuous", "DASH2", "HIDDEN"]);
+    }
+
+    /// A refused delete changes nothing: it records no undo step, so what was undone can still
+    /// be redone.
+    #[test]
+    fn a_refused_delete_keeps_redo() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A", "current": true })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 5], [10, 5]] })).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+        for name in ["A", "0", "Defpoints"] {
+            s.execute("layer.delete", &json!({ "name": name })).unwrap_err();
+        }
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+
+    #[test]
+    fn deleting_a_missing_layer_keeps_redo() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+        s.execute("layer.delete", &json!({ "name": "a" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty());
+        assert!(s.doc().unwrap().layer("A").is_none());
+        s.execute("layer.delete", &json!({ "name": "A" })).unwrap();
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+        assert!(s.doc().unwrap().layer("A").is_none());
     }
 
     #[test]
