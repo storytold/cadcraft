@@ -85,6 +85,23 @@ fn verify_asks_for_each_name_and_absent_types_take_their_tokens() {
 }
 
 #[test]
+fn purge_counts_a_layer_only_while_it_exists() {
+    let mut s = drawing();
+    // Both spellings can be queued, but deleting either removes both entries.
+    s.doc_mut().unwrap().layers.push(cadcraft_engine::doc::Layer::new("SPARE"));
+    let r = s.execute("purge", &json!({ "type": "layers", "names": "Spare" })).unwrap();
+    assert_eq!(r["purged"]["layers"], json!(["Spare"]));
+    assert!(s.doc().unwrap().layer("Spare").is_none());
+
+    s.undo().unwrap();
+    let n = s.log.len();
+    s.script("-PURGE LA Spare Y\nY\nY\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().layer("Spare").is_none());
+    assert_eq!(s.log[n..].iter().filter(|l| l.starts_with("Deleting layer ")).count(), 1);
+}
+
+#[test]
 fn json_type_and_names_and_kept_linetypes() {
     let mut s = drawing();
     let r = s.execute("purge", &json!({ "type": "blocks", "names": "U2" })).unwrap();

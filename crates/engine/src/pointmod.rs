@@ -367,7 +367,7 @@ impl Session {
                 Some(Frame::Track { last: Some(l), z }) => {
                     self.point_mods.pop();
                     // Enter comes without a Z: the point keeps its own.
-                    let before = std::mem::replace(&mut self.point_z, z);
+                    let before = self.point_z.replace(z);
                     let result = self.give_modifier_point(l);
                     self.point_z = before;
                     result
@@ -429,7 +429,7 @@ impl Session {
                     return Ok(Took::Modifier(depth));
                 }
                 Frame::Mid { first: None, .. } => {
-                    self.point_mods.push(Frame::Mid { first: Some(p), z: self.point_z });
+                    self.point_mods.push(Frame::Mid { first: Some(p), z: self.point_z() });
                     self.last_point = p;
                     self.last_point_z = (p, self.point_z());
                     return Ok(Took::Modifier(depth));
@@ -457,7 +457,7 @@ impl Session {
                 Frame::Mid { first: Some(f), z } => {
                     p = (f + p) * 0.5;
                     // Midway in Z too: between two snapped levels, or typed `x,y,z` points.
-                    self.point_z = (z + self.point_z) * 0.5;
+                    self.point_z = Some((z + self.point_z()) * 0.5);
                 }
                 Frame::Filter { keep, first: Some(f) } => p = keep.combine_in(&self.input_ucs(), f, p),
                 Frame::Angle { base, dir } => p = base + dir * (p - base).dot(dir),
@@ -478,7 +478,7 @@ impl Session {
                         Some(h) if self.point_mods.is_empty() => return self.input_snapped(h).map(|()| Took::Nothing),
                         Some(h) => {
                             // The Z of what it snapped to, as for a snapped pick (OSNAPZ-aware).
-                            self.point_z = if h.viewport.is_none() { self.snap_z(&h) } else { 0.0 };
+                            self.point_z = self.hit_z(&h);
                             p = h.point;
                         }
                         None => {
