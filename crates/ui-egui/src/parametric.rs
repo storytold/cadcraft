@@ -550,6 +550,8 @@ pub fn draw_overlay(app: &mut CadApp, ui: &mut egui::Ui, painter: &egui::Painter
     let act =
         draw_dimensional_constraints(DimensionalContext { doc: d, settings: set, glyphs, xf, painter, ui, tokens: t, units: (lu, lp), interactive });
     draw_geometric_constraints(app, ui, painter, xf, t);
+    // Not for a double tap made on the drawing shown before.
+    let act = act.filter(|_| !app.canvas.touch_elsewhere);
     let _ = act_take(app, act, ui);
 }
 

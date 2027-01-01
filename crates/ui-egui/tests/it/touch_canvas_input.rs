@@ -504,3 +504,174 @@ fn a_shift_press_from_another_drawing_never_zooms_this_one() {
         assert_eq!(same, another, "before the drag: {before_the_drag}");
     }
 }
+
+/// Two drawings open, the first on screen with a circle at its centre, which is also where a tap
+/// clicks; the second has one there too.
+fn two_drawings() -> Touches {
+    let mut t = Touches::new(true);
+    let circle = json!({"center": [50, 50], "radius": 5});
+    t.h.state_mut().session.execute("circle", &circle).unwrap();
+    t.h.state_mut().session.open_drawing(Drawing::new_imperial(), "Second", None);
+    t.h.state_mut().session.execute("view.set", &json!({"center":[50,50],"height":100})).unwrap();
+    t.h.state_mut().session.execute("circle", &circle).unwrap();
+    t.h.run_steps(3);
+    t.frame(next_drawing());
+    t.h.run_steps(2);
+    assert_eq!(t.h.state().session.active, 0);
+    t
+}
+
+/// Ctrl+Tab.
+fn next_drawing() -> Vec<Event> {
+    let modifiers = Modifiers { ctrl: true, command: !cfg!(target_os = "macos"), ..Modifiers::NONE };
+    let key = |pressed| Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers };
+    vec![Event::ModifiersChanged(modifiers), key(true), key(false), Event::ModifiersChanged(Modifiers::NONE)]
+}
+
+/// The frame that brings a tap's press or its release also changes the drawing, by a key read after
+/// the input hook and before the canvas.
+#[test]
+fn a_tap_whose_frame_changes_the_drawing_does_nothing_in_the_next_one() {
+    for (what, release, on_cube) in [("press", false, false), ("release", true, false), ("release on the ViewCube", true, true)] {
+        let mut t = two_drawings();
+        let at = t.screen_of(Vec2::new(30.0, 70.0));
+        t.web_tap(at);
+        // On the circle's edge, or on the ViewCube.
+        let to = if on_cube { Layout::new(t.h.state().canvas.rect.unwrap()).center } else { t.screen_of(Vec2::new(55.0, 50.0)) };
+        let by = to - t.crosshair();
+        t.frame(vec![touch(1, TouchPhase::Start, at)]);
+        t.wait(SETTLE_TIME);
+        t.frame(vec![touch(1, TouchPhase::Move, at + by)]);
+        t.frame(vec![touch(1, TouchPhase::End, at + by)]);
+        t.wait(0.5);
+        t.frame(vec![touch(1, TouchPhase::Start, at)]);
+        t.frame(vec![touch(1, TouchPhase::End, at)]);
+        // The frame in which the tap's window ends, or the one after it.
+        let lifted = t.now;
+        while t.now + STEP < lifted + DOUBLE_TIME {
+            t.frame(Vec::new());
+        }
+        if release {
+            t.frame(Vec::new());
+            assert!(t.h.ctx.input(|i| i.pointer.primary_pressed()), "{what}");
+        }
+        t.frame(next_drawing());
+        assert!(t.h.ctx.input(|i| if release { i.pointer.primary_released() } else { i.pointer.primary_pressed() }), "{what}: in the same frame");
+        assert_eq!(t.h.state().session.active, 1);
+        let view = t.view();
+        t.wait(0.5);
+        assert!(t.h.state().session.selection().is_empty(), "{what}: nothing was picked");
+        assert!(t.h.state().session.pending_window.is_none(), "{what}: no selection window");
+        assert_eq!(t.view(), view, "{what}");
+        // The next tap is this drawing's own.
+        t.web_tap(at);
+        if on_cube {
+            assert_ne!(t.view(), view, "the ViewCube zooms to the extents");
+        } else {
+            assert_eq!(t.h.state().session.selection().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_mouse_click_whose_frame_changes_the_drawing_still_counts() {
+    let mut t = two_drawings();
+    let to = t.screen_of(Vec2::new(55.0, 50.0));
+    t.frame(vec![Event::PointerMoved(to)]);
+    t.frame([next_drawing(), vec![press(to, true), press(to, false)]].concat());
+    assert_eq!(t.h.state().session.active, 1);
+    t.wait(0.2);
+    assert_eq!(t.h.state().session.selection().len(), 1);
+}
+
+#[test]
+fn two_fingers_that_move_rest_and_lift_lose_none_of_their_motion() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(50.0, 50.0));
+    t.tap(at);
+    let world = t.canvas_point(at);
+    let (a, b, by) = (at - vec2(50.0, 0.0), at + vec2(50.0, 0.0), vec2(8.0, 0.0));
+    t.frame(vec![touch(1, TouchPhase::Start, a), touch(2, TouchPhase::Start, b)]);
+    t.frame(vec![touch(1, TouchPhase::Move, a + by), touch(2, TouchPhase::Move, b + by)]);
+    // With no input, frames come only as long as they are asked for.
+    let mut frames = 0;
+    while t.h.state().touch.busy() {
+        t.frame(Vec::new());
+        frames += 1;
+        assert!(frames < 60, "resting fingers do not ask for frames for ever");
+    }
+    t.now += 0.2;
+    t.frame(vec![touch(1, TouchPhase::End, a + by), touch(2, TouchPhase::End, b + by)]);
+    t.wait(0.5);
+    let moved = t.screen_of(world);
+    assert!((moved - (at + by)).length() < 0.5, "{at:?} to {moved:?}");
+}
+
+#[test]
+fn two_fingers_take_no_motion_over_from_the_two_before_them() {
+    for replaced_in_one_frame in [true, false] {
+        let mut t = Touches::new(true);
+        let at = t.screen_of(Vec2::new(50.0, 50.0));
+        t.tap(at);
+        let world = t.canvas_point(at);
+        let (a, b, by) = (at - vec2(50.0, 0.0), at + vec2(50.0, 0.0), vec2(8.0, 0.0));
+        let land = |first: u64| vec![touch(first, TouchPhase::Start, a), touch(first + 1, TouchPhase::Start, b)];
+        let lift = |first: u64, by| vec![touch(first, TouchPhase::End, a + by), touch(first + 1, TouchPhase::End, b + by)];
+        t.frame(land(1));
+        t.frame(vec![touch(1, TouchPhase::Move, a + by), touch(2, TouchPhase::Move, b + by)]);
+        if replaced_in_one_frame {
+            t.frame([lift(1, by), land(3)].concat());
+        } else {
+            t.frame(lift(1, by));
+            t.frame(land(3));
+        }
+        t.wait(0.5);
+        assert!((t.screen_of(world) - at).length() < 0.5, "in one frame: {replaced_in_one_frame}");
+        // Their own motion counts.
+        t.frame(vec![touch(3, TouchPhase::Move, a - by), touch(4, TouchPhase::Move, b - by)]);
+        assert!((t.screen_of(world) - (at - by)).length() < 0.5, "in one frame: {replaced_in_one_frame}");
+    }
+}
+
+#[test]
+fn a_long_press_whose_release_changes_the_drawing_opens_no_menu_in_the_next_one() {
+    // How many frames the right button stays down, from a first go without the key.
+    let hold = |switch_after: Option<usize>| {
+        let mut t = two_drawings();
+        let at = t.screen_of(Vec2::new(30.0, 70.0));
+        t.web_tap(at);
+        t.frame(vec![touch(1, TouchPhase::Start, at)]);
+        while !t.h.ctx.input(|i| i.pointer.secondary_down()) {
+            t.frame(Vec::new());
+        }
+        let mut frames = 0;
+        while t.h.ctx.input(|i| i.pointer.secondary_down()) {
+            t.frame(if switch_after == Some(frames) { next_drawing() } else { Vec::new() });
+            frames += 1;
+        }
+        let active = t.h.state().session.active;
+        t.h.run_steps(2);
+        (frames, active, t.menu_open())
+    };
+    let (frames, active, menu) = hold(None);
+    assert_eq!((active, menu), (0, true), "the shortcut menu");
+    assert_eq!(hold(Some(frames - 1)), (frames, 1, false));
+}
+
+#[test]
+fn a_pan_whose_frame_changes_the_drawing_leaves_the_next_one_where_it_is() {
+    let mut t = two_drawings();
+    t.frame(next_drawing());
+    let second = t.view();
+    t.frame(next_drawing());
+    assert_eq!(t.h.state().session.active, 0);
+    let (a, b) = (t.screen_of(Vec2::new(40.0, 50.0)), t.screen_of(Vec2::new(60.0, 50.0)));
+    t.frame(vec![touch(1, TouchPhase::Start, a), touch(2, TouchPhase::Start, b)]);
+    t.wait(SETTLE_TIME);
+    let by = vec2(60.0, 0.0);
+    let moves = vec![touch(1, TouchPhase::Move, a + by), touch(2, TouchPhase::Move, b + by)];
+    t.frame([next_drawing(), moves].concat());
+    assert_eq!(t.h.state().session.active, 1);
+    t.wait(0.2);
+    assert_eq!(t.view(), second);
+}
