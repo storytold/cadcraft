@@ -5,8 +5,11 @@
 //! alignment point, or an MTEXT's attachment point) is worked out from the text's own extents with
 //! the same font code the renderer places it with, so what the drawing shows does not move.
 
+mod enclose;
 mod fit;
 mod orient;
+
+pub use enclose::FrameOptions;
 
 use cadcraft_doc::{Drawing, EntityKind, HAlign, Handle, MText, Text, VAlign};
 use cadcraft_fonts::{TextFont, TextParams, baseline_start};
@@ -40,6 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(ScaleM::default()))),
         orient::spec(),
         fit::spec(),
+        enclose::spec(),
     ]
 }
 

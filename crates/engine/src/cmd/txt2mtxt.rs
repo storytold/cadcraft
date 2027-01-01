@@ -256,7 +256,7 @@ fn insertion(k: &EntityKind) -> Vec2 {
 }
 
 /// The elevation of the point a TEXT is placed by ([`Text::justify_point`]).
-fn elevation(t: &Text) -> f64 {
+pub(super) fn elevation(t: &Text) -> f64 {
     match (t.halign, t.valign) {
         (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _) => t.insert.z,
         _ => t.align_pt.unwrap_or(t.insert).z,

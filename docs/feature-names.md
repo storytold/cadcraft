@@ -16,6 +16,8 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Rotate Text in Place** (`TORIENT`) and **Fit Text** (`TEXTFIT`, 24 December 2026). Both say what the command does in ordinary words. “Upright” is left out of the first: it is another company's feature name. BricsCAD, ZWCAD and nanoCAD use “fit” for text set between two points. A web search for the names together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
 
+**Draw Frames Around Text** (`TCIRCLE`, 1 January 2027). It says what the command does in ordinary words: Microsoft Word, LibreOffice and Adobe InDesign speak of text frames. A web search for the name together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
 ## Compatibility boundary
 
 Command IDs, aliases, prompts, drawing data, DXF/DWG identifiers and interoperability references are unchanged. No assets, attribution, dependencies or rendering behavior change.
