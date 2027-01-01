@@ -51,7 +51,10 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("align", "Align", run_align)
             .menu(&["Modify", "3D Operations", "Align"])
             .alias(&["al"])
-            .params("{handles?, s1, d1, s2?, d2?, scale?: bool}")
+            .params(concat!(
+                "{handles?, s1, d1, s2?, d2?, scale?: bool} (points [x, y] or [x, y, z]; height placement requires Z for s1 and d1; ",
+                "with scale, the factor comes from XY if any point lacks Z) → {handles, skipped, height_kept: objects whose height ALIGN could not change}"
+            ))
             .interactive(|_| Ok(Box::new(AlignM::default()))),
         CommandSpec::new("blend", "Blend", run_blend)
             .menu(&["Modify", "Blend"])

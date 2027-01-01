@@ -139,7 +139,7 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             Value::Cons(_) => {
                 if let Some(p) = arg.as_point() {
                     if ctx.s.running.is_some()
-                        && let Err(e) = ctx.s.input_lisp_point(p)
+                        && let Err(e) = ctx.s.input_lisp_point(p, arg.iter().nth(2).is_some())
                     {
                         ctx.s.echo(e.to_string());
                     }
