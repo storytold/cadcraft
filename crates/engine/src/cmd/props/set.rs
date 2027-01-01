@@ -466,7 +466,7 @@ impl LeftOut {
 
 /// The working set while a reference is edited in place, once: `RefEdit::is_working` searches a
 /// list.
-fn working_set(d: &Drawing) -> Option<std::collections::HashSet<Handle>> {
+pub(in crate::cmd) fn working_set(d: &Drawing) -> Option<std::collections::HashSet<Handle>> {
     d.refedit.as_ref().map(|r| r.items.iter().map(|i| i.copy).collect())
 }
 

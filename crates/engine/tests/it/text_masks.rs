@@ -163,6 +163,43 @@ fn a_new_mask_moves_only_the_masked_texts_it_touches() {
     }
 }
 
+/// A text that is not in the working set is drawn under the mask made beside it: it can't be edited.
+#[test]
+fn a_mask_made_during_refedit_leaves_the_texts_outside_it_alone() {
+    let mut s = session();
+    let inner = text(&mut s, 0.0, "A");
+    s.execute("block", &with(&[inner], json!({"name": "TAG", "base": [0, 0], "mode": "convert"}))).unwrap();
+    let tag = order(doc(&s))[0];
+    let host = text(&mut s, 0.5, "B");
+    mask(&mut s, &[host], json!({}));
+    let working = s.execute("refedit", &json!({"handle": tag.hex()})).unwrap();
+    let working: Vec<Handle> = working["working"].as_array().unwrap().iter().map(|h| Handle::parse_hex(h.as_str().unwrap()).unwrap()).collect();
+    let before = order(doc(&s));
+    let new = mask(&mut s, &working, json!({}))[0];
+    let d = doc(&s);
+    assert!(d.refedit.is_some() && covers(d, new, working[0]));
+    let rest = |o: &[Handle]| o.iter().copied().filter(|h| *h != new && !working.contains(h)).collect::<Vec<_>>();
+    assert_eq!(rest(&order(d)), rest(&before));
+}
+
+/// Picking one object of a group picks the mask with the text.
+#[test]
+fn a_mask_joins_the_groups_its_text_is_in() {
+    let mut s = session();
+    let (a, leader, other) = (text(&mut s, 0.0, "A"), text(&mut s, 30.0, "L"), text(&mut s, 60.0, "O"));
+    s.execute("group", &with(&[a, leader], json!({"name": "NOTE"}))).unwrap();
+    s.execute("group", &with(&[other], json!({"name": "OTHER"}))).unwrap();
+    let members = |s: &Session, name: &str| doc(s).groups.iter().find(|g| g.name == name).unwrap().members.clone();
+    let first = mask(&mut s, &[a], json!({}))[0];
+    assert_eq!(members(&s, "NOTE"), [a, leader, first]);
+    let second = mask(&mut s, &[a], json!({}))[0];
+    assert_eq!(members(&s, "NOTE"), [a, leader, second], "the new mask takes the place of the old one");
+    assert_eq!(members(&s, "OTHER"), [other]);
+    assert_eq!(s.execute("textunmask", &with(&[a], json!({}))).unwrap()["removed"], 1);
+    assert_eq!(members(&s, "NOTE"), [a, leader]);
+    assert_eq!(doc(&s).groups.len(), 2);
+}
+
 /// A text that shows only at another annotation scale, or is larger there, is not found behind a
 /// mask when that scale is chosen again.
 #[test]

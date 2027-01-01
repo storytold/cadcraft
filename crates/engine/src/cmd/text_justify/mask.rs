@@ -18,7 +18,7 @@ use crate::cmd::curves::KW;
 use crate::cmd::groups;
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::machines::{SelOutcome, SelectPhase, SelectRun, number};
-use crate::cmd::props::{LeftOut, parse_color};
+use crate::cmd::props::{LeftOut, parse_color, working_set};
 use crate::cmd::{CommandSpec, bad, str_param, targets};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -31,7 +31,8 @@ pub(super) fn specs() -> [CommandSpec; 2] {
                  type?: \"wipeout\" (default: the background colour) | \"solid\", color? (of a solid: name, number 1-255 or \"r,g,b\"; default 8), \
                  offset? (how far the mask reaches past the text, as a factor of the text height; default 0.35)} \
                  → {handles (the masks, in draw order), ignored, locked}. The masks come to the front of the draw order, their texts and the \
-                 masked texts they touch above them. Mask and text are on the text's layer and in one group; a text that has a mask gets a new one in its place",
+                 masked texts they touch above them. Mask and text are on the text's layer and in one group, and the mask joins the other groups of the text; \
+                 a text that has a mask gets a new one in its place",
             )
             .interactive(|s| Ok(Box::new(MaskM::new(s)))),
         CommandSpec::new("textunmask", "Remove Mask Behind Text", run_unmask)
@@ -72,6 +73,18 @@ fn is_mask(e: &Entity) -> bool {
 
 fn is_text(e: &Entity) -> bool {
     matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_))
+}
+
+/// Put the new mask of each text, by text in `new`, in the groups the text is in, in place of the
+/// masks `gone`: what is picked through any of them takes the mask along.
+fn join_groups(d: &mut Drawing, new: &HashMap<Handle, Handle>, gone: &HashSet<Handle>) {
+    for g in &mut d.groups {
+        let join: Vec<Handle> = g.members.iter().filter_map(|h| new.get(h).copied()).collect();
+        if !join.is_empty() {
+            g.members.retain(|h| !gone.contains(h));
+            g.members.extend(join);
+        }
+    }
 }
 
 /// The masks of a text and the groups that tie them to it.
@@ -162,7 +175,7 @@ struct Item {
 fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
     let space = s.space();
     let d = s.doc()?;
-    let mut had = masked(d);
+    let had = masked(d);
     // A mask is picked with its text: it is no object left out.
     let hs = hs.into_iter().filter(|h| !d.entity(*h).is_some_and(|e| is_mask(e))).collect();
     let (free, mut left_out) = LeftOut::split(s, hs)?;
@@ -188,10 +201,13 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
         return Err(EngineError::Other(left_out.note(0).unwrap_or_else(|| "No text to mask.".into())));
     }
     // The texts masked before that a new mask would hide. The others keep their place, and with it
-    // what was drawn over them since.
+    // what was drawn over them since. So do those outside the working set of a reference edited in
+    // place, which can't be edited.
+    let working = working_set(d);
+    let can_move = |h: &Handle| working.as_ref().is_none_or(|w| w.contains(h));
     let now: HashSet<Handle> = items.iter().map(|i| i.text).collect();
     let (mut boxes, mut unknown, mut left) = (Vec::new(), Vec::new(), MAX_OTHER_SCALES);
-    for e in had.keys().filter(|h| !now.contains(h)).filter_map(|h| d.entity(*h)) {
+    for e in had.keys().filter(|h| !now.contains(h) && can_move(h)).filter_map(|h| d.entity(*h)) {
         match shown_at(d, s.anno_view(), e, &mut left) {
             Some(at) => boxes.extend(at.into_iter().map(|b| (e.handle, b))),
             None => unknown.push(e.handle),
@@ -204,10 +220,12 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
 
     let d = s.doc_mut()?;
     let mut masks = Vec::with_capacity(items.len());
-    let mut pairs = Vec::new();
+    let order: Vec<Handle> = items.iter().map(|i| i.text).collect();
+    let (mut of, mut replaced) = (HashMap::new(), HashSet::new());
     for item in items {
         for h in had.get(&item.text).into_iter().flat_map(|m| &m.handles) {
             d.remove_entity(*h);
+            replaced.insert(*h);
         }
         let mut common =
             Common { layer: item.layer, visible: item.visible, color: o.color, transparency: Transparency::Percent(0), ..Common::default() };
@@ -217,7 +235,7 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
         set_xdata_app(&mut common.xdata, APP, Some(&[RawTag { code: 1070, value: "1".into() }]));
         let h = d.add(&space, common, item.mask)?;
         masks.push(h);
-        pairs.push((item.text, h));
+        of.insert(item.text, h);
     }
     // The texts above all the new masks: the mask of one does not cover the one beside it.
     if let Some(st) = d.space_mut(&space) {
@@ -226,20 +244,9 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
             st.bring_to_front(h);
         }
     }
-    let mut new = Vec::new();
-    for (text, mask) in pairs {
-        match had.remove(&text) {
-            None => new.push(vec![text, mask]),
-            Some(m) => {
-                for i in &m.groups {
-                    if let Some(g) = d.groups.get_mut(*i) {
-                        g.members.retain(|h| !m.handles.contains(h));
-                        g.members.push(mask);
-                    }
-                }
-            }
-        }
-    }
+    join_groups(d, &of, &replaced);
+    let texts = masks.iter().zip(order).filter(|(_, t)| !had.contains_key(t));
+    let new = texts.map(|(mask, text)| vec![text, *mask]).collect();
     groups::add_unnamed(s, new, "Text and its mask")?;
     Ok(Done { masks, ignored, left_out })
 }

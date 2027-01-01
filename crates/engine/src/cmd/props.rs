@@ -11,8 +11,8 @@ mod set;
 pub(crate) mod xdata;
 
 pub use matchprop::MatchProps;
-pub(in crate::cmd) use set::LeftOut;
 use set::run_set;
+pub(in crate::cmd) use set::{LeftOut, working_set};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Lineweight, TableStyle, Transparency};
