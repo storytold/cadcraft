@@ -224,6 +224,37 @@ fn a_click_and_a_rest_find_the_same_grip_beside_a_hidden_one() {
     assert_eq!(h.state().canvas.hot_grips.first().map(|g| g.0), Some(ungrouped), "the click takes the same grip");
 }
 
+/// The group grip drawn at the centre of a boxed group of concentric circles is also both
+/// circles' centre grip: a click there still starts a stretch that moves both together.
+#[test]
+fn a_click_on_a_boxed_groups_centre_moves_its_members_together() {
+    let mut h = harness(&[("circle", json!({ "center": [50, 50], "radius": 10 })), ("circle", json!({ "center": [50, 50], "radius": 20 }))]);
+    let session = &mut h.state_mut().session;
+    session.settings.groupdisplaymode = 1;
+    session.settings.pickstyle = 1;
+    let handles = session.doc().unwrap().model.handles();
+    session.execute("group", &json!({ "name": "G", "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>() })).unwrap();
+    session.set_selection(handles.clone());
+    h.run_steps(5);
+    let click = |h: &mut Harness<'_, CadApp>, x: f64, y: f64| {
+        let at = screen(h, x, y);
+        h.event(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run_steps(3);
+    };
+    click(&mut h, 50.0, 50.0);
+    assert!(h.state().session.running.as_ref().is_some_and(|r| r.id == "grip"), "the click starts a grip edit");
+    click(&mut h, 80.0, 70.0);
+    let session = &h.state().session;
+    let doc = session.doc().unwrap();
+    for handle in handles {
+        let Some(EntityKind::Circle(c)) = doc.entity(handle).map(|e| &e.kind) else { panic!("a circle") };
+        assert!((c.center.x - 80.0).abs() < 0.5 && (c.center.y - 70.0).abs() < 0.5, "both circles moved together, at {:?}", c.center);
+    }
+}
+
 #[test]
 fn hovering_changes_nothing() {
     let mut h = open_polyline();
