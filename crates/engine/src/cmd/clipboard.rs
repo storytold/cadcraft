@@ -129,6 +129,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     }
     follow_in_blocks(&mut d, renames.exact.values(), &links, |h| !in_blocks.contains_key(&h) && stays(h));
     drop(stays);
+    respell_pasted(s, &mut d, renames.exact.values());
     let notes = renames.case_notes(&d);
     let had = std::mem::replace(s.doc_mut()?, d).groups.len();
     super::groups::tell_added(s, had);
@@ -187,6 +188,7 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     follow_in_blocks(&mut d, renames.exact.values(), &links, |h| !in_blocks.contains_key(&h) && stays(h));
     drop(stays);
     d.blocks.insert(name.clone(), Arc::new(b));
+    respell_pasted(s, &mut d, renames.exact.values());
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
     notes.into_iter().for_each(|n| s.echo(n));
@@ -223,6 +225,7 @@ pub fn system_text(s: &Session) -> Option<String> {
         d.ensure_layer(&e.common.layer);
         d.model.push(e);
     }
+    respell_pasted(s, &mut d, renames.exact.values());
     if let Some(c) = &s.clipboard_source {
         super::groups::replicate_groups_from(&mut d, &c.defs.groups, &copies);
     }
@@ -303,6 +306,7 @@ impl Used {
     /// Note what object `e` of `src` uses; returns the blocks it needs.
     fn note(&mut self, src: &Drawing, e: &Entity) -> Vec<String> {
         self.layers.insert(up(&e.common.layer));
+        self.layers.extend(cadcraft_doc::xdata_layer_names(&e.common.xdata).map(up));
         self.linetypes.insert(up(&e.common.linetype));
         // An attribute can have a layer of its own.
         self.layers.extend(super::blocks::object_attribs(e).iter().filter_map(|a| a.props.layer.as_deref()).map(up));
@@ -432,6 +436,7 @@ fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
 fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap<Handle, Handle>) {
     use crate::cmd::merge::merge_named as add;
     let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    let own_layers = d.layers.len();
     add(&mut d.layers, &defs.layers, |l| &l.name);
     add(&mut d.linetypes, &defs.linetypes, |l| &l.name);
     add(&mut d.text_styles, &defs.text_styles, |t| &t.name);
@@ -458,6 +463,7 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
     }
+    super::drop_xdata_respellings(d, own_layers, ents);
     // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
     super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
     (renames, copies.into_iter().collect())
@@ -473,6 +479,20 @@ fn without_own_arrows(d: &Drawing, defs: &Arc<Drawing>, ents: &[Entity]) -> Arc<
     let mut others = (**defs).clone();
     others.dim_styles.retain(|st| !own(&st.name));
     Arc::new(Drawing { foreign: others.foreign.clone(), ..defs_for(&others, ents) })
+}
+
+/// The pasted XDATA takes the drawing's spelling of a layer the clipboard spelled with letters of
+/// another case, where the clipboard's own didn't come ([`super::respell_xdata_layers`]). Only the
+/// names this paste brings count: those on the clipboard's objects and in the blocks it copied
+/// (`blocks`, by their names in `d`), not in a definition `d` keeps as its own.
+fn respell_pasted<'a>(s: &Session, d: &mut Drawing, blocks: impl Iterator<Item = &'a String>) {
+    if s.clipboard_source.is_none() {
+        return;
+    }
+    let copied = blocks.filter_map(|n| d.block(n)).flat_map(|b| b.entities.iter().map(AsRef::as_ref));
+    let names: HashSet<String> =
+        s.clipboard.iter().chain(copied).flat_map(|e| cadcraft_doc::xdata_layer_names(&e.common.xdata)).map(str::to_string).collect();
+    super::respell_xdata_layers(d, names.iter().map(String::as_str));
 }
 
 /// Prepare a paste without changing the destination. Its copied blocks can contain room labels

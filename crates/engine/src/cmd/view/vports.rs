@@ -581,8 +581,8 @@ impl Interactive for VportsM {
             Stage::Arrange(_) => Prompt::new("Enter a configuration option", Accept::TEXT)
                 .kw(&["Horizontal", "Vertical", "Above", "Below", "Left", "Right"])
                 .default("Right"),
-            Stage::Save => Prompt::new("Enter name for new viewport configuration", Accept::TEXT).kw(&["?"]),
-            Stage::Restore => Prompt::new("Enter name of viewport configuration to restore", Accept::TEXT).kw(&["?"]),
+            Stage::Save => Prompt::new("Enter name for new viewport configuration", Accept::TEXT).quoted_name().kw(&["?"]),
+            Stage::Restore => Prompt::new("Enter name of viewport configuration to restore", Accept::TEXT).quoted_name().kw(&["?"]),
             Stage::Delete => Prompt::new("Enter name(s) of viewport configurations to delete", Accept::TEXT).default("none"),
             Stage::List => Prompt::new("Enter name(s) of viewport configurations to list", Accept::TEXT).default("*"),
             Stage::Dominant => Prompt::new(DOMINANT_PROMPT, Accept::POINT_OR_NUMBER).default("current viewport"),

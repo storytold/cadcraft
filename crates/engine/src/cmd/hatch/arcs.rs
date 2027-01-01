@@ -111,7 +111,7 @@ pub(crate) fn with_arcs(pts: &[Vec2], edges: &[Option<usize>], pieces: &[Option<
     // A chord of a curve flattened to `tol` stays within `tol` of it; corners split where two
     // chords cross may be a little further.
     let slack = tol * 4.0;
-    let near_circle = |c: &Circle, q: Vec2| (c.center.dist(q) - c.radius).abs() <= slack;
+    let near_circle = |c: &Circle, q: Vec2| (c.center.dist(q) - c.radius).abs() <= slack.min(c.radius * 0.5);
     // Curves are on one circle when they differ by rounding only: far below the flattening
     // tolerance, so curves merely close to each other stay apart.
     let circles = one_per_circle(edges, pieces, tol * 1e-4);
@@ -121,7 +121,7 @@ pub(crate) fn with_arcs(pts: &[Vec2], edges: &[Option<usize>], pieces: &[Option<
         .map(|i| {
             let (k, c) = edges.get(i).copied().flatten().and_then(|k| circles.get(&k).copied())?;
             let (a, b) = (at(i), at(i + 1));
-            (c.radius.is_finite() && c.radius > slack && near_circle(&c, a) && near_circle(&c, b) && near_circle(&c, a.mid(b))).then_some((k, c))
+            (c.radius.is_finite() && c.radius > 0.0 && near_circle(&c, a) && near_circle(&c, b) && near_circle(&c, a.mid(b))).then_some((k, c))
         })
         .collect();
     let key = |i: usize| circ.get(i % n).copied().flatten().map(|(k, _)| k);

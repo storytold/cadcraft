@@ -283,14 +283,14 @@ impl Interactive for DashLinetype {
         match self.ask {
             Ask::Option => Prompt::new("Enter an option", Accept::TEXT).kw(&["?", "Load", "Set"]),
             Ask::LoadNames => Prompt::new("Enter linetype(s) to load", Accept::TEXT),
-            Ask::LoadFile => Prompt::new("Enter name of linetype file", Accept::TEXT).default("built-in library"),
+            Ask::LoadFile => Prompt::new("Enter name of linetype file", Accept::TEXT).quoted_name().default("built-in library"),
             Ask::Reload => {
                 let name = self.reloads.last().map(|l| l.name.as_str()).unwrap_or("");
                 Prompt::new(format!("Linetype {name} is already loaded. Reload it?"), Accept::TEXT).kw(&["Yes", "No"]).default("Yes")
             }
             Ask::Set => {
                 let cur = s.doc().map(|d| d.header.str("CELTYPE", "ByLayer")).unwrap_or_default();
-                Prompt::new("Specify linetype name", Accept::TEXT).kw(&["?"]).default(cur)
+                Prompt::new("Specify linetype name", Accept::TEXT).quoted_name().kw(&["?"]).default(cur)
             }
         }
     }

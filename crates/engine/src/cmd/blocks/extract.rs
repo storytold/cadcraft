@@ -505,7 +505,7 @@ impl Interactive for ExtractM {
             Stage::Title => Prompt::new("Enter table title", Accept::TEXT).default(self.title.clone().unwrap_or_else(|| "none".into())),
             Stage::Output => Prompt::new("Where should the data go?", KW).kw(&["Table", "File", "Both"]).default("Table"),
             Stage::Point => Prompt::new("Specify insertion point of the table", Accept::POINT),
-            Stage::File => Prompt::new("Enter file name", Accept::TEXT).default(self.default_file(s)),
+            Stage::File => Prompt::new("Enter file name", Accept::TEXT).quoted_name().default(self.default_file(s)),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
