@@ -273,6 +273,22 @@ fn a_dwg_keeps_an_open_spline_that_ends_where_it_starts_open() {
     }
 }
 
+/// The contents of an xref are not saved with the drawing, so a spline there loses nothing and the
+/// save has no note on it; the same spline in a block of the drawing has one.
+#[test]
+fn the_note_on_fit_points_counts_no_spline_of_an_xref() {
+    let (a, b, c) = (Vec2::ZERO, Vec2::new(10.0, 5.0), Vec2::new(5.0, 10.0));
+    let mut d = Drawing::new_metric();
+    let spline = cadcraft_doc::Entity::new(d.new_handle(), EntityKind::Spline(Spline::fit_with(&[a, b, c, a], false, FitOptions::default())));
+    let mut block = cadcraft_doc::Block::new("part");
+    block.entities.push(spline);
+    d.blocks.insert("part".into(), std::sync::Arc::new(block));
+    let version = cadcraft_io::Version::R2018;
+    assert!(!cadcraft_io::dwg_notes(&d, version).is_empty(), "a block of the drawing");
+    d.blocks.get_mut("part").map(std::sync::Arc::make_mut).unwrap().xref_path = Some("part.dwg".into());
+    assert_eq!(cadcraft_io::dwg_notes(&d, version), Vec::<String>::new(), "an xref");
+}
+
 /// A DWG of another program states a closed fit spline by its first fit point again at the end,
 /// with no end tangents (`issue234/poly_self_intersection.dwg` among the DWG library's fixtures has
 /// one). Such a record opens as a closed spline, whatever wrote it.

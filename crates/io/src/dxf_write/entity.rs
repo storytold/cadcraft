@@ -64,10 +64,15 @@ fn written_fit(s: &cadcraft_geom::Spline, bridge: bool) -> &[Vec2] {
 }
 
 /// The note of [`super::dwg_notes`] on the splines a DWG keeps without their fit points
-/// ([`dwg_fit_reads_closed`]).
+/// ([`dwg_fit_reads_closed`]). Counted in what the writer saves: the drawing as before a block edit
+/// in progress, without the contents of xrefs ([`crate::dxf_xref::saved_view`]).
 pub(super) fn dwg_fit_note(d: &Drawing) -> Option<String> {
+    let committed = d.committed();
+    let d: &Drawing = &committed;
     let open = |e: &&Entity| matches!(&e.kind, EntityKind::Spline(s) if dwg_fit_reads_closed(s));
-    match crate::dxf_raw::all_entities(d).filter(open).count() {
+    let saved = d.blocks.values().filter(|b| b.xref_path.is_none() && !crate::dxf_xref::dependent(&b.name));
+    let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(saved.map(|b| &b.entities));
+    match spaces.flat_map(|space| space.iter().map(|e| e.as_ref())).filter(open).count() {
         0 => None,
         1 => Some(
             "DWG: the fit points of 1 open spline that ends where it starts were not saved, as fit points in a DWG cannot say that such a spline is open. Its curve is the same. Save the drawing as DXF to keep its fit points."
