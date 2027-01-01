@@ -52,6 +52,7 @@ mod dwg_table_cell_height;
 #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
 mod dwg_unavailable;
 mod dwt_template;
+mod dxf_fidelity;
 mod dxf_versions;
 mod dynblock_array;
 mod dynblock_hidden_attribs;

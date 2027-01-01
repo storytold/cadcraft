@@ -119,6 +119,10 @@ fn rename_kept(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
     if merge && d.foreign.records.contains_key(&key) {
         Arc::make_mut(&mut d.foreign).records.remove(&key);
     }
+    if merge {
+        // The host's own symbol keeps its file handle: the dependent one's is given up.
+        Foreign::release_handles(&mut d.foreign, |k| *k == key);
+    }
     Foreign::rename_shared(&mut d.foreign, &[kind], old, new);
 }
 

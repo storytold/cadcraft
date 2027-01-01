@@ -131,6 +131,7 @@ mod grip_scale_relative;
 mod grip_selection;
 mod group_selection;
 mod groups;
+mod handles_kept;
 mod hatch_arcs;
 mod hatch_assoc;
 mod hatch_dialog_helpers;
