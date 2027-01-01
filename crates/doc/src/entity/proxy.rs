@@ -386,7 +386,10 @@ impl Unknown {
     /// Transform an OLE2FRAME by `m`: its frame and OLE data ([`crate::ole_frame_transform`]) and its proxy graphics,
     /// which draw its content when the drawing holds no picture for it. The stored bytes change with the decoded
     /// graphics: they are what a saved file is read from.
+    /// When the stored graphics can't take the move (it would leave the range of numbers, or the graphics' own
+    /// matrices leave no room to keep it apart), the object stays as it was, frame and content alike.
     pub(super) fn transform_ole_frame(&mut self, m: &Mat3) {
+        let before = self.tags.clone();
         let old = crate::ole_frame(&self.tags);
         crate::ole_frame_transform(&mut self.tags, m);
         let content = match (old, crate::ole_frame(&self.tags)) {
@@ -401,20 +404,23 @@ impl Unknown {
             }
             _ => *m,
         };
-        self.transform_graphics(&content);
+        if !self.transform_graphics(&content) {
+            self.tags = before;
+        }
     }
 
-    /// Transform the proxy graphics by `m`, the stored bytes and the decoded entities alike.
-    fn transform_graphics(&mut self, m: &Mat3) {
+    /// Transform the proxy graphics by `m`, the stored bytes and the decoded entities alike. False, with nothing
+    /// changed, when the stored bytes can't take it.
+    fn transform_graphics(&mut self, m: &Mat3) -> bool {
         // Decoded again, the entities are what the saved file will show (a circle scaled unevenly is an ellipse).
-        let drawn = if self.transform_graphics_bytes(m).is_some() {
-            decode(&self.proxy_graphics_bytes(), &ProxyTables::default(), Handle(0), None)
-        } else {
-            Vec::new()
+        let drawn = match self.transform_graphics_bytes(m) {
+            Stored::Refused => return false,
+            Stored::Moved => decode(&self.proxy_graphics_bytes(), &ProxyTables::default(), Handle(0), None),
+            Stored::Unreadable => Vec::new(),
         };
         if drawn.len() != self.graphics.len() {
             self.graphics.iter_mut().for_each(|g| g.kind.transform(m));
-            return;
+            return true;
         }
         for (g, mut new) in self.graphics.iter_mut().zip(drawn) {
             // The style is found by the file's tables, which are not at hand here.
@@ -423,47 +429,49 @@ impl Unknown {
             }
             g.kind = new.kind;
         }
+        true
     }
 
     /// Put the stored proxy graphics under the model transform `m`, as the decoder reads them: `m` goes into each
     /// matrix pushed while none is open, and each run of chunks drawn while none is open gets a PUSH_MATRIX of `m`
     /// before it and a POP_MATRIX after it, so chunks CADCraft doesn't decode follow too. The matrices the graphics
     /// push stay as they were otherwise, so none is turned away for depth and none of their POP_MATRIX chunks ends a
-    /// new one; graphics moved before are under such matrices already, so moving again adds nothing. `None`, with
-    /// nothing changed, when there are no readable graphics.
-    fn transform_graphics_bytes(&mut self, m: &Mat3) -> Option<()> {
-        let (at, size) = self.graphics_size_group()?;
+    /// new one; graphics moved before are under such matrices already, so moving again adds nothing.
+    ///
+    /// A matrix that `m` can't go into without losing some of the move to rounding (a translation far larger than
+    /// the move, with coordinates inside it that cancel it), or without leaving the range of numbers, is kept whole:
+    /// the chunks up to its POP_MATRIX (the end of the graphics, when it has none) go between a PUSH_MATRIX of `m` and
+    /// a POP_MATRIX, as a run does. That takes one of the decoder's `MAX_MATRICES`, so when the matrices inside
+    /// reach the last one the move is [`Stored::Refused`], as it is when `m` itself or the record's size doesn't fit.
+    /// Refused or [`Stored::Unreadable`] (no readable graphics), nothing is changed.
+    fn transform_graphics_bytes(&mut self, m: &Mat3) -> Stored {
+        let Some((at, size)) = self.graphics_size_group() else { return Stored::Unreadable };
         let mut bytes = Vec::new();
         let mut stop = at + 1;
         while let Some(t) = self.tags.get(stop).filter(|t| t.code == 310 && bytes.len() < size) {
             if !push_hex(&mut bytes, &t.value) {
-                return None;
+                return Stored::Unreadable;
             }
             stop += 1;
         }
         // Bytes past the size are no graphics: they stay behind them, as they were.
         let past = bytes.split_off(size.min(bytes.len()));
-        // Row-major, as the decoder reads it: x and y through `m`, z as it is.
-        let through = |matrix: &mut [f64]| {
-            let (xs, ys) = matrix.split_at_mut(4);
-            for (i, (x, y)) in xs.iter_mut().zip(ys).enumerate() {
-                let moved = if i == 3 { (m.e, m.f) } else { (0.0, 0.0) };
-                (*x, *y) = (m.a * *x + m.c * *y + moved.0, m.b * *x + m.d * *y + moved.1);
-            }
-        };
-        let mut wrapper: [f64; 16] = std::array::from_fn(|i| f64::from(u8::from(i % 5 == 0)));
-        through(&mut wrapper[..8]);
-        if wrapper.iter().any(|v| !v.is_finite()) {
-            return None;
-        }
+        let Some(first) = bytes.get(..8) else { return Stored::Unreadable };
+        let identity: [f64; 8] = std::array::from_fn(|i| f64::from(u8::from(i % 5 == 0)));
+        let Some(rows) = compose(m, &identity) else { return Stored::Refused };
+        let mut wrapper = [0.0; 16];
+        wrapper[..8].copy_from_slice(&rows);
+        wrapper[10] = 1.0;
+        wrapper[15] = 1.0;
         let words = |v: &[u32]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
         let push: Vec<u8> = words(&[136, PUSH_MATRIX_CHUNK]).into_iter().chain(wrapper.iter().flat_map(|v| v.to_le_bytes())).collect();
         let pop = words(&[8, POP_MATRIX_CHUNK]);
         // Written in one pass. `depth` counts the matrices the decoder holds: it takes a pushed one only with twelve
         // finite numbers and room under `MAX_MATRICES`, and a POP_MATRIX takes off the last it took, if any.
         let mut out = Vec::with_capacity(bytes.len() + push.len() + pop.len());
-        out.extend_from_slice(bytes.get(..8)?);
-        let (mut chunk, mut depth, mut runs, mut open) = (8usize, 0usize, 0u32, false);
+        out.extend_from_slice(first);
+        // `open`: a run of chunks is inside a PUSH_MATRIX of `m`. `kept`: so is the matrix at depth 1, and what it holds.
+        let (mut chunk, mut depth, mut runs, mut open, mut kept) = (8usize, 0usize, 0u32, false, false);
         while let (Some(len), Some(kind)) = (u32_at(&bytes, chunk), u32_at(&bytes, chunk + 4)) {
             let len = len as usize;
             let Some(c) = bytes.get(chunk..chunk.saturating_add(len)).filter(|_| len >= 8) else { break };
@@ -476,22 +484,34 @@ impl Unknown {
                     let values: Vec<f64> = c[8..].as_chunks::<8>().0.iter().take(12).map(|b| f64::from_le_bytes(*b)).collect();
                     let taken = values.len() == 12 && values.iter().all(|v| v.is_finite()) && depth < MAX_MATRICES;
                     if taken && depth == 0 {
-                        let mut values = values;
-                        through(&mut values[..8]);
-                        if values.iter().any(|v| !v.is_finite()) {
-                            return None;
+                        match compose(m, &values[..8]) {
+                            Some(rows) => {
+                                out.extend_from_slice(&c[..8]);
+                                out.extend(rows.iter().chain(&values[8..]).flat_map(|v| v.to_le_bytes()));
+                                out.extend_from_slice(&c[8 + 96..]);
+                            }
+                            None => {
+                                out.extend_from_slice(&push);
+                                out.extend_from_slice(c);
+                                (kept, runs) = (true, runs + 1);
+                            }
                         }
-                        out.extend_from_slice(&c[..8]);
-                        out.extend(values.iter().flat_map(|v| v.to_le_bytes()));
-                        out.extend_from_slice(&c[8 + 96..]);
                     } else {
                         out.extend_from_slice(c);
                     }
                     depth += usize::from(taken);
+                    // The wrapper took a slot: a matrix that would have taken the last is turned away now.
+                    if kept && depth >= MAX_MATRICES {
+                        return Stored::Refused;
+                    }
                 }
                 POP_MATRIX_CHUNK => {
                     depth = depth.saturating_sub(1);
                     out.extend_from_slice(c);
+                    if kept && depth == 0 {
+                        out.extend_from_slice(&pop);
+                        kept = false;
+                    }
                 }
                 _ => {
                     if depth == 0 && !open {
@@ -504,25 +524,67 @@ impl Unknown {
             chunk += len;
         }
         if chunk == 8 {
-            return None;
+            return Stored::Unreadable;
         }
-        if open {
+        // A run, or the matrix kept whole, that the graphics end in.
+        if open || kept {
             out.extend_from_slice(&pop);
         }
         // What follows the last readable chunk stays after it, as it was.
         out.extend_from_slice(&bytes[chunk..]);
-        let (mut bytes, added) = (out, runs.checked_mul(2)?);
+        let mut bytes = out;
         // The header: the size of the graphics and how many chunks they are.
-        let count = u32_at(&bytes, 4)?.saturating_add(added);
-        let total = u32::try_from(bytes.len()).ok()?;
+        let (Some(added), Some(old)) = (runs.checked_mul(2), u32_at(&bytes, 4)) else { return Stored::Refused };
+        let (Some(count), Ok(total)) = (old.checked_add(added), u32::try_from(bytes.len())) else { return Stored::Refused };
+        let Some(size_group) = self.tags.get_mut(at) else { return Stored::Unreadable };
         bytes.splice(0..8, [total, count].iter().flat_map(|v| v.to_le_bytes()));
-        self.tags.get_mut(at)?.value = bytes.len().to_string();
+        size_group.value = bytes.len().to_string();
         bytes.extend(past);
         // 127 bytes, 254 digits, to a group: a DXF file's lines hold no more.
         let groups = bytes.chunks(127).map(|c| RawTag { code: 310, value: c.iter().map(|b| format!("{b:02X}")).collect() });
         self.tags.splice(at + 1..stop, groups.collect::<Vec<_>>());
-        Some(())
+        Stored::Moved
     }
+}
+
+/// What moving the stored proxy graphics came to ([`Unknown::transform_graphics_bytes`]).
+enum Stored {
+    /// The bytes are moved.
+    Moved,
+    /// There are no graphics to read in them: they are left as they are.
+    Unreadable,
+    /// The move can't be kept in them: they are left as they are, and so must what they belong to be.
+    Refused,
+}
+
+/// How much of a move a translation may lose to rounding, as a part of the move, and still be said to keep it.
+const MOVE_TOLERANCE: f64 = 1e-9;
+
+/// The first two rows of a model transform (row-major, 4 numbers each) with `m` applied after it: x and y through
+/// `m`, z as it is. `None` when that loses part of the move `m` makes in the translation (the move is that far
+/// below the rounding of the sum: a move of 1 beside a translation of 2^53) or leaves the range of numbers.
+fn compose(m: &Mat3, rows: &[f64]) -> Option<[f64; 8]> {
+    let mut out = [0.0; 8];
+    for i in 0..4 {
+        let (x, y) = (*rows.get(i)?, *rows.get(i + 4)?);
+        // The move is added to the linear part's own result, the one step of a translation that can lose it.
+        let (u, moved) = ((m.a * x + m.c * y, m.b * x + m.d * y), if i == 3 { (m.e, m.f) } else { (0.0, 0.0) });
+        let (sx, sy) = (u.0 + moved.0, u.1 + moved.1);
+        if !(keeps(u.0, moved.0, sx) && keeps(u.1, moved.1, sy)) {
+            return None;
+        }
+        (out[i], out[i + 4]) = (sx, sy);
+    }
+    Some(out)
+}
+
+/// Whether `sum`, the rounded sum of `base` and `moved`, holds `moved` but for [`MOVE_TOLERANCE`] of it. False
+/// for a sum out of the range of numbers.
+fn keeps(base: f64, moved: f64, sum: f64) -> bool {
+    // The error of the rounded sum, exactly (Knuth's TwoSum).
+    let part = sum - base;
+    let error = (base - (sum - part)) + (moved - part);
+    sum.is_finite() && error.abs() <= moved.abs() * MOVE_TOLERANCE
 }
 
 impl crate::Drawing {
@@ -1638,6 +1700,67 @@ mod tests {
                 assert_eq!(centers(&proxy_entities(&u.proxy_graphics_bytes(), &tables(), Handle(1))), [want], "read again");
             }
         }
+    }
+
+    /// A matrix the move can't be added into without losing it (a translation of 2^53 and a move of 1, or one that
+    /// would overflow, even when it draws nothing) is kept whole, with the move around it: the circle, whose
+    /// coordinates cancel the translation, is where the move puts it, now and once the bytes are read again. A move
+    /// that leaves no room for the matrix's own depth is refused, and nothing changes.
+    #[test]
+    fn a_move_a_matrix_cant_take_goes_around_it() {
+        let matrix = |x: f64| {
+            let mut m = [0.0f64; 16];
+            (m[0], m[5], m[10], m[15], m[3]) = (1.0, 1.0, 1.0, 1.0, x);
+            chunk(29, &m.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())
+        };
+        let circle = |x: f64| {
+            let mut c = pt(x, 0.0);
+            c.extend(1.0f64.to_le_bytes());
+            c.extend(pt(0.0, 0.0));
+            chunk(2, &c)
+        };
+        let pop = chunk(31, &[]);
+        let (big, edge) = (2f64.powi(53), 1.7e308);
+        let unknown = |bytes: &[u8]| {
+            let tag = |code: i32, value: String| RawTag { code, value };
+            let hex = bytes.iter().map(|b| format!("{b:02X}")).collect();
+            let tags = vec![tag(100, "AcDbEntity".into()), tag(92, bytes.len().to_string()), tag(310, hex), tag(100, "AcDbOle2Frame".into())];
+            EntityKind::Unknown(Unknown { dxf_type: "OLE2FRAME".into(), tags, graphics: proxy_entities(bytes, &tables(), Handle(1)) })
+        };
+        let centers = |es: &[Entity]| -> Vec<Vec2> {
+            es.iter().map(|e| if let EntityKind::Circle(c) = &e.kind { c.center.xy() } else { panic!("{e:?}") }).collect()
+        };
+        // Cancelling coordinates, a matrix that overflows with the move and draws nothing, and one that moves the
+        // circle where it overflows but for the wrapper.
+        for (chunks, before, by, moves) in [
+            (vec![matrix(big), circle(-big), pop.clone(), circle(7.0)], vec![Vec2::new(0.0, 0.0), Vec2::new(7.0, 0.0)], Vec2::new(1.0, 0.0), 3),
+            (vec![matrix(edge), pop.clone(), circle(7.0)], vec![Vec2::new(7.0, 0.0)], Vec2::new(edge, 0.0), 1),
+            (vec![matrix(edge), circle(-edge)], vec![Vec2::new(0.0, 0.0)], Vec2::new(edge, 0.0), 1),
+        ] {
+            let mut k = unknown(&graphics(&chunks));
+            let EntityKind::Unknown(u) = &k else { panic!("{k:?}") };
+            assert_eq!(centers(&u.graphics), before);
+            for times in 1..=moves {
+                k.transform(&Mat3::translate(by));
+                let EntityKind::Unknown(u) = &k else { panic!("{k:?}") };
+                let want: Vec<Vec2> = before.iter().map(|p| *p + by * f64::from(times)).collect();
+                assert_eq!(centers(&u.graphics), want, "moved {times} times");
+                assert_eq!(centers(&proxy_entities(&u.proxy_graphics_bytes(), &tables(), Handle(1))), want, "moved {times} times, read again");
+            }
+        }
+        // As deep as the decoder goes, the matrix has no room for the move around it: nothing changes.
+        let chunks = [vec![matrix(big)], vec![matrix(0.0); MAX_MATRICES - 1], vec![circle(-big)], vec![pop; MAX_MATRICES]].concat();
+        let mut k = unknown(&graphics(&chunks));
+        let before = k.clone();
+        k.transform(&Mat3::translate(Vec2::new(1.0, 0.0)));
+        assert_eq!(k, before);
+        // One less deep it fits.
+        let chunks = [vec![matrix(big)], vec![matrix(0.0); MAX_MATRICES - 2], vec![circle(-big)], vec![chunk(31, &[]); MAX_MATRICES - 1]].concat();
+        let mut k = unknown(&graphics(&chunks));
+        k.transform(&Mat3::translate(Vec2::new(1.0, 0.0)));
+        let EntityKind::Unknown(u) = &k else { panic!("{k:?}") };
+        assert_eq!(centers(&u.graphics), [Vec2::new(1.0, 0.0)]);
+        assert_eq!(centers(&proxy_entities(&u.proxy_graphics_bytes(), &tables(), Handle(1))), [Vec2::new(1.0, 0.0)], "read again");
     }
 
     /// A finite matrix can still move a point past the largest float: a circle or a text that

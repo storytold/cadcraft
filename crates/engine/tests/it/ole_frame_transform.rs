@@ -415,6 +415,86 @@ fn moving_proxy_graphics_again_keeps_their_size() {
     assert_shown(s.doc().unwrap(), &[placed(1.0, 3.0, 6.0)], "moved three times");
 }
 
+/// A 2000 DXF with one OLE2FRAME from (0, 2) to (4, 0), drawn by the proxy graphics `chunks`.
+fn drawn_by_chunks(chunks: &[Vec<u8>]) -> Vec<u8> {
+    let hex =
+        |b: &[u8]| -> String { b.chunks(127).map(|c| format!("310\n{}\n", c.iter().map(|b| format!("{b:02X}")).collect::<String>())).collect() };
+    let body = chunks.concat();
+    let graphics = [&(8 + body.len() as u32).to_le_bytes()[..], &(chunks.len() as u32).to_le_bytes()[..], &body].concat();
+    let mut data = vec![0x80u8, 0x55];
+    data.extend(doubles(&[0.0, 2.0, 0.0, 4.0, 2.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+    let mut extension = [0u8; 30];
+    extension[16] = 1; // an embedded object
+    data.extend(extension);
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nOLE2FRAME\n5\n2B\n100\nAcDbEntity\n8\n0\n\
+         92\n{}\n{}100\nAcDbOle2Frame\n70\n2\n3\nOLE Object\n10\n0\n20\n2\n30\n0\n11\n4\n21\n0\n31\n0\n71\n2\n72\n0\n90\n{}\n{}1\nOLE\n\
+         0\nENDSEC\n0\nEOF\n",
+        graphics.len(),
+        hex(&graphics),
+        data.len(),
+        hex(&data)
+    )
+    .into_bytes()
+}
+
+/// The frame's corners and the ends of the first line of the only OLE object of `d`.
+fn frame_and_line(d: &Drawing) -> (Vec<(f64, f64)>, ((f64, f64), (f64, f64))) {
+    let Some(EntityKind::Unknown(u)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no object") };
+    let frame = cadcraft_engine::doc::ole_frame(&u.tags).unwrap().iter().map(|p| (p.x, p.y)).collect();
+    let Some(EntityKind::Line(l)) = u.graphics.first().map(|g| &g.kind) else { panic!("no line in {:?}", u.graphics) };
+    (frame, ((l.a.x, l.a.y), (l.b.x, l.b.y)))
+}
+
+/// A matrix chunk that translates by `x` along X, and a line from `(-big, 0)` to `(-big + 4, 0)`.
+fn matrix_and_line(x: f64, big: f64) -> (Vec<u8>, Vec<u8>) {
+    let matrix = graphics_chunk(29, &doubles(&[1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]));
+    let line = graphics_chunk(6, &[&2u32.to_le_bytes()[..], &doubles(&[-big, 0.0, 0.0, -big + 4.0, 0.0, 0.0])].concat());
+    (matrix, line)
+}
+
+/// Graphics under a matrix that translates by 2^53, with a line whose coordinates cancel it (it draws from 0 to 4),
+/// keep a move of 1 in the file as on screen: the matrix alone would round the move away, leaving the line behind its
+/// frame, so the move goes around it.
+#[test]
+fn a_small_move_keeps_a_line_under_a_large_translation_with_its_frame() {
+    let big = 2f64.powi(53);
+    let (matrix, line) = matrix_and_line(big, big);
+    let d = cadcraft_io::read_dxf(&drawn_by_chunks(&[matrix, line, graphics_chunk(31, &[])])).unwrap();
+    let h = d.model.iter().next().unwrap().handle.hex();
+    let mut s = Session::empty();
+    s.open_drawing(d, "ole.dxf", None);
+    let (frame, line) = frame_and_line(s.doc().unwrap());
+    assert_eq!((frame[0], line), ((0.0, 2.0), ((0.0, 0.0), (4.0, 0.0))), "as read");
+    for x in [1.0, 2.0] {
+        s.execute("move", &json!({ "handles": [h], "delta": [1, 0] })).unwrap();
+        let d = s.doc().unwrap();
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+        for (d, when) in [(d, "moved"), (&back, "moved, saved and opened")] {
+            let (frame, line) = frame_and_line(d);
+            assert_eq!((frame[0], line), ((x, 2.0), ((x, 0.0), (x + 4.0, 0.0))), "{when} to {x}");
+        }
+    }
+}
+
+/// The graphics' own matrices leave no room for the move around the one that can't take it: the object stays as
+/// it was, its frame too, as an edit that would leave the range of numbers leaves it.
+#[test]
+fn a_move_that_cannot_be_kept_in_the_graphics_leaves_the_frame_where_it_was() {
+    let big = 2f64.powi(53);
+    let ((matrix, line), (identity, pop)) = (matrix_and_line(big, big), (matrix_and_line(0.0, 0.0).0, graphics_chunk(31, &[])));
+    // The decoder holds 64 matrices at most.
+    let chunks = [vec![matrix], vec![identity; 63], vec![line], vec![pop; 64]].concat();
+    let d = cadcraft_io::read_dxf(&drawn_by_chunks(&chunks)).unwrap();
+    let h = d.model.iter().next().unwrap().handle.hex();
+    let mut s = Session::empty();
+    s.open_drawing(d, "ole.dxf", None);
+    let before = frame_and_line(s.doc().unwrap());
+    assert_eq!(before.1, ((0.0, 0.0), (4.0, 0.0)));
+    s.execute("move", &json!({ "handles": [h], "delta": [1, 0] })).unwrap();
+    assert_eq!(frame_and_line(s.doc().unwrap()), before);
+}
+
 /// EXPLODE of a block turned or stretched keeps an OLE frame upright and fits it; its graphics
 /// stay in the frame, the line from corner to corner, and the text is stretched as the frame is:
 /// taller as the frame is taller, wider as it is wider, and not slanted.
