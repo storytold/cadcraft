@@ -8,20 +8,27 @@
 //! drawing only if it really was saved. Closing the app asks the same way, and quits once every
 //! drawing has been dealt with; Cancel keeps the app open.
 //!
+//! The prompt opens with the keyboard on Save; Tab and the arrow keys move between its buttons.
+//! Enter and Space answer only when pressed for it (see `prompt_keys`).
+//!
 //! Programmatic `close` / `closeall` (`engine.execute`, the control channel, MCP, scripts) never
 //! ask: they keep their discard semantics.
 
 use std::collections::VecDeque;
 
+use craft::keymap::{Chord, Key};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
-use craft::ui::runtime::focus::Initial;
+use craft::ui::runtime::{focus::Initial, keys};
 use craft::ui::sections::{DialogRole, FooterButton};
 use serde_json::{Value, json};
 
 use crate::CadApp;
+
+/// Seconds a new prompt ignores Enter and Space: such a key was still meant for what was there before.
+const KEY_DELAY: f64 = 0.5;
 
 /// The user's answer to "Save changes to …?".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +45,10 @@ pub struct Closing {
     queue: VecDeque<u64>,
     /// The drawing the prompt is asking about (always the front of `queue`).
     asking: Option<u64>,
+    /// When that prompt was first shown, in egui's time.
+    shown_at: Option<f64>,
+    /// That prompt takes Enter and Space.
+    takes_answer_keys: bool,
     /// Quit the app once the queue is done (the window was closed).
     quit: bool,
 }
@@ -81,7 +92,7 @@ impl CadApp {
         }
         if self.closing.is_none() {
             let uids = self.session.docs.iter().map(|d| d.uid).collect();
-            self.closing = Some(Closing { queue: uids, asking: None, quit: true });
+            self.closing = Some(Closing { queue: uids, quit: true, ..Closing::default() });
             self.advance_close();
         }
         true
@@ -187,7 +198,7 @@ impl CadApp {
             // A prompt is already open; it has to be answered first.
             return;
         }
-        self.closing = Some(Closing { queue: uids.into(), asking: None, quit: false });
+        self.closing = Some(Closing { queue: uids.into(), ..Closing::default() });
         self.advance_close();
     }
 
@@ -229,6 +240,8 @@ impl CadApp {
                 self.ui.start_tab = false;
                 if let Some(c) = &mut self.closing {
                     c.asking = Some(uid);
+                    c.shown_at = None;
+                    c.takes_answer_keys = false;
                 }
                 return;
             }
@@ -244,8 +257,6 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
         app.advance_close();
         return;
     };
-    // A bare Enter from a command or dialog underneath must not save the drawing.
-    // Keep the Save accent, but wait for an explicit choice.
     let choices = [
         (Choice::Save, crate::tl!("Save"), DialogRole::Accept),
         (Choice::Discard, crate::tl!("Don't Save"), DialogRole::Alternate),
@@ -255,7 +266,8 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
         .id_salt(("cc_close_prompt", drawing))
         .automation_key("cc_close_prompt")
         .opened(Bind::given(true))
-        .initial_focus(Initial::Keep)
+        .initial_focus(Initial::Default)
+        // Enter answers with the focused button only, never with Save from elsewhere.
         .close_on_enter(false)
         .buttons(choices.map(|(_, label, role)| FooterButton::new(label, role)))
         .show(ui, |ui, _| {
@@ -268,6 +280,41 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
         let choice = shown.output.picked.and_then(|at| choices.get(at)).map_or(Choice::Cancel, |&(choice, _, _)| choice);
         app.answer_close(choice);
         ui.ctx().request_repaint();
+    } else {
+        prompt_keys(app, ui.ctx());
+    }
+}
+
+/// The open prompt's keys. Enter and Space wait for [`KEY_DELAY`] and until both are up, so a key
+/// held down or typed ahead for a command or dialog underneath can't save and close the drawing.
+/// Left and Right move the focus as Shift+Tab and Tab do.
+fn prompt_keys(app: &mut CadApp, ctx: &egui::Context) {
+    let Some(closing) = &mut app.closing else { return };
+    let owner = egui::Id::unique("cc_close_prompt_keys");
+    // Holds the key from every button in the next frame, and reads the one held in this frame.
+    let take = |key: Key| {
+        keys::capture(ctx, owner, Chord::plain(key));
+        keys::take_claimed(ctx, owner, Chord::plain(key))
+    };
+    if !closing.takes_answer_keys {
+        let now = ctx.input(|i| i.time);
+        let left = *closing.shown_at.get_or_insert(now) + KEY_DELAY - now;
+        if left > 0.0 || keys::held(ctx).iter().any(|key| matches!(key, Key::Enter | Key::Space)) {
+            take(Key::Enter);
+            take(Key::Space);
+            if left > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+            }
+        } else {
+            closing.takes_answer_keys = true;
+        }
+    }
+    for (arrow, modifiers) in [(Key::Left, egui::Modifiers::SHIFT), (Key::Right, egui::Modifiers::NONE)] {
+        if take(arrow) {
+            let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers };
+            app.forwarded.extend([tab(true), tab(false)]);
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -275,6 +322,7 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use cadcraft_engine::Session;
+    use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
 
     use super::Choice;
@@ -315,26 +363,129 @@ mod tests {
         slot
     }
 
+    /// Frames that outlast the time a new prompt ignores Enter and Space.
+    const SETTLE: usize = 60;
+
+    /// The prompt alone in a test window, at 60 frames a second. Nothing is being closed yet.
+    fn prompt_harness(app: CadApp) -> Harness<'static, CadApp> {
+        Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(800.0, 600.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(|ui, app: &mut CadApp| super::prompt(app, ui), app)
+    }
+
+    /// Runs `n` frames as the app does, each through its raw input hook.
+    fn steps(h: &mut Harness<'_, CadApp>, n: usize) {
+        for _ in 0..n {
+            let ctx = h.ctx.clone();
+            let mut raw = std::mem::take(h.input_mut());
+            h.state_mut().raw_input_hook(&ctx, &mut raw);
+            *h.input_mut() = raw;
+            h.run_steps(1);
+        }
+    }
+
+    fn key_event(key: egui::Key, pressed: bool, repeat: bool) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE }
+    }
+
+    fn tap(h: &mut Harness<'_, CadApp>, key: egui::Key) {
+        h.input_mut().events.extend([key_event(key, true, false), key_event(key, false, false)]);
+        steps(h, 3);
+    }
+
+    fn on_button(h: &Harness<'_, CadApp>, label: &str) -> bool {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, label).is_focused()
+    }
+
     #[test]
     fn closing_waits_for_an_explicit_save() {
-        use egui_kittest::{Harness, kittest::Queryable};
-
         let mut app = app_with(&["A", "B"]);
         let answer = deferred_save(&mut app);
         dirty(&mut app, 0);
-        app.request_close(Some(0));
-        let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
-            .with_size(egui::vec2(800.0, 600.0))
-            .build_ui_state(|ui, app: &mut CadApp| super::prompt(app, ui), app);
-        h.run_steps(3);
-        h.key_press(egui::Key::Enter);
-        h.run_steps(3);
-        assert!(answer.borrow().is_none(), "a bare Enter must not start saving");
+        let mut h = prompt_harness(app);
+        h.state_mut().request_close(Some(0));
+        steps(&mut h, 4);
+        tap(&mut h, egui::Key::Enter);
+        assert!(answer.borrow().is_none(), "an Enter typed as the prompt opens must not start saving");
         assert_eq!(h.state().close_prompt(), Some("A"));
         h.get_by_role_and_label(egui::accesskit::Role::Button, crate::tl!("Save")).click();
-        h.run_steps(3);
+        steps(&mut h, 3);
         assert!(answer.borrow().is_some(), "choosing Save opens the Save dialog");
+    }
+
+    /// #5608: the prompt opens on Save. An Enter or Space typed as it opens was meant for a command
+    /// or dialog underneath, so it doesn't save; one pressed later does.
+    #[test]
+    fn the_prompt_opens_on_save_and_ignores_a_key_typed_ahead() {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let mut app = app_with(&["A", "B"]);
+            let answer = deferred_save(&mut app);
+            dirty(&mut app, 0);
+            let mut h = prompt_harness(app);
+            h.state_mut().request_close(Some(0));
+            steps(&mut h, 4);
+            assert!(on_button(&h, crate::tl!("Save")), "{key:?}: Save has the keyboard");
+            tap(&mut h, key);
+            assert!(answer.borrow().is_none(), "{key:?}: typed ahead, it must not start saving");
+            assert_eq!(h.state().close_prompt(), Some("A"), "{key:?}");
+            steps(&mut h, SETTLE);
+            tap(&mut h, key);
+            assert!(answer.borrow().is_some(), "{key:?}: pressed for the prompt, it saves");
+        }
+    }
+
+    /// #5608: a key already down when the prompt opens answers nothing until it is pressed again.
+    #[test]
+    fn a_key_held_as_the_prompt_opens_does_not_answer_it() {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let mut app = app_with(&["A", "B"]);
+            let answer = deferred_save(&mut app);
+            dirty(&mut app, 0);
+            let mut h = prompt_harness(app);
+            h.input_mut().events.push(key_event(key, true, false));
+            steps(&mut h, 1);
+            h.state_mut().request_close(Some(0));
+            for _ in 0..SETTLE {
+                h.input_mut().events.push(key_event(key, true, true));
+                steps(&mut h, 1);
+            }
+            assert!(answer.borrow().is_none(), "{key:?}: still held, it must not start saving");
+            assert_eq!(h.state().close_prompt(), Some("A"), "{key:?}");
+            h.input_mut().events.push(key_event(key, false, false));
+            steps(&mut h, 3);
+            tap(&mut h, key);
+            assert!(answer.borrow().is_some(), "{key:?}: pressed again, it saves");
+        }
+    }
+
+    /// #5608: Tab and the arrow keys move between the buttons, and Enter gives the focused answer.
+    #[test]
+    fn tab_and_arrows_move_between_the_answers() {
+        use egui::Key;
+
+        let mut app = app_with(&["A", "B"]);
+        dirty(&mut app, 0);
+        let mut h = prompt_harness(app);
+        h.state_mut().request_close(Some(0));
+        steps(&mut h, SETTLE);
+        for (away, back) in [(Key::ArrowRight, Key::ArrowLeft), (Key::ArrowLeft, Key::ArrowRight), (Key::Tab, Key::ArrowLeft)] {
+            tap(&mut h, away);
+            assert!(!on_button(&h, crate::tl!("Save")), "{away:?} leaves Save");
+            tap(&mut h, back);
+            assert!(on_button(&h, crate::tl!("Save")), "{back:?} goes back to Save");
+        }
+        // The order of the buttons is the platform's.
+        for _ in 0..4 {
+            if !on_button(&h, crate::tl!("Don't Save")) {
+                tap(&mut h, Key::ArrowRight);
+            }
+        }
+        assert!(on_button(&h, crate::tl!("Don't Save")));
+        tap(&mut h, Key::Enter);
+        assert!(h.state().close_prompt().is_none());
+        assert_eq!(titles(h.state()), ["B"], "Don't Save closed the drawing");
     }
 
     /// While the prompt's Save dialog is open, Don't Save (or Save again) does not race it; when

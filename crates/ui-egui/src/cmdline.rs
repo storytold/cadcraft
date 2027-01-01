@@ -526,12 +526,13 @@ pub(crate) const MAX_PASTED_BUFFER_BYTES: usize = 64 * 1024;
 /// whole text.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     // Enter and Escape belong to the layer delete alert or the dialog the running command waits on
-    // (QLEADER's Leader Settings) while either is open.
+    // (QLEADER's Leader Settings) while either is open. Save Changes takes every key.
     if crate::framework::widget_has_keyboard(ctx)
         || crate::keys::recording(ctx)
         || crate::mtext_editor::editing(app).is_some()
         || app.session.settings_dialog().is_some()
         || crate::layers::delete_alert_open(app)
+        || app.close_prompt().is_some()
     {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
@@ -576,9 +577,9 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     // Numbers and points: the keypad's decimal key is a decimal point, a prompt taking text keeps its comma.
     let mut keypad = crate::NumpadDecimal::default();
     for mut ev in events {
-        // An earlier key opened a dialog the command waits on: the rest of the frame's keys are
-        // the dialog's (a second Enter would close it before it is drawn).
-        if app.session.settings_dialog().is_some() {
+        // An earlier key opened a dialog the command waits on, or Save Changes: the rest of the
+        // frame's keys are the dialog's (a second Enter would close it before it is drawn).
+        if app.session.settings_dialog().is_some() || app.close_prompt().is_some() {
             break;
         }
         app.cmd.forget_stale_caret();
@@ -1863,6 +1864,24 @@ mod autocomplete_tests {
         crate::framework::install_headless(&ctx);
         frame(app, &ctx, Vec::new());
         ctx
+    }
+
+    /// #5608: what is typed once Save Changes is up, even in the frame it opens in, runs nothing
+    /// behind it.
+    #[test]
+    fn save_changes_keeps_the_keys_from_the_command_line() {
+        use egui::Modifiers as M;
+        let mut app = app();
+        app.session.execute("circle", &serde_json::json!({ "center": [0, 0], "radius": 1 })).unwrap();
+        let ctx = keyboard_context(&mut app);
+        let line = || vec![egui::Event::Text("LINE".into()), key(Key::Enter, M::NONE)];
+        frame(&mut app, &ctx, [vec![egui::Event::Text("CLOSE".into()), key(Key::Enter, M::NONE)], line()].concat());
+        for _ in 0..2 {
+            assert!(app.close_prompt().is_some(), "the prompt waits for an answer");
+            assert_eq!(app.cmd.buffer, "");
+            assert!(!app.session.prompting(), "LINE must not start behind the prompt");
+            frame(&mut app, &ctx, line());
+        }
     }
 
     #[test]
