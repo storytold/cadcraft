@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use cadcraft_doc::{
-    Block, Common, DashElement, Drawing, Entity, EntityKind, Handle, Insert, Leader, Line, Linetype, LwPolyline, Space, Table, entity_bounds,
+    Attrib, Block, Common, DashElement, DimKind, DimStyle, Drawing, Entity, EntityKind, HAlign, Handle, Insert, Leader, Line, Linetype, LwPolyline,
+    Space, Table, Text, TextStyle, VAlign, entity_bounds,
 };
 use cadcraft_geom::{Bounds2, Vec2, Vec3};
 use cadcraft_render::{Options, build};
@@ -272,4 +273,184 @@ fn the_box_of_an_mtext_without_paragraph_formatting_holds_it() {
         let kept = kept.expand(kept.width().max(kept.height()) * 0.1);
         assert!(drawn.is_empty() || kept.contains_box(&drawn), "{contents:?}: {kept:?} holds {drawn:?}");
     }
+}
+
+/// A generator of its own, so that each run tries the same objects.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % n
+    }
+
+    fn pick<T: Clone>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len())].clone()
+    }
+
+    fn chance(&mut self, one_in: usize) -> bool {
+        self.below(one_in) == 0
+    }
+
+    fn between(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.below(10_001) as f64 / 10_000.0
+    }
+
+    fn at(&mut self, reach: f64) -> Vec3 {
+        Vec3::new(self.between(-reach, reach), self.between(-reach, reach), 0.0)
+    }
+
+    fn words(&mut self) -> String {
+        let n = self.below(4);
+        (0..=n)
+            .map(|_| self.pick(&["W", "I", "mmm", "1234", "gjpq", "%%uWord%%u", "%%oO%%o", "\u{6df7}\u{51dd}\u{571f}", "Level +3.50", "@\\", " "]))
+            .collect()
+    }
+
+    fn text(&mut self) -> Text {
+        let style = self.pick(&["Standard", "Outline", "Wide", "Vertical", "Fixed"]);
+        Text {
+            insert: self.at(5.0),
+            align_pt: if self.chance(4) { None } else { Some(self.at(20.0)) },
+            height: self.pick(&[0.0, 0.5, 2.5, 30.0]),
+            value: self.words(),
+            rotation: self.between(-4.0, 4.0),
+            width_factor: self.pick(&[1.0, 0.2, 0.8, 3.0]),
+            oblique: self.pick(&[0.0, 0.0, 0.26, -0.5, 1.05, -1.4, 1.5]),
+            style: style.into(),
+            halign: self.pick(&[HAlign::Left, HAlign::Center, HAlign::Right, HAlign::Aligned, HAlign::Middle, HAlign::Fit]),
+            valign: self.pick(&[VAlign::Baseline, VAlign::Bottom, VAlign::Middle, VAlign::Top]),
+            backwards: self.chance(4),
+            upside_down: self.chance(4),
+        }
+    }
+
+    fn attribute(&mut self) -> Attrib {
+        let text = json!({ "insert": Vec3::ZERO, "height": 1.0, "value": "" });
+        let blank: Attrib = from_value(json!({ "tag": "", "text": text })).unwrap();
+        Attrib { tag: self.words(), text: self.text(), ..blank }
+    }
+
+    fn mtext(&mut self) -> EntityKind {
+        let words = self.words();
+        let EntityKind::MText(mut t) = mtext(&words.replace('\\', "")) else { unreachable!() };
+        t.style = self.pick(&["Standard", "Outline", "Wide", "Vertical", "Fixed"]).into();
+        (t.insert, t.rotation) = (self.at(10.0), self.between(-4.0, 4.0));
+        (t.width, t.attach) = (self.pick(&[0.0, 5.0, 60.0]), u8::try_from(self.below(9)).unwrap() + 1);
+        EntityKind::MText(t)
+    }
+
+    fn dimension(&mut self, block: Option<&str>) -> EntityKind {
+        let EntityKind::Dimension(mut dm) = dimension(block) else { unreachable!() };
+        dm.kind = match self.below(8) {
+            0 => DimKind::Linear { rotation: self.between(-4.0, 4.0) },
+            1 => DimKind::Aligned,
+            2 => DimKind::Angular,
+            3 => DimKind::Angular3P,
+            4 => DimKind::Diameter,
+            5 => DimKind::Radius,
+            6 => DimKind::Ordinate { x_type: self.chance(2), rotation: self.between(-4.0, 4.0) },
+            _ => DimKind::ArcLength,
+        };
+        (dm.defpt, dm.p13, dm.p14, dm.p15, dm.p16) = (self.at(20.0), self.at(20.0), self.at(20.0), self.at(20.0), self.at(20.0));
+        (dm.text_mid, dm.user_text_pos, dm.text_rotation) = (self.at(40.0), self.chance(3), self.pick(&[0.0, 0.7]));
+        dm.text = self.pick(&["", "<> TYP.", "A long note beside a short dimension", "<>\\Xbelow"]).into();
+        if block.is_some() {
+            dm.insertion_point = self.at(10.0);
+        }
+        EntityKind::Dimension(dm)
+    }
+
+    fn dim_style(&mut self, s: &mut DimStyle) {
+        s.scale = self.pick(&[1.0, 1.0, 5.0]);
+        s.arrow_size = self.pick(&[0.0, 0.18, 2.5, 100.0]);
+        s.arrow_block = self.pick(&["", "_ArchTick", "_Open30", "_DotSmall", "_None", "_Oblique", "_BoxFilled"]).into();
+        s.tick_size = self.pick(&[0.0, 0.0, 0.0, 40.0]);
+        (s.ext_offset, s.ext_extend) = (self.pick(&[0.06, 10.0]), self.pick(&[0.18, 1.25, 60.0]));
+        s.dim_line_extend = self.pick(&[0.0, 0.0, 50.0]);
+        s.center_mark = self.pick(&[0.0, 0.09, -0.09, 25.0, -25.0]);
+        s.text_height = self.pick(&[0.18, 2.5, 20.0]);
+        (s.text_gap, s.text_fill) = (self.pick(&[0.09, 0.6, -0.6, 30.0, -30.0]), self.pick(&[0, 0, 1]));
+        (s.text_above, s.text_just, s.text_move) = (self.pick(&[0, 1, 2, 4]), self.pick(&[0, 1, 2, 3, 4]), self.pick(&[0, 1, 2]));
+        (s.text_inside_horizontal, s.text_outside_horizontal) = (self.chance(2), self.chance(2));
+        (s.fit, s.text_inside, s.force_line_inside) = (self.pick(&[0, 1, 2, 3, 5]), self.chance(3), self.chance(3));
+        s.text_vertical_pos = self.pick(&[0.0, 0.0, 4.0, -4.0]);
+        (s.tolerance, s.limits, s.alt) = (self.chance(5), self.chance(5), self.chance(5));
+        (s.fixed_ext, s.fixed_ext_length) = (self.chance(4), self.pick(&[1.0, 80.0]));
+        s.arc_symbol = self.pick(&[0, 1, 2]);
+        s.text_style = self.pick(&["Standard", "Outline", "Wide", "Vertical", "Fixed"]).into();
+    }
+
+    fn insert(&mut self, block: &str) -> Insert {
+        let (columns, rows) = if self.chance(3) { (3, 2) } else { (1, 1) };
+        from_value(json!({
+            "block": block, "insert": self.at(10.0), "scale": Vec3::new(self.pick(&[1.0, -2.0, 0.5]), self.pick(&[1.0, 3.0]), 1.0),
+            "rotation": self.between(-4.0, 4.0), "cols": columns, "rows": rows, "colSpacing": 70.0, "rowSpacing": -50.0,
+        }))
+        .unwrap()
+    }
+}
+
+/// Whatever an object of any kind with text or sizes of its own draws, a window there has it: at
+/// the ends of what is drawn to each side, on its own and in a large block.
+#[test]
+fn what_any_text_dimension_or_reference_draws_in_a_window_stays() {
+    let mut r = Random(11);
+    let mut missing = std::collections::BTreeMap::<&str, (usize, String)>::new();
+    for _ in 0..3000 {
+        let mut d = Drawing::new_metric();
+        d.header.set_f64("TEXTSIZE", 2.5);
+        for (name, font, height, oblique, vertical) in [
+            ("Outline", "Arial", 0.0, 0.0, false),
+            ("Wide", "DejaVu Sans", 0.0, 0.9, false),
+            ("Vertical", "txt.shx", 0.0, 0.0, true),
+            ("Fixed", "", 12.0, -1.2, false),
+        ] {
+            d.text_styles.push(TextStyle { name: name.into(), font: font.into(), height, oblique, vertical, ..TextStyle::default() });
+        }
+        let mut style = d.dim_styles[0].clone();
+        r.dim_style(&mut style);
+        d.dim_styles[0] = style;
+        let parts = vec![(Common::default(), r.mtext()), (Common::default(), EntityKind::Text(r.text())), (Common::default(), r.dimension(None))];
+        block(&mut d, "PARTS", parts, 0);
+        // Without the MTEXT, which a reference is always drawn for.
+        let parts = vec![(Common::default(), EntityKind::Text(r.text())), (Common::default(), r.dimension(Some("PARTS")))];
+        block(&mut d, "PART", parts, 0);
+        let (what, kind) = match r.below(8) {
+            0 => ("text", EntityKind::Text(r.text())),
+            1 => ("attribute definition", EntityKind::AttDef(r.attribute())),
+            2 | 3 => ("dimension", r.dimension(None)),
+            4 => ("dimension with a block", r.dimension(Some("PARTS"))),
+            5 => ("reference", EntityKind::Insert(r.insert("PART"))),
+            6 => {
+                let mut ins = r.insert("PART");
+                ins.attribs = (0..2).map(|_| r.attribute()).collect();
+                ("reference with attributes", EntityKind::Insert(ins))
+            }
+            _ => {
+                let vertices: Vec<Vec3> = (0..3).map(|_| r.at(10.0)).collect();
+                ("leader", EntityKind::Leader(from_value(json!({ "vertices": vertices })).unwrap()))
+            }
+        };
+        let alone = model(&d, &Common::default(), &kind);
+        block(&mut d, "LARGE", vec![(Common::default(), kind.clone())], 200);
+        let within = model(&d, &Common::default(), &reference("LARGE"));
+        let all = build(&alone, &Space::Model, &Options::default());
+        let size = (all.bounds.max - all.bounds.min).len();
+        let ends: [fn(&Vec2) -> f64; 4] = [|p| p.x, |p| -p.x, |p| p.y, |p| -p.y];
+        for end in ends {
+            let Some(at) = all.verts.iter().chain(&all.tris).max_by(|p, q| end(p).total_cmp(&end(q))) else { continue };
+            let window = Bounds2::new(*at, *at).expand(size * 1e-4);
+            for (d, place) in [(&alone, "alone"), (&within, "in a block")] {
+                if place == "in a block" && what == "attribute definition" {
+                    continue;
+                }
+                if prims(d, Some(window)) == 0 {
+                    let m = missing.entry(what).or_insert_with(|| (0, format!("{place} at {at:?}: {kind:?}")));
+                    m.0 += 1;
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
 }
