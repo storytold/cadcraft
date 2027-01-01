@@ -486,7 +486,7 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
     if let EntityKind::Unknown(u) = &mut e.kind
         && cadcraft_doc::foreign::is_proxy(&u.dxf_type)
     {
-        Arc::make_mut(&mut d.foreign).adopt_proxy_class(&src.foreign, &mut u.tags);
+        cadcraft_doc::foreign::adopt_proxy(d, &src.foreign, &mut u.tags);
     }
     e
 }

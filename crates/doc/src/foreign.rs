@@ -905,17 +905,22 @@ impl Foreign {
 pub fn clear_unnamed_proxy_classes(d: &mut crate::Drawing) {
     let foreign = d.foreign.clone();
     let of_xref = xref_proxies(d);
-    let mut left = HashSet::new();
+    let (mut left, mut groups) = (HashSet::new(), HashSet::new());
     clear_proxies(d, |e, tags| {
         let at = foreign.unnamed_class(tags)?;
-        if !of_xref.is_empty() && of_xref.contains(&groups_of(tags)) {
-            left.insert(e);
-            return None;
+        if !of_xref.is_empty() {
+            let own = groups_of(tags);
+            if of_xref.contains(&own) {
+                left.insert(e);
+                groups.insert(own);
+                return None;
+            }
         }
         Some(at)
     });
     if let Some(r) = &mut d.refedit {
         r.file_numbered.extend(left);
+        r.file_groups.extend(groups);
     }
     let proxies = foreign.objects.iter().enumerate().filter(|(_, o)| is_proxy(&o.kind));
     let objects: Vec<(usize, usize)> = proxies.filter_map(|(i, o)| Some((i, foreign.unnamed_class(&o.tags)?))).collect();
@@ -931,11 +936,26 @@ pub fn clear_unnamed_proxy_classes(d: &mut crate::Drawing) {
     }
 }
 
-/// Set the class numbers of the proxies `of_file`, which are places in an xref's own file, to 0:
-/// its REFEDIT is over, and here they name no class or another one.
-pub(crate) fn clear_file_numbers(d: &mut crate::Drawing, of_file: &HashSet<Handle>) {
-    if !of_file.is_empty() {
-        clear_proxies(d, |h, tags| of_file.contains(&h).then(|| class_group(tags.iter().map(|t| (t.code, t.value.as_str())))).flatten());
+/// Set the class numbers of the proxies `of_file`, and of their later copies, which have the groups
+/// `copied`, to 0: they are places in an xref's own file, its REFEDIT is over, and here they name no
+/// class or another one.
+pub(crate) fn clear_file_numbers(d: &mut crate::Drawing, of_file: &HashSet<Handle>, copied: &HashSet<Vec<(i32, String)>>) {
+    if of_file.is_empty() && copied.is_empty() {
+        return;
+    }
+    clear_proxies(d, |h, tags| {
+        let of_file = of_file.contains(&h) || (!copied.is_empty() && copied.contains(&groups_of(tags)));
+        of_file.then(|| class_group(tags.iter().map(|t| (t.code, t.value.as_str())))).flatten()
+    });
+}
+
+/// [`Foreign::adopt_proxy_class`] for a proxy entity that `d` gets from another drawing. When it
+/// comes to have the groups of a proxy of the xref edited in place, later copies of the two can't
+/// be told apart, so REFCLOSE leaves them their number.
+pub fn adopt_proxy(d: &mut crate::Drawing, src: &Foreign, tags: &mut [RawTag]) {
+    std::sync::Arc::make_mut(&mut d.foreign).adopt_proxy_class(src, tags);
+    if let Some(r) = d.refedit.as_mut().filter(|r| !r.file_groups.is_empty()) {
+        r.file_groups.remove(&groups_of(tags));
     }
 }
 

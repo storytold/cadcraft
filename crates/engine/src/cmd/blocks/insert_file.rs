@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{clear_unnamed_proxy_classes, is_proxy};
+use cadcraft_doc::foreign::{adopt_proxy, clear_unnamed_proxy_classes, is_proxy};
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
@@ -432,7 +432,7 @@ pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames:
     if let EntityKind::Unknown(u) = &mut e.kind
         && is_proxy(&u.dxf_type)
     {
-        Arc::make_mut(&mut d.foreign).adopt_proxy_class(&src.foreign, &mut u.tags);
+        adopt_proxy(d, &src.foreign, &mut u.tags);
     }
     e
 }

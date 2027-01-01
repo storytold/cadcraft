@@ -516,19 +516,22 @@ fn an_xrefs_proxy_stays_in_its_file_after_an_insert_or_import() {
 }
 
 /// A proxy of an xref put into a block during its REFEDIT, by BLOCK or PASTEBLOCK, is still
-/// numbered in the xref's file. INSERT and IMPORT leave it alone, REFCLOSE Save writes it with its
-/// class, and the block the host keeps doesn't take a class they add.
+/// numbered in the xref's file, whether INSERT or IMPORT comes after that or before. They leave it
+/// alone, REFCLOSE Save writes it with its class, and the block the host keeps doesn't take a class
+/// they add.
 #[test]
 fn an_xrefs_proxy_put_into_a_block_keeps_its_class() {
     let dir = TempDir::new("xref-proxy-in-block");
-    let parts = dir.file("parts.dxf", cadcraft_io::write(&with_proxies("SYM", &["GAMMA", "DELTA"], &[("BBBB", "501")]), "parts.dxf").unwrap());
+    let parts = with_proxies("SYM", &["GAMMA", "DELTA"], &[("BBBB", "501"), ("CCCC", "500")]);
+    let parts = dir.file("parts.dxf", cadcraft_io::write(&parts, "parts.dxf").unwrap());
     let site = cadcraft_io::write(&with_model_proxy("OWN", &["ALPHA", "BETA"], ("AAAA", "501")), "site.dxf").unwrap();
     let plain = cadcraft_io::write(&Drawing::new_metric(), "host.dxf").unwrap();
     let (mut named, mut unnamed) = (false, false);
     let one_class = cadcraft_io::write(&with_proxies("HOSTS", &["ALPHA"], &[("DDDD", "500")]), "host.dxf").unwrap();
     for (command, params) in [("import", json!({ "path": parts })), ("insert", json!({ "name": "PARTS", "file": parts, "at": [0, 0] }))] {
-        for (host, paste) in [(&plain, false), (&plain, true), (&one_class, false), (&one_class, true)] {
-            let what = format!("{command}, pasted: {paste}, host of {} bytes", host.len());
+        let hosts = [(&plain, false), (&plain, true), (&one_class, false), (&one_class, true)];
+        for ((host, paste), first) in hosts.into_iter().flat_map(|h| [(h, false), (h, true)]) {
+            let what = format!("{command} first: {first}, pasted: {paste}, host of {} bytes", host.len());
             let host = dir.file("host.dxf", host);
             let file = dir.file("site.dxf", &site);
             let mut s = session();
@@ -536,6 +539,21 @@ fn an_xrefs_proxy_put_into_a_block_keeps_its_class() {
             let xref = s.execute("xattach", &json!({ "path": file, "at": [100, 0] })).unwrap();
             s.execute("refedit", &json!({ "handle": xref["handle"] })).unwrap();
             let proxy = s.doc().unwrap().model.iter().find(|e| has_data(e, "AAAA")).unwrap().handle.hex();
+            let class_of = |d: &Drawing, e: &Entity| -> Option<String> {
+                let EntityKind::Unknown(u) = &e.kind else { return None };
+                Some(d.foreign.proxy_class(&u.tags).unwrap_or("none").to_string())
+            };
+            // "none", or the class that is at this place in the host's own table.
+            let d = s.doc().unwrap();
+            let before = d.model.iter().find(|e| has_data(e, "AAAA")).and_then(|e| class_of(d, e));
+            named |= before.as_deref() != Some("none");
+            unnamed |= before.as_deref() == Some("none");
+            if first {
+                s.execute(command, &params).unwrap();
+                let d = s.doc().unwrap();
+                let shown = d.model.iter().find(|e| has_data(e, "AAAA")).and_then(|e| class_of(d, e));
+                assert_ne!(shown.as_deref(), Some("none"), "{what}: the number names a class here now");
+            }
             let block = if paste {
                 s.execute("copyclip", &json!({ "handles": [proxy] })).unwrap();
                 s.execute("pasteblock", &json!({ "at": [120, 0] })).unwrap();
@@ -544,23 +562,46 @@ fn an_xrefs_proxy_put_into_a_block_keeps_its_class() {
                 s.execute("block", &json!({ "name": "HELD", "base": [100, 0], "handles": [proxy], "keep": "convert" })).unwrap();
                 "HELD".to_string()
             };
-            let class = |d: &Drawing| -> Option<String> {
-                let e = d.block(&block)?.entities.iter().find(|e| has_data(e, "AAAA"))?;
-                let EntityKind::Unknown(u) = &e.kind else { return None };
-                Some(d.foreign.proxy_class(&u.tags).unwrap_or("none").to_string())
-            };
-            // "none", or the class that is at this place in the host's own table.
-            let before = class(s.doc().unwrap());
-            named |= before.as_deref() != Some("none");
-            s.execute(command, &params).unwrap();
+            let class = |d: &Drawing| -> Option<String> { class_of(d, d.block(&block)?.entities.iter().find(|e| has_data(e, "AAAA"))?) };
+            if !first {
+                s.execute(command, &params).unwrap();
+            }
             s.execute("refclose", &json!({ "option": "save" })).unwrap();
             let saved = cadcraft_io::read(&std::fs::read(&file).unwrap(), "site.dxf").unwrap();
             assert_eq!(class(&saved).as_deref(), Some("BETA"), "{what}: in the xref's file");
             assert_eq!(class(s.doc().unwrap()), before, "{what}: in the host");
-            unnamed |= before.as_deref() == Some("none");
         }
     }
     assert!(named && unnamed, "both kinds of host");
+}
+
+/// A proxy that INSERT brings in can come to have every group of the xref's, handle and number
+/// included, and name another class: REFCLOSE leaves it its number.
+#[test]
+fn a_proxy_like_the_xrefs_keeps_its_class_after_refclose() {
+    let dir = TempDir::new("xref-proxy-alike");
+    let host = dir.file("host.dxf", cadcraft_io::write(&with_proxies("HOSTS", &["ALPHA"], &[("DDDD", "500")]), "host.dxf").unwrap());
+    let parts = dir.file("parts.dxf", cadcraft_io::write(&with_model_proxy("SYM", &["GAMMA"], ("AAAA", "500")), "parts.dxf").unwrap());
+    let mut s = session();
+    s.execute("open", &json!({ "path": host })).unwrap();
+    // The place in the host's CLASSES that INSERT gives GAMMA, in a file where it is BETA.
+    let place = s.doc().unwrap().foreign.class_order.len();
+    let names: Vec<String> = (0..place).map(|i| format!("OTHER{i}")).chain(["BETA".to_string()]).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let site = with_model_proxy("OWN", &names, ("AAAA", &(500 + place).to_string()));
+    let file = dir.file("site.dxf", cadcraft_io::write(&site, "site.dxf").unwrap());
+    let xref = s.execute("xattach", &json!({ "path": file, "at": [100, 0] })).unwrap();
+    s.execute("refedit", &json!({ "handle": xref["handle"] })).unwrap();
+    s.execute("insert", &json!({ "name": "PARTS", "file": parts, "at": [0, 0] })).unwrap();
+    let proxy = |d: &Drawing, e: &Entity| match &e.kind {
+        EntityKind::Unknown(u) if has_data(e, "AAAA") => Some((u.tags.clone(), d.foreign.proxy_class(&u.tags).map(str::to_string))),
+        _ => None,
+    };
+    let inserted = |d: &Drawing| d.block("PARTS").unwrap().entities.iter().find_map(|e| proxy(d, e)).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(inserted(d).0, d.model.iter().find_map(|e| proxy(d, e)).unwrap().0, "the same groups");
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    assert_eq!(inserted(s.doc().unwrap()).1.as_deref(), Some("GAMMA"));
 }
 
 /// The drawing `with_proxies` makes, with a copy of the block's last object in model space.
