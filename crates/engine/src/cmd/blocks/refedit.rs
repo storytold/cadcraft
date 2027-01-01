@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, clear_unnamed_proxy_classes, is_proxy};
+use cadcraft_doc::foreign::{Foreign, clear_unnamed_proxy_classes, groups_of, is_proxy};
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
 use cadcraft_geom::Mat3;
 use serde_json::{Value, json};
@@ -1225,13 +1225,9 @@ impl ProxyClasses {
     /// come to name a class added here.
     fn new(host: &Drawing, src: &mut Drawing) -> Self {
         let spaces = std::iter::once(&src.model).chain(src.layouts.iter().map(|l| &l.entities)).chain(src.blocks.values().map(|b| &b.entities));
-        let own = spaces.flat_map(EntityStore::iter).filter_map(|e| proxy_tags(e)).map(Self::groups).collect();
+        let own = spaces.flat_map(EntityStore::iter).filter_map(|e| proxy_tags(e)).map(groups_of).collect();
         clear_unnamed_proxy_classes(src);
         ProxyClasses { host: host.foreign.clone(), file: src.foreign.clone(), own }
-    }
-
-    fn groups(tags: &[cadcraft_doc::RawTag]) -> Vec<(i32, String)> {
-        tags.iter().map(|t| (t.code, t.value.clone())).collect()
     }
 
     /// Number the class of `e`, if it is a proxy, in `src`, adding the class when `src` lacks it.
@@ -1241,7 +1237,7 @@ impl ProxyClasses {
         if !is_proxy(&u.dxf_type) {
             return;
         }
-        if of_file || self.own.contains(&Self::groups(&u.tags)) {
+        if of_file || self.own.contains(&groups_of(&u.tags)) {
             self.file.clear_unnamed_class(&mut u.tags);
         } else {
             Arc::make_mut(&mut src.foreign).adopt_proxy_class(&self.host, &mut u.tags);

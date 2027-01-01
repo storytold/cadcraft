@@ -126,6 +126,9 @@ pub struct RefEdit {
     /// The nested references picked through to reach the edited block: block references inside
     /// block definitions, outermost first. Empty when the picked reference's own block is edited.
     pub path: Vec<Handle>,
+    /// The copies of the xref's proxies whose class number, a place in its own file, named no class
+    /// here when a command added classes: REFCLOSE clears the number of those that stay.
+    pub file_numbered: HashSet<Handle>,
     /// Set when the edited block comes from an external reference: REFCLOSE Save writes it back
     /// into its source drawing.
     pub xref: Option<XrefSource>,
@@ -176,6 +179,7 @@ impl RefEdit {
             released: Vec::new(),
             unlocked_images: Vec::new(),
             path: Vec::new(),
+            file_numbered: HashSet::new(),
             xref: None,
         }
     }
@@ -251,6 +255,7 @@ impl Drawing {
         for (g, _) in &r.ghosts {
             self.remove_entity(*g);
         }
+        crate::foreign::clear_file_numbers(self, &r.file_numbered);
         let vis = r.insert_was_visible;
         let _ = self.modify_entity(r.insert, |e| e.common.visible = vis);
         self.refedit = None;

@@ -899,45 +899,92 @@ impl Foreign {
 /// Called before classes are added to `d` ([`Foreign::adopt_proxy_class`]): a class added at the
 /// end would otherwise become the class of a proxy whose number happens to be that place.
 /// The proxies of an xref keep their numbers, which are places in the CLASSES of its own file: those
-/// in its blocks, and those REFEDIT has out of them, which REFCLOSE writes back to that file.
+/// in its blocks, and the copies REFEDIT of an xref has of them, in the drawing or in a block made
+/// from them, which REFCLOSE writes back to that file. Those copies are noted in
+/// [`RefEdit::file_numbered`](crate::RefEdit::file_numbered).
 pub fn clear_unnamed_proxy_classes(d: &mut crate::Drawing) {
-    let foreign = &d.foreign;
-    let edit = d.refedit.as_ref().filter(|r| r.xref.is_some());
-    let edited: HashSet<Handle> = edit.iter().flat_map(|r| r.items.iter().map(|i| i.copy).chain(r.ghosts.iter().map(|g| g.0))).collect();
-    let unnamed = |e: &crate::Entity| match &e.kind {
-        crate::EntityKind::Unknown(u) if is_proxy(&u.dxf_type) && !edited.contains(&e.handle) => foreign.unnamed_class(&u.tags),
-        _ => None,
-    };
-    let clear = |tags: &mut [RawTag], at: usize| {
-        if let Some(t) = tags.get_mut(at) {
-            t.value = "0".to_string();
+    let foreign = d.foreign.clone();
+    let of_xref = xref_proxies(d);
+    let mut left = HashSet::new();
+    clear_proxies(d, |e, tags| {
+        let at = foreign.unnamed_class(tags)?;
+        if !of_xref.is_empty() && of_xref.contains(&groups_of(tags)) {
+            left.insert(e);
+            return None;
         }
-    };
-    let clear_entity = |e: &mut crate::Entity, at: usize| {
-        if let crate::EntityKind::Unknown(u) = &mut e.kind {
-            clear(&mut u.tags, at);
-        }
-    };
-    d.model.modify_each(unnamed, clear_entity);
-    for l in d.layouts.iter_mut() {
-        l.entities.modify_each(unnamed, clear_entity);
-    }
-    for b in d.blocks.values_mut().filter(|b| b.xref_path.is_none() && !xref_dependent(&b.name)) {
-        if b.entities.iter().any(|e| unnamed(e).is_some()) {
-            std::sync::Arc::make_mut(b).entities.modify_each(unnamed, clear_entity);
-        }
+        Some(at)
+    });
+    if let Some(r) = &mut d.refedit {
+        r.file_numbered.extend(left);
     }
     let proxies = foreign.objects.iter().enumerate().filter(|(_, o)| is_proxy(&o.kind));
     let objects: Vec<(usize, usize)> = proxies.filter_map(|(i, o)| Some((i, foreign.unnamed_class(&o.tags)?))).collect();
+    drop(foreign);
     if objects.is_empty() {
         return;
     }
     let foreign = std::sync::Arc::make_mut(&mut d.foreign);
     for (i, at) in objects {
         if let Some(o) = foreign.objects.get_mut(i) {
-            clear(&mut o.tags, at);
+            clear_group(&mut o.tags, at);
         }
     }
+}
+
+/// Set the class numbers of the proxies `of_file`, which are places in an xref's own file, to 0:
+/// its REFEDIT is over, and here they name no class or another one.
+pub(crate) fn clear_file_numbers(d: &mut crate::Drawing, of_file: &HashSet<Handle>) {
+    if !of_file.is_empty() {
+        clear_proxies(d, |h, tags| of_file.contains(&h).then(|| class_group(tags.iter().map(|t| (t.code, t.value.as_str())))).flatten());
+    }
+}
+
+/// Set to 0 the group `at` gives for each proxy entity of `d` (its handle and groups), but for the
+/// contents of an xref's blocks.
+fn clear_proxies(d: &mut crate::Drawing, mut at: impl FnMut(Handle, &[RawTag]) -> Option<usize>) {
+    let mut find = |e: &crate::Entity| match &e.kind {
+        crate::EntityKind::Unknown(u) if is_proxy(&u.dxf_type) => at(e.handle, &u.tags),
+        _ => None,
+    };
+    let clear = |e: &mut crate::Entity, at: usize| {
+        if let crate::EntityKind::Unknown(u) = &mut e.kind {
+            clear_group(&mut u.tags, at);
+        }
+    };
+    d.model.modify_each(&mut find, clear);
+    for l in d.layouts.iter_mut() {
+        l.entities.modify_each(&mut find, clear);
+    }
+    for b in d.blocks.values_mut().filter(|b| b.xref_path.is_none() && !xref_dependent(&b.name)) {
+        if b.entities.iter().any(|e| find(e).is_some()) {
+            std::sync::Arc::make_mut(b).entities.modify_each(&mut find, clear);
+        }
+    }
+}
+
+fn clear_group(tags: &mut [RawTag], at: usize) {
+    if let Some(t) = tags.get_mut(at) {
+        t.value = "0".to_string();
+    }
+}
+
+/// The groups of the proxies in the blocks of `d`'s xrefs while one is edited in place (empty
+/// otherwise): a copy of one keeps them.
+fn xref_proxies(d: &crate::Drawing) -> HashSet<Vec<(i32, String)>> {
+    if d.refedit.as_ref().is_none_or(|r| r.xref.is_none()) {
+        return HashSet::new();
+    }
+    let blocks = d.blocks.values().filter(|b| b.xref_path.is_some() || xref_dependent(&b.name));
+    let tags = blocks.flat_map(|b| b.entities.iter()).filter_map(|e| match &e.kind {
+        crate::EntityKind::Unknown(u) if is_proxy(&u.dxf_type) => Some(groups_of(&u.tags)),
+        _ => None,
+    });
+    tags.collect()
+}
+
+/// The groups of `tags`, to look a proxy up by.
+pub fn groups_of(tags: &[RawTag]) -> Vec<(i32, String)> {
+    tags.iter().map(|t| (t.code, t.value.clone())).collect()
 }
 
 /// The handle of the object that owns the one with these `tags`: its first group 330 outside the
