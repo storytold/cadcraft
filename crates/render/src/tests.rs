@@ -4922,6 +4922,7 @@ fn attributes_cut_off_while_an_array_measures_them_are_left_out() {
             loops: &loops,
             fade: None,
             ole_keys: Default::default(),
+            bounds_context: None,
         };
         crate::viewports::contents(&mut b, &d, (cadcraft_doc::Handle(1), &view), area, &crate::Clip::Rect(area), 1.0);
         b.list.left_out
@@ -4962,6 +4963,7 @@ fn a_cancelled_build_stops_the_scan_behind_a_spent_block_budget() {
             loops: &loops,
             fade: None,
             ole_keys: Default::default(),
+            bounds_context: None,
         };
         crate::viewports::contents(&mut b, &d, (cadcraft_doc::Handle(1), &view), area, &crate::Clip::Rect(area), 1.0);
         b.list.left_out
