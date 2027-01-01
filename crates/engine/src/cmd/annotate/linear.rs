@@ -1,18 +1,23 @@
-use super::common::{DimText, add_dim, add_measured, assoc_enabled, circle_of, dim, linear_kind, pick_at};
+use super::common::{DimText, add_dim, add_dim_on, add_measured, assoc_enabled, circle_of, dim, linear_kind, pick_at};
 use super::{
     Accept, DimKind, Dimension, EngineError, EntityKind, Handle, Input, Interactive, Prim, Prompt, Result, Segment, Session, Step, Value, Vec2, bad,
     home_text_inside, json, point_req, points_param, str_param, v3,
 };
 
 pub(super) fn run_linear(s: &mut Session, p: &Value) -> Result<Value> {
-    let (a, b) = match p.get("object").and_then(|v| v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle))) {
+    let object = p.get("object").and_then(|v| v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle)));
+    let (a, b) = match object {
         Some(h) => object_extent(s, h).ok_or_else(|| bad("dimlinear", "`object` must be a line, arc, circle or polyline segment"))?,
         None => (point_req("dimlinear", p, "p1")?, point_req("dimlinear", p, "p2")?),
     };
     let at = point_req("dimlinear", p, "at")?;
     let rot = p.get("rotation").and_then(Value::as_f64).map(f64::to_radians);
     let k = dim(s, linear_kind(a, b, at, rot, false, 0.0), at, a, b, Vec2::ZERO, str_param(p, "text").unwrap_or(""));
-    Ok(json!({ "handle": add_dim(s, k)?.hex() }))
+    let h = match object {
+        Some(o) => add_dim_on(s, k, o)?,
+        None => add_dim(s, k)?,
+    };
+    Ok(json!({ "handle": h.hex() }))
 }
 
 pub(super) fn run_aligned(s: &mut Session, p: &Value) -> Result<Value> {
@@ -27,7 +32,7 @@ pub(super) fn run_ordinate(s: &mut Session, p: &Value) -> Result<Value> {
     let f = point_req("dimordinate", p, "feature")?;
     let l = point_req("dimordinate", p, "leader")?;
     let xtype = p.get("xtype").and_then(Value::as_bool).unwrap_or((l - f).y.abs() > (l - f).x.abs());
-    let k = dim(s, DimKind::Ordinate { x_type: xtype }, Vec2::ZERO, f, l, Vec2::ZERO, "");
+    let k = dim(s, DimKind::Ordinate { x_type: xtype, rotation: 0.0 }, Vec2::ZERO, f, l, Vec2::ZERO, "");
     Ok(json!({ "handle": add_dim(s, k)?.hex() }))
 }
 
@@ -133,6 +138,8 @@ pub(super) struct LinearM {
     rotation: Option<f64>,
     text: DimText,
     selecting: bool,
+    /// The selected object: the only one the dimension may be attached to.
+    picked: Option<Handle>,
     /// Asking for the dimension line angle (Rotated).
     rotating: bool,
     /// A selected circle (centre, radius): measured across its diameter along the dimension line.
@@ -149,6 +156,7 @@ impl LinearM {
             rotation: None,
             text: DimText::default(),
             selecting: false,
+            picked: None,
             rotating: false,
             circle: None,
             multiple: false,
@@ -233,6 +241,7 @@ impl Interactive for LinearM {
                 match seg {
                     Some(sg @ Segment::Line(_)) | Some(sg @ Segment::Arc { .. }) => {
                         self.pts = vec![sg.start(), sg.end()];
+                        self.picked = Some(h);
                         self.selecting = false;
                     }
                     None => {
@@ -242,6 +251,7 @@ impl Interactive for LinearM {
                             let x = Vec2::from_angle(s.input_ucs().rotation());
                             self.pts = vec![c - x * r, c + x * r];
                             self.circle = Some((c, r));
+                            self.picked = Some(h);
                             self.selecting = false;
                         } else {
                             s.echo("Object cannot be dimensioned this way.");
@@ -268,7 +278,10 @@ impl Interactive for LinearM {
             (_, Input::Point(at)) => {
                 let Some((a, b, kind)) = self.placed(s, at) else { return Ok(Step::Continue) };
                 let k = self.text.apply(dim(s, kind, at, a, b, Vec2::ZERO, ""));
-                add_dim(s, k)?;
+                match self.picked {
+                    Some(o) => add_dim_on(s, k, o)?,
+                    None => add_dim(s, k)?,
+                };
                 if let Some(EntityKind::Dimension(d)) = s.last_dim.and_then(|h| s.doc().ok()?.entity(h).map(|e| e.kind.clone())) {
                     // Measured in the space it was drawn in: a negative DIMLFAC applies in paper space.
                     let g = cadcraft_render::dimension_in_space(s.doc()?, &d, s.space().is_paper());
@@ -277,6 +290,7 @@ impl Interactive for LinearM {
                 if self.multiple {
                     self.pts.clear();
                     self.circle = None;
+                    self.picked = None;
                     self.rotation = None;
                     self.text = DimText::default();
                     Ok(Step::Continue)
@@ -318,10 +332,11 @@ pub(super) struct OrdinateM {
 
 impl OrdinateM {
     fn kind(&self, s: &Session, f: Vec2, l: Vec2) -> EntityKind {
-        let x = self.xtype.unwrap_or((l - f).y.abs() > (l - f).x.abs());
-        // The datum follows the current UCS origin, as the typed points are in that UCS.
-        let origin = s.ordinate_datum();
-        self.text.apply(dim(s, DimKind::Ordinate { x_type: x }, origin, f, l, Vec2::ZERO, ""))
+        // The datum and the axes are those of the current UCS, as the typed points are in it.
+        let (origin, rotation) = s.ordinate_frame();
+        let (leader, x_axis) = (l - f, Vec2::from_angle(rotation));
+        let x = self.xtype.unwrap_or(leader.dot(x_axis.perp()).abs() > leader.dot(x_axis).abs());
+        self.text.apply(dim(s, DimKind::Ordinate { x_type: x, rotation }, origin, f, l, Vec2::ZERO, ""))
     }
 }
 

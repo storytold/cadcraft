@@ -320,7 +320,10 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     for step in &a.steps {
         steps.push(match step {
             Step::Script(text) => Ready::Script(text.replace("\\n", "\n")),
-            Step::ScriptFile(p) => Ready::Script(std::fs::read_to_string(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?),
+            Step::ScriptFile(p) => {
+                let bytes = std::fs::read(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?;
+                Ready::Script(cadcraft_engine::cmd::file::decode_script(&bytes).into_owned())
+            }
             Step::Cmd(c) => Ready::Cmd(c.clone()),
         });
     }

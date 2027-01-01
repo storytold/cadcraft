@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::{DimVal, Drawing, HVal, K, Ucs, Vec3, Version, W, dxf_ext};
 
 /// Header variables we write, with their group codes (DXF Reference, HEADER section).
@@ -87,7 +89,9 @@ pub(super) fn model_ucs(d: &Drawing) -> Ucs {
 /// otherwise stay its defaults (0.18 text, 4 decimals) whatever the current style says (#1051).
 /// `$DIMSCALE` is a header variable of its own. Variables set with SETVAR that differ from the
 /// style are its overrides and are written instead, so they are kept with the drawing (#3100).
-fn dim_header_vars(w: &mut W, d: &Drawing) {
+/// An arrowhead is named as its block is in the file (`arrows`, by exact name, else by upper-case
+/// name), so that the name leads to the block: "Architectural tick" is `_ArchTick` there.
+fn dim_header_vars(w: &mut W, d: &Drawing, arrows: &HashMap<String, String>) {
     let name = d.header.str("DIMSTYLE", "Standard");
     let Some(style) = d.dim_style(&name) else { return };
     let mut v = serde_json::to_value(style).unwrap_or_default();
@@ -108,7 +112,12 @@ fn dim_header_vars(w: &mut W, d: &Drawing) {
                     continue;
                 }
                 w.s(9, format!("${var}"));
-                w.s(if *kind == K::TextStyle { 7 } else { 1 }, n);
+                if *kind == K::TextStyle {
+                    w.s(7, n);
+                } else {
+                    let written = arrows.get(n.trim()).or_else(|| arrows.get(&n.trim().to_ascii_uppercase()));
+                    w.s(1, written.map_or(n, String::as_str));
+                }
             }
             K::Linetype => {}
             _ => match dxf_ext::encode(*kind, value, &none, &none, &none) {
@@ -152,7 +161,7 @@ fn clip_frame_var(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
 
 /// Write modelled HEADER variables with their declared DXF group types, then dimension style variables.
 /// `bridge`: the text is for the DWG bridge, not a DXF file.
-pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
+pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool, arrows: &HashMap<String, String>) {
     for (name, code) in HEADER_VARS {
         let Some(v) = d.header.get(name) else { continue };
         match (*code, v) {
@@ -201,7 +210,7 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool
         }
     }
     clip_frame_var(w, d, version, bridge);
-    dim_header_vars(w, d);
+    dim_header_vars(w, d, arrows);
 }
 
 /// `$DWGCODEPAGE`: before 2007 the code page read from the file when CADCraft knows it, in which

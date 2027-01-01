@@ -108,6 +108,7 @@ fn scaled(d: &Drawing, mut kind: EntityKind, paper: bool, m: &Mat3, ucs_angle: f
             if let DimKind::Linear { rotation } = &mut dm.kind {
                 *rotation = m.apply_vec(Vec2::from_angle(*rotation)).angle();
             }
+            dm.kind.transform_ordinate_axis(m);
             dm.block = None;
             crate::assoc::remeasure(dm, d, paper);
         }
