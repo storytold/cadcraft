@@ -380,6 +380,9 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     let mut copied = Vec::new();
     let mut d = s.doc()?.clone();
     let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    if !src.foreign.classes.is_empty() {
+        cadcraft_doc::foreign::clear_unnamed_proxy_classes(&mut d);
+    }
     let (layers, styles) = merge_tables(&mut d, src);
     let renames = Renames::new(crate::cmd::merge::block_renames(&d, src, None));
     crate::cmd::merge::rename_style_arrows(&mut d, &own_dim_styles, &renames);
@@ -391,7 +394,7 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         nb.entities = Default::default();
         let mut objects = BTreeMap::new();
         for e in b.entities.iter() {
-            let c = adopt(&mut d, e, &renames);
+            let c = adopt(&mut d, src, e, &renames);
             objects.insert(e.handle, c.handle);
             nb.entities.push(c);
         }
@@ -411,7 +414,7 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
             continue;
         }
         let old = e.handle;
-        let mut e = adopt(&mut d, e, &renames);
+        let mut e = adopt(&mut d, src, e, &renames);
         roomtag::check_transfer(&d, "import", [&e])?;
         placed.insert(old, e.handle);
         if moved {
@@ -500,7 +503,7 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) -> (usize, usize) {
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
+fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     super::blocks::roomtag::cut(&mut e);
@@ -508,6 +511,11 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
         dm.assoc.clear();
     }
     crate::cmd::merge::rename_object_blocks(&mut e, renames);
+    if let EntityKind::Unknown(u) = &mut e.kind
+        && cadcraft_doc::foreign::is_proxy(&u.dxf_type)
+    {
+        cadcraft_doc::foreign::adopt_proxy(d, &src.foreign, &mut u.tags);
+    }
     e
 }
 

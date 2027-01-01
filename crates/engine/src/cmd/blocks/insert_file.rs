@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::{adopt_proxy, clear_unnamed_proxy_classes, is_proxy};
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle, name_key};
 use serde_json::{Value, json};
 
@@ -178,6 +179,9 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         return Err(bad("insert", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
+    if !src.foreign.classes.is_empty() {
+        clear_unnamed_proxy_classes(&mut d);
+    }
     let own_layers = d.layers.len();
     let own_objects: HashSet<Handle> = d.foreign.objects.iter().map(|o| o.handle).collect();
     merge_tables(&mut d, src);
@@ -475,6 +479,11 @@ pub(in crate::cmd) fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames:
         foreign.entities.entry(e.handle).or_default().xdict = fresh.first().copied();
     }
     rename_object_blocks(&mut e, renames);
+    if let EntityKind::Unknown(u) = &mut e.kind
+        && is_proxy(&u.dxf_type)
+    {
+        adopt_proxy(d, &src.foreign, &mut u.tags);
+    }
     e
 }
 

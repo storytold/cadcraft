@@ -832,7 +832,7 @@ impl Foreign {
     /// `fresh` (the same order; two more follow for a field list), `owner` taking the place of the
     /// root's owner. References ([`is_handle_group`]) to objects outside the tree become null.
     /// Fields keep a field list: when the tree holds a field, this one gets a copy of the source's
-    /// if it has none.
+    /// if it has none. Proxy objects keep their class ([`Foreign::adopt_proxy_class`]).
     pub fn adopt_tree(&mut self, src: &Foreign, tree: &[Handle], fresh: &[Handle], owner: Handle) {
         self.adopt_linked_tree(src, &src.object_index(), tree, fresh, owner, &BTreeMap::new());
     }
@@ -881,6 +881,9 @@ impl Foreign {
                     t.value = to.map_or_else(|| "0".to_string(), Handle::hex);
                 }
             }
+            if is_proxy(&c.kind) {
+                self.adopt_proxy_class(src, &mut c.tags);
+            }
             kinds.push(c.kind.clone());
             if old_visual_style(o) {
                 self.style_sources.insert(new, src.style_source(*h));
@@ -897,7 +900,7 @@ impl Foreign {
         for k in kinds {
             let named = |c: &Vec<RawTag>| c.iter().any(|t| t.code == 1 && t.value.eq_ignore_ascii_case(&k));
             if !self.classes.iter().any(named) {
-                self.classes.extend(src.classes.iter().filter(|c| named(c)).cloned());
+                src.classes.iter().filter(|c| named(c)).for_each(|c| self.push_class(c));
             }
         }
         cleared
@@ -924,6 +927,219 @@ impl Foreign {
         self.objects.push(c);
         Some(list.kind.clone())
     }
+
+    /// Point the class number (group 91) in the `tags` of a proxy copied from `src` at the same
+    /// class here, adding the class when this drawing lacks it: the number is a place in the
+    /// source's CLASSES, which names another class or none here (#4295). A number that names no
+    /// class in `src` becomes 0, which names none here either.
+    pub fn adopt_proxy_class(&mut self, src: &Foreign, tags: &mut [RawTag]) {
+        let Some(at) = class_group(tags.iter().map(|t| (t.code, t.value.as_str()))) else { return };
+        let old = class_index(class_number(tags.iter().map(|t| (t.code, t.value.as_str()))));
+        let new = old.and_then(|i| self.adopt_class(src, i)).and_then(|i| i64::try_from(i).ok()).map_or(0, |i| i.saturating_add(500));
+        if let Some(t) = tags.get_mut(at) {
+            t.value = new.to_string();
+        }
+    }
+
+    /// The place here of the class at `index` in `src`'s CLASSES, added at the end if missing.
+    fn adopt_class(&mut self, src: &Foreign, index: usize) -> Option<usize> {
+        let name = src.class_order.get(index)?;
+        let named = |c: &&Vec<RawTag>| class_text(c, 1).eq_ignore_ascii_case(name);
+        let class = if src.complete_class_table { src.classes.get(index) } else { src.classes.iter().find(named) }?;
+        if !self.complete_class_table && self.class_order.is_empty() {
+            // No proxy here yet, so no number depends on the order of the few classes kept: they
+            // become the table that the numbers count in.
+            self.class_order = self.classes.iter().map(|c| class_value(c, 1)).collect();
+            self.complete_class_table = true;
+        }
+        if !self.complete_class_table {
+            // Numbers go by name: `classes` holds only some of the classes `class_order` names.
+            if let Some(i) = self.class_order.iter().position(|n| n == name) {
+                return Some(i);
+            }
+            if !self.classes.iter().any(|c| class_text(c, 1).eq_ignore_ascii_case(name)) {
+                self.push_class(class);
+            }
+            self.class_order.push(name.clone());
+            return self.class_order.len().checked_sub(1);
+        }
+        // Two applications can use one DXF name: the C++ class name (group 2) tells them apart.
+        // Compared in place, as every copied proxy looks its class up here.
+        let (name, cpp) = (class_text(class, 1), class_text(class, 2));
+        let same = |c: &Vec<RawTag>| class_text(c, 1).eq_ignore_ascii_case(name) && class_text(c, 2).eq_ignore_ascii_case(cpp);
+        if let Some(i) = self.classes.iter().position(same) {
+            return Some(i);
+        }
+        self.push_class(class);
+        self.classes.len().checked_sub(1)
+    }
+
+    /// Add a class at the end of the kept ones, and of the order they are numbered in when that is
+    /// the same list.
+    fn push_class(&mut self, class: &[RawTag]) {
+        if self.complete_class_table {
+            self.class_order.push(class_value(class, 1));
+        }
+        self.classes.push(class.to_vec());
+    }
+
+    /// Give the `tags` of a proxy of `src` the class number `ours`, the groups of a proxy here, have
+    /// when the two name the same class. The number alone can't tell: it is a place in each drawing's
+    /// own CLASSES. Returns whether they do, or both name none.
+    #[must_use]
+    pub fn match_class_number(&self, src: &Foreign, tags: &mut [RawTag], ours: &[RawTag]) -> bool {
+        let same = match (src.class_names(tags), self.class_names(ours)) {
+            (Some((name, cpp)), Some((our_name, our_cpp))) => {
+                name.eq_ignore_ascii_case(our_name) && cpp.zip(our_cpp).is_none_or(|(a, b)| a.eq_ignore_ascii_case(b))
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        let place = |tags: &[RawTag]| class_group(tags.iter().map(|t| (t.code, t.value.as_str())));
+        if same
+            && let Some(number) = place(ours).and_then(|i| ours.get(i))
+            && let Some(t) = place(tags).and_then(|i| tags.get_mut(i))
+        {
+            t.value.clone_from(&number.value);
+        }
+        same
+    }
+
+    /// The DXF name of the class a proxy with these `tags` names, and its C++ name when the table is
+    /// complete.
+    fn class_names(&self, tags: &[RawTag]) -> Option<(&str, Option<&str>)> {
+        let i = class_index(class_number(tags.iter().map(|t| (t.code, t.value.as_str()))))?;
+        let class = if self.complete_class_table { self.classes.get(i) } else { None };
+        Some((self.class_order.get(i)?, class.map(|c| class_text(c, 2))))
+    }
+
+    /// Set the class number in a proxy's `tags` to 0 when it names no class here, as
+    /// [`clear_unnamed_proxy_classes`] does.
+    pub fn clear_unnamed_class(&self, tags: &mut [RawTag]) {
+        if let Some(at) = self.unnamed_class(tags)
+            && let Some(t) = tags.get_mut(at)
+        {
+            t.value = "0".to_string();
+        }
+    }
+
+    /// Where the class number of a proxy with these `tags` is, when it names no class here.
+    fn unnamed_class(&self, tags: &[RawTag]) -> Option<usize> {
+        let at = class_group(tags.iter().map(|t| (t.code, t.value.as_str())))?;
+        (tags.get(at)?.value.trim() != "0" && self.proxy_class(tags).is_none()).then_some(at)
+    }
+}
+
+/// Set the class number of each proxy of `d` that names no class to 0, which never names one.
+/// Called before classes are added to `d` ([`Foreign::adopt_proxy_class`]): a class added at the
+/// end would otherwise become the class of a proxy whose number happens to be that place.
+/// The proxies of an xref keep their numbers, which are places in the CLASSES of its own file: those
+/// in its blocks, and the copies REFEDIT of an xref has of them, in the drawing or in a block made
+/// from them, which REFCLOSE writes back to that file. Those copies are noted in
+/// [`RefEdit::file_numbered`](crate::RefEdit::file_numbered).
+pub fn clear_unnamed_proxy_classes(d: &mut crate::Drawing) {
+    let foreign = d.foreign.clone();
+    let of_xref = xref_proxies(d);
+    let (mut left, mut groups) = (HashSet::new(), HashSet::new());
+    clear_proxies(d, |e, tags| {
+        let at = foreign.unnamed_class(tags)?;
+        if !of_xref.is_empty() {
+            let own = groups_of(tags);
+            if of_xref.contains(&own) {
+                left.insert(e);
+                groups.insert(own);
+                return None;
+            }
+        }
+        Some(at)
+    });
+    if let Some(r) = &mut d.refedit {
+        r.file_numbered.extend(left);
+        r.file_groups.extend(groups);
+    }
+    let proxies = foreign.objects.iter().enumerate().filter(|(_, o)| is_proxy(&o.kind));
+    let objects: Vec<(usize, usize)> = proxies.filter_map(|(i, o)| Some((i, foreign.unnamed_class(&o.tags)?))).collect();
+    drop(foreign);
+    if objects.is_empty() {
+        return;
+    }
+    let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+    for (i, at) in objects {
+        if let Some(o) = foreign.objects.get_mut(i) {
+            clear_group(&mut o.tags, at);
+        }
+    }
+}
+
+/// Set the class numbers of the proxies `of_file`, and of their later copies, which have the groups
+/// `copied`, to 0: they are places in an xref's own file, its REFEDIT is over, and here they name no
+/// class or another one.
+pub(crate) fn clear_file_numbers(d: &mut crate::Drawing, of_file: &HashSet<Handle>, copied: &HashSet<Vec<(i32, String)>>) {
+    if of_file.is_empty() && copied.is_empty() {
+        return;
+    }
+    clear_proxies(d, |h, tags| {
+        let of_file = of_file.contains(&h) || (!copied.is_empty() && copied.contains(&groups_of(tags)));
+        of_file.then(|| class_group(tags.iter().map(|t| (t.code, t.value.as_str())))).flatten()
+    });
+}
+
+/// [`Foreign::adopt_proxy_class`] for a proxy entity that `d` gets from another drawing. When it
+/// comes to have the groups of a proxy of the xref edited in place, later copies of the two can't
+/// be told apart, so REFCLOSE leaves them their number.
+pub fn adopt_proxy(d: &mut crate::Drawing, src: &Foreign, tags: &mut [RawTag]) {
+    std::sync::Arc::make_mut(&mut d.foreign).adopt_proxy_class(src, tags);
+    if let Some(r) = d.refedit.as_mut().filter(|r| !r.file_groups.is_empty()) {
+        r.file_groups.remove(&groups_of(tags));
+    }
+}
+
+/// Set to 0 the group `at` gives for each proxy entity of `d` (its handle and groups), but for the
+/// contents of an xref's blocks.
+fn clear_proxies(d: &mut crate::Drawing, mut at: impl FnMut(Handle, &[RawTag]) -> Option<usize>) {
+    let mut find = |e: &crate::Entity| match &e.kind {
+        crate::EntityKind::Unknown(u) if is_proxy(&u.dxf_type) => at(e.handle, &u.tags),
+        _ => None,
+    };
+    let clear = |e: &mut crate::Entity, at: usize| {
+        if let crate::EntityKind::Unknown(u) = &mut e.kind {
+            clear_group(&mut u.tags, at);
+        }
+    };
+    d.model.modify_each(&mut find, clear);
+    for l in d.layouts.iter_mut() {
+        l.entities.modify_each(&mut find, clear);
+    }
+    for b in d.blocks.values_mut().filter(|b| b.xref_path.is_none() && !xref_dependent(&b.name)) {
+        if b.entities.iter().any(|e| find(e).is_some()) {
+            std::sync::Arc::make_mut(b).entities.modify_each(&mut find, clear);
+        }
+    }
+}
+
+fn clear_group(tags: &mut [RawTag], at: usize) {
+    if let Some(t) = tags.get_mut(at) {
+        t.value = "0".to_string();
+    }
+}
+
+/// The groups of the proxies in the blocks of `d`'s xrefs while one is edited in place (empty
+/// otherwise): a copy of one keeps them.
+fn xref_proxies(d: &crate::Drawing) -> HashSet<Vec<(i32, String)>> {
+    if d.refedit.as_ref().is_none_or(|r| r.xref.is_none()) {
+        return HashSet::new();
+    }
+    let blocks = d.blocks.values().filter(|b| b.xref_path.is_some() || xref_dependent(&b.name));
+    let tags = blocks.flat_map(|b| b.entities.iter()).filter_map(|e| match &e.kind {
+        crate::EntityKind::Unknown(u) if is_proxy(&u.dxf_type) => Some(groups_of(&u.tags)),
+        _ => None,
+    });
+    tags.collect()
+}
+
+/// The groups of `tags`, to look a proxy up by.
+pub fn groups_of(tags: &[RawTag]) -> Vec<(i32, String)> {
+    tags.iter().map(|t| (t.code, t.value.clone())).collect()
 }
 
 /// The handle of the object that owns the one with these `tags`: its first group 330 outside the
@@ -938,6 +1154,17 @@ pub fn owner_of(tags: &[RawTag]) -> Option<Handle> {
         }
     }
     None
+}
+
+/// A CLASS record's group `code` (1 the DXF name, 2 the C++ class name), trimmed. Empty when the
+/// record has none. Names compare without letter case.
+fn class_text(class: &[RawTag], code: i32) -> &str {
+    class.iter().find(|t| t.code == code).map(|t| t.value.trim()).unwrap_or_default()
+}
+
+/// [`class_text`] in upper case, like [`Foreign::class_order`].
+fn class_value(class: &[RawTag], code: i32) -> String {
+    class_text(class, code).to_ascii_uppercase()
 }
 
 /// Where a proxy's class number is: its first group 91 outside the `102 {NAME` … `102 }` groups
@@ -1215,6 +1442,72 @@ mod tests {
         ours.adopt_tree(&src, &src.tree(Handle(0x50)), &fresh, Handle(0x21));
         assert_eq!(lists(&ours), 1, "a field brings the list");
         assert!(ours.dictionary.iter().any(|(k, _)| k == "ACAD_FIELDLIST"));
+    }
+
+    /// Classes as (DXF name, C++ class name), numbered from 500, with one proxy object for each
+    /// number in `proxies`, owned by the dictionary 0x40.
+    fn with_proxies(classes: &[(&str, &str)], proxies: &[&str]) -> Foreign {
+        let mut f = Foreign {
+            classes: classes.iter().map(|(name, cpp)| vec![tag(1, name), tag(2, cpp)]).collect(),
+            class_order: classes.iter().map(|(name, _)| (*name).to_string()).collect(),
+            complete_class_table: true,
+            ..Foreign::default()
+        };
+        let handles: Vec<String> = (0x41..).take(proxies.len()).map(|h: u64| format!("{h:X}")).collect();
+        let mut root = vec![(5, "40"), (330, "10")];
+        root.extend(handles.iter().map(|h| (360, h.as_str())));
+        f.objects.push(kept(0x40, "DICTIONARY", &root));
+        for ((h, hex), number) in (0x41..).zip(&handles).zip(proxies) {
+            // An application's group before the proxy's own holds a 91 that is not the class number.
+            let common = [(5, hex.as_str()), (102, "{MYAPP"), (91, "501"), (102, "}"), (330, "40")];
+            let own = [(100, "AcDbProxyObject"), (90, "499"), (91, *number)];
+            f.objects.push(kept(h, "ACAD_PROXY_OBJECT", &[&common[..], &own[..]].concat()));
+        }
+        f
+    }
+
+    /// The C++ class each proxy of `f` names, in order, checked to be the same by name and by place.
+    fn proxy_cpp(f: &Foreign) -> Vec<Option<String>> {
+        assert_eq!(f.class_order, f.classes.iter().map(|c| class_value(c, 1)).collect::<Vec<_>>(), "one order");
+        let proxies = f.objects.iter().filter(|o| is_proxy(&o.kind));
+        let place = |o: &ForeignObject| class_index(class_number(o.tags.iter().map(|t| (t.code, t.value.as_str()))));
+        proxies.map(|o| f.classes.get(place(o)?)?.iter().find(|t| t.code == 2).map(|t| t.value.clone())).collect()
+    }
+
+    fn adopt_all(ours: &mut Foreign, src: &Foreign) {
+        let tree = src.tree(Handle(0x40));
+        let fresh: Vec<Handle> = (0x90..).take(tree.len() + 2).map(Handle).collect();
+        ours.adopt_tree(src, &tree, &fresh, Handle(0x20));
+    }
+
+    /// The same number names different classes in two drawings: a copied proxy names its own class
+    /// here, added only if missing, and this drawing's proxies keep theirs (#4295).
+    #[test]
+    fn a_copied_proxy_keeps_its_class_where_its_number_names_another() {
+        let src = with_proxies(&[("GAMMA", "AcGamma"), ("BETA", "AcBeta"), ("SHARED", "AcTheirs")], &["500", "501", "502", "500", "503", "x"]);
+        let mut ours = with_proxies(&[("ALPHA", "AcAlpha"), ("SHARED", "AcOurs"), ("BETA", "AcBeta")], &["500", "501"]);
+        adopt_all(&mut ours, &src);
+        let named = |cpp: &str| Some(cpp.to_string());
+        let theirs = [named("AcGamma"), named("AcBeta"), named("AcTheirs"), named("AcGamma"), None, None];
+        assert_eq!(proxy_cpp(&ours), [&[named("AcAlpha"), named("AcOurs")][..], &theirs[..]].concat());
+        assert_eq!(ours.classes.len(), 5, "GAMMA and the other SHARED once each, BETA not again");
+        let app = ours.objects.iter().filter(|o| is_proxy(&o.kind)).all(|o| o.tags.iter().find(|t| t.code == 91).is_some_and(|t| t.value == "501"));
+        assert!(app, "an application's own 91 stays");
+    }
+
+    /// A drawing with no proxies has no class order: a copied proxy starts one from the classes it
+    /// kept. A class copied later for an object's type keeps the order and the classes in step.
+    #[test]
+    fn a_copied_proxy_keeps_its_class_in_a_drawing_without_proxies() {
+        let mut src = with_proxies(&[("GAMMA", "AcGamma"), ("BETA", "AcBeta"), ("WIDGET", "AcWidget")], &["501"]);
+        let mut ours = Foreign { classes: vec![vec![tag(1, "FIELD"), tag(2, "AcDbField")]], ..Foreign::default() };
+        adopt_all(&mut ours, &src);
+        assert_eq!(proxy_cpp(&ours), [Some("AcBeta".to_string())]);
+        src.objects.insert(1, kept(0x41, "WIDGET", &[(5, "41"), (330, "40")]));
+        src.objects.truncate(2);
+        adopt_all(&mut ours, &src);
+        assert_eq!(ours.class_order, ["FIELD", "BETA", "WIDGET"]);
+        assert_eq!(proxy_cpp(&ours), [Some("AcBeta".to_string())]);
     }
 
     #[test]
