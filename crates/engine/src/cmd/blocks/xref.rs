@@ -55,11 +55,13 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 /// When the drawing with its xrefs is too large for a view, the view stays as OPEN left it and
 /// the command line says so, once: not again when OPEN already said it of the drawing alone.
 pub(crate) fn after_open(s: &mut Session, i: usize) {
-    let px = s.viewport_px;
-    let Some(st) = s.docs.get_mut(i) else { return };
-    if !st.doc.blocks.values().any(|b| b.xref_path.is_some()) {
+    if !s.docs.get(i).is_some_and(|st| st.doc.blocks.values().any(|b| b.xref_path.is_some())) {
         return;
     }
+    // One of them, or of theirs, may be the file being written now.
+    s.finish_save();
+    let px = s.viewport_px;
+    let Some(st) = s.docs.get_mut(i) else { return };
     let path = st.path.clone();
     // open_drawing has already said so when the shown view was the refused Model fit.
     let host_too_large = st.view_refused();
