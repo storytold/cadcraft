@@ -1017,6 +1017,41 @@ fn one_call_names_the_same_missing_layers_on_many_objects() {
 }
 
 #[test]
+fn an_erased_object_that_spells_an_xrefs_layer_in_another_case_keeps_the_reference() {
+    crate::refedit_xref::hooks();
+    for restore in ["oops", "entdel"] {
+        let dir = folder(&format!("case-{restore}"));
+        let mut source = Session::new();
+        source.execute("layer.new", &json!({ "name": "Étage" })).unwrap();
+        line(&mut source);
+        std::fs::write(dir.0.join("site.dxf"), cadcraft_io::write(source.doc().unwrap(), "site.dxf").unwrap()).unwrap();
+        let host = dir.0.join("host.dxf");
+        std::fs::write(&host, cadcraft_io::write(&Drawing::new_metric(), &host).unwrap()).unwrap();
+
+        let mut s = Session::new();
+        s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+        s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+        let h = line(&mut s);
+        name_layer(&mut s, &h, "site|Étage");
+        let mine = s.doc().unwrap().model.iter().find(|e| e.handle.hex() == h).unwrap().handle;
+        // Written as a file might have it: the layer's name with another letter case.
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(mine, |e| e.common.xdata.iter_mut().filter(|t| t.code == 1003).for_each(|t| t.value = "site|étage".into()))
+            .unwrap();
+        if restore == "oops" {
+            s.execute("erase", &json!({ "handles": [h] })).unwrap();
+            s.execute("oops", &json!({})).unwrap();
+        } else {
+            s.execute("lisp", &json!({ "code": "(setq e (entlast)) (entdel e) (entdel e)" })).unwrap();
+        }
+        let d = s.doc().unwrap();
+        assert!(d.entity(mine).is_some(), "{restore}: back");
+        assert_eq!(values(d, 1003), ["site|Étage"], "{restore}");
+    }
+}
+
+#[test]
 fn an_erased_object_that_names_a_detached_xrefs_layer_comes_back_on_layer_0() {
     crate::refedit_xref::hooks();
     for restore in ["oops", "entdel"] {

@@ -287,10 +287,12 @@ pub(crate) fn ensure_drawing_xdata_layers(d: &mut cadcraft_doc::Drawing) {
 /// Give the XDATA layer references of an object that is coming back (OOPS, `entdel`) which name a
 /// layer of a detached xref that the drawing no longer has the layer 0, as detaching gives it to
 /// the objects still in the drawing. No such layer can be made again: `|` is not allowed in a
-/// layer's name. A drawing that has the layer again (UNDO of the detach) keeps the reference.
+/// layer's name. A drawing that has the layer again (UNDO of the detach) keeps the reference, also
+/// when it spells the layer with letters of another case (the later respelling gives it the layer's
+/// name).
 pub(crate) fn free_detached_xdata_layers(d: &cadcraft_doc::Drawing, xdata: &mut [cadcraft_doc::RawTag]) {
     for name in cadcraft_doc::xdata_layer_names_mut(xdata) {
-        if name.contains('|') && d.layer(name).is_none() {
+        if name.contains('|') && d.layers.colliding(name).is_none() {
             *name = "0".to_string();
         }
     }
