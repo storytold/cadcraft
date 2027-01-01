@@ -104,23 +104,31 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
                 );
                 out.extend(list.prims.iter().map(|p| list.points(p).to_vec()));
             }
-            // A wide polyline is drawn as a filled band: it is also hit on the edges of the band's
-            // triangles (its sides, ends, joints and diagonals), as the reference app picks it.
-            if let EntityKind::LwPolyline(p) = kind
-                && (p.const_width > 0.0 || p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0))
-            {
-                let list = cadcraft_render::build_entities(
-                    d,
-                    std::iter::once(e),
-                    &cadcraft_render::Options { tolerance: tol, text: false, ..Default::default() },
-                );
-                for prim in list.prims.iter().filter(|p| p.kind == cadcraft_render::Kind::Tris) {
-                    out.extend(list.points(prim).as_chunks::<3>().0.iter().map(|&[a, b, c]| vec![a, b, c, a]));
-                }
-            }
             out
         }
     }
+}
+
+/// The edges of the triangles a wide polyline's band is drawn with (its sides, ends, joints and
+/// diagonals), which picking and selection hit besides its centre line (#1176); empty for any
+/// other object. Not part of [`hit_polylines`]: the commands that trace or cut along a polyline
+/// follow its centre line. The dashes of a linetype are not laid out: every pick would pay for
+/// them.
+fn band_edges(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
+    let EntityKind::LwPolyline(p) = &e.kind else { return Vec::new() };
+    if p.const_width <= 0.0 && !p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0) {
+        return Vec::new();
+    }
+    let list = cadcraft_render::build_entities(
+        d,
+        std::iter::once(e),
+        &cadcraft_render::Options { tolerance: tol, text: false, linetypes: false, ..Default::default() },
+    );
+    list.prims
+        .iter()
+        .filter(|p| p.kind == cadcraft_render::Kind::Tris)
+        .flat_map(|p| list.points(p).as_chunks::<3>().0.iter().map(|&[a, b, c]| vec![a, b, c, a]))
+        .collect()
 }
 
 /// Whether the hit geometry of `e` is kept ([`drawn_geometry`]): a dimension, a multileader or
@@ -1553,9 +1561,10 @@ fn closed(c: [Vec2; 4]) -> Vec<Vec2> {
     vec![c[0], c[1], c[2], c[3], c[0]]
 }
 
-/// What window, crossing and fence selection test: the object's hit geometry and, for a
-/// dimension, multileader or block reference, the boxes around its text (so a fence across a
-/// block's text selects it although the block also draws lines elsewhere).
+/// What window, crossing and fence selection test: the object's hit geometry, the edges of a wide
+/// polyline's band ([`band_edges`]) and, for a dimension, multileader or block reference, the boxes
+/// around its text (so a fence across a block's text selects it although the block also draws lines
+/// elsewhere).
 /// Of a block reference (`near`) only what can lie where the test looks.
 fn selection_polylines<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64, near: Option<&InsertNear<'_>>) -> Vec<Vec<Vec2>> {
     near.map_or_else(|| selection_polylines_of(d, e, view, tol, false), InsertNear::polylines)
@@ -1577,6 +1586,7 @@ fn selection_polylines_of<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBou
     } else {
         hit_polylines_in(d, e, view, tol)
     };
+    polys.extend(band_edges(d, e, tol));
     if let Some(hit) = text_outlines(d, e, view, tol) {
         polys.extend(hit.text.near(None));
     }
@@ -2196,6 +2206,13 @@ pub(crate) fn candidates<'a>(
     }
 }
 
+/// Whether a pick at `p` takes `e`: its hit geometry ([`entity_distance`]) or an edge of a wide
+/// polyline's band ([`band_edges`]) is within `aperture`.
+fn pick_hits<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, aperture: f64) -> bool {
+    let tol = pick_tolerance(aperture);
+    entity_distance_in(d, e, view, p, tol, aperture) <= aperture || band_edges(d, e, tol).iter().any(|pl| dist_to_polyline(pl, p) <= aperture)
+}
+
 /// The topmost entity within `aperture` of `p`: the one drawn last (on top in the draw order), not
 /// the nearest, as AutoCAD 2024 picks (two objects under the pickbox: the one drawn later is
 /// picked, and DRAWORDER changes which).
@@ -2261,7 +2278,7 @@ pub(crate) fn pick_scanning(
         let view = &mut *view.borrow_mut();
         shown.selectable(space, e)
             && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
-            && entity_distance_in(d, e, view, p, pick_tolerance(aperture), aperture) <= aperture
+            && pick_hits(d, e, view, p, aperture)
     };
     // Candidates come topmost first: the first within the aperture is the one.
     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
@@ -2315,7 +2332,7 @@ pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, apert
         .filter(|(e, known)| {
             shown.selectable(space, e)
                 && (is_infinite(e) || touch_box_in(d, e, *known, &mut view).expand(aperture).intersects(&probe))
-                && entity_distance_in(d, e, &mut view, p, pick_tolerance(aperture), aperture) <= aperture
+                && pick_hits(d, e, &mut view, p, aperture)
         })
         .map(|(e, _)| e.handle)
         .collect()
