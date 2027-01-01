@@ -269,7 +269,14 @@ fn align_reports_ole_heights_that_cannot_be_scaled_or_shifted() {
 
 #[test]
 fn relative_offset_cannot_supply_an_unknown_snap_height() {
-    for (modifier, osnapz, elevation) in [("", false, 0.0), ("", false, 12.0), ("", true, 12.0), (" M2P", false, 12.0), (" TK", false, 12.0)] {
+    for (modifier, osnapz, elevation, tracking_step) in [
+        ("", false, 0.0, None),
+        ("", false, 12.0, None),
+        ("", true, 12.0, None),
+        (" M2P", false, 12.0, None),
+        (" TK", false, 12.0, None),
+        (" TK", false, 12.0, Some("<0 0")),
+    ] {
         let (mut s, h) = sloping();
         s.execute("mline", &json!({ "points": [[50, 50], [90, 50]] })).unwrap();
         s.doc_mut().unwrap().header.set_f64("ELEVATION", elevation);
@@ -282,7 +289,12 @@ fn relative_offset_cannot_supply_an_unknown_snap_height() {
         s.input_snapped(hit).unwrap();
         match modifier {
             " M2P" => s.script(&format!("'ID 10,20,5\n{},{},{elevation}\n", p.x, p.y)).unwrap(),
-            " TK" => s.cmdline("").unwrap(),
+            " TK" => {
+                if let Some(step) = tracking_step {
+                    s.cmdline(step).unwrap();
+                }
+                s.cmdline("").unwrap();
+            }
             _ => {}
         }
         s.script("@20,0,1\n\n").unwrap();
@@ -388,12 +400,39 @@ fn align_judges_a_tilted_polyline_by_the_height_map() {
 /// A distance typed at "Next point" of TK is measured from the tracking point and keeps its height.
 #[test]
 fn a_distance_at_tk_keeps_the_height_of_the_tracking_point() {
-    let (mut s, h) = sloping();
-    s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
-    s.script("ALIGN 0,0,2 tk 20,0,8 10\n\n\n").unwrap();
-    let [a, b] = ends(&s);
-    assert!((a.z - 8.0).abs() < 1e-9 && (b.z - 17.0).abs() < 1e-9, "{a:?} {b:?}");
-    assert!((a.xy() - Vec2::new(20.0, 0.0)).len() > 1.0, "moved in plan too: {a:?}");
+    for (first, step, z) in [
+        ("20,0,8", "10", 8.0),
+        ("20,0,8", "<45 10", 8.0),
+        ("20,0,8", "NON 10", 8.0),
+        ("20,0,8", "END -8", 11.0),
+        ("20,0,8", "<0 <0 10", 8.0),
+        ("20,0,0", "<45 10", 0.0),
+        ("20,0", "<45 10", 2.0),
+        ("20,0,8", "<45 30,0", 2.0),
+    ] {
+        let (mut s, h) = sloping();
+        s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+        s.cmdline(&format!("ALIGN 0,0,2 tk {first}")).unwrap();
+        s.cursor = Vec2::new(40.0, 0.0);
+        s.script(&format!("{step}\n\n\n")).unwrap();
+        let [a, b] = ends(&s);
+        assert!((a.z - z).abs() < 1e-9 && (b.z - z - 9.0).abs() < 1e-9, "{first} {step}: {a:?} {b:?}");
+        assert!((a.xy() - Vec2::new(20.0, 0.0)).len() > 1.0, "{first} {step}: moved in plan too: {a:?}");
+    }
+}
+
+#[test]
+fn a_tk_distance_keeps_its_height_while_lisp_waits_for_a_point() {
+    for step in ["10", "<0 10"] {
+        let mut s = Session::new();
+        s.cmdline(r#"(progn (command "LINE" "0,0,2" "TK" "20,0,8") (getpoint "Where: "))"#).unwrap();
+        assert!(s.prompt_text().starts_with("Where"), "{}", s.prompt_text());
+        s.cursor = Vec2::new(40.0, 0.0);
+        s.cmdline(step).unwrap();
+        assert!(s.prompt_text().starts_with("Where"), "{step}: {}", s.prompt_text());
+        let p = s.last_point3();
+        assert!((p - Vec3::new(30.0, 0.0, 8.0)).len() < 1e-9, "{step}: {p:?}");
+    }
 }
 
 /// A list of two numbers names no height for ALIGN, but a command that reads the number gets the

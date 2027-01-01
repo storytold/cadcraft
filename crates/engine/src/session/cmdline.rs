@@ -236,7 +236,7 @@ impl Session {
             if let Some(dist) = units::parse_distance(tt).filter(|_| !prompt.accept.number)
                 && let Some((from, dir)) = self.tracking.last.as_ref().filter(|t| t.point.near(self.cursor, 1e-9)).and_then(|t| t.along())
             {
-                return self.input(Input::Point(from + dir * dist));
+                return self.input_distance_point(from + dir * dist);
             }
             // Direct distance entry along the rubber band.
             if let (Some(base), Some(dist)) = (prompt.base, units::parse_distance(tt))
@@ -248,10 +248,19 @@ impl Session {
                 }
                 let dir = (c - base).normalized();
                 let dir = if dir == Vec2::ZERO { Vec2::X } else { dir };
-                return self.input(Input::Point(base + dir * dist));
+                return self.input_distance_point(base + dir * dist);
             }
         }
         self.input(Input::Text(tt.to_string()))
+    }
+
+    /// An ordinary distance input can answer a LISP prompt while TK waits underneath it.
+    fn input_distance_point(&mut self, p: Vec2) -> Result<()> {
+        let input = Input::Point(p);
+        if self.lisp_prompt().is_some() {
+            return self.input(input);
+        }
+        self.with_tracking_distance_height(|s| s.input(input))
     }
 
     /// Answer the running command's prompt with the value of a LISP expression typed at it.

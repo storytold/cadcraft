@@ -304,7 +304,7 @@ impl Session {
         }
         // A distance at "Next point" of TK: straight across or up from the last tracking point,
         // the way the cursor lies from it, at its height.
-        if let Some(frame @ Frame::Track { last: Some(l), z }) = self.point_mods.last().copied()
+        if let Some(Frame::Track { last: Some(l), .. }) = self.point_mods.last().copied()
             && self.parse_typed_point(t, self.last_point).is_none()
             && let Some(d) = crate::units::parse_distance(t)
         {
@@ -314,11 +314,7 @@ impl Session {
             // tracking then keeps (world X would be cut short in a turned UCS).
             let dir = if dir == Vec2::ZERO || !dir.is_finite() { Vec2::from_angle(ucs) } else { dir };
             let to = self.input_target();
-            // The point keeps the height of the tracking point it is measured from, as `@dx,dy` does.
-            let height = self.peek_modifier_height(frame, z);
-            let before = self.point_z.replace(height);
-            let (r, taken) = self.give_modifier_point(l + dir * d);
-            self.point_z = before;
+            let (r, taken) = self.with_tracking_distance_height(|s| s.give_modifier_point(l + dir * d));
             // As for a typed point, which goes through `Session::input`, a routine paused for it carries on, also
             // when the distance is a value of CAL's.
             self.lisp_after_command_input(to, taken);
@@ -337,7 +333,7 @@ impl Session {
                     (self.end_left_behind(), Some(0))
                 } else {
                     self.point_mods.pop();
-                    self.give_modifier_point(base + dir * d)
+                    self.with_tracking_distance_height(|s| s.give_modifier_point(base + dir * d))
                 };
                 // This is no `Session::input`, which lets a routine paused for the point carry on.
                 self.lisp_after_command_input(to, taken);
@@ -449,11 +445,17 @@ impl Session {
         PointHeight { entered, snap_fallback }
     }
 
-    /// What [`Self::take_modifier_height`] gives for `frame` while it is still the last pending
-    /// frame, leaving the saved fallbacks as they are.
-    fn peek_modifier_height(&self, frame: Frame, entered: EnteredZ) -> PointHeight {
-        let slot = self.modifier_height_count().saturating_sub(1);
-        PointHeight { entered, snap_fallback: self.point_mod_fallbacks.get(slot) == Some(&Some(frame)) }
+    /// A distance at TK's "Next point" keeps the saved tracking height. Angle and snap overrides
+    /// share that prompt's base. A snap can still supply its own height when it takes the point.
+    pub(crate) fn with_tracking_distance_height<R>(&mut self, give: impl FnOnce(&mut Self) -> R) -> R {
+        let frame = self.point_mods.iter().rev().copied().find(|f| !matches!(f, Frame::Angle { .. } | Frame::Snap { .. }));
+        let Some(frame @ Frame::Track { last: Some(_), z }) = frame else { return give(self) };
+        let slot = self.modifier_height_count() - 1;
+        let height = PointHeight { entered: z, snap_fallback: self.point_mod_fallbacks.get(slot) == Some(&Some(frame)) };
+        let before = self.point_z.replace(height);
+        let result = give(self);
+        self.point_z = before;
+        result
     }
 
     /// Hands `p` down the pending frames, until one keeps it or the command's point is done.
