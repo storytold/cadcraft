@@ -446,16 +446,11 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
                 });
             });
         }
-        // The wheel goes through the Start tab and the drawings, also those without a tab in view.
-        let at = if app.ui.start_tab { 0 } else { current.map_or(0, |i| i + 1) };
-        match crate::tab_wheel::turned_to(ui, r, at, titles.len() + 1) {
-            Some(0) => app.ui.start_tab = true,
-            Some(i) => switch_to = Some(i - 1),
-            None => {}
-        }
-        if let Some(i) = switch_to {
+        if wheel_turns_drawings(app, ui, r) || switch_to.is_some() {
             // Picking a drawing, even the current one, brings its tab into view.
             ui.ctx().data_mut(|d| d.insert_temp(run_id, (plan.shown.start, uid, false)));
+        }
+        if let Some(i) = switch_to {
             let _ = app.run("document.switch", json!({ "index": i }));
             app.ui.start_tab = false;
         }
@@ -463,6 +458,17 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
             app.request_close(Some(i));
         }
     });
+}
+
+/// The wheel over the file tab bar: each notch does what Ctrl+Tab (down) or Ctrl+Shift+Tab (up) does,
+/// so it goes round the drawings and never to the Start tab (#5602). True when it turned.
+fn wheel_turns_drawings(app: &mut CadApp, ui: &egui::Ui, bar: Rect) -> bool {
+    let range = if crate::menus::can_cycle_drawings(app) { isize::MIN..=isize::MAX } else { 0..=0 };
+    let by = crate::tab_wheel::turned_by(ui, bar, range);
+    for _ in 0..by.unsigned_abs() {
+        crate::menus::activate(app, if by > 0 { "document.next" } else { "document.prev" });
+    }
+    by != 0
 }
 
 /// Width of the Start tab.
