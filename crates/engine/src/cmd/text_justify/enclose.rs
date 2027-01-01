@@ -131,8 +131,8 @@ impl TextBox {
         let turned = |rotation: f64| if e.common.matches_layout_orientation() { 0.0 } else { rotation };
         match kind {
             EntityKind::Text(t) => TextBox::of_text(d, &Text { rotation: turned(t.rotation), ..t.clone() }),
-            // An attribute definition shows its tag.
-            EntityKind::AttDef(a) => TextBox::of_text(d, &Text { rotation: turned(a.text.rotation), value: a.tag.clone(), ..a.text.clone() }),
+            // An attribute definition shows its tag, and is drawn turned all the same.
+            EntityKind::AttDef(a) => TextBox::of_text(d, &Text { value: a.tag.clone(), ..a.text.clone() }),
             EntityKind::MText(m) => TextBox::of_mtext(d, &MText { rotation: turned(m.rotation), ..m.clone() }),
             _ => None,
         }
@@ -314,6 +314,13 @@ impl EncloseM {
         Ok(Step::Done)
     }
 
+    /// Whether the frames can be drawn with the gap `offset`, whatever is answered after it.
+    fn fits(&self, offset: f64) -> bool {
+        [FrameShape::Circle, FrameShape::Slot, FrameShape::Rectangle]
+            .into_iter()
+            .all(|shape| frames(&self.boxes, &FrameOptions { offset, shape, constant: true, same: SameSize::Both }).iter().all(drawable))
+    }
+
     /// The answer `i` to the question asked now.
     fn answer(&mut self, s: &mut Session, i: &Input) -> Result<Step> {
         // The options go by their first letters, which differ at each prompt.
@@ -323,14 +330,21 @@ impl EncloseM {
         };
         let enter = *i == Input::Enter;
         self.ask = match (self.ask, letter) {
-            (Ask::Offset, _) if enter => Ask::Shape,
             (Ask::Offset, _) => {
-                let Input::Text(t) = i else { return Ok(Step::Continue) };
-                let Some(f) = number(t).and_then(offset_factor) else {
+                let offset = match i {
+                    Input::Enter => Some(self.opts.offset),
+                    Input::Text(t) => number(t).and_then(offset_factor),
+                    _ => return Ok(Step::Continue),
+                };
+                let Some(offset) = offset else {
                     s.refuse("Requires a number, 0 or more.");
                     return Ok(Step::Continue);
                 };
-                self.opts.offset = f;
+                if !self.fits(offset) {
+                    s.refuse("The frames would be too large.");
+                    return Ok(Step::Continue);
+                }
+                self.opts.offset = offset;
                 Ask::Shape
             }
             (Ask::Shape, l) if enter || l.is_some() => {

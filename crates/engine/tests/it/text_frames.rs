@@ -211,6 +211,24 @@ fn what_has_no_text_to_frame_is_counted_and_alone_refused() {
     assert_eq!(s.doc().unwrap().entity_count(), before);
 }
 
+/// "Match text orientation to layout" turns texts upright, but not attribute definitions.
+#[test]
+fn what_matches_the_layout_is_framed_as_it_is_drawn() {
+    let mut s = session();
+    let word = text(&mut s, [0.0, 0.0], 2.0, 90.0, "LONG-TAG");
+    let tag = made(&mut s, "attdef", json!({"at": [40, 0], "height": 2, "rotation": 90, "tag": "LONG-TAG"}));
+    for h in [word, tag] {
+        change(&mut s, h, |e| {
+            let flag = cadcraft_doc::RawTag { code: 1070, value: "1".into() };
+            cadcraft_doc::set_xdata_app(&mut e.common.xdata, "AcadAnnoPO", Some(&[flag]));
+        });
+        assert!(entity(&s, h).common.matches_layout_orientation());
+    }
+    let f = framed(&mut s, &[word, tag], json!({"shape": "rectangle"}));
+    assert!(size(&s, f[0], 0.0).x > size(&s, f[0], 0.0).y);
+    assert!(gap(&s, tag, f[1]) > 0.0, "the tag stays inside its frame");
+}
+
 #[test]
 fn a_text_on_a_locked_layer_is_framed_on_the_current_layer() {
     let mut s = session();
@@ -240,6 +258,8 @@ fn typed_it_asks_shows_the_frames_and_remembers_the_answers() {
     assert_eq!(s.preview(Vec2::ZERO).len(), 2, "the frames show before they are drawn");
     s.cmdline("-1").unwrap();
     assert!(s.take_refusal().is_some(), "no gap below none");
+    s.cmdline("1e308").unwrap();
+    assert!(s.take_refusal().is_some(), "a gap too large to draw is asked for again");
     assert_eq!(s.doc().unwrap().entity_count(), count);
     s.script("0.5\n").unwrap();
     let prompt = s.current_prompt().unwrap().display();
