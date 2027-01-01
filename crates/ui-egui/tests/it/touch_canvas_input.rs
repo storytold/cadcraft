@@ -293,6 +293,12 @@ fn a_double_tap_held_still_holds_the_button_and_opens_no_menu() {
     t.wait(1.5);
     assert!(t.h.state().touch.pressing());
     assert!(!t.menu_open());
+    // The crosshair and its selection window stay, and follow the finger.
+    for i in 1..=4 {
+        t.frame(vec![touch(1, TouchPhase::Move, at + vec2(15.0, 10.0) * i as f32)]);
+        let cursor = t.h.state().canvas.cursor.expect("the crosshair is on the drawing");
+        assert!(cursor.near(t.canvas_point(t.crosshair()), 1e-6));
+    }
 }
 
 #[test]
@@ -597,17 +603,6 @@ fn a_tap_whose_frame_changes_the_drawing_does_nothing_in_the_next_one() {
 }
 
 #[test]
-fn a_mouse_click_whose_frame_changes_the_drawing_still_counts() {
-    let mut t = two_drawings();
-    let to = t.screen_of(Vec2::new(55.0, 50.0));
-    t.frame(vec![Event::PointerMoved(to)]);
-    t.frame([next_drawing(), vec![press(to, true), press(to, false)]].concat());
-    assert_eq!(t.h.state().session.active, 1);
-    t.wait(0.2);
-    assert_eq!(t.h.state().session.selection().len(), 1);
-}
-
-#[test]
 fn two_fingers_that_move_rest_and_lift_lose_none_of_their_motion() {
     // With a frame when they are no tap any more, or none between the motion and the lift: of both
     // at once, or of one while they may still be a tap and then of the other.
@@ -674,31 +669,6 @@ fn two_fingers_take_no_motion_over_from_the_two_before_them() {
         t.frame(vec![touch(3, TouchPhase::Move, a - by), touch(4, TouchPhase::Move, b - by)]);
         assert!((t.screen_of(world) - (at - by)).length() < 0.5, "in one frame: {replaced_in_one_frame}");
     }
-}
-
-#[test]
-fn a_long_press_whose_release_changes_the_drawing_opens_no_menu_in_the_next_one() {
-    // How many frames the right button stays down, from a first go without the key.
-    let hold = |switch_after: Option<usize>| {
-        let mut t = two_drawings();
-        let at = t.screen_of(Vec2::new(30.0, 70.0));
-        t.web_tap(at);
-        t.frame(vec![touch(1, TouchPhase::Start, at)]);
-        while !t.h.ctx.input(|i| i.pointer.secondary_down()) {
-            t.frame(Vec::new());
-        }
-        let mut frames = 0;
-        while t.h.ctx.input(|i| i.pointer.secondary_down()) {
-            t.frame(if switch_after == Some(frames) { next_drawing() } else { Vec::new() });
-            frames += 1;
-        }
-        let active = t.h.state().session.active;
-        t.h.run_steps(2);
-        (frames, active, t.menu_open())
-    };
-    let (frames, active, menu) = hold(None);
-    assert_eq!((active, menu), (0, true), "the shortcut menu");
-    assert_eq!(hold(Some(frames - 1)), (frames, 1, false));
 }
 
 #[test]
@@ -777,10 +747,14 @@ fn a_finger_on_the_ucs_icon_opens_its_menu_with_no_hover_before_it() {
     for twist in [0.0, 0.5, std::f64::consts::FRAC_PI_4] {
         let mut t = Touches::new(true);
         t.set_twist(twist);
+        // A mouse rests on the drawing.
+        t.frame(vec![Event::PointerMoved(t.screen_of(Vec2::new(70.0, 30.0)))]);
         t.h.run_steps(2);
         let app = t.h.state();
         let (rect, xf) = (app.canvas.rect.unwrap(), app.canvas.xf.unwrap());
         let place = cadcraft_ui_egui::viewcube::IconPlace::of(app, rect, twist, |p| xf.to_screen(p));
+        t.web_tap(place.origin + place.x * 30.0);
+        assert!(t.menu_open(), "twist {twist}: the first touch of all");
         t.web_tap(t.screen_of(Vec2::new(60.0, 60.0)));
         let crosshair = t.crosshair();
         for arm in [place.x, place.y] {
@@ -911,64 +885,4 @@ fn a_button_held_long_at_the_crosshair_opens_no_menu_and_still_pans() {
         t.frame(vec![touch(1, TouchPhase::Move, at + vec2(15.0 * i as f32, 0.0))]);
     }
     assert!((t.view().center.x - center.x).abs() > 1.0, "the drawing follows the finger");
-}
-
-#[test]
-fn a_double_tap_soon_after_a_tap_is_one_double_click() {
-    let mut t = Touches::new(true);
-    let at = t.screen_of(Vec2::new(30.0, 70.0));
-    t.web_tap(at);
-    let mut clicks = Vec::new();
-    let mut frame = |t: &mut Touches, events: Vec<Event>| {
-        t.frame(events);
-        t.h.ctx.input(|i| {
-            if i.pointer.any_released() {
-                clicks.push(i.pointer.button_double_clicked(PointerButton::Primary));
-            }
-        });
-    };
-    let tap = |t: &mut Touches, frame: &mut dyn FnMut(&mut Touches, Vec<Event>)| {
-        frame(t, vec![touch(1, TouchPhase::Start, at)]);
-        frame(t, vec![touch(1, TouchPhase::End, at)]);
-    };
-    tap(&mut t, &mut frame);
-    let until = t.now + DOUBLE_TIME + STEP;
-    while t.now < until {
-        frame(&mut t, Vec::new());
-    }
-    tap(&mut t, &mut frame);
-    tap(&mut t, &mut frame);
-    for _ in 0..40 {
-        frame(&mut t, Vec::new());
-    }
-    assert_eq!(clicks, [false, false, true]);
-}
-
-#[test]
-fn a_cancelled_touch_on_a_control_lets_its_button_go_and_clicks_nothing() {
-    for native in [false, true] {
-        let mut t = Touches::new(true);
-        if native {
-            t.h.state_mut().touch = TouchMouse::native();
-        }
-        let at = t.screen_of(Vec2::new(30.0, 70.0));
-        t.h.state_mut().session.execute("circle", &json!({"center": [10, 10], "radius": 5})).unwrap();
-        t.h.run_steps(2);
-        let cube = Layout::new(t.h.state().canvas.rect.unwrap()).center;
-        let events = |phase, at| match (native, phase) {
-            (false, TouchPhase::Start) => vec![press(at, true), touch(1, phase, at)],
-            (false, TouchPhase::Cancel) => vec![touch(1, phase, at)],
-            (true, TouchPhase::Start) => vec![touch(1, phase, at), Event::PointerMoved(at), press(at, true)],
-            _ => vec![touch(1, phase, at), Event::PointerGone],
-        };
-        t.web_tap(at);
-        let view = t.view();
-        t.frame(events(TouchPhase::Start, cube));
-        t.frame(Vec::new());
-        assert!(t.h.ctx.input(|i| i.pointer.primary_down()), "native: {native}");
-        t.frame(events(TouchPhase::Cancel, cube));
-        t.wait(0.2);
-        assert!(!t.h.ctx.input(|i| i.pointer.any_down()), "native: {native}");
-        assert_eq!(t.view(), view, "native: {native}: the ViewCube was not clicked");
-    }
 }

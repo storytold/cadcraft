@@ -307,9 +307,8 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
     };
     let [x, y] = place.arms().map(|[a, b]| Rect::from_two_pos(a, b).expand(HIT));
     // A touch presses with no hover before it, and egui gives a press to the widgets of the frame
-    // before. A mouse alone has hovered. Not focusable: the arms are the Tab stops.
-    let touch = app.touch.used() || ui.input(|i| i.pointer.hover_pos()).is_none();
-    let zones = place.press_zones().into_iter().filter(|_| touch).enumerate();
+    // before. Not focusable: the arms are the Tab stops.
+    let zones = place.press_zones().into_iter().enumerate();
     let touched = zones.map(|(i, zone)| ui.interact(zone, rx_id.with(("press_zone", i)), Sense::CLICK | Sense::DRAG)).reduce(|a, b| a | b);
     let rx = ui.interact(x, rx_id, sense);
     let ry = ui.interact(y, ry_id, sense);

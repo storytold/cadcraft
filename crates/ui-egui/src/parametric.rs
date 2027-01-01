@@ -561,7 +561,7 @@ pub fn draw_overlay(app: &mut CadApp, ui: &mut egui::Ui, painter: &egui::Painter
     let act =
         draw_dimensional_constraints(DimensionalContext { doc: d, settings: set, glyphs, xf, painter, ui, tokens: t, units: (lu, lp), interactive });
     draw_geometric_constraints(app, ui, painter, xf, t);
-    // Not for a double click begun on the drawing shown before.
+    // Not for a press that went down on another drawing.
     let act = act.filter(|_| !app.canvas.ownership.foreign());
     let _ = act_take(app, act, ui);
 }

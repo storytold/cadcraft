@@ -3,10 +3,10 @@
 //! The canvas is one widget for every drawing, and a command can put another drawing, layout or
 //! viewport on it ([`OnScreen`]) between a press and its release, or between the input hook and the
 //! canvas of one frame. The rule, for a mouse and for the virtual mouse of [`crate::touch`] alike: a
-//! button that went down on what was shown before does nothing here, wherever it comes up. A Shift+drag
-//! Zoom Window begun there goes, and so does what waits there for a second click: a selection window,
-//! layout mode's grip or window, a list of a dynamic block's values. A button that goes down here is
-//! this drawing's, also in the frame of the change.
+//! button that went down on what was shown before does nothing here, wherever it comes up, and a
+//! selection window or Shift+drag Zoom Window it opened there goes. A button that goes down here is
+//! this drawing's, also in the frame of the change. This is about the canvas and the widgets on it, not
+//! about controls on layers above (the Block Editor's bar, menus, palettes).
 //!
 //! [`settle`] applies it once a frame, after the frame's commands have run and before the canvas reads
 //! its input. Widgets of the drawing area take their [`egui::Response`] through [`of_this_drawing`], as
@@ -75,13 +75,10 @@ pub(crate) fn settle(app: &mut CadApp, shown: Option<OnScreen>, ctx: &egui::Cont
         }
     });
     if changed {
-        let held = app.canvas.press.take().is_some_and(|p| p.opened_window);
-        if held || app.session.pending_window.as_ref().is_some_and(|w| !w.during_command) {
+        if app.canvas.press.take().is_some_and(|p| p.opened_window) {
             app.session.pending_window = None;
         }
         app.canvas.zoom_window = None;
-        app.canvas.layout.cancel();
-        app.canvas.dyn_menu = None;
     }
 }
 

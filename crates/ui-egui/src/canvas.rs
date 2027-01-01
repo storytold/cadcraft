@@ -239,6 +239,10 @@ pub struct CanvasState {
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
     press: Option<press::Press>,
+    /// A touch holds a button at the crosshair that went down on the drawing area's widget. Egui lets go
+    /// of a button held still for long on a touch screen: it is no drag then, whatever it does next,
+    /// and hovers nothing.
+    touch_hold: bool,
     /// Which drawing the buttons that are down went down on.
     pub(crate) ownership: ownership::Ownership,
     /// A Shift+left-drag Zoom Window in progress: its two world corners (start, current). The
@@ -437,7 +441,8 @@ struct Navigation<'a> {
 fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) -> Option<(bool, bool)> {
     let p = nav.pointer;
     app.canvas.zoom_drag_stopped = false;
-    let inside = p.hover_pos.is_some_and(|at| nav.rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()) && nav.response.hovered());
+    let hovered = nav.response.hovered() || app.canvas.touch_hold;
+    let inside = p.hover_pos.is_some_and(|at| nav.rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()) && hovered);
     let on_menu = p.hover_pos.is_some_and(|at| over_canvas_menu(app, at));
     if p.mods.shift != app.session.shift_down || p.mods.ctrl != app.session.ctrl_down {
         ui.ctx().request_repaint();
@@ -452,9 +457,7 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     // `handle_presses`), except the second click of a Shift+double-click; with no command running
     // it keeps its usual idle meaning (deselect, or a grip click).
     let shift_zoom = inside && p.mods.shift && !p.mods.ctrl && !p.mods.alt;
-    // A button held still for long is no drag to egui on a touch screen, whatever it does next.
-    let held_by_touch = app.touch.pressing() && !app.canvas.ownership.foreign() && ui.input(|i| i.pointer.primary_down());
-    let drag = (held_by_touch || nav.response.dragged_by(egui::PointerButton::Primary)).then(|| ui.input(|i| i.pointer.delta()));
+    let drag = (app.canvas.touch_hold || nav.response.dragged_by(egui::PointerButton::Primary)).then(|| ui.input(|i| i.pointer.delta()));
     if !shift_zoom
         && let Some(by) = drag
         && app.session.realtime_zoom_active()
@@ -1465,6 +1468,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let resp = of_this_drawing(app, ui.interact(full, crate::framework::drawing_id(), Sense::click_and_drag()));
     focus_on_press(&resp);
     app.canvas.widget = Some(resp.id);
+    app.canvas.touch_hold = app.touch.pressing() && !foreign && (app.canvas.touch_hold || resp.is_pointer_button_down_on());
     settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);

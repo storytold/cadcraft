@@ -174,11 +174,6 @@ fn gesture(name: &str, at: Pos2) -> Script {
             tap(&mut s);
             rest(&mut s, DOUBLE_TIME + 3.0 * STEP);
         }
-        "double tap" => {
-            tap(&mut s);
-            tap(&mut s);
-            rest(&mut s, 6.0 * STEP);
-        }
         "double tap held" => {
             tap(&mut s);
             s.push(finger(1, Start, at));
@@ -259,7 +254,7 @@ fn nothing_carries_over(change: Change, name: &str) {
 
 #[test]
 fn no_gesture_carries_over_to_another_drawing() {
-    for name in ["tap", "double tap", "double tap held", "long press", "two-finger tap", "two-finger drag"] {
+    for name in ["tap", "double tap held", "long press", "two-finger tap", "two-finger drag"] {
         nothing_carries_over(Change::Drawing, name);
     }
 }
@@ -312,16 +307,4 @@ fn a_mouse_button_acts_only_where_it_went_down() {
             }
         }
     }
-}
-
-/// Layout mode's window waits for its second corner; that is no corner in another drawing.
-#[test]
-fn a_layout_mode_window_ends_with_its_drawing() {
-    let mut c = Canvas::new(Change::Drawing);
-    c.h.state_mut().run("ui.toggle.layoutmode", json!({"on": true})).unwrap();
-    c.wait(0.1);
-    c.tap();
-    assert!(c.h.state().canvas.layout.busy(), "its first corner");
-    c.frame(Vec::new(), Some(When::BeforeInput));
-    assert!(!c.h.state().canvas.layout.busy());
 }
