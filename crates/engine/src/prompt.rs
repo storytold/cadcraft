@@ -50,6 +50,7 @@ const NO_OR: &[&str] = &[
     "Enter layout option",
     "Enter leader format option",
     "Enter line spacing type",
+    "Enter mask type",
     "Enter object ordering option",
     "Enter option",
     "Enter polyline linetype generation option",

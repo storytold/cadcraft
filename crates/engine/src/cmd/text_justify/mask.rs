@@ -380,7 +380,7 @@ impl Interactive for MaskM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.ask {
             Ask::Select => self.sel.prompt().kw(&["Type", "Offset"]),
-            Ask::Type => Prompt::new("Choose the type of mask", KW).kw(&["Wipeout", "Solid"]).default(self.type_name()),
+            Ask::Type => Prompt::new("Enter mask type", KW).kw(&["Wipeout", "Solid"]).default(self.type_name()),
             Ask::Color => Prompt::new("Enter color name or number (1-255) or Red,Green,Blue", Accept::TEXT).default(self.opts.color.name()),
             Ask::Offset => Prompt::new("Enter offset as a factor of the text height", Accept::NUMBER).default(self.opts.offset.to_string()),
         }

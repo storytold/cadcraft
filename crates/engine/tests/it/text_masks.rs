@@ -219,7 +219,10 @@ fn what_can_not_be_masked_is_refused_or_counted() {
 fn typed_it_takes_the_settings_at_the_selection_and_keeps_them() {
     let mut s = session();
     let (a, b) = (text(&mut s, 0.0, "A"), text(&mut s, 20.0, "B"));
-    s.script("TEXTMASK\nT\nS\n").unwrap();
+    s.script("TEXTMASK\nT\n").unwrap();
+    let prompt = s.current_prompt().unwrap().display();
+    assert!(!prompt.contains(" or ["), "only its options answer it: {prompt}");
+    s.script("S\n").unwrap();
     s.cmdline("bylayer").unwrap();
     assert!(s.take_refusal().is_some(), "a mask has a colour of its own");
     s.script("10,20,30\nO\n").unwrap();
