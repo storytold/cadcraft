@@ -76,6 +76,63 @@ fn a_landxml_file_is_known_by_its_content_too() {
     }
 }
 
+/// What may come before the root element doesn't hide it: a document type declaration, a comment
+/// of any length, UTF-16.
+#[test]
+fn a_landxml_file_is_known_by_its_content_whatever_comes_first() {
+    let long = SITE.replace("Made for this test.", &"Made for this test. ".repeat(1000));
+    let doctype = SITE.replace("<!-- Made for this test. -->", "<!DOCTYPE LandXML [<!ELEMENT LandXML ANY>]>");
+    let utf16: Vec<u8> = "\u{feff}".chars().chain(SITE.chars()).flat_map(|c| (c as u16).to_le_bytes()).collect();
+    for (what, bytes) in [("a long comment", long.as_bytes()), ("a document type", doctype.as_bytes()), ("UTF-16", &utf16)] {
+        let d = cadcraft_io::read(bytes, "surface.export").unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(meshes(&d).len(), 1, "{what}");
+    }
+}
+
+#[test]
+fn a_dxf_named_xml_is_still_read_as_dxf() {
+    let dxf = cadcraft_io::write(&Drawing::new_metric(), "a.dxf").unwrap();
+    assert!(cadcraft_io::read(&dxf, "a.xml").is_ok());
+    let e = cadcraft_io::read(b"neither of them", "a.xml").unwrap_err().to_string();
+    assert!(e.contains("not LandXML"), "{e}");
+}
+
+#[test]
+fn a_file_cut_short_is_an_error() {
+    let after_surface = SITE.find("</Surface>").unwrap() + "</Surface>".len();
+    let inside_surface = SITE.find("<F>10 13 12").unwrap();
+    for end in [after_surface, inside_surface] {
+        assert!(cadcraft_io::read(&SITE.as_bytes()[..end], "x.xml").is_err(), "cut at {end}");
+    }
+}
+
+#[test]
+fn the_data_a_surface_was_made_from_is_named_when_left_out() {
+    let source = "<SourceData><Breaklines><Breakline><PntList3D>0 0 0 1 1 1</PntList3D></Breakline></Breaklines><Boundaries/></SourceData>";
+    let t = SITE.replacen("<Definition surfType=\"TIN\">", &format!("{source}<Definition surfType=\"TIN\">"), 1);
+    let d = cadcraft_io::read(t.as_bytes(), "x.xml").unwrap();
+    assert_eq!(meshes(&d)[0].1.faces3d().len(), 2, "the faces are still read");
+    assert!(d.read_notes.iter().any(|n| n.contains("Breaklines") && n.contains("Boundaries")), "{:?}", d.read_notes);
+}
+
+/// Faces find their points whichever comes first, and ids are compared as text: `010` is not `10`.
+#[test]
+fn faces_name_points_by_id_in_any_order() {
+    let (points, faces) = (SITE.find("<Pnts>").unwrap(), SITE.find("<Faces>").unwrap());
+    let end = SITE.find("</Definition>").unwrap();
+    let swapped = [&SITE[..points], &SITE[faces..end], &SITE[points..faces], &SITE[end..]].concat();
+    let corners = |t: &str| {
+        let d = cadcraft_io::read(t.as_bytes(), "x.xml").unwrap();
+        meshes(&d)[0].1.faces3d().iter().map(|f| f.corners.map(|c| (c.x, c.y, c.z))).collect::<Vec<_>>()
+    };
+    assert_eq!(corners(SITE), corners(&swapped));
+
+    let padded = SITE.replace("<F>10 11 13</F>", "<F>010 11 13</F>");
+    assert_eq!(corners(&padded).len(), 1, "no point is called `010`");
+    let words = SITE.replace("\"10\"", "\"010\"").replace("<F>10 11 13</F>", "<F>010 11 13</F>");
+    assert_eq!(corners(&words).len(), 1, "`010` is a point and `10` no longer is");
+}
+
 #[test]
 fn hostile_or_empty_landxml_is_an_error_not_a_panic() {
     let bad = [
@@ -95,6 +152,12 @@ fn hostile_or_empty_landxml_is_an_error_not_a_panic() {
     let d = cadcraft_io::read(partial.as_bytes(), "x.xml").unwrap();
     assert_eq!(meshes(&d)[0].1.faces3d().len(), 1);
     assert!(d.read_notes.iter().any(|n| n.contains("invalid")), "{:?}", d.read_notes);
+
+    // So is a face that repeats a point: it has no area.
+    let repeated = SITE.replace("<F>10 13 12</F>", "<F>10 13 13</F><F>10 11 13 10</F>");
+    let d = cadcraft_io::read(repeated.as_bytes(), "x.xml").unwrap();
+    assert_eq!(meshes(&d)[0].1.faces3d().len(), 1);
+    assert!(d.read_notes.iter().any(|n| n.contains("2 faces") && n.contains("repeating a point")), "{:?}", d.read_notes);
 
     // A point whose elevation can't be read is invalid, not a point at elevation 0.
     let unreadable = SITE.replace("3020.0</P>", "3020m</P>");
