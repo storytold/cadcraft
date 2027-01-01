@@ -350,25 +350,33 @@ fn score(c: &Circle, objs: &[(TanObj, Vec2)]) -> f64 {
     objs.iter().map(|(o, p)| o.touch(c).dist(*p)).sum()
 }
 
-/// Circle of radius `r` tangent to two objects, nearest the pick points.
-pub fn ttr(o1: TanObj, p1: Vec2, o2: TanObj, p2: Vec2, r: f64) -> Option<Circle> {
+/// Every circle of radius `r` tangent to two objects. One may be listed twice.
+pub fn circles_of_radius(o1: TanObj, o2: TanObj, r: f64) -> Vec<Circle> {
+    let mut out = Vec::new();
     if !(r.is_finite() && r > EPS) {
-        return None;
+        return out;
     }
-    let objs = [(o1, p1), (o2, p2)];
-    let mut best: Option<(f64, Circle)> = None;
     for a in o1.offsets(r) {
         for b in o2.offsets(r) {
             for c in intersect_tan(&a, &b) {
-                let ci = Circle::new(c, r);
                 if !c.is_finite() || o1.residual(c, r).abs() > 1e-6 * r.max(1.0) || o2.residual(c, r).abs() > 1e-6 * r.max(1.0) {
                     continue;
                 }
-                let sc = score(&ci, &objs);
-                if best.is_none_or(|(b, _)| sc < b) {
-                    best = Some((sc, ci));
-                }
+                out.push(Circle::new(c, r));
             }
+        }
+    }
+    out
+}
+
+/// Circle of radius `r` tangent to two objects, nearest the pick points.
+pub fn ttr(o1: TanObj, p1: Vec2, o2: TanObj, p2: Vec2, r: f64) -> Option<Circle> {
+    let objs = [(o1, p1), (o2, p2)];
+    let mut best: Option<(f64, Circle)> = None;
+    for c in circles_of_radius(o1, o2, r) {
+        let sc = score(&c, &objs);
+        if best.is_none_or(|(b, _)| sc < b) {
+            best = Some((sc, c));
         }
     }
     best.map(|(_, c)| c)

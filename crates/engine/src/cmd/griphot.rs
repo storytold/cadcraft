@@ -627,7 +627,7 @@ impl Session {
             mods_in: None,
         });
         self.pending_window = None;
-        self.point_mods.clear();
+        self.clear_point_modifiers();
         self.echo(label);
         Ok(())
     }
