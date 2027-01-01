@@ -4,6 +4,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
+use cadcraft_engine::geom::Vec2;
 use serde_json::json;
 
 fn polylines(s: &Session) -> Vec<(usize, bool, f64)> {
@@ -904,4 +905,118 @@ fn join_keeps_a_spline_that_was_picked_before_the_line() {
     assert_eq!(polys[0].handle, spline, "the spline's handle is the one that remains");
     assert_eq!(polys[0].common.layer, "A");
     assert!(d.entity(line).is_none(), "the line was joined away");
+}
+
+/// PEDIT Multiple Join with `fuzz` and the join type `kind` over everything `script` draws: the
+/// polyline's vertices with their bulges, from `start` on, and whether it is closed.
+fn joined_as(script: &str, kind: &str, fuzz: &str, start: Vec2) -> (Vec<(Vec2, f64)>, bool) {
+    let mut s = Session::new();
+    s.script(script).unwrap();
+    for t in ["PE", "M", "ALL", "", "Y", "J", "J", kind, fuzz, ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none(), "{kind} on {script}: {}", s.prompt_text());
+    let all: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+    let [EntityKind::LwPolyline(p)] = all.as_slice() else { panic!("{kind}: not one polyline: {all:?}") };
+    let mut v: Vec<(Vec2, f64)> = p.vertices.iter().map(|v| (v.p, v.bulge)).collect();
+    if !p.closed && !v[0].0.near(start, 1e-9) {
+        // Run it the other way: each bulge belongs to the segment after its vertex.
+        let bulges: Vec<f64> = v.iter().rev().skip(1).map(|x| -x.1).chain([0.0]).collect();
+        v = v.iter().rev().zip(bulges).map(|(x, b)| (x.0, b)).collect();
+    }
+    (v, p.closed)
+}
+
+#[test]
+fn join_type_add_puts_a_segment_across_the_gap() {
+    let at = |v: &[(Vec2, f64)]| v.iter().map(|x| (x.0.x, x.0.y)).collect::<Vec<_>>();
+    let near = |v: &[(Vec2, f64)], want: &[(f64, f64)]| v.len() == want.len() && v.iter().zip(want).all(|(a, b)| a.0.near(Vec2::new(b.0, b.1), 1e-9));
+
+    // #4205: parallel lines side by side. Neither turns towards the other.
+    let parallel = "LINE 0,0 10,0\n\nLINE 10,0.3 20,0.3\n\n";
+    let across = [(0.0, 0.0), (10.0, 0.0), (10.0, 0.3), (20.0, 0.3)];
+    for kind in ["Add", "Both", "a", "b"] {
+        let (v, _) = joined_as(parallel, kind, "0.5", Vec2::ZERO);
+        assert!(near(&v, &across), "{kind}: {:?}", at(&v));
+    }
+    // Enter keeps the type shown, Extend: no segment is added.
+    assert_eq!(joined_as(parallel, "", "0.5", Vec2::ZERO).0.len(), 3);
+
+    // Two lines with a corner: Both meets there, Add leaves them as drawn.
+    let corner = "LINE 0,0 10.2,0\n\nLINE 10,0.3 10,5\n\n";
+    let (both, _) = joined_as(corner, "Both", "0.5", Vec2::ZERO);
+    assert!(near(&both, &[(0.0, 0.0), (10.0, 0.0), (10.0, 5.0)]), "{:?}", at(&both));
+    let (add, _) = joined_as(corner, "Add", "0.5", Vec2::ZERO);
+    assert!(near(&add, &[(0.0, 0.0), (10.2, 0.0), (10.0, 0.3), (10.0, 5.0)]), "{:?}", at(&add));
+
+    // A line with a corner on one side and none on the other: the corner is met, and no line turns.
+    let (v, _) = joined_as("LINE 0,0 10.2,0\n\nLINE 10,0.3 10.5,0.3\n\nLINE 10.1,0.5 10.1,5\n\n", "Both", "0.45", Vec2::ZERO);
+    assert!(near(&v, &[(0.0, 0.0), (10.2, 0.0), (10.0, 0.3), (10.1, 0.3), (10.1, 5.0)]), "{:?}", at(&v));
+    // Two lines along one line that overlap: Both trims one, no segment runs back.
+    let (v, _) = joined_as("LINE 0,0 10.3,0\n\nLINE 10,0 20,0\n\n", "Both", "0.5", Vec2::ZERO);
+    assert!(near(&v, &[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]), "{:?}", at(&v));
+    // The second starts behind the first: it is the one trimmed.
+    let (v, _) = joined_as("LINE 0,0 0.2,0\n\nLINE -0.1,0 10,0\n\n", "Both", "0.5", Vec2::ZERO);
+    assert!(near(&v, &[(0.0, 0.0), (0.2, 0.0), (10.0, 0.0)]), "{:?}", at(&v));
+
+    // Run from right to left, the overlap ends at the same place.
+    let (v, _) = joined_as("LINE 20,0 10,0\n\nLINE 0,0 10.3,0\n\n", "Both", "0.5", Vec2::ZERO);
+    assert!(near(&v, &[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]), "{:?}", at(&v));
+    // So do those of three lines in a row.
+    for script in ["LINE 0,0 1,0\n\nLINE 0.7,0 1.4,0\n\nLINE 1.2,0 2.4,0\n\n", "LINE 2.4,0 1.2,0\n\nLINE 0.7,0 1.4,0\n\nLINE 0,0 1,0\n\n"] {
+        let (v, _) = joined_as(script, "Both", "0.5", Vec2::ZERO);
+        assert!(near(&v, &[(0.0, 0.0), (0.7, 0.0), (1.2, 0.0), (2.4, 0.0)]), "{script}: {:?}", at(&v));
+    }
+    // An overlap stays trimmed when the line has no room left for its other corner, at (0.2, 0).
+    let (v, _) = joined_as("LINE 0,0 0.3,0\n\nLINE -0.1,0 1,0\n\nLINE 0.6,0.1 5,1.2\n\n", "Both", "0.5", Vec2::ZERO);
+    assert!(near(&v, &[(0.0, 0.0), (0.3, 0.0), (1.0, 0.0), (0.6, 0.1), (5.0, 1.2)]), "{:?}", at(&v));
+
+    // #4204: an arc (a half circle of radius 5) beside a gap stays on its own circle.
+    for kind in ["Add", "Both"] {
+        let (v, _) = joined_as("LINE 0,0 10,0\n\nARC C 10.3,5 10.3,0 10.3,10\n", kind, "0.5", Vec2::ZERO);
+        assert!(near(&v, &[(0.0, 0.0), (10.0, 0.0), (10.3, 0.0), (10.3, 10.0)]), "{kind}: {:?}", at(&v));
+        assert!((v[2].1 - 1.0).abs() < 1e-9 && v[1].1 == 0.0, "{kind}: {v:?}");
+    }
+
+    // The gap that closes the polyline gets its segment too.
+    let (v, closed) = joined_as("LINE 0,0 10,0\n\nLINE 10,0 10,5\n\nLINE 10,5 0,0.4\n\n", "Add", "0.5", Vec2::ZERO);
+    assert!(closed && v.len() == 4, "{:?}", at(&v));
+    // Lines all along one line, near enough to close: every overlap is trimmed, and only the closing
+    // segment runs back.
+    let (v, closed) = joined_as("LINE 0,0 0.6,0\n\nLINE 0.5,0 0.9,0\n\n", "Both", "1", Vec2::ZERO);
+    assert!(closed && near(&v, &[(0.0, 0.0), (0.5, 0.0), (0.9, 0.0)]), "{:?}", at(&v));
+    let (v, closed) = joined_as("LINE 0,0 10,0\n\nLINE 7,0 14,0\n\nLINE 12,0 24,0\n\n", "Both", "25", Vec2::ZERO);
+    assert!(closed && near(&v, &[(0.0, 0.0), (7.0, 0.0), (12.0, 0.0), (24.0, 0.0)]), "{:?}", at(&v));
+}
+
+#[test]
+fn json_join_takes_the_join_type() {
+    let mut s = Session::new();
+    lines(&mut s, &[[0.0, 0.0, 10.0, 0.0], [10.0, 0.3, 20.0, 0.3]]);
+    let h: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    let join =
+        |s: &mut Session, kind: &str| s.execute("pedit", &json!({ "handle": h[0], "option": "join", "join": [h[1]], "fuzz": 0.5, "joinType": kind }));
+    assert!(join(&mut s, "weld").is_err());
+    assert_eq!(s.doc().unwrap().model.len(), 2, "a refused join type changes nothing");
+    join(&mut s, "both").unwrap();
+    assert_eq!(only_polyline(&s).0.len(), 4);
+}
+
+/// A segment goes only where two objects are joined, not at a vertex of a polyline after an arc so
+/// flat that its end is rounded: the polyline's own vertices come out as they do from a Join to a
+/// line that starts right at its end.
+#[test]
+fn join_type_add_leaves_the_vertices_of_a_polyline() {
+    let joined_to = |start: [f64; 2], fuzz: f64| {
+        let mut s = Session::new();
+        let r = s.execute("pline", &json!({ "vertices": [{ "p": [0, 0], "bulge": 1e-9 }, [200, 110], [200, 130]] })).unwrap();
+        lines(&mut s, &[[start[0], start[1], 230.0, 135.0]]);
+        let other = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+        s.execute("pedit", &json!({ "handle": r["handle"], "option": "join", "join": [other], "fuzz": fuzz, "joinType": "add" })).unwrap();
+        polys(&s)[0].vertices.iter().map(|v| (v.p, v.bulge)).collect::<Vec<_>>()
+    };
+    let mut want = joined_to([200.0, 130.0], 0.0);
+    assert_eq!(want.len(), 4);
+    want.insert(3, (Vec2::new(200.0, 130.3), 0.0));
+    assert_eq!(joined_to([200.0, 130.3], 0.5), want);
 }
