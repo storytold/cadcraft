@@ -79,7 +79,8 @@ fn modelled_xdict_key(key: &str, of_insert: bool) -> bool {
 const OWN_APPS: &[&str] = cadcraft_doc::RESERVED_XDATA_APPS;
 
 /// The `ACAD` run (`chunk`, from its `1001` group on) of a `kind` record without what is read into
-/// the model and written from it: a LEADER's DSTYLE lists (its overrides), an MTEXT's columns.
+/// the model and written from it: a LEADER's DSTYLE lists (its overrides), an MTEXT's columns, a
+/// BLOCK_RECORD's DesignCenter list (its insertion units).
 /// Empty when nothing else is in the run: then there is nothing to keep.
 fn acad_rest(kind: &str, chunk: &[Tag]) -> Vec<Tag> {
     let mut rest = chunk.to_vec();
@@ -92,6 +93,7 @@ fn remove_modelled(kind: &str, x: &mut Vec<Tag>) {
     match kind {
         "LEADER" => crate::dxf_ext::remove_xdata_lists(x, crate::dxf_ext::DSTYLE_LIST),
         "MTEXT" => mtext_dxf::remove_columns(x),
+        "BLOCK_RECORD" => crate::dxf_ext::remove_xdata_lists(x, "DesignCenter Data"),
         _ => {}
     }
 }
@@ -402,10 +404,12 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         let app = first.str_ref().map(up).unwrap_or_default();
         let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "DIMSTYLE"));
         // A leader's DSTYLE list is modelled (its overrides), and an MTEXT's columns unless they
-        // are MTEXTs of their own; the rest of the `ACAD` run is kept.
+        // are MTEXTs of their own, and a block record's insertion units unless it is model or
+        // paper space's (the writer writes none for those); the rest of the `ACAD` run is kept.
         let modelled = app == "ACAD"
             && match kind {
                 "LEADER" => true,
+                "BLOCK_RECORD" => !space_record(tags),
                 "MTEXT" => *columns.get_or_insert_with(|| mtext_dxf::read_columns(tags).is_some()),
                 _ => false,
             };
@@ -432,6 +436,12 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         }
     }
     out
+}
+
+/// Whether a BLOCK_RECORD's tags are model or paper space's (`*Model_Space`, `*Paper_Space…`).
+fn space_record(tags: &[Tag]) -> bool {
+    let name = tags.iter().take_while(|t| t.code != 1001).find(|t| t.code == 2).and_then(Tag::str_ref).map(|n| up(n.trim()));
+    name.is_some_and(|n| n.starts_with("*MODEL_SPACE") || n.starts_with("*PAPER_SPACE"))
 }
 
 /// What [`entity_extras`] keeps of one entity record: its xdata, which belongs to the entity
@@ -591,13 +601,19 @@ fn keep_record_extras(
     ids: &HashMap<String, ForeignKey>,
     kept: &HashSet<String>,
 ) -> HashSet<String> {
+    let layout_records: HashSet<String> = d.layouts.iter().filter_map(|l| l.block_name.as_deref()).map(up).collect();
     let mut seen = HashSet::new();
     let twins: HashSet<String> = d.blocks.keys().map(|n| up(n)).filter(|n| !seen.insert(n.clone())).collect();
     // For such a key, the block that came with data for it; `None` once a second one did.
     let mut came_with: BTreeMap<ForeignKey, Option<String>> = BTreeMap::new();
     for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
         let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
-        let x = extra(kind, t, *kind == "BLOCK", false, kept);
+        let mut x = extra(kind, t, *kind == "BLOCK", false, kept);
+        // A layout's record under a name of its own keeps its units list too: the writer writes no
+        // units for it. Read as no particular kind of record, nothing in its `ACAD` run is modelled.
+        if *kind == "BLOCK_RECORD" && val(t, 2).is_some_and(|n| layout_records.contains(&up(&n))) {
+            x.xdata = foreign_xdata("", t);
+        }
         if !x.is_empty() {
             if matches!(key.0.as_str(), "BLOCK_RECORD" | "BLOCK") && twins.contains(&key.1) {
                 let name = val(t, 2).filter(|n| d.blocks.contains_key(n));
@@ -3061,9 +3077,9 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         rest.iter().position(|t| t.code == 102 && t.str().trim() == "}").map(|e| s + 1 + e)
     });
     let xdict_at = if h.has_reactors { reactors_end.or(handle_at) } else { handle_at };
-    // Kept `ACAD` groups go at the end of the `ACAD` run written for a leader's overrides or an
-    // MTEXT's columns.
-    let split = matches!(r.kind.as_str(), "LEADER" | "MTEXT") && own_apps.contains("ACAD");
+    // Kept `ACAD` groups go at the end of the `ACAD` run written for a leader's overrides, an
+    // MTEXT's columns or a block record's insertion units.
+    let split = matches!(r.kind.as_str(), "LEADER" | "MTEXT" | "BLOCK_RECORD") && own_apps.contains("ACAD");
     let joined = x.filter(|_| split).map(|x| kept_acad_rest(&r.kind, map, x)).filter(|g| !g.is_empty());
     let join_at = joined.as_ref().map(|_| acad_run_end(b));
     let mut seen_owner = false;
@@ -3199,8 +3215,9 @@ fn acad_run_end(b: &[Tag]) -> usize {
     b.iter().skip(start + 1).position(|t| t.code == 1001).map_or(b.len(), |n| start + 1 + n)
 }
 
-/// The groups kept for a leader or an MTEXT under `ACAD` (without the `1001` groups), handles
-/// remapped, for the `ACAD` run the writer made from the leader's overrides or the text's columns:
+/// The groups kept for a leader, an MTEXT or a block record under `ACAD` (without the `1001`
+/// groups), handles remapped, for the `ACAD` run the writer made from the leader's overrides, the
+/// text's columns or the block's units:
 /// an application's data is one run on a record, so [`xdata`] leaves these out there. A DSTYLE list
 /// or a column definition among them is left out: the run already holds the model's. (For a leader
 /// the reader keeps none, and `entmod`, `entmake` and `properties.set` refuse one; this guards kept

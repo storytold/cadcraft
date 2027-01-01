@@ -249,38 +249,54 @@ fn dimordinate_measures_from_the_ucs_origin() {
     assert_eq!(y, last_ordinate_value(&s), "Y datum: the feature's UCS Y");
 }
 
-/// In a UCS moved and turned, DIMORDINATE keeps the world datum, as it measures along the world
-/// axes ([`Session::ordinate_datum`]).
-#[test]
-fn dimordinate_keeps_the_world_datum_in_a_turned_ucs() {
-    for deg in [30.0, 90.0] {
-        let mut s = session();
-        s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
-        s.execute("ucs", &json!({"option": "z", "angle": deg})).unwrap();
-        for leader in ["30,40", "50,20"] {
-            s.cmdline(&format!("dimordinate 30,20 {leader}")).unwrap();
-            let d = s.doc().unwrap();
-            let Some(EntityKind::Dimension(dm)) = d.model.iter().last().map(|e| &e.kind) else { panic!("no dimension at {deg} degrees") };
-            assert!(dm.defpt.xy().dist(Vec2::ZERO) < 1e-9, "world datum at {deg} degrees: {:?}", dm.defpt);
-        }
+/// The value and the X or Y type of the last ordinate dimension.
+fn last_ordinate(s: &Session) -> (String, bool) {
+    let d = s.doc().unwrap();
+    match d.model.iter().last().map(|e| &e.kind) {
+        Some(EntityKind::Dimension(dm)) => match dm.kind {
+            DimKind::Ordinate { x_type, .. } => (cadcraft_engine::render::dimension_in(d, dm).value, x_type),
+            other => panic!("not an ordinate dimension: {other:?}"),
+        },
+        other => panic!("not a dimension: {other:?}"),
     }
 }
 
-/// A UCS turned 180 degrees still runs along the world axes, so DIMORDINATE measures from its
-/// origin and reads the feature's UCS coordinates.
+/// In a UCS moved and turned, ordinates are the feature's coordinates in it (#5265), as typed:
+/// the same values and types as in the World UCS. Also after saving and opening the drawing, and
+/// after the dimension is turned or mirrored.
 #[test]
-fn dimordinate_measures_from_the_origin_of_a_half_turned_ucs() {
+fn dimordinate_measures_along_the_axes_of_a_turned_ucs() {
+    let typed = ["30,20 33,40", "30,20 50,23", "30,20 x 50,23", "30,20 y 33,40"];
     let mut s = session();
-    s.cmdline("dimordinate 30,20 30,40").unwrap();
-    let x = last_ordinate_value(&s);
-    s.cmdline("dimordinate 30,20 50,20").unwrap();
-    let y = last_ordinate_value(&s);
-    s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
-    s.execute("ucs", &json!({"option": "z", "angle": 180})).unwrap();
-    s.cmdline("dimordinate 30,20 30,40").unwrap();
-    assert_eq!(last_ordinate_value(&s), x, "X datum: the feature's UCS X");
-    s.cmdline("dimordinate 30,20 50,20").unwrap();
-    assert_eq!(last_ordinate_value(&s), y, "Y datum: the feature's UCS Y");
+    let world = typed.map(|t| {
+        s.cmdline(&format!("dimordinate {t}")).unwrap();
+        last_ordinate(&s)
+    });
+    assert_eq!(world.each_ref().map(|w| w.1), [true, false, true, false]);
+    assert_ne!(world[0].0, world[1].0);
+    cadcraft_io::dwg_worker::allow_in_process();
+    // DWG is not in every build.
+    let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
+    for deg in [30.0, 90.0, 180.0, 250.0] {
+        let mut s = session();
+        s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+        s.execute("ucs", &json!({"option": "z", "angle": deg})).unwrap();
+        for (t, want) in typed.iter().zip(&world) {
+            s.cmdline(&format!("dimordinate {t}")).unwrap();
+            assert_eq!(&last_ordinate(&s), want, "{t} at {deg} degrees");
+            for name in ["a.dxf", "a.dwg"].into_iter().take(if dwg { 2 } else { 1 }) {
+                let bytes = cadcraft_io::write(s.doc().unwrap(), name).unwrap();
+                let mut read = Session::new();
+                read.open_drawing(cadcraft_io::read(&bytes, name).unwrap(), name, None);
+                assert_eq!(&last_ordinate(&read), want, "{t} at {deg} degrees, from {name}");
+            }
+            let h = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+            s.execute("rotate", &json!({"handles": [h], "base": [7, 3], "angle": 40})).unwrap();
+            assert_eq!(&last_ordinate(&s), want, "{t} at {deg} degrees, rotated");
+            s.execute("mirror", &json!({"handles": [h], "p1": [0, 0], "p2": [10, 4], "erase": true})).unwrap();
+            assert_eq!(&last_ordinate(&s), want, "{t} at {deg} degrees, mirrored");
+        }
+    }
 }
 
 /// DIMLINEAR on a selected circle measures its diameter along the dimension line, also when the

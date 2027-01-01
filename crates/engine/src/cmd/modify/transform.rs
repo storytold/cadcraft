@@ -468,11 +468,12 @@ pub(super) fn edit_entities(
                 })?;
             }
         }
-        crate::cmd::groups::replicate_groups_for_copies(d, &copies);
+        let left_out = crate::cmd::groups::replicate_groups_for_copies(d, &copies);
         crate::cmd::blocks::roomtag::relink(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
         crate::cmd::groups::tell_added(s, had);
+        s.groups_left_out = s.groups_left_out.saturating_add(left_out);
     }
     Ok(out)
 }

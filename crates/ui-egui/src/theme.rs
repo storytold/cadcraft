@@ -342,31 +342,31 @@ pub fn mono() -> FontId {
     FontId::new(12.0, FontFamily::Monospace)
 }
 
-/// Builds the interface font configuration using [`craft_ui::fonts::UiFonts`]: embeds any faces
+/// Builds the interface font configuration using [`craft::ui::fonts::UiFonts`]: embeds any faces
 /// from `cadcraft_fonts::CRAFT_FONTS`. Scripts no installed face covers (CJK, Arabic, Hebrew, Thai,
 /// Hangul, and all Indic scripts: `Deva`, `Beng`, `Guru`, `Gujr`, `Orya`, `Taml`, `Telu`, `Knda`,
 /// `Mlym`, `Sinh`) are resolved on demand from installed system fonts by [`install_fonts`], which
-/// installs the [`OnDemandFonts`](craft_ui::fonts::OnDemandFonts) loader itself because it
+/// installs the [`OnDemandFonts`](craft::ui::fonts::OnDemandFonts) loader itself because it
 /// builds the stack by hand ([`build_font_stack`]).
-pub fn ui_fonts() -> craft_ui::fonts::UiFonts<'static> {
-    static I18N_SCRIPTS: craft_ui::fonts::I18nScripts = craft_ui::fonts::I18nScripts;
-    craft_ui::fonts::UiFonts::new(&I18N_SCRIPTS).craft_faces(craft_embedded_faces())
+pub fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
+    static I18N_SCRIPTS: craft::ui::fonts::I18nScripts = craft::ui::fonts::I18nScripts;
+    craft::ui::fonts::UiFonts::new(&I18N_SCRIPTS).craft_faces(craft_embedded_faces())
 }
 
 /// Registers the fetcher used by the web build's on-demand interface font stack
 /// (`served_faces`). Call before the first frame.
 #[cfg(target_arch = "wasm32")]
-pub fn set_font_fetcher(fetcher: std::sync::Arc<dyn craft_ui::fonts::FontFetcher>) {
+pub fn set_font_fetcher(fetcher: std::sync::Arc<dyn craft::ui::fonts::FontFetcher>) {
     let _ = WEB_FONT_FETCHER.set(fetcher);
 }
 
 #[cfg(target_arch = "wasm32")]
-static WEB_FONT_FETCHER: std::sync::OnceLock<std::sync::Arc<dyn craft_ui::fonts::FontFetcher>> = std::sync::OnceLock::new();
+static WEB_FONT_FETCHER: std::sync::OnceLock<std::sync::Arc<dyn craft::ui::fonts::FontFetcher>> = std::sync::OnceLock::new();
 
-fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
-    static FACES: std::sync::OnceLock<Vec<craft_ui::fonts::EmbeddedFace>> = std::sync::OnceLock::new();
+fn craft_embedded_faces() -> &'static [craft::ui::fonts::EmbeddedFace] {
+    static FACES: std::sync::OnceLock<Vec<craft::ui::fonts::EmbeddedFace>> = std::sync::OnceLock::new();
     FACES.get_or_init(|| {
-        cadcraft_fonts::CRAFT_FONTS.iter().map(|f| craft_ui::fonts::EmbeddedFace::new(f.family, f.style, f.scripts, f.bytes)).collect()
+        cadcraft_fonts::CRAFT_FONTS.iter().map(|f| craft::ui::fonts::EmbeddedFace::new(f.family, f.style, f.scripts, f.bytes)).collect()
     })
 }
 
@@ -374,13 +374,13 @@ fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
 fn web_ui_fonts<'a>(
     language: &str,
     served: &'a [craft_fonts_build::ServedFace],
-    fetcher: Option<std::sync::Arc<dyn craft_ui::fonts::FontFetcher>>,
-) -> craft_ui::fonts::UiFonts<'a> {
-    let fonts = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts)
+    fetcher: Option<std::sync::Arc<dyn craft::ui::fonts::FontFetcher>>,
+) -> craft::ui::fonts::UiFonts<'a> {
+    let fonts = craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts)
         .craft_faces(craft_embedded_faces())
-        .on_demand(std::sync::Arc::new(craft_ui::fonts::NoCandidates))
+        .on_demand(std::sync::Arc::new(craft::ui::fonts::NoCandidates))
         .served_faces(served)
-        .family(craft_ui::fonts::Family::monospace())
+        .family(craft::ui::fonts::Family::monospace())
         .ui_language(language);
     match fetcher {
         Some(fetcher) => fonts.fetcher(fetcher),
@@ -389,7 +389,7 @@ fn web_ui_fonts<'a>(
 }
 /// Builds the font stack with the system UI face first in Proportional when available.
 /// Monospace keeps Hack first, followed by the same system face.
-fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
+fn build_font_stack(language: &str) -> craft::ui::fonts::Stack {
     #[cfg(target_arch = "wasm32")]
     let stack = web_ui_fonts(language, cadcraft_fonts::SERVED_FONTS, WEB_FONT_FETCHER.get().cloned()).stack();
     #[cfg(not(target_arch = "wasm32"))]
@@ -426,14 +426,14 @@ fn installed_han_face(language: &str) -> Option<egui::FontData> {
 /// `embedded_han` the names of the embedded faces that also draw Han. Split out so a test can give
 /// it synthetic embedded and installed faces.
 fn finish_font_stack(
-    mut stack: craft_ui::fonts::Stack,
+    mut stack: craft::ui::fonts::Stack,
     language: &str,
     installed_han: Option<egui::FontData>,
     embedded_han: &[String],
-) -> craft_ui::fonts::Stack {
-    let defaults = craft_ui::fonts::deflated_default_definitions();
-    let proportional = craft_ui::fonts::FontRef::proportional();
-    let monospace = craft_ui::fonts::FontRef::monospace();
+) -> craft::ui::fonts::Stack {
+    let defaults = craft::ui::fonts::deflated_default_definitions();
+    let proportional = craft::ui::fonts::FontRef::proportional();
+    let monospace = craft::ui::fonts::FontRef::monospace();
 
     // The Chinese interfaces draw Han with the installed Chinese face, not the embedded Japanese
     // ones: egui only asks the on-demand loader for a character no face of the chain has, and the
@@ -453,14 +453,16 @@ fn finish_font_stack(
     }
     // Append cross-family fallbacks for shortcut symbols (⇧) and Greek (Δ).
     if let Some(hack) = defaults.font_data.get("Hack") {
+        stack.insert(&monospace, 0, "Hack", (**hack).clone());
         stack.insert(&proportional, usize::MAX, "Hack", (**hack).clone());
     }
     if let Some(inter) = defaults.font_data.get("Inter-Regular") {
+        stack.insert(&proportional, 0, "Inter-Regular", (**inter).clone());
         stack.insert(&monospace, usize::MAX, "Inter-Regular", (**inter).clone());
     }
     // Noto Emoji carries the pictographs `icons.rs` draws as text (✳, ❄) that the interface faces
     // lack; emoji-icon-font adds the few it doesn't have.
-    for (name, emoji) in [("NotoEmoji-Regular", craft_ui::fonts::noto_emoji()), ("emoji-icon-font", craft_ui::fonts::emoji_icon_font())] {
+    for (name, emoji) in [("NotoEmoji-Regular", craft::ui::fonts::noto_emoji()), ("emoji-icon-font", craft::ui::fonts::emoji_icon_font())] {
         if let Some(emoji) = emoji {
             for family in [&proportional, &monospace] {
                 stack.insert(family, usize::MAX, name, emoji.clone());
@@ -474,10 +476,9 @@ fn finish_font_stack(
             stack.insert(&proportional, 0, "system-ui", data.clone());
             stack.insert(&monospace, mono_at, "system-ui", data);
         }
-        // Use the same Arabic face as the language picker, including faces SystemCandidates misses.
-        if language == "ar"
-            && let Some(data) = arabic_font().and_then(cached_font_data)
-        {
+        // Select measures every language name, even while closed. Give the picker
+        // the validated Arabic face in every locale, as for Hebrew below.
+        if let Some(data) = arabic_font().and_then(cached_font_data) {
             for family in [&proportional, &monospace] {
                 stack.insert(family, usize::MAX, "system-arabic", data.clone());
             }
@@ -521,7 +522,7 @@ fn finish_font_stack(
     // craft-ui draws titles, headings and strong text in its semibold family when the stack has
     // one. Give that family the finished Proportional chain, so those roles keep the interface
     // face and the system fallbacks added above.
-    let semibold = craft_ui::fonts::FontRef::named(craft_ui::fonts::SEMIBOLD);
+    let semibold = craft::ui::fonts::FontRef::named(craft::ui::fonts::SEMIBOLD);
     let chain = stack.chain(&proportional).to_vec();
     for name in stack.chain(&semibold).to_vec() {
         if !chain.contains(&name) {
@@ -546,10 +547,10 @@ pub fn install_fonts(ctx: &egui::Context, language: &str) {
     crate::mtext_editor::install_diameter_glyph(ctx);
     build_font_stack(language).install(ctx);
     #[cfg(not(target_arch = "wasm32"))]
-    let candidates: std::sync::Arc<dyn craft_ui::fonts::FontCandidates> = std::sync::Arc::new(craft_ui::fonts::SystemCandidates);
+    let candidates: std::sync::Arc<dyn craft::ui::fonts::FontCandidates> = std::sync::Arc::new(craft::ui::fonts::SystemCandidates);
     #[cfg(target_arch = "wasm32")]
-    let candidates: std::sync::Arc<dyn craft_ui::fonts::FontCandidates> = std::sync::Arc::new(craft_ui::fonts::NoCandidates);
-    craft_ui::fonts::OnDemandFonts::new(candidates, craft_ui::fonts::han_for_locale(language, None)).install(ctx);
+    let candidates: std::sync::Arc<dyn craft::ui::fonts::FontCandidates> = std::sync::Arc::new(craft::ui::fonts::NoCandidates);
+    craft::ui::fonts::OnDemandFonts::new(candidates, craft::ui::fonts::han_for_locale(language, None)).install(ctx);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1564,7 +1565,7 @@ mod tests {
     /// scripts in either build, whatever fonts the host has.
     #[test]
     fn indic_scripts_covered_when_embedded_in_craft_fonts() {
-        use craft_ui::fonts::{FontRef, Sample, missing_glyphs};
+        use craft::ui::fonts::{FontRef, Sample, missing_glyphs};
 
         let stack = super::build_font_stack("en");
         let family = FontRef::proportional();
@@ -1579,7 +1580,7 @@ mod tests {
     /// font for are skipped: the test above covers the stack without one.
     #[test]
     fn indic_scripts_fall_back_uniformly_without_craft_fonts() {
-        use craft_ui::fonts::{FontCandidates as _, SystemCandidates};
+        use craft::ui::fonts::{FontCandidates as _, SystemCandidates};
 
         for (script, sample) in INDIC_SCRIPTS {
             let has_installed = SystemCandidates.files(script, None).into_iter().filter_map(|p| std::fs::read(p).ok()).any(|bytes| {
@@ -1859,7 +1860,7 @@ mod tests {
     /// immediately after Hack in Monospace, with special glyphs still covered.
     #[test]
     fn proportional_and_monospace_ordering_and_special_glyphs() {
-        use craft_ui::fonts::FontRef;
+        use craft::ui::fonts::FontRef;
 
         let prop = FontRef::proportional();
         let mono = FontRef::monospace();
@@ -1876,7 +1877,7 @@ mod tests {
             assert_eq!(mono_chain.first().map(String::as_str), Some("Hack"), "{language}: {mono_chain:?}");
             assert_eq!(mono_chain.iter().position(|name| name == "system-ui"), has_system_face.then_some(1), "{language}: {mono_chain:?}");
             // craft-ui's semibold roles draw in the same faces, system fallbacks included.
-            assert_eq!(stack.chain(&FontRef::named(craft_ui::fonts::SEMIBOLD)), prop_chain, "{language}");
+            assert_eq!(stack.chain(&FontRef::named(craft::ui::fonts::SEMIBOLD)), prop_chain, "{language}");
             if language == "vi" && has_system_face {
                 assert!(super::can_show("vi"));
                 assert!(super::shows_vietnamese("vi"));
@@ -1914,7 +1915,7 @@ mod tests {
     /// Monospace (Monospace text stays monospaced), and both families show the tone-marked letters.
     #[test]
     fn the_vietnamese_system_face_leads_proportional_and_follows_hack_in_monospace() {
-        use craft_ui::fonts::FontRef;
+        use craft::ui::fonts::FontRef;
 
         if super::vietnamese_font().is_none() {
             return;
@@ -1980,7 +1981,7 @@ mod tests {
             served("Noto Sans Malayalam", &["Mlym"], 0x0D00, 0x0D7F),
         ];
         let stack = super::web_ui_fonts("en", &faces, None).stack();
-        let prop = craft_ui::fonts::FontRef::proportional();
+        let prop = craft::ui::fonts::FontRef::proportional();
         for c in "हिन्दी देवनागरी".chars().filter(|c| !c.is_whitespace()) {
             let downloads = stack.downloads_for(&prop, c);
             assert!(
@@ -2031,16 +2032,16 @@ mod tests {
     /// release builds do: BIZ UDPGothic) and on a computer with a Chinese face installed. Both are
     /// synthetic and draw the same Han characters, so the stack's order alone decides which one
     /// draws them. `with_installed` leaves the installed face out.
-    fn stack_with_embedded_japanese(language: &str, with_installed: bool) -> craft_ui::fonts::Stack {
+    fn stack_with_embedded_japanese(language: &str, with_installed: bool) -> craft::ui::fonts::Stack {
         let japanese: &'static [u8] = Box::leak(han_font("BIZ UDPGothic").into_boxed_slice());
-        let embedded = craft_ui::fonts::EmbeddedFace::new("BIZ UDPGothic", "Regular", &["Jpan", "Latn"], japanese);
-        let stack = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts).craft_faces(&[embedded]).ui_language(language).stack();
+        let embedded = craft::ui::fonts::EmbeddedFace::new("BIZ UDPGothic", "Regular", &["Jpan", "Latn"], japanese);
+        let stack = craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts).craft_faces(&[embedded]).ui_language(language).stack();
         let installed = with_installed.then(|| egui::FontData::from_owned(han_font("Installed Chinese")));
         super::finish_font_stack(stack, language, installed, &["BIZ UDPGothic Regular".to_owned()])
     }
 
     /// The face that draws `c` first in `family` once `stack` is installed on a headless context.
-    fn first_face_for(stack: &craft_ui::fonts::Stack, family: &egui::FontFamily, c: char) -> Option<String> {
+    fn first_face_for(stack: &craft::ui::fonts::Stack, family: &egui::FontFamily, c: char) -> Option<String> {
         let ctx = egui::Context::default();
         stack.install(&ctx);
         let mut output = ctx.run_ui(Default::default(), |_| {});
@@ -2096,10 +2097,10 @@ mod tests {
     /// added to the chain: the on-demand loader supplies the Han characters.
     #[test]
     fn no_installed_face_is_added_when_no_embedded_face_draws_han() {
-        let stack = craft_ui::fonts::UiFonts::new(&craft_ui::fonts::I18nScripts).ui_language("zh").stack();
+        let stack = craft::ui::fonts::UiFonts::new(&craft::ui::fonts::I18nScripts).ui_language("zh").stack();
         let installed = Some(egui::FontData::from_owned(han_font("Installed Chinese")));
         let stack = super::finish_font_stack(stack, "zh", installed, &[]);
-        for family in [craft_ui::fonts::FontRef::proportional(), craft_ui::fonts::FontRef::monospace()] {
+        for family in [craft::ui::fonts::FontRef::proportional(), craft::ui::fonts::FontRef::monospace()] {
             assert!(!stack.chain(&family).iter().any(|name| name == "system-han"));
         }
     }

@@ -239,9 +239,10 @@ fn a_launch_lisp_file_waits_for_startup_files_put_off_by_a_command() {
     dir.file("acaddoc.lsp", b"(setq base 5)");
     let tools = dir.file("tools.lsp", b"(setq a (if base (+ base 1) -1))");
     let mut app = CadApp::new(Session::new(), Services::default());
-    app.session.set_lisp_support_dir(Some(dir.to_path_buf()));
     let started = app.session.state().unwrap().uid;
     app.session.cmdline("LINE").unwrap();
+    // Set only now: with the folder known, the files would have come before LINE.
+    app.session.set_lisp_support_dir(Some(dir.to_path_buf()));
     app.open_lisp_files_after_reads([std::path::PathBuf::from(&tools)]);
     app.finish_opening();
     assert!(!app.session.log.iter().any(|l| l.contains("successfully loaded")), "{:?}", app.session.log);
@@ -317,4 +318,36 @@ fn a_launch_lisp_file_stays_with_its_drawing_when_a_startup_file_makes_another()
     wait_for_the_read(&mut app);
     assert_eq!(app.session.state().unwrap().title, "plan.dxf", "{:?}", app.session.log);
     assert_eq!(app.session.lisp_var("LOADED").as_number(), Some(1.0), "{:?}", app.session.log);
+}
+
+/// A file named at launch is the person's: a frame that carries the agent folders, as one does
+/// while input an agent queued is still waiting, does not hold it to them.
+#[test]
+fn a_launch_lisp_file_loaded_by_a_later_frame_is_the_persons() {
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+    use std::time::{Duration, Instant};
+
+    cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+        read: |_, _| Ok(cadcraft_engine::doc::Drawing::new_metric()),
+        write: |_, _| Ok(b"0\nSECTION\n0\nENDSEC\n0\nEOF\n".to_vec()),
+        plot: None,
+    });
+    let granted = crate::temp_dir::TempDir::new("launch-lisp-granted");
+    let plan = granted.file("plan.dxf", b"0\nEOF\n");
+    let own = crate::temp_dir::TempDir::new("launch-lisp-own");
+    let data = own.file("data.txt", b"mine").replace('\\', "/");
+    let tools = own.file("tools.lsp", format!("(setq got (if (open \"{data}\" \"r\") 1 0))"));
+    let roots = AutomationRoots::new(Some(&granted), Some(&granted)).unwrap().unwrap();
+    let mut app = CadApp::new(Session::empty(), Services::default());
+    app.open_path(std::path::Path::new(&plan));
+    app.session.new_drawing(false);
+    app.open_lisp_files_after_reads([std::path::PathBuf::from(&tools)]);
+
+    let t = Instant::now();
+    while app.opening.busy() && t.elapsed() < Duration::from_secs(10) {
+        confine(Some(&roots), || app.finish_opening());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    confine(Some(&roots), || app.finish_opening());
+    assert_eq!(app.session.lisp_var("GOT").as_number(), Some(1.0), "{:?}", app.session.log);
 }

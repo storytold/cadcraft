@@ -34,7 +34,8 @@ pub use constraint::*;
 pub use entity::*;
 pub use extents::{
     BlockBoundsCache, MAX_BLOCK_DEPTH, STROKE_ADV_MAX, STROKE_ADV_MIN, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds,
-    extent_bounds_cached, frame_bounds, has_ole_picture, ole_data, ole_frame, ole_frame_accepts, ole_frame_transform, ole_key, point_on_defpoints,
+    extent_bounds_cached, frame_bounds, has_ole_picture, ole_data, ole_frame, ole_frame_accepts, ole_frame_transform, ole_frame_z, ole_key,
+    point_on_defpoints,
 };
 pub use format::Format;
 pub use gdt::*;

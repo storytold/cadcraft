@@ -279,6 +279,7 @@
 	Expression	表达式
 	Extend	延伸
 	Extended Trim	扩展修剪
+	Align Viewport to Points	按点对齐视口
 	Extension	延伸线
 	Extents	范围
 	Extrude	拉伸
@@ -656,6 +657,7 @@
 	Requires a point (x,y, @dx,dy or @d<a).	需要一个点 (x,y, @dx,dy 或 @d<a)。
 	Reset Palettes	重置选项板
 	Restore	恢复
+	Restore Interface	恢复界面
 	Restore Layer State	恢复图层状态
 	Reverse	反向
 	Reverse the order	反转顺序
@@ -1572,6 +1574,7 @@ menu	View	视图
 	Drawing list	图形列表
 	Scroll tabs left	向左滚动标签页
 	Scroll tabs right	向右滚动标签页
+	Drawing File...	图形文件...
 	Layout from Template...	来自样板的布局...
 	Image	图像
 	Adjust...	调整...

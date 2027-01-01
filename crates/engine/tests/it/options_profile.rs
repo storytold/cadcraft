@@ -111,6 +111,24 @@ fn options_undo_groups_both_spacings_but_leaves_profile_settings_alone() {
     assert_eq!(getvar(&mut s, "PICKBOX"), json!(9.0));
 }
 
+/// The revision says what to draw again, so OPTIONS moves it only when a setting changes.
+#[test]
+fn options_make_a_new_revision_only_for_a_change() {
+    let mut s = Session::new();
+    let revision = |s: &Session| s.state().unwrap().revision;
+    let start = revision(&s);
+    let same = profile(&s);
+    for params in [json!({}), json!({"reset": true}), same, json!({"reset": true, "PICKBOX": 3})] {
+        s.execute("options", &params).unwrap();
+        assert_eq!(revision(&s), start, "{params}");
+    }
+    for params in [json!({"PICKBOX": 7}), json!({"reset": true}), json!({"GRIDUNIT": [4, 5]})] {
+        let before = revision(&s);
+        s.execute("options", &params).unwrap();
+        assert!(revision(&s) > before, "{params}");
+    }
+}
+
 #[test]
 fn options_spacing_does_not_solve_existing_constraints() {
     let mut s = Session::new();
