@@ -1187,11 +1187,28 @@ fn sysvars_roundtrip() {
     assert!(s.execute("setvar", &json!({"name": "ORTHOMODE", "value": "x"})).is_err());
     assert_eq!(sysvars::get(&s, "orthomode"), Some(json!(0)));
     // FONTALT is a process-wide font setting, not a drawing header variable.
+    let r = s.execute("setvar", &json!({"name": "FONTALT", "value": "no-such-font-130"})).unwrap();
+    assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("no-such-font-130")), "a font that isn't found is reported: {r}");
+    for line in ["SETVAR", "FONTALT", "/no/such/folder/no-such-font-130.ttc"] {
+        s.cmdline(line).unwrap();
+    }
+    assert!(s.log.iter().any(|l| l.contains("/no/such/folder/no-such-font-130.ttc was not found")), "{:?}", s.log);
     s.execute("setvar", &json!({"name": "FONTALT", "value": "no-such-font-130"})).unwrap();
     assert_eq!(sysvars::get(&s, "fontalt"), Some(json!("no-such-font-130")));
     assert!(s.doc().unwrap().header.get("FONTALT").is_none());
     assert!(s.execute("setvar", &json!({"name": "FONTALT", "value": 3})).is_err());
-    s.execute("setvar", &json!({"name": "FONTALT", "value": "."})).unwrap();
+    let roots = crate::file_access::AutomationRoots::new(Some(&std::env::temp_dir()), None).unwrap();
+    crate::file_access::confine(roots.as_ref(), || {
+        let r = s.execute("setvar", &json!({"name": "FONTALT", "value": "missing-under-roots.ttf"})).unwrap();
+        assert!(r.get("warnings").is_none(), "{r}");
+        for line in ["SETVAR", "FONTALT", "missing-under-roots-2.ttf"] {
+            s.cmdline(line).unwrap();
+        }
+        assert_eq!(sysvars::get(&s, "FONTALT"), Some(json!("missing-under-roots-2.ttf")));
+        assert!(!s.log.iter().any(|l| l.contains("missing-under-roots-2.ttf was not found")));
+    });
+    let r = s.execute("setvar", &json!({"name": "FONTALT", "value": "."})).unwrap();
+    assert!(r.get("warnings").is_none(), "cleared, nothing is missing: {r}");
     assert_eq!(sysvars::get(&s, "FONTALT"), Some(json!("")));
 }
 

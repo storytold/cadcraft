@@ -8,7 +8,7 @@ use cadcraft_ui_egui::{CadApp, Services, theme};
 use egui::accesskit::Role;
 use egui::{Key, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::{NodeT, Queryable, by};
 use serde_json::json;
 
 /// The palettes with `polys` in the drawing, all selected.
@@ -22,13 +22,19 @@ fn palettes(polys: &[(&[[f64; 3]], bool)]) -> (Harness<'static, CadApp>, Vec<Han
         })
         .collect();
     app.run("select", json!({ "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>() })).unwrap();
-    let mut h = Harness::builder().with_size(vec2(400.0, 1400.0)).with_context_setup(|ctx| theme::install_fonts(ctx, "en")).build_ui_state(
-        |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
-            cadcraft_ui_egui::palettes::right_palettes(app, ui);
-        },
-        app,
-    );
+    let mut h = Harness::builder()
+        .with_size(vec2(400.0, 1400.0))
+        .with_context_setup(|ctx| {
+            cadcraft_ui_egui::framework::install_headless(ctx);
+            theme::install_fonts(ctx, "en")
+        })
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                cadcraft_ui_egui::palettes::right_palettes(app, ui);
+            },
+            app,
+        );
     h.run_steps(4);
     (h, handles)
 }
@@ -40,9 +46,14 @@ fn points(app: &CadApp, h: Handle) -> Vec<Vec3> {
     }
 }
 
+/// The live control, excluding the hidden node used to measure a row.
+fn control<'a>(h: &'a Harness<'static, CadApp>, role: Role, label: &'a str) -> egui_kittest::Node<'a> {
+    h.get(by().role(role).label(label).predicate(|node| !node.is_hidden()))
+}
+
 /// What the field named `label` shows.
 fn shown(h: &Harness<'static, CadApp>, role: Role, label: &str) -> String {
-    h.get_by_role_and_label(role, label).accesskit_node().value().unwrap_or_default()
+    control(h, role, label).accesskit_node().value().unwrap_or_default()
 }
 
 fn coordinates(h: &Harness<'static, CadApp>) -> [f64; 3] {
@@ -51,7 +62,7 @@ fn coordinates(h: &Harness<'static, CadApp>) -> [f64; 3] {
 
 /// Types `text` over what the field has, leaving the focus in it.
 fn type_over(h: &mut Harness<'static, CadApp>, role: Role, label: &str, text: &str) {
-    h.get_by_role_and_label(role, label).focus();
+    control(h, role, label).focus();
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
     h.run_steps(1);
@@ -74,14 +85,14 @@ fn the_keyboard_walks_the_vertices() {
     press(&mut h, Key::Enter);
     assert_eq!(coordinates(&h), THREE[2]);
     // The buttons go round, and the focus stays on the one pressed.
-    h.get_by_role_and_label(Role::Button, "Next vertex").focus();
+    control(&h, Role::Button, "Next vertex").focus();
     h.run_steps(2);
     press(&mut h, Key::Space);
     assert_eq!(coordinates(&h), THREE[0]);
     press(&mut h, Key::Space);
     assert_eq!(coordinates(&h), THREE[1]);
-    assert!(h.get_by_role_and_label(Role::Button, "Next vertex").accesskit_node().is_focused());
-    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Vertex").accesskit_node().live(), egui::accesskit::Live::Polite, "announced");
+    assert!(control(&h, Role::Button, "Next vertex").accesskit_node().is_focused());
+    assert_eq!(control(&h, Role::SpinButton, "Vertex").accesskit_node().live(), egui::accesskit::Live::Polite, "announced");
 }
 
 #[test]
@@ -89,7 +100,7 @@ fn a_typed_coordinate_goes_to_the_vertex_it_was_typed_for() {
     let (mut h, hs) = palettes(&[(THREE, false)]);
     type_over(&mut h, Role::TextInput, "Vertex Z", "30");
     // Picking the next vertex ends the typing.
-    h.get_by_role_and_label(Role::Button, "Next vertex").click();
+    control(&h, Role::Button, "Next vertex").click();
     h.run_steps(4);
     let now = points(h.state(), hs[0]);
     assert_eq!(now[0], Vec3::new(1.0, 2.0, 30.0));
@@ -100,7 +111,7 @@ fn a_typed_coordinate_goes_to_the_vertex_it_was_typed_for() {
 #[test]
 fn the_vertex_shown_stays_inside_a_polyline_that_got_shorter() {
     let (mut h, hs) = palettes(&[(THREE, false)]);
-    h.get_by_role_and_label(Role::Button, "Previous vertex").click();
+    control(&h, Role::Button, "Previous vertex").click();
     h.run_steps(3);
     assert_eq!(coordinates(&h), THREE[2]);
     h.state_mut()
@@ -121,7 +132,7 @@ fn the_vertex_shown_stays_inside_a_polyline_that_got_shorter() {
 fn closing_it_keeps_the_coordinate_being_typed() {
     let (mut h, hs) = palettes(&[(THREE, false)]);
     type_over(&mut h, Role::TextInput, "Vertex Z", "30");
-    h.get_by_role_and_label(Role::CheckBox, "Closed").click();
+    control(&h, Role::CheckBox, "Closed").click();
     h.run_steps(4);
     assert_eq!(points(h.state(), hs[0])[0], Vec3::new(1.0, 2.0, 30.0));
     assert!(matches!(&h.state().session.doc().unwrap().entity(hs[0]).unwrap().kind, EntityKind::Polyline3d(p) if p.closed));
@@ -146,9 +157,9 @@ fn several_show_what_they_share() {
     // The same length along Z, one of them closed; then different lengths.
     let (h, _) = palettes(&[(&[[0.0; 3], [0.0, 0.0, 4.0]], false), (&[[9.0; 3], [9.0, 9.0, 11.0]], true)]);
     h.get_by_label("Length: 4.0000");
-    h.get_by_label("Closed: *VARIES*");
+    assert_eq!(shown(&h, Role::ComboBox, "Closed"), "*VARIES*");
     assert!(h.query_by_label("Vertex X").is_none());
     let (h, _) = palettes(&[(&[[0.0; 3], [0.0, 0.0, 4.0]], false), (THREE, false)]);
     h.get_by_label("Length: *VARIES*");
-    h.get_by_label("Closed: No");
+    assert_eq!(shown(&h, Role::ComboBox, "Closed"), "No");
 }

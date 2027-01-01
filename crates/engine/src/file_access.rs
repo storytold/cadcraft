@@ -162,7 +162,8 @@ impl Drop for Restore {
     }
 }
 
-/// Run `f` with `roots` in force on this thread (`None`: as things stand).
+/// Run `f` with `roots` in force on this thread, in place of any already in force; `None` puts
+/// none in force, so `f` is not confined. Those in force before are put back afterwards.
 pub fn confine<T>(roots: Option<&Arc<AutomationRoots>>, f: impl FnOnce() -> T) -> T {
     let previous = ROOTS.with(|r| r.replace(roots.cloned()));
     let _restore = Restore(previous);

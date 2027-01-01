@@ -212,6 +212,62 @@ fn multiple_dimensions_keep_independent_edits_out_of_the_undo_batch() {
     }
 }
 
+/// Two squares of four lines that share the edge x = 10, the right one drawn first. Returns the
+/// right one's lines and the left one's bottom line.
+fn touching_squares(s: &mut Session) -> (Vec<String>, Handle) {
+    let other = [([10, 0], [20, 0]), ([20, 0], [20, 10]), ([20, 10], [10, 10]), ([10, 10], [10, 0])]
+        .map(|(a, b)| line(s, a.map(f64::from), b.map(f64::from)).hex())
+        .to_vec();
+    let picked = line(s, [0.0, 0.0], [10.0, 0.0]);
+    line(s, [10.0, 0.0], [10.0, 10.0]);
+    line(s, [10.0, 10.0], [0.0, 10.0]);
+    line(s, [0.0, 10.0], [0.0, 0.0]);
+    (other, picked)
+}
+
+/// #1775: moving the other outline must leave a dimension of the picked line alone.
+fn assert_tied_to_picked_only(s: &mut Session, d: Handle, picked: Handle, other: &[String]) {
+    let before = dim(s, d);
+    assert_eq!(before.assoc.len(), 2);
+    assert!(before.assoc.iter().all(|a| a.handle == picked), "{:?}", before.assoc);
+    s.execute("move", &json!({ "handles": other, "delta": [7, 0] })).unwrap();
+    assert!(near(dim(s, d).p13.xy(), before.p13.xy()) && near(dim(s, d).p14.xy(), before.p14.xy()), "{:?}", dim(s, d));
+}
+
+#[test]
+fn dimlinear_object_attaches_to_that_line_not_a_touching_one() {
+    let mut s = Session::new();
+    let (other, picked) = touching_squares(&mut s);
+    let d = h(&s.execute("dimlinear", &json!({ "object": picked.hex(), "at": [5, -3] })).unwrap());
+    assert_tied_to_picked_only(&mut s, d, picked, &other);
+}
+
+#[test]
+fn interactive_dimension_select_object_ignores_a_touching_outline() {
+    for command in ["dimlinear", "dimaligned"] {
+        let mut s = Session::new();
+        let (other, picked) = touching_squares(&mut s);
+        s.cmdline(command).unwrap();
+        s.cmdline("").unwrap(); // <select object>
+        s.cmdline("5,0").unwrap();
+        s.cmdline("5,-3").unwrap();
+        assert!(s.running.is_none());
+        let d = s.last_dim.unwrap();
+        assert_tied_to_picked_only(&mut s, d, picked, &other);
+    }
+}
+
+#[test]
+fn dimlinear_object_circle_is_not_attached_to_a_line_ending_on_it() {
+    // A circle offers no object point at the ends of its diameter.
+    let mut s = Session::new();
+    line(&mut s, [2.0, 0.0], [6.0, 0.0]);
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 2 })).unwrap();
+    let c = s.doc().unwrap().model.last().unwrap().handle;
+    let d = h(&s.execute("dimlinear", &json!({ "object": c.hex(), "at": [0, 5] })).unwrap());
+    assert!(dim(&s, d).assoc.is_empty(), "{:?}", dim(&s, d).assoc);
+}
+
 #[test]
 fn interactive_dimlinear_select_object_is_associative() {
     let mut s = Session::new();

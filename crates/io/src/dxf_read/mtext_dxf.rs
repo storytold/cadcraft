@@ -389,6 +389,17 @@ pub(crate) fn read_columns(tags: &[Tag]) -> Option<(MTextColumns, f64)> {
     read_group_columns(tags).or_else(|| read_xdata_columns(tags))
 }
 
+/// The position in `tags` of the group 48 that [`read_columns`] takes as the column width: the
+/// first one after the first column type (75), when that type is a column type. None for an
+/// MTEXT without columns of this kind, whose 48 is the linetype scale.
+pub(crate) fn column_width_index(tags: &[Tag]) -> Option<usize> {
+    // An application's group 101 does not begin the embedded object.
+    let mut own_tags = super::common::outside_app(tags).take_while(|(_, t)| t.code != 101);
+    let (_, kind) = own_tags.find(|(_, t)| t.code == 75)?;
+    column_kind(kind.i64())?;
+    own_tags.find(|(_, t)| t.code == 48).map(|(i, _)| i)
+}
+
 fn read_group_columns(tags: &[Tag]) -> Option<(MTextColumns, f64)> {
     let owned = own(tags);
     let own_tags: Vec<&Tag> = owned.iter().collect();
