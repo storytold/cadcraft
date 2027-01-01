@@ -415,6 +415,7 @@
 	Lines added	添加的行数
 	Lines deleted	删除的行数
 	Linetype	线型
+	Linetype Manager	线型管理器
 	Linetype Scale	线型比例
 	Linetype scale	线型比例
 	Ltscale	Ltscale
@@ -655,6 +656,7 @@
 	Requires a point (x,y, @dx,dy or @d<a).	需要一个点 (x,y, @dx,dy 或 @d<a)。
 	Reset Palettes	重置选项板
 	Restore	恢复
+	Restore Interface	恢复界面
 	Restore Layer State	恢复图层状态
 	Reverse	反向
 	Reverse the order	反转顺序
@@ -1571,6 +1573,7 @@ menu	View	视图
 	Drawing list	图形列表
 	Scroll tabs left	向左滚动标签页
 	Scroll tabs right	向右滚动标签页
+	Drawing File...	图形文件...
 	Layout from Template...	来自样板的布局...
 	Image	图像
 	Adjust...	调整...

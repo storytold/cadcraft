@@ -253,7 +253,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             if !st.file_type.versioned() && st.file_type != FileType::Dwt {
                 note(ui, crate::tl!("An export of the drawing as shown: the drawing keeps its own file."));
             }
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     save_clicked = ui.button(crate::tl!("Save...")).clicked();
