@@ -28,6 +28,18 @@ pub(crate) fn place_proxy_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value
     cadcraft_fonts::place_leaning(&font, value, &params)
 }
 
+/// The box of what TEXT `t` draws, its letters measured: the document's
+/// box is an estimate that other fonts, fitted and oblique text reach past. Text that leans past the
+/// shapers' limit draws in one place by itself and in another in proxy graphics; the box holds both.
+pub(crate) fn text_ink_box(d: &Drawing, t: &cadcraft_doc::Text) -> Bounds2 {
+    let ink = |sh: &cadcraft_fonts::Shaped| {
+        let points = sh.strokes.iter().chain(sh.glyphs.iter().flatten()).flatten();
+        Bounds2::from_points(points.copied().filter(|p| p.is_finite()))
+    };
+    let own = ink(&place_text_entity(d, t, &t.value).0);
+    if t.oblique.tan().abs() < 10.0 { own } else { own.union(&ink(&place_proxy_text_entity(d, t, &t.value).0)) }
+}
+
 /// The dimensions used to display a two-point TEXT, ATTRIB or ATTDEF, for file writers.
 pub fn fitted_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> cadcraft_doc::Text {
     let (font, params) = text_params(d, t);
