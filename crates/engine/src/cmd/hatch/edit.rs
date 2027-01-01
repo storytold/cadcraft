@@ -787,7 +787,7 @@ impl Interactive for HatchEditM {
             }
             (Ask::AddPoint, Input::Point(p)) => self.apply(s, json!({ "addPoints": [[p.x, p.y]] })),
             (Ask::AddObject, Input::Pick(hs)) => {
-                let (used, left_out, over, full) = {
+                let (used, closed, left_out, over, full) = {
                     let d = s.doc()?;
                     let mut have: HashSet<Handle> = self.added.iter().copied().collect();
                     let mut open = self.added.iter().filter(|h| d.entity(**h).is_some_and(|e| counts_as_open(d, e))).count();
@@ -839,7 +839,7 @@ impl Interactive for HatchEditM {
                         self.added.truncate(before);
                         (new, room)
                     });
-                    (used, left_out, over, full)
+                    (used, loops.len(), left_out, over, full)
                 };
                 if left_out > 0 {
                     s.echo(format!("At most {MAX_ADDED_OPEN} open curves trace boundaries together; {left_out} more are left out."));
@@ -858,8 +858,15 @@ impl Interactive for HatchEditM {
                     let hs: Vec<String> = std::mem::take(&mut self.added).iter().map(|h| h.hex()).collect();
                     return self.apply(s, json!({ "addBoundary": hs }));
                 }
+                let unused = self.added.iter().filter(|h| !used.contains(*h)).count();
                 s.echo(if self.added.is_empty() {
                     "No closed boundary objects selected.".to_string()
+                } else if closed > 0 {
+                    // Some loops close, but objects beside them close none: Enter adds the loops.
+                    format!(
+                        "{} found, {closed} boundary loop(s); {unused} object(s) close none. Enter adds those loops and leaves those objects out",
+                        self.added.len()
+                    )
                 } else {
                     format!("{} found; they close no boundary yet", self.added.len())
                 });

@@ -240,25 +240,33 @@ impl Interactive for HatchPickM {
                 let picked: HashSet<Handle> = self.objects().into_iter().collect();
                 // Closed objects, and open curves that may close a boundary with other picks. Each
                 // kind has its own limit, so many LINEs leave the room closed objects need.
-                let taken: Vec<Handle> = {
+                // What the limits refuse is counted apart from the objects that cannot bound a hatch.
+                let (taken, others, open_left_out, closed_left_out) = {
                     let d = s.doc()?;
                     let open_before = picked.iter().filter(|h| d.entity(**h).is_some_and(|e| counts_as_open(d, e))).count();
                     let mut room = [MAX_PICKS.saturating_sub(picked.len() - open_before), MAX_OPEN_CURVES.saturating_sub(open_before)];
                     let mut seen: HashSet<Handle> = picked.clone();
                     let mut taken = Vec::new();
+                    let (mut others, mut open_left_out, mut closed_left_out) = (0, 0, 0);
                     for h in hs.iter().filter(|h| seen.insert(**h)) {
-                        let Some(e) = d.entity(*h).filter(|e| boundary_object(d, e)) else { continue };
+                        let Some(e) = d.entity(*h).filter(|e| boundary_object(d, e)) else {
+                            others += 1;
+                            continue;
+                        };
+                        let is_open = counts_as_open(d, e);
                         let [closed_room, open_room] = &mut room;
-                        let room = if counts_as_open(d, e) { open_room } else { closed_room };
+                        let room = if is_open { open_room } else { closed_room };
                         if *room > 0 {
                             *room -= 1;
                             taken.push(*h);
+                        } else if is_open {
+                            open_left_out += 1;
+                        } else {
+                            closed_left_out += 1;
                         }
                     }
-                    taken
+                    (taken, others, open_left_out, closed_left_out)
                 };
-                let kept: HashSet<Handle> = taken.iter().copied().collect();
-                let others = hs.iter().filter(|h| !kept.contains(h) && !picked.contains(h)).count();
                 if !taken.is_empty() {
                     self.picks.push(Pick::Objects(taken.clone()));
                     if let Err(e) = self.retrace(s) {
@@ -266,6 +274,12 @@ impl Interactive for HatchPickM {
                         s.echo(e.to_string());
                         return Ok(Step::Continue);
                     }
+                }
+                if open_left_out > 0 {
+                    s.echo(format!("At most {MAX_OPEN_CURVES} open curves trace boundaries together; {open_left_out} more are left out."));
+                }
+                if closed_left_out > 0 {
+                    s.echo(format!("At most {MAX_PICKS} closed objects are picked; {closed_left_out} more are left out."));
                 }
                 let loops = self.object_loops.len();
                 s.echo(match (others, loops) {

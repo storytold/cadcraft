@@ -3648,6 +3648,43 @@ mod tests {
         assert!(s.execute("hatchedit", &json!({ "handles": [hx], "addBoundary": [r2, lone] })).is_err());
     }
 
+    /// HATCHEDIT's add Object, picked with a stray line beside a closed object, counts the loop
+    /// the closed object makes instead of saying nothing closes.
+    #[test]
+    fn hatchedit_add_object_counts_the_loop_beside_a_stray_line() {
+        let mut s = Session::new();
+        let r = s.execute("rectang", &json!({ "p1": [-10, -10], "p2": [20, 20] })).unwrap()["handle"].as_str().unwrap().to_string();
+        let hx = s.execute("hatch", &json!({ "handles": [r] })).unwrap()["handle"].as_str().unwrap().to_string();
+        let sq = s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap()["handle"].as_str().unwrap().to_string();
+        s.execute("line", &json!({ "points": [[100, 0], [110, 0]] })).unwrap();
+        let stray = *s.doc().unwrap().model.handles().last().unwrap();
+        s.set_selection(vec![Handle::parse_hex(&hx).unwrap()]);
+        s.start("hatchedit").unwrap();
+        s.input(Input::Keyword("add Object".into())).unwrap();
+        s.input(Input::Pick(vec![Handle::parse_hex(&sq).unwrap(), stray])).unwrap();
+        let said = s.log.join("\n");
+        assert!(said.contains("2 found, 1 boundary loop(s)"), "{said}");
+        assert!(!said.contains("close no boundary yet"), "{said}");
+    }
+
+    /// HATCHPICK's Objects mode names the open-curve limit for the curves it leaves out for lack
+    /// of room, instead of saying they cannot bound a hatch.
+    #[test]
+    fn hatchpick_names_the_open_curve_limit_for_the_curves_it_leaves_out() {
+        let mut s = Session::new();
+        for i in 0..=MAX_OPEN_CURVES {
+            let x = 100.0 + 3.0 * i as f64;
+            s.execute("line", &json!({ "points": [[x, 0], [x + 1.0, 0]] })).unwrap();
+        }
+        let lines = s.doc().unwrap().model.handles();
+        s.start("hatchpick").unwrap();
+        s.input(Input::Text("Objects".into())).unwrap();
+        s.input(Input::Pick(lines)).unwrap();
+        let said = s.log.join("\n");
+        assert!(said.contains("1 more are left out"), "{said}");
+        assert!(!said.contains("cannot bound a hatch"), "{said}");
+    }
+
     #[test]
     fn dash_boundary_advanced_options() {
         // Repro from #2996: Advanced options -> Boundary set -> New takes selection,
