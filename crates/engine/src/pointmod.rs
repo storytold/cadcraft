@@ -56,8 +56,7 @@ impl Axes {
         self.letters(false)
     }
 
-    /// The filtered coordinates of `first` with the rest from `second` (Z is not stored: there
-    /// is no 3D yet, so a Z taken from either point is dropped).
+    /// The filtered X and Y of `first` with the rest from `second` (`Frame::Filter` carries Z).
     pub fn combine(self, first: Vec2, second: Vec2) -> Vec2 {
         Vec2::new(if self.x { first.x } else { second.x }, if self.y { first.y } else { second.y })
     }
@@ -77,8 +76,8 @@ pub enum Frame {
     From { base: Option<Vec2> },
     /// `M2P`/`MTP`: the first point once given (with its Z), then the second.
     Mid { first: Option<Vec2>, z: EnteredZ },
-    /// A point filter: the point to take `keep` from once given, then the rest.
-    Filter { keep: Axes, first: Option<Vec2> },
+    /// A point filter: the point to take `keep` from once given (with its Z), then the rest.
+    Filter { keep: Axes, first: Option<Vec2>, z: EnteredZ },
     /// `<a`: the next point lies on the line through `base` in direction `dir` (a unit vector).
     Angle { base: Vec2, dir: Vec2 },
     /// An object snap override for the next point only: one [`mode`] bit, or 0 for `NON` (no
@@ -94,7 +93,7 @@ pub enum Frame {
 
 impl Frame {
     fn holds_height(self) -> bool {
-        matches!(self, Self::Mid { first: Some(_), .. } | Self::Track { last: Some(_), .. })
+        matches!(self, Self::Mid { first: Some(_), .. } | Self::Filter { first: Some(_), .. } | Self::Track { last: Some(_), .. })
     }
 
     /// Whether it was given its first point, which `@` is measured from next.
@@ -202,8 +201,8 @@ impl Session {
             Frame::From { base: Some(b) } => Prompt::new("<Offset>", point).base(b),
             Frame::Mid { first: None, .. } => Prompt::new("First point of mid", point),
             Frame::Mid { first: Some(f), .. } => Prompt::new("Second point of mid", point).base(f),
-            Frame::Filter { keep, first: None } => Prompt::new(format!("{} of", keep.name()), point).base_opt(p.base),
-            Frame::Filter { keep, first: Some(_) } => Prompt::new(format!("(need {})", keep.need()), point).base_opt(p.base),
+            Frame::Filter { keep, first: None, .. } => Prompt::new(format!("{} of", keep.name()), point).base_opt(p.base),
+            Frame::Filter { keep, first: Some(_), .. } => Prompt::new(format!("(need {})", keep.need()), point).base_opt(p.base),
             Frame::TempTrack => Prompt::new("Specify temporary OTRACK point", point),
             Frame::Track { last: None, .. } => Prompt::new("First tracking point", point),
             Frame::Track { last: Some(l), .. } => Prompt::new("Next point (Press ENTER to end tracking)", point).base(l),
@@ -259,7 +258,7 @@ impl Session {
             return (dir.is_finite() && base.is_finite()).then_some(Frame::Angle { base, dir });
         }
         if let Some(keep) = Axes::parse(b) {
-            return Some(Frame::Filter { keep, first: None });
+            return Some(Frame::Filter { keep, first: None, z: EnteredZ::default() });
         }
         if let Some(mode) = parse_snap(b) {
             return Some(Frame::Snap { mode });
@@ -479,8 +478,9 @@ impl Session {
                     self.set_last_point_with_height(p, height);
                     return Ok(Took::Modifier(depth));
                 }
-                Frame::Filter { keep, first: None } => {
-                    self.point_mods.push(Frame::Filter { keep, first: Some(p) });
+                Frame::Filter { keep, first: None, .. } => {
+                    let height = self.entered_height();
+                    self.push_modifier_height(Frame::Filter { keep, first: Some(p), z: height.entered });
                     return Ok(Took::Modifier(depth));
                 }
                 Frame::TempTrack => {
@@ -507,7 +507,13 @@ impl Session {
                         snap_fallback: first.snap_fallback || second.snap_fallback,
                     });
                 }
-                Frame::Filter { keep, first: Some(f) } => p = keep.combine_in(&self.input_ucs(), f, p),
+                Frame::Filter { keep, first: Some(f), z } => {
+                    p = keep.combine_in(&self.input_ucs(), f, p);
+                    let first = self.take_modifier_height(top, z);
+                    if keep.z {
+                        self.point_z = Some(first);
+                    }
+                }
                 Frame::Angle { base, dir } => p = base + dir * (p - base).dot(dir),
                 Frame::Snap { mode: 0 } => {}
                 Frame::Snap { mode } => {

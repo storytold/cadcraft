@@ -2,7 +2,7 @@
 
 use cadcraft_engine::doc::{EntityKind, Handle, Line, LwPolyline, RawTag, Space, Unknown};
 use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
-use cadcraft_engine::pointmod::Frame;
+use cadcraft_engine::pointmod::{Axes, Frame};
 use cadcraft_engine::snap;
 use cadcraft_engine::{EnteredZ, Session};
 use serde_json::{Value, json};
@@ -481,4 +481,103 @@ fn align_turns_unscaled_upright_pairs_that_lean_opposite_ways() {
     let params = json!({ "handles": [h], "s1": [0, 0, 0], "d1": [0, 0, 0], "s2": [0.0003, 0, 100], "d2": [-0.0003, 0, 100] });
     s.execute("align", &params).unwrap();
     assert!(ends(&s)[1].x < 0.0, "{:?}", ends(&s));
+}
+
+/// `.z`, `.xz` and `.yz` carry the first point's Z (and whether it was supplied) onto the combined
+/// point; `.x`, `.y` and `.xy` keep the second input's Z.
+#[test]
+fn coordinate_filters_keep_the_selected_height() {
+    let align_cases = [
+        // First point supplies Z: overrides the second input's Z (or lack of Z).
+        (".z 0,0,8 20,0,3", [[20.0, 0.0, 8.0], [32.0, 0.0, 17.0]]),
+        (".z 0,0,8 20,0", [[20.0, 0.0, 8.0], [32.0, 0.0, 17.0]]),
+        (".z 0,0,0 20,0,3", [[20.0, 0.0, 0.0], [32.0, 0.0, 9.0]]),
+        (".xz 20,99,8 99,5,3", [[20.0, 5.0, 8.0], [32.0, 5.0, 17.0]]),
+        (".yz 99,5,8 20,99,3", [[20.0, 5.0, 8.0], [32.0, 5.0, 17.0]]),
+        // First point lacks a supplied Z: ALIGN leaves the object's height alone despite the second input's Z.
+        (".z 0,0 20,0,8", [[20.0, 0.0, 2.0], [32.0, 0.0, 11.0]]),
+        (".xz 20,99 99,5,8", [[20.0, 5.0, 2.0], [32.0, 5.0, 11.0]]),
+        (".yz 99,5 20,99,8", [[20.0, 5.0, 2.0], [32.0, 5.0, 11.0]]),
+        // Filters without Z keep the second input's height (and whether it was supplied).
+        (".x 20,99,8 99,5,3", [[20.0, 5.0, 3.0], [32.0, 5.0, 12.0]]),
+        (".y 99,5,8 20,99,3", [[20.0, 5.0, 3.0], [32.0, 5.0, 12.0]]),
+        (".xy 20,5,8 99,99,3", [[20.0, 5.0, 3.0], [32.0, 5.0, 12.0]]),
+        (".xy 20,5,8 99,99", [[20.0, 5.0, 2.0], [32.0, 5.0, 11.0]]),
+        // Nested filters and combinations with FROM / M2P.
+        (".z 0,0,8 .x 20,99,1 99,5,3", [[20.0, 5.0, 8.0], [32.0, 5.0, 17.0]]),
+        (".x 20,99,1 .z 0,0,8 99,5,3", [[20.0, 5.0, 8.0], [32.0, 5.0, 17.0]]),
+        ("FROM .z 0,0,8 10,0,3 @10,5,2", [[20.0, 5.0, 10.0], [32.0, 5.0, 19.0]]),
+        ("M2P .z 0,0,8 10,5,3 30,5,10", [[20.0, 5.0, 9.0], [32.0, 5.0, 18.0]]),
+        (".z 0,0,8 TK 20,5,3 ", [[20.0, 5.0, 8.0], [32.0, 5.0, 17.0]]),
+    ];
+    for (dest, want) in align_cases {
+        let (mut s, h) = sloping();
+        s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+        s.script(&format!("ALIGN 0,0,2 {dest}\n\n")).unwrap();
+        assert_ends(&s, want, dest);
+    }
+
+    // Numeric Z consumers (POINT and 3DPOLY) also receive the selected Z.
+    for (typed, want) in [
+        (".z 0,0,8 20,5,3", Vec3::new(20.0, 5.0, 8.0)),
+        (".xz 20,99,8 99,5", Vec3::new(20.0, 5.0, 8.0)),
+        (".z 0,0 20,5,3", Vec3::new(20.0, 5.0, 0.0)),
+        (".xy 20,5,8 99,99,3", Vec3::new(20.0, 5.0, 3.0)),
+    ] {
+        let mut s = Session::new();
+        s.script(&format!("POINT {typed}\n")).unwrap();
+        let pts: Vec<Vec3> =
+            s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Point(p) = &e.kind { Some(p.p) } else { None }).collect();
+        assert_eq!(pts.len(), 1, "{typed}: {pts:?}");
+        assert!((pts[0] - want).len() < 1e-9, "{typed}: {:?}, not {want:?}", pts[0]);
+    }
+    let mut s = Session::new();
+    s.script("3DPOLY .yz 99,5,8 20,99,3 30,5,8\n\n").unwrap();
+    let poly =
+        s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Polyline3d(p) = &e.kind { Some(p.points.clone()) } else { None }).unwrap();
+    assert!((poly[0] - Vec3::new(20.0, 5.0, 8.0)).len() < 1e-9, "{poly:?}");
+
+    // Elevated UCS: a 2D LISP point keeps the UCS plane for POINT, while ALIGN treats it as no height.
+    let mut s = Session::new();
+    s.execute("ucs", &json!({ "option": "origin", "origin": [0, 0, 10] })).unwrap();
+    s.cmdline("POINT .z 0,0,5 20,5,1").unwrap();
+    s.cmdline("POINT .z (list 0 0) 20,5,1").unwrap();
+    let pts: Vec<Vec3> = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Point(p) = &e.kind { Some(p.p) } else { None }).collect();
+    assert_eq!(pts.len(), 2, "{pts:?}");
+    assert!((pts[0] - Vec3::new(20.0, 5.0, 15.0)).len() < 1e-9, "{pts:?}");
+    assert!((pts[1] - Vec3::new(20.0, 5.0, 10.0)).len() < 1e-9, "{pts:?}");
+
+    let (mut s, h) = sloping();
+    s.execute("ucs", &json!({ "option": "origin", "origin": [0, 0, 10] })).unwrap();
+    s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+    s.script("ALIGN 0,0,2 .z (list 0 0) 20,5,1\n\n").unwrap();
+    assert_ends(&s, [[20.0, 5.0, 2.0], [32.0, 5.0, 11.0]], "elevated UCS 2D LISP .z");
+
+    // A public Frame::Filter literal supplies its stored EnteredZ directly.
+    let (mut s, h) = sloping();
+    s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+    s.script("ALIGN 0,0,2\n").unwrap();
+    s.point_mods.push(Frame::Filter { keep: Axes::parse(".z").unwrap(), first: Some(Vec2::ZERO), z: EnteredZ { z: 8.0, given: true } });
+    s.script("20,5,3\n\n").unwrap();
+    assert_ends(&s, [[20.0, 5.0, 8.0], [32.0, 5.0, 17.0]], "public filter frame");
+}
+
+#[test]
+fn coordinate_filter_preserves_unknown_snap_fallback() {
+    for (osnapz, elevation) in [(false, 12.0), (true, 12.0)] {
+        let (mut s, h) = sloping();
+        s.execute("mline", &json!({ "points": [[50, 50], [90, 50]] })).unwrap();
+        s.doc_mut().unwrap().header.set_f64("ELEVATION", elevation);
+        s.settings.osnapz = osnapz;
+        s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+        s.script("ALIGN 0,0,2 FROM .z\n").unwrap();
+        let hit = snap::osnap(s.doc().unwrap(), &Space::Model, Vec2::new(50.0, 50.2), 2.0, snap::mode::END, None, false).unwrap();
+        s.input_snapped(hit).unwrap();
+        // Second point of `.z` gives XY and a decoy Z; `.z` keeps the unknown snap fallback from the first.
+        s.script("10,0,99\n@20,0,1\n\n").unwrap();
+        let numeric = elevation + 1.0;
+        let height = if osnapz { numeric } else { 2.0 };
+        assert_ends(&s, [[30.0, 0.0, height], [42.0, 0.0, height + 9.0]], &format!("osnapz={osnapz}"));
+        assert!((s.last_point3().z - numeric).abs() < 1e-9, "numeric snap fallback: {:?}", s.last_point3());
+    }
 }
