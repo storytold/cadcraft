@@ -252,6 +252,52 @@ fn plot_display_uses_the_visible_rectangle_in_a_turned_view() {
     assert_eq!(colors("display", Value::Null), (true, false), "Display must plot the red mark visible in the turned view, not the blue mark");
 }
 
+/// The detail the Plot Preview draws when zoomed in (a PNG `crop`) is that part of the whole-sheet
+/// plot, also for a Display area in a turned view.
+#[test]
+fn a_crop_of_a_display_plot_in_a_turned_view_is_that_part_of_the_whole_plot() {
+    // At 300 dpi the 127 mm sheet is 1500 pixels, so a crop of its middle half starts on whole pixels.
+    use cadcraft_color::Color;
+    use cadcraft_doc::{Common, EntityKind, Line, Lineweight, Space};
+    use cadcraft_engine::View;
+    use cadcraft_geom::{Vec2, Vec3};
+
+    let mut s = session();
+    s.viewport_px = (400.0, 400.0);
+    let view = View { center: Vec2::new(10.0, 20.0), height: 100.0, twist: std::f64::consts::FRAC_PI_4 };
+    assert!(s.state_mut().unwrap().set_view(view));
+    for (x, y, color) in [(65.0, 20.0, 1), (55.0, 65.0, 5), (10.0, 20.0, 3)] {
+        let line = Line { a: Vec3::new(x, y - 8.0, 0.0), b: Vec3::new(x, y + 8.0, 0.0) };
+        let common = Common { color: Color::Index(color), lineweight: Lineweight::Mm100(100), ..Default::default() };
+        s.doc_mut().unwrap().add(&Space::Model, common, EntityKind::Line(line)).unwrap();
+    }
+    let mut plot = |crop: Option<[f64; 4]>| {
+        let mut opts = json!({ "layout": "Model", "device": "CADCraft PNG", "plotArea": "display",
+            "width": 127, "height": 127, "margins": [5, 5, 5, 5], "resolution": 300, "lineweights": true });
+        if let Some(c) = crop {
+            opts["crop"] = json!(c);
+        }
+        let result = s.execute("plot", &opts).unwrap();
+        let png = base64_decode(result["data"].as_str().unwrap()).unwrap();
+        cadcraft_io::raster::decode(&png).unwrap()
+    };
+    let full = plot(None);
+    let part = plot(Some([0.25, 0.25, 0.75, 0.75]));
+    let (w, h) = (full.width() as usize, full.height() as usize);
+    assert_eq!((part.width() as usize, part.height() as usize), (w / 2, h / 2), "half the sheet each way");
+    let (full_px, part_px) = (full.rgba().as_chunks::<4>().0, part.rgba().as_chunks::<4>().0);
+    let (mut drawn, mut differing) = (0, 0);
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            let (a, b) = (part_px[y * (w / 2) + x], full_px[(y + h / 4) * w + x + w / 4]);
+            drawn += usize::from(a[0] < 200 || a[1] < 200 || a[2] < 200);
+            differing += usize::from(a.iter().zip(b).take(3).any(|(p, q)| p.abs_diff(q) > 8));
+        }
+    }
+    assert!(drawn > 20, "the crop shows part of the drawing ({drawn} inked pixels)");
+    assert_eq!(differing, 0, "the crop is that part of the whole plot");
+}
+
 #[test]
 fn a_plot_never_replaces_a_drawing_with_plot_bytes() {
     let mut s = session();
