@@ -448,6 +448,43 @@ fn pedit_undo_does_not_bring_back_a_polyline_erased_from_outside() {
     assert_eq!(vertices(&s, h).len(), 4);
 }
 
+fn keeps_outside_move(script: &str, later: &[&str]) {
+    let mut s = Session::new();
+    s.script(script).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.execute("move", &json!({"handles":[h.hex()], "from":[0,0], "to":[0,100]})).unwrap();
+    assert_refused(&mut s, h);
+    assert!(s.take_refusal().is_some_and(|reason| reason.starts_with("Cannot undo")));
+    undoes_a_later_step(&mut s, later);
+    assert_refused(&mut s, h);
+    assert!(s.take_refusal().is_some_and(|reason| reason.starts_with("Cannot undo")));
+}
+
+#[test]
+fn lengthen_keeps_outside_move() {
+    keeps_outside_move("LINE 0,0 10,0\n\nLENGTHEN DE 5 8,0\n", &["12,100"]);
+}
+
+#[test]
+fn textedit_keeps_outside_move() {
+    keeps_outside_move("TEXT 0,0 5 0 HELLO\n\nTEXTEDIT 1,1\nWORLD\n", &["1,101", "NEXT"]);
+}
+
+#[test]
+fn single_object_undo_keeps_an_unrelated_line() {
+    for (create, edit) in [("LINE 0,0 10,0\n\n", "LENGTHEN DE 5 8,0\n"), ("TEXT 0,0 5 0 HELLO\n\n", "TEXTEDIT 1,1\nWORLD\n")] {
+        let mut s = Session::new();
+        s.script(create).unwrap();
+        let original = s.doc().unwrap().model.last().unwrap().clone();
+        s.script(edit).unwrap();
+        let line = outside(&mut s);
+        assert_ne!(s.doc().unwrap().entity(original.handle).unwrap().kind, original.kind);
+        s.cmdline("U").unwrap();
+        assert_eq!(s.doc().unwrap().entity(original.handle).unwrap().kind, original.kind);
+        assert!(s.doc().unwrap().entity(line).is_some());
+    }
+}
+
 /// A polyline broken in PEDIT, still at the option menu: the drawing before the Break, the
 /// polyline and the piece split off.
 fn broken_polyline(s: &mut Session) -> (Drawing, Handle, Handle) {

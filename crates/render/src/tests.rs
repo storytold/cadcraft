@@ -3611,6 +3611,39 @@ fn proxy_graphics_draw_like_block_contents() {
     assert!(build(&d, &Space::Model, &Options::default()).prims.is_empty());
 }
 
+/// A text of proxy graphics that a matrix of the picture leans past the shapers' limit (a wide frame turned
+/// by a quarter turn) is drawn with all its lean, the top of a stem displaced from its foot by the height along
+/// the lean; the same text outside proxy graphics keeps the limit.
+#[test]
+fn proxy_text_keeps_a_lean_past_the_shear_limit() {
+    let (height, rotation, shear) = (0.5, 0.7_f64, 49.995_f64);
+    let text = EntityKind::Text(cadcraft_doc::Text {
+        insert: Vec3::new(0.4, 0.1, 0.0),
+        align_pt: None,
+        height,
+        value: "L".into(),
+        rotation,
+        width_factor: 1.0,
+        oblique: shear.atan(),
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    });
+    // The stem's top is `height` above its foot in the text's frame, `height * shear` along the baseline more.
+    let stem = Vec2::new(height * shear, height).rotate(rotation);
+    let has_stem = |l: &DisplayList| l.verts.iter().any(|p| l.verts.iter().any(|q| (*q - *p - stem).len() < 1e-9));
+    let mut d = Drawing::new_imperial();
+    let graphics = vec![block_entity(7, Common::default(), text.clone())];
+    let proxy = EntityKind::Unknown(cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+    d.add(&Space::Model, Common::default(), proxy).unwrap();
+    assert!(has_stem(&build(&d, &Space::Model, &Options::default())), "the proxy's text is leaned all the way");
+    let mut plain = Drawing::new_imperial();
+    plain.add(&Space::Model, Common::default(), text).unwrap();
+    assert!(!has_stem(&build(&plain, &Space::Model, &Options::default())), "ordinary text leans no further than the limit");
+}
+
 /// On a locked layer, a proxy's graphics fade like a block's contents: layer 0 in the picture takes
 /// the proxy's fade, a ByBlock part on an unlocked layer only the proxy's own transparency.
 #[test]

@@ -162,6 +162,9 @@ struct Ctx<'a> {
     /// The entities drawn are a dimension's block: its POINT objects are the dimension's
     /// definition points, drawn as dots whatever the point style (`PDMODE`).
     dim_block: bool,
+    /// The entities drawn are proxy graphics: a text in them may lean further than ordinary text, as the matrices
+    /// of the picture turn and stretch it.
+    proxy: bool,
 }
 
 impl Ctx<'_> {

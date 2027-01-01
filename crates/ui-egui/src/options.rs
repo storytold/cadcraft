@@ -640,6 +640,30 @@ fn apply_right_click(o: &mut UiOptions, c: &UiChanges) {
     }
 }
 
+/// The menu bar, bars and panels as a first start shows them; every other preference stays. Both
+/// RESTOREINTERFACE and Reset to Defaults go through here.
+pub(crate) fn restore_layout(app: &mut CadApp) {
+    let d = crate::UiState::default();
+    // The panel arrangement goes through the dock, which also sets the panels' visibility.
+    // Resetting it has no way to fail.
+    let _ = crate::docking::command(app, true, &Value::Null);
+    let ui = &mut app.ui;
+    ui.show_toolbar = d.show_toolbar;
+    ui.show_file_tabs = d.show_file_tabs;
+    ui.show_status_bar = d.show_status_bar;
+    ui.show_command_line = d.show_command_line;
+    // A width set by dragging is part of the arrangement, as the panels' sizes are.
+    ui.cmdline_width = d.cmdline_width;
+    ui.show_viewcube = d.show_viewcube;
+    ui.show_layer_list = d.show_layer_list;
+    ui.toolset_tab = d.toolset_tab;
+    ui.collapsed_groups = d.collapsed_groups;
+    ui.hidden_tools = d.hidden_tools;
+    // Where the host has no native menu bar the in-window one is the only menu: it must be there
+    // (#1240).
+    ui.in_window_menu = !app.native_menus;
+}
+
 /// The interface preferences back to their defaults (the interface language stays).
 fn reset_ui(app: &mut CadApp) {
     // Everything interface, back to its defaults: a hidden menu bar, tool bar, palettes or
@@ -662,9 +686,7 @@ fn reset_ui(app: &mut CadApp) {
         last_pgp_dir,
         ..Default::default()
     };
-    // Where the host has no native menu bar the in-window one is the only menu: the reset must
-    // leave it in place (#1240).
-    app.ui.in_window_menu = !app.native_menus;
+    restore_layout(app);
     // The Dimensions and Files tabs' settings go back to theirs: no saved dimension defaults
     // for new drawings, no alternate or fallback font (the engine's reset clears the template).
     app.session.set_dim_defaults(Map::new());
@@ -793,15 +815,17 @@ impl CadApp {
     }
 
     /// The Files tab's settings (process-wide): the default template and the font substitutes. A
-    /// font change redraws the text.
+    /// font change redraws the text; a font setting that stays as it is does not.
     fn apply_file_settings(&mut self, c: &UiChanges) {
+        let fonts = || (cadcraft_fonts::ttf::font_alt(), cadcraft_fonts::ttf::fallback_fonts());
+        let before = fonts();
         if let Some(name) = &c.font_alt {
             cadcraft_fonts::ttf::set_font_alt(name);
         }
         if let Some(list) = &c.font_fallback {
             cadcraft_fonts::ttf::set_fallback_fonts(list);
         }
-        if c.font_alt.is_some() || c.font_fallback.is_some() {
+        if fonts() != before {
             self.session.touch();
         }
     }
