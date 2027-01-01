@@ -1749,7 +1749,7 @@ impl CadApp {
         let mut touch = std::mem::take(&mut self.touch);
         // Past the time-sensitive right-click's limit, with a margin for the frames in between.
         touch.right_hold = f64::from(self.options.right_click_hold_ms) / 1000.0 + 0.05;
-        if !framework::popup_open(ctx) {
+        if !framework::menu_open(ctx) {
             touch.restore_pointer();
         }
         if let Some(is_pen) = &self.services.is_pen {
@@ -1760,7 +1760,7 @@ impl CadApp {
         touch.set_drawing(drawing);
         touch.filter(&mut raw.events, now, canvas, &|p| canvas::touch_target(self, ctx, p));
         if touch.take_dismissed() {
-            framework::close_popups(ctx);
+            framework::close_menus(ctx);
             canvas::close_menus(self);
         }
         self.touch = touch;

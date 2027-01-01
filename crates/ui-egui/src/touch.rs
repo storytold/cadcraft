@@ -33,8 +33,9 @@
 //! is a real mouse's or pen's.
 //!
 //! The native backend ([`TouchMouse::native`]) makes only the first two streams, and its pointer
-//! events follow their touch event instead of preceding it, at the same position. Any other
-//! pointer event there is a real mouse's, and the crosshair follows it over the canvas.
+//! events follow their touch event instead of preceding it, at the same position. On X11 winit also
+//! moves the cursor to the first finger right before each of its touch events; that move is dropped.
+//! Any other pointer event there is a real mouse's, and the crosshair follows it over the canvas.
 //!
 //! Touch sequences that start off the canvas, pen contacts ([`TouchMouse::classify`]) and mouse
 //! input pass through unchanged.
@@ -292,8 +293,8 @@ pub struct TouchMouse {
     /// How long [`Action::HeldRightClick`] holds the button (seconds): longer than the time that
     /// tells a held right-click from a quick one.
     pub right_hold: f64,
-    /// When a held right-click ends. Its release is where the crosshair is then: as with a button
-    /// of its own, a mouse that moves away meanwhile makes it no click.
+    /// When a held right-click ends. It is released where the crosshair is by then: if a real mouse
+    /// has moved the crosshair away meanwhile, egui sees a drag, not a click.
     right_until: Option<f64>,
     /// The time of the frame being filtered.
     now: f64,
@@ -563,10 +564,13 @@ impl TouchMouse {
         }
         // Web backend: pointer events that a touch event right after them may have made.
         let mut held: Vec<Event> = Vec::new();
-        for e in input {
+        let mut input = input.into_iter().peekable();
+        while let Some(e) = input.next() {
             if is_synthesized_pointer(&e) {
                 match self.backend {
                     Backend::Web => held.push(e),
+                    // X11: the cursor put at the touch that follows, which says it all.
+                    Backend::Native if matches!((&e, input.peek()), (Event::PointerMoved(p), Some(Event::Touch { pos, .. })) if p == pos) => {}
                     Backend::Native => match self.echo.filter(|(at, _)| is_echo(&e, *at)) {
                         // Queued, so the pointer is gone a frame after the release: the drawing
                         // reads a click's position from where the pointer is.
@@ -1627,6 +1631,33 @@ mod tests {
         ev.extend(native_frame(&mut m, 5.3, native(TouchPhase::End, end)));
         assert!(presses(&ev).is_empty());
         assert_eq!(m.crosshair(), Some(CENTRE + Vec2::new(50.0, 20.0)));
+    }
+
+    #[test]
+    fn a_double_tap_works_where_the_cursor_is_moved_to_each_touch_before_it() {
+        // winit on X11: `CursorMoved` at the first finger, then its `Touch`.
+        let x11 = |phase, at| [vec![Event::PointerMoved(at)], native(phase, at)].concat();
+        let (at, panel) = (Pos2::new(100.0, 100.0), Pos2::new(50.0, 550.0));
+        let mut m = TouchMouse::native();
+        native_tap(&mut m, 1.0, at);
+        assert_eq!(m.crosshair(), Some(CENTRE));
+        let mut ev = Vec::new();
+        for (t, phase) in [(3.0, TouchPhase::Start), (3.05, TouchPhase::End), (3.15, TouchPhase::Start)] {
+            ev.extend(native_frame(&mut m, t, x11(phase, at)));
+        }
+        ev.extend(native_frame(&mut m, 3.15 + TAP_TIME, Vec::new()));
+        assert!(m.pressing(), "a double tap held");
+        ev.extend(native_frame(&mut m, 3.5, x11(TouchPhase::Move, at + Vec2::new(30.0, 0.0))));
+        ev.extend(native_frame(&mut m, 3.6, x11(TouchPhase::End, at + Vec2::new(30.0, 0.0))));
+        ev.extend(native_frame(&mut m, 3.7, Vec::new()));
+        assert_eq!(presses(&ev), vec![(true, CENTRE), (false, CENTRE + Vec2::new(30.0, 0.0))]);
+        assert!(!ev.contains(&Event::PointerMoved(at)), "{ev:?}");
+        // A touch on a panel still presses there.
+        let mut ev = native_frame(&mut m, 5.0, x11(TouchPhase::Start, panel));
+        ev.extend(native_frame(&mut m, 5.1, x11(TouchPhase::End, panel)));
+        ev.extend(native_frame(&mut m, 5.2, Vec::new()));
+        assert!(ev.contains(&Event::PointerMoved(panel)));
+        assert_eq!(presses(&ev), vec![(true, panel), (false, panel)]);
     }
 
     #[test]

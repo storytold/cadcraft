@@ -1433,13 +1433,21 @@ pub(crate) fn keep_press_on(app: &mut CadApp, shown: Option<(u64, cadcraft_doc::
     }
 }
 
-/// `resp`, of a widget of the drawing area, without the click or drag a touch made on the drawing or
+/// `resp`, of a widget of the drawing area, without the press, click or drag a touch made on the drawing or
 /// space that was on screen before a command of this same frame changed it. It is disabled for that
 /// frame, as a context menu also asks egui itself whether its enabled opener was clicked.
 pub(crate) fn of_this_drawing(app: &CadApp, mut resp: egui::Response) -> egui::Response {
     use egui::response::Flags;
     if app.canvas.touch_elsewhere {
-        resp.flags.remove(Flags::ENABLED | Flags::CLICKED | Flags::LONG_TOUCHED | Flags::DRAG_STARTED | Flags::DRAGGED | Flags::DRAG_STOPPED);
+        resp.flags.remove(
+            Flags::ENABLED
+                | Flags::CLICKED
+                | Flags::LONG_TOUCHED
+                | Flags::DRAG_STARTED
+                | Flags::DRAGGED
+                | Flags::DRAG_STOPPED
+                | Flags::IS_POINTER_BUTTON_DOWN_ON,
+        );
     }
     resp
 }
@@ -1464,7 +1472,7 @@ pub(crate) fn touch_target(app: &CadApp, ctx: &egui::Context, p: Pos2) -> crate:
     });
     if top.is_some() && top != app.canvas.widget {
         Target::Foreground
-    } else if crate::framework::popup_open(ctx) || canvas_menu_open(app) {
+    } else if crate::framework::menu_open(ctx) || canvas_menu_open(app) {
         Target::Dismiss
     } else {
         Target::Canvas
@@ -1488,8 +1496,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let tiles = tile_rects(app, full);
     let rect = tiles.iter().find(|(_, tile)| tile.active).map_or(full, |(r, _)| *r);
     // The command line above and everything before it may have changed the drawing since the input
-    // hook ran. Then a click the virtual mouse made for the other one does nothing here, nor does
-    // anything else the pointer does in this one frame; a mouse's click alone still counts.
+    // hook ran. In a frame that also brings a button event the virtual mouse made for the other one,
+    // the drawing ignores all clicks and drags, a mouse's too. Without such an event nothing changes:
+    // a mouse's click in that frame counts.
     let shown = app.drawing_and_space();
     app.canvas.touch_elsewhere = app.touch.clicked_on_another(&shown);
     let elsewhere = app.canvas.touch_elsewhere;

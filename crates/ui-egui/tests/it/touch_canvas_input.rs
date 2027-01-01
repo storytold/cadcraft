@@ -10,6 +10,7 @@ use cadcraft_ui_egui::viewcube::Layout;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase, vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable as _;
 use serde_json::json;
 
 const STEP: f64 = 1.0 / 60.0;
@@ -532,12 +533,18 @@ fn next_drawing() -> Vec<Event> {
 /// the input hook and before the canvas.
 #[test]
 fn a_tap_whose_frame_changes_the_drawing_does_nothing_in_the_next_one() {
-    for (what, release, on_cube) in [("press", false, false), ("release", true, false), ("release on the ViewCube", true, true)] {
+    let cases = [("press", false), ("release", true), ("release on the ViewCube", true), ("press on the UCS pill", false)];
+    for (what, release) in cases {
+        let (on_cube, on_pill) = (what.ends_with("ViewCube"), what.ends_with("pill"));
         let mut t = two_drawings();
         let at = t.screen_of(Vec2::new(30.0, 70.0));
         t.web_tap(at);
-        // On the circle's edge, or on the ViewCube.
-        let to = if on_cube { Layout::new(t.h.state().canvas.rect.unwrap()).center } else { t.screen_of(Vec2::new(55.0, 50.0)) };
+        let cube = Layout::new(t.h.state().canvas.rect.unwrap());
+        let to = match (on_cube, on_pill) {
+            (true, _) => cube.center,
+            (_, true) => cube.pill.center(),
+            _ => t.screen_of(Vec2::new(55.0, 50.0)), // the circle's edge
+        };
         let by = to - t.crosshair();
         t.frame(vec![touch(1, TouchPhase::Start, at)]);
         t.wait(SETTLE_TIME);
@@ -559,7 +566,10 @@ fn a_tap_whose_frame_changes_the_drawing_does_nothing_in_the_next_one() {
         assert!(t.h.ctx.input(|i| if release { i.pointer.primary_released() } else { i.pointer.primary_pressed() }), "{what}: in the same frame");
         assert_eq!(t.h.state().session.active, 1);
         let view = t.view();
-        t.wait(0.5);
+        while t.now < lifted + 1.0 {
+            assert!(!t.menu_open(), "{what}: no menu");
+            t.frame(Vec::new());
+        }
         assert!(t.h.state().session.selection().is_empty(), "{what}: nothing was picked");
         assert!(t.h.state().session.pending_window.is_none(), "{what}: no selection window");
         assert_eq!(t.view(), view, "{what}");
@@ -567,6 +577,8 @@ fn a_tap_whose_frame_changes_the_drawing_does_nothing_in_the_next_one() {
         t.web_tap(at);
         if on_cube {
             assert_ne!(t.view(), view, "the ViewCube zooms to the extents");
+        } else if on_pill {
+            assert!(t.menu_open(), "the coordinate system menu");
         } else {
             assert_eq!(t.h.state().session.selection().len(), 1);
         }
@@ -674,4 +686,28 @@ fn a_pan_whose_frame_changes_the_drawing_leaves_the_next_one_where_it_is() {
     assert_eq!(t.h.state().session.active, 1);
     t.wait(0.2);
     assert_eq!(t.view(), second);
+}
+
+#[test]
+fn a_tap_beside_a_palette_opened_from_its_icon_picks_and_leaves_it_open() {
+    let mut t = Touches::new(true);
+    t.h.state_mut().session.execute("circle", &json!({"center": [50, 50], "radius": 5})).unwrap();
+    t.h.state_mut().run("ui.dock", json!({"action":{"SetIconic":{"panel":"layers","iconic":true}}})).unwrap();
+    t.h.run_steps(4);
+    let right = t.h.state().canvas.rect.unwrap().right() - 1.0;
+    let icon = t.h.query_all_by_label("Properties").map(|n| n.rect()).find(|r| r.left() >= right).expect("the palette's icon");
+    t.web_tap(icon.center());
+    let palettes = |t: &Touches| craft::ui::runtime::overlay::open_popups(&t.h.ctx).len();
+    assert_eq!(palettes(&t), 1);
+    let at = t.screen_of(Vec2::new(20.0, 70.0));
+    t.web_tap(at);
+    let by = t.screen_of(Vec2::new(55.0, 50.0)) - t.crosshair();
+    t.frame(vec![touch(1, TouchPhase::Start, at)]);
+    t.wait(SETTLE_TIME);
+    t.frame(vec![touch(1, TouchPhase::Move, at + by)]);
+    t.frame(vec![touch(1, TouchPhase::End, at + by)]);
+    t.wait(0.5);
+    t.web_tap(at);
+    assert_eq!(t.h.state().session.selection().len(), 1);
+    assert_eq!(palettes(&t), 1, "the palette stays open");
 }
