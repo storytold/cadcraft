@@ -852,13 +852,18 @@ pub fn add(d: &mut Drawing, mut c: Constraint, opts: &SolveOptions) -> Result<u3
         let locked: Vec<usize> = before.iter().enumerate().filter(|(_, j)| !after.contains(j)).map(|(k, _)| k).collect();
         let rows_old = comp.rows(Some(pos));
         let nf = before.len();
+        // `run` was bounded without the held points and this Fix's rows; both are in this check.
+        let rows_all = rows_old + locked.len();
+        if (rows_all as f64) * (rows_all as f64) * (nf as f64) > 4e8 {
+            return Err(SolveError::TooLarge);
+        }
         let f = |x: &[f64], out: &mut Vec<f64>| comp.eval(x, out, Some(pos));
         let mut jac = lm::jacobian(&f, &o.x, &before, rows_old);
         let r_old = lm::rank_qr(&jac, rows_old, nf);
         for k in &locked {
             jac.extend((0..nf).map(|c| if c == *k { 1.0 } else { 0.0 }));
         }
-        if locked.is_empty() || lm::rank_qr(&jac, rows_old + locked.len(), nf) < r_old + locked.len() {
+        if locked.is_empty() || lm::rank_qr(&jac, rows_all, nf) < r_old + locked.len() {
             let mine: Vec<Handle> = comp.built.get(pos).map(|b| b.refs.iter().map(|r| r.handle).collect()).unwrap_or_default();
             let ids = comp.built.iter().filter(|b| b.id != id && b.refs.iter().any(|r| mine.contains(&r.handle))).map(|b| b.id).collect();
             return Err(SolveError::Redundant { ids });
