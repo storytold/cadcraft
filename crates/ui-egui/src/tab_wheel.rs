@@ -13,7 +13,8 @@ pub(crate) fn turned_to(ui: &egui::Ui, bar: Rect, current: usize, count: usize) 
     let (mut kept, held) = ui.data(|d| d.get_temp::<(f32, Option<usize>)>(id)).unwrap_or_default();
     let mut to = held.unwrap_or(current).min(last);
     let clicking = ui.input(|i| i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released());
-    let blocked = clicking || !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx());
+    let blocked =
+        clicking || !ui.is_enabled() || egui::Popup::is_any_open(ui.ctx()) || !craft::ui::runtime::overlay::open_popups(ui.ctx()).is_empty();
     if blocked || !ui.rect_contains_pointer(bar) {
         ui.data_mut(|d| d.remove::<(f32, Option<usize>)>(id));
         return (!blocked && to != current).then_some(to);

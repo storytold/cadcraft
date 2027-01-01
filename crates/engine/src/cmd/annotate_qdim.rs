@@ -80,6 +80,15 @@ fn geometry(s: &Session, hs: &[Handle]) -> Result<(Vec<Vec2>, Vec<(Vec2, f64)>)>
     Ok((pts, circles))
 }
 
+/// What the dimensions are measured from.
+#[derive(Clone, Copy)]
+struct MeasuredFrom {
+    /// The datum point of Baseline and Ordinate, if one is given.
+    datum: Option<Vec2>,
+    /// The direction of the X axis ordinates are measured along (radians); 0 in the other modes.
+    x_axis: f64,
+}
+
 /// The quick dimensions, without adding them. `pts` are the dimension points (unsorted).
 fn plan(
     s: &Session,
@@ -88,7 +97,7 @@ fn plan(
     mode: Mode,
     at: Vec2,
     vertical: Option<bool>,
-    datum: Option<Vec2>,
+    from: MeasuredFrom,
 ) -> Result<Vec<EntityKind>> {
     if matches!(mode, Mode::Radius | Mode::Diameter) {
         let mut out = Vec::new();
@@ -109,13 +118,16 @@ fn plan(
     }
     // Horizontal dimensions measure along x; vertical ones along y. Without a choice: vertical
     // when the line position is beside the geometry, as with DIMLINEAR.
-    let bounds = cadcraft_geom::Bounds2::from_points(pts.iter().copied());
+    let (x_axis, y_axis) = (Vec2::from_angle(from.x_axis), Vec2::from_angle(from.x_axis).perp());
+    let along = |q: Vec2| Vec2::new(q.dot(x_axis), q.dot(y_axis));
+    let bounds = cadcraft_geom::Bounds2::from_points(pts.iter().map(|q| along(*q)));
     let vertical = vertical.unwrap_or_else(|| {
+        let at = along(at);
         let beside = at.x < bounds.min.x || at.x > bounds.max.x;
         let within = at.y >= bounds.min.y && at.y <= bounds.max.y;
         beside && within
     });
-    let key = |q: &Vec2| if vertical { q.y } else { q.x };
+    let key = |q: &Vec2| q.dot(if vertical { y_axis } else { x_axis });
     let mut pts = pts.to_vec();
     pts.sort_by(|a, b| key(a).total_cmp(&key(b)));
     pts.dedup_by(|a, b| (key(a) - key(b)).abs() < 1e-9);
@@ -126,13 +138,14 @@ fn plan(
         if pts.is_empty() {
             return Err(bad("qdim", "select objects with points to dimension"));
         }
-        let origin = datum.unwrap_or(Vec2::ZERO);
+        let origin = from.datum.unwrap_or(Vec2::ZERO);
         // X datum (horizontal): leaders run to the line position's y; Y datum: to its x.
+        let leader = if vertical { x_axis } else { y_axis };
         return Ok(pts
             .iter()
             .map(|p| {
-                let end = if vertical { Vec2::new(at.x, p.y) } else { Vec2::new(p.x, at.y) };
-                dim(s, DimKind::Ordinate { x_type: !vertical }, origin, *p, end, Vec2::ZERO, "")
+                let end = *p + leader * (at - *p).dot(leader);
+                dim(s, DimKind::Ordinate { x_type: !vertical, rotation: from.x_axis }, origin, *p, end, Vec2::ZERO, "")
             })
             .collect());
     }
@@ -152,7 +165,7 @@ fn plan(
     Ok(match mode {
         Mode::Baseline => {
             // From the datum (the point nearest it, by default the first) to every other point.
-            let base = match datum {
+            let base = match from.datum {
                 Some(dp) => pts.iter().copied().min_by(|a, b| a.dist(dp).total_cmp(&b.dist(dp))).unwrap_or(dp),
                 None => pts.first().copied().unwrap_or_default(),
             };
@@ -176,6 +189,11 @@ fn nearest(pts: &[Vec2], q: Vec2, tol: f64) -> Option<usize> {
 }
 
 pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
+    place(s, p, 0.0)
+}
+
+/// Add the dimensions; `x_axis` as in [`MeasuredFrom`].
+fn place(s: &mut Session, p: &Value, x_axis: f64) -> Result<Value> {
     let hs = targets(s, p)?;
     if hs.len() > MAX_CHAIN {
         return Err(bad("qdim", format!("at most {MAX_CHAIN} objects per call")));
@@ -200,7 +218,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
             pts.swap_remove(i);
         }
     }
-    let kinds = plan(s, &pts, &circles, mode, at, vertical, datum)?;
+    let kinds = plan(s, &pts, &circles, mode, at, vertical, MeasuredFrom { datum, x_axis })?;
     // One snap index for all the dimensions, as DIMCONTINUE does: looking up each dimension's
     // objects by scanning the drawing made QDIM quadratic (the added dimensions are no snap targets).
     let snaps = if assoc_enabled(s) { Some(crate::assoc::SnapIndex::new(s.doc()?, &s.space())) } else { None };
@@ -256,10 +274,15 @@ impl QDimM {
             ask: Ask::Position,
         }
     }
-    /// The datum point: the picked one, or in Ordinate mode [`Session::ordinate_datum`], as
-    /// DIMORDINATE measures. Placement and preview share it, so the preview shows the values placed.
-    fn effective_datum(&self, s: &Session) -> Option<Vec2> {
-        self.datum.or_else(|| (self.mode == Mode::Ordinate).then(|| s.ordinate_datum()))
+    /// The datum point picked. In Ordinate mode it is the UCS origin by default and the UCS gives the
+    /// axes, as DIMORDINATE measures. Placement and preview share it, so the preview shows the
+    /// values placed.
+    fn measured_from(&self, s: &Session) -> MeasuredFrom {
+        if self.mode != Mode::Ordinate {
+            return MeasuredFrom { datum: self.datum, x_axis: 0.0 };
+        }
+        let (origin, x_axis) = s.ordinate_frame();
+        MeasuredFrom { datum: Some(self.datum.unwrap_or(origin)), x_axis }
     }
     fn params(&self, s: &Session, at: Vec2) -> Value {
         let pts = |v: &[Vec2]| v.iter().map(|q| json!([q.x, q.y])).collect::<Vec<_>>();
@@ -271,7 +294,7 @@ impl QDimM {
             "remove": pts(&self.remove),
             "tolerance": self.tol,
         });
-        if let (Some(dp), Some(o)) = (self.effective_datum(s), p.as_object_mut()) {
+        if let (Some(dp), Some(o)) = (self.measured_from(s).datum, p.as_object_mut()) {
             o.insert("datum".into(), json!([dp.x, dp.y]));
         }
         p
@@ -316,7 +339,7 @@ impl Interactive for QDimM {
         }
         match (self.ask, i) {
             (Ask::Position, Input::Point(at)) => {
-                let r = run(s, &self.params(s, at))?;
+                let r = place(s, &self.params(s, at), self.measured_from(s).x_axis)?;
                 let n = r.get("handles").and_then(Value::as_array).map_or(0, Vec::len);
                 s.echo(format!("{n} dimension(s) created."));
                 s.set_selection(Vec::new());
@@ -364,6 +387,6 @@ impl Interactive for QDimM {
                 pts.swap_remove(i);
             }
         }
-        plan(s, &pts, &circles, self.mode, c, None, self.effective_datum(s)).unwrap_or_default()
+        plan(s, &pts, &circles, self.mode, c, None, self.measured_from(s)).unwrap_or_default()
     }
 }

@@ -28,7 +28,7 @@ pub(super) fn rows(
         for (label, name, value) in [("Vertex X", "vertexX", p.x), ("Vertex Y", "vertexY", p.y), ("Vertex Z", "vertexZ", p.z)] {
             prop_row(ui, label, |ui| {
                 // The vertex is part of the field's id: text typed for one never reaches another.
-                if let Some(v) = number(edit_field(ui, key.with((name, current)), len(value)), bad) {
+                if let Some(v) = number(edit_field(ui, label, key.with((name, current)), len(value)), bad) {
                     *set = Some(json!({ "handles": ids, "vertex": current, name: v }));
                 }
             });

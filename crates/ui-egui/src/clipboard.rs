@@ -466,6 +466,11 @@ const WAIT_SECS: f64 = 0.5;
 /// delivers the answer, which are not bounded.
 const ANSWER_SECS: f64 = 5.0;
 
+/// How many frames after the one that sent it a `RequestPaste` can be answered in, except on
+/// Wayland. eframe takes the command up at the end of the frame that sent it and reads the
+/// clipboard once the next one is painted, so the text is in the input of the frame after that.
+const ANSWER_FRAMES: u64 = 2;
+
 /// Whether this build can ask the window for the system clipboard on demand. The web build gets
 /// a `Paste` only from the browser's own paste gesture, so it keeps pasting what the window holds.
 const ON_DEMAND: bool = cfg!(not(target_arch = "wasm32"));
@@ -497,7 +502,7 @@ pub struct Paste {
     next_id: u64,
     /// Frames pumped so far.
     frame: u64,
-    /// Whether the window may answer later than the next frame (native Wayland), see
+    /// Whether the window may answer later than [`ANSWER_FRAMES`] (native Wayland), see
     /// [`Self::set_late_answers`].
     late: bool,
     /// The request whose wait ran out last, and the number of the command the session was on once
@@ -521,12 +526,11 @@ impl Default for Paste {
 }
 
 impl Paste {
-    /// Say whether the window may answer a request later than the next frame. egui-winit reads
-    /// the clipboard when it handles the command, right after the frame that sent it is painted,
-    /// and the text is in the next frame's input (`request_paste`, `begin_regular_clipboard_paste`
-    /// and `take_egui_input`), or nothing comes when there is no text; only its Wayland backend
-    /// reads asynchronously. A request is then answerable for one frame, not for seconds, so a
-    /// Ctrl+V after it is never taken for its answer. On Wayland that Ctrl+V within
+    /// Say whether the window may answer a request later than [`ANSWER_FRAMES`]. egui-winit reads
+    /// the clipboard when it handles the command, and the text is in the next frame's input
+    /// (`request_paste`, `begin_regular_clipboard_paste` and `take_egui_input`); only its Wayland
+    /// backend reads asynchronously. A request is then answerable for those frames, not for
+    /// seconds, so a Ctrl+V after them is never taken for its answer. On Wayland that Ctrl+V within
     /// [`ANSWER_SECS`] of a request that got no answer is, once, taken for it.
     pub fn set_late_answers(&mut self, late: bool) {
         self.late = late;
@@ -607,7 +611,7 @@ pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
         app.paste.frame += 1;
     }
     let (frame, late) = (app.paste.frame, app.paste.late);
-    app.paste.sent.retain(|r| if late { r.until > now } else { r.frame + 1 >= frame });
+    app.paste.sent.retain(|r| if late { r.until > now } else { r.frame + ANSWER_FRAMES >= frame });
     // A held paste belongs to the drawing it was asked for in. If another one is shown by now (a
     // file read in the background finished opening, or the tab was switched), it is dropped
     // rather than run there.
@@ -637,9 +641,10 @@ pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
         }
     }
     // A request that can no longer be answered, or the time to give up, ends the wait; a `Paste`
-    // in this frame completes the held command first ([`shortcut_actions`]).
+    // in this frame completes the held command first ([`shortcut_actions`]). Where the answer
+    // comes within [`ANSWER_FRAMES`] only those count: slow frames could use up the time before it.
     let gone = |app: &CadApp| app.paste.wait.as_ref().is_some_and(|(_, id, _)| !app.paste.sent.iter().any(|r| r.id == *id));
-    if (gone(app) || (!pasted && app.paste.wait.as_ref().is_some_and(|(_, _, deadline)| now >= *deadline)))
+    if (gone(app) || (late && !pasted && app.paste.wait.as_ref().is_some_and(|(_, _, deadline)| now >= *deadline)))
         && let Some((p, request, _)) = app.paste.wait.take()
     {
         run_now(app, p);

@@ -63,7 +63,7 @@ fn harness(gpu: Option<&egui_wgpu::RenderState>) -> Harness<'static, CadApp> {
     session.execute("pagesetup", &json!({"layout": "Layout1", "paper": "A4", "paperUnits": "mm"})).unwrap();
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
-    app.session.settings.lwdisplay = true;
+    app.session.execute("lwdisplay", &json!({ "on": true })).unwrap();
     let mut builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0));
     if let Some(rs) = gpu {
         app.set_wgpu(rs, None);

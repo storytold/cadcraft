@@ -238,15 +238,11 @@ impl Session {
         if u.is_planar() { u } else { UcsFrame::WORLD }
     }
 
-    /// The point ordinate dimensions measure from when none is picked: the current UCS origin,
-    /// but only while the UCS X axis is parallel to the world X axis, in either direction, else
-    /// the world origin. An ordinate dimension is the unsigned distance along a world axis, so it
-    /// reads right from the UCS origin at 0 and 180 degrees, while at, say, 30 degrees it would
-    /// be neither the UCS nor the world ordinate. A quarter turn keeps the world origin too:
-    /// there a forced X or Y datum would measure along the other UCS axis.
-    pub(crate) fn ordinate_datum(&self) -> Vec2 {
+    /// What ordinate dimensions measure from when no datum is picked, the origin of the UCS points
+    /// are typed in, and the direction of its X axis, which they measure along (radians).
+    pub(crate) fn ordinate_frame(&self) -> (Vec2, f64) {
         let u = self.input_ucs();
-        if u.x.y.abs() <= TOL { u.origin.xy() } else { Vec2::ZERO }
+        (u.origin.xy(), u.x.xy().angle())
     }
 
     /// A typed point as the user means it: in the current UCS (`*` for world coordinates), with
