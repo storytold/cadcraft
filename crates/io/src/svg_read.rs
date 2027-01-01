@@ -418,7 +418,12 @@ impl Parser {
 
     fn flush_ctrl(&mut self, ctrl: &mut Vec<Vec2>) -> Result<()> {
         if ctrl.len() >= 4 {
-            let spline = Spline::from_control(std::mem::take(ctrl), 3);
+            let mut spline = Spline::from_control(std::mem::take(ctrl), 3);
+            // A chain of Béziers, each sharing its first point with the one before it: with every
+            // join a knot three times over, the spline is that chain. Single knots would give a
+            // smooth curve past the same control points, which is another shape.
+            let curves = (spline.control.len() - 1) / 3;
+            spline.knots = std::iter::once(0).chain((0..=curves).flat_map(|k| [k; 3])).chain(std::iter::once(curves)).map(|k| k as f64).collect();
             self.add(EntityKind::Spline(spline))?;
         } else {
             ctrl.clear();

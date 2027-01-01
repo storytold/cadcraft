@@ -162,6 +162,9 @@ struct Ctx<'a> {
     /// The entities drawn are a dimension's block: its POINT objects are the dimension's
     /// definition points, drawn as dots whatever the point style (`PDMODE`).
     dim_block: bool,
+    /// The entities drawn are proxy graphics: a text in them may lean further than ordinary text, as the matrices
+    /// of the picture turn and stretch it.
+    proxy: bool,
 }
 
 impl Ctx<'_> {
@@ -852,6 +855,7 @@ impl<'a> Builder<'a> {
     fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
         let (tris, whole) = fill::triangulate_evenodd_whole(loops);
         self.list.truncated |= !whole;
+        self.list.left_out |= !whole;
         tris
     }
     /// A stroke of a stroke font as plotted: without the points `tolerance` has no use for.
@@ -1018,6 +1022,7 @@ impl<'a> Builder<'a> {
             };
         if !ok {
             self.list.truncated = true;
+            self.list.left_out = true;
         }
         ok
     }
@@ -1037,6 +1042,7 @@ impl<'a> Builder<'a> {
     fn spend(&mut self) {
         self.points.fetch_max(self.max_points, std::sync::atomic::Ordering::Relaxed);
         self.list.truncated = true;
+        self.list.left_out = true;
     }
     /// Charge one primitive of `n` points to the build's budgets ([`MAX_DISPLAY_POINTS`] and
     /// [`MAX_DISPLAY_PRIMS`]) before it is pushed; false (and the list marked truncated) when it
@@ -1054,6 +1060,7 @@ impl<'a> Builder<'a> {
             && (!self.counts_prims() || self.prims.fetch_add(1, Relaxed) < self.max_prims);
         if !ok {
             self.list.truncated = true;
+            self.list.left_out = true;
         }
         ok
     }
@@ -1146,7 +1153,7 @@ pub use text_entity::{
 };
 pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
-pub use viewports::{clip_list, viewport_clip, viewport_content};
+pub use viewports::{MAX_VIEWPORTS, clip_list, viewport_clip, viewport_content};
 
 #[cfg(test)]
 mod tests;
