@@ -60,11 +60,8 @@ pub(crate) fn arraypath(
         return Err(crate::cmd::modify::ole_refusal());
     }
     crate::cmd::modify::say_skipped(s, &objs);
-    let pairs = crate::cmd::modify::clip_pairs(s, &objs);
     let mut out = Vec::new();
-    for m in &mats {
-        out.extend(crate::cmd::modify::transform_entities_paired(s, &objs, m, true, &pairs)?);
-    }
+    crate::cmd::modify::copy_by_each(s, &objs, mats, &mut out)?;
     Ok(out)
 }
 

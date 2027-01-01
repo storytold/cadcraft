@@ -121,6 +121,8 @@ pub(crate) struct SkewedBlocks {
     names: HashMap<(String, bool, std::ops::Range<usize>), String>,
     /// The `*E` names, in upper case, that objects, dimension styles and associative arrays of the drawing refer to, defined or not.
     referred: Option<HashSet<String>>,
+    /// The objects put in them: (original, copy).
+    copies: Vec<(Handle, Handle)>,
 }
 
 /// The names for blocks of [`keep_skewed`] that objects, dimension styles and associative arrays of
@@ -211,7 +213,7 @@ pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts
             };
             let mut held: Vec<Entity> = objects.iter().take(at).skip(start).map(|be| (**be).clone()).collect();
             let mut blk = cadcraft_doc::Block { base: from.base, units: from.units, ..cadcraft_doc::Block::new(&name) };
-            crate::cmd::blocks::renumber(d, &mut held);
+            made.copies.extend(crate::cmd::blocks::renumber(d, &mut held));
             held.into_iter().for_each(|e| blk.entities.push(e));
             d.blocks.insert(name.clone(), std::sync::Arc::new(blk));
             made.names.insert(key, name.clone());
@@ -651,6 +653,8 @@ fn explode_in(
     let mut out = Vec::new();
     let mut made = SkewedBlocks::default();
     let mut kept = 0;
+    // The block's objects that became pieces, and those pieces.
+    let mut copies = Vec::new();
     for h in hs {
         if crate::cmd::curves::is_locked(s, *h) {
             continue;
@@ -667,11 +671,19 @@ fn explode_in(
         } else if keep_skewed(d, *h, &mut parts, &mut made) {
             kept += 1;
         }
-        out.extend(push_pieces(d, space, parts));
+        let from: Vec<Handle> = parts.iter().map(|p| p.handle).collect();
+        let pushed = push_pieces(d, space, parts);
+        if !own_pieces {
+            // A piece with the reference's own handle, or none, stands for no object of the block.
+            copies.extend(from.into_iter().zip(pushed.iter().copied()).filter(|(from, _)| from != h && *from != Handle(0)));
+        }
+        out.extend(pushed);
         if !own_pieces && let Some(names) = s.record_names() {
             names.erased(&removed);
         }
     }
+    copies.append(&mut made.copies);
+    crate::cmd::merge::copy_representations(s, &copies)?;
     for _ in 0..kept {
         s.echo("Nested block references that the uneven scale skews were kept together in unnamed blocks.");
     }

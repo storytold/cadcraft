@@ -613,6 +613,7 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let had = d.groups.len();
     super::groups::replicate_groups_from(d, &groups, &copies);
     super::groups::tell_added(s, had);
+    super::merge::copy_representations(s, &copies)?;
     Ok(json!({ "name": to }))
 }
 

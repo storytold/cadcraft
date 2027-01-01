@@ -355,7 +355,7 @@ impl TableNames {
 /// The blocks `roots` and every block they need, through nested references, dimension blocks,
 /// multileader block content, dimension arrowheads and what an array keeps, each by its name in the
 /// block table (another block's name can differ from it only in case).
-fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
+pub(in crate::cmd) fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
     reachable_by(d, roots, |_| true)
 }
 

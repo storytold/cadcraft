@@ -173,12 +173,15 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
     let name = d.anonymous_block_name("*U");
     let mut b = Block::new(&name);
     b.base = v3(inv.apply(base));
+    let mut copies = Vec::new();
     for mut e in ents {
-        e.handle = d.new_handle();
+        let from = std::mem::replace(&mut e.handle, d.new_handle());
+        copies.push((from, e.handle));
         e.kind.transform_back(&m);
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
+    super::super::merge::copy_representations(s, &copies)?;
     Ok(name)
 }
 
@@ -233,6 +236,24 @@ fn source_key_point(d: &Drawing, h: Handle, at: Vec2, tol: f64) -> Result<Vec2> 
     nearest_key_point(src.entities.iter().map(|e| e.as_ref()), &m, at)?.ok_or_else(|| other("The source objects have no key point; specify a point."))
 }
 
+/// Add a copy of `block` to the drawing, its base point moved by `by`. The original can stay in use
+/// (by a copy of the array), so the objects take new handles: `copies` gets (original, copy).
+fn add_rebased(d: &mut Drawing, block: &Block, by: Vec2, copies: &mut Vec<(Handle, Handle)>) -> String {
+    let mut nb = block.clone();
+    nb.base = (nb.base.xy() + by).to3(nb.base.z);
+    nb.name = d.anonymous_block_name("*U");
+    nb.entities = Block::new("").entities;
+    for e in block.entities.iter() {
+        let mut ne = (**e).clone();
+        ne.handle = d.new_handle();
+        copies.push((e.handle, ne.handle));
+        nb.entities.push(ne);
+    }
+    let name = nb.name.clone();
+    d.blocks.insert(name.clone(), Arc::new(nb));
+    name
+}
+
 /// Move the base point of array `h` to world point `base` without moving the items.
 fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
     let d = s.doc()?;
@@ -243,13 +264,10 @@ fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
         return Err(other("Requires a valid base point."));
     }
     // The source block keeps its objects; its base point moves with the array's.
-    let src = d.block(&p.source).ok_or_else(|| other("The array's source block is missing."))?;
-    let mut ns = (**src).clone();
-    ns.base = (ns.base.xy() + b).to3(ns.base.z);
+    let src = d.block(&p.source).cloned().ok_or_else(|| other("The array's source block is missing."))?;
     let d = s.doc_mut()?;
-    ns.name = d.anonymous_block_name("*U");
-    p.source.clone_from(&ns.name);
-    d.blocks.insert(ns.name.clone(), Arc::new(ns));
+    let mut copies = Vec::new();
+    p.source = add_rebased(d, &src, b, &mut copies);
     // A replacement is placed as the source is, so its base point moves the same way (each block
     // once, however many items share it), also one outside the grid: it comes back when the array grows.
     let mut moved: HashMap<String, String> = HashMap::new();
@@ -260,13 +278,10 @@ fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
             continue;
         }
         let Some(rb) = d.block(&r.block).cloned() else { continue };
-        let mut nb = (*rb).clone();
-        nb.base = (nb.base.xy() + b).to3(nb.base.z);
-        nb.name = d.anonymous_block_name("*U");
-        moved.insert(key, nb.name.clone());
-        r.block.clone_from(&nb.name);
-        d.blocks.insert(nb.name.clone(), Arc::new(nb));
+        r.block = add_rebased(d, &rb, b, &mut copies);
+        moved.insert(key, r.block.clone());
     }
+    super::super::merge::copy_representations(s, &copies)?;
     if let ArrayKind::Polar(k) = &mut p.kind {
         k.center -= b;
     }
@@ -283,16 +298,20 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
     let space = d.space_of(h).unwrap_or_default();
     let d = s.doc_mut()?;
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for e in src.entities.iter() {
         let mut ne = (**e).clone();
         ne.handle = d.new_handle();
         ne.kind.transform(&m);
+        copies.push((e.handle, ne.handle));
         out.push(ne.handle);
         d.ensure_layer(&ne.common.layer);
         if let Some(st) = d.space_mut(&space) {
             st.push(ne);
         }
     }
+    super::super::merge::copy_representations(s, &copies)?;
+    let d = s.doc_mut()?;
     let first_new = d.handseed;
     let mut b = (*blk).clone();
     if let Some(a) = &mut b.array {
@@ -367,12 +386,16 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let d = s.doc_mut()?;
     let name = d.anonymous_block_name("*U");
     let mut nb = Block::new(&name);
+    let mut copies = Vec::new();
     for mut e in ents {
-        e.handle = d.new_handle();
+        let from = std::mem::replace(&mut e.handle, d.new_handle());
+        copies.push((from, e.handle));
         e.kind.transform_back(&m);
         nb.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(nb));
+    super::super::merge::copy_representations(s, &copies)?;
+    let d = s.doc_mut()?;
     for h in &objs {
         d.remove_entity(*h);
     }

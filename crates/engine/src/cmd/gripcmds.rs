@@ -610,6 +610,7 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
         super::groups::replicate_groups_from(d, &groups, &copies);
         super::groups::tell_added(s, had);
     }
+    super::merge::copy_representations(s, &copies)?;
     Ok(out)
 }
 

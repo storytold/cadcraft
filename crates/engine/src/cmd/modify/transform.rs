@@ -30,16 +30,22 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     })
 }
 
-/// [`transform_entities_quiet`] reusing pairs a caller computed once for a whole
-/// command: discovering partners scans every entity, so a copy loop must not
-/// pay it per copy.
-pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool, pairs: &[(Handle, Handle)]) -> Result<Vec<Handle>> {
-    crate::image_lock::refuse_moved(s, hs, copy)?;
-    refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, pairs, |e| {
-        e.kind.transform(m);
-        e.common.transform_moves(m);
-    })
+/// A copy of `hs` by each of `mats` (COPY with a count, arrays), into `made`; on an error it holds
+/// the copies made before it. What takes a walk of the whole drawing, finding clip partners and
+/// what makes a reference a dynamic block's, is done once for all the copies.
+pub(crate) fn copy_by_each(s: &mut Session, hs: &[Handle], mats: impl IntoIterator<Item = Mat3>, made: &mut Vec<Handle>) -> Result<()> {
+    let pairs = clip_pairs(s, hs);
+    let mut copies = Vec::new();
+    let done = mats.into_iter().try_for_each(|m| {
+        refuse_ole_frames(s, hs, &m, true)?;
+        made.extend(edit_entities_only(s, hs, true, &pairs, &mut copies, |e| {
+            e.kind.transform(&m);
+            e.common.transform_moves(&m);
+        })?);
+        Ok(())
+    });
+    crate::cmd::merge::copy_representations(s, &copies)?;
+    done
 }
 
 /// Like [`transform_entities`] but without viewport/boundary coupling: stretch
@@ -480,6 +486,23 @@ pub(super) fn edit_entities(
     pairs: &[(Handle, Handle)],
     edit: impl Fn(&mut Entity),
 ) -> Result<Vec<Handle>> {
+    let mut copies = Vec::new();
+    let out = edit_entities_only(s, hs, copy, pairs, &mut copies, edit)?;
+    crate::cmd::merge::copy_representations(s, &copies)?;
+    Ok(out)
+}
+
+/// [`edit_entities`] that adds each copy to `made` (`(original, copy)`) and leaves a copied
+/// dynamic block reference without its representation: the caller copies those of all its copies
+/// at once ([`crate::cmd::merge::copy_representations`]).
+fn edit_entities_only(
+    s: &mut Session,
+    hs: &[Handle],
+    copy: bool,
+    pairs: &[(Handle, Handle)],
+    made: &mut Vec<(Handle, Handle)>,
+    edit: impl Fn(&mut Entity),
+) -> Result<Vec<Handle>> {
     // A clipped viewport and its boundary transform together (F15): transforming either
     // carries the other (`pairs`, gathered by the caller before any edit; on a copy, the
     // copied viewport is repointed at the copied boundary below). Stretch passes no
@@ -569,6 +592,7 @@ pub(super) fn edit_entities(
         keep_read_records(d, picked);
         crate::cmd::groups::tell_added(s, had);
         s.groups_left_out = s.groups_left_out.saturating_add(left_out);
+        made.extend(copies);
     }
     Ok(out)
 }
@@ -642,10 +666,8 @@ pub(super) fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     };
     say_skipped(s, &hs);
     let mut out = Vec::new();
-    for k in 1..=n {
-        out.extend(transform_entities_quiet(s, &hs, &Mat3::translate(d * k as f64), true)?.into_iter().map(|h| h.hex()));
-    }
-    Ok(json!({ "handles": out, "skipped": skipped_json(s, &hs) }))
+    copy_by_each(s, &hs, (1..=n).map(|k| Mat3::translate(d * k as f64)), &mut out)?;
+    Ok(json!({ "handles": out.iter().map(|h| h.hex()).collect::<Vec<_>>(), "skipped": skipped_json(s, &hs) }))
 }
 
 pub(super) fn run_rotate(s: &mut Session, p: &Value) -> Result<Value> {

@@ -62,6 +62,7 @@ mod compare_detail;
 mod compare_export;
 mod constraint_geometry;
 mod constraint_infer;
+mod copied_dynamic_blocks;
 mod copy_count;
 mod copy_modes;
 mod copytolayer;

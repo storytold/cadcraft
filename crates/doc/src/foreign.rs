@@ -664,6 +664,9 @@ pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
 }
 
 impl Foreign {
+    /// How many objects [`Foreign::tree_in`] gives at most: one this long may be cut short.
+    pub const MAX_TREE: usize = 4096;
+
     /// Where the kept visual style `style` is from: its own source, else this drawing's file.
     pub fn style_source(&self, style: Handle) -> StyleSource {
         let drawing = || StyleSource { version: self.version.clone(), older: self.older_styles };
@@ -698,7 +701,7 @@ impl Foreign {
             i += 1;
             let Some(o) = by_handle.get(&h) else { continue };
             for c in o.tags.iter().filter(|t| matches!(t.code, 350 | 360)).filter_map(|t| Handle::parse_hex(t.value.trim())) {
-                if out.len() < 4096 && by_handle.contains_key(&c) && seen.insert(c) {
+                if out.len() < Self::MAX_TREE && by_handle.contains_key(&c) && seen.insert(c) {
                     out.push(c);
                 }
             }

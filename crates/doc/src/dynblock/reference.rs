@@ -120,6 +120,11 @@ fn value(o: &ForeignObject) -> Option<Value> {
     }
 }
 
+/// The file handle of the BLOCK_RECORD that representation data (`AcDbRepData`) names.
+pub(super) fn shown_record(data: &ForeignObject) -> Option<Handle> {
+    data.tags.iter().find(|t| t.code == 340).and_then(|t| Handle::parse_hex(&t.value))
+}
+
 /// The dynamic block reference `insert` is, or `None` when it isn't one.
 pub fn reference(d: &Drawing, insert: Handle) -> Option<Reference> {
     let EntityKind::Insert(ins) = &d.entity(insert)?.kind else { return None };
@@ -132,7 +137,7 @@ pub fn reference(d: &Drawing, insert: Handle) -> Option<Reference> {
             .then(|| Reference { definition: d.block(&ins.block).map_or_else(|| ins.block.clone(), |b| b.name.clone()), values: BTreeMap::new() });
     };
     let data = entry(&objects, rep, "AcDbRepData").and_then(|h| objects.get(&h).copied())?;
-    let target = data.tags.iter().find(|t| t.code == 340).and_then(|t| Handle::parse_hex(&t.value))?;
+    let target = shown_record(data)?;
     let (kind, name) = d.foreign.targets.get(&target)?;
     let definition = d.block(name).filter(|_| kind == "BLOCK_RECORD")?.name.clone();
     let m = dynamic_block(d, &definition)?;

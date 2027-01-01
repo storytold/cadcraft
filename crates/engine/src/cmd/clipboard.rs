@@ -3,20 +3,23 @@
 //!
 //! Like AutoCAD's, it holds the copied objects together with what they refer to in their drawing:
 //! layers, linetypes, text, dimension, multileader, table and multiline styles, and the blocks they
-//! reference (nested ones too). Pasting adds the ones the target drawing doesn't have; a name the
-//! target already has keeps the target's definition, and a generated (anonymous `*…`) block whose
-//! name is taken gets a fresh one. Pasted objects get new handles.
+//! reference (nested ones too, and the dynamic block a reference shows a state of). Pasting adds
+//! the ones the target drawing doesn't have; a name the target already has keeps the target's
+//! definition, and a generated (anonymous `*…`) block whose name is taken gets a fresh one. Pasted
+//! objects get new handles.
 //!
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use super::blocks::purge;
 use super::blocks::wblock::relink;
-use super::merge::Renames;
+use super::merge::{CopiedBlock, Renames};
 
+use cadcraft_doc::foreign::ForeignObject;
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 
@@ -26,6 +29,8 @@ use crate::{Result, Session};
 
 /// More objects than this aren't mirrored to (or read from) the system clipboard.
 const MAX_SYSTEM_OBJECTS: usize = 50_000;
+/// The longest clipboard text another window reads, and so the longest one is given.
+const MAX_SYSTEM_BYTES: usize = 256 << 20;
 /// Bounds the walk through nested block references.
 const MAX_WALK: usize = 5_000_000;
 
@@ -45,13 +50,7 @@ pub struct ClipSource {
 pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()> {
     let uid = s.state()?.uid;
     let src = s.doc()?;
-    let mut defs = defs_for(src, &ents);
-    // The read-time text records of the objects, as they are now: where a paste lands their
-    // handles may name other objects (another drawing has handles of its own). Those of the texts in
-    // the blocks they use go along, for a drawing that gets these blocks with the paste.
-    let in_blocks = defs.blocks.values().flat_map(|b| b.entities.iter());
-    let own: Vec<_> = ents.iter().chain(in_blocks.map(|e| &**e)).map(|e| (e.handle, e.handle)).collect();
-    super::modify::keep_read_records(&mut defs, super::modify::read_records(&src.foreign, &own));
+    let defs = defs_for(src, &ents);
     // The system clipboard merges case-only duplicates. Report lost fields before CUT erases anything.
     let mut seen = HashSet::new();
     if let Some(name) = defs.blocks.keys().find(|name| !seen.insert(up(name)))
@@ -98,7 +97,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let ents = &s.clipboard;
     let defs = s.clipboard_source.as_ref().map(|c| &c.defs);
     let space = s.space();
-    let (mut d, renames, in_blocks) = paste_definitions(s, "pasteclip")?;
+    let (mut d, Merged { renames, blocks, links: in_blocks }) = paste_definitions(s, "pasteclip")?;
     let (mut pasted, copies) = adopt_all(&mut d, ents, &renames);
     if from_active(s) {
         keep_own_boundaries(&mut pasted, ents, &copies);
@@ -116,9 +115,11 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     // The groups as they were copied: here their handles may name other objects, or none, as
     // after a cut.
     let left_out = defs.map_or(0, |c| super::groups::replicate_groups_from(&mut d, &c.groups, &copies));
-    // The records the clipboard took with the objects ([`copy`]); the system clipboard has none.
+    // What the clipboard took with the objects that CADCraft doesn't model ([`defs_for`]).
+    let mut cleared = 0;
     if let Some(c) = &defs {
         super::modify::keep_read_records(&mut d, super::modify::read_records(&c.foreign, &copies));
+        cleared = super::merge::adopt_record_xdicts(&mut d, c, &blocks, &copies.iter().copied().collect());
     }
     super::blocks::roomtag::relink(&mut d, &copies);
     let mut links = in_blocks.clone();
@@ -136,6 +137,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     s.groups_left_out = s.groups_left_out.saturating_add(left_out);
     notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
+    say_cleared(s, out.len(), cleared);
     Ok(out)
 }
 
@@ -163,7 +165,7 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         return Err(bad("pasteblock", "the clipboard is empty"));
     }
     let base = s.clipboard_base;
-    let (mut d, renames, in_blocks) = paste_definitions(s, "pasteblock")?;
+    let (mut d, Merged { renames, blocks, links: in_blocks }) = paste_definitions(s, "pasteblock")?;
     let mut links = in_blocks.clone();
     let seed = d.handseed;
     // A reference to a missing block of this name would start drawing the new one, or make it
@@ -177,7 +179,7 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
     let (pasted, copies) = adopt_all(&mut d, ents, &renames);
-    links.extend(copies);
+    links.extend(copies.iter().copied());
     super::blocks::roomtag::check_transfer(&d, "pasteblock", &pasted)?;
     for e in pasted {
         d.ensure_layer(&e.common.layer);
@@ -188,13 +190,23 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     follow_in_blocks(&mut d, renames.exact.values(), &links, |h| !in_blocks.contains_key(&h) && stays(h));
     drop(stays);
     d.blocks.insert(name.clone(), Arc::new(b));
+    let cleared = super::merge::adopt_record_xdicts(&mut d, &defs, &blocks, &copies.into_iter().collect());
     respell_pasted(s, &mut d, renames.exact.values());
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
     notes.into_iter().for_each(|n| s.echo(n));
     let h = super::blocks::insert(s, &name, at, 1.0, 0.0, &serde_json::Map::new())?;
     s.set_selection(vec![h]);
+    say_cleared(s, s.clipboard.len(), cleared);
     Ok(h)
+}
+
+/// Say on the command line that a paste of `n` objects left out links of the copied blocks'
+/// extension dictionaries, when it did.
+fn say_cleared(s: &mut Session, n: usize, cleared: usize) {
+    if cleared > 0 {
+        s.echo(format!("{n} objects pasted{}.", super::exchange::cleared_note(cleared)));
+    }
 }
 
 /// The clipboard as DXF text (base point in `$INSBASE`), for the system clipboard. `None` when
@@ -205,12 +217,12 @@ pub fn system_text(s: &Session) -> Option<String> {
     }
     let hooks = super::file::io()?;
     let mut d = Drawing::new_imperial();
-    let (renames, mut links) = match &s.clipboard_source {
+    let Merged { renames, blocks, mut links } = match &s.clipboard_source {
         Some(c) => {
             d.header = c.defs.header.clone();
             merge(&mut d, &c.defs, &s.clipboard)
         }
-        None => Default::default(),
+        None => Merged::default(),
     };
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
     // Its objects are all in model space, whatever tab the source drawing was saved on.
@@ -227,6 +239,7 @@ pub fn system_text(s: &Session) -> Option<String> {
     }
     respell_pasted(s, &mut d, renames.exact.values());
     if let Some(c) = &s.clipboard_source {
+        super::merge::adopt_record_xdicts(&mut d, &c.defs, &blocks, &copies.iter().copied().collect());
         super::groups::replicate_groups_from(&mut d, &c.defs.groups, &copies);
     }
     super::blocks::roomtag::relink(&mut d, &copies);
@@ -236,7 +249,7 @@ pub fn system_text(s: &Session) -> Option<String> {
     // Labels as a paste here shows them: one copied without its outline shows no area for another program.
     let mut d = Arc::new(d);
     super::blocks::roomtag::refresh(&mut d);
-    let bytes = (hooks.write)(&d, "clipboard.dxf").ok()?;
+    let bytes = (hooks.write)(&d, "clipboard.dxf").ok().filter(|b| b.len() <= MAX_SYSTEM_BYTES)?;
     String::from_utf8(bytes).ok()
 }
 
@@ -260,7 +273,7 @@ pub fn incomplete_system_text(text: &str) -> bool {
 /// they reference, the base point from `$INSBASE`. `false` (clipboard unchanged) when the text
 /// isn't a complete DXF drawing with objects.
 pub fn load_system_text(s: &mut Session, text: &str) -> bool {
-    if !has_dxf_start(text) || !has_dxf_eof(text) || text.len() > 256 << 20 {
+    if !has_dxf_start(text) || !has_dxf_eof(text) || text.len() > MAX_SYSTEM_BYTES {
         return false;
     }
     let Some(hooks) = super::file::io() else { return false };
@@ -337,11 +350,27 @@ impl Used {
     }
 }
 
+/// The dynamic block `e` shows a state of, when it is such a reference: it shows a generated block,
+/// so nothing else names the dynamic block. `objects`: `src`'s kept objects, indexed once, by the
+/// first object that needs them.
+fn dynamic_block_of<'a>(src: &'a Drawing, objects: &OnceCell<BTreeMap<Handle, &'a ForeignObject>>, e: &Entity) -> Option<String> {
+    let object = |h| objects.get_or_init(|| src.foreign.object_index()).get(&h).copied();
+    let rep = cadcraft_doc::dynblock::representation(&src.foreign, object, e.handle)?;
+    src.foreign.targets.get(&rep.definition).filter(|r| r.0 == "BLOCK_RECORD").map(|r| r.1.clone())
+}
+
 /// The definitions `ents` need from `src`: the layers, linetypes, styles and blocks they (and the
-/// blocks they need, nested ones too) use, and `src`'s header.
+/// blocks they need, nested ones too) use, `src`'s header, and what `src` keeps without
+/// modelling it (shared, not copied): the read-time text records and extension dictionaries of the
+/// objects as they are now. Where a paste lands their handles may name other objects.
 fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
+    let objects = OnceCell::new();
     let mut used = Used::default();
-    let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(src, e)).collect();
+    let mut frontier: Vec<String> = Vec::new();
+    for e in ents {
+        frontier.extend(used.note(src, e));
+        frontier.extend(dynamic_block_of(src, &objects, e));
+    }
     let mut visited = HashSet::new();
     let mut walked = 0usize;
     while let Some(name) = frontier.pop() {
@@ -357,6 +386,7 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
                 break;
             }
             frontier.extend(used.note(src, e));
+            frontier.extend(dynamic_block_of(src, &objects, e));
         }
         frontier.extend(purge::array_blocks(b));
     }
@@ -385,6 +415,7 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     }
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
+    d.foreign = src.foreign.clone();
     d.layers = pick(&src.layers, &used.layers, |l| &l.name).into();
     d.linetypes = pick(&src.linetypes, &used.linetypes, |l| &l.name).into();
     d.text_styles = pick(&src.text_styles, &used.text_styles, |t| &t.name).into();
@@ -430,10 +461,40 @@ fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
     }
 }
 
-/// Add `defs`' table records and blocks that `d` doesn't have, for the objects `ents`. Returns
-/// the blocks copied, from their name in `defs` to their name in `d`, and the old and new handle of
-/// each object in them.
-fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap<Handle, Handle>) {
+/// What [`merge`] copied.
+#[derive(Default)]
+struct Merged {
+    /// The blocks' names in the source to their names here.
+    renames: Renames,
+    /// The blocks with their objects. The caller gives them their extension dictionaries once their
+    /// references are copied too ([`crate::cmd::merge::adopt_record_xdicts`]).
+    blocks: Vec<CopiedBlock>,
+    /// The old and new handle of each object in the blocks.
+    links: BTreeMap<Handle, Handle>,
+}
+
+/// The blocks of `defs` that `ents` need, with the dynamic blocks that references among them, or in
+/// those blocks, show a state of ([`dynamic_block_of`]).
+fn needed(defs: &Drawing, ents: &[Entity]) -> BTreeSet<String> {
+    use super::blocks::insert_file::{needed_blocks, reachable};
+    let objects = OnceCell::new();
+    let mut need = needed_blocks(defs, ents.iter());
+    let mut roots: Vec<String> = ents.iter().filter_map(|e| dynamic_block_of(defs, &objects, e)).collect();
+    let mut seen = BTreeSet::new();
+    loop {
+        need.extend(reachable(defs, std::mem::take(&mut roots)));
+        let fresh: Vec<String> = need.difference(&seen).cloned().collect();
+        let blocks = fresh.iter().filter_map(|n| defs.block(n));
+        roots.extend(blocks.flat_map(|b| b.entities.iter()).filter_map(|e| dynamic_block_of(defs, &objects, e)));
+        if roots.is_empty() {
+            return need;
+        }
+        seen.extend(fresh);
+    }
+}
+
+/// Add `defs`' table records and blocks that `d` doesn't have, for the objects `ents`.
+fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> Merged {
     use crate::cmd::merge::merge_named as add;
     let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     let own_layers = d.layers.len();
@@ -445,8 +506,9 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
     let mut copies = Vec::new();
+    let mut blocks = Vec::new();
     // `defs` holds every spelling of a name `ents` use ([`defs_for`]): copy only those they need.
-    let need = super::blocks::insert_file::needed_blocks(defs, ents.iter());
+    let need = needed(defs, ents);
     let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, ents, None, None, |n| need.contains(n)));
     crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     for (from, to) in &renames.exact {
@@ -456,17 +518,19 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
         crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
         let (ents, handles) = adopt_all(d, b.entities.iter().map(AsRef::as_ref), &renames);
+        let objects = handles.iter().copied().collect();
         copies.extend(handles);
         for e in ents {
             d.ensure_layer(&e.common.layer);
             nb.entities.push(e);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
+        blocks.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
     }
     super::drop_xdata_respellings(d, own_layers, ents);
     // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
     super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
-    (renames, copies.into_iter().collect())
+    Merged { renames, blocks, links: copies.into_iter().collect() }
 }
 
 /// `defs`, what the objects `ents` need, for a paste into `d`: without the dimension styles that `d`
@@ -497,14 +561,15 @@ fn respell_pasted<'a>(s: &Session, d: &mut Drawing, blocks: impl Iterator<Item =
 
 /// Prepare a paste without changing the destination. Its copied blocks can contain room labels
 /// that resolve to a definition already in the destination.
-fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames, BTreeMap<Handle, Handle>)> {
+fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Merged)> {
     use super::blocks::roomtag;
     let mut d = s.doc()?.clone();
-    let Some(source) = &s.clipboard_source else { return Ok((d, Renames::default(), BTreeMap::new())) };
+    let Some(source) = &s.clipboard_source else { return Ok((d, Merged::default())) };
     let defs = without_own_arrows(&d, &source.defs, &s.clipboard);
-    let (renames, links) = merge(&mut d, &defs, &s.clipboard);
+    let merged = merge(&mut d, &defs, &s.clipboard);
+    let renames = &merged.renames;
     adopt_pictures(&mut d, &s.clipboard, Some(&defs));
-    roomtag::check_reused_definitions(&d, &source.defs, cmd, s.clipboard.iter(), &renames)?;
+    roomtag::check_reused_definitions(&d, &source.defs, cmd, s.clipboard.iter(), renames)?;
     roomtag::check_transferred_blocks(&d, cmd, renames.exact.values())?;
     if from_active(s) {
         let originals = s
@@ -520,7 +585,7 @@ fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames, BTreeM
             }
         }
     }
-    Ok((d, renames, links))
+    Ok((d, merged))
 }
 
 /// Copies of the objects `ents` of the clipboard or of one of its blocks for `d` ([`adopt`]), and
