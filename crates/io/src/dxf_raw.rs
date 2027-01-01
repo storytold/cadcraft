@@ -2375,7 +2375,8 @@ impl LoneTableStyle {
     }
 }
 
-/// The lone table-style variable dictionary, if no other kept object or dictionary entry needs it.
+/// The lone table-style variable dictionary if neither it nor its variable carries xdata and no
+/// other kept object or dictionary entry needs either record.
 fn unreferenced_lone_table_style(f: &Foreign) -> Option<LoneTableStyle> {
     let (_, dictionary) = f.dictionary.iter().find(|(k, _)| variable_dictionary_key(k))?;
     let object = f.objects.iter().find(|o| o.handle == *dictionary)?;
@@ -2386,7 +2387,7 @@ fn unreferenced_lone_table_style(f: &Foreign) -> Option<LoneTableStyle> {
     }
     let variable = object.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360)).and_then(|t| handle(&t.value));
     let style = LoneTableStyle { dictionary: *dictionary, variable };
-    if f.objects.iter().filter(|o| !style.contains(o.handle)).any(|o| style.references(&o.tags))
+    if f.objects.iter().any(|o| if style.contains(o.handle) { o.tags.iter().any(|t| t.code == 1001) } else { style.references(&o.tags) })
         || f.dictionary.iter().any(|(k, h)| !variable_dictionary_key(k) && style.contains(*h))
     {
         return None;
@@ -2504,8 +2505,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
     // The DWG writer adds its full variable dictionary if there is no populated one. Leave out
-    // a dictionary that lists only CTABLESTYLE if neither the dictionary nor its entry is needed
-    // by another record. Check extras, including 1005 xdata handles, before remapping references.
+    // a dictionary that lists only CTABLESTYLE if neither record carries xdata or is needed by
+    // another record. Check extras, including 1005 xdata handles, before remapping references.
     let attribs = written_attribs(&recs, tags);
     let mut omit = bridge.then(|| unreferenced_lone_table_style(f)).flatten();
     let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed, &mut omit);

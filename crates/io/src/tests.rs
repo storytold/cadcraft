@@ -6936,9 +6936,8 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
     assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
 }
 
-/// A variable dictionary that lists only the current table style is left out of the text for the DWG
-/// writer, which then adds its full one (#3972), unless a record of the file points at the dictionary
-/// or its variable: that pointer would be written as 0.
+/// The DWG writer adds its full variable dictionary when a lone table-style dictionary is omitted
+/// (#3972). A reference to either record keeps both, so the pointer stays valid.
 #[test]
 fn a_lone_table_style_variable_that_a_record_points_at_stays_in_the_dwg_bridge() {
     let src = |pointer: &str| {

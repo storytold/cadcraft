@@ -139,6 +139,41 @@ fn a_current_table_style_keeps_the_other_variables_on_the_way_to_a_dwg() {
     assert_eq!(variables(&read_dwg(&again)), variables(&read_dwg(&source)));
 }
 
+#[test]
+fn a_lone_table_style_dictionary_keeps_its_xdata_in_dwg() {
+    use acadrust::{objects::ObjectType, xdata::XDataValue};
+
+    cadcraft_io::dwg_worker::allow_in_process();
+    // Synthetic DXF with xdata on each object separately and on both together.
+    let dictionary_xdata = "1001\nTEST_APP\n1000\nDictionary data\n";
+    let variable_xdata = "1001\nTEST_APP\n1000\nVariable data\n";
+    for (dict_data, var_data) in [(dictionary_xdata, ""), ("", variable_xdata), (dictionary_xdata, variable_xdata)] {
+        let source = format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nAcDbVariableDictionary\n350\n12\n\
+             0\nDICTIONARY\n5\n12\n330\n10\n100\nAcDbDictionary\n281\n1\n3\nCTABLESTYLE\n350\n13\n{dict_data}\
+             0\nDICTIONARYVAR\n5\n13\n330\n12\n100\nDictionaryVariables\n280\n0\n1\nStandard\n{var_data}\
+             0\nENDSEC\n0\nEOF\n"
+        );
+        let drawing = cadcraft_io::read_dxf(source.as_bytes()).expect("open the DXF");
+        for version in [Version::R2004, Version::R2018] {
+            let dwg = write_with(&drawing, "table.dwg", &SaveOptions { version: Some(version), binary: false }).expect("save the DWG");
+            let doc = read_dwg(&dwg);
+            let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else {
+                panic!("the DWG has a named object dictionary");
+            };
+            let dictionary = root.get("AcDbVariableDictionary").expect("the DWG has a variable dictionary");
+            let Some(ObjectType::Dictionary(vars)) = doc.objects.get(&dictionary) else { panic!("the dictionary entry resolves") };
+            let variable = vars.get("CTABLESTYLE").expect("the DWG keeps the table style variable");
+            for (handle, input, payload) in [(dictionary, dict_data, "Dictionary data"), (variable, var_data, "Variable data")] {
+                let expected = (!input.is_empty()).then(|| vec![XDataValue::String(payload.into())]);
+                let saved = doc.object_xdata(handle).and_then(|d| d.get_record("TEST_APP")).map(|r| &r.values);
+                assert_eq!(saved, expected.as_ref(), "{version:?}: {payload}");
+            }
+        }
+    }
+}
+
 /// The dictionary must carry the drawing's own `$DIMASSOC` and `$HIDETEXT`, not AutoCAD's
 /// defaults: a drawing that turned text hiding off or stores dimensions non-associatively keeps
 /// those settings for every consumer that reads them from the dictionary.
