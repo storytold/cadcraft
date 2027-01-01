@@ -671,23 +671,15 @@ pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> 
     d.anno_shown_in(e, view).grips()
 }
 
-/// Put a text multileader's landing on the side of its text that faces the leader: when every
-/// leader ends on the opposite side of the text's horizontal middle, move the landing across the
-/// text, keep the text box in place, and flip left/right attachment to match (#5398).
-fn orient_mleader_landing(d: &Drawing, kind: &mut EntityKind, scale: f64) -> bool {
-    let EntityKind::MLeader(m) = kind else { return false };
-    if m.block.is_some() || m.leaders.is_empty() {
-        return false;
-    }
-    let Some(t) = &mut m.text else { return false };
-    let bounds = cadcraft_render::layout_mtext_rows_entity(d, t).bounds;
-    let (min_x, max_x) = if bounds.is_empty() { (t.insert.x, t.insert.x) } else { (bounds.min.x, bounds.max.x) };
-    let mid_x = (min_x + max_x) * 0.5;
+/// The world-X side of a text multileader's visible words that all leader endpoints lie on:
+/// `Some(1.0)` when every leader ends strictly west of the midpoint, `Some(-1.0)` when every
+/// leader ends strictly east, or `None` when leaders straddle or touch the midpoint.
+fn leader_side_for_mid(leaders: &[Vec<cadcraft_geom::Vec3>], mid_x: f64) -> Option<f64> {
     if !mid_x.is_finite() {
-        return false;
+        return None;
     }
     let (mut all_left, mut all_right, mut any) = (true, true, false);
-    for pt in m.leaders.iter().filter_map(|l| l.last()) {
+    for pt in leaders.iter().filter_map(|l| l.last()) {
         any = true;
         if pt.x >= mid_x - 1e-9 {
             all_left = false;
@@ -697,71 +689,169 @@ fn orient_mleader_landing(d: &Drawing, kind: &mut EntityKind, scale: f64) -> boo
         }
     }
     if !any || all_left == all_right {
+        return None;
+    }
+    Some(if all_left { 1.0 } else { -1.0 })
+}
+
+fn mleader_leader_side(d: &Drawing, kind: &EntityKind) -> Option<f64> {
+    let EntityKind::MLeader(m) = kind else { return None };
+    if m.block.is_some() || m.leaders.is_empty() {
+        return None;
+    }
+    let t = m.text.as_ref()?;
+    let (min_x, max_x) = cadcraft_render::mtext_visible_x_span(d, t).unwrap_or((t.insert.x, t.insert.x));
+    leader_side_for_mid(&m.leaders, (min_x + max_x) * 0.5)
+}
+
+/// Compute the flipped landing position relative to the rotated text's `near_end` and `far_end`,
+/// preserving either an axial offset (when the landing lies along `axis`) or a horizontal offset
+/// matching `draw_mleader`'s horizontal dogleg.
+fn flipped_mleader_landing(
+    land: Vec2,
+    axis: Vec2,
+    (near_end, far_end): (Vec2, Vec2),
+    (cur_dir, want_dir): (f64, f64),
+    fallback_offset: f64,
+) -> Option<Vec2> {
+    let to_land = land - near_end;
+    let out = if to_land.len() <= 1e-12 {
+        far_end
+    } else if to_land.cross(axis).abs() <= 1e-6 * (1.0 + to_land.len()) {
+        let axis_sign = if axis.x >= 0.0 { 1.0 } else { -1.0 };
+        let raw_offset = (near_end - land).dot(axis) * cur_dir * axis_sign;
+        let offset = if raw_offset.is_finite() && raw_offset >= 0.0 { raw_offset } else { fallback_offset };
+        if !offset.is_finite() {
+            return None;
+        }
+        far_end - axis * (want_dir * axis_sign * offset)
+    } else {
+        let raw_offset = (near_end.x - land.x) * cur_dir;
+        let offset = if raw_offset.is_finite() && raw_offset >= 0.0 { raw_offset } else { fallback_offset };
+        if !offset.is_finite() {
+            return None;
+        }
+        let dy = if raw_offset.is_finite() && raw_offset >= 0.0 { to_land.y } else { 0.0 };
+        far_end + Vec2::new(-want_dir * offset, dy)
+    };
+    out.is_finite().then_some(out)
+}
+
+/// Put a text multileader's landing on the world-X side of its visible text that faces the leader
+/// when a stretch moves the leaders onto the opposite side of the visible text's world-X midpoint:
+/// move the landing across the visible text, keep the visible words in place, and flip left/right
+/// attachment to match (#5398).
+fn orient_mleader_landing(d: &Drawing, before_kind: &EntityKind, kind: &mut EntityKind, scale: f64) -> bool {
+    let EntityKind::MLeader(m) = kind else { return false };
+    if m.block.is_some() || m.leaders.is_empty() {
         return false;
     }
+    let Some(t) = &mut m.text else { return false };
+    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+    let axis = Vec2::from_angle(rot);
+    if !axis.is_finite() {
+        return false;
+    }
+    let (span_u, min_x, max_x) = if axis.x.abs() <= 1e-6 {
+        let (lx, rx) = cadcraft_render::mtext_visible_x_span(d, t).unwrap_or((t.insert.x, t.insert.x));
+        (None, lx, rx)
+    } else {
+        let (u0, u1) = cadcraft_render::mtext_content_span_entity(d, t).unwrap_or((0.0, 0.0));
+        let (ax, bx) = (t.insert.x + axis.x * u0, t.insert.x + axis.x * u1);
+        (Some((u0, u1)), ax.min(bx), ax.max(bx))
+    };
+    if !(min_x.is_finite() && max_x.is_finite()) {
+        return false;
+    }
+    let mid_x = (min_x + max_x) * 0.5;
+    let Some(want_dir) = leader_side_for_mid(&m.leaders, mid_x) else { return false };
     let attach = t.attach.clamp(1, 9);
     let col = (attach - 1) % 3;
-    let left_of_landing = if (t.insert.x - m.landing.x).abs() > 1e-12 {
-        t.insert.x < m.landing.x
-    } else if (mid_x - m.landing.x).abs() > 1e-12 {
-        mid_x < m.landing.x
+    let land = m.landing.xy();
+    // Check the visible text's world-X midpoint before `t.insert`, since explicit paragraph
+    // alignment inside a wide wrap box can leave `t.insert` on the far side of the landing.
+    let mid_dx = mid_x - land.x;
+    let ins_dx = t.insert.x - land.x;
+    let left_of_landing = if mid_dx.abs() > 1e-12 {
+        mid_dx < 0.0
+    } else if ins_dx.abs() > 1e-12 {
+        ins_dx < 0.0
     } else {
         col == 2
     };
     let cur_dir = if left_of_landing { -1.0 } else { 1.0 };
-    let want_dir = if all_left { 1.0 } else { -1.0 };
-    if cur_dir == want_dir {
+    // Fast check before laying out `before_kind`: uncrossed drags stop after a single layout.
+    if cur_dir == want_dir || mleader_leader_side(d, before_kind) == Some(want_dir) {
         return false;
     }
     let style_gap =
         d.mleader_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&m.style)).or(d.mleader_styles.first()).map_or(0.09, |s| s.landing_gap.max(0.0));
-    let raw_offset = if cur_dir > 0.0 { min_x - m.landing.x } else { m.landing.x - max_x };
-    let offset = if raw_offset.is_finite() && raw_offset >= 0.0 { raw_offset } else { m.dogleg.max(0.0) + style_gap * scale };
-    let total_w = if t.rotation.abs() <= 1e-12 {
-        max_x - min_x
-    } else {
-        let unturned = cadcraft_doc::MText { rotation: 0.0, ..t.clone() };
-        let ub = cadcraft_render::layout_mtext_rows_entity(d, &unturned).bounds;
-        if ub.is_empty() { 0.0 } else { ub.max.x - ub.min.x }
+    let fallback_offset = m.dogleg.max(0.0) + style_gap * scale;
+    let Some((u0, u1)) = span_u else {
+        // Near-vertical text: flip the landing horizontally across the visible world-X bounds,
+        // keeping `t.attach` and `m.landing.y` unchanged.
+        let raw_offset = if cur_dir > 0.0 { min_x - land.x } else { land.x - max_x };
+        let offset = if raw_offset.is_finite() && raw_offset >= 0.0 { raw_offset } else { fallback_offset };
+        let new_x = if want_dir > 0.0 { min_x - offset } else { max_x + offset };
+        if !(offset.is_finite() && new_x.is_finite()) {
+            return false;
+        }
+        m.landing.x = new_x;
+        return true;
     };
-    if !offset.is_finite() || !total_w.is_finite() {
+    let (west_u, east_u, west_col) = if axis.x >= 0.0 { (u0, u1, 0u8) } else { (u1, u0, 2u8) };
+    let east_col = 2 - west_col;
+    let west_end = t.insert.xy() + axis * west_u;
+    let east_end = t.insert.xy() + axis * east_u;
+    let near_end = if cur_dir > 0.0 { west_end } else { east_end };
+    let far_end = if want_dir > 0.0 { west_end } else { east_end };
+    let want_col = if want_dir > 0.0 { west_col } else { east_col };
+    let Some(new_landing) = flipped_mleader_landing(land, axis, (near_end, far_end), (cur_dir, want_dir), fallback_offset) else {
         return false;
-    }
-    if want_dir < 0.0 && col == 0 {
-        t.attach = attach + 2;
-        let shift = Vec2::new(total_w, 0.0).rotate(t.rotation);
+    };
+    if col != want_col && (col == 0 || col == 2) {
+        t.attach = (attach - 1) / 3 * 3 + want_col + 1;
+        let (new_u0, _) = cadcraft_render::mtext_content_span_entity(d, t).unwrap_or((0.0, 0.0));
+        let shift = axis * (u0 - new_u0);
+        if !shift.is_finite() {
+            return false;
+        }
         t.insert.x += shift.x;
         t.insert.y += shift.y;
-    } else if want_dir > 0.0 && col == 2 {
-        t.attach = attach - 2;
-        let shift = Vec2::new(-total_w, 0.0).rotate(t.rotation);
-        t.insert.x += shift.x;
-        t.insert.y += shift.y;
     }
-    m.landing.x = if want_dir > 0.0 { min_x - offset } else { max_x + offset };
+    set_xy(&mut m.landing, new_landing);
     true
 }
 
+/// The grip index of a multileader's landing point in [`shown_grips`].
+pub(crate) fn mleader_landing_grip(kind: &EntityKind) -> Option<usize> {
+    let EntityKind::MLeader(m) = kind else { return None };
+    Some(m.leaders.iter().map(Vec::len).sum())
+}
+
 /// Orient a plain or single-scale annotative multileader's landing to face its leaders at the
-/// displayed scale. Multi-scale annotative multileaders share one landing and attachment across
-/// scales of different text widths and per-scale offsets, so their landing side stays untouched.
-pub(crate) fn orient_shown_mleader(d: &Drawing, e: &mut Entity, view: Option<f64>) {
-    if !matches!(e.kind, EntityKind::MLeader(_)) || e.common.anno_scales.len() > 1 {
-        return;
+/// displayed scale when the stretch changed which side of the text the leaders end on.
+/// Multi-scale annotative multileaders share one landing and attachment across scales of different
+/// text widths and per-scale offsets, so their landing side stays untouched. Returns `true` if
+/// the landing flipped.
+pub(crate) fn orient_shown_mleader(d: &Drawing, before: &Entity, e: &mut Entity, view: Option<f64>) -> bool {
+    if !matches!(e.kind, EntityKind::MLeader(_)) || !matches!(before.kind, EntityKind::MLeader(_)) || e.common.anno_scales.len() > 1 {
+        return false;
     }
     let (Some(_), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
-        orient_mleader_landing(d, &mut e.kind, 1.0);
-        return;
+        return orient_mleader_landing(d, &before.kind, &mut e.kind, 1.0);
     };
+    let before_shown = d.anno_placed(before, factor, by).kind;
     let shown = d.anno_placed(e, factor, by).kind;
     let mut k = shown.clone();
-    if !orient_mleader_landing(d, &mut k, factor) {
-        return;
+    if !orient_mleader_landing(d, &before_shown, &mut k, factor) {
+        return false;
     }
     cadcraft_doc::shift_position(&mut k, -by);
     let mut back = cadcraft_doc::anno_scaled(&Entity { kind: k.clone(), ..e.clone() }, 1.0 / factor).kind;
     keep_unedited_heights(&mut back, &e.kind, &shown, &k);
     e.kind = back;
+    true
 }
 
 /// `e` with grip `index` of [`shown_grips`] moved to `to`, or `None` when that grip can't move
@@ -770,11 +860,11 @@ pub(crate) fn orient_shown_mleader(d: &Drawing, e: &mut Entity, view: Option<f64
 /// back to paper size).
 pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
     let mut out = stretch_shown_raw(d, e, index, to, view)?;
-    orient_shown_mleader(d, &mut out, view);
+    orient_shown_mleader(d, e, &mut out, view);
     Some(out)
 }
 
-fn stretch_shown_raw(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
+pub(crate) fn stretch_shown_raw(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
     let with = |kind: EntityKind| Some(Entity { kind, ..e.clone() });
     // A boundary grip of a clipped reference comes after the reference's own grips.
     if let Some(i) = index.checked_sub(e.kind.grips().len()).filter(|_| matches!(e.kind, EntityKind::Insert(_))) {

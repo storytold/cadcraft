@@ -744,6 +744,20 @@ fn next_tab(x: f64, pp: &ParaProps, h: f64) -> (f64, TabKind) {
 
 /// Lay out MTEXT with paragraph formatting and columns. `base` is the entity's own format,
 /// `height` its text height, `width` the column width (0: no wrapping, no columns).
+fn extend_span(span: &mut Option<(f64, f64)>, line: &PLine, col_x: f64, shift: f64, spread: bool, right_edge: f64) {
+    let Some(first) = line.items.first() else { return };
+    if line.width <= first.x {
+        return;
+    }
+    let u0 = col_x + shift + first.x;
+    let u1 = col_x + shift + if spread { right_edge } else { line.width };
+    let (lo, hi) = (u0.min(u1), u0.max(u1));
+    *span = Some(match *span {
+        Some((a, b)) => (a.min(lo), b.max(hi)),
+        None => (lo, hi),
+    });
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Paragraph and column placement is one ordered state machine; splitting it would obscure the transitions between lines and columns."
@@ -752,7 +766,7 @@ fn next_tab(x: f64, pp: &ParaProps, h: f64) -> (f64, TabKind) {
     clippy::cast_precision_loss,
     reason = "Column indices are at most MAX_COLUMNS and gap counts at most MAX_ATOMS, so every usize converted here is exact in f64."
 )]
-pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bool) -> MTextLayout {
+pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bool) -> (MTextLayout, Option<(f64, f64)>) {
     let height = base.height;
     let width = if params.width.is_finite() && params.width > 0.0 { params.width } else { 0.0 };
     let rotation = if params.rotation.is_finite() { params.rotation } else { 0.0 };
@@ -839,6 +853,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bo
     let insert = params.insert;
     let xf = |point: Vec2| insert + point.rotate(rotation);
     let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), cut_off: atoms.len() > MAX_ATOMS, ..Default::default() };
+    let mut span: Option<(f64, f64)> = None;
     let mut allowance = super::Allowance::new();
     for (line, (column, base_y)) in lines.iter().zip(placed) {
         let pp = paragraphs.props(line.para);
@@ -859,6 +874,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bo
             _ => (0.0, 0.0),
         };
         let first_x = line.items.first().map_or(0.0, |item| item.x);
+        extend_span(&mut span, line, col_x, shift, spread, right_edge);
         out.line_starts.push(xf(Vec2::new(col_x + shift + first_x, top + base_y)));
         // Nothing is shaped for a layout of rows only.
         for item in line.items.iter().filter(|_| shape) {
@@ -895,7 +911,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bo
             Bounds2::from_points([Vec2::new(x0, top), Vec2::new(x0 + col_w, top), Vec2::new(x0 + col_w, top - h), Vec2::new(x0, top - h)].map(xf))
         })
         .collect();
-    out
+    (out, span)
 }
 
 #[cfg(test)]

@@ -522,7 +522,7 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
     }
     if let Some(t) = &m.text {
         let land = m.landing.xy();
-        let dir = if t.insert.x >= land.x { 1.0 } else { -1.0 };
+        let dir = super::mleader_text_dogleg_dir(ctx.d, m, t);
         b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
         if b.opts.text {
             mtext(b, ctx, &e.common.layer, t, rgb, lw);

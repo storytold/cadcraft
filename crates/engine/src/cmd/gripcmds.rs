@@ -8,8 +8,8 @@ use super::curves;
 use super::{CommandSpec, bad, bool_or, point_param, point_req, str_param, targets};
 
 use crate::grips::{
-    GripAction, GripMode, grip_action, grip_action_hint, grip_after, mode_matrix, orient_shown_mleader, polyline_reach, shown_grips, shown_own_grips,
-    stretch_next, stretch_shown,
+    GripAction, GripMode, grip_action, grip_action_hint, grip_after, mleader_landing_grip, mode_matrix, orient_shown_mleader, polyline_reach,
+    shown_grips, shown_own_grips, stretch_next, stretch_shown, stretch_shown_raw,
 };
 use crate::{EngineError, Result, Session};
 
@@ -52,16 +52,26 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     let e = curves::entity(s, h)?;
     let view = s.anno_view();
     let doc = s.doc()?;
-    let ne = stretch_shown(doc, &e, i, to, view).ok_or_else(|| bad(cmd, "no such grip, or the result would be degenerate"))?;
-    // A picture resizes in proportion: its corner lands where the proportion puts it, and that is where the connected
-    // objects go, so they stay on it.
-    let to = if e.kind.is_picture() { shown_grips(doc, &ne, view).get(i).copied().unwrap_or(to) } else { to };
+    let mut ne = stretch_shown_raw(doc, &e, i, to, view).ok_or_else(|| bad(cmd, "no such grip, or the result would be degenerate"))?;
+    let mut flipped = std::collections::HashSet::new();
+    let did_flip = orient_shown_mleader(doc, &e, &mut ne, view);
+    if did_flip {
+        flipped.insert(h);
+    }
+    // A picture resizes in proportion, and a flipped multileader moves its landing across its text:
+    // connected objects go where that grip really ended up, so they stay on it.
+    let to = if e.kind.is_picture() || (did_flip && mleader_landing_grip(&e.kind) == Some(i)) {
+        grip_after(doc, &e, &ne, i, view).unwrap_or(to)
+    } else {
+        to
+    };
     let mut edits = vec![(h, ne)];
     // The other `handles` with a grip on the same point stretch with it (connected objects stay
     // connected); locked ones and edits that would be degenerate are left alone.
     let from = shown_grips(doc, &e, view).get(i).copied().unwrap_or(to);
     let tol = 1e-9 * (1.0 + from.len());
-    for o in targets(s, p)? {
+    let target_handles = targets(s, p)?;
+    for &o in &target_handles {
         if o == h || edits.iter().any(|(x, _)| *x == o) || curves::is_locked(s, o) {
             continue;
         }
@@ -69,12 +79,20 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
         if let Some(j) = shown_own_grips(doc, &oe, view).iter().position(|g| g.near(from, tol)) {
             // A connected picture that cannot follow the corner stays where it is: the person is editing this
             // object, and a picture that keeps its shape can follow only along its diagonal.
-            if let Some(ne) = stretch_shown(doc, &oe, j, to, view)
+            if let Some(mut ne) = stretch_shown_raw(doc, &oe, j, to, view)
                 && lands_on(doc, &oe, &ne, j, to, view)
             {
+                if orient_shown_mleader(doc, &oe, &mut ne, view) {
+                    flipped.insert(o);
+                }
                 edits.push((o, ne));
             }
         }
+    }
+    if !flipped.is_empty() {
+        let mut candidates = target_handles;
+        candidates.push(h);
+        follow_flipped_mleaders(s, doc, &mut edits, (&flipped, &[h], &candidates), (false, view));
     }
     // A grip stretch that would translate a locked image refuses the whole edit, before any
     // object changes.
@@ -337,8 +355,9 @@ fn broad_first(d: &Drawing, mut targets: Vec<Target>, delta: Vec2, view: Option<
 }
 
 /// `e`, an object that is not a picture, with its grips `moves` where they are sent, the broad moves first, then those
-/// the pictures decided (`followed`). `None` when it refuses all of them.
-fn reshaped(d: &Drawing, e: &Entity, moves: Vec<Target>, followed: Vec<Target>, (delta, view): (Vec2, Option<f64>)) -> Option<Entity> {
+/// the pictures decided (`followed`). Returns the edited entity and whether a multileader's landing flipped, or `None`
+/// when it refuses all of them.
+fn reshaped(d: &Drawing, e: &Entity, moves: Vec<Target>, followed: Vec<Target>, (delta, view): (Vec2, Option<f64>)) -> Option<(Entity, bool)> {
     let mut moves = broad_first(d, moves, delta, view);
     moves.extend(broad_first(d, followed, delta, view));
     // The middle of a polyline's arc is shaped between the ends as they finally are, so also after the followed ones.
@@ -351,10 +370,19 @@ fn reshaped(d: &Drawing, e: &Entity, moves: Vec<Target>, followed: Vec<Target>, 
             out = Some(n);
         }
     }
+    let mut flipped = false;
     if let Some(n) = &mut out {
-        orient_shown_mleader(d, n, view);
+        flipped = orient_shown_mleader(d, e, n, view);
     }
-    out
+    out.map(|n| (n, flipped))
+}
+
+fn set_flipped(flipped: &mut std::collections::HashSet<Handle>, h: Handle, did_flip: bool) {
+    if did_flip {
+        flipped.insert(h);
+    } else {
+        flipped.remove(&h);
+    }
 }
 
 /// Redo the edits in `out` of the dragged objects that `connected` moves too: the connected grips and the object's own
@@ -364,6 +392,7 @@ fn redo_dragged(
     d: &Drawing,
     out: &mut Vec<(Handle, Entity)>,
     connected: &mut Vec<Target>,
+    flipped: &mut std::collections::HashSet<Handle>,
     (sent, followed): (Vec<Vec<Target>>, &[Target]),
     by: (Vec2, Option<f64>),
 ) {
@@ -378,7 +407,8 @@ fn redo_dragged(
         moves.extend(own);
         done.insert(h);
         let followed = followed.iter().copied().filter(|t| t.0 == h).collect();
-        let Some(ne) = reshaped(d, e, moves, followed, by) else { continue };
+        let Some((ne, did_flip)) = reshaped(d, e, moves, followed, by) else { continue };
+        set_flipped(flipped, h, did_flip);
         match out.iter_mut().find(|(x, _)| *x == h) {
             Some((_, e)) => *e = ne,
             None => out.push((h, ne)),
@@ -393,6 +423,7 @@ fn redo_dragged(
 fn follow_pictures(
     s: &Session,
     out: &mut [(Handle, Entity)],
+    flipped: &mut std::collections::HashSet<Handle>,
     (pictures, rest): (&[(Handle, usize)], &[(Handle, usize)]),
     sent: &[Vec<Target>],
     delta: Vec2,
@@ -423,7 +454,8 @@ fn follow_pictures(
             continue;
         }
         let (Some(e), Some((_, edited))) = (d.entity(h), out.iter_mut().find(|(x, _)| *x == h)) else { continue };
-        if let Some(n) = reshaped(d, e, own.clone(), followed, (delta, view)) {
+        if let Some((n, did_flip)) = reshaped(d, e, own.clone(), followed, (delta, view)) {
+            set_flipped(flipped, h, did_flip);
             *edited = n;
         }
     }
@@ -461,6 +493,8 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
     }
     // First pass: the hot objects, edited one grip after the other.
     let mut out: Vec<(Handle, Entity)> = Vec::new();
+    // Multileaders whose landing flipped during the stretch.
+    let mut flipped: std::collections::HashSet<Handle> = std::collections::HashSet::new();
     // The hot grips on the boundary of each clipped reference, edited last.
     let mut boundaries: Vec<(Handle, Vec<(usize, Vec2)>)> = Vec::new();
     // The other hot grips of each object that is not a picture, with the point each was sent to.
@@ -488,7 +522,10 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         let own = e.kind.grips().len();
         let (boundary, mv): (Vec<_>, Vec<_>) = mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
         let mv: Vec<Target> = mv.into_iter().map(|(i, to)| (h, i, to)).collect();
-        out.extend(reshaped(d, e, mv.clone(), Vec::new(), (delta, view)).map(|n| (h, n)));
+        if let Some((n, did_flip)) = reshaped(d, e, mv.clone(), Vec::new(), (delta, view)) {
+            set_flipped(&mut flipped, h, did_flip);
+            out.push((h, n));
+        }
         sent.push(mv);
         if !boundary.is_empty() {
             boundaries.push((h, boundary.into_iter().map(|(i, to)| (i - own, to)).collect()));
@@ -499,7 +536,7 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
     // Pictures first: they decide where a point they share with another hot grip goes.
     let picture = |h: Handle| d.entity(h).is_some_and(|e| e.kind.is_picture());
     let (pictures, rest): (Vec<_>, Vec<_>) = hot.iter().copied().partition(|(h, _)| picture(*h));
-    let followed = follow_pictures(s, &mut out, (&pictures, &rest), &sent, delta);
+    let followed = follow_pictures(s, &mut out, &mut flipped, (&pictures, &rest), &sent, delta);
     // The grips of connected objects and the point each must end on: where the hot grip really is once the hot
     // objects are edited (a picture's corner lands where its proportion puts it, and takes other hot objects along).
     let mut connected: Vec<Target> = Vec::new();
@@ -513,7 +550,9 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         let Some(e) = d.entity(h) else { continue };
         let Some(from) = shown_grips(d, e, view).get(i).copied() else { continue };
         let to = match out.iter().find(|(x, _)| *x == h) {
-            Some((_, n)) if e.kind.is_picture() || followed.iter().any(|t| t.0 == h) => grip_after(d, e, n, i, view).unwrap_or(from + delta),
+            Some((_, n)) if e.kind.is_picture() || flipped.contains(&h) || followed.iter().any(|t| t.0 == h) => {
+                grip_after(d, e, n, i, view).unwrap_or(from + delta)
+            }
             _ => from + delta,
         };
         let tol = 1e-9 * (1.0 + from.len());
@@ -534,9 +573,18 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         }
     }
     // Second pass: the connected objects go to those points.
-    redo_dragged(d, &mut out, &mut connected, (sent, &followed), (delta, view));
-    let connected = broad_first(d, connected, delta, view);
-    stretch_connected(s, d, &mut out, &connected, &edited, view);
+    redo_dragged(d, &mut out, &mut connected, &mut flipped, (sent, &followed), (delta, view));
+    let mut connected = broad_first(d, connected, delta, view);
+    stretch_connected(s, d, &mut out, &connected, &edited, &mut flipped, view);
+    if !flipped.is_empty() {
+        let mut candidates: Vec<Handle> = others.iter().copied().take(MAX_GRIPS).collect();
+        candidates.extend(hot.iter().map(|&(h, _)| h));
+        for (o, j, to) in follow_flipped_mleaders(s, d, &mut out, (&flipped, &edited, &candidates), (copy, view)) {
+            if let Some(t) = connected.iter_mut().find(|t| t.0 == o && t.1 == j) {
+                t.2 = to;
+            }
+        }
+    }
     // A later edit of a picture (its centre after its corner) can move a corner off the point sent to it: every
     // connected picture is checked against its final geometry, and one that is off stays where it was.
     let mut off: Vec<Handle> = Vec::new();
@@ -559,7 +607,15 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
     out
 }
 
-fn stretch_connected(s: &Session, d: &Drawing, out: &mut Vec<(Handle, Entity)>, connected: &[Target], edited: &[Handle], view: Option<f64>) {
+fn stretch_connected(
+    s: &Session,
+    d: &Drawing,
+    out: &mut Vec<(Handle, Entity)>,
+    connected: &[Target],
+    edited: &[Handle],
+    flipped: &mut std::collections::HashSet<Handle>,
+    view: Option<f64>,
+) {
     for &(o, j, to) in connected {
         if curves::is_locked(s, o) {
             continue;
@@ -583,10 +639,83 @@ fn stretch_connected(s: &Session, d: &Drawing, out: &mut Vec<(Handle, Entity)>, 
         }
     }
     for (o, e) in out.iter_mut() {
-        if connected.iter().any(|t| t.0 == *o) {
-            orient_shown_mleader(d, e, view);
+        if connected.iter().any(|t| t.0 == *o)
+            && let Some(before) = d.entity(*o)
+            && orient_shown_mleader(d, before, e, view)
+        {
+            flipped.insert(*o);
         }
     }
+}
+
+/// For every multileader in `out` whose landing flipped (`flipped`), move any coincident grip in
+/// `candidates` (that sat on the multileader's original landing before the stretch) to the
+/// multileader's final post-flip landing. Returns the `(handle, grip_index, target)` moves
+/// applied so connected-picture checks compare against the final target.
+fn follow_flipped_mleaders(
+    s: &Session,
+    d: &Drawing,
+    out: &mut Vec<(Handle, Entity)>,
+    (flipped, edited, candidates): (&std::collections::HashSet<Handle>, &[Handle], &[Handle]),
+    (copy, view): (bool, Option<f64>),
+) -> Vec<Target> {
+    let moves: Vec<(Handle, Vec2, Vec2)> = out
+        .iter()
+        .filter(|(h, _)| flipped.contains(h))
+        .filter_map(|(h, after)| {
+            let before = d.entity(*h)?;
+            let idx = mleader_landing_grip(&before.kind)?;
+            let old_land = shown_own_grips(d, before, view).get(idx).copied()?;
+            let new_land = grip_after(d, before, after, idx, view)?;
+            (!old_land.near(new_land, 1e-12)).then_some((*h, old_land, new_land))
+        })
+        .collect();
+    let mut seen: std::collections::HashSet<(Handle, usize)> = std::collections::HashSet::new();
+    let mut applied: Vec<Target> = Vec::new();
+    for (mh, old_land, new_land) in moves {
+        let tol = 1e-9 * (1.0 + old_land.len());
+        for &o in candidates {
+            if o == mh || curves::is_locked(s, o) {
+                continue;
+            }
+            let Some(before) = d.entity(o).filter(|e| copy || !crate::image_lock::is_locked(e)) else { continue };
+            let Some(j) = shown_own_grips(d, before, view).iter().position(|g| g.near(old_land, tol)) else { continue };
+            // Do not pull another multileader's landing grip (avoids cross-corrupting shared
+            // landings or translating a sibling multileader's text during an arrow-only drag).
+            if mleader_landing_grip(&before.kind) == Some(j) {
+                continue;
+            }
+            if !seen.insert((o, j)) {
+                continue;
+            }
+            let pos = out.iter().position(|(x, _)| *x == o);
+            let cur = pos.map(|p| out[p].1.clone()).unwrap_or_else(|| (**before).clone());
+            // Match `stretch_connected`: a picture dragged by its own hot grips is not pulled again.
+            if cur.kind.is_picture() && edited.contains(&o) {
+                continue;
+            }
+            if grip_after(d, before, &cur, j, view).is_some_and(|g| g.near(new_land, 1e-9 * (1.0 + new_land.len()))) {
+                continue;
+            }
+            // Don't re-orient a second multileader here to avoid cascading flips across shared landings.
+            let next = stretch_next(d, before, &cur, j, new_land, view).filter(|n| lands_on(d, &cur, n, j, new_land, view));
+            let Some(n) = next else {
+                if cur.kind.is_picture() {
+                    if let Some(p) = pos {
+                        out.remove(p);
+                    }
+                    applied.push((o, j, new_land));
+                }
+                continue;
+            };
+            match pos {
+                Some(p) => out[p].1 = n,
+                None => out.push((o, n)),
+            }
+            applied.push((o, j, new_land));
+        }
+    }
+    applied
 }
 
 /// Stretch the grips `hot` by `delta` (see [`stretched`]). With `copy` the stretched objects are

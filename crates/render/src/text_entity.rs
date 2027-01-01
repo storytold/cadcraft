@@ -58,6 +58,51 @@ pub fn layout_mtext_rows_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraf
     cadcraft_fonts::layout_mtext_rows(&t.contents, &mtext_params(d, t))
 }
 
+/// The horizontal span `(min_u, max_u)` of an MTEXT's visible lines in unrotated coordinates
+/// relative to `t.insert`, wrapped to `t.width` when set rather than padded to empty wrap space
+/// ([`cadcraft_fonts::mtext_content_span`]).
+pub fn mtext_content_span_entity(d: &Drawing, t: &cadcraft_doc::MText) -> Option<(f64, f64)> {
+    cadcraft_fonts::mtext_content_span(&t.contents, &mtext_params(d, t))
+}
+
+/// The world-X span `(min_x, max_x)` of an MTEXT's visible content, wrapped to `t.width` when set
+/// rather than padded out to empty wrap space. Falls back to the laid-out world-X bounds for
+/// near-vertical text.
+pub fn mtext_visible_x_span(d: &Drawing, t: &cadcraft_doc::MText) -> Option<(f64, f64)> {
+    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+    let axis = cadcraft_geom::Vec2::from_angle(rot);
+    if !axis.is_finite() {
+        return None;
+    }
+    if axis.x.abs() > 1e-6 {
+        let (u0, u1) = mtext_content_span_entity(d, t)?;
+        let ax = t.insert.x + axis.x * u0;
+        let bx = t.insert.x + axis.x * u1;
+        return (ax.is_finite() && bx.is_finite()).then_some((ax.min(bx), ax.max(bx)));
+    }
+    let bounds = layout_mtext_rows_entity(d, t).bounds;
+    (!bounds.is_empty() && bounds.min.x.is_finite() && bounds.max.x.is_finite()).then_some((bounds.min.x, bounds.max.x))
+}
+
+/// Horizontal direction (`+1.0` or `-1.0`) a text multileader's dogleg runs from its landing:
+/// toward the visible text's world-X midpoint, falling back to `t.insert.x - m.landing.x`,
+/// then to the text's attachment column.
+pub fn mleader_text_dogleg_dir(d: &Drawing, m: &cadcraft_doc::MLeader, t: &cadcraft_doc::MText) -> f64 {
+    let land_x = m.landing.x;
+    if let Some((min_x, max_x)) = mtext_visible_x_span(d, t) {
+        let mid_dx = (min_x + max_x) * 0.5 - land_x;
+        if mid_dx.abs() > 1e-12 {
+            return if mid_dx >= 0.0 { 1.0 } else { -1.0 };
+        }
+    }
+    let ins_dx = t.insert.x - land_x;
+    if ins_dx.abs() > 1e-12 {
+        return if ins_dx >= 0.0 { 1.0 } else { -1.0 };
+    }
+    let col = (t.attach.clamp(1, 9) - 1) % 3;
+    if col == 2 { -1.0 } else { 1.0 }
+}
+
 /// What an MTEXT is laid out by: its own sizes and its style's font.
 fn mtext_params(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextParams {
     let ts = text_style(d, &t.style);

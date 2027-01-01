@@ -1192,18 +1192,26 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
 /// Lay out MTEXT: inline formatting runs, stacked fractions, paragraphs, word wrap to the
 /// column width and the attachment point.
 pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
-    layout_with(contents, p, true)
+    layout_with(contents, p, true).0
 }
 
 /// [`layout_mtext_with`] without the geometry: `lines`, `line_starts`, `cut_off`, `bounds` and
 /// `column_bounds` are the same, but no segment is shaped, so `pieces` and `strokes` are empty and
 /// `truncated` is `false`. For a caller that wants the rows of text and where they start.
 pub fn layout_mtext_rows(contents: &str, p: &MTextParams) -> MTextLayout {
-    layout_with(contents, p, false)
+    layout_with(contents, p, false).0
 }
 
-/// The layout of [`layout_mtext_with`], shaping the segments only when `shape` is set.
-fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
+/// The horizontal span `(min_u, max_u)` of the actual visible lines in unrotated coordinates
+/// relative to `p.insert`, wrapped to `p.width` when set rather than padded to empty wrap space.
+/// Returns `None` when there are no visible lines.
+pub fn mtext_content_span(contents: &str, p: &MTextParams) -> Option<(f64, f64)> {
+    layout_with(contents, p, false).1
+}
+
+/// The layout of [`layout_mtext_with`], shaping the segments only when `shape` is set, together
+/// with the unrotated horizontal span of its visible lines relative to `p.insert`.
+fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> (MTextLayout, Option<(f64, f64)>) {
     let contents = unescape_codes(contents);
     let contents = contents.as_ref();
     let h = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
@@ -1261,6 +1269,7 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
     let insert = p.insert;
     let xf = |q: Vec2| insert + q.rotate(rotation);
     let mut out = MTextLayout { lines: lines.iter().map(|l| l.text.clone()).collect(), cut_off: atoms.len() > MAX_ATOMS, ..Default::default() };
+    let mut span: Option<(f64, f64)> = None;
     let mut allowance = Allowance::new();
     for (l, base_y) in lines.iter().zip(baselines) {
         let x0 = match col {
@@ -1268,6 +1277,13 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
             1 => -l.width / 2.0,
             _ => -l.width,
         };
+        if !l.items.is_empty() && l.width > 0.0 {
+            let (lo, hi) = (x0, x0 + l.width);
+            span = Some(match span {
+                Some((a, b)) => (a.min(lo), b.max(hi)),
+                None => (lo, hi),
+            });
+        }
         out.line_starts.push(xf(Vec2::new(x0, top + base_y)));
         if !shape {
             continue;
@@ -1304,7 +1320,7 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
         [Vec2::new(x0, top), Vec2::new(x0 + block_w, top), Vec2::new(x0 + block_w, top - block_h), Vec2::new(x0, top - block_h)].map(xf),
     );
     out.column_bounds = vec![out.bounds];
-    out
+    (out, span)
 }
 
 #[cfg(test)]

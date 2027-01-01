@@ -130,6 +130,9 @@ struct Prepared {
     /// Multileaders with block content: the block's attachment anchor X (its extents centre or
     /// its insertion point, whichever is nearer a landing end), used to pick the dogleg side.
     mleader_block_x: HashMap<Handle, f64>,
+    /// Multileaders with text content: the horizontal dogleg direction derived from the visible
+    /// text's world-X midpoint.
+    mleader_text_dir: HashMap<Handle, f64>,
 }
 
 impl Prepared {
@@ -170,8 +173,13 @@ impl Prepared {
                     let paper = d.space_of(*h).is_some_and(|s| s.is_paper());
                     out.text_pos.insert(*h, cadcraft_render::dimension_in_space(d, dm, paper).text_pos);
                 }
-                EntityKind::MLeader(m) if sets_dogleg && !m.leaders.is_empty() => {
-                    if let Some(b) = &m.block {
+                EntityKind::MLeader(m) if sets_dogleg => {
+                    if let Some(t) = &m.text {
+                        out.mleader_text_dir.insert(*h, cadcraft_render::mleader_text_dogleg_dir(d, m, t));
+                    }
+                    if let Some(b) = &m.block
+                        && !m.leaders.is_empty()
+                    {
                         out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
                     }
                 }
@@ -716,7 +724,10 @@ fn mleader<'c>(m: &mut cadcraft_doc::MLeader, c: &'c Call<'_>, h: Handle, used: 
     if let Some(x) = c.num("dogleg").filter(|x| *x >= 0.0) {
         let delta = x - m.dogleg;
         let moves = delta.is_finite() && delta != 0.0;
-        let text_x = m.text.as_ref().filter(|_| moves).map(|t| t.insert.x + delta * dogleg_dir(m, t.insert.x));
+        let text_x = m.text.as_ref().filter(|_| moves).map(|t| {
+            let dir = c.prep.mleader_text_dir.get(&h).copied().unwrap_or_else(|| dogleg_dir(m, t.insert.x));
+            t.insert.x + delta * dir
+        });
         let block_shift = m.block.as_ref().filter(|_| moves && !m.leaders.is_empty()).map(|b| {
             let anchor_x = c.prep.mleader_block_x.get(&h).copied().unwrap_or(b.insert.x);
             (b.insert.x, delta * dogleg_dir(m, anchor_x))
