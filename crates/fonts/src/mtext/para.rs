@@ -8,7 +8,7 @@
 use cadcraft_geom::{Bounds2, Vec2};
 
 use super::{
-    Atom, Fmt, MAX_ATOMS, MTextLayout, MTextParams, MTextPiece, Seg, break_wide, decodes_empty, num, parse, run_width, seg_plain, seg_shape,
+    Atom, Fmt, MAX_ATOMS, MTextLayout, MTextParams, MTextPiece, Seg, break_wide, decodes_empty, num, parse, push_seg_plain, run_width, seg_shape,
     seg_trail, seg_width, space_width_in, split_thai,
 };
 
@@ -112,6 +112,18 @@ fn units(s: &str) -> Option<f64> {
 }
 
 impl ParaProps {
+    /// Without a paragraph override, the attachment column sets the line alignment.
+    fn alignment(&self, attachment_column: u8) -> ParaAlign {
+        match self.align {
+            ParaAlign::Default => match attachment_column {
+                1 => ParaAlign::Center,
+                2 => ParaAlign::Right,
+                _ => ParaAlign::Left,
+            },
+            alignment => alignment,
+        }
+    }
+
     /// Apply one `\p` argument (`xi-3,l3,t3`, `qc`, `t2,c4,r6`, `tz` …) on top of these
     /// properties. Unknown items are ignored.
     pub fn apply(&mut self, arg: &str) {
@@ -254,6 +266,75 @@ impl ParaProps {
         }
         format!("\\px{};", items.join(","))
     }
+}
+
+/// The side characters of the `\p…;` codes in `contents`, read as [`ParaProps::apply`] reads
+/// them: where each is, the key of its item (`q`, `i`, `l` or `r`, not a right tab) and the rest
+/// of the item. For `q` the place is that of the alignment letter, otherwise that of the key.
+fn side_codes(contents: &str) -> Vec<(usize, char, &str)> {
+    use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
+    let mut out = Vec::new();
+    for token in Tokens::new(contents, StackMode::Structured) {
+        let Token::Argument('p', arg) = token else { continue };
+        let trimmed = arg.trim();
+        let items = trimmed.strip_prefix('x').unwrap_or(trimmed);
+        let mut in_tabs = false;
+        for item in items.split(',').map(str::trim) {
+            let mut cs = item.chars();
+            let Some(key) = cs.next() else { continue };
+            let rest = cs.as_str();
+            if in_tabs {
+                if matches!(key, 'c' | 'r' | 'd') || key.is_ascii_digit() || (matches!(key, '.' | '-') && units(item).is_some()) {
+                    continue;
+                }
+                in_tabs = false;
+            }
+            // `item` borrows from `contents`, so this is its place there.
+            let at = (item.as_ptr() as usize).saturating_sub(contents.as_ptr() as usize);
+            match key {
+                'q' => out.push((at + 1, key, rest)),
+                'i' | 'l' | 'r' => out.push((at, key, rest)),
+                't' => in_tabs = true,
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// `contents` with justified and distributed paragraphs aligned left instead. Where that lays out
+/// the same, those paragraphs are drawn left-aligned.
+pub fn unjustified(contents: &str) -> String {
+    let mut out = contents.to_string();
+    for (at, key, rest) in side_codes(contents) {
+        if key == 'q' && rest.starts_with(['j', 'd']) {
+            out.replace_range(at..=at, "l");
+        }
+    }
+    out
+}
+
+/// `contents` for text whose lines are reversed: its paragraphs' left and right alignment swap,
+/// and so do their left and right indents unless a first-line indent is set, which has no
+/// right-hand counterpart. With `justified_left` (justified and distributed paragraphs are drawn
+/// left-aligned, see [`unjustified`]) those become right-aligned too.
+pub fn swap_paragraph_sides(contents: &str, justified_left: bool) -> String {
+    let codes = side_codes(contents);
+    let first_line = codes.iter().any(|&(_, key, rest)| key == 'i' && units(rest).is_some_and(|v| v != 0.0));
+    let mut out = contents.to_string();
+    // Every replacement is one ASCII character for another, so the places stay.
+    for (at, key, rest) in codes {
+        let to = match key {
+            'q' if rest.starts_with('l') => "r",
+            'q' if rest.starts_with('r') => "l",
+            'q' if justified_left && rest.starts_with(['j', 'd']) => "r",
+            'l' if !first_line => "r",
+            'r' if !first_line => "l",
+            _ => continue,
+        };
+        out.replace_range(at..=at, to);
+    }
+    out
 }
 
 /// The labels of a list's paragraphs.
@@ -441,6 +522,8 @@ struct LineBuilder<'a> {
     line: PLine,
     paragraph: usize,
     pending_space: Option<usize>,
+    /// The spaces typed since the last word, for the line's text (as in `plain_lines`).
+    spaces: usize,
     last_format: usize,
     /// [`MTextParams::break_long_words`], with the extra pieces it may still make ([`break_wide`]).
     break_long: bool,
@@ -460,6 +543,7 @@ impl<'a> LineBuilder<'a> {
             line: PLine { width: (first.left + first.first).max(0.0), ..Default::default() },
             paragraph: 0,
             pending_space: None,
+            spaces: 0,
             last_format: 0,
             break_long,
             splits: MAX_ATOMS,
@@ -484,10 +568,12 @@ impl<'a> LineBuilder<'a> {
                 if !self.line.items.is_empty() || self.pending_space.is_some() {
                     self.pending_space = Some(*format);
                 }
+                self.spaces += 1;
                 self.last_format = *format;
             }
             Atom::Para(format) => {
                 self.pending_space = None;
+                self.spaces = 0;
                 let next_start = self.first_start(self.paragraph + 1);
                 self.last_format = *format;
                 self.finish(true, next_start);
@@ -524,6 +610,7 @@ impl<'a> LineBuilder<'a> {
 
     fn push_tab(&mut self, parts: &[Part], index: usize) {
         self.pending_space = None;
+        let spaces = std::mem::take(&mut self.spaces);
         let (available, left) = {
             let props = self.paragraphs.props(self.paragraph);
             (self.available_width(props), props.left.max(0.0))
@@ -545,7 +632,10 @@ impl<'a> LineBuilder<'a> {
         } else {
             self.line.width = x;
             self.line.trail = 0.0;
-            self.line.text.push(' ');
+            // A tab before the first word is where the line starts, not a part of its text.
+            if !self.line.items.is_empty() {
+                self.line.text.extend(std::iter::repeat_n(' ', spaces + 1));
+            }
         }
     }
 
@@ -582,6 +672,7 @@ impl<'a> LineBuilder<'a> {
                 // the line it would start (see `break_wide`).
                 if cuts.binary_search(&k).is_ok() && (k == 0 || !self.line.items.is_empty()) {
                     self.finish(false, left);
+                    self.spaces = 0;
                 }
                 self.place(if k == 0 { index } else { index.max(1) }, piece);
             }
@@ -614,14 +705,15 @@ impl<'a> LineBuilder<'a> {
         };
         if self.width > 0.0 && !self.line.items.is_empty() && self.line.width + self.line.trail + space_width + word_width > available + 1e-9 {
             self.finish(false, left);
+            self.spaces = 0;
         } else if index == 0 && (!self.line.items.is_empty() || self.pending_space.is_some()) {
             self.settle();
             self.line.width += space_width;
             if self.pending_space.is_some() {
-                self.line.text.push(' ');
                 self.line.gaps += 1;
             }
         }
+        self.line.text.extend(std::iter::repeat_n(' ', std::mem::take(&mut self.spaces)));
         self.pending_space = None;
         for (segment, format) in segments {
             // A segment that draws nothing leaves the tracking before it pending.
@@ -634,7 +726,7 @@ impl<'a> LineBuilder<'a> {
                 self.line.trail = seg_trail(segment, self.format(*format));
             }
             self.line.max_h = self.line.max_h.max(self.format(*format).height);
-            self.line.text.push_str(&seg_plain(segment));
+            push_seg_plain(&mut self.line.text, segment);
             self.line.items.push(Item { seg: segment.clone(), fmt: *format, x: self.line.width, gap: self.line.gaps });
             self.line.width += segment_width;
             self.last_format = *format;
@@ -672,7 +764,7 @@ fn next_tab(x: f64, pp: &ParaProps, h: f64) -> (f64, TabKind) {
     clippy::cast_precision_loss,
     reason = "Column indices are at most MAX_COLUMNS and gap counts at most MAX_ATOMS, so every usize converted here is exact in f64."
 )]
-pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextLayout {
+pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bool) -> MTextLayout {
     let height = base.height;
     let width = if params.width.is_finite() && params.width > 0.0 { params.width } else { 0.0 };
     let rotation = if params.rotation.is_finite() { params.rotation } else { 0.0 };
@@ -758,7 +850,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let reversed = cols.is_some_and(|spec| spec.reversed);
     let insert = params.insert;
     let xf = |point: Vec2| insert + point.rotate(rotation);
-    let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), ..Default::default() };
+    let mut out = MTextLayout { lines: lines.iter().map(|line| line.text.clone()).collect(), cut_off: atoms.len() > MAX_ATOMS, ..Default::default() };
     let mut allowance = super::Allowance::new();
     for (line, (column, base_y)) in lines.iter().zip(placed) {
         let pp = paragraphs.props(line.para);
@@ -766,10 +858,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
         let col_x = box_x0 + slot as f64 * (col_w + gutter);
         let right_edge = col_w - pp.right;
         let free = right_edge - line.width;
-        let align = match pp.align {
-            ParaAlign::Default => [ParaAlign::Left, ParaAlign::Center, ParaAlign::Right].get(usize::from(acol)).copied().unwrap_or_default(),
-            alignment => alignment,
-        };
+        let align = pp.alignment(acol);
         let spread =
             width > 0.0 && line.gaps > 0 && free > 0.0 && (align == ParaAlign::Distributed || (align == ParaAlign::Justify && !line.para_end));
         let (shift, per_gap) = match align {
@@ -778,7 +867,14 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
             _ if spread => (0.0, free / line.gaps as f64),
             _ => (0.0, 0.0),
         };
-        for item in &line.items {
+        let offset = |gap: usize| Vec2::new(col_x + shift + per_gap * gap as f64, top + base_y);
+        let (gap, x) = line.items.first().map_or((0, line.width), |item| (item.gap, item.x));
+        if out.line_starts.is_empty() {
+            out.first_line_width = (line.width - x + per_gap * line.gaps.saturating_sub(gap) as f64).max(0.0);
+        }
+        out.line_starts.push(xf(offset(gap) + Vec2::new(x, 0.0)));
+        // Nothing is shaped for a layout of rows only.
+        for item in line.items.iter().filter(|_| shape) {
             let fm = fmt(item.fmt);
             if !allowance.left() {
                 out.truncated = true;
@@ -789,7 +885,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
                 out.truncated = true;
                 continue;
             }
-            let off = Vec2::new(col_x + shift + per_gap * item.gap as f64, top + base_y);
+            let off = offset(item.gap);
             sh.map(|point| xf(point + off));
             match out.pieces.last_mut() {
                 Some(pc) if pc.color == fm.color => pc.shaped.extend(sh),
@@ -812,12 +908,20 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
             Bounds2::from_points([Vec2::new(x0, top), Vec2::new(x0 + col_w, top), Vec2::new(x0 + col_w, top - h), Vec2::new(x0, top - h)].map(xf))
         })
         .collect();
+    out.first_line_height = lines.first().map_or(height, |line| if line.max_h > 0.0 { line.max_h } else { height });
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_right_aligned_first_line_starts_at_the_right_edge() {
+        let p = MTextParams { width: 30.0, attach: 7, ..MTextParams::new(Vec2::new(10.0, 9.0), 1.0) };
+        let start = super::super::layout_mtext_with(r"\pxl35;\pqr;\Psecond", &p).line_starts[0];
+        assert!((start.x - (p.insert.x + p.width)).abs() < 1e-9, "{start:?}");
+    }
 
     #[test]
     fn plain_contents_lay_out_as_the_plain_path() {
@@ -838,6 +942,7 @@ mod tests {
             for (x, y) in plain.strokes.iter().flatten().zip(para.strokes.iter().flatten()) {
                 assert!(x.dist(*y) < 1e-9, "{s}: {x:?} vs {y:?}");
             }
+            assert!((plain.first_line_height - para.first_line_height).abs() < 1e-9, "{s}");
             assert!(plain.bounds.min.dist(para.bounds.min) < 1e-9 && plain.bounds.max.dist(para.bounds.max) < 1e-9, "{s}");
         }
     }

@@ -318,6 +318,8 @@ fn agents_json(_: &CadApp) -> Value {
     Value::Null
 }
 
+/// The key a `ui.key` request names: egui's own key names, plus the common aliases (`return`,
+/// `esc`, …).
 fn key_from(name: &str) -> Option<egui::Key> {
     egui::Key::from_name(name).or(match name.to_ascii_lowercase().as_str() {
         "enter" | "return" => Some(egui::Key::Enter),
@@ -330,12 +332,14 @@ fn key_from(name: &str) -> Option<egui::Key> {
     })
 }
 
+/// Run one control-channel request against the app and its frame: the `ui.*`, `app.*`, `cmdline.*`
+/// and `engine.*` methods listed in `METHODS`.
 pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     // An open that fails for an agent queues no alert: the window may be unattended.
     app.opening.unattended = true;
     let out = handle_request(app, ctx, req);
     app.opening.unattended = false;
-    // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR): apply it before
+    // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR, RESTOREINTERFACE): apply it before
     // the next request, so a later query or `ui.set` sees the bars as they are now.
     app.sync_bars();
     out
@@ -355,6 +359,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             crate::menus::activate(app, id);
+            // A restore the item ran applies now, so a prompt still pending (MENUBAR's default) reads the bars as they are.
+            app.sync_bars();
             ok(cmdline_state(app))
         }
         "cmdline.input" => {
@@ -380,6 +386,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             let before = app.session.log_mark();
             let r = app.session.script(s("text").unwrap_or("")).map_err(|e| e.to_string());
             let out: Vec<String> = app.session.log_since(before).to_vec();
+            // A restore the script ran applies now, so a prompt it ended at (MENUBAR's default) reads the bars as they are.
+            app.sync_bars();
             match r {
                 Ok(()) => ok(json!({"output": out, "state": cmdline_state(app)})),
                 Err(e) => err(e),
@@ -514,26 +522,13 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             app.synthetic.push(egui::Event::Text(s("text").unwrap_or("").to_string()));
             ok(Value::Null)
         }
-        "ui.set" => {
-            let mut cur = serde_json::to_value(&app.ui).unwrap_or(json!({}));
-            if let (Some(o), Some(src)) = (cur.as_object_mut(), p.as_object()) {
-                for (k, v) in src {
-                    o.insert(k.clone(), v.clone());
-                }
-            }
-            match serde_json::from_value::<crate::UiState>(cur) {
-                Ok(mut u) => {
-                    // Shortcuts are checked as the preferences check them.
-                    u.shortcuts = crate::keys::from_prefs(&json!(u.shortcuts));
-                    if let Err(error) = crate::docking::validate(&u.docking) {
-                        return err(error);
-                    }
-                    app.ui = u;
-                    ok(serde_json::to_value(&app.ui).unwrap_or_default())
-                }
+        "ui.set" => match p.as_object() {
+            Some(src) => match app.set_ui_state(src) {
+                Ok(()) => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
                 Err(e) => err(e),
-            }
-        }
+            },
+            None => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
+        },
         "ui.resize" => {
             let (Some(w), Some(h)) = (f("width"), f("height")) else { return err("missing width/height") };
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32, h as f32)));
@@ -755,7 +750,7 @@ fn write_screenshot_png(img: &image::RgbaImage, output: impl std::io::Write) -> 
 }
 
 fn save_explicit_screenshot(img: &image::RgbaImage, path: &str) -> std::io::Result<()> {
-    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
     let format = match image::ImageFormat::from_path(path).map_err(std::io::Error::other)? {
         image::ImageFormat::Png => Format::Png,
         image::ImageFormat::Jpeg => Format::Jpeg,
@@ -768,7 +763,7 @@ fn save_explicit_screenshot(img: &image::RgbaImage, path: &str) -> std::io::Resu
     }
     let pixels = Image::from_u8(img.width(), img.height(), ChannelLayout::Rgba, img.as_raw().clone()).map_err(std::io::Error::other)?;
     let opts = EncodeOptions { jpeg_quality: 75, jpeg_chroma_subsampling: false, ..EncodeOptions::default() };
-    let bytes = craft_image_codecs::encode(&pixels, format, &opts).map_err(std::io::Error::other)?;
+    let bytes = craft::image_codecs::encode(&pixels, format, &opts).map_err(std::io::Error::other)?;
     std::fs::write(path, bytes)
 }
 

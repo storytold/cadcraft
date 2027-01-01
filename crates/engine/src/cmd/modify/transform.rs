@@ -1,6 +1,8 @@
-use cadcraft_doc::{Drawing, EntityKind, MText};
+use cadcraft_doc::{AnnoDraw, Drawing, EntityKind, MText};
 use cadcraft_geom::Vec3;
 
+use super::mirror_attribs::{justified_left, keep_readable, turned_over_by};
+use super::mirror_text::{self, TextMirror};
 use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, erase_kept, f64_req, json, point_param, point_req, targets};
 
 // ---------------- core operations ----------------
@@ -20,10 +22,10 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     crate::image_lock::refuse_moved(s, hs, copy)?;
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
-    let spans = mirror_spans(s.doc()?, hs, m);
+    let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
     edit_entities(s, hs, copy, &pairs, |e| {
         // Of the callers, only grip MIRROR reflects.
-        transform_reading_forward(&mut e.kind, m, spans.get(&e.handle).copied());
+        transform_reading_forward(&mut e.kind, m, sizes.get(&e.handle));
         e.common.transform_moves(m);
     })
 }
@@ -154,13 +156,13 @@ pub(crate) fn coupled_count(s: &Session, hs: &[Handle]) -> usize {
 /// MIRROR's default hatch policy retains the fill direction while reflecting its boundary.
 /// Keep this in the command layer: a reflection of an entire inserted block still transforms
 /// all of its contents, rather than applying the policy for individually selected hatches.
-pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3, span: Option<f64>) {
+pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3, size: Option<&MirrorSize>) {
     // The file-defined line families are part of the hatch's fill direction too, so keep them.
     let retained = match k {
         EntityKind::Hatch(h) => Some((h.angle, h.gradient.as_ref().map(|g| g.angle), std::mem::take(&mut h.pattern_lines))),
         _ => None,
     };
-    transform_reading_forward(k, m, span);
+    transform_reading_forward(k, m, size);
     if let (EntityKind::Hatch(h), Some((angle, gradient_angle, pattern_lines))) = (k, retained) {
         h.angle = angle;
         h.pattern_lines = pattern_lines;
@@ -173,24 +175,107 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3, span: Option<f64>) {
 /// `k` moved by `m` as MIRROR and grip MIRROR move an object: MTEXT has no backwards or
 /// upside-down flags, so a reflection keeps its angle and it reads forward like a TEXT (#1169).
 /// A reflected block reference is another matter: its contents turn with it (EXPLODE), so this
-/// belongs to the commands and not to `EntityKind::transform`. `span` is the width of an MTEXT's
-/// columns as laid out ([`mtext_span`]), for the box shift of [`keep_mirrored_mtext_box`].
-pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, span: Option<f64>) {
-    let angle = match k {
-        EntityKind::MText(t) if m.is_mirroring() => Some(t.rotation),
+/// belongs to the commands and not to `EntityKind::transform`. The reference's own attributes stay
+/// readable where that puts them (#4395). TEXT and attribute definitions read forward over their
+/// mirror image, or are mirrored when MIRRTEXT is 1 ([`mirror_text`]). `size` is what
+/// [`mirror_size`] measured of `k`.
+pub(crate) fn transform_reading_forward(k: &mut EntityKind, m: &Mat3, size: Option<&MirrorSize>) {
+    if !m.is_mirroring() {
+        return k.transform(m);
+    }
+    match k {
+        EntityKind::MText(t) => {
+            let angle = t.rotation;
+            k.transform(m);
+            if let EntityKind::MText(t) = k {
+                t.rotation = angle;
+                let span = if let Some(MirrorSize::Columns(w)) = size { Some(*w) } else { None };
+                keep_mirrored_mtext_box(t, m, span);
+            }
+        }
+        EntityKind::Insert(i) if !i.attribs.is_empty() => {
+            let was = i.attribs.clone();
+            k.transform(m);
+            if let (EntityKind::Insert(i), Some(MirrorSize::Attribs(sizes))) = (k, size) {
+                for ((a, was), (by, justified_left)) in i.attribs.iter_mut().zip(&was).zip(sizes) {
+                    keep_readable(a, was, m, *by, *justified_left);
+                }
+            }
+        }
+        EntityKind::Text(t) => {
+            let was = t.clone();
+            k.transform(m);
+            if let (EntityKind::Text(t), Some(MirrorSize::Text(how))) = (k, size) {
+                mirror_text::place(t, &was, m, *how);
+            }
+        }
+        // A multiline definition is drawn as MTEXT, which has no such flags.
+        EntityKind::AttDef(a) if a.multiline.is_none() => {
+            let was = a.text.clone();
+            k.transform(m);
+            if let (EntityKind::AttDef(a), Some(MirrorSize::Text(how))) = (k, size) {
+                mirror_text::place(&mut a.text, &was, m, *how);
+            }
+        }
+        _ => k.transform(m),
+    }
+}
+
+/// `e`'s kind as a preview of a reflection draws it: a TEXT as it shows at the view's annotation
+/// scale and place (`view`, [`Drawing::anno_draw_in`] for the scale and offset, then
+/// [`Drawing::anno_placed`], which resolves a height the text is stored without before scaling it,
+/// as the renderer does), which a preview in the current properties would lose; any other object
+/// as stored. Pass it to [`mirror_kind`] or [`transform_reading_forward`] with the [`mirror_size`]
+/// of `e` itself, which is what the command measures: the reflection moves a position offset with
+/// the shared position.
+pub(crate) fn previewed_kind(d: &Drawing, e: &Entity, view: Option<f64>) -> EntityKind {
+    match e.kind {
+        EntityKind::Text(_) => match d.anno_draw_in(e, view) {
+            AnnoDraw::Scaled { factor, by } => d.anno_placed(e, factor, by).kind,
+            _ => e.kind.clone(),
+        },
+        _ => e.kind.clone(),
+    }
+}
+
+/// What a reflection has to know of an object's text as it is laid out.
+pub(crate) enum MirrorSize {
+    /// The width of an MTEXT's columns ([`mtext_span`]), for [`keep_mirrored_mtext_box`].
+    Columns(f64),
+    /// [`turned_over_by`] and [`justified_left`] of each attribute of a block reference.
+    Attribs(Vec<(f64, bool)>),
+    /// How a TEXT or an attribute definition is mirrored.
+    Text(TextMirror),
+}
+
+/// The [`MirrorSize`] of `e`, for the reflection `m` to be given to [`transform_reading_forward`];
+/// `None` for other transforms, and for objects of which only the points are then moved.
+pub(crate) fn mirror_size(d: &Drawing, e: &Entity, m: &Mat3) -> Option<MirrorSize> {
+    let k = &e.kind;
+    match k {
+        _ if !m.is_mirroring() => None,
+        EntityKind::MText(_) => mtext_span(d, k).map(MirrorSize::Columns),
+        EntityKind::Insert(i) if !i.attribs.is_empty() => {
+            Some(MirrorSize::Attribs(i.attribs.iter().map(|a| (turned_over_by(d, &a.text), justified_left(d, a))).collect()))
+        }
+        EntityKind::Text(t) => {
+            let how = mirror_text::measure(d, t, &t.value);
+            let one_point = mirror_text::second_point(t).is_none();
+            // Drawn unturned whatever its stored angle, which under MIRRTEXT 1 may be the copy's.
+            let slanted = matches!(how, TextMirror::Reflected) && m.apply_vec(Vec2::new(1.0, 0.0)).y.abs() > 1e-9;
+            let turned = e.common.matches_layout_orientation() && (t.rotation != 0.0 || slanted);
+            let sized = matches!(how, TextMirror::Readable(..)) && cadcraft_doc::is_annotative(e);
+            (!(one_point && (turned || sized))).then_some(MirrorSize::Text(how))
+        }
+        EntityKind::AttDef(a) if a.multiline.is_none() => Some(MirrorSize::Text(mirror_text::measure(d, &a.text, &a.tag))),
         _ => None,
-    };
-    k.transform(m);
-    if let (EntityKind::MText(t), Some(angle)) = (k, angle) {
-        t.rotation = angle;
-        keep_mirrored_mtext_box(t, m, span);
     }
 }
 
 /// The width an MTEXT with columns spans, as it is laid out: dynamic columns make as many columns
 /// as the text needs, which the column count does not know. `None` for other objects and for an
 /// MTEXT without columns, which spans its defined width.
-pub(crate) fn mtext_span(d: &Drawing, k: &EntityKind) -> Option<f64> {
+fn mtext_span(d: &Drawing, k: &EntityKind) -> Option<f64> {
     let EntityKind::MText(t) = k else { return None };
     let columns = t.columns.as_ref()?;
     // The width does not depend on the angle, so lay the text out unturned: its column boxes are
@@ -203,13 +288,16 @@ pub(crate) fn mtext_span(d: &Drawing, k: &EntityKind) -> Option<f64> {
     Some(if lo <= hi { hi - lo } else { columns.total_width(t.width) })
 }
 
-/// The [`mtext_span`] of each MTEXT among `hs` that a reflection `m` moves, by handle. Read before
-/// an edit takes the drawing for writing, for the edit's closure to look up.
-pub(crate) fn mirror_spans(d: &Drawing, hs: &[Handle], m: &Mat3) -> std::collections::HashMap<Handle, f64> {
+/// The [`mirror_size`] of each object among `hs`, and of the partners `pairs` couples to them
+/// (a viewport's boundary, which a malformed file may make a block reference), that a reflection `m`
+/// moves, by handle. Read before an edit takes the drawing for writing, for the edit's closure to
+/// look up.
+fn mirror_sizes(d: &Drawing, hs: &[Handle], pairs: &[(Handle, Handle)], m: &Mat3) -> std::collections::HashMap<Handle, MirrorSize> {
     if !m.is_mirroring() {
         return std::collections::HashMap::new();
     }
-    hs.iter().filter_map(|h| Some((*h, mtext_span(d, &d.entity(*h)?.kind)?))).collect()
+    let partners = pairs.iter().flat_map(|(vp, clip)| [*vp, *clip]);
+    hs.iter().copied().chain(partners).filter_map(|h| Some((h, mirror_size(d, d.entity(h)?, m)?))).collect()
 }
 
 /// After MIRROR's matrix `m` moved `t` and its angle was kept: when the mirror line crosses the
@@ -253,8 +341,13 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    let spans = mirror_spans(s.doc()?, hs, m);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m, spans.get(&e.handle).copied()))
+    let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
+    edit_entities(s, hs, copy, &pairs, |e| {
+        mirror_kind(&mut e.kind, m, sizes.get(&e.handle));
+        // The position an annotative object has at one scale only is reflected with the shared
+        // one, as grip MIRROR does ([`transform_entities_quiet`]).
+        e.common.transform_moves(m);
+    })
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -428,11 +521,12 @@ pub(super) fn edit_entities(
                 })?;
             }
         }
-        crate::cmd::groups::replicate_groups_for_copies(d, &copies);
+        let left_out = crate::cmd::groups::replicate_groups_for_copies(d, &copies);
         crate::cmd::blocks::roomtag::relink(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
         crate::cmd::groups::tell_added(s, had);
+        s.groups_left_out = s.groups_left_out.saturating_add(left_out);
     }
     Ok(out)
 }

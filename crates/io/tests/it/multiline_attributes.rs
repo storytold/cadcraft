@@ -5,7 +5,7 @@
 //! The fixture is synthetic, laid out as the DXF Reference describes these attributes: block TAG
 //! with a multiline definition LABEL, and a reference whose LABEL attribute has its own text.
 
-use cadcraft_doc::{Drawing, EntityKind, MTextBackground};
+use cadcraft_doc::{Drawing, EntityKind, HAlign, MTextBackground, VAlign};
 use cadcraft_io::{SaveOptions, Version, read_dxf};
 
 /// DXF text from lines of `code value` (the value may be empty).
@@ -335,6 +335,108 @@ fn an_edited_value_replaces_the_multiline_text() {
     assert_eq!(a.multiline_text().map(|m| m.contents), Some("SOUTH \\{A\\}\\PWELL 8".to_string()));
     let again = read_dxf(save(&d).as_bytes()).unwrap();
     assert_eq!(reference(&again).attribs[0].text.value, "SOUTH {A}\nWELL 8");
+}
+
+/// The fixture with the reference's attribute left-justified on its baseline: its text groups
+/// carry no 72, 11 or 74, only its multiline header (71 2, 72 1, 11) does.
+fn left_justified() -> String {
+    dxf(&FIXTURE.replacen("72 1\n11 110\n21 53\n31 0\n100 AcDbAttribute", "100 AcDbAttribute", 1).replacen("70 0\n74 1\n", "70 0\n", 1))
+}
+
+/// An attribute's justification comes from its text groups (#2255). In a multiline attribute's
+/// subclass 71, 72 and 11 are the multiline header and 73 the field length, not the justification,
+/// alignment point and vertical justification (that is 74): a left-justified multiline attribute
+/// was read as centred, and its next save moved its single-line text.
+#[test]
+fn justification_is_read_from_the_text_groups() {
+    let d = read_dxf(left_justified().as_bytes()).unwrap();
+    let left = |d: &Drawing| {
+        let t = reference(d).attribs[0].text.clone();
+        assert_eq!((t.halign, t.valign, t.align_pt), (HAlign::Left, VAlign::Baseline, None));
+        assert_eq!((t.insert.x, t.insert.y), (102.0, 52.0));
+    };
+    left(&d);
+    // The definition's field length (73 0) isn't its vertical justification (74 1).
+    let ad = definition(&d);
+    assert_eq!((ad.text.halign, ad.text.valign), (HAlign::Center, VAlign::Bottom));
+    // Saved twice, it stays where it was, and so does the definition.
+    let once = read_dxf(save(&d).as_bytes()).unwrap();
+    left(&once);
+    let twice = read_dxf(save(&once).as_bytes()).unwrap();
+    left(&twice);
+    assert_eq!(definition(&twice), definition(&d));
+    // An older version written after a 2018 save places the text as one written directly.
+    let r2000 = |d: &Drawing| {
+        let out = cadcraft_io::write_with(d, "x.dxf", &SaveOptions { version: Some(Version::R2000), binary: false }).unwrap();
+        reference(&read_dxf(&out).unwrap()).attribs[0].text.clone()
+    };
+    assert_eq!(r2000(&twice), r2000(&d));
+}
+
+/// The fixture with a single-line attribute on the reference, its justification (72) and
+/// alignment point (11) after the `AcDbAttribute` marker, as some writers order them.
+fn single_line(justification: i32) -> String {
+    let attrib = format!(
+        "100 AcDbText\n10 102\n20 52\n30 0\n40 2\n1 NORTH\n7 Standard\n100 AcDbAttribute\n280 0\n2 LABEL\n70 0\n\
+         72 {justification}\n11 110\n21 53\n31 0\n74 0\n280 1\n"
+    );
+    let (head, rest) = FIXTURE.split_once("100 AcDbText\n10 102").expect("the attribute");
+    let (_, tail) = rest.split_once("0 SEQEND").expect("its end");
+    dxf(&format!("{head}{attrib}0 SEQEND{tail}"))
+}
+
+/// The definition takes its justification the same way: with none of its own, its multiline
+/// header's 72 and 11 don't give it one.
+#[test]
+fn a_multiline_definition_takes_no_justification_from_its_header() {
+    let src = FIXTURE.replacen("72 1\n11 10\n21 3\n31 0\n100 AcDbAttributeDefinition", "100 AcDbAttributeDefinition", 1);
+    let d = read_dxf(dxf(&src.replacen("71 4\n72 0", "71 4\n72 1", 1)).as_bytes()).unwrap();
+    let t = &definition(&d).text;
+    assert_eq!((t.halign, t.align_pt), (HAlign::Left, None));
+}
+
+/// Only a multiline attribute has a multiline header: a single-line one keeps the justification
+/// its attribute subclass gives.
+#[test]
+fn a_single_line_attribute_keeps_the_justification_of_its_subclass() {
+    for (code, halign, point) in [(0, HAlign::Left, None), (1, HAlign::Center, Some((110.0, 53.0)))] {
+        let d = read_dxf(single_line(code).as_bytes()).unwrap();
+        for d in [&d, &read_dxf(save(&d).as_bytes()).unwrap()] {
+            let t = &reference(d).attribs[0].text;
+            assert_eq!((t.halign, t.align_pt.map(|p| (p.x, p.y))), (halign, point), "72 {code}");
+        }
+    }
+}
+
+/// An embedded-object marker (101) with nothing after it starts no multiline text: the attribute
+/// is a single-line one and keeps the justification of its subclass.
+#[test]
+fn an_embedded_marker_with_nothing_after_it_leaves_the_attribute_single_line() {
+    let reference_side = single_line(1).replacen("280\n1\n0\nSEQEND", "280\n1\n101\nEmbedded Object\n0\nSEQEND", 1);
+    assert_ne!(reference_side, single_line(1));
+    let d = read_dxf(reference_side.as_bytes()).unwrap();
+    let a = &reference(&d).attribs[0];
+    assert!(a.multiline.is_none());
+    assert_eq!((a.text.halign, a.text.align_pt.map(|p| (p.x, p.y))), (HAlign::Center, Some((110.0, 53.0))));
+
+    let (head, rest) = FIXTURE.split_once("7 Standard\n72 1\n11 10\n").expect("the definition");
+    let (_, tail) = rest.split_once("0 ENDBLK").expect("its end");
+    let own = "7 Standard\n100 AcDbAttributeDefinition\n280 0\n3 Site\n2 LABEL\n70 0\n72 1\n11 10\n21 3\n31 0\n74 1\n280 1\n";
+    let d = read_dxf(dxf(&format!("{head}{own}101 Embedded Object\n0 ENDBLK{tail}")).as_bytes()).unwrap();
+    let a = definition(&d);
+    assert!(a.multiline.is_none());
+    assert_eq!((a.text.halign, a.text.align_pt.map(|p| (p.x, p.y))), (HAlign::Center, Some((10.0, 3.0))));
+}
+
+/// An application's group (102) may hold the subclass marker's text: the text's own justification
+/// before the real marker still counts.
+#[test]
+fn a_marker_inside_an_application_group_is_not_the_attribute_subclass() {
+    let src = FIXTURE.replacen("0 ATTDEF\n5 31\n", "0 ATTDEF\n5 31\n102 {ACME\n100 AcDbAttributeDefinition\n102 }\n", 1);
+    assert_ne!(src, FIXTURE);
+    let d = read_dxf(dxf(&src).as_bytes()).unwrap();
+    let t = &definition(&d).text;
+    assert_eq!((t.halign, t.valign, t.align_pt.map(|p| (p.x, p.y))), (HAlign::Center, VAlign::Bottom, Some((10.0, 3.0))));
 }
 
 #[test]

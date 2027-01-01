@@ -51,7 +51,7 @@ constraints 10%.
 | Ellipse, elliptical arc | yes | yes (center, major axis, ratio, parameters) |
 | Spline: CV form, rational, any degree | yes | yes: rational B-spline, basis-function evaluation |
 | Spline: fit points | degree 3 with end tangents, knot parameterisation (chord, square root, uniform), fit tolerance | cubic, chord-length, averaged knots, dense solve (above 4,096 fit points the points are used as control points instead, #773); **no end tangents, no knot parameterisation choice, no fit tolerance** (`geom/src/spline.rs:31-88`) |
-| Spline: closed/periodic | periodic | "closed" appends the first point and refits; **not periodic** (`modify2.rs:647`) |
+| Spline: closed/periodic | periodic | Closed fit splines can be periodic. On a Bézier chain, SPLINEDIT Close adds a straight span if the ends are apart. Open removes the last span of the loop and keeps the preceding curve when the span can be split off. |
 | Spline editing: knot insertion, split, refine, rebuild, convert to polyline | SPLINEDIT, grips | knot insertion and splitting (`curves.rs:539-622`); refine/rebuild partial |
 | Helix | yes | **no** |
 | 3D polyline | yes | stored and drawn; typed vertices keep their Z (#1410); no 3D operations |
@@ -75,7 +75,7 @@ constraints 10%.
 | Line, ray, xline | exact | exact |
 | Circle, arc | exact | exact (radius change) |
 | Ellipse | spline approximation within tolerance | **a polyline** from tessellation at 1e-3 × major axis |
-| Spline | spline approximation within tolerance | tessellate at 1e-3, offset vertices along normals, keep about 40 points, refit: **lossy** |
+| Spline | spline approximation within tolerance | Fits points on the parallel curve, joining pieces across small turns. A closed spline that turns only at its seam gets a closed fit. The fit can exceed the tolerance if refinement reaches its limits. If no fit follows the parallel curve, OFFSET fits points from the offset tessellation. |
 | Polyline with arcs | exact, with self-intersection trimming, OFFSETGAPTYPE (extend, fillet, chamfer) | segments offset and joined at neighbours' intersections; arc bulges are recomputed from the joined endpoints (#825), **no loop cleanup**, collapsed segments not removed; OFFSETGAPTYPE only echoed |
 | Options: Through, Erase, Layer, Multiple | yes | see [gaps.md](gaps.md) |
 
@@ -94,6 +94,11 @@ constraints 10%.
 | LENGTHEN | lines, arcs, polylines, elliptical arcs, splines | line (its 3D length, along its slope, #4484; a pick is in plan, so on a vertical line, where both ends are equally near, the command moves end B and only the end grip moves end A), arc, polyline; elliptical arc (arc length along the ellipse); open spline (cut along the curve, or run on along its end tangent) |
 
 Where line and arc are supported the results are exact.
+
+After the first pick in FILLET or CHAMFER, point at the second object to preview the
+corner. On a T junction, moving across the intersection switches the side to keep.
+With No trim, only the joining arc or line appears. Moving away clears the preview.
+The drawing changes on the second pick (#4211).
 
 ## Measurement (≈ 40%)
 

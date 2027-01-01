@@ -290,3 +290,239 @@ fn ole_frame_is_not_a_trim_edge_or_snap_target() {
     let hit = osnap(s.doc().unwrap(), &Space::Model, cadcraft_engine::geom::Vec2::new(30.0, -19.0), 0.5, all, None, false);
     assert!(hit.is_none(), "no snap point on the frame: {hit:?}");
 }
+
+/// A chunk of proxy graphics: its size and type, then `data`.
+fn graphics_chunk(kind: u32, data: &[u8]) -> Vec<u8> {
+    [&(8 + data.len() as u32).to_le_bytes()[..], &kind.to_le_bytes()[..], data].concat()
+}
+
+fn doubles(v: &[f64]) -> Vec<u8> {
+    v.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// A 2000 DXF with one OLE2FRAME from (10, 24) to (18, 20) that has no picture and is drawn by its
+/// proxy graphics: a line from corner to corner, a circle and a text.
+fn drawn_by_graphics() -> Vec<u8> {
+    let hex =
+        |b: &[u8]| -> String { b.chunks(127).map(|c| format!("310\n{}\n", c.iter().map(|b| format!("{b:02X}")).collect::<String>())).collect() };
+    let line = [&2u32.to_le_bytes()[..], &doubles(&[10.0, 20.0, 0.0, 18.0, 24.0, 0.0])].concat();
+    let text = [&doubles(&[11.0, 21.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.5, 1.0, 0.0])[..], b"A1\0\0"].concat();
+    let chunks = [graphics_chunk(6, &line), graphics_chunk(2, &doubles(&[14.0, 22.0, 0.0, 1.0, 0.0, 0.0, 1.0])), graphics_chunk(10, &text)];
+    let body = chunks.concat();
+    let graphics = [&(8 + body.len() as u32).to_le_bytes()[..], &(chunks.len() as u32).to_le_bytes()[..], &body].concat();
+    let mut data = vec![0x80u8, 0x55];
+    data.extend(doubles(&[10.0, 24.0, 0.0, 18.0, 24.0, 0.0, 18.0, 20.0, 0.0, 10.0, 20.0, 0.0]));
+    let mut extension = [0u8; 30];
+    extension[16] = 1; // an embedded object
+    data.extend(extension);
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nOLE2FRAME\n5\n2B\n100\nAcDbEntity\n8\n0\n\
+         92\n{}\n{}100\nAcDbOle2Frame\n70\n2\n3\nOLE Object\n10\n10\n20\n24\n30\n0\n11\n18\n21\n20\n31\n0\n71\n2\n72\n0\n90\n{}\n{}1\nOLE\n\
+         0\nENDSEC\n0\nEOF\n",
+        graphics.len(),
+        hex(&graphics),
+        data.len(),
+        hex(&data)
+    )
+    .into_bytes()
+}
+
+fn open_drawn_by_graphics() -> (Session, String) {
+    let d = cadcraft_io::read_dxf(&drawn_by_graphics()).unwrap();
+    let h = d.model.iter().next().unwrap().handle.hex();
+    let mut s = Session::empty();
+    s.open_drawing(d, "ole.dxf", None);
+    (s, h)
+}
+
+/// What each OLE object shows, in numbers: the frame, the line, the circle and the text, and the
+/// upper left and lower right corners its data holds.
+fn shown(d: &Drawing) -> Vec<Vec<f64>> {
+    let objects = d.model.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(u) } else { None });
+    objects
+        .map(|u| {
+            let f = cadcraft_engine::doc::ole_frame(&u.tags).expect("a frame");
+            let mut out = vec![f[0].x, f[0].y, f[2].x, f[2].y];
+            assert_eq!(u.graphics.len(), 3);
+            for g in &u.graphics {
+                match &g.kind {
+                    EntityKind::Line(l) => out.extend([l.a.x, l.a.y, l.b.x, l.b.y]),
+                    EntityKind::Circle(c) => out.extend([c.center.x, c.center.y, c.radius]),
+                    EntityKind::Text(t) => out.extend([t.insert.x, t.insert.y, t.height, t.rotation]),
+                    other => panic!("{other:?}"),
+                }
+            }
+            let data = cadcraft_engine::doc::ole_data(&u.tags, usize::MAX);
+            let f = |o: usize| f64::from_le_bytes(data[o..o + 8].try_into().unwrap());
+            out.extend([f(2), f(10), f(50), f(58)]);
+            out
+        })
+        .collect()
+}
+
+/// [`shown`] of the object once scaled by `k` about the origin and moved by `(x, y)`.
+fn placed(k: f64, x: f64, y: f64) -> Vec<f64> {
+    let p = |px: f64, py: f64| [px * k + x, py * k + y];
+    let (frame, line) = ([p(10.0, 24.0), p(18.0, 20.0)].concat(), [p(10.0, 20.0), p(18.0, 24.0)].concat());
+    let circle = [&p(14.0, 22.0)[..], &[k]].concat();
+    let text = [&p(11.0, 21.0)[..], &[0.5 * k, 0.0]].concat();
+    [frame.clone(), line, circle, text, frame].concat()
+}
+
+fn assert_shown(d: &Drawing, want: &[Vec<f64>], when: &str) {
+    let got = shown(d);
+    assert_eq!(got.len(), want.len(), "{when}");
+    for (g, w) in got.iter().zip(want) {
+        assert!(g.len() == w.len() && g.iter().zip(w).all(|(a, b)| (a - b).abs() < 1e-9), "{when}: {g:?}, not {w:?}");
+    }
+}
+
+/// An OLE object drawn by its proxy graphics takes them along through MOVE, SCALE and COPY, on
+/// screen and in the file: they are read from the record's bytes when it is opened again (#5282).
+#[test]
+fn proxy_graphics_follow_their_ole_frame() {
+    let saved_and_opened = |s: &Session, want: &[Vec<f64>], when: &str| {
+        let d = s.doc().unwrap();
+        assert_shown(d, want, when);
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+        assert_shown(&back, want, &format!("{when}, saved and opened"));
+    };
+    let (mut s, h) = open_drawn_by_graphics();
+    saved_and_opened(&s, &[placed(1.0, 0.0, 0.0)], "as read");
+    s.execute("move", &json!({ "handles": [h], "delta": [100, 0] })).unwrap();
+    saved_and_opened(&s, &[placed(1.0, 100.0, 0.0)], "moved");
+    s.execute("scale", &json!({ "handles": [h], "base": [0, 0], "factor": 2 })).unwrap();
+    saved_and_opened(&s, &[placed(2.0, 200.0, 0.0)], "moved and scaled");
+    s.execute("copy", &json!({ "handles": [h], "delta": [0, 50] })).unwrap();
+    saved_and_opened(&s, &[placed(2.0, 200.0, 0.0), placed(2.0, 200.0, 50.0)], "copied");
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    assert_shown(s.doc().unwrap(), &[placed(1.0, 0.0, 0.0)], "undone");
+}
+
+/// Moving again changes the matrix the first move put around the graphics: the record doesn't grow.
+#[test]
+fn moving_proxy_graphics_again_keeps_their_size() {
+    let (mut s, h) = open_drawn_by_graphics();
+    let mut size = || {
+        s.execute("move", &json!({ "handles": [h], "delta": [1, 2] })).unwrap();
+        let d = s.doc().unwrap();
+        d.model.iter().map(|e| if let EntityKind::Unknown(u) = &e.kind { u.proxy_graphics_bytes().len() } else { 0 }).sum::<usize>()
+    };
+    let once = size();
+    assert_eq!((size(), size()), (once, once));
+    assert_shown(s.doc().unwrap(), &[placed(1.0, 3.0, 6.0)], "moved three times");
+}
+
+/// A 2000 DXF with one OLE2FRAME from (0, 2) to (4, 0), drawn by the proxy graphics `chunks`.
+fn drawn_by_chunks(chunks: &[Vec<u8>]) -> Vec<u8> {
+    let hex =
+        |b: &[u8]| -> String { b.chunks(127).map(|c| format!("310\n{}\n", c.iter().map(|b| format!("{b:02X}")).collect::<String>())).collect() };
+    let body = chunks.concat();
+    let graphics = [&(8 + body.len() as u32).to_le_bytes()[..], &(chunks.len() as u32).to_le_bytes()[..], &body].concat();
+    let mut data = vec![0x80u8, 0x55];
+    data.extend(doubles(&[0.0, 2.0, 0.0, 4.0, 2.0, 0.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+    let mut extension = [0u8; 30];
+    extension[16] = 1; // an embedded object
+    data.extend(extension);
+    format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1015\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nOLE2FRAME\n5\n2B\n100\nAcDbEntity\n8\n0\n\
+         92\n{}\n{}100\nAcDbOle2Frame\n70\n2\n3\nOLE Object\n10\n0\n20\n2\n30\n0\n11\n4\n21\n0\n31\n0\n71\n2\n72\n0\n90\n{}\n{}1\nOLE\n\
+         0\nENDSEC\n0\nEOF\n",
+        graphics.len(),
+        hex(&graphics),
+        data.len(),
+        hex(&data)
+    )
+    .into_bytes()
+}
+
+/// The frame's corners and the ends of the first line of the only OLE object of `d`.
+fn frame_and_line(d: &Drawing) -> (Vec<(f64, f64)>, ((f64, f64), (f64, f64))) {
+    let Some(EntityKind::Unknown(u)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no object") };
+    let frame = cadcraft_engine::doc::ole_frame(&u.tags).unwrap().iter().map(|p| (p.x, p.y)).collect();
+    let Some(EntityKind::Line(l)) = u.graphics.first().map(|g| &g.kind) else { panic!("no line in {:?}", u.graphics) };
+    (frame, ((l.a.x, l.a.y), (l.b.x, l.b.y)))
+}
+
+/// A matrix chunk that translates by `x` along X, and a line from `(-big, 0)` to `(-big + 4, 0)`.
+fn matrix_and_line(x: f64, big: f64) -> (Vec<u8>, Vec<u8>) {
+    let matrix = graphics_chunk(29, &doubles(&[1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]));
+    let line = graphics_chunk(6, &[&2u32.to_le_bytes()[..], &doubles(&[-big, 0.0, 0.0, -big + 4.0, 0.0, 0.0])].concat());
+    (matrix, line)
+}
+
+/// Graphics under a matrix that translates by 2^53, with a line whose coordinates cancel it (it draws from 0 to 4),
+/// keep a move of 1 in the file as on screen: the matrix alone would round the move away, leaving the line behind its
+/// frame, so the move goes around it.
+#[test]
+fn a_small_move_keeps_a_line_under_a_large_translation_with_its_frame() {
+    let big = 2f64.powi(53);
+    let (matrix, line) = matrix_and_line(big, big);
+    let d = cadcraft_io::read_dxf(&drawn_by_chunks(&[matrix, line, graphics_chunk(31, &[])])).unwrap();
+    let h = d.model.iter().next().unwrap().handle.hex();
+    let mut s = Session::empty();
+    s.open_drawing(d, "ole.dxf", None);
+    let (frame, line) = frame_and_line(s.doc().unwrap());
+    assert_eq!((frame[0], line), ((0.0, 2.0), ((0.0, 0.0), (4.0, 0.0))), "as read");
+    for x in [1.0, 2.0] {
+        s.execute("move", &json!({ "handles": [h], "delta": [1, 0] })).unwrap();
+        let d = s.doc().unwrap();
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+        for (d, when) in [(d, "moved"), (&back, "moved, saved and opened")] {
+            let (frame, line) = frame_and_line(d);
+            assert_eq!((frame[0], line), ((x, 2.0), ((x, 0.0), (x + 4.0, 0.0))), "{when} to {x}");
+        }
+    }
+}
+
+/// The graphics' own matrices leave no room for the move around the one that can't take it: the object stays as
+/// it was, its frame too, as an edit that would leave the range of numbers leaves it.
+#[test]
+fn a_move_that_cannot_be_kept_in_the_graphics_leaves_the_frame_where_it_was() {
+    let big = 2f64.powi(53);
+    let ((matrix, line), (identity, pop)) = (matrix_and_line(big, big), (matrix_and_line(0.0, 0.0).0, graphics_chunk(31, &[])));
+    // The decoder holds 64 matrices at most.
+    let chunks = [vec![matrix], vec![identity; 63], vec![line], vec![pop; 64]].concat();
+    let d = cadcraft_io::read_dxf(&drawn_by_chunks(&chunks)).unwrap();
+    let h = d.model.iter().next().unwrap().handle.hex();
+    let mut s = Session::empty();
+    s.open_drawing(d, "ole.dxf", None);
+    let before = frame_and_line(s.doc().unwrap());
+    assert_eq!(before.1, ((0.0, 0.0), (4.0, 0.0)));
+    s.execute("move", &json!({ "handles": [h], "delta": [1, 0] })).unwrap();
+    assert_eq!(frame_and_line(s.doc().unwrap()), before);
+}
+
+/// EXPLODE of a block turned or stretched keeps an OLE frame upright and fits it; its graphics
+/// stay in the frame, the line from corner to corner, and the text is stretched as the frame is:
+/// taller as the frame is taller, wider as it is wider, and not slanted.
+#[test]
+fn proxy_graphics_stay_in_a_frame_that_is_turned_or_stretched() {
+    use cadcraft_engine::geom::{Mat3, Vec2};
+    let parts = |d: &Drawing| {
+        let Some(EntityKind::Unknown(u)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no object") };
+        let f = cadcraft_engine::doc::ole_frame(&u.tags).unwrap();
+        let text = u.graphics.iter().find_map(|g| if let EntityKind::Text(t) = &g.kind { Some(t.clone()) } else { None }).expect("a text");
+        let span = |c: fn(&Vec2) -> f64| f.iter().map(c).fold(f64::MIN, f64::max) - f.iter().map(c).fold(f64::MAX, f64::min);
+        (u.graphics[0].kind.clone(), f, (span(|p| p.x), span(|p| p.y)), text)
+    };
+    let (_, _, (w0, h0), t0) = parts(&cadcraft_io::read_dxf(&drawn_by_graphics()).unwrap());
+    for m in [Mat3::rotate(std::f64::consts::FRAC_PI_2), Mat3::rotate(0.7), Mat3::scale(2.0, 3.0), Mat3::mirror(Vec2::ZERO, Vec2::Y)] {
+        let mut d = cadcraft_io::read_dxf(&drawn_by_graphics()).unwrap();
+        for h in d.model.handles() {
+            d.model.modify(h, |e| e.kind.transform(&m));
+        }
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+        for d in [&d, &back] {
+            let (first, f, (w, h), t) = parts(d);
+            let EntityKind::Line(l) = &first else { panic!("{first:?}") };
+            assert!(l.a.xy().near(f[3], 1e-9) && l.b.xy().near(f[1], 1e-9), "{m:?}: {l:?} in {f:?}");
+            let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+            assert!(near(t.height / t0.height, h / h0), "{m:?}: the text's height {t:?}");
+            assert!(near(t.height * t.width_factor / (t0.height * t0.width_factor), w / w0), "{m:?}: the text's width {t:?}");
+            assert!(near(t.oblique, t0.oblique) && near(t.rotation, t0.rotation), "{m:?}: the text's slant and turn {t:?}");
+        }
+    }
+}

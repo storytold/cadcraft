@@ -8,8 +8,9 @@ use super::{
     MAX_DISPLAY_PRIMS, Mat3, Pen, Space, Vec2, clip, paper, pen, plotstyle,
 };
 
-/// Upper bound on viewports drawn per layout (hostile files).
-pub(crate) const MAX_VIEWPORTS: usize = 256;
+/// Upper bound on viewports drawn per layout (hostile files). One past it that would have drawn
+/// something marks the list ([`DisplayList::left_out`]).
+pub const MAX_VIEWPORTS: usize = 256;
 
 /// A paper-space viewport: its border (as an ordinary entity) and model space seen through it.
 /// Viewport id 1 is the paper-space view itself and is not drawn. A clipped viewport shows
@@ -77,6 +78,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
     let styler = style_table(d, space, opts, false).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -90,6 +92,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims: MAX_DISPLAY_PRIMS,
@@ -106,14 +109,21 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
 /// Model space seen through viewport `handle` (`vp`), in paper units, appended to `b`'s list
 /// clipped to `clip`; `area` (the clip's bounds on paper) picks the model objects to draw, and the
 /// objects inside blocks: those that cannot reach it are not built (#1719).
-fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::Viewport), area: Bounds2, clip: &Clip, unit_mm: f64) {
-    if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on {
+pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::Viewport), area: Bounds2, clip: &Clip, unit_mm: f64) {
+    if !vp.on {
         return;
     }
-    // A spent build draws nothing more: once its list says so, the model is not scanned (and its
-    // objects' bounds worked out) for nothing. A build spent by a list filled exactly has left
-    // nothing out yet: the scan still marks the list for the contents it can't draw.
-    if b.spent() && b.list.truncated {
+    // A spent build draws nothing more: once its list says objects are left out, the model is not
+    // scanned (and its objects' bounds worked out) for nothing. A build spent by a list filled
+    // exactly has left nothing out yet, and a list truncated only by the dash budget has not
+    // either (its runs were drawn continuous): the scan still marks the list for the contents it
+    // can't draw.
+    if b.spent() && b.list.left_out {
+        return;
+    }
+    // The block budget is spent and the list says so: nothing is left to mark, so the later
+    // viewports return before working out their per-viewport copy of the drawing.
+    if b.list.expanded >= MAX_BLOCK_EXPANSION && b.list.left_out {
         return;
     }
     if !views_model(vp) {
@@ -134,8 +144,29 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
     // the window mapped back then misses what the clip would keep. A window that does not cover
     // the area when mapped back culls nothing.
     let cull_win = if Bounds2::from_points(win.corners().map(|c| xf.apply(c))).contains_box(&area) { win } else { Bounds2::EMPTY };
+    // The annotation scale model space is drawn at here, as `draw` takes it from the transform.
+    let view = 1.0 / xf.scale_factor().max(1e-12);
     // Whether any linetype of the drawing is decorated: the same for every chunk of the build.
     let decorated = d.linetypes.iter().any(crate::decorated);
+    // The block budget is spent: nothing more is built. A viewport with model objects in its window
+    // marks the list, as a visit past the budget would have (a budget used up exactly has not
+    // yet); one that shows none of them leaves nothing out. Objects are matched by their box, so a
+    // viewport whose only objects are hidden (their visibility flag, HIDEOBJECTS or ISOLATEOBJECTS,
+    // or an off, frozen or viewport-frozen layer) or not drawn anyway (see `would_draw`) leaves
+    // nothing out. Once the list says so the later viewports do not scan again (they return at the
+    // top, before the drawing is copied for the viewport): the scan could only set what is already
+    // set. The checks that read no geometry go first, and a cancelled build (its list is
+    // discarded) stops the scan.
+    if b.list.expanded >= MAX_BLOCK_EXPANSION {
+        let cull = Cull::with(d, cull_win, &xf, decorated);
+        let c = content_ctx(d, vp, xf, 1.0, &cull);
+        let mut model = d.model.iter().take_while(|_| !b.opts.cancelled());
+        if model.any(|me| !d.is_hidden_object(me.handle) && crate::draw::would_draw(&c, me, b) && seen(&cull, me, &win, view)) {
+            b.list.truncated = true;
+            b.list.left_out = true;
+        }
+        return;
+    }
     // PSLTSCALE on: model-space dashes are scaled so they measure the same on paper as in
     // paper space, whatever the viewport scale.
     let lt_factor = if d.header.i64("PSLTSCALE", 1) != 0 { 1.0 / s } else { 1.0 };
@@ -158,6 +189,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
         transparency: 0,
         own_transparency: 0,
         points: b.points,
+        thinned: b.thinned,
         max_points: b.max_points,
         prims: b.prims,
         max_prims: b.max_prims,
@@ -177,8 +209,8 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
             // As `build_parallel`: chunks built side by side, joined in drawing order.
             use rayon::prelude::*;
             let ents: Vec<&std::sync::Arc<Entity>> = d.model.iter().collect();
-            let (opts, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-                (b.opts, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+            let (opts, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+                (b.opts, b.straight, b.points, b.thinned, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
             let parts: Vec<DisplayList> = ents
                 .par_chunks(PARALLEL_CHUNK)
                 .map(|chunk| {
@@ -193,6 +225,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
                         transparency: 0,
                         own_transparency: 0,
                         points,
+                        thinned,
                         max_points,
                         prims,
                         max_prims,
@@ -205,7 +238,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);
                     let c = content_ctx(d, vp, xf, lt_factor, &cull);
-                    for me in chunk.iter().filter(|me| seen(&cull, me, &win)) {
+                    for me in chunk.iter().filter(|me| seen(&cull, me, &win, view)) {
                         entity(&mut part, &c, me);
                     }
                     part.list
@@ -216,7 +249,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
     } else {
         let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = content_ctx(d, vp, xf, lt_factor, &cull);
-        for me in d.model.iter().filter(|me| seen(&cull, me, &win)) {
+        for me in d.model.iter().filter(|me| seen(&cull, me, &win, view)) {
             entity(&mut sub, &c, me);
         }
     }
@@ -237,6 +270,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
     let fits = append_styled(&mut b.list, &mut sub.list, unit_mm * b.opts.plot_scale, clip, limits, b.opts);
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
     b.list.truncated |= sub.list.truncated;
+    b.list.left_out |= sub.list.left_out;
     b.list.undashed = b.list.undashed.saturating_add(sub.list.undashed);
     if !fits {
         b.spend();
@@ -249,18 +283,47 @@ fn content_ctx<'a>(d: &'a Drawing, vp: &'a cadcraft_doc::Viewport, xf: Mat3, lt_
     Ctx { lt_factor, cull: Some(cull), ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) }
 }
 
-/// Whether model-space object `me` may show in model window `win` (`cull` measures it): never
-/// a viewport, always a ray or construction line, otherwise when its box reaches the window or
-/// isn't known.
-fn seen(cull: &Cull, me: &Entity, win: &Bounds2) -> bool {
+/// Whether model-space object `me` may show in model window `win` (`cull` measures it), drawn at
+/// annotation scale `view`: never a viewport, always a ray or construction line and a dimension
+/// drawn from its definition whose text can stand past its box
+/// ([`crate::dimension_past_its_box`], as selection measures), otherwise when its box reaches the
+/// window or isn't known, or for a block reference when what such dimensions in its blocks draw
+/// past that box reaches it ([`crate::dimension_room`]).
+fn seen(cull: &Cull, me: &Entity, win: &Bounds2, view: f64) -> bool {
     if matches!(me.kind, EntityKind::Viewport(_)) {
         return false;
     }
     if matches!(me.kind, EntityKind::Ray(_) | EntityKind::XLine(_)) {
         return true;
     }
+    if matches!(me.kind, EntityKind::Dimension(_)) && crate::dimension_past_its_box(cull.d, me, || shown_at(cull.d, me, view)).is_some() {
+        return true;
+    }
     let eb = cull.bounds(me, 0);
-    eb.is_empty() || eb.intersects(win)
+    eb.is_empty() || eb.intersects(win) || reference_room(cull, me, view).intersects(win)
+}
+
+/// What the dimensions in the blocks of top-level block reference `me` draw past its box
+/// ([`crate::dimension_room`]), with the reference as it draws at annotation scale `view`; empty
+/// for any other object.
+fn reference_room(cull: &Cull, me: &Entity, view: f64) -> Bounds2 {
+    let EntityKind::Insert(stored) = &me.kind else { return Bounds2::EMPTY };
+    let shown = cadcraft_doc::is_annotative(me).then(|| shown_at(cull.d, me, view));
+    let ins = match &shown {
+        Some(EntityKind::Insert(scaled)) => scaled,
+        Some(_) => return Bounds2::EMPTY,
+        None => stored,
+    };
+    crate::dimension_room(cull.d, ins, false, &mut cull.room.borrow_mut())
+}
+
+/// Top-level object `e` of `d` as it draws at annotation scale `view` (as `draw` scales it in a
+/// viewport).
+fn shown_at(d: &Drawing, e: &Entity, view: f64) -> EntityKind {
+    match cadcraft_doc::anno_draw(e, view, d.anno_all_visible()) {
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => d.anno_placed(e, factor, by).kind,
+        _ => e.kind.clone(),
+    }
 }
 
 /// Append viewport contents `src` (in paper units, with their plot style pens) to `dst`, clipped
@@ -302,7 +365,7 @@ fn append_styled_spending(
     sweep: usize,
 ) -> bool {
     let pens = std::mem::take(&mut src.pens);
-    let truncated = src.truncated;
+    let (truncated, left_out) = (src.truncated, src.left_out);
     let mut budget = pen::MAX_PATTERN_CELLS;
     let mut pairs = sweep;
     let replaced = pen::apply_pens(src, &pens, unit_mm, limits.points.saturating_sub(held(dst)), &mut budget);
@@ -336,7 +399,7 @@ fn append_styled_spending(
             *q = p;
         }
     }
-    src.truncated = truncated;
+    (src.truncated, src.left_out) = (truncated, left_out);
     // The size of each primitive clipped as it is (points, pieces), summed from the last: the room
     // the plain contents after a primitive take. They are measured only while they fit in the
     // room `dst` has: each primitive is clipped within what is left of it, so its clip stops where
@@ -376,7 +439,7 @@ fn append_styled_spending(
         let shaped = pens.get(i).filter(|pen| pen::shapes(p, pen));
         if shaped.is_some() && (points, pieces) == OVER {
             // The plain contents after it don't fit: it keeps its plain line or fill, marked.
-            dst.truncated = true;
+            (dst.truncated, dst.left_out) = (true, true);
         } else if let Some(out) = shaped.and_then(|pen| {
             #[cfg(test)]
             let left = budget;
@@ -385,7 +448,11 @@ fn append_styled_spending(
             tests::WORK.with(|w| {
                 w.set(tests::Work { walked: w.get().walked + src.points(p).len(), cells: w.get().cells + (left - budget), ..w.get() });
             });
-            out
+            // Past the pattern cells the fill stays solid, marked, as in `pen::apply_pens`.
+            if matches!(out, Err(pen::Refused::Cells)) {
+                (dst.truncated, dst.left_out) = (true, true);
+            }
+            out.ok()
         }) {
             #[cfg(test)]
             tests::WORK.with(|w| w.set(tests::Work { outline: w.get().outline + out.pts.len(), ..w.get() }));
@@ -396,7 +463,7 @@ fn append_styled_spending(
                     }
                     continue;
                 }
-                None => dst.truncated = true,
+                None => (dst.truncated, dst.left_out) = (true, true),
             }
         }
         if !clip_prim(dst, src, p, clip, limits, &mut pairs) {
@@ -435,6 +502,7 @@ struct Mark {
     images: usize,
     bounds: Bounds2,
     truncated: bool,
+    left_out: bool,
 }
 
 impl Mark {
@@ -446,6 +514,7 @@ impl Mark {
             images: list.images.len(),
             bounds: list.bounds,
             truncated: list.truncated,
+            left_out: list.left_out,
         }
     }
     fn restore(&self, list: &mut DisplayList) {
@@ -455,6 +524,7 @@ impl Mark {
         list.images.truncate(self.images);
         list.bounds = self.bounds;
         list.truncated = self.truncated;
+        list.left_out = self.left_out;
     }
 }
 
@@ -469,9 +539,15 @@ pub fn viewport_clip(d: &Drawing, handle: Handle, vp: &cadcraft_doc::Viewport) -
 
 /// `list` clipped to `clip` (a clipped viewport's outline in the list's own units), for a list
 /// drawn inside a clipped viewport apart from its contents. It says what `list` left out
-/// (`truncated`, `undashed`) and counts its block copies, as viewport contents do.
+/// (`truncated`, `left_out`, `undashed`) and counts its block copies, as viewport contents do.
 pub fn clip_list(list: &DisplayList, clip: &clip::PolyClip) -> DisplayList {
-    let mut out = DisplayList { truncated: list.truncated, undashed: list.undashed, expanded: list.expanded, ..DisplayList::default() };
+    let mut out = DisplayList {
+        truncated: list.truncated,
+        left_out: list.left_out,
+        undashed: list.undashed,
+        expanded: list.expanded,
+        ..DisplayList::default()
+    };
     append_clipped(&mut out, list, &Clip::Poly(clip), Limits::BUILD);
     out
 }
@@ -496,6 +572,7 @@ impl Limits {
         let ok = list.prims.len() < self.prims && list.verts.len().saturating_add(list.tris.len()).saturating_add(n) <= self.points;
         if !ok {
             list.truncated = true;
+            list.left_out = true;
         }
         ok
     }
@@ -512,6 +589,7 @@ impl Limits {
 fn whole(list: &mut DisplayList, whole: bool) -> bool {
     if !whole {
         list.truncated = true;
+        list.left_out = true;
     }
     whole
 }
@@ -608,7 +686,9 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
         (Kind::Tris | Kind::Mask, Clip::Rect(rect)) => fill(dst, clip::clip_triangles_within(pts, rect, cap.points)),
         (Kind::Tris | Kind::Mask, Clip::Poly(c)) => {
             // Cut against region triangles that stop short: drawn as far as they reach (#3636).
-            dst.truncated |= c.may_leave_out(pts);
+            let leaves_out = c.may_leave_out(pts);
+            dst.truncated |= leaves_out;
+            dst.left_out |= leaves_out;
             let mut own = *pairs;
             let (cut, all) = c.clip_triangles_spending(pts, cap.points, &mut own);
             // Stopped by the pair ceiling, not the point limit: the fills after it get none.
