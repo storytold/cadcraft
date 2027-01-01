@@ -253,8 +253,24 @@ fn scale_in_properties_takes_a_negative_scale_like_a_new_reference() {
                 s.execute("properties.set", &json!({"handles": [h], "scale": to})).unwrap();
                 let EntityKind::Insert(i) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("insert") };
                 assert_eq!(i.scale.xy(), Vec2::new(f64::from(to), f64::from(to)));
-                if !multiline {
-                    assert_like_a_new_reference(&s, &json!(to), rotation, &format!("scale {scale:?} at {rotation} to {to}"));
+                let case = format!("scale {scale:?} at {rotation} to {to}");
+                if multiline {
+                    // Its text turns half way with the reference, as in a new one.
+                    let text = |s: &Session| {
+                        let EntityKind::Insert(i) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("insert") };
+                        i.attribs[0].multiline.as_ref().unwrap().mtext.clone()
+                    };
+                    let (got, want) = (text(&s), text(&tagged_reference(&json!(to), rotation, true)));
+                    assert!(got.insert.xy().near(want.insert.xy(), 1e-7), "{case}");
+                    assert_eq!(got.attach, want.attach, "{case}");
+                    assert!(
+                        Vec2::from_angle(got.rotation).near(Vec2::from_angle(want.rotation), 1e-7),
+                        "{case}: {} is not {}",
+                        got.rotation,
+                        want.rotation
+                    );
+                } else {
+                    assert_like_a_new_reference(&s, &json!(to), rotation, &case);
                 }
             }
         }
@@ -447,8 +463,16 @@ fn scale_from_a_negative_x_restores_the_multiline_direction_and_attachment() {
 /// keeps it on its side at its width factor, and doesn't stretch it across the wrong axis.
 #[test]
 fn scale_after_a_mirror_leaves_both_scales_positive_keeps_the_reversed_attribute() {
+    // Left text swaps to Right, which the justification tells. Centred and middle text are
+    // reversed without a change of justification or of any point: only its angle tells.
+    for justify in ["Left", "Center", "Middle"] {
+        scale_after_a_mirror_leaves_both_scales_positive(justify);
+    }
+}
+
+fn scale_after_a_mirror_leaves_both_scales_positive(justify: &str) {
     let mut s = Session::new();
-    s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [0, 0], "height": 2})).unwrap();
+    s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [0, 0], "height": 2, "justify": justify})).unwrap();
     s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [last(&s)], "keep": "delete"})).unwrap();
     s.execute("insert", &json!({"name": "B", "at": [5, 5], "scale": [-3, 1], "rotation": 90})).unwrap();
     s.execute("mirror", &json!({"handles": [last(&s)], "p1": [5, 5], "p2": [5, 6], "erase": true})).unwrap();
@@ -465,6 +489,48 @@ fn scale_after_a_mirror_leaves_both_scales_positive_keeps_the_reversed_attribute
     // It takes the X ratio, 2 over 3, about the insertion point.
     let (at, ratio) = (Vec2::new(5.0, 5.0), 2.0 / 3.0);
     assert!(after.min.near(at + (before.min - at) * ratio, 1e-6) && after.max.near(at + (before.max - at) * ratio, 1e-6), "{before:?} to {after:?}");
+}
+
+/// A negative Scale on a reference that ends with two positive scales turns it half way, and the
+/// attribute that keeps its place by the X ratio with it: it goes to the other side of the
+/// insertion point with the rest of the block.
+#[test]
+fn a_negative_scale_turns_a_reversed_attribute_half_way_with_its_reference() {
+    for justify in ["Left", "Center"] {
+        let mut s = Session::new();
+        s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [0, 0], "height": 2, "justify": justify})).unwrap();
+        s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [last(&s)], "keep": "delete"})).unwrap();
+        s.execute("insert", &json!({"name": "B", "at": [5, 5], "scale": [-3, 1], "rotation": 90})).unwrap();
+        s.execute("mirror", &json!({"handles": [last(&s)], "p1": [5, 5], "p2": [5, 6], "erase": true})).unwrap();
+        let before = drawn(&s);
+        s.execute("properties.set", &json!({"handles": [last(&s)], "scale": -2})).unwrap();
+        let after = drawn(&s);
+        assert!(!before.is_empty() && before.len() == after.len());
+        let at = Vec2::new(5.0, 5.0);
+        for (a, b) in before.into_iter().zip(after) {
+            assert!(b.near(at + (a - at) * (-2.0 / 3.0), 1e-6), "{justify}: {a:?} is not {b:?} turned");
+        }
+    }
+}
+
+/// A multiline attribute without a definition to say how it stands keeps its direction, and turns
+/// half way with a reference that a negative Scale turns.
+#[test]
+fn a_negative_scale_turns_a_multiline_attribute_without_a_definition_half_way() {
+    for scale in [[2, 2], [3, 1]] {
+        let mut s = tagged_reference(&json!(scale), 30.0, true);
+        let h = last(&s);
+        s.execute("battman", &json!({"name": "B", "action": "remove", "tag": "T", "sync": false})).unwrap();
+        let text = |s: &Session| {
+            let EntityKind::Insert(i) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("insert") };
+            i.attribs[0].multiline.as_ref().unwrap().mtext.clone()
+        };
+        let was = text(&s);
+        s.execute("properties.set", &json!({"handles": [h], "scale": -2})).unwrap();
+        let now = text(&s);
+        let turned = cadcraft_geom::norm_angle(was.rotation + std::f64::consts::PI);
+        assert!(Vec2::from_angle(now.rotation).near(Vec2::from_angle(turned), 1e-7), "{scale:?}: {} is not {turned}", now.rotation);
+    }
 }
 
 /// A uniformly mirrored array, its source opened and saved without an edit, keeps it as it was after

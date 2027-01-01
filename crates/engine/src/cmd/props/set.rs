@@ -231,6 +231,19 @@ fn attdef_poses(d: &Drawing, i: &Insert) -> Vec<Definition> {
             if def.text.halign != a.text.halign || crate::cmd::modify::has_mirror_shift(d, a, placed) {
                 return Definition::Moved;
             }
+            // With two positive scales the reference turns its attributes' text the way it turns the
+            // definition's, and no turn of the reference changes that. MIRROR may have left the
+            // text of a reference that ends with them reversed, which for centred, middle, aligned
+            // and fit text moves no point and changes no justification: its angle tells.
+            if i.scale.x > 0.0 && i.scale.y > 0.0 {
+                let mut fresh = EntityKind::Text(def.text.clone());
+                fresh.transform(&placement);
+                if let EntityKind::Text(fresh) = fresh
+                    && !Vec2::from_angle(fresh.rotation).near(Vec2::from_angle(a.text.rotation), 1e-7)
+                {
+                    return Definition::Moved;
+                }
+            }
             Definition::Placed(AttributePose {
                 rotation: def.text.rotation,
                 multiline: def.multiline.as_ref().map(|ml| (ml.mtext.rotation, ml.mtext.attach)),
@@ -1165,8 +1178,11 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
             let (at, even) = (i.insert.xy(), i.scale.x == i.scale.y && i.scale.x > 0.0);
             let placed = |sx, sy| Mat3::translate(at).then_before(Mat3::rotate(i.rotation)).then_before(Mat3::scale(sx, sy));
             let (old, new) = (placed(i.scale.x, i.scale.y), placed(x, x));
-            // Where an attribute keeps its side of the insertion point: the X ratio, turning it by nothing.
-            let by_x = Mat3::scale_about(at, x.abs() / i.scale.x.abs());
+            // Where an attribute keeps its side of the insertion point: the X ratio. A reference
+            // with two positive scales set negative turns half way with the rest of the block, and
+            // so does the attribute; with a negative scale already it keeps its side, turned by nothing.
+            let half_turn = x < 0.0 && i.scale.x > 0.0 && i.scale.y > 0.0;
+            let by_x = Mat3::scale_about(at, if half_turn { x / i.scale.x } else { x.abs() / i.scale.x.abs() });
             let m = match old.inverse() {
                 Some(back) if !even => new.then_before(back),
                 // An even positive scale: the ratio, a half turn when the new one is negative.
@@ -1219,7 +1235,9 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
                         ml.mtext.rotation = cadcraft_geom::norm_angle(angle + new.rotation());
                         ml.mtext.attach = attach;
                     } else {
-                        ml.mtext.rotation = rotation;
+                        // It keeps its direction, and turns half way as the reference does.
+                        let turn = if half_turn { std::f64::consts::PI } else { 0.0 };
+                        ml.mtext.rotation = cadcraft_geom::norm_angle(rotation + turn);
                     }
                 }
             }
