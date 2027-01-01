@@ -155,8 +155,13 @@ fn quoted_property_names_keep_their_underscore() {
     s.cmdline("\"_Solo\"").unwrap();
     assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.layer, "_Solo");
     s.cmdline("LA").unwrap();
+    // No layer `_A`: the quoted answer falls back to `A`, as the unquoted one does.
     s.cmdline("\"_A\"").unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.layer, "A");
+    s.cmdline("LA").unwrap();
+    s.cmdline("\"_Solo\"").unwrap();
     assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.layer, "_Solo");
+    s.cmdline("LA").unwrap();
     s.cmdline("_A").unwrap();
     assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.layer, "A");
     s.cmdline("").unwrap();

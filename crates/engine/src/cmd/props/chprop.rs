@@ -106,7 +106,9 @@ impl ChpropM {
     /// Take an answer to `ask`; `false` when it was refused (the prompt comes again).
     fn answer(&mut self, s: &mut Session, ask: Ask, t: &str) -> Result<bool> {
         let t = t.trim();
-        let word = if s.quoted_name_prefix_len.is_some() { t } else { t.strip_prefix('_').unwrap_or(t) };
+        let word = t.strip_prefix('_').unwrap_or(t);
+        // A quoted name is a name: look it up as typed first, then without the `_` keyword prefix.
+        let quoted = s.quoted_name_prefix_len.is_some();
         match ask {
             Ask::Color => match color(word) {
                 Some(c) => self.apply(s, json!({ "color": color_json(c) }))?,
@@ -122,16 +124,22 @@ impl ChpropM {
                     return Ok(false);
                 }
             },
-            Ask::Layer => match s.doc()?.layer(word).map(|l| l.name.clone()) {
-                Some(name) => self.apply(s, json!({ "layer": name }))?,
-                None => {
-                    s.echo(format!("Cannot find layer \"{word}\"."));
-                    return Ok(false);
+            Ask::Layer => {
+                let d = s.doc()?;
+                let found = quoted.then(|| d.layer(t)).flatten().or_else(|| d.layer(word)).map(|l| l.name.clone());
+                match found {
+                    Some(name) => self.apply(s, json!({ "layer": name }))?,
+                    None => {
+                        s.echo(format!("Cannot find layer \"{word}\"."));
+                        return Ok(false);
+                    }
                 }
-            },
+            }
             Ask::Linetype => {
                 let by = ["ByLayer", "ByBlock"].into_iter().find(|b| b.eq_ignore_ascii_case(word));
+                let exact = if quoted { s.doc()?.linetype(t).map(|l| l.name.clone()) } else { None };
                 let name = match by {
+                    _ if exact.is_some() => exact,
                     Some(b) => Some(b.to_string()),
                     None => {
                         // Not loaded yet: load it from the standard linetypes, as AutoCAD does.
