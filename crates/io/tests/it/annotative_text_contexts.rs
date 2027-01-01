@@ -799,6 +799,29 @@ fn the_current_scale_is_autocad_s_and_saving_keeps_it_current() {
     assert_eq!(get(&var.1, 1), Some("1:1"));
 }
 
+/// One record that the current table style and another variable both name belongs to neither of
+/// them alone: saving leaves its value as it was, and the annotation scale's own record is still
+/// brought up to date.
+#[test]
+fn a_record_shared_with_the_table_style_is_left_as_it_was() {
+    let src = with_current_scale()
+        .replace("3\nCANNOSCALE\n350\n61\n", "3\nCANNOSCALE\n350\n61\n3\nCTABLESTYLE\n350\n62\n3\nCMLEADERSTYLE\n350\n62\n")
+        .replace("0\nENDSEC\n0\nEOF\n", "0\nDICTIONARYVAR\n5\n62\n330\n60\n100\nDictionaryVariables\n280\n0\n1\nCallout\n0\nENDSEC\n0\nEOF\n");
+    let mut d = cadcraft_io::read_dxf(src.as_bytes()).unwrap();
+    d.header.set_str("CANNOSCALE", "1:2");
+    let recs = records(&save(&d));
+    let vars: Vec<&str> = recs.iter().filter(|(k, _)| k == "DICTIONARYVAR").filter_map(|(_, t)| get(t, 1)).collect();
+    assert_eq!(vars.len(), 2, "{vars:?}");
+    assert!(vars.contains(&"1:2") && vars.contains(&"Callout"), "{vars:?}");
+
+    // Another current table style gets a record of its own; the shared one stays.
+    d.table_styles.push(cadcraft_doc::TableStyle { name: "Doors".into(), ..Default::default() });
+    d.header.set_str("CTABLESTYLE", "Doors");
+    let saved = save(&d);
+    assert_eq!(cadcraft_io::read_dxf(saved.as_bytes()).unwrap().header.str("CTABLESTYLE", ""), "Doors");
+    assert!(records(&saved).iter().any(|(k, t)| k == "DICTIONARYVAR" && get(t, 1) == Some("Callout")));
+}
+
 #[test]
 fn a_context_placing_the_object_elsewhere_reads_as_its_offset_there() {
     // The text sits 5 further right at 1:10 than its 1:2 position would put it.

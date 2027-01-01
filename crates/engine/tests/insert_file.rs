@@ -151,6 +151,42 @@ fn a_drawing_file_becomes_a_block_with_its_insbase_and_tables() {
 }
 
 #[test]
+fn inserting_a_file_redefines_only_the_named_spelling() {
+    hooks();
+    let dir = TempDir::new("insert-file-spelling");
+    let mut s = Session::new();
+    for name in ["TAG", "tag"] {
+        s.doc_mut().unwrap().blocks.insert(name.into(), std::sync::Arc::new(Block::new(name)));
+    }
+    let other = s.doc().unwrap().blocks["TAG"].clone();
+    s.execute("insert", &json!({ "file": dir.file("part.dxf", "0,0"), "name": "tag", "at": [0, 0] })).unwrap();
+    let blocks = &s.doc().unwrap().blocks;
+    assert!(std::sync::Arc::ptr_eq(&blocks["TAG"], &other));
+    assert!(!blocks["tag"].entities.is_empty());
+}
+
+#[test]
+fn a_file_cannot_redefine_the_block_being_edited_in_place() {
+    hooks();
+    let dir = TempDir::new("insert-file-refedit");
+    let mut s = Session::new();
+    for name in ["TAG", "tag"] {
+        s.doc_mut().unwrap().blocks.insert(name.into(), std::sync::Arc::new(Block::new(name)));
+    }
+    let r = s.execute("insert", &json!({ "name": "tag", "at": [0, 0] })).unwrap();
+    s.execute("refedit", &json!({ "handle": r["handle"] })).unwrap();
+    let edited = s.doc().unwrap().blocks["tag"].clone();
+    let file = dir.file("part.dxf", "0,0");
+    for (name, refused) in [("tag", true), ("TAG", false)] {
+        let r = s.execute("insert", &json!({ "file": file, "name": name, "at": [0, 0] }));
+        assert_eq!(r.is_err(), refused, "{name}: {r:?}");
+    }
+    let blocks = &s.doc().unwrap().blocks;
+    assert!(std::sync::Arc::ptr_eq(&blocks["tag"], &edited));
+    assert_eq!(blocks["TAG"].entities.len(), 2, "the other spelling is redefined");
+}
+
+#[test]
 fn expert_two_or_more_redefines_a_file_block_without_asking() {
     // #2995: with EXPERT 2 or more the "already exists. Redefine it?" question is not asked; it
     // is answered Yes, so the next INSERT of the same file finishes and the block is redefined

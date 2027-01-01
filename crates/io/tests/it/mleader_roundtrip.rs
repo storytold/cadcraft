@@ -193,6 +193,96 @@ fn multileader_in_a_block_and_in_paper_space() {
     assert_eq!(l.entities.iter().filter(|e| matches!(&e.kind, EntityKind::MLeader(x) if *x == m)).count(), 1);
 }
 
+/// The text and the block attribute value of a drawing's multileaders.
+fn strings(d: &Drawing) -> (String, String) {
+    let all = mleaders(d);
+    let text = all.iter().find_map(|m| m.text.as_ref()).unwrap().contents.clone();
+    let value = all.iter().find_map(|m| m.block.as_ref()).unwrap().attribs[0].text.value.clone();
+    (text, value)
+}
+
+/// A text multileader saying `text` and a block one whose attribute value is `value`.
+fn leaders_saying(text: &str, value: &str) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(TextStyle { name: "Notes".into(), ..TextStyle::default() });
+    let mut definition = Text {
+        insert: Vec3::ZERO,
+        align_pt: None,
+        height: 0.25,
+        value: "?".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: HAlign::default(),
+        valign: VAlign::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    let attrib = |text: Text| Attrib {
+        tag: "NUM".into(),
+        text,
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let mut blk = Block::new("BUBBLE");
+    blk.entities.push(Entity::new(Handle(0x201), EntityKind::AttDef(attrib(definition.clone()))));
+    d.blocks.insert(blk.name.clone(), std::sync::Arc::new(blk));
+    let mut ins = insert("BUBBLE", Vec3::new(12.0, 3.0, 0.0));
+    definition.value = value.into();
+    ins.attribs.push(attrib(definition));
+    let mut said = text_mleader();
+    said.text.as_mut().unwrap().contents = text.into();
+    let mut blocked = text_mleader();
+    blocked.text = None;
+    blocked.block = Some(ins);
+    for m in [said, blocked] {
+        d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
+    }
+    d
+}
+
+/// Multileader text takes MTEXT's caret codes and an attribute value a single-line string's: `^J`
+/// a line break (text only), `^I` a tab, `^ ` a caret. These codes are written back as they were
+/// read (#4676).
+#[test]
+fn caret_codes_in_multileader_strings_are_read_and_written_back() {
+    let (file, _) = roundtrip(&leaders_saying("TEXT_HERE", "VALUE_HERE"));
+    for (text, shown, value, value_shown) in [
+        ("FIRST LINE^JSECOND LINE", "FIRST LINE\nSECOND LINE", "PLAIN", "PLAIN"),
+        ("10^ 2", "10^2", "2^ 3", "2^3"),
+        ("A^IB^M^JC", "A\tB\r\nC", "A^IB", "A\tB"),
+    ] {
+        let edited = file.replacen("TEXT_HERE", text, 1).replacen("VALUE_HERE", value, 1);
+        let d = cadcraft_io::read_dxf(edited.as_bytes()).unwrap();
+        assert_eq!(strings(&d), (shown.to_string(), value_shown.to_string()), "{text}");
+        let (again, _) = roundtrip(&d);
+        for line in [text, value] {
+            assert!(again.lines().any(|l| l == line), "{line} is written back");
+        }
+    }
+}
+
+/// A caret, a tab and a line break typed into multileader strings come back from a DXF and from a
+/// DWG. The DWG converter gives a multileader's line break back as MTEXT's `\P`.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn typed_carets_in_multileader_strings_survive_dxf_and_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let value = "2^3^I";
+    // The converter drops the space of a caret followed by one, so only the DXF has that.
+    for (name, text) in [("x.dxf", "10^2\ta^J\nNEXT ^ I"), ("x.dwg", "10^2\ta^J\nNEXT ^I")] {
+        let d = leaders_saying(text, value);
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
+        let (said, valued) = strings(&back);
+        assert_eq!((said.replace("\\P", "\n"), valued), (text.to_string(), value.to_string()), "{name}");
+    }
+}
+
 /// A DXF file with one entity record (`body`: group/value lines) in its ENTITIES section.
 fn dxf_with(body: &str) -> String {
     format!("0\nSECTION\n2\nENTITIES\n0\nMULTILEADER\n5\nA0\n100\nAcDbEntity\n8\n0\n100\nAcDbMLeader\n{body}0\nENDSEC\n0\nEOF\n")
@@ -269,4 +359,62 @@ fn multileader_through_dwg() {
     let got = mleaders(&back);
     assert_eq!(got.len(), 1, "{:?}", back.model.iter().map(|e| e.kind.dxf_name()).collect::<Vec<_>>());
     assert_eq!(*got[0], m);
+}
+
+/// The leaders a multileader becomes in a 2004 file, read back from DXF and from DWG. The DWG
+/// bridge is unavailable on wasm and FreeBSD ARM64 (#2526); DXF still works.
+fn leaders_in_2004(m: MLeader) -> Vec<Vec<Leader>> {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common { layer: "0".into(), ..Common::default() }, EntityKind::MLeader(m)).unwrap();
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2004), binary: false };
+    let mut names = vec!["x.dxf"];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        names.push("x.dwg");
+    }
+    let leaders = |name: &str| {
+        let back = cadcraft_io::read(&cadcraft_io::write_with(&d, name, &opts).unwrap(), name).unwrap();
+        back.model.iter().filter_map(|e| if let EntityKind::Leader(l) = &e.kind { Some(l.clone()) } else { None }).collect()
+    };
+    names.into_iter().map(leaders).collect()
+}
+
+/// Versions before 2007 have no MULTILEADER: its leaders keep the landing line in front of the
+/// text, on the text's side, and the multileader's arrowhead size.
+#[test]
+fn an_older_version_keeps_the_landing_and_the_arrow_size() {
+    let near = |a: Vec3, b: Vec3| (a - b).len() < 1e-6;
+    let m = text_mleader();
+    let mut left = m.clone();
+    left.text.as_mut().unwrap().insert.x = 4.0;
+    for (m, end_x) in [(m, 5.75), (left, 4.25)] {
+        for leaders in leaders_in_2004(m.clone()) {
+            assert_eq!(leaders.len(), m.leaders.len());
+            assert!(near(*leaders[0].vertices.last().unwrap(), Vec3::new(end_x, 4.0, 0.0)), "{:?}", leaders[0].vertices);
+            for (l, arm) in leaders.iter().zip(&m.leaders) {
+                assert!(l.arrow && near(l.vertices[0], arm[0]) && near(l.vertices[arm.len()], m.landing));
+                let style = DimStyle::default().with_overrides(&l.overrides);
+                assert!((style.arrow_size * style.scale - m.arrow_size).abs() < 1e-9, "{:?}", l.overrides);
+                assert_eq!(l.overrides.get("leaderArrowBlock").and_then(|v| v.as_str()), Some(""), "closed filled: {:?}", l.overrides);
+            }
+        }
+    }
+}
+
+/// A spline leader ends at the landing, which is a straight line of its own without an arrowhead.
+#[test]
+fn an_older_version_keeps_a_spline_leaders_landing_straight() {
+    let mut m = text_mleader();
+    m.spline = true;
+    for leaders in leaders_in_2004(m.clone()) {
+        let (curves, straight): (Vec<_>, Vec<_>) = leaders.iter().partition(|l| l.spline);
+        assert_eq!((curves.len(), straight.len()), (m.leaders.len(), 1));
+        assert!(curves.iter().all(|l| (*l.vertices.last().unwrap() - m.landing).len() < 1e-6));
+        for l in &leaders {
+            assert_eq!(l.overrides.get("leaderArrowBlock").and_then(|v| v.as_str()), Some(""), "closed filled: {:?}", l.overrides);
+        }
+        let [from, to] = straight[0].vertices[..] else { panic!("the landing is one line: {:?}", straight[0].vertices) };
+        assert!(!straight[0].arrow);
+        assert!((from - m.landing).len() < 1e-6 && (to - Vec3::new(5.75, 4.0, 0.0)).len() < 1e-6, "from the landing to the text: {from:?}, {to:?}");
+    }
 }

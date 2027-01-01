@@ -100,7 +100,7 @@ fn current_block(s: &mut Session, h: &str) -> String {
     assert!(held.iter().any(|(_, k)| matches!(k, EntityKind::Line(_))), "{name} has no line");
     assert!(held.iter().any(|(_, k)| matches!(k, EntityKind::MText(_))), "{name} has no text");
     let written: Vec<(Common, EntityKind)> =
-        cadcraft_engine::render::dim_block_entities(d, &dm, &layer).into_iter().map(|e| (e.common, e.kind)).collect();
+        cadcraft_engine::render::dim_block_entities(d, &dm, &layer, false).into_iter().map(|e| (e.common, e.kind)).collect();
     assert_eq!(held, written, "{name} is not the dimension's graphics");
     let handles: HashSet<Handle> = d.block(&name).unwrap().entities.iter().map(|e| e.handle).collect();
     assert_eq!(handles.len(), held.len(), "{name}: handles repeat");
@@ -169,7 +169,7 @@ fn a_save_writes_the_block_as_the_dimension_is_now() {
     let d = s.doc().unwrap();
     let (dm, layer) = dimension(d, &h);
     let fresh: Vec<(Common, EntityKind)> =
-        cadcraft_engine::render::dim_block_entities(d, &dm, &layer).into_iter().map(|e| (e.common, e.kind)).collect();
+        cadcraft_engine::render::dim_block_entities(d, &dm, &layer, false).into_iter().map(|e| (e.common, e.kind)).collect();
     let held = contents(d, &name);
     // Without this the test would pass with a writer that copies the session's block.
     assert_ne!(held, fresh, "the session's block is current: the save has nothing to make again");

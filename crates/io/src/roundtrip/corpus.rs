@@ -197,6 +197,10 @@ fn notes(d: &Drawing) -> Vec<String> {
     v
 }
 
+/// The start of the note on a saved file that could not be kept (its path follows). It says what
+/// the harness could not write, not what the reader said, so no panic text is looked for after it.
+pub const KEEP_FAILED_NOTE: &str = "couldn't keep the saved file at ";
+
 /// Save `d` as `to`, reopen it and compare. `keep` is the file to keep the saved bytes in (and
 /// reopen them from).
 pub fn round_trip(d: &Drawing, from: Format, to: Format, opts: &Options, keep: Option<&Path>) -> RouteReport {
@@ -222,13 +226,13 @@ pub fn round_trip(d: &Drawing, from: Format, to: Format, opts: &Options, keep: O
     r.saved_bytes = saved.len();
     let mut bytes = saved;
     if let Some(path) = keep {
-        let kept = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, &bytes)).and_then(|_| std::fs::read(path));
+        let kept = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| replace_file(path, &bytes)).and_then(|_| std::fs::read(path));
         match kept {
             Ok(b) => {
                 bytes = b;
                 r.saved_path = Some(path.display().to_string());
             }
-            Err(e) => r.reopen_notes.push(format!("couldn't keep the saved file at {}: {e}", path.display())),
+            Err(e) => r.reopen_notes.push(format!("{KEEP_FAILED_NOTE}{}: {e}", path.display())),
         }
     }
     let reopened = match guard(|| crate::read(&bytes, &name)) {
@@ -300,13 +304,20 @@ pub fn check_bytes(bytes: &[u8], rel: &str, opts: &CorpusOptions) -> FileReport 
         f.version = d.header.str("ACADVER", "");
     }
     f.open_notes = notes(&d);
-    f.drawing_census = guard(|| census_of(&d)).ok();
+    f.drawing_census = match guard(|| census_of(&d)) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            f.open_notes.push(format!("counting what was read: {e}"));
+            None
+        }
+    };
     if opts.census {
         let source = dxf.as_deref().unwrap_or(bytes);
         match guard(|| census(source)) {
             Ok(Some(c)) => {
-                if let Ok(read) = guard(|| compare_census(&c, &d, &opts.compare)) {
-                    f.read = read;
+                match guard(|| compare_census(&c, &d, &opts.compare)) {
+                    Ok(read) => f.read = read,
+                    Err(e) => f.open_notes.push(format!("comparing what was read with the file: {e}")),
                 }
                 f.file_census = Some(c);
             }
@@ -668,10 +679,33 @@ impl CorpusReport {
     pub fn write(&self, dir: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
         std::fs::create_dir_all(dir)?;
         let (md, json) = (dir.join("report.md"), dir.join("report.json"));
-        std::fs::write(&md, self.to_markdown())?;
-        std::fs::write(&json, self.to_json())?;
+        replace_file(&md, self.to_markdown().as_bytes())?;
+        replace_file(&json, self.to_json().as_bytes())?;
         Ok((md, json))
     }
+}
+
+/// Put `bytes` at `path` by writing a new file beside it and renaming that over `path`. Writing
+/// straight to `path` would follow a link already there (a symlink, or a hard link, which no check
+/// of the path can see) onto whatever it points at; a rename replaces the name itself and leaves
+/// the file behind it alone. A reader never sees half a file either. `rename` replaces an existing
+/// file on every platform `std` supports (on Windows through `MoveFileEx` with the replace flag).
+pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    // A short name of its own, so a destination name near the limit still has room beside it.
+    let temp = path.with_file_name(format!(".rt-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    // A temp name that is taken is not ours to remove: only a file this call made is cleaned up.
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let done = file.write_all(bytes).and_then(|_| {
+        drop(file);
+        std::fs::rename(&temp, path)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    done
 }
 
 /// A comparison's differences as a Markdown table (the first [`MD_ROWS`]).

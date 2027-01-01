@@ -8,7 +8,9 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::clipboard;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
-use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line};
+use cadcraft_engine::doc::{
+    Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MLine, MLineElement, MLineJust, MLineStyle,
+};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::json;
 
@@ -116,6 +118,103 @@ fn paste_into_another_drawing_brings_layers_and_blocks() {
     // Undo removes the paste.
     s.execute("u", &json!({})).unwrap();
     assert!(s.doc().unwrap().model.is_empty());
+}
+
+/// Multiline style WALL with `linetype` on its upper element.
+fn wall_style(linetype: &str) -> MLineStyle {
+    let upper = MLineElement { offset: 3.0, linetype: linetype.into(), ..Default::default() };
+    let lower = MLineElement { offset: -3.0, ..Default::default() };
+    MLineStyle { name: "WALL".into(), elements: vec![upper, lower], ..Default::default() }
+}
+
+/// A pasted multiline brings its style and the linetypes of the elements, the style's and its own
+/// (drawn before the style changed, say).
+#[test]
+fn a_pasted_multiline_brings_its_style_and_linetypes() {
+    let mut a = Drawing::new_metric();
+    for n in ["CENTER", "HIDDEN", "PHANTOM"] {
+        a.linetypes.push(Linetype::simple(n, "", &[1.0, -0.5]));
+    }
+    a.mline_styles.push(wall_style("CENTER"));
+    a.mline_styles.push(MLineStyle { name: "UNUSED".into(), ..wall_style("PHANTOM") });
+    let ml = MLine::new(&wall_style("HIDDEN"), &[Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0)], false, MLineJust::Zero, 1.0);
+    let handle = a.new_handle();
+    a.model.push(Entity::new(handle, EntityKind::MLine(ml)));
+
+    let mut s = Session::empty();
+    let a = s.open_drawing(a, "A", None);
+    let b = s.open_drawing(Drawing::new_metric(), "B", None);
+    let mut own = Drawing::new_metric();
+    own.mline_styles.push(wall_style("ByLayer"));
+    let c = s.open_drawing(own, "C", None);
+    s.active = a;
+    s.execute("copyclip", &json!({ "handles": handles(&s) })).unwrap();
+
+    s.active = b;
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.mline_style("WALL"), Some(&wall_style("CENTER")));
+    assert!(d.linetype("CENTER").is_some(), "the linetype of the style's element");
+    assert!(d.linetype("HIDDEN").is_some(), "the linetype of the multiline's element");
+    assert!(d.mline_style("UNUSED").is_none() && d.linetype("PHANTOM").is_none(), "nothing the multiline doesn't use");
+
+    // A drawing with a WALL of its own keeps it.
+    s.active = c;
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    let walls: Vec<&MLineStyle> = s.doc().unwrap().mline_styles.iter().filter(|t| t.name == "WALL").collect();
+    assert_eq!(walls, [&wall_style("ByLayer")]);
+}
+
+/// What the styles, overrides and attributes of the pasted objects name comes along too.
+#[test]
+fn pasted_objects_bring_what_their_styles_overrides_and_attributes_name() {
+    let text_styles = ["TABLE TEXT", "DIM TEXT", "OVERRIDE TEXT"];
+    let linetypes = ["DIM LINE", "EXTENSION 1", "EXTENSION 2", "OVERRIDE LINE", "ATTRIBUTE LINE", "LAYER LINE"];
+    let mut s = Session::new();
+    for n in text_styles.iter().chain(&["UNUSED TEXT"]) {
+        s.execute("style", &json!({ "name": n, "font": "Arial" })).unwrap();
+    }
+    s.execute("style.current", &json!({ "name": "Standard" })).unwrap();
+    let d = s.doc_mut().unwrap();
+    for n in linetypes.iter().chain(&["UNUSED LINE"]) {
+        d.linetypes.push(Linetype::simple(n, "", &[1.0, -0.5]));
+    }
+    d.layers.push(Layer { color: Color::Index(1), linetype: "LAYER LINE".into(), ..Layer::new("TAGS") });
+
+    let dim_style =
+        json!({ "name": "D", "current": true, "DIMTXSTY": "DIM TEXT", "DIMLTYPE": "DIM LINE", "DIMLTEX1": "EXTENSION 1", "DIMLTEX2": "EXTENSION 2" });
+    s.execute("dimstyle", &dim_style).unwrap();
+    let dim = s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 5] })).unwrap()["handle"].clone();
+    s.execute("dimstyle.override", &json!({ "handles": [dim], "DIMTXSTY": "OVERRIDE TEXT", "DIMLTYPE": "OVERRIDE LINE" })).unwrap();
+    s.execute("tablestyle", &json!({ "name": "T", "current": true })).unwrap();
+    s.execute("tablestyle.cellstyle", &json!({ "style": "T", "name": "Data", "textStyle": "TABLE TEXT" })).unwrap();
+    s.execute("table", &json!({ "at": [0, -10], "rows": 2, "cols": 2 })).unwrap();
+    let tag = s.execute("attdef", &json!({ "tag": "NR", "default": "7", "at": [0, 0], "height": 1 })).unwrap()["handle"].clone();
+    s.execute("block", &json!({ "name": "MARK", "base": [0, 0], "handles": [tag], "keep": "delete" })).unwrap();
+    let mark = s.execute("insert", &json!({ "name": "MARK", "at": [30, 0] })).unwrap()["handle"].clone();
+    let mark = Handle::parse_hex(mark.as_str().unwrap()).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(mark, |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { panic!("no block reference") };
+            i.attribs[0].props.layer = Some("TAGS".into());
+            i.attribs[0].props.linetype = Some("ATTRIBUTE LINE".into());
+        })
+        .unwrap();
+    s.execute("copyclip", &json!({ "handles": handles(&s) })).unwrap();
+
+    s.new_drawing(true);
+    s.execute("pasteorig", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.model.len(), 3);
+    for n in text_styles {
+        assert!(d.text_style(n).is_some(), "text style {n}");
+    }
+    for n in linetypes {
+        assert!(d.linetype(n).is_some(), "linetype {n}");
+    }
+    assert_eq!(d.layer("TAGS").map(|l| l.color), Some(Color::Index(1)), "the layer of the attribute, as it was");
+    assert!(d.text_style("UNUSED TEXT").is_none() && d.linetype("UNUSED LINE").is_none(), "nothing the objects don't use");
 }
 
 #[test]
@@ -311,6 +410,7 @@ fn clipboard_travels_as_text() {
     assert_eq!(written.model.len(), 2);
     assert!(written.block("DOOR").is_some() && written.layer("HINGE").is_some());
     assert_eq!(written.header.point("INSBASE"), Some(Vec3::new(10.0, 0.0, 0.0)));
+    assert_eq!(written.header.i64("TILEMODE", 0), 1, "the objects are in model space: it opens there");
 
     // Another CADCraft (here: a fresh session) pastes it, with its layers and blocks.
     let mut t = Session::empty();

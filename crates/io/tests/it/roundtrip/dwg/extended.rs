@@ -32,12 +32,12 @@ fn canonical_reference(kind: &str, name: &str) {
 
 #[test]
 fn legacy_block_metadata() {
-    // DWG BLOCK_HEADER gains insertion units and explodability in R2007 (ODA specification).
+    // DWG BLOCK_HEADER gains explodability in R2007 (ODA specification). Insertion units are kept
+    // before that too, in the block record's xdata (#5533).
     for case in blocks::metadata() {
         let mut expected = case.drawing.clone();
         let block = std::sync::Arc::make_mut(expected.blocks.get_mut("Z_Leaf").unwrap());
         block.explodable = true;
-        block.units = 0;
         for version in [Version::R2000, Version::R2004] {
             super::check_version(&case.name, &case.drawing, &expected, version);
         }
@@ -74,7 +74,6 @@ fn layer_appearance() {
     check(properties::layer_appearance());
 }
 #[test]
-#[ignore = "Confirmed DWG loss: named layer plot style Review becomes Normal"]
 fn layer_plot_styles() {
     check(properties::layer_plot_styles());
 }
@@ -174,10 +173,50 @@ fn rational_splines() {
 fn fit_splines() {
     check(geometry::spline_fit(false));
 }
+// A DWG fit-point SPLINE record holds fit points, end tangents and a fit tolerance, no knots or control
+// points, and before R2013 no closed bit (ODA DWG specification 5.4.1, 20.4.40). Our DXF bridge and acadrust
+// end a closed list of three fit points or more with its first point (two fit points get no repeat), which
+// carries closure at every version here; the decoder interpolates knots and controls from the fit data.
+// `compare::model` allows 8 EPSILON absolute below magnitude 1, so the interpolated control points are also
+// held to 8 ulp of each expected coordinate.
 #[test]
-#[ignore = "Confirmed DWG loss: periodic closed fit spline reopens as an open spline"]
 fn closed_fit_splines() {
-    check(geometry::spline_fit(true));
+    // Doubles in an order where adjacent values differ by one; +0.0 and -0.0 are both 0.
+    fn ordered(x: f64) -> i64 {
+        let bits = x.to_bits() as i64;
+        if bits < 0 { -(bits & i64::MAX) } else { bits }
+    }
+    let controls = |d: &cadcraft_doc::Drawing| -> Vec<cadcraft_geom::Vec2> {
+        let splines = d.model.iter().filter_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Spline(s) => Some(s.control.clone()),
+            _ => None,
+        });
+        splines.flatten().collect()
+    };
+    for case in geometry::spline_fit(true) {
+        assert!(!controls(&case.drawing).is_empty(), "{}: no control points to compare", case.name);
+        for version in Version::ALL {
+            super::check_version_with(&case.name, &case.drawing, &case.drawing, version, |expected, actual, context| {
+                let (expected, actual) = (controls(expected), controls(actual));
+                assert_eq!(expected.len(), actual.len(), "{context}: control point count");
+                for (p, q) in expected.iter().zip(&actual) {
+                    for (e, a) in [(p.x, q.x), (p.y, q.y)] {
+                        assert!(ordered(e).abs_diff(ordered(a)) <= 8, "{context}: control coordinate {e:?} read back as {a:?}, more than 8 ulp");
+                    }
+                }
+            });
+        }
+    }
+}
+// From R2013 a DWG fit-point SPLINE record keeps its knot parameter (ODA DWG specification 5.4.1,
+// 20.4.40); before that it has no field for it, so square-root and uniform spacing survive only there.
+#[test]
+fn fit_spline_knot_spacing() {
+    for case in geometry::spline_fit_spacing() {
+        for version in Version::ALL.into_iter().filter(|v| *v >= Version::R2013) {
+            super::check_version(&case.name, &case.drawing, &case.drawing, version);
+        }
+    }
 }
 #[test]
 fn points_and_rays() {
@@ -204,7 +243,6 @@ fn mtext_long() {
     check(geometry::mtext_long());
 }
 #[test]
-#[ignore = "Confirmed DWG loss: MTEXT columns disappear"]
 fn mtext_columns() {
     since_2007(geometry::mtext_columns());
 }
@@ -239,17 +277,14 @@ fn wipeout_implicit_closure() {
     }
 }
 #[test]
-#[ignore = "Confirmed shared DXF loss: LEADER vertex Z coordinates become zero"]
 fn leaders_3d() {
-    check(geometry::leaders(true));
+    with_dimension_styles(geometry::leaders(true));
 }
 #[test]
-#[ignore = "Confirmed shared DXF loss: ATTRIB constant flag becomes false"]
 fn constant_attributes() {
     check(blocks::attributes("constant"));
 }
 #[test]
-#[ignore = "Confirmed DWG loss: a space following an MTEXT caret is consumed"]
 fn mtext_carets() {
     check(geometry::mtext_carets());
 }
@@ -334,7 +369,6 @@ fn header_variables() {
     collection(collections::headers(), collections::assert_headers);
 }
 #[test]
-#[ignore = "Confirmed DWG loss: current layer CLAYER becomes 0"]
 fn header_current_layer() {
     collection(collections::named_header_reference("CLAYER"), collections::assert_headers);
 }
@@ -399,17 +433,27 @@ fn layouts_and_paperspace() {
 }
 
 fn with_dimension_styles(cases: Vec<Case>) {
-    // Fixed-length extension lines (DIMFXL) were added in 2007. Older DWG records have no
-    // slot for the inactive default length, and the bridge supplies zero on read.
     for case in cases {
         for version in Version::ALL {
-            let mut expected = case.drawing.clone();
-            if version < Version::R2007 {
-                for style in &mut expected.dim_styles {
-                    style.fixed_ext_length = 0.0;
-                }
-            }
-            super::check_version(&case.name, &case.drawing, &expected, version);
+            super::check_version(&case.name, &case.drawing, &case.drawing, version);
         }
     }
+}
+
+/// A DWG before 2007 has no field for DIMFXL, so the DXF it is read through has 0 in group 49:
+/// the length is in CADCraft's xdata, which wins over that group.
+#[test]
+fn dwg_2004_keeps_the_fixed_extension_length_from_xdata() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let style = cadcraft_doc::DimStyle { name: "Detail".into(), fixed_ext: true, fixed_ext_length: 0.75, jog_angle: 30.0, ..Default::default() };
+    let mut drawing = cadcraft_doc::Drawing::new_imperial();
+    drawing.dim_styles.push(style.clone());
+    let options = cadcraft_io::SaveOptions { version: Some(Version::R2004), binary: false };
+    let dwg = cadcraft_io::write_with(&drawing, "memory.dwg", &options).unwrap();
+    let back = cadcraft_io::read(&dwg, "memory.dwg").unwrap();
+    let default = |d: &cadcraft_doc::Drawing| d.dim_style("Standard").unwrap().fixed_ext_length;
+    assert_eq!(default(&back), default(&drawing), "a style that was not touched");
+    let got = back.dim_style("Detail").unwrap();
+    assert!((got.fixed_ext_length - style.fixed_ext_length).abs() < 1e-9, "{}", got.fixed_ext_length);
+    assert!((got.jog_angle - style.jog_angle).abs() < 1e-6, "{}", got.jog_angle);
 }

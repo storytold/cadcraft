@@ -57,11 +57,11 @@ fn dimordinate_datum_and_text_options() {
     // The leader endpoint alone would make a Y datum; Xdatum forces X, and Text is a text option.
     s.script("dimordinate 0,0 x t\nA <>\n10,2\n").unwrap();
     let d = last_dim(&s);
-    assert_eq!(d.kind, DimKind::Ordinate { x_type: true });
+    assert_eq!(d.kind, DimKind::Ordinate { x_type: true, rotation: 0.0 });
     assert_eq!(d.text, "A <>");
     s.script("dimordinate 0,0 y a 90 2,10\n").unwrap();
     let d = last_dim(&s);
-    assert_eq!(d.kind, DimKind::Ordinate { x_type: false });
+    assert_eq!(d.kind, DimKind::Ordinate { x_type: false, rotation: 0.0 });
     assert!((d.text_rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
 }
 
@@ -130,6 +130,14 @@ fn mleader_options_take_effect() {
     let m = last_mleader(&s);
     let r = Vec2::new(10.0, 8.0).len();
     assert!(near(m.landing.xy(), Vec2::new(r, r) / 2f64.sqrt()), "{:?}", m.landing);
+
+    // A constrained point is the base of the next relative one: `@10,0` from (0,5), where the
+    // second point went, not from (3,4), where it was typed.
+    let mut t = Session::new();
+    t.script("mleader o m 3 f 90 x 0,0 3,4 @10,0 note\n").unwrap();
+    let m = last_mleader(&t);
+    assert!(near(m.leaders[0][1].xy(), Vec2::new(0.0, 5.0)), "{m:?}");
+    assert!(near(m.landing.xy(), Vec2::new(10.0, 5.0)), "{:?}", m.landing);
 
     // Leader type sPline keeps the following input and draws a spline leader.
     s.script("mleader o l p x 0,0 4,4 hi\n").unwrap();

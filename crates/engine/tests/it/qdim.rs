@@ -50,9 +50,12 @@ fn qdim_attaches_like_dimreassociate_and_large_input_is_capped() {
     assert_eq!(hs.len(), 20_000);
     assert!(assoc_of(&s, &hs[..10]).iter().all(|a| a.len() == 2));
 
-    // More than the cap (objects, or distinct points) is refused with nothing created.
+    // More than the cap (objects, or distinct points) is refused with nothing created. A handle
+    // listed twice is one object, so the objects past the cap are distinct.
+    let pts: Vec<[f64; 2]> = (0..=100_001).map(|i| [f64::from(i), 5.0]).collect();
+    let too_many = handles(&s.execute("line", &json!({"points": pts})).unwrap());
+    assert_eq!(too_many.len(), 100_001);
     let n = s.doc().unwrap().model.iter().count();
-    let too_many: Vec<Value> = (0..100_001).map(|_| objs[0].clone()).collect();
     let e = s.execute("qdim", &json!({"handles": too_many, "at": [0, 3]})).unwrap_err();
     assert!(e.to_string().contains("100000"), "{e}");
     let vertices: Vec<[f64; 2]> = (0..100_002).map(|i| [f64::from(i), f64::from(i % 2)]).collect();

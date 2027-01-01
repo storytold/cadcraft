@@ -125,10 +125,12 @@ fn as_dimension(e: &Entity) -> Option<&Dimension> {
     }
 }
 
-/// The measurement of `dm` from its geometry, as a new dimension stores it.
-pub(crate) fn measurement(d: &Drawing, dm: &Dimension) -> f64 {
-    let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
-    cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0)).measurement
+/// The measurement of `dm` from its geometry, in paper space (`paper`) or model space, as a new
+/// dimension stores it (DIMLFAC applied).
+fn measurement(d: &Drawing, dm: &Dimension, paper: bool) -> f64 {
+    let mut dm = dm.clone();
+    crate::assoc::remeasure(&mut dm, d, paper);
+    dm.measurement
 }
 
 /// The name of the block to make for `dm`, a dimension the command added or changed (`prev`: as
@@ -220,8 +222,9 @@ pub(crate) fn sync(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
             continue;
         }
         let Some(name) = block_name(&mut names, dm, prev.and_then(|p| as_dimension(p))) else { continue };
-        let entities = cadcraft_render::dim_block_entities(d, dm, &e.common.layer);
-        jobs.push(Job { handle: e.handle, name, entities, measurement: measurement(d, dm) });
+        let paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
+        let entities = cadcraft_render::dim_block_entities(d, dm, &e.common.layer, paper);
+        jobs.push(Job { handle: e.handle, name, entities, measurement: measurement(d, dm, paper) });
     }
     let taken = names.taken;
     let generated = |n: &str| d.block(n).is_some_and(|b| b.generated);

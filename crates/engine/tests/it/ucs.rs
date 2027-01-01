@@ -3,7 +3,7 @@
 //! UCSICON, paper space's own UCS, undo, and hostile input.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, HVal, Space};
+use cadcraft_engine::doc::{Common, EntityKind, HVal, Space, Viewport, ViewportUcs};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::ucs::UcsFrame;
 use serde_json::{Value, json};
@@ -228,6 +228,95 @@ fn ucs_object_follows_each_kind_of_object() {
     s.execute("ucs", &json!({"option": "object", "handle": th.hex()})).unwrap();
     let u = s.ucs();
     assert!(near3(u.origin, Vec3::new(2.0, 3.0, 0.0)) && ang_eq(u.rotation(), 0.5), "{u:?}");
+    // A centred text whose value was edited (its insertion point spent to the alignment
+    // point, the writer's recompute signal) puts the origin at the baseline start
+    // recomputed for the new, wider value: left of the alignment point.
+    s.execute("ucs", &json!({"option": "world"})).unwrap();
+    let centered = cadcraft_engine::doc::Text {
+        insert: Vec3::new(-0.3, 3.0, 0.0),
+        align_pt: Some(Vec3::new(0.0, 3.0, 0.0)),
+        height: 1.0,
+        value: "A".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_engine::doc::HAlign::Center,
+        valign: cadcraft_engine::doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let ch = s.add_entity(EntityKind::Text(centered)).unwrap();
+    s.execute("properties.set", &json!({"handles": [ch.hex()], "text": "AA"})).unwrap();
+    s.execute("ucs", &json!({"option": "object", "handle": ch.hex()})).unwrap();
+    let u = s.ucs();
+    assert!(u.origin.x < -0.5 && u.origin.x > -2.0 && (u.origin.y - 3.0).abs() < 1e-9, "edited centred text: {u:?}");
+    // A centred ATTDEF with no default value displays its tag, so a spent
+    // definition (insert at its alignment point) origins at the tag's baseline
+    // start; with a value, at the value's — as the writer judges both.
+    let attdef = |value: &str| cadcraft_engine::doc::Attrib {
+        tag: "LONGTAG".into(),
+        text: cadcraft_engine::doc::Text {
+            insert: Vec3::new(0.0, 3.0, 0.0),
+            align_pt: Some(Vec3::new(0.0, 3.0, 0.0)),
+            height: 1.0,
+            value: value.into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: cadcraft_engine::doc::HAlign::Center,
+            valign: cadcraft_engine::doc::VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
+        },
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: cadcraft_engine::doc::AttribProps::default(),
+        multiline: None,
+        modes: cadcraft_engine::doc::AttribModes::default(),
+    };
+    for (value, tag_based) in [("", true), ("A", false)] {
+        let ah = s.add_entity(EntityKind::AttDef(attdef(value))).unwrap();
+        s.execute("ucs", &json!({"option": "world"})).unwrap();
+        s.execute("ucs", &json!({"option": "object", "handle": ah.hex()})).unwrap();
+        let u = s.ucs();
+        if tag_based {
+            assert!(u.origin.x < -1.0 && (u.origin.y - 3.0).abs() < 1e-9, "empty ATTDEF origins at its tag's baseline: {u:?}");
+        } else {
+            assert!(u.origin.x > -1.0 && u.origin.x < 0.0 && (u.origin.y - 3.0).abs() < 1e-9, "valued ATTDEF origins at its value's baseline: {u:?}");
+        }
+        // And the writer's group 10 for the definition is that same baseline.
+        let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
+        let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
+        let at = lines.iter().rposition(|l| *l == "ATTDEF").expect("ATTDEF record");
+        let gx: f64 = lines[at..].windows(2).find(|w| w[0] == "10").and_then(|w| w[1].parse().ok()).expect("group 10");
+        assert!((gx - u.origin.x).abs() < 0.01, "written group 10 {gx} matches UCS origin {} (value {value:?})", u.origin.x);
+    }
+    // A height edit via properties spends the baseline too: a centred text read
+    // with its start stored off the alignment point origins at the recomputed
+    // start for the new height, not the stored point.
+    s.execute("ucs", &json!({"option": "world"})).unwrap();
+    let sized = cadcraft_engine::doc::Text {
+        insert: Vec3::new(-0.6, 0.0, 0.0),
+        align_pt: Some(Vec3::ZERO),
+        height: 1.0,
+        value: "AB".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_engine::doc::HAlign::Center,
+        valign: cadcraft_engine::doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let sh = s.add_entity(EntityKind::Text(sized)).unwrap();
+    s.execute("properties.set", &json!({"handles": [sh.hex()], "height": 2.0})).unwrap();
+    s.execute("ucs", &json!({"option": "object", "handle": sh.hex()})).unwrap();
+    let u = s.ucs();
+    assert!(u.origin.x < -1.4 && u.origin.x > -2.0, "height-edited centred text origins at the recomputed baseline: {u:?}");
     // A point: there, the X axis kept.
     let u = at(&mut s, EntityKind::Point(Point { p: Vec3::new(4.0, 4.0, 0.0), angle: 0.0 }), [0.0, 0.0]).unwrap();
     assert!(near3(u.origin, Vec3::new(4.0, 4.0, 0.0)) && near3(u.x, Vec3::new(1.0, 0.0, 0.0)));
@@ -650,6 +739,131 @@ fn deleting_a_named_ucs_clears_it_in_every_space() {
     // The axes stay.
     s.execute("layout.set", &json!({"name": "Model"})).unwrap();
     assert!(near3(s.ucs().x, Vec3::new(0.0, 1.0, 0.0)));
+}
+
+/// Renaming a named UCS keeps it current in model space and in every layout, and in the UCS
+/// Previous histories. With the old name left there, a save and reopen found no UCS of that name
+/// and the current one came back unnamed. Another UCS whose name differs only by a trailing space
+/// (read from a file) is not the current one: renaming it leaves them all alone.
+#[test]
+fn renaming_a_named_ucs_keeps_it_current() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut s = session();
+    let layout = s.doc().unwrap().layouts[0].name.clone();
+    for space in ["Model", &layout] {
+        s.execute("layout.set", &json!({"name": space})).unwrap();
+        turned(&mut s);
+        if space == "Model" {
+            typed(&mut s, &["ucs na s SITE"]);
+        }
+        // SITE is in the history, then current.
+        typed(&mut s, &["ucs na r SITE", "ucs w", "ucs na r SITE"]);
+    }
+    let current = |d: &cadcraft_engine::doc::Drawing| [Space::Model, Space::Paper(layout.clone())].map(|sp| cadcraft_engine::ucs::current(d, &sp).1);
+    s.doc_mut().unwrap().ucss.push(cadcraft_engine::ucs::UcsFrame::WORLD.record("SITE "));
+    s.execute("rename", &json!({"table": "ucs", "from": "SITE ", "to": "OTHER"})).unwrap();
+    assert_eq!(current(s.doc().unwrap()), ["SITE", "SITE"], "another UCS was renamed");
+    s.execute("rename", &json!({"table": "ucs", "from": "site", "to": "PLOT"})).unwrap();
+    assert_eq!(current(s.doc().unwrap()), ["PLOT", "PLOT"]);
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
+        assert_eq!(current(&back), ["PLOT", "PLOT"], "{name}");
+    }
+    for space in ["Model", &layout] {
+        s.execute("layout.set", &json!({"name": space})).unwrap();
+        typed(&mut s, &["ucs p", "ucs p"]);
+        assert_eq!(s.ucs_named().1, "PLOT", "UCS Previous in {space}");
+    }
+}
+
+/// A layout viewport's own UCS, and the one it is based on, are still named after RENAME: the old
+/// names are not in the UCS table, so a save dropped them.
+#[test]
+fn renaming_a_ucs_keeps_it_in_viewports() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut s = session();
+    turned(&mut s);
+    typed(&mut s, &["ucs na s SITE", "ucs na s BASE"]);
+    let ucs = ViewportUcs {
+        origin: Vec3::ZERO,
+        x_axis: Vec3::new(0.0, 1.0, 0.0),
+        y_axis: Vec3::new(-1.0, 0.0, 0.0),
+        elevation: 0.0,
+        ortho: 1,
+        named: Some("Site".into()),
+        base: Some("BASE".into()),
+    };
+    let view = Viewport { width: 50.0, height: 50.0, id: 2, ucs_per_viewport: true, ucs: Some(ucs), ..Viewport::default() };
+    let layout = s.doc().unwrap().layouts[0].name.clone();
+    s.doc_mut().unwrap().add(&Space::Paper(layout), Common::default(), EntityKind::Viewport(view)).unwrap();
+    for (from, to) in [("SITE", "PLOT"), ("BASE", "ROAD")] {
+        s.execute("rename", &json!({"table": "ucs", "from": from, "to": to})).unwrap();
+    }
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
+        let names: Vec<_> = back.layouts[0]
+            .entities
+            .iter()
+            .filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { v.ucs.as_ref() } else { None })
+            .map(|u| (u.named.as_deref(), u.base.as_deref()))
+            .collect();
+        assert!(names.contains(&(Some("PLOT"), Some("ROAD"))), "{name}: {names:?}");
+    }
+}
+
+/// The Block Editor saves only part of its copy of the drawing back (the layouts stay the host's),
+/// and REFEDIT's guard looks at objects: a UCS rename there would commit in part, so it is refused
+/// until the editor is closed.
+#[test]
+fn a_ucs_rename_is_refused_in_the_block_editor_and_during_refedit() {
+    let mut s = session();
+    turned(&mut s);
+    typed(&mut s, &["ucs na s SITE"]);
+    let line = s.execute("line", &json!({"points": [[0, 0], [5, 0]]})).unwrap()["handles"][0].as_str().unwrap().to_string();
+    s.execute("block", &json!({"name": "Blk", "base": [0, 0], "handles": [line], "keep": "convert"})).unwrap();
+    let ins = s.execute("entities", &json!({"type": "INSERT"})).unwrap()["entities"][0]["handle"].as_str().unwrap().to_string();
+    let rename = json!({"table": "ucs", "from": "SITE", "to": "PLOT"});
+    for (open, close, why) in [
+        (("bedit", json!({"name": "Blk"})), ("bclose", json!({"save": false})), "Block Editor"),
+        (("refedit", json!({"handle": ins})), ("refclose", json!({"save": false})), "REFEDIT"),
+    ] {
+        s.execute(open.0, &open.1).unwrap();
+        let undo = s.state().unwrap().undo.len();
+        let err = s.execute("rename", &rename).unwrap_err().to_string();
+        assert!(err.contains(why), "{err}");
+        let n = s.log.len();
+        s.cmdline("-RENAME U SITE PLOT").unwrap();
+        assert!(s.log[n..].iter().any(|l| l.contains(why)), "{:?}", &s.log[n..]);
+        s.cancel();
+        assert_eq!(s.doc().unwrap().ucss.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["SITE"], "{why}");
+        assert_eq!(s.doc().unwrap().header.str("UCSNAME", ""), "SITE", "{why}");
+        assert_eq!(s.state().unwrap().undo.len(), undo, "{why}: a refused rename records no step");
+        s.execute(close.0, &close.1).unwrap();
+    }
+    // With the editor closed the same rename goes through.
+    s.execute("rename", &rename).unwrap();
+    assert_eq!(s.doc().unwrap().header.str("UCSNAME", ""), "PLOT");
+}
+
+/// BEDIT on the current drawing saves the whole editor drawing back, so a UCS rename there is not
+/// split: it is allowed, and saving and closing keep the new name everywhere.
+#[test]
+fn a_ucs_rename_is_allowed_in_the_block_editor_on_the_current_drawing() {
+    let mut s = session();
+    turned(&mut s);
+    typed(&mut s, &["ucs na s SITE"]);
+    let layout = s.doc().unwrap().layouts[0].name.clone();
+    s.execute("layout.set", &json!({"name": &layout})).unwrap();
+    turned(&mut s);
+    typed(&mut s, &["ucs na r SITE"]);
+    s.execute("bedit", &json!({"name": "<Current Drawing>"})).unwrap();
+    s.execute("rename", &json!({"table": "ucs", "from": "SITE", "to": "PLOT"})).unwrap();
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("bclose", &json!({"save": true})).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.ucss.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["PLOT"]);
+    assert_eq!(d.header.str("UCSNAME", ""), "PLOT");
+    assert_eq!(cadcraft_engine::ucs::current(d, &Space::Paper(layout)).1, "PLOT");
 }
 
 /// The origin prompt offers the origin in the UCS's own terms (0,0,0), so Enter, or the default

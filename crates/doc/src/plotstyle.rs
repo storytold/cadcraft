@@ -42,8 +42,10 @@ pub const MAX_TABLE_FILE: usize = 4 << 20;
 /// Format marker and version of our table files.
 const FILE_MARKER: &str = "cadcraftPlotStyleTable";
 const FILE_VERSION: u64 = 1;
+/// Version of a colour-dependent table file that holds exact `#RRGGBB` entries.
+const FILE_VERSION_RGB: u64 = 2;
 
-/// Number of styles in a colour-dependent table (one per index colour 1..=255).
+/// Number of indexed styles in a colour-dependent table (one per index colour 1..=255).
 pub const CTB_STYLES: usize = 255;
 
 /// Line end style of a plot style.
@@ -298,6 +300,25 @@ impl PlotStyleTable {
         self.styles.get(usize::from(aci) - 1)
     }
 
+    /// Whether this is a colour-dependent table with exact `#RRGGBB` entries after its 255
+    /// indexed styles: data a build that predates them drops.
+    pub fn has_rgb_entries(&self) -> bool {
+        self.is_color_dependent() && self.styles.len() > CTB_STYLES
+    }
+
+    /// Exact source colour of an optional CTB entry.
+    pub fn rgb_key(name: &str) -> Option<Rgb> {
+        (name.len() == 7 && name.starts_with('#')).then(|| Rgb::parse_hex(name)).flatten()
+    }
+
+    /// A true colour inherits the nearest pen's settings except its replacement colour.
+    pub fn new_rgb_style(&self, rgb: Rgb) -> PlotStyle {
+        let mut style = self.by_color(cadcraft_color::nearest_aci(rgb)).cloned().unwrap_or_default();
+        style.name = rgb.hex().to_ascii_uppercase();
+        style.color = None;
+        style
+    }
+
     /// The style called `name` (case-insensitive).
     pub fn by_name(&self, name: &str) -> Option<&PlotStyle> {
         self.styles.iter().find(|s| s.name.eq_ignore_ascii_case(name))
@@ -305,7 +326,7 @@ impl PlotStyleTable {
 
     /// The table with hostile or inconsistent values fixed: screening at most 100 %,
     /// lineweights at most 2.11 mm, names at most 255 characters; a colour-dependent table has
-    /// exactly 255 styles named `Color_1`..`Color_255`; a named table has unique, non-empty
+    /// 255 indexed styles followed by optional exact `#RRGGBB` overrides; a named table has unique, non-empty
     /// style names (at most [`MAX_NAMED_STYLES`]) starting with `Normal`.
     pub fn sanitized(mut self) -> PlotStyleTable {
         let cut = |s: &str| s.chars().take(255).collect::<String>();
@@ -320,13 +341,21 @@ impl PlotStyleTable {
         }
         match self.kind {
             PlotStyleKind::ColorDependent => {
-                self.styles.truncate(CTB_STYLES);
+                let mut rgb = self.styles.split_off(self.styles.len().min(CTB_STYLES));
+                let mut seen = std::collections::HashSet::new();
+                rgb.retain_mut(|s| {
+                    let Some(c) = Self::rgb_key(&s.name) else { return false };
+                    s.name = c.hex().to_ascii_uppercase();
+                    seen.insert(c)
+                });
+                rgb.truncate(MAX_NAMED_STYLES);
                 while self.styles.len() < CTB_STYLES {
                     self.styles.push(PlotStyle::object(""));
                 }
                 for (i, s) in self.styles.iter_mut().enumerate() {
                     s.name = format!("Color_{}", i + 1);
                 }
+                self.styles.extend(rgb);
             }
             PlotStyleKind::Named => {
                 let mut seen = std::collections::HashSet::new();
@@ -352,12 +381,26 @@ impl PlotStyleTable {
     }
 
     /// The table as a file in our own format: pretty-printed JSON with a format marker.
+    ///
+    /// A table with exact `#RRGGBB` entries is written as version 2, so that a CADCraft that only
+    /// knows version 1 refuses it instead of reading the 255 indexed styles and dropping the rest.
     pub fn to_file_text(&self) -> String {
+        let version = if self.has_rgb_entries() { FILE_VERSION_RGB } else { FILE_VERSION };
         let mut v = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
         if let Some(o) = v.as_object_mut() {
-            o.insert(FILE_MARKER.into(), FILE_VERSION.into());
+            o.insert(FILE_MARKER.into(), version.into());
         }
         serde_json::to_string_pretty(&v).unwrap_or_default()
+    }
+
+    /// [`PlotStyleTable::to_file_text`], refused when the file would be larger than
+    /// [`MAX_TABLE_FILE`], the most [`PlotStyleTable::from_file_text`] reads back.
+    pub fn to_readable_file_text(&self) -> std::result::Result<String, String> {
+        let text = self.to_file_text();
+        if text.len() > MAX_TABLE_FILE {
+            return Err(format!("the plot style table `{}` is too large to save as a file (at most {} MiB)", self.name, MAX_TABLE_FILE >> 20));
+        }
+        Ok(text)
     }
 
     /// Read a table file written by [`PlotStyleTable::to_file_text`] (sanitized).
@@ -367,7 +410,7 @@ impl PlotStyleTable {
         }
         let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("not a CADCraft plot style table: {e}"))?;
         match v.get(FILE_MARKER).and_then(serde_json::Value::as_u64) {
-            Some(FILE_VERSION) => {}
+            Some(FILE_VERSION | FILE_VERSION_RGB) => {}
             Some(n) => return Err(format!("plot style table format version {n} is newer than this CADCraft reads")),
             None => return Err(format!("not a CADCraft plot style table (no `{FILE_MARKER}`)")),
         }
@@ -380,12 +423,22 @@ impl PlotStyleTable {
 /// [`set_plot_style_folder`]). Empty until a host reads a folder.
 static FOLDER: std::sync::RwLock<Option<std::sync::Arc<Vec<PlotStyleTable>>>> = std::sync::RwLock::new(None);
 
+/// Monotonic generation bumped whenever [`set_plot_style_folder`] replaces the folder's tables, so
+/// UI caches of plot style table lists rebuild even when the folder path itself did not change.
+static FOLDER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Replace the tables of the user's plot style folder that every drawing can use. The host reads
 /// the folder (this crate does no file I/O) and calls this again after each change.
 pub fn set_plot_style_folder(tables: Vec<PlotStyleTable>) {
     if let Ok(mut f) = FOLDER.write() {
         *f = Some(std::sync::Arc::new(tables));
+        FOLDER_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
+}
+
+/// Generation counter incremented on every [`set_plot_style_folder`] call.
+pub fn plot_style_folder_generation() -> u64 {
+    FOLDER_GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// The tables of the user's plot style folder (empty when the host has read none).
@@ -521,6 +574,32 @@ mod tests {
     }
 
     #[test]
+    fn exact_rgb_entries_need_a_reader_that_knows_them() {
+        let mut t = PlotStyleTable::builtin(MONOCHROME_CTB).unwrap();
+        assert!(t.to_file_text().contains("\"cadcraftPlotStyleTable\": 1"));
+        t.styles.push(PlotStyle { name: "#3478B6".into(), color: Some(Rgb(1, 2, 3)), ..PlotStyle::default() });
+        let text = t.to_file_text();
+        assert!(text.contains("\"cadcraftPlotStyleTable\": 2"));
+        assert_eq!(PlotStyleTable::from_file_text(&text).unwrap(), t);
+        // A reader of version 1 only refuses it; ours refuses the versions after 2.
+        assert!(PlotStyleTable::from_file_text(&text.replace("\"cadcraftPlotStyleTable\": 2", "\"cadcraftPlotStyleTable\": 3")).is_err());
+    }
+
+    #[test]
+    fn a_file_too_large_to_read_back_is_not_written() {
+        // Control characters take six bytes each once JSON escapes them.
+        let heavy = "\u{1}".repeat(255);
+        let styles = (0..MAX_NAMED_STYLES)
+            .map(|i| PlotStyle { name: format!("{i:04}{heavy}"), description: heavy.clone(), linetype: Some(heavy.clone()), ..PlotStyle::default() })
+            .collect();
+        let big = PlotStyleTable::named("big.stb", "", styles);
+        assert!(big.to_file_text().len() > MAX_TABLE_FILE);
+        assert!(big.to_readable_file_text().is_err());
+        let small = PlotStyleTable::builtin(DEFAULT_STB).unwrap();
+        assert_eq!(small.to_readable_file_text().unwrap(), small.to_file_text());
+    }
+
+    #[test]
     fn drawing_tables_shadow_builtins() {
         let mut d = crate::Drawing::new_metric();
         assert!(plot_style_table(&d, "monochrome.ctb").unwrap().by_color(1).unwrap().color.is_some());
@@ -538,5 +617,12 @@ mod tests {
         assert_eq!(back, t);
         let s: PlotStyle = serde_json::from_value(serde_json::json!({"name": "Thick", "lineweight": 50})).unwrap();
         assert_eq!((s.screening, s.lineweight, s.color), (100, Some(50), None));
+    }
+
+    #[test]
+    fn setting_plot_style_folder_advances_generation() {
+        let before = plot_style_folder_generation();
+        set_plot_style_folder((*plot_style_folder()).clone());
+        assert!(plot_style_folder_generation() > before);
     }
 }

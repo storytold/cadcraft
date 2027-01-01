@@ -11,10 +11,21 @@ pub fn style_font(ts: &cadcraft_doc::TextStyle) -> cadcraft_fonts::TextFont {
     cadcraft_fonts::TextFont::resolve_style(&ts.font, &ts.big_font, ts.vertical)
 }
 
-/// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags.
+/// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags, at the height it is
+/// drawn at ([`Drawing::text_height`]: a text stored without a height takes its style's or the
+/// drawing's text size).
 pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (cadcraft_fonts::Shaped, Bounds2) {
-    let (font, params) = text_params(d, t);
+    let (font, mut params) = text_params(d, t);
+    params.height = d.text_height(t);
     cadcraft_fonts::place(&font, value, &params)
+}
+
+/// [`place_text_entity`] for a text of proxy graphics: a matrix may lean it further than ordinary text leans, and the
+/// lean beyond the shapers' limit is applied to the shaped glyphs ([`cadcraft_fonts::place_leaning`]).
+pub(crate) fn place_proxy_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (cadcraft_fonts::Shaped, Bounds2) {
+    let (font, mut params) = text_params(d, t);
+    params.height = d.text_height(t);
+    cadcraft_fonts::place_leaning(&font, value, &params)
 }
 
 /// The dimensions used to display a two-point TEXT, ATTRIB or ATTDEF, for file writers.
@@ -43,12 +54,24 @@ fn text_params(d: &Drawing, t: &cadcraft_doc::Text) -> (cadcraft_fonts::TextFont
     (font, p)
 }
 
-/// Lay out an MTEXT with its style's font.
+/// Lay out an MTEXT with its style's font, at the height it is laid out at
+/// ([`Drawing::mtext_height`]).
 pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
+    cadcraft_fonts::layout_mtext_with(&t.contents, &mtext_params(d, t))
+}
+
+/// [`layout_mtext_entity`] without the geometry: the rows of text, where each starts and the
+/// boxes, for a caller that draws nothing ([`cadcraft_fonts::layout_mtext_rows`]).
+pub fn layout_mtext_rows_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
+    cadcraft_fonts::layout_mtext_rows(&t.contents, &mtext_params(d, t))
+}
+
+/// What an MTEXT is laid out by: its own sizes and its style's font.
+fn mtext_params(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextParams {
     let ts = text_style(d, &t.style);
-    let params = cadcraft_fonts::MTextParams {
+    cadcraft_fonts::MTextParams {
         insert: t.insert.xy(),
-        height: t.height,
+        height: d.mtext_height(t),
         width: t.width,
         attach: t.attach,
         rotation: t.rotation,
@@ -65,12 +88,15 @@ pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fon
             heights: if c.kind == cadcraft_doc::MTextColumnType::Dynamic && !c.auto_height { c.heights.clone() } else { Vec::new() },
             reversed: c.flow_reversed,
         }),
-    };
-    cadcraft_fonts::layout_mtext_with(&t.contents, &params)
+        break_long_words: false,
+    }
 }
 
-fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
+/// The ink of an MTEXT run with inline colour `c`: `rgb` (the object's) when there is none,
+/// `layer` (its layer's) for ByLayer.
+pub(crate) fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink, layer: Ink) -> Ink {
     match c {
+        Some(cadcraft_fonts::MTextColor::Aci(256)) => layer,
         Some(cadcraft_fonts::MTextColor::Aci(i)) => {
             u8::try_from(i).ok().filter(|i| *i > 0).map(|i| ink(Color::Index(i), Color::Index(7), Color::Index(7))).unwrap_or(rgb)
         }
@@ -81,14 +107,15 @@ fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
     }
 }
 
+/// Draw an MTEXT on `layer` in the object's ink `rgb`; runs coloured ByLayer inline take the
+/// layer's ink.
 pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::MText, rgb: Ink, lw: f32) {
     let l = layout_mtext_entity(ctx.d, t);
     let layer_name = if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer };
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     if b.opts.fill
         && let Some(bg) = &t.background
-        && (bg.mask & 0x03) != 0
-        && let tris = mtext_bg_tris(ctx.d, t, &l, bg.scale)
+        && let tris = mtext_background(ctx.d, t, &l)
         && !tris.is_empty()
     {
         let n = b.list.prims.len();
@@ -98,12 +125,22 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
             _ => Ink { rgb: Rgb(255, 255, 255), aci7: false, aci: 0 },
         };
         b.tris(ctx, fill_ink, &tris);
-        if use_mask && let Some(p) = b.list.prims.get_mut(n) {
-            p.kind = super::Kind::Mask;
+        if use_mask {
+            b.mask(n);
         }
     }
+    let by_layer = ink(Color::ByLayer, layer_color, ctx.block_color);
     for p in &l.pieces {
-        b.shaped(ctx, mtext_color(p.color, rgb), lw, &p.shaped);
+        b.shaped(ctx, mtext_color(p.color, rgb, by_layer), lw, &p.shaped);
+    }
+}
+
+/// The triangles an MTEXT laid out as `l` ([`layout_mtext_entity`]) draws behind its letters:
+/// none when its background is off.
+pub fn mtext_background(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MTextLayout) -> Vec<cadcraft_geom::Vec2> {
+    match &t.background {
+        Some(bg) if (bg.mask & 0x03) != 0 => mtext_bg_tris(d, t, l, bg.scale),
+        _ => Vec::new(),
     }
 }
 
@@ -155,7 +192,9 @@ fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MText
             from = Some(nearest);
         }
     }
-    let gap = (scale - 1.0).clamp(0.0, 4.0) * t.height.max(0.0);
+    // The border is a factor of the height the text is laid out at, not of the stored one (a text
+    // stored without a height is laid out at its style's or the drawing's text size).
+    let gap = (scale - 1.0).clamp(0.0, 4.0) * d.mtext_height(t);
     let at = t.insert.xy();
     let (x, y) = (cadcraft_geom::Vec2::from_angle(rot), cadcraft_geom::Vec2::from_angle(rot).perp());
     let turn = |p: cadcraft_geom::Vec2| at + x * (p.x - at.x) + y * (p.y - at.y);

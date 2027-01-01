@@ -402,3 +402,48 @@ fn a_network_path_is_refused_before_it_is_opened() {
     }
     ok(&t[5]);
 }
+
+/// Each root flag may be given more than once: both read folders open, both write folders take a
+/// save, a duplicate is accepted, and a folder between or beside the roots stays refused (#3764).
+#[test]
+fn each_root_flag_may_repeat() {
+    let base = folders("repeat");
+    std::fs::create_dir(base.join("out2")).unwrap();
+    let (out, t) = run(
+        &[
+            "--automation-read-root",
+            &s(&base.join("in")),
+            "--automation-read-root",
+            &s(&base.join("in2")),
+            "--automation-read-root",
+            &s(&base.join("in")),
+            "--automation-write-root",
+            &s(&base.join("out")),
+            "--automation-write-root",
+            &s(&base.join("out2")),
+        ],
+        &[
+            ("open", json!({"path": s(&base.join("in/a.dxf"))})),
+            ("open", json!({"path": s(&base.join("in2/c.dxf"))})),
+            ("open", json!({"path": s(&base.join("outside/b.dxf"))})),
+            ("save", json!({"path": s(&base.join("out/one.dxf"))})),
+            ("save", json!({"path": s(&base.join("out2/two.dxf"))})),
+            ("save", json!({"path": s(&base.join("in2/no.dxf"))})),
+            ("save", json!({"path": s(&base.join("outside/no.dxf"))})),
+            ("save", json!({"path": s(&base.join("out2"))})),
+            ("open", json!({"path": s(&base.join("out2/two.dxf"))})),
+        ],
+    );
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    ok(&t[0]);
+    ok(&t[1]);
+    refused(&t[2], "outside the read root");
+    ok(&t[3]);
+    ok(&t[4]);
+    refused(&t[5], "outside the write root");
+    refused(&t[6], "outside the write root");
+    refused(&t[7], "the write root itself cannot be written");
+    ok(&t[8]);
+    assert!(base.join("out/one.dxf").is_file() && base.join("out2/two.dxf").is_file());
+    assert!(!base.join("in2/no.dxf").exists() && !base.join("outside/no.dxf").exists());
+}
