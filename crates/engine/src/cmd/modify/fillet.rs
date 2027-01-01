@@ -85,8 +85,19 @@ pub(crate) fn fillet_lines(
     let k2 = keep(&l2, p2);
     let u1 = (k1 - x).normalized();
     let u2 = (k2 - x).normalized();
+    // The corner takes `d` of the line that runs from it to `k`. Nothing is changed when a line has
+    // less than that, or, when the lines are trimmed, exactly that and would be left with no length
+    // (as for parallel lines).
+    let fits = |k: Vec2, d: f64| {
+        let has = k.dist(x);
+        let tol = 1e-12_f64.max(has * 1e-12).max(x.len() * 4.0 * f64::EPSILON);
+        d <= tol || if trim { d < has - tol } else { d <= has + tol }
+    };
     let mut new_arc = None;
     let (t1, t2) = if let Some((d1, d2)) = chamfer {
+        if !(fits(k1, d1) && fits(k2, d2)) {
+            return Err(EngineError::Other("The chamfer distances are too large.".into()));
+        }
         (x + u1 * d1, x + u2 * d2)
     } else if radius <= 1e-12 {
         (x, x)
@@ -96,6 +107,9 @@ pub(crate) fn fillet_lines(
             return Err(EngineError::Other("Lines are parallel.".into()));
         }
         let dist = radius / half.tan();
+        if !(fits(k1, dist) && fits(k2, dist)) {
+            return Err(EngineError::Other("Radius is too large.".into()));
+        }
         let t1 = x + u1 * dist;
         let t2 = x + u2 * dist;
         let bis = (u1 + u2).normalized();
