@@ -121,6 +121,11 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
     if b.spent() && b.list.left_out {
         return;
     }
+    // The block budget is spent and the list says so: nothing is left to mark, so the later
+    // viewports return before working out their per-viewport copy of the drawing.
+    if b.list.expanded >= MAX_BLOCK_EXPANSION && b.list.left_out {
+        return;
+    }
     if !views_model(vp) {
         return;
     }
@@ -148,13 +153,11 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
     // yet); one that shows none of them leaves nothing out. Objects are matched by their box, so a
     // viewport whose only objects are hidden (their visibility flag, HIDEOBJECTS or ISOLATEOBJECTS,
     // or an off, frozen or viewport-frozen layer) or not drawn anyway (see `would_draw`) leaves
-    // nothing out. Once the list says so the later viewports do not scan again: the scan could only
-    // set what is already set. The checks that read no geometry go first, and a cancelled build (its
-    // list is discarded) stops the scan.
+    // nothing out. Once the list says so the later viewports do not scan again (they return at the
+    // top, before the drawing is copied for the viewport): the scan could only set what is already
+    // set. The checks that read no geometry go first, and a cancelled build (its list is
+    // discarded) stops the scan.
     if b.list.expanded >= MAX_BLOCK_EXPANSION {
-        if b.list.left_out {
-            return;
-        }
         let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = content_ctx(d, vp, xf, 1.0, &cull);
         let mut model = d.model.iter().take_while(|_| !b.opts.cancelled());
