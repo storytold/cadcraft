@@ -101,8 +101,15 @@ impl ForeignExtra {
 /// and the keys down to it.
 pub const XDICT_ROLE: &str = "XDICT";
 
-/// The image definitions by name ([`Foreign::handles`]).
+/// The kind of an image definition's role ([`Foreign::handles`]).
 pub const IMAGE_ROLE: &str = "NOD/ACAD_IMAGE_DICT";
+
+/// The role of the image definition of `path` under `name`. A definition holds one file, so two
+/// files under one name are two roles: a definition keeps its handle only while its name still
+/// stands for its own file.
+pub fn image_role(name: &str, path: &str) -> ForeignKey {
+    (IMAGE_ROLE.to_string(), format!("{}\0{path}", up_name(name)))
+}
 
 /// The roles a change from `before` to `after` removed ([`Foreign::release_handles`]).
 pub fn removed_roles(before: &crate::Drawing, after: &crate::Drawing) -> HashSet<ForeignKey> {
@@ -110,10 +117,10 @@ pub fn removed_roles(before: &crate::Drawing, after: &crate::Drawing) -> HashSet
     for kept in record_roles(after) {
         gone.remove(&kept);
     }
-    // An image definition holds one file: when a name loses a file, the definition of that name
-    // is gone, though an image of another file may be under the name.
+    // An image definition holds one file: when a name loses a file, the definition of that file
+    // under that name is gone, though another file's under the same name stays.
     let lost: Vec<ForeignKey> =
-        gone.iter().filter(|k| k.0 == IMAGE_FILE).filter_map(|k| Some((IMAGE_ROLE.to_string(), up_name(k.1.split_once('\0')?.0)))).collect();
+        gone.iter().filter(|k| k.0 == IMAGE_FILE).filter_map(|k| k.1.split_once('\0')).map(|(n, p)| image_role(n, p)).collect();
     gone.extend(lost);
     gone
 }

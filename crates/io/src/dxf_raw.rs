@@ -319,7 +319,14 @@ fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> 
             && is_dictionary(k)
         {
             for (name, eh) in entries(t) {
-                put(Some(eh), (format!("NOD/{}", up(&key)), up(&name)));
+                let kind = format!("NOD/{}", up(&key));
+                // An image definition is named with its file: the name alone may stand for
+                // another file.
+                let image = by_handle.get(&eh).filter(|(k, _)| kind == cadcraft_doc::foreign::IMAGE_ROLE && *k == "IMAGEDEF");
+                match image {
+                    Some((_, body)) => put(Some(eh.clone()), cadcraft_doc::foreign::image_role(&name, &val(body, 1).unwrap_or_default())),
+                    None => put(Some(eh), (kind, up(&name))),
+                }
             }
         }
     }
@@ -2900,10 +2907,8 @@ fn restore_handles(
         }
         written.entry(key).and_modify(|v| *v = None).or_insert(Some(h.0));
     }
-    // An image definition goes back by its name only while the name stands for one file.
-    let images_apart = crate::dxf_image::names_apart(d);
     let mut once: HashMap<&ForeignKey, Option<u64>> = HashMap::new();
-    for (h, k) in want.iter().filter(|(_, k)| !k.0.is_empty() && (images_apart || k.0 != cadcraft_doc::foreign::IMAGE_ROLE)) {
+    for (h, k) in want.iter().filter(|(_, k)| !k.0.is_empty()) {
         once.entry(k).and_modify(|v| *v = None).or_insert(Some(h.0));
     }
     let mut moved: Vec<(u64, u64)> =

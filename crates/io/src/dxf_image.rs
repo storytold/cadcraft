@@ -212,17 +212,6 @@ fn def_name(i: &Image) -> String {
     if stem.is_empty() { "Image".to_string() } else { stem.to_string() }
 }
 
-/// Whether no two image files share a definition name. Where they do, [`plan`] tells them apart by
-/// a number, and which of them gets the name follows the order the images are written in.
-pub(crate) fn names_apart(d: &Drawing) -> bool {
-    let mut files: HashMap<String, (&str, &str)> = HashMap::new();
-    let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
-    spaces.flat_map(|s| s.iter()).all(|e| match &e.kind {
-        EntityKind::Image(i) => *files.entry(key(&def_name(i))).or_insert((&i.path, &i.name)) == (i.path.as_str(), i.name.as_str()),
-        _ => true,
-    })
-}
-
 /// Allocate the IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles. The RASTERVARIABLES object
 /// is needed when there are images or when an explicit IMAGEFRAME must survive in an empty drawing.
 pub(crate) fn plan<'a>(entities: impl Iterator<Item = &'a cadcraft_doc::Entity>, frame: Option<i64>, mut next: impl FnMut() -> String) -> Plan {

@@ -376,6 +376,55 @@ fn another_file_written_first_takes_no_image_definitions_handle() {
     second_file_under_one_name(false);
 }
 
+/// The handle of the drawing's image of the file `path`.
+fn image_of(s: &Session, path: &str) -> String {
+    let d = s.doc().unwrap();
+    d.model
+        .iter()
+        .find(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Image(i) if i.path == path))
+        .unwrap_or_else(|| panic!("no image of {path}"))
+        .handle
+        .hex()
+}
+
+/// Erasing only the pasted image of another file under the same name leaves the first one's
+/// definition as it was: its file is still there.
+#[test]
+fn erasing_only_the_pasted_image_keeps_the_first_definitions_handle() {
+    set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let dir = TempDir::new("handles-image-pasted");
+    let mut s = session();
+    s.execute("imageattach", &json!({ "path": "a/map.png", "data": PNG })).unwrap();
+    let file = reopened(&mut s, &dir, "a.dxf");
+    let first = definitions(&file)["a/map.png"].clone();
+    paste_another_map(&mut s, &dir);
+    let pasted = image_of(&s, "b/map.png");
+    s.execute("erase", &json!({ "handles": [pasted] })).unwrap();
+    let out = saved(&s);
+    assert_eq!(definitions(&out)["a/map.png"], first);
+    assert_numbered(&out);
+}
+
+/// Two image files under one name take the handle of no definition of another name: `site` is
+/// as it was, and the pasted file's definition gets a new handle.
+#[test]
+fn a_shared_image_name_leaves_the_other_definitions_their_handles() {
+    set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let dir = TempDir::new("handles-image-shared");
+    let mut s = session();
+    s.execute("imageattach", &json!({ "path": "a/map.png", "data": PNG })).unwrap();
+    s.execute("imageattach", &json!({ "path": "c/site.png", "data": PNG })).unwrap();
+    let file = reopened(&mut s, &dir, "a.dxf");
+    let before = definitions(&file);
+    assert_eq!(before.len(), 2);
+    paste_another_map(&mut s, &dir);
+    let out = saved(&s);
+    let after = definitions(&out);
+    assert_eq!(after["c/site.png"], before["c/site.png"]);
+    assert!(before.values().all(|h| *h != after["b/map.png"]), "{before:?} {after:?}");
+    assert_numbered(&out);
+}
+
 /// UNDO of a paste puts the earlier drawing back as it was: the file that lost its image under the
 /// shared name is not a removal of the first one's definition, so its handle stays and the drawing
 /// is as clean as the one saved.
