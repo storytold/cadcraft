@@ -164,7 +164,10 @@ fn layers_of(e: &cadcraft_doc::Entity) -> impl Iterator<Item = &str> {
 /// definitions can't be picked in the drawing, so the blocks are named (#5655).
 fn in_use(d: &cadcraft_doc::Drawing, name: &str) -> String {
     let on_it = |e: &cadcraft_doc::Entity| layers_of(e).any(|l| l.eq_ignore_ascii_case(name));
-    if d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).any(|e| on_it(e)) {
+    // The Block Editor keeps the drawing's model space in a block of its own.
+    let outside = d.blocks.get(crate::blockedit::OUTSIDE).map(|b| &b.entities);
+    let spaces = [&d.model].into_iter().chain(outside).chain(d.layouts.iter().map(|l| &l.entities));
+    if spaces.flat_map(|es| es.iter()).any(|e| on_it(e)) {
         return "it has objects on it".into();
     }
     const NAMED: usize = 3;
@@ -1384,6 +1387,10 @@ mod tests {
         assert_eq!(told[2], "Layer \"a\" was not deleted: blocks \"B1\", \"B2\", \"B3\" have objects on it.");
         assert_eq!(told[4], "Layer \"a\" was not deleted: blocks \"B1\", \"B2\", \"B3\" and 2 more have objects on it.");
         line(&mut s);
+        assert_eq!(why(&mut s), "Layer \"a\" was not deleted: it has objects on it.");
+        // In the Block Editor too, where the drawing's objects wait in a block no one can open.
+        s.execute("bedit", &json!({ "name": "B1" })).unwrap();
+        s.execute("erase", &json!({ "handles": s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect::<Vec<_>>() })).unwrap();
         assert_eq!(why(&mut s), "Layer \"a\" was not deleted: it has objects on it.");
     }
 
