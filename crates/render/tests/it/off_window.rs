@@ -28,6 +28,15 @@ fn mtext(contents: &str) -> EntityKind {
     EntityKind::MText(from_value(text).unwrap())
 }
 
+/// A dimension of 10 units, drawn from `block` if it has one.
+fn dimension(block: Option<&str>) -> EntityKind {
+    let points = json!({
+        "kind": "aligned", "defpt": Vec3::new(10.0, 5.0, 0.0), "textMid": Vec3::new(5.0, 5.0, 0.0), "p13": Vec3::ZERO, "p14": Vec3::new(10.0, 0.0, 0.0),
+        "p15": Vec3::ZERO, "p16": Vec3::ZERO, "text": "", "style": "Standard", "measurement": 10.0, "textRotation": 0.0, "userTextPos": false, "block": block,
+    });
+    EntityKind::Dimension(from_value(points).unwrap())
+}
+
 fn large_arrows(d: &mut Drawing) {
     d.dim_styles.iter_mut().for_each(|s| (s.arrow_size, s.scale) = (100.0, 1.0));
 }
@@ -103,19 +112,44 @@ fn what_a_dimension_draws_past_its_box_stays() {
     let mut leaders = d.clone();
     large_arrows(&mut leaders);
     block(&mut leaders, "*D1", vec![(Common::default(), short_leader())], 0);
-    let dimension = |block: Option<&str>| {
-        let points = json!({
-            "kind": "aligned", "defpt": Vec3::new(10.0, 5.0, 0.0), "textMid": Vec3::new(5.0, 5.0, 0.0), "p13": Vec3::ZERO, "p14": Vec3::new(10.0, 0.0, 0.0),
-            "p15": Vec3::ZERO, "p16": Vec3::ZERO, "text": "", "style": "Standard", "measurement": 10.0, "textRotation": 0.0, "userTextPos": false, "block": block,
-        });
-        EntityKind::Dimension(from_value(points).unwrap())
-    };
     stays("dimension with a block", &leaders, &Common::default(), &dimension(Some("*D1")));
     // The space after a paragraph (`\pse`) is not in the box of a text.
     block(&mut d, "*D2", vec![(Common::default(), mtext("\\pse8;1234\\P1234\\P1234\\P1234"))], 0);
     stays("dimension with spaced paragraphs", &d, &Common::default(), &dimension(Some("*D2")));
     d.dim_styles.iter_mut().for_each(|s| (s.text_gap, s.text_fill) = (200.0, 1));
     stays("background of a dimension", &d, &Common::default(), &dimension(None));
+}
+
+/// The background of a text at 45 degrees reaches the diagonal of its gap along each axis.
+#[test]
+fn the_background_of_a_turned_text_of_a_dimension_stays() {
+    let mut d = Drawing::new_metric();
+    d.dim_styles.iter_mut().for_each(|s| (s.text_gap, s.text_fill) = (1000.0, 1));
+    let EntityKind::MText(mut t) = mtext("10") else { return };
+    t.rotation = std::f64::consts::FRAC_PI_4;
+    block(&mut d, "*D1", vec![(Common::default(), EntityKind::MText(t))], 0);
+    let d = model(&d, &Common::default(), &dimension(Some("*D1")));
+    let all = build(&d, &Space::Model, &Options::default());
+    let corner = |along: fn(&Vec2) -> f64| *all.verts.iter().chain(&all.tris).max_by(|p, q| along(p).total_cmp(&along(q))).unwrap();
+    for at in [corner(|p| p.x), corner(|p| -p.x), corner(|p| p.y), corner(|p| -p.y)] {
+        assert!(at.x.abs().max(at.y.abs()) > 1400.0, "{at:?}");
+        assert_eq!(prims(&d, Some(Bounds2::new(at, at).expand(1.0))), prims(&d, None), "{at:?}");
+    }
+}
+
+/// Blocks of dimensions of blocks of dimensions, eight at each of 14 levels: each is measured once,
+/// not once for each of the 8^14 ways that lead to the last.
+#[test]
+fn nested_blocks_of_dimensions_are_measured_once() {
+    let mut d = Drawing::new_metric();
+    block(&mut d, "*D14", vec![(Common::default(), line(Vec2::ZERO, Vec2::new(1.0, 1.0)))], 0);
+    for i in (0..14).rev() {
+        let next = format!("*D{}", i + 1);
+        block(&mut d, &format!("*D{i}"), vec![(Common::default(), dimension(Some(&next))); 8], 0);
+    }
+    let d = model(&d, &Common::default(), &dimension(Some("*D0")));
+    let window = Some(Bounds2::new(Vec2::new(1000.0, 1000.0), Vec2::new(1100.0, 1100.0)));
+    assert_eq!(prims(&d, window), 0);
 }
 
 /// The text of a linetype is beside the line, whether the line has the linetype itself, from its
