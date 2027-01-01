@@ -19,8 +19,8 @@ const END: &str = "ACAD_MTEXT_TEXT_BORDERS_END";
 
 /// Whether `xdata` has the run of a frame polyline: under `ACAD`, the two strings with a handle
 /// between them. The first group 1005 there counts; the documentation does not say what a later
-/// one names. The null handle counts: it is written for a named object that a paste, WBLOCK or a
-/// DWG save left behind, and a COPY of the polyline can be there all the same.
+/// one names. The null handle counts: a paste or WBLOCK writes it for a named object left behind,
+/// reopening a DWG gives it for one too, and a COPY of the polyline can be there all the same.
 fn names_frame_polyline(xdata: &[RawTag]) -> bool {
     let (mut acad, mut named) = (false, None);
     for t in xdata {

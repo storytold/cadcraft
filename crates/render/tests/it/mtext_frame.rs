@@ -93,3 +93,27 @@ fn a_framed_text_is_inside_its_bounds() {
         }
     }
 }
+
+/// A text with nothing to show takes no room in the bounds, so no frame is left round it.
+#[test]
+fn a_blank_framed_text_draws_no_frame() {
+    for contents in ["", "  ", "\\P"] {
+        let mut d = Drawing::new_metric();
+        let text = MText {
+            insert: Vec3::new(0.0, 0.0, 0.0),
+            height: 2.5,
+            width: 20.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: contents.into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: Some(MTextBackground { mask: 16, color: None, scale: 3.0 }),
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::MText(text)).unwrap();
+        assert!(entity_bounds(&d, d.model.last().unwrap(), 0).is_empty(), "{contents:?}");
+        assert_eq!(build(&d, &Space::Model, &Options::default()).prims.len(), 0, "{contents:?}");
+    }
+}

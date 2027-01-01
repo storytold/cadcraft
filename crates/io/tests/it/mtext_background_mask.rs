@@ -142,18 +142,21 @@ fn mtext_text_frame_is_kept_alone_and_with_a_fill() {
             assert!(!tags.iter().any(|(c, _)| [63, 421, 441].contains(c)), "a frame alone has no fill colour: {tags:?}");
         }
 
-        let mut d = Drawing::new_metric();
-        d.add(&Space::Model, Common::default(), EntityKind::MText(make_mtext(Some(bg), None))).unwrap();
-        let dwg = cadcraft_io::write(&d, "frame.dwg").unwrap();
-        let back = cadcraft_io::read(&dwg, "frame.dwg").unwrap();
-        let kept = back.model.iter().find_map(|e| match &e.kind {
-            EntityKind::MText(m) => m.background.as_ref(),
-            _ => None,
-        });
-        // The DWG library keeps the border offset with a fill colour (bit 1); without one it can come back as 1.5.
-        assert_eq!(kept.map(|b| b.mask), Some(mask), "DWG, mask {mask}");
-        if mask & 1 != 0 {
-            assert_eq!(kept.map(|b| b.scale), Some(2.0), "DWG, mask {mask}");
+        // The DWG bridge is unavailable on wasm and FreeBSD ARM64.
+        if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+            let mut d = Drawing::new_metric();
+            d.add(&Space::Model, Common::default(), EntityKind::MText(make_mtext(Some(bg), None))).unwrap();
+            let dwg = cadcraft_io::write(&d, "frame.dwg").unwrap();
+            let back = cadcraft_io::read(&dwg, "frame.dwg").unwrap();
+            let kept = back.model.iter().find_map(|e| match &e.kind {
+                EntityKind::MText(m) => m.background.as_ref(),
+                _ => None,
+            });
+            // The DWG library keeps the border offset with a fill colour (bit 1); without one it can come back as 1.5.
+            assert_eq!(kept.map(|b| b.mask), Some(mask), "DWG, mask {mask}");
+            if mask & 1 != 0 {
+                assert_eq!(kept.map(|b| b.scale), Some(2.0), "DWG, mask {mask}");
+            }
         }
     }
 }
@@ -184,6 +187,7 @@ fn mtext_frame_only_colour_is_not_read() {
 }
 
 /// The DWG record of a framed text: the frame is kept, and the columns and the object after it read as without one.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 #[test]
 fn mtext_text_frame_leaves_columns_and_the_next_object_alone_in_dwg() {
     cadcraft_io::dwg_worker::allow_in_process();

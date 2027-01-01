@@ -134,8 +134,10 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
     for p in &l.pieces {
         b.shaped(ctx, mtext_color(p.color, rgb, by_layer), lw, &p.shaped);
     }
-    // The text frame goes round the same box as the fill, in the text's own colour.
-    if t.framed() {
+    // The text frame goes round the same box as the fill, in the text's own colour. A text with
+    // nothing to show takes no room in the bounds, where a click on a frame round it would miss:
+    // none is drawn.
+    if t.framed() && !cadcraft_geom::is_blank_mtext(&t.contents) {
         let tris = mtext_background(ctx.d, t, &l);
         for &[p0, p1, p2, _, _, p3] in tris.as_chunks::<6>().0 {
             b.polyline(ctx, rgb, lw, &[p0, p1, p2, p3, p0]);
