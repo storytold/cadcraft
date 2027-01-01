@@ -80,14 +80,24 @@ pub struct MTextLayout {
     /// Geometry by colour run (strokes plus fillable glyph outlines).
     pub pieces: Vec<MTextPiece>,
     pub bounds: Bounds2,
+    /// How far the baseline of the first line is below the top: the height of the tallest text in it.
+    pub first_line_height: f64,
+    /// Length along the first baseline, excluding paragraph indents.
+    pub first_line_width: f64,
     /// The box of each column, in the order the text flows through them, measured like `bounds`
     /// but without the gutters and to each column's own height. One column: `bounds`.
     pub column_bounds: Vec<Bounds2>,
-    /// Plain text of each laid-out line.
+    /// Plain text of each laid-out line, with every space typed before its words.
     pub lines: Vec<String>,
+    /// Where each of `lines` starts, on its baseline, in world coordinates.
+    pub line_starts: Vec<Vec2>,
     /// Whether the geometry stops short: the layout reached its allowance of retained points
-    /// ([`Allowance`]) and the segments after that are not drawn.
+    /// ([`Allowance`]) and the segments after that are not drawn. Always `false` for
+    /// [`layout_mtext_rows`], which keeps no geometry.
     pub truncated: bool,
+    /// Whether the contents went past the words one layout reads ([`MAX_ATOMS`]): the text after
+    /// that is not in `lines`.
+    pub cut_off: bool,
 }
 
 /// The points all the segments of one layout may keep together, each counted for both copies the
@@ -163,7 +173,7 @@ enum Atom {
 
 /// Upper bound on parsed atoms (words, spaces and paragraph breaks) per MTEXT. Hostile contents
 /// are cut here: once more than this many atoms are parsed, `parse` stops reading and the rest
-/// of the contents is silently dropped from the layout. There is no warning to the caller.
+/// of the contents is dropped from the layout, which says so in [`MTextLayout::cut_off`].
 const MAX_ATOMS: usize = 200_000;
 /// Scale of stacked text relative to the surrounding text.
 const STACK_SCALE: f64 = 0.7;
@@ -194,7 +204,7 @@ fn num(a: &str) -> Option<f64> {
 }
 
 /// `\fArial|b1|i0|c0|p34;` → the font, trying a bold/italic face first.
-fn font_switch(a: &str) -> Option<TextFont> {
+fn font_switch(a: &str, base: &TextFont) -> Option<TextFont> {
     let mut parts = a.split('|');
     let name = parts.next().unwrap_or("").trim();
     if name.is_empty() {
@@ -221,7 +231,10 @@ fn font_switch(a: &str) -> Option<TextFont> {
             }
         }
     }
-    Some(TextFont::resolve(name))
+    // Autodesk's "About Substitute Fonts": the style's font replaces a missing one before FONTALT.
+    // `\Ftxt,hztxt;` names an SHX font and its big font.
+    let (main, big) = if crate::ttf::available(name) { (name, "") } else { name.split_once(',').unwrap_or((name, "")) };
+    Some(if crate::ttf::available(main) { TextFont::resolve_style(main, big, false) } else { base.clone() })
 }
 
 /// Parse MTEXT contents into words, spaces and paragraph breaks with their formats.
@@ -300,7 +313,7 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
                 word.push((Seg::Stack(top, bottom, sep.unwrap_or('/')), cur));
             }
             Token::Argument('f' | 'F', a) => {
-                if let Some(font) = font_switch(a) {
+                if let Some(font) = font_switch(a, &fmts[0].font) {
                     derive(&mut fmts, &mut cur, &|f| f.font = font.clone());
                 }
             }
@@ -999,8 +1012,22 @@ fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64, budget: &Allowance) -> Shap
 fn seg_plain(seg: &Seg) -> String {
     match seg {
         Seg::Text(t) => t.replace('\u{a0}', " "),
-        Seg::Stack(a, b, _) => format!("{a}/{b}"),
+        // Nothing below: the upper text alone, as in `plain_mtext`.
+        Seg::Stack(a, b, _) => format!("{a}/{b}").trim_end_matches('/').to_string(),
     }
+}
+
+/// Add a segment to a line's plain text, with a space between a whole number and its stacked
+/// fraction, as in `plain_mtext`. That space is not drawn. Returns the characters added, the
+/// space first.
+fn push_seg_plain(text: &mut String, seg: &Seg) -> (usize, usize) {
+    let plain = seg_plain(seg);
+    let mixed = matches!(seg, Seg::Stack(..)) && text.ends_with(|c: char| c.is_ascii_digit()) && plain.starts_with(|c: char| c.is_ascii_digit());
+    if mixed {
+        text.push(' ');
+    }
+    text.push_str(&plain);
+    (usize::from(mixed), plain.chars().count())
 }
 
 /// One laid-out piece of a line: a segment (`None`: the space between two words), its format,
@@ -1066,6 +1093,9 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
     let mut lines = Vec::new();
     let mut line = Line::default();
     let mut pending_space = None;
+    // The spaces typed since the last word: the line's text keeps them all, though a run is drawn
+    // as one and those that start a paragraph are not drawn.
+    let mut spaces = 0usize;
     let mut last_fmt = 0usize;
     let mut paragraph = 0usize;
     let finish = |lines: &mut Vec<Line>, line: &mut Line, format: &Fmt, paragraph: usize| {
@@ -1090,10 +1120,12 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
                 if !line.items.is_empty() || pending_space.is_some() {
                     pending_space = Some(*format);
                 }
+                spaces += 1;
                 last_fmt = *format;
             }
             Atom::Para(format) => {
                 pending_space = None;
+                spaces = 0;
                 finish(&mut lines, &mut line, fmt(*format), paragraph);
                 paragraph += 1;
                 last_fmt = *format;
@@ -1122,16 +1154,18 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
                     let cut = cuts.binary_search(&k).is_ok();
                     if width > 0.0 && !line.items.is_empty() && (cut || line.width + line.trail + space_width + word_width > width + 1e-9) {
                         finish(&mut lines, &mut line, fmt(last_fmt), paragraph);
+                        spaces = 0;
                     } else if !line.items.is_empty() || pending_space.is_some() {
                         settle(&mut line);
                         if let Some(format) = pending_space {
                             let at = line.chars;
                             line.items.push(Item { seg: None, fmt: format, x: line.width, w: space_width, at });
-                            line.text.push(' ');
-                            line.chars += 1;
                         }
                         line.width += space_width;
                     }
+                    line.text.extend(std::iter::repeat_n(' ', spaces));
+                    line.chars += spaces;
+                    spaces = 0;
                     pending_space = None;
                     for (segment, format) in segments {
                         // A segment that draws nothing leaves the tracking before it pending.
@@ -1144,10 +1178,9 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
                             line.trail = seg_trail(segment, fmt(*format));
                         }
                         line.max_h = line.max_h.max(fmt(*format).height);
-                        let at = line.chars;
-                        let plain = seg_plain(segment);
-                        line.chars += plain.chars().count();
-                        line.text.push_str(&plain);
+                        let (gap, added) = push_seg_plain(&mut line.text, segment);
+                        let at = line.chars + gap;
+                        line.chars = at + added;
                         line.items.push(Item { seg: Some(segment.clone()), fmt: *format, x: line.width, w: segment_width, at });
                         line.width += segment_width;
                         last_fmt = *format;
@@ -1163,6 +1196,18 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long:
 /// Lay out MTEXT: inline formatting runs, stacked fractions, paragraphs, word wrap to the
 /// column width and the attachment point.
 pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
+    layout_with(contents, p, true)
+}
+
+/// [`layout_mtext_with`] without the geometry: `lines`, `line_starts`, `cut_off`, `bounds` and
+/// `column_bounds` are the same, but no segment is shaped, so `pieces` and `strokes` are empty and
+/// `truncated` is `false`. For a caller that wants the rows of text and where they start.
+pub fn layout_mtext_rows(contents: &str, p: &MTextParams) -> MTextLayout {
+    layout_with(contents, p, false)
+}
+
+/// The layout of [`layout_mtext_with`], shaping the segments only when `shape` is set.
+fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
     let contents = unescape_codes(contents);
     let contents = contents.as_ref();
     let h = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
@@ -1172,7 +1217,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     let oblique = if p.oblique.is_finite() { p.oblique } else { 0.0 };
     let base = Fmt { font: p.font.clone(), height: h, color: None, under: false, over: false, wf, tracking: 1.0, oblique, valign: 1 };
     if para::needed(contents, p) {
-        return para::layout(contents, p, &base);
+        return para::layout(contents, p, &base, shape);
     }
     let (atoms, fmts) = parse(contents, base.clone());
     let fmt = |i: usize| fmts.get(i).unwrap_or(&base);
@@ -1219,7 +1264,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     };
     let insert = p.insert;
     let xf = |q: Vec2| insert + q.rotate(rotation);
-    let mut out = MTextLayout { lines: lines.iter().map(|l| l.text.clone()).collect(), ..Default::default() };
+    let mut out = MTextLayout { lines: lines.iter().map(|l| l.text.clone()).collect(), cut_off: atoms.len() > MAX_ATOMS, ..Default::default() };
     let mut allowance = Allowance::new();
     for (l, base_y) in lines.iter().zip(baselines) {
         let x0 = match col {
@@ -1227,6 +1272,11 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
             1 => -l.width / 2.0,
             _ => -l.width,
         };
+        let off = Vec2::new(x0, top + base_y);
+        out.line_starts.push(xf(off));
+        if !shape {
+            continue;
+        }
         for it in &l.items {
             let Some(sg) = &it.seg else { continue };
             let fm = fmt(it.fmt);
@@ -1239,7 +1289,6 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
                 out.truncated = true;
                 continue;
             }
-            let off = Vec2::new(x0, top + base_y);
             sh.map(|q| xf(q + off));
             match out.pieces.last_mut() {
                 Some(pc) if pc.color == fm.color => pc.shaped.extend(sh),
@@ -1259,6 +1308,8 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
         [Vec2::new(x0, top), Vec2::new(x0 + block_w, top), Vec2::new(x0 + block_w, top - block_h), Vec2::new(x0, top - block_h)].map(xf),
     );
     out.column_bounds = vec![out.bounds];
+    out.first_line_width = lines.first().map_or(0.0, |l| l.width);
+    out.first_line_height = lines.first().map_or(h, |l| if l.max_h > 0.0 { l.max_h } else { h });
     out
 }
 

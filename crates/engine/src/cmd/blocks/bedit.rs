@@ -74,7 +74,7 @@ const NOT_IN_EDITOR: &[&str] = &[
 
 /// Commands that only edit layouts or paper-space viewports: refused while editing a block
 /// definition (where BCLOSE puts the host's layouts back), allowed in `BEDIT <Current Drawing>`.
-const LAYOUT_EDIT_IN_BLOCK_DEF: &[&str] = &["layout.newarea", "layout.setarea", "vpclip", "viewport.set", "vplayer"];
+const LAYOUT_EDIT_IN_BLOCK_DEF: &[&str] = &["layout.newarea", "layout.setarea", "alignspace", "vpclip", "viewport.set", "vplayer"];
 
 fn editor_refusal(name: &str) -> String {
     format!("Not available in the Block Editor (editing \"{name}\"); close it first (BCLOSE).")
@@ -247,7 +247,7 @@ fn run_bedit(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_bsave(s: &mut Session, _p: &Value) -> Result<Value> {
-    s.state_mut()?.save_block_editor(None)?;
+    s.saving_block(|st| st.save_block_editor(None))?;
     let name = s.state()?.block_editor().unwrap_or_default().to_string();
     s.echo(format!("Block \"{name}\" saved."));
     Ok(json!({ "block": name }))
@@ -272,7 +272,7 @@ fn check_save_as(s: &Session, name: &str, replace: bool) -> Result<()> {
 fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("bsaveas", "`name` is required"))?.trim().to_string();
     check_save_as(s, &name, bool_or(p, "replace", false))?;
-    s.state_mut()?.save_block_editor(Some(&name))?;
+    s.saving_block(|st| st.save_block_editor(Some(&name)))?;
     // DIMCONTINUE and DIMBASELINE go on from the last dimension.
     let last = s.last_dim.and_then(|h| Some(s.state().ok()?.block_edit.as_ref()?.handle_now(h)));
     s.last_dim = last;
@@ -285,6 +285,9 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();
+    if saved {
+        s.saving_block(|st| st.save_block_editor(None))?;
+    }
     let st = s.state_mut()?;
     st.close_block_editor(save)?;
     // The drawing is back: its room labels take the block's new sample at once.
@@ -343,6 +346,7 @@ impl Interactive for BeditM {
             return Prompt::new(format!("Save changes to block \"{name}\"?"), KW).kw(&["Yes", "No"]).default("Y");
         }
         Prompt::new("Enter block name or select a block reference [?]", Accept { point: true, number: false, text: true, select: true, enter: true })
+            .quoted_name()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(name) = self.pending.clone() {
@@ -431,7 +435,7 @@ impl Interactive for BsaveasM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match &self.name {
             Some(n) => Prompt::new(format!("Block \"{n}\" already exists. Redefine it?"), KW).kw(&["Yes", "No"]).default("N"),
-            None => Prompt::new("Enter block name", Accept::TEXT),
+            None => Prompt::new("Enter block name", Accept::TEXT).quoted_name(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

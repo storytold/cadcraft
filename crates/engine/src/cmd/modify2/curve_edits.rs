@@ -34,8 +34,9 @@ pub(super) fn extend_spline(sp: &Spline, cut: &[Segment], pick: Vec2) -> Result<
     sp.extended(at_end, d).map(EntityKind::Spline).ok_or_else(|| other("Cannot extend that spline."))
 }
 
-/// TRIM a closed spline at the hits `ts` (sorted parameters) around the pick parameter `tp`:
-/// the piece between the two hits around the pick goes, the rest stays as one open spline.
+/// TRIM a closed spline at the hits `ts` (sorted parameters, one where the spline closes given as
+/// the start of its domain) around the pick parameter `tp`: the piece between the two hits around
+/// the pick goes, the rest stays as one open spline.
 pub(super) fn trim_closed_spline(sp: &Spline, ts: &[f64], tp: f64) -> Result<Vec<EntityKind>> {
     let (Some(&first), Some(&last)) = (ts.first(), ts.last()) else {
         return Err(other("Spline must intersect cutting edges at two or more points."));
@@ -51,11 +52,16 @@ pub(super) fn trim_closed_spline(sp: &Spline, ts: &[f64], tp: f64) -> Result<Vec
         let lo = ts.iter().copied().filter(|t| *t < tp).fold(first, f64::max);
         let hi = ts.iter().copied().filter(|t| *t > tp).fold(last, f64::min);
         let tail = sp.clamped().and_then(|c| c.sub_between(hi, hi_d)).ok_or_else(fail)?;
-        let head = sp.clamped().and_then(|c| c.sub_between(lo_d, lo)).ok_or_else(fail)?;
-        tail.joined(&head).ok_or_else(fail)?
+        if lo <= lo_d {
+            // The removed piece starts at the seam: nothing is left before it.
+            tail
+        } else {
+            let head = sp.clamped().and_then(|c| c.sub_between(lo_d, lo)).ok_or_else(fail)?;
+            tail.joined(&head).ok_or_else(fail)?
+        }
     } else {
-        // The removed piece crosses the seam.
-        sp.sub_between(first, last).ok_or_else(fail)?
+        // The removed piece crosses the seam, or ends at it.
+        sp.clamped().and_then(|c| c.sub_between(first, last)).ok_or_else(fail)?
     };
     Ok(vec![EntityKind::Spline(Spline { closed: false, ..kept })])
 }

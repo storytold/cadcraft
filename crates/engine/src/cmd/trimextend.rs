@@ -543,6 +543,13 @@ impl TrimM {
 }
 
 impl Interactive for TrimM {
+    fn holds_point(&self) -> bool {
+        match &self.stage {
+            Stage::Fence(pts) => !pts.is_empty(),
+            Stage::QuickFence(_) | Stage::Crossing(Some(_)) => true,
+            _ => false,
+        }
+    }
     fn name(&self) -> &'static str {
         if self.extend { "EXTEND" } else { "TRIM" }
     }

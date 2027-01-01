@@ -121,6 +121,9 @@ impl MlineM {
 }
 
 impl Interactive for MlineM {
+    fn holds_point(&self) -> bool {
+        !self.pts.is_empty()
+    }
     fn name(&self) -> &'static str {
         "MLINE"
     }
@@ -132,7 +135,7 @@ impl Interactive for MlineM {
         match self.asking {
             1 => return Prompt::new("Enter justification type", curves::KW).kw(&["Top", "Zero", "Bottom"]).default(self.just.name().to_lowercase()),
             2 => return Prompt::new("Enter mline scale", Accept::NUMBER).default(format!("{:.2}", self.scale)),
-            3 => return Prompt::new("Enter mline style name or [?]", Accept::TEXT).default(self.style.name.clone()),
+            3 => return Prompt::new("Enter mline style name or [?]", Accept::TEXT).quoted_name().default(self.style.name.clone()),
             _ => {}
         }
         match self.pts.len() {
@@ -328,6 +331,8 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(st) = d.mline_styles.iter_mut().find(|x| x.name.eq_ignore_ascii_case(&from)) {
             st.name = to.to_string();
         }
+        // Kept objects of other programs that link to the style find it under its new name.
+        cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["NOD/ACAD_MLINESTYLE"], &from, to);
         if d.header.str("CMLSTYLE", STANDARD_MLINE_STYLE).eq_ignore_ascii_case(&from) {
             d.header.set_str("CMLSTYLE", to);
         }
@@ -384,9 +389,11 @@ fn run_mlstyle(s: &mut Session, p: &Value) -> Result<Value> {
 // Geometry helpers
 // =====================================================================================
 
-/// The multiline `h`.
+/// The multiline `h`, for MLEDIT to change: one on a locked layer is refused, so no tool edits or
+/// erases it.
 fn mline_of(s: &Session, h: Handle) -> Result<MLine> {
     match curves::entity(s, h)?.kind {
+        EntityKind::MLine(_) if curves::on_locked_layer(s, h) => Err(other("The multiline is on a locked layer.")),
         EntityKind::MLine(m) => Ok(m),
         _ => Err(other("Select a multiline.")),
     }
@@ -774,6 +781,9 @@ struct MleditM {
 }
 
 impl Interactive for MleditM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some()
+    }
     fn name(&self) -> &'static str {
         "MLEDIT"
     }

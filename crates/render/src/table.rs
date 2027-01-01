@@ -204,6 +204,7 @@ fn part_table(t: &Table, rows: &[usize], origin: Vec2) -> Table {
         breaks: None,
         data_link: None,
         kept: None,
+        origin: None,
     }
 }
 

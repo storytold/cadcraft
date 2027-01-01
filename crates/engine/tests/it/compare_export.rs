@@ -107,6 +107,25 @@ const GREEN: Color = Color::True(Rgb(0x4c, 0xd9, 0x7b));
 const RED: Color = Color::True(Rgb(0xff, 0x5c, 0x5c));
 const GRAY: Color = Color::Index(8);
 
+/// XDATA group 1003 names a layer. A damaged drawing can name one it lacks: the export makes that
+/// layer, unless no layer can have the name.
+#[test]
+fn a_layer_is_made_for_an_xdata_reference_only_when_a_layer_can_have_the_name() {
+    let mut s = compared();
+    let line = s.doc().unwrap().model.iter().find(|e| e.kind.type_name() == "Line").unwrap().handle;
+    s.doc_mut().unwrap().ensure_layer("Étage");
+    let xdata = [(1001, "DEMOAPP"), (1003, "a/b"), (1003, "Edge "), (1003, "Missing"), (1003, "étage")];
+    let xdata: Vec<RawTag> = xdata.iter().map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect();
+    s.doc_mut().unwrap().modify_entity(line, |e| e.common.xdata = xdata).unwrap();
+    s.execute("compareexport", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.layer("Missing").is_some());
+    assert!(d.layer("a/b").is_none() && d.layer("Edge ").is_none(), "{:?}", d.layers.iter().map(|l| &l.name).collect::<Vec<_>>());
+    assert!(d.layer("Étage").is_some() && d.layer("étage").is_none(), "no second spelling of one name");
+    let named = |value: &str| d.model.iter().flat_map(|e| &e.common.xdata).filter(|t| t.code == 1003 && t.value == value).count();
+    assert!(named("Étage") > 0 && named("étage") == 0, "the copies name the layer as it is spelled");
+}
+
 #[test]
 fn exports_both_drawings_as_colored_groups_in_a_new_drawing() {
     let mut s = compared();
@@ -1386,4 +1405,143 @@ fn a_compared_layout_renamed_in_the_other_drawing_is_shown_as_it_was() {
     let r = s.execute("compareexport", &json!({})).unwrap();
     assert_eq!(r["counts"]["compared"], 1, "{r}");
     assert!(r["message"].as_str().unwrap().contains("layout"), "{r}");
+}
+
+#[test]
+fn links_into_shared_blocks_distinguish_names_that_differ_only_in_case() {
+    let mut cur = Drawing::new_metric();
+    let targets = ["DOOR", "Door"].map(|name| {
+        let mut b = Block::new(name);
+        let h = cur.new_handle();
+        b.entities.push(Entity::new(h, line(3.0)));
+        cur.blocks.insert(name.into(), Arc::new(b));
+        h
+    });
+    let mut other = cur.clone();
+    let xdata = app_xdata("APP", "doors", &targets);
+    other.add(&Space::Model, Common { xdata, ..Common::default() }, line(30.0)).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    assert_eq!(xdata_handles(&theirs[0], "APP"), targets);
+}
+
+/// A block left out at the copy limit has no copy in the snapshot, and its reference draws
+/// nothing: the spelling it had must not find another block there, with or without regard to
+/// case.
+#[test]
+fn a_reference_to_a_block_left_out_keeps_its_spelling() {
+    let mut cur = Drawing::new_metric();
+    for (name, x) in [("S", 7.0), ("s", 8.0)] {
+        let mut b = Block::new(name);
+        b.entities.push(Entity::new(cur.new_handle(), line(x)));
+        cur.blocks.insert(name.into(), Arc::new(b));
+    }
+    let mut other = Drawing::new_metric();
+    // The first two references are the ones left out, past the limit of copied blocks. `DOOR`,
+    // referred to last, is copied and could be found for `Door` without regard to case.
+    for (name, x) in [("S", 1.0), ("Door", 1.0), ("DOOR", 5.0)] {
+        let mut b = Block::new(name);
+        b.entities.push(Entity::new(other.new_handle(), line(x)));
+        other.blocks.insert(name.into(), Arc::new(b));
+    }
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("s"))).unwrap();
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("Door"))).unwrap();
+    for i in 0..9_999 {
+        let name = format!("B{i}");
+        let mut b = Block::new(&name);
+        b.entities.push(Entity::new(other.new_handle(), line(2.0)));
+        other.blocks.insert(name.clone(), Arc::new(b));
+        other.add(&Space::Model, Common::default(), EntityKind::Insert(insert(&name))).unwrap();
+    }
+    other.add(&Space::Model, Common::default(), EntityKind::Insert(insert("DOOR"))).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(other, "Other.dxf", None);
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.execute("compare", &json!({ "document": 0 })).unwrap();
+    let r = s.execute("compareexport", &json!({})).unwrap();
+    assert_eq!(r["truncated"], true, "{}", r["message"]);
+    let theirs = members(&s, r["compared"].as_str().unwrap());
+    let drawn = |e: &Entity| {
+        let EntityKind::Insert(i) = &e.kind else { panic!("expected an insert") };
+        ends(&s, &i.block)
+    };
+    assert_eq!(drawn(&theirs[0]), Vec::<f64>::new());
+    assert_eq!(drawn(&theirs[1]), Vec::<f64>::new());
+    assert_eq!(drawn(theirs.last().unwrap()), [5.0]);
+}
+
+/// Each reference links to the line it displays, whether the snapshot shares the definition
+/// with this drawing or copies it under a free name.
+#[test]
+fn links_into_inserted_blocks_follow_the_exact_definition() {
+    for shared in [true, false] {
+        let mut cur = Drawing::new_metric();
+        let mut other = Drawing::new_metric();
+        // In the other drawing "door" resolves to DOOR. Here it would find the empty block.
+        cur.blocks.insert("door".into(), Arc::new(Block::new("door")));
+        let parts = [("DOOR", "door", 3.0), ("Door", "Door", 4.0)];
+        for (name, reference, x) in parts {
+            let mut here = Block::new(name);
+            here.entities.push(Entity::new(cur.new_handle(), line(if shared { x } else { x + 1.0 })));
+            cur.blocks.insert(name.into(), Arc::new(here));
+            let mut there = Block::new(name);
+            let h = other.new_handle();
+            there.entities.push(Entity::new(h, line(x)));
+            other.blocks.insert(name.into(), Arc::new(there));
+            let xdata = app_xdata("APP", "line", &[h]);
+            other.add(&Space::Model, Common { xdata, ..Common::default() }, EntityKind::Insert(insert(reference))).unwrap();
+        }
+        let mut s = Session::empty();
+        s.open_drawing(other, "Other.dxf", None);
+        s.open_drawing(cur, "Cur.dxf", None);
+        s.execute("compare", &json!({ "document": 0 })).unwrap();
+        let r = s.execute("compareexport", &json!({})).unwrap();
+        let theirs = members(&s, r["compared"].as_str().unwrap());
+        assert_eq!(theirs.len(), parts.len());
+        for (e, (_, _, x)) in theirs.iter().zip(parts) {
+            let EntityKind::Insert(i) = &e.kind else { panic!("expected an insert") };
+            let b = s.doc().unwrap().block(&i.block).unwrap();
+            assert_eq!(ends(&s, &i.block), [x]);
+            assert_eq!(xdata_handles(e, "APP"), [b.entities.iter().next().unwrap().handle]);
+        }
+    }
+}
+
+/// A block's member can name a layer that neither drawing has: the copy of the block keeps the
+/// name, so the export makes the layer, and none beside one that spells it in other letters.
+#[test]
+fn a_layer_is_made_for_an_xdata_reference_in_a_copied_block() {
+    let mut s = Session::new();
+    let mut cur = Drawing::new_metric();
+    cur.ensure_layer("Étage");
+    let mut cb = Block::new("CB");
+    let h = cur.new_handle();
+    let xdata = [(1001, "DEMOAPP"), (1003, "Missing"), (1003, "étage"), (1003, "a/b")];
+    let xdata: Vec<RawTag> = xdata.iter().map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect();
+    cb.entities.push(Entity { handle: h, common: Common { xdata, ..Common::default() }, kind: line(3.0) });
+    cur.blocks.insert("CB".into(), Arc::new(cb));
+    cur.add(&Space::Model, Common::default(), EntityKind::Insert(insert("CB"))).unwrap();
+    s.open_drawing(cur, "Cur.dxf", None);
+    s.open_drawing(Drawing::new_metric(), "Other.dxf", None);
+    s.execute("document.switch", &json!({"index": 1})).unwrap();
+    s.execute("compare", &json!({"document": "Other.dxf"})).unwrap();
+    s.execute("compareexport", &json!({})).unwrap();
+    let d = s.doc().unwrap();
+    let names: Vec<&String> = d.layers.iter().map(|l| &l.name).collect();
+    assert!(d.layer("Missing").is_some(), "{names:?}");
+    assert!(d.layer("a/b").is_none(), "{names:?}");
+    assert!(d.layer("Étage").is_some() && d.layers.iter().filter(|l| l.name.to_lowercase() == "étage").count() == 1, "{names:?}");
+    let in_blocks: Vec<&str> = d
+        .blocks
+        .values()
+        .flat_map(|b| b.entities.iter())
+        .flat_map(|e| e.common.xdata.iter())
+        .filter(|t| t.code == 1003)
+        .map(|t| t.value.as_str())
+        .collect();
+    assert!(in_blocks.contains(&"Missing") && in_blocks.contains(&"Étage") && !in_blocks.contains(&"étage"), "{in_blocks:?}");
 }

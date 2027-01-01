@@ -16,8 +16,8 @@ use super::gripcmds::stretch_grips;
 use super::helpers::line;
 use super::machines::number;
 use super::modify::{
-    at_elevation, extents_size, mtext_span, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents,
-    transform_entities, transform_reading_forward,
+    at_elevation, extents_size, mirror_size, previewed_kind, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor,
+    selection_extents, transform_entities, transform_reading_forward,
 };
 use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, grip_actions, mode_matrix};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
@@ -564,10 +564,10 @@ impl Interactive for GripEdit {
                     .take(500)
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
-                        let mut k = e.kind.clone();
-                        // Only a reflection reads the span: MOVE, ROTATE and SCALE skip the MTEXT layout.
-                        let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
-                        transform_reading_forward(&mut k, &m, span);
+                        // Only a reflection lays text out, and previews it as it shows: MOVE, ROTATE and SCALE
+                        // skip both and transform the object as stored.
+                        let mut k = if m.is_mirroring() { previewed_kind(d, e, s.anno_view()) } else { e.kind.clone() };
+                        transform_reading_forward(&mut k, &m, mirror_size(d, e, &m).as_ref());
                         k
                     })
                     .collect(),
@@ -614,9 +614,20 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
+        let points_in = Some((st.uid, st.shown_drawing_id, st.edit_space()));
+        self.running = Some(Running {
+            id: "grip".into(),
+            machine,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing_id,
+            points_in,
+            mods_in: None,
+        });
         self.pending_window = None;
-        self.point_mods.clear();
+        self.clear_point_modifiers();
         self.echo(label);
         Ok(())
     }
