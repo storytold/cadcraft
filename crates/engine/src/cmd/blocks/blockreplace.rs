@@ -66,6 +66,7 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
         return Err(bad(cmd, why));
     }
     let blk = d.block(&new).cloned().ok_or_else(|| bad(cmd, format!("Block \"{new}\" not found.")))?;
+    let blk = super::with_drawn_heights(d, &blk);
     let defs = attdefs(&blk);
     let scale = d.current_anno_scale();
     let d = s.doc_mut()?;
