@@ -107,7 +107,8 @@ impl ChpropM {
     fn answer(&mut self, s: &mut Session, ask: Ask, t: &str) -> Result<bool> {
         let t = t.trim();
         let word = t.strip_prefix('_').unwrap_or(t);
-        // A quoted name is a name: look it up as typed first, then without the `_` keyword prefix.
+        // A quoted layer name is looked up as typed first, then without the `_` keyword prefix; a
+        // quoted linetype name is taken as typed.
         let quoted = s.quoted_name_prefix_len.is_some();
         match ask {
             Ask::Color => match color(word) {
@@ -136,6 +137,8 @@ impl ChpropM {
                 }
             }
             Ask::Linetype => {
+                // A quoted name is taken as typed: the `_` keyword prefix is not dropped.
+                let word = if quoted { t } else { word };
                 let by = ["ByLayer", "ByBlock"].into_iter().find(|b| b.eq_ignore_ascii_case(word));
                 let exact = if quoted { s.doc()?.linetype(t).map(|l| l.name.clone()) } else { None };
                 let name = match by {

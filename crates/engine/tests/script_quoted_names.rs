@@ -167,6 +167,10 @@ fn quoted_property_names_keep_their_underscore() {
     s.cmdline("").unwrap();
 
     s.cmdline("CHANGE ALL  P LT").unwrap();
+    // No linetype `_DASHED`: a quoted name is refused, not loaded as `DASHED`.
+    s.cmdline("\"_DASHED\"").unwrap();
+    assert!(s.doc().unwrap().linetype("DASHED").is_none());
+    assert_ne!(s.doc().unwrap().model.iter().next().unwrap().common.linetype, "DASHED");
     s.cmdline("\"_Dash wide\"").unwrap();
     assert_eq!(s.doc().unwrap().model.iter().next().unwrap().common.linetype, "_Dash wide");
 }
