@@ -466,21 +466,30 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
     delete(s, &name)?;
-    forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    if copies_name(s.doc()?, |l| l.eq_ignore_ascii_case(&name)) {
+        forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    }
     ok()
 }
 
 /// `layer.delete` but for [`forget_in_copies`], which a caller deleting many layers does once.
 pub(crate) fn delete(s: &mut Session, name: &str) -> Result<()> {
-    let d = s.doc_mut()?;
+    // Read only until there is something to remove: `doc_mut` alone records an undo step, which
+    // drops Redo.
+    let d = s.doc()?;
     if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(name) {
         return Err(bad("layer.delete", "cannot delete layer 0, Defpoints or the current layer"));
     }
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
         return Err(bad("layer.delete", "layer has objects on it"));
     }
+    let gone = std::collections::HashSet::from([name.to_ascii_lowercase()]);
+    if !d.layers.iter().any(|l| l.name.eq_ignore_ascii_case(name)) && !merge::in_viewports(d, &gone) {
+        return Ok(());
+    }
+    let d = s.doc_mut()?;
     d.layers.retain(|l| !l.name.eq_ignore_ascii_case(name));
-    merge::forget_in_viewports(d, &std::collections::HashSet::from([name.to_ascii_lowercase()]));
+    merge::forget_in_viewports(d, &gone);
     Ok(())
 }
 
@@ -820,6 +829,13 @@ pub(crate) fn forget_in_copies(d: &mut cadcraft_doc::Drawing, deleted: impl Fn(&
     }
 }
 
+/// Whether [`forget_in_copies`] would drop anything.
+fn copies_name(d: &cadcraft_doc::Drawing, deleted: impl Fn(&str) -> bool) -> bool {
+    [LAYERP, LAYISO]
+        .iter()
+        .any(|key| serde_json::from_str::<Vec<Layer>>(&d.header.str(key, "")).is_ok_and(|layers| layers.iter().any(|l| deleted(&l.name))))
+}
+
 /// The copy of the layers LAYERP keeps follows a renamed linetype, as the layers and the saved
 /// layer states do: put back as it was, it gave a layer a linetype the drawing no longer has
 /// (#4776). LAYUNISO's copy follows too, though LAYUNISO sets no linetype. A copy that names it
@@ -980,6 +996,47 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    /// Deleting a name the drawing no longer mentions changes nothing, so it records no undo
+    /// step and what was undone can still be redone.
+    #[test]
+    fn deleting_an_absent_layer_keeps_redo() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+        s.execute("layer.delete", &json!({ "name": "A" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+        s.execute("layer.delete", &json!({ "name": "A" })).unwrap();
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 1, "the line comes back");
+    }
+
+    /// A refused delete changes nothing either.
+    #[test]
+    fn a_refused_delete_keeps_redo() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A", "current": true })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.current", &json!({ "name": "0" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 5], [10, 5]] })).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+        for name in ["A", "0", "Defpoints"] {
+            s.execute("layer.delete", &json!({ "name": name })).unwrap_err();
+        }
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+
+    /// A name the table no longer has but LAYERP's copy still does is dropped from the copy.
+    #[test]
+    fn deleting_a_name_only_a_kept_copy_has_removes_it_there() {
+        let mut s = Session::new();
+        let copy = serde_json::to_string(&vec![cadcraft_doc::Layer { name: "Old".into(), ..Default::default() }]).unwrap();
+        s.doc_mut().unwrap().header.set_str(super::LAYERP, &copy);
+        s.execute("layer.delete", &json!({ "name": "old" })).unwrap();
+        assert_eq!(s.doc().unwrap().header.str(super::LAYERP, ""), "[]");
+    }
 
     /// Restoring many saved layers, most of them missing, takes one pass and matches without case.
     #[test]

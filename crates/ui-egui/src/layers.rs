@@ -257,6 +257,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         return;
     };
     let d = &dst.doc;
+    // A name the active drawing has no layer by (deleted, or from another drawing) is not selected.
+    if st.selected.as_deref().is_some_and(|n| d.layer(n).is_none()) {
+        st.selected = None;
+    }
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
     let vp: Option<(Handle, cadcraft_doc::Viewport)> = dst.active_viewport();
@@ -1137,5 +1141,44 @@ mod tests {
         assert!(restored.is_focused(), "toggling sort order keeps keyboard focus on the Name header");
         assert_eq!(restored.accesskit_node().toggled(), None);
         assert!(row_top(&h, "alpha-row") < row_top(&h, "zebra-row"), "activating Name header again restores ascending order");
+    }
+
+    /// The manager as the app draws it, shortcuts first, with `selected` picked in the table.
+    fn manager(app: CadApp, selected: &str) -> egui_kittest::Harness<'static, CadApp> {
+        let builder = egui_kittest::Harness::builder()
+            .with_size(vec2(1400.0, 900.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_accessibility_check(false);
+        let mut h = builder.build_ui_state(
+            |ui, app: &mut CadApp| {
+                crate::menus::shortcuts(app, ui.ctx());
+                crate::dialogs::show(app, ui.ctx());
+            },
+            app,
+        );
+        h.state_mut().ui.dialog = Some("layers".into());
+        let st = LpmState { selected: Some(selected.into()), ..LpmState::default() };
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("lpm_state"), st));
+        h.run_steps(2);
+        h
+    }
+
+    fn selected(h: &egui_kittest::Harness<'static, CadApp>) -> Option<String> {
+        h.ctx.data_mut(|d| d.get_temp::<LpmState>(egui::Id::unique("lpm_state"))).and_then(|st| st.selected)
+    }
+
+    #[test]
+    fn a_deleted_layer_is_no_longer_selected() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+        let mut h = manager(app, "Walls");
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.state().session.state().unwrap().doc.layer("Walls").is_none());
+        assert_eq!(selected(&h), None);
     }
 }

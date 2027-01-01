@@ -206,21 +206,26 @@ fn erase_attribs(d: &mut Drawing, set: &HashSet<String>, defined: &TagsByBlock, 
     n
 }
 
+/// Whether a viewport's frozen list or colour overrides name a layer in `set`.
+fn viewport_names(kind: &EntityKind, set: &HashSet<String>) -> bool {
+    match kind {
+        EntityKind::Viewport(v) => {
+            v.frozen_layers.iter().any(|l| set.contains(&l.to_ascii_lowercase()))
+                || v.layer_colors.iter().any(|(l, _)| set.contains(&l.to_ascii_lowercase()))
+        }
+        _ => false,
+    }
+}
+
+/// Whether [`forget_in_viewports`] would change anything.
+pub(super) fn in_viewports(d: &Drawing, set: &HashSet<String>) -> bool {
+    d.layouts.iter().any(|layout| layout.entities.iter().any(|e| viewport_names(&e.kind, set)))
+}
+
 /// Drop the removed layers from every layout viewport's frozen list and colour overrides.
 pub(super) fn forget_in_viewports(d: &mut Drawing, set: &HashSet<String>) {
     for layout in &mut d.layouts {
-        let hs: Vec<Handle> = layout
-            .entities
-            .iter()
-            .filter(|e| match &e.kind {
-                EntityKind::Viewport(v) => {
-                    v.frozen_layers.iter().any(|l| set.contains(&l.to_ascii_lowercase()))
-                        || v.layer_colors.iter().any(|(l, _)| set.contains(&l.to_ascii_lowercase()))
-                }
-                _ => false,
-            })
-            .map(|e| e.handle)
-            .collect();
+        let hs: Vec<Handle> = layout.entities.iter().filter(|e| viewport_names(&e.kind, set)).map(|e| e.handle).collect();
         for h in hs {
             layout.entities.modify(h, |e| {
                 if let EntityKind::Viewport(v) = &mut e.kind {
