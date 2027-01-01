@@ -70,3 +70,17 @@ fn a_dwg_2000_save_leaves_colour_book_names_out_and_says_so() {
     }
     assert_eq!(book_names(&d), 3, "the open drawing is unchanged");
 }
+
+/// An entity kept as read can have its colour book name after its own marker. The DWG writer takes
+/// it for the entity's name there too, so a DWG 2000 save leaves that one out as well and counts it.
+#[test]
+fn a_dwg_2000_save_leaves_out_a_name_after_the_entitys_own_marker() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mesh = "0\nMESH\n5\n106\n100\nAcDbEntity\n8\n0\n100\nAcDbSubDMesh\n71\n2\n72\n0\n91\n0\n92\n0\n93\n0\n94\n0\n95\n0\n62\n5\n420\n2652360\n430\nMY BOOK$Mesh blue\n";
+    let d = read(DXF.replace("0\nENDSEC\n0\nEOF\n", &format!("{mesh}0\nENDSEC\n0\nEOF\n")).as_bytes(), "a.dxf").unwrap();
+    assert_eq!(book_names(&d), 4, "the mesh keeps its name with the others");
+    let options = SaveOptions { version: Some(Version::R2000), binary: false };
+    write_with(&d, "a.dwg", &options).expect("the save is not refused");
+    let notes = dwg_notes(&d, Version::R2000);
+    assert!(notes.iter().any(|n| n.contains("colour book") && n.contains("3 objects") && n.contains("1 layer")), "{notes:?}");
+}

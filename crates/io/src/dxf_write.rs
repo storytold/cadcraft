@@ -446,33 +446,31 @@ fn colour_book_note(d: &Drawing, version: Version) -> Option<String> {
 }
 
 /// Take the colour book names (group 430) of entities and layers out of `tags`, for a DWG before
-/// 2004, which has no place for one: the writer refuses an entity that has one. An entity's is
-/// among its common properties (the `AcDbEntity` groups); a 430 further on is the entity's own
-/// data and stays. How many entities and how many layers had one.
+/// 2004, which has no place for one: the writer refuses an entity that has one. The writer takes a
+/// 430 anywhere in an entity's record for its colour book name, after the entity's own marker too,
+/// where an entity kept as read can have it: each one goes. How many entities and how many layers
+/// had one.
 fn drop_colour_book_names(tags: &mut Vec<Tag>) -> (usize, usize) {
     let (mut objects, mut layers) = (0, 0);
     let (mut entities, mut section_next) = (false, false);
-    // In the common properties of an entity; in a layer record.
-    let (mut common, mut layer) = (false, false);
+    // In a layer record; whether this record is counted.
+    let (mut layer, mut counted) = (false, false);
     tags.retain(|tag| {
         match tag.code {
             0 => {
                 let kind = tag.str();
                 section_next = kind.trim() == "SECTION";
                 layer = kind.trim() == "LAYER";
-                common = false;
+                counted = false;
             }
             2 if section_next => {
                 entities = matches!(tag.str().trim(), "ENTITIES" | "BLOCKS");
                 section_next = false;
             }
-            100 => common = entities && tag.str().trim() == "AcDbEntity",
-            430 if common => {
-                objects += 1;
-                return false;
-            }
-            430 if layer => {
-                layers += 1;
+            430 if entities || layer => {
+                let count = if layer { &mut layers } else { &mut objects };
+                *count += usize::from(!counted);
+                counted = true;
                 return false;
             }
             _ => {}
