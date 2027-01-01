@@ -13,6 +13,7 @@ mod assoc_param_marker;
 mod attdef_insert_dwg;
 mod attrib_modes;
 mod attrib_props;
+mod attribute_lines;
 mod block_expansion;
 mod block_units;
 mod closed_spline;
