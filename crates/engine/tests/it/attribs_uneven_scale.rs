@@ -241,6 +241,26 @@ fn scale_in_properties_evens_out_the_attributes() {
     }
 }
 
+/// A negative scale turns the reference half way, and its attributes with it, as inserting at that
+/// scale does.
+#[test]
+fn scale_in_properties_takes_a_negative_scale_like_a_new_reference() {
+    for scale in [[-4, -1], [-1, -1], [-3, 1], [3, -1], [3, 1], [2, 2]] {
+        for rotation in [0.0, 30.0] {
+            for (to, multiline) in [(-2, false), (-2, true)] {
+                let mut s = tagged_reference(&json!(scale), rotation, multiline);
+                let h = last(&s);
+                s.execute("properties.set", &json!({"handles": [h], "scale": to})).unwrap();
+                let EntityKind::Insert(i) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("insert") };
+                assert_eq!(i.scale.xy(), Vec2::new(f64::from(to), f64::from(to)));
+                if !multiline {
+                    assert_like_a_new_reference(&s, &json!(to), rotation, &format!("scale {scale:?} at {rotation} to {to}"));
+                }
+            }
+        }
+    }
+}
+
 /// A reference has one angle, whether it was inserted at it or turned later, but the text of a
 /// mirrored one is turned only by the second.
 #[test]
@@ -420,5 +440,54 @@ fn scale_from_a_negative_x_restores_the_multiline_direction_and_attachment() {
         assert!(got.insert.xy().near(want.insert.xy(), 1e-7));
         assert_eq!(got.attach, want.attach);
         assert!(Vec2::from_angle(got.rotation).near(Vec2::from_angle(want.rotation), 1e-7));
+    }
+}
+
+/// MIRROR can leave both scales positive on an uneven reference, with the attribute reversed: Scale
+/// keeps it on its side at its width factor, and doesn't stretch it across the wrong axis.
+#[test]
+fn scale_after_a_mirror_leaves_both_scales_positive_keeps_the_reversed_attribute() {
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "T", "default": "HELP", "at": [0, 0], "height": 2})).unwrap();
+    s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": [last(&s)], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "B", "at": [5, 5], "scale": [-3, 1], "rotation": 90})).unwrap();
+    s.execute("mirror", &json!({"handles": [last(&s)], "p1": [5, 5], "p2": [5, 6], "erase": true})).unwrap();
+    let attribute = |s: &Session| {
+        let EntityKind::Insert(i) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("insert") };
+        i.attribs[0].text.clone()
+    };
+    let EntityKind::Insert(i) = &s.doc().unwrap().model.last().unwrap().kind else { panic!("insert") };
+    assert!(i.scale.x > 0.0 && i.scale.y > 0.0 && i.scale.x != i.scale.y, "{:?}", i.scale);
+    let (was, before) = (attribute(&s), cadcraft_geom::Bounds2::from_points(drawn(&s)));
+    s.execute("properties.set", &json!({"handles": [last(&s)], "scale": 2})).unwrap();
+    let (now, after) = (attribute(&s), cadcraft_geom::Bounds2::from_points(drawn(&s)));
+    assert!(now.width_factor <= was.width_factor + 1e-9, "{} is wider than {}", now.width_factor, was.width_factor);
+    // It takes the X ratio, 2 over 3, about the insertion point.
+    let (at, ratio) = (Vec2::new(5.0, 5.0), 2.0 / 3.0);
+    assert!(after.min.near(at + (before.min - at) * ratio, 1e-6) && after.max.near(at + (before.max - at) * ratio, 1e-6), "{before:?} to {after:?}");
+}
+
+/// A uniformly mirrored array, its source opened and saved without an edit, keeps it as it was after
+/// each save.
+#[test]
+fn saving_a_diagonally_mirrored_arrays_source_once_changes_nothing() {
+    for angle in [45.0, 30.0] {
+        let mut s = Session::new();
+        tagged(&mut s);
+        let array = json!({"handles": [last(&s)], "rows": 1, "cols": 2, "colSpacing": 30, "rowSpacing": 30, "base": [0, 0], "associative": true});
+        s.execute("arrayrect", &array).unwrap();
+        let (h, to) = (last(&s), Vec2::from_angle(f64::to_radians(angle)));
+        s.execute("mirror", &json!({"handles": [h], "p1": [0, 0], "p2": [to.x, to.y], "erase": true})).unwrap();
+        let h = last(&s);
+        let before = drawn(&s);
+        for save in 1..=2 {
+            s.execute("arrayedit", &json!({"handle": h, "source": {}})).unwrap();
+            s.execute("arrayclose", &json!({"save": true})).unwrap();
+            let after = drawn(&s);
+            assert_eq!(after.len(), before.len());
+            for (a, b) in after.iter().zip(&before) {
+                assert!(a.near(*b, 1e-6), "mirrored about {angle}, save {save}: {a:?} is not {b:?}");
+            }
+        }
     }
 }

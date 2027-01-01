@@ -130,8 +130,9 @@ struct Prepared {
     /// Multileaders with block content: the block's attachment anchor X (its extents centre or
     /// its insertion point, whichever is nearer a landing end), used to pick the dogleg side.
     mleader_block_x: HashMap<Handle, f64>,
-    /// Mirrored references: how each matching definition places readable text.
-    attdef_poses: HashMap<Handle, Vec<Option<AttributePose>>>,
+    /// References with a negative scale or different X and Y scales: how each attribute stands to
+    /// its definition.
+    attdef_poses: HashMap<Handle, Vec<Definition>>,
 }
 
 impl Prepared {
@@ -178,7 +179,7 @@ impl Prepared {
                         out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
                     }
                 }
-                EntityKind::Insert(i) if scales && (i.scale.y < 0.0 || i.scale.x < 0.0) && !i.attribs.is_empty() => {
+                EntityKind::Insert(i) if scales && (i.scale.y < 0.0 || i.scale.x < 0.0 || i.scale.x != i.scale.y) && !i.attribs.is_empty() => {
                     out.attdef_poses.insert(*h, attdef_poses(d, i));
                 }
                 _ => {}
@@ -197,10 +198,21 @@ struct AttributePose {
     multiline: Option<(f64, u8)>,
 }
 
-/// The rotation of the definition of each of `i`'s attributes: of attributes with one tag, the
-/// first is of the block's first definition with it, and so on. MIRROR can swap left and
-/// right or shift the baseline across the letters. Keep that placement in either case.
-fn attdef_poses(d: &Drawing, i: &Insert) -> Vec<Option<AttributePose>> {
+/// How an attribute stands to its definition.
+#[derive(Clone, Copy)]
+enum Definition {
+    /// The block has no definition for it.
+    Missing,
+    /// MIRROR swapped its left and right or shifted its baseline across the letters: it no longer
+    /// is where the definition puts it, and keeps that placement.
+    Moved,
+    /// It is placed as the definition places it.
+    Placed(AttributePose),
+}
+
+/// How each of `i`'s attributes stands to its definition: of attributes with one tag, the first
+/// is of the block's first definition with it, and so on.
+fn attdef_poses(d: &Drawing, i: &Insert) -> Vec<Definition> {
     let mut defs: HashMap<String, std::collections::VecDeque<&Attrib>> = HashMap::new();
     let Some(block) = d.block(&i.block) else { return Vec::new() };
     let placement = i.transform(block.base.xy());
@@ -214,12 +226,15 @@ fn attdef_poses(d: &Drawing, i: &Insert) -> Vec<Option<AttributePose>> {
     i.attribs
         .iter()
         .map(|a| {
-            let def = defs.get_mut(&a.tag.to_ascii_uppercase())?.pop_front()?;
+            let Some(def) = defs.get_mut(&a.tag.to_ascii_uppercase()).and_then(|q| q.pop_front()) else { return Definition::Missing };
             let placed = placement.apply(def.text.justify_point());
             if def.text.halign != a.text.halign || crate::cmd::modify::has_mirror_shift(d, a, placed) {
-                return None;
+                return Definition::Moved;
             }
-            Some(AttributePose { rotation: def.text.rotation, multiline: def.multiline.as_ref().map(|ml| (ml.mtext.rotation, ml.mtext.attach)) })
+            Definition::Placed(AttributePose {
+                rotation: def.text.rotation,
+                multiline: def.multiline.as_ref().map(|ml| (ml.mtext.rotation, ml.mtext.attach)),
+            })
         })
         .collect()
 }
@@ -1143,21 +1158,30 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
         used.insert("rotation");
     }
     if let Some(x) = c.num("scale").filter(|x| *x != 0.0) {
-        // A new positive scale carries the attached attribute text with it, each axis by its own change.
-        if x > 0.0 && i.scale.x != 0.0 && i.scale.y != 0.0 {
+        // A new scale carries the attached attribute text with it, each axis by its own change. A
+        // negative one turns the reference half way, as two negative axes do.
+        if i.scale.x != 0.0 && i.scale.y != 0.0 {
             use cadcraft_geom::Mat3;
             let (at, even) = (i.insert.xy(), i.scale.x == i.scale.y && i.scale.x > 0.0);
             let placed = |sx, sy| Mat3::translate(at).then_before(Mat3::rotate(i.rotation)).then_before(Mat3::scale(sx, sy));
             let (old, new) = (placed(i.scale.x, i.scale.y), placed(x, x));
-            let by_x = Mat3::scale_about(at, x / i.scale.x.abs());
+            // Where an attribute keeps its side of the insertion point: the X ratio, turning it by nothing.
+            let by_x = Mat3::scale_about(at, x.abs() / i.scale.x.abs());
             let m = match old.inverse() {
                 Some(back) if !even => new.then_before(back),
-                _ => by_x,
+                // An even positive scale: the ratio, a half turn when the new one is negative.
+                _ => Mat3::scale_about(at, x / i.scale.x),
             };
+            let negative = i.scale.x < 0.0 || i.scale.y < 0.0;
             let defined = c.prep.attdef_poses.get(&h);
             for (n, a) in i.attribs.iter_mut().enumerate() {
                 let mut k = EntityKind::Text(a.text.clone());
-                let pose = defined.and_then(|r| r.get(n).copied().flatten());
+                let definition = defined.and_then(|r| r.get(n).copied()).unwrap_or(Definition::Missing);
+                // Only a negative scale leaves an attribute turned as its definition is.
+                let pose = match definition {
+                    Definition::Placed(pose) if negative => Some(pose),
+                    _ => None,
+                };
                 if let (EntityKind::Text(t), Some(pose)) = (&mut k, pose) {
                     // INSERT leaves the text of a mirrored reference facing as its definition does,
                     // and turning the reference later turns it. The reference has one angle for both,
@@ -1170,7 +1194,13 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
                 }
                 // Out of the old scales and into the new ones: the text of a mirrored reference
                 // keeps reading forward, so its stretch isn't undone by one matrix for both.
-                let keep_side = (i.scale.x < 0.0 || i.scale.y < 0.0) && pose.is_none();
+                // Without the definition's say, or when MIRROR moved the attribute off it, the text
+                // stays on its side of the point (with two positive scales, only then).
+                let keep_side = match definition {
+                    Definition::Moved => true,
+                    Definition::Missing => negative,
+                    Definition::Placed(_) => false,
+                };
                 let change = if keep_side { &by_x } else { &m };
                 if !even && !keep_side && k.transform_back(&old) {
                     k.transform(&new);
@@ -1186,7 +1216,7 @@ fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
                 a.transform_multiline(change);
                 if let (Some(ml), Some(rotation)) = (&mut a.multiline, turned) {
                     if let Some((angle, attach)) = pose.and_then(|p| p.multiline) {
-                        ml.mtext.rotation = cadcraft_geom::norm_angle(angle + i.rotation);
+                        ml.mtext.rotation = cadcraft_geom::norm_angle(angle + new.rotation());
                         ml.mtext.attach = attach;
                     } else {
                         ml.mtext.rotation = rotation;

@@ -517,11 +517,14 @@ impl EntityKind {
 
     /// Undo [`EntityKind::transform`] by `m`; false, with nothing changed, when `m` has no inverse.
     ///
-    /// The transform by the inverse does, except for text under a mirroring `m` that scales unevenly:
-    /// text keeps reading forward, so it takes only the stretch of `m`, and the stretch of the
-    /// inverse is along other axes than the inverse of that stretch.
+    /// The transform by the inverse does, except for text under a mirroring `m`. Where `m` scales
+    /// unevenly, text keeps reading forward, so it takes only the stretch of `m`, and the stretch of
+    /// the inverse is along other axes than the inverse of that stretch. Where it scales evenly, the
+    /// text of a block reference turns by the angle of `m` and again by the angle of the inverse,
+    /// and a reflection's two angles don't cancel, so that turn is taken back.
     pub fn transform_back(&mut self, m: &Mat3) -> bool {
         let Some(inv) = m.inverse() else { return false };
+        let reflects_evenly = m.is_mirroring() && m.similarity_scale().is_some();
         let shapes: Vec<Option<Text>> = if m.is_mirroring() && m.similarity_scale().is_none() {
             let back = |t: &Text, mirror| {
                 let mut t = t.clone();
@@ -548,6 +551,17 @@ impl EntityKind {
         for (t, shape) in texts.into_iter().zip(shapes) {
             if let Some(shape) = shape {
                 (t.height, t.width_factor, t.oblique, t.rotation) = (shape.height, shape.width_factor, shape.oblique, shape.rotation);
+            }
+        }
+        if reflects_evenly {
+            let turn = -(m.rotation() + inv.rotation());
+            let attribs: Vec<&mut Attrib> = match self {
+                EntityKind::Insert(i) => i.attribs.iter_mut().collect(),
+                EntityKind::MLeader(ml) => ml.block.iter_mut().flat_map(|b| &mut b.attribs).collect(),
+                _ => Vec::new(),
+            };
+            for a in attribs {
+                a.text.rotation = cadcraft_geom::norm_angle(a.text.rotation + turn);
             }
         }
         true
