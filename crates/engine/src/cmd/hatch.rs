@@ -680,7 +680,7 @@ fn poly_approximates_spline(poly: &[PolyVertex], sp: &cadcraft_geom::Spline, ver
 
 fn same_island(a: &IslandCandidate, b: &IslandCandidate, tol: f64, ftol: f64) -> bool {
     let (ja, jb) = (&a.joined, &b.joined);
-    if same_vertices_within(ja, jb, tol) {
+    if same_vertices_within(ja, jb, tol, usize::MAX) {
         return true;
     }
     let vertex_eps = tol * 4.0;
@@ -1224,11 +1224,12 @@ fn joined_vertices(l: &HatchLoop) -> Vec<PolyVertex> {
 /// True when two loops joined by [`joined_vertices`] have the same vertex sequence (ignoring
 /// cyclic shift and winding order). Loops with different vertex counts differ at once.
 fn same_joined(a: &[PolyVertex], b: &[PolyVertex]) -> bool {
-    same_vertices_within(a, b, LOOP_EPS)
+    same_vertices_within(a, b, LOOP_EPS, usize::MAX)
 }
 
-/// True when two vertex loops match within `eps` (ignoring cyclic shift and winding order).
-fn same_vertices_within(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
+/// True when two vertex loops match within `eps` (ignoring cyclic shift and winding order). Gives up
+/// after comparing `work` pairs of vertices: repeated vertices make each shift take long to refuse.
+fn same_vertices_within(a: &[PolyVertex], b: &[PolyVertex], eps: f64, mut work: usize) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -1236,13 +1237,18 @@ fn same_vertices_within(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
     if n == 0 {
         return true;
     }
-    let near = |v1: &PolyVertex, v2: &PolyVertex| v1.p.near(v2.p, eps) && (v1.bulge - v2.bulge).abs() < 1e-6;
-    (0..n).any(|k| (0..n).all(|i| near(&a[i], &b[(i + k) % n])))
+    let mut near = |p: Vec2, q: Vec2| {
+        let go_on = work > 0;
+        work = work.saturating_sub(1);
+        go_on && p.near(q, eps)
+    };
+    let same_bulge = |x: f64, y: f64| (x - y).abs() < 1e-6;
+    (0..n).any(|k| (0..n).all(|i| near(a[i].p, b[(i + k) % n].p) && same_bulge(a[i].bulge, b[(i + k) % n].bulge)))
         || (0..n).any(|k| {
             (0..n).all(|i| {
                 let j = (k + n - (i % n)) % n;
                 let prev_j = (j + n - 1) % n;
-                a[i].p.near(b[j].p, eps) && (a[i].bulge + b[prev_j].bulge).abs() < 1e-6
+                near(a[i].p, b[j].p) && same_bulge(a[i].bulge, -b[prev_j].bulge)
             })
         })
 }
@@ -2441,6 +2447,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// #5667: a loop that stays on one point for long makes each shift take long to refuse.
+    #[test]
+    fn matching_loops_by_vertices_stops_at_its_work_limit() {
+        let at = |x: f64, y: f64| PolyVertex { p: Vec2::new(x, y), ..Default::default() };
+        let mut a = vec![at(0.0, 0.0); 400];
+        a.extend([at(10.0, 0.0), at(10.0, 10.0), at(0.0, 10.0)]);
+        let mut b = a.clone();
+        b.rotate_left(200);
+        assert!(same_vertices_within(&a, &b, LOOP_EPS, usize::MAX));
+        assert!(!same_vertices_within(&a, &b, LOOP_EPS, 10 * a.len()));
+    }
 
     /// The drawing's only hatch and its handle (hatches go behind other objects in the draw order, so not the last entity).
     fn only_hatch(s: &Session) -> (String, Hatch) {

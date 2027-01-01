@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::assoc::detach;
 use super::{
-    GRADIENT_NAMES, ORIGIN_KW, OriginMode, boundary_loops, boundary_object, boundary_objects_kept, closed_loop, counts_as_open, dedup_loops,
-    gradient_name, island_style, joined_vertices, loops_at, same_joined,
+    GRADIENT_NAMES, LOOP_EPS, ORIGIN_KW, OriginMode, boundary_loops, boundary_object, boundary_objects_kept, closed_loop, counts_as_open,
+    dedup_loops, gradient_name, island_style, joined_vertices, loops_at, same_joined, same_vertices_within,
 };
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
@@ -166,7 +166,7 @@ fn same_measure(a: &[Vec2], b: &[Vec2], eps: f64) -> bool {
 /// Whether two closed loops follow the same outline once within `eps`, wherever each one starts,
 /// whichever way it runs and however its edges are split.
 fn same_outline(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
-    if same_joined(a, b) {
+    if same_vertices_within(a, b, LOOP_EPS, MAX_OUTLINE_WORK) {
         return true;
     }
     let flat = |vs: &[PolyVertex]| Polyline { vertices: vs.to_vec(), closed: true }.tessellate(eps * 0.1);
