@@ -22,16 +22,19 @@ pub enum ReadStage {
     ReadingRecords,
     /// The records are being put together into the drawing; no fraction.
     Finishing,
+    /// The drawings it refers to (its xrefs) are being read; no fraction.
+    LoadingXrefs,
 }
 
 impl ReadStage {
-    const ALL: [ReadStage; 6] = [
+    const ALL: [ReadStage; 7] = [
         ReadStage::Starting,
         ReadStage::ReadingFile,
         ReadStage::ConvertingDwg,
         ReadStage::ParsingDxf,
         ReadStage::ReadingRecords,
         ReadStage::Finishing,
+        ReadStage::LoadingXrefs,
     ];
 
     /// Whether this stage reports a fraction.
@@ -138,8 +141,9 @@ mod tests {
             ReadStage::ParsingDxf => 3,
             ReadStage::ReadingRecords => 4,
             ReadStage::Finishing => 5,
+            ReadStage::LoadingXrefs => 6,
         };
-        assert_eq!(ReadStage::ALL.len(), 6, "one entry per stage");
+        assert_eq!(ReadStage::ALL.len(), 7, "one entry per stage");
         for (i, stage) in ReadStage::ALL.into_iter().enumerate() {
             assert_eq!(place(stage), i, "{stage:?} sits at its place in ALL");
             let c = ReadControl::new();

@@ -146,7 +146,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     // the XREF loader normally marks the opened drawing as saved.
     let repaired_baseline = (!report.issues.is_empty()).then(|| st.saved.clone());
     let mark = s.log_mark();
-    file::load_referenced(s, i);
+    file::load_referenced(s, i, None);
     let st = s.state_mut()?;
     if let Some(saved) = repaired_baseline {
         st.saved = saved;

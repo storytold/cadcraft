@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_doc::foreign::Foreign;
+use cadcraft_doc::read_control::ReadControl;
 use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, XrefStatus};
 
 use crate::cmd::blocks::purge::{is_linetype_override, override_name};
@@ -165,6 +166,8 @@ struct Ctx {
     bytes: u64,
     /// Messages about nested xrefs.
     notes: Vec<String>,
+    /// What stops the load, when it runs beside the window (a drawing opening in the background).
+    control: Option<ReadControl>,
     /// The image files the referenced drawings name.
     images: crate::cmd::image::XrefImages,
 }
@@ -398,11 +401,11 @@ fn read(file: &Path, source: Option<(&Path, usize)>, cx: &mut Ctx) -> Result<(Dr
     let hooks = super::super::super::file::io().ok_or("file formats are not available in this build")?;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use std::io::Read;
+        use crate::capped_read::{read_in_chunks, unless_cancelled};
         crate::file_access::check_read(file)?;
         let left = MAX_XREF_TOTAL_BYTES.saturating_sub(cx.bytes);
         let limit = MAX_XREF_BYTES.min(left);
-        let mut f = std::fs::File::open(file).map_err(|e| e.to_string())?;
+        let f = std::fs::File::open(file).map_err(|e| e.to_string())?;
         let meta = f.metadata().map_err(|e| e.to_string())?;
         let len = meta.len();
         let before = stamp_of(&meta);
@@ -416,8 +419,9 @@ fn read(file: &Path, source: Option<(&Path, usize)>, cx: &mut Ctx) -> Result<(Dr
         if len > limit {
             return Err(too_big());
         }
-        let mut bytes = Vec::new();
-        f.by_ref().take(limit.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        let control = cx.control.clone();
+        let bytes =
+            read_in_chunks(&f, limit.saturating_add(1), len, |_| control.as_ref().map_or(Ok(()), unless_cancelled)).map_err(|e| e.to_string())?;
         let n = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         if n > limit {
             return Err(too_big());
@@ -426,7 +430,10 @@ fn read(file: &Path, source: Option<(&Path, usize)>, cx: &mut Ctx) -> Result<(Dr
         let after = f.metadata().ok().as_ref().and_then(stamp_of);
         let read_as = before.filter(|b| Some(*b) == after);
         let head = bytes.get(..HEAD_BYTES).unwrap_or(&bytes).to_vec();
-        let decode = |input: &[u8]| (hooks.read)(input, &file.to_string_lossy());
+        let decode = |input: &[u8]| match control.as_ref().zip(crate::cmd::file::controlled_read()) {
+            Some((control, read)) => read(input, &file.to_string_lossy(), control),
+            None => (hooks.read)(input, &file.to_string_lossy()),
+        };
         // The reader selects the format by extension for some inputs. A link with another
         // extension must still go through that selection.
         let drawing = match source.filter(|(p, _)| p.extension() == file.extension()) {
@@ -470,8 +477,8 @@ pub(crate) fn read_file(file: &Path) -> Result<(Drawing, Option<Stamp>, Vec<u8>)
 }
 
 /// Load every xref of `d` that isn't unloaded from the paths saved in it; `host` is the drawing's
-/// own path.
-pub(crate) fn load_all(d: &mut Drawing, host: Option<&str>) -> Vec<Outcome> {
+/// own path. Once `control` is cancelled the rest are left unread.
+pub(crate) fn load_all(d: &mut Drawing, host: Option<&str>, control: Option<&ReadControl>) -> Vec<Outcome> {
     let names: Vec<String> = d
         .blocks
         .values()
@@ -479,7 +486,7 @@ pub(crate) fn load_all(d: &mut Drawing, host: Option<&str>) -> Vec<Outcome> {
         .map(|b| b.name.clone())
         .collect();
     // Opening goes on to load the images of the whole drawing.
-    import_each(d, &names, host, false, &mut Ctx::new(host))
+    import_each(d, &names, host, false, &mut Ctx { control: control.cloned(), ..Ctx::new(host) })
 }
 
 /// Load (or reload) xref `name` of `d` from its file; `host` is the drawing's own path, and
@@ -510,8 +517,10 @@ fn import_each(d: &mut Drawing, names: &[String], host: Option<&str>, chosen: bo
     // Names are case-insensitive, so a name that differs only by case from an earlier one is the same xref.
     let mut seen = std::collections::HashMap::new();
     let pictures = crate::cmd::image::loaded_in(d, names);
+    let control = cx.control.clone();
     let out = names
         .iter()
+        .take_while(|_| !control.as_ref().is_some_and(ReadControl::cancelled))
         .flat_map(|n| {
             let earlier = seen.get(&n.to_ascii_lowercase()).cloned().or_else(|| shown_alike(d, n));
             if let Some(o) = earlier {
@@ -582,6 +591,10 @@ fn fetch(
     if depth >= MAX_BLOCK_DEPTH {
         return Err(unresolved("xrefs are nested too deeply"));
     }
+    let cancelled = |cx: &Ctx| cx.control.as_ref().is_some_and(ReadControl::cancelled);
+    if cancelled(cx) {
+        return Err(unresolved(crate::cmd::file::OPEN_CANCELLED));
+    }
     let file = find(path, host, chosen).map_err(|m| m.outcome(path))?;
     let canon = canonical(&file);
     if cx.chain.contains(&canon) {
@@ -605,6 +618,9 @@ fn fetch(
     // As in the host ([`import_each`]): the second of two such names would clear what the first brought.
     let mut seen = std::collections::HashMap::new();
     for n in nested {
+        if cancelled(cx) {
+            break;
+        }
         if let Some(first) = seen.get(&n.to_ascii_lowercase()) {
             cx.notes.push(format!("nested xref \"{n}\" not loaded: it differs only by case from \"{first}\""));
             set_status(&mut x, &n, XrefStatus::Unresolved);
@@ -621,6 +637,10 @@ fn fetch(
         }
     }
     cx.chain.pop();
+    // What was read before the cancel isn't copied into the host.
+    if cancelled(cx) {
+        return Err(unresolved(crate::cmd::file::OPEN_CANCELLED));
+    }
     Ok((x, file, read_as))
 }
 

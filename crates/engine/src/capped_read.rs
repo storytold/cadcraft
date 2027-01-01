@@ -22,8 +22,33 @@ pub fn read_capped(path: &Path, max: usize) -> io::Result<Vec<u8>> {
     read_capped_with(path, max, &ReadControl::default())
 }
 
-/// How much [`read_capped_with`] reads between two looks at its [`ReadControl`].
+/// How much [`read_in_chunks`] reads between two calls of its `next`.
 const CHUNK: usize = 8 << 20;
+
+/// At most `cap` bytes of `reader`, read in chunks: before each, `next` is told how many bytes are
+/// in, and its error stops the read. `length` is the length expected, only for the room reserved.
+pub(crate) fn read_in_chunks(reader: impl Read, cap: u64, length: u64, mut next: impl FnMut(u64) -> io::Result<()>) -> io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    // Room for the file as its metadata gives it (up to the limit), so reading it doesn't grow the
+    // buffer by doubling to as much as twice the file (a 164 MB drawing took a 256 MB buffer);
+    // a wrong length only costs the growth it saves.
+    let _ = buf.try_reserve_exact(usize::try_from(length.min(cap)).unwrap_or(0));
+    let mut reader = reader.take(cap);
+    let mut read = 0u64;
+    loop {
+        next(read)?;
+        let n = (&mut reader).take(CHUNK as u64).read_to_end(&mut buf)? as u64;
+        if n == 0 {
+            return Ok(buf);
+        }
+        read += n;
+    }
+}
+
+/// An error once `control` is cancelled, to stop a [`read_in_chunks`].
+pub(crate) fn unless_cancelled(control: &ReadControl) -> io::Result<()> {
+    if control.cancelled() { Err(io::Error::new(io::ErrorKind::Interrupted, "the read was cancelled")) } else { Ok(()) }
+}
 
 /// [`read_capped`] in chunks, reporting the bytes read of the file's length to `control` and
 /// stopping with [`io::ErrorKind::Interrupted`] once it is cancelled.
@@ -42,29 +67,16 @@ pub fn read_capped_with(path: &Path, max: usize, control: &ReadControl) -> io::R
     }
     // Read one byte past the limit so we can tell "exactly max" from "too big" without trusting
     // the metadata length (which a device may misreport).
-    let mut buf = Vec::new();
     let cap = (max as u64).saturating_add(1);
     // The length is only for the progress shown and the room reserved; the limit is checked on
     // the bytes read.
     let length = meta.len();
-    // Room for the file as its metadata gives it (up to the limit), so reading it doesn't grow the
-    // buffer by doubling to as much as twice the file (a 164 MB drawing took a 256 MB buffer);
-    // a wrong length only costs the growth it saves.
-    let _ = buf.try_reserve_exact(usize::try_from(length.min(cap)).unwrap_or(0));
-    let mut reader = file.take(cap);
-    let mut read = 0u64;
-    loop {
-        if control.cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "the read was cancelled"));
-        }
+    let buf = read_in_chunks(file, cap, length, |read| {
+        unless_cancelled(control)?;
         control.report(ReadStage::ReadingFile, read, length);
-        let n = (&mut reader).take(CHUNK as u64).read_to_end(&mut buf)? as u64;
-        if n == 0 {
-            break;
-        }
-        read += n;
-    }
-    if read > max as u64 {
+        Ok(())
+    })?;
+    if buf.len() > max {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
     }
     Ok(buf)
