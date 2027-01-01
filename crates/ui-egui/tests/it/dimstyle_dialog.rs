@@ -37,7 +37,7 @@ fn harness(setup: impl FnOnce(&mut CadApp), render: bool) -> Harness<'static, Ca
     let mut app = CadApp::new(Session::new(), Services::default());
     setup(&mut app);
     app.ui.dialog = Some("dimstyle".into());
-    let builder = Harness::builder().with_size(vec2(1000.0, 640.0));
+    let builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1000.0, 640.0));
     let builder = if render { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         move |ui, app: &mut CadApp| {
@@ -55,12 +55,17 @@ fn harness(setup: impl FnOnce(&mut CadApp), render: bool) -> Harness<'static, Ca
 
 /// Clicks the button (or list entry or tab) `label`.
 fn click(h: &mut Harness<'static, CadApp>, label: &str) {
-    h.get(by().label(label).role(egui::accesskit::Role::Button)).click();
+    let role = match label {
+        "Lines" | "Symbols and Arrows" | "Text" | "Fit" | "Primary Units" | "Alternate Units" | "Tolerances" => egui::accesskit::Role::Tab,
+        "Architectural" | "0'-0 1/8\"" | "Radians" | "0.00r" | "Fractional" => egui::accesskit::Role::ListBoxOption,
+        _ => egui::accesskit::Role::Button,
+    };
+    h.get(by().label(label).role(role)).click();
     h.run_steps(3);
 }
 
 fn field<'h>(h: &'h Harness<'static, CadApp>, shown: &'h str) -> egui_kittest::Node<'h> {
-    h.get(by().role(egui::accesskit::Role::TextInput).value(shown))
+    h.get(by().role(egui::accesskit::Role::TextInput).value(shown).predicate(|n| !n.is_hidden()))
 }
 
 fn type_into(h: &mut Harness<'static, CadApp>, shown: &str, text: &str) {
@@ -80,6 +85,36 @@ fn enabled(h: &Harness<'static, CadApp>, label: &str) -> bool {
 
 fn text_height(h: &Harness<'static, CadApp>, style: &str) -> f64 {
     h.state().session.doc().unwrap().dim_style(style).unwrap().text_height
+}
+
+#[test]
+fn keyboard_navigation_switches_dimension_style_pages_without_editing_the_style() {
+    use egui::accesskit::Role;
+    let mut h = manager(|_| {});
+    let old_height = text_height(&h, "Standard");
+    click(&mut h, "Modify...");
+    let lines = h.get_by_role_and_label(Role::Tab, "Lines");
+    assert_eq!(lines.accesskit_node().is_selected(), Some(true));
+    lines.focus();
+    h.run_steps(3);
+    h.key_press(Key::ArrowRight);
+    h.run_steps(4);
+    let symbols = h.get_by_role_and_label(Role::Tab, "Symbols and Arrows");
+    // The strip follows manual activation. Arrow keys move the lead,
+    // and Enter or Space shows the new page.
+    assert!(symbols.is_focused());
+    assert_eq!(h.get_by_role_and_label(Role::Tab, "Lines").accesskit_node().is_selected(), Some(true));
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::Tab, "Symbols and Arrows").accesskit_node().is_selected(), Some(true));
+    h.get_by_role_and_label(Role::ComboBox, "Arrow 1");
+    h.key_press(Key::ArrowLeft);
+    h.run_steps(4);
+    h.key_press(Key::Space);
+    h.run_steps(4);
+    assert_eq!(h.get_by_role_and_label(Role::Tab, "Lines").accesskit_node().is_selected(), Some(true));
+    click(&mut h, "Cancel");
+    assert_eq!(text_height(&h, "Standard"), old_height);
 }
 
 #[test]
@@ -105,7 +140,8 @@ fn modify_keeps_closed_filled_per_end_arrowheads() {
     for label in ["Arrow 1", "Arrow 2"] {
         h.get(by().label(label).role(egui::accesskit::Role::ComboBox)).click();
         h.run_steps(3);
-        click(&mut h, "Closed filled");
+        h.get(by().label("Closed filled").role(egui::accesskit::Role::ListBoxOption)).click();
+        h.run_steps(3);
     }
     click(&mut h, "OK");
     let style = h.state().session.doc().unwrap().dim_style("Standard").unwrap();
@@ -260,7 +296,7 @@ fn set_current_compare_and_delete() {
     click(&mut h, "Temp");
     click(&mut h, "Compare...");
     h.get_by_label("All properties of Temp");
-    click(&mut h, "Close");
+    click(&mut h, "Close comparison");
     // The current style can't be deleted; another unused one can.
     h.state_mut().run("dimstyle.current", json!({ "name": "Standard" })).unwrap();
     h.run_steps(3);
@@ -269,15 +305,108 @@ fn set_current_compare_and_delete() {
     assert!(h.state().session.doc().unwrap().dim_style("Temp").is_none());
 }
 
+#[test]
+fn compare_lists_do_not_change_table_while_browsing_with_arrows() {
+    use egui::accesskit::Role;
+
+    let mut h = manager(|app| {
+        app.run("dimstyle", json!({ "name": "Plan", "DIMTXT": 0.3, "current": false })).unwrap();
+        app.run("dimstyle", json!({ "name": "Detail", "DIMTXT": 0.4, "DIMASZ": 0.5, "current": false })).unwrap();
+    });
+    click(&mut h, "Plan");
+    click(&mut h, "Compare...");
+    // Plan vs Standard starts with 1 difference (DIMTXT).
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Compare").value().as_deref(), Some("Plan"));
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "With").value().as_deref(), Some("Standard"));
+    h.get_by_label("1 differences");
+
+    // Browsing Compare with arrow keys leaves the table unchanged until committed.
+    h.get_by_role_and_label(Role::ComboBox, "Compare").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "Detail").is_some(), "Compare list opens");
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_label("1 differences");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Compare").value().as_deref(), Some("Plan"));
+    h.get_by_label("1 differences");
+
+    // Committing Detail updates Compare and the difference table (Detail vs Standard has 2 differences).
+    h.get_by_role_and_label(Role::ComboBox, "Compare").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_label("1 differences");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Compare").value().as_deref(), Some("Detail"));
+    h.get_by_label("2 differences");
+
+    // Browsing With with arrow keys also leaves the table unchanged until committed.
+    h.get_by_role_and_label(Role::ComboBox, "With").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_label("2 differences");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "With").value().as_deref(), Some("Standard"));
+    h.get_by_label("2 differences");
+
+    // Committing Detail in With shows all properties of Detail.
+    h.get_by_role_and_label(Role::ComboBox, "With").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.get_by_label("2 differences");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "With").value().as_deref(), Some("Detail"));
+    h.get_by_label("All properties of Detail");
+}
+
+#[test]
+fn escape_in_arrow_list_keeps_empty_inherited_dimblk1() {
+    use egui::accesskit::Role;
+
+    let mut h = manager(|app| {
+        app.run("dimstyle", json!({ "name": "Dotted", "DIMBLK": "_DOT", "DIMBLK1": "", "DIMBLK2": "", "current": false })).unwrap();
+    });
+    assert!(h.state().session.doc().unwrap().dim_style("Dotted").unwrap().arrow_block1.is_empty());
+
+    click(&mut h, "Dotted");
+    click(&mut h, "Modify...");
+    click(&mut h, "Symbols and Arrows");
+    h.get_by_role_and_label(Role::ComboBox, "Arrow 1").click();
+    h.run_steps(3);
+    h.key_press(Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    click(&mut h, "OK");
+
+    let style = h.state().session.doc().unwrap().dim_style("Dotted").unwrap();
+    assert_eq!(style.arrow_block, "_DOT");
+    assert!(style.arrow_block1.is_empty(), "Escape in Arrow 1 must leave DIMBLK1 empty (inheriting DIMBLK), got {:?}", style.arrow_block1);
+    assert!(style.arrow_block2.is_empty(), "DIMBLK2 stays empty, got {:?}", style.arrow_block2);
+}
+
 /// Opens the shortcut menu of list entry `label`.
 fn right_click(h: &mut Harness<'static, CadApp>, label: &str) {
     h.get(by().label(label).role(egui::accesskit::Role::Button)).click_secondary();
     h.run_steps(3);
 }
 
-/// Clicks the enabled button `label` (the shortcut menu's, when the dialog's own is off).
-fn click_enabled(h: &mut Harness<'static, CadApp>, label: &str) {
-    h.get_all(by().label(label).role(egui::accesskit::Role::Button)).find(|n| !n.accesskit_node().is_disabled()).unwrap().click();
+/// Activates an enabled item in the open menu, even if the manager also has a button by that name.
+fn click_item(h: &mut Harness<'static, CadApp>, label: &str) {
+    let item = h.get(by().label(label).role(egui::accesskit::Role::MenuItem));
+    assert!(!item.accesskit_node().is_disabled());
+    item.click();
     h.run_steps(3);
 }
 
@@ -288,7 +417,7 @@ fn shortcut_menus_save_or_discard_overrides_and_rename() {
         app.run("setvar", json!({ "name": "DIMTXT", "value": 0.3 })).unwrap();
     });
     right_click(&mut h, "<style overrides>");
-    click(&mut h, "Save to current style");
+    click_item(&mut h, "Save to current style");
     let d = h.state().session.doc().unwrap();
     assert!(d.dim_overrides().is_empty());
     assert_eq!(d.dim_style("Standard").unwrap().text_height, 0.3);
@@ -296,18 +425,18 @@ fn shortcut_menus_save_or_discard_overrides_and_rename() {
     h.state_mut().run("setvar", json!({ "name": "DIMTXT", "value": 0.5 })).unwrap();
     h.run_steps(3);
     right_click(&mut h, "<style overrides>");
-    click_enabled(&mut h, "Delete");
+    click_item(&mut h, "Delete");
     let d = h.state().session.doc().unwrap();
     assert!(d.dim_overrides().is_empty());
     assert_eq!(d.dim_style("Standard").unwrap().text_height, 0.3);
     right_click(&mut h, "Plan");
-    click(&mut h, "Rename");
+    click_item(&mut h, "Rename");
     type_into(&mut h, "Plan", "Site");
     let d = h.state().session.doc().unwrap();
     assert!(d.dim_style("Plan").is_none() && d.dim_style("Site").is_some());
     // A name another style has isn't offered: Site keeps its name.
     right_click(&mut h, "Site");
-    click(&mut h, "Rename");
+    click_item(&mut h, "Rename");
     type_into(&mut h, "Site", "Standard");
     assert!(!enabled(&h, "OK"));
     assert!(h.state().session.doc().unwrap().dim_style("Site").is_some());

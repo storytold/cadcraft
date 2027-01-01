@@ -152,7 +152,7 @@ impl MTextAsk {
             }
             MTextAsk::SpacingFactor => Prompt::new("Enter line spacing factor or distance", Accept::NUMBER).default(format!("{}x", trim(o.spacing))),
             MTextAsk::Rotation => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).default(trim(o.rotation.to_degrees())).base(first),
-            MTextAsk::Style => Prompt::new("Enter style name", curves::KW).kw(&["?"]).default(o.style.clone()),
+            MTextAsk::Style => Prompt::new("Enter style name", curves::KW).quoted_name().kw(&["?"]).default(o.style.clone()),
             MTextAsk::Width => Prompt::new("Specify width", Accept::POINT_OR_NUMBER).base(first),
             MTextAsk::Columns => Prompt::new("Enter column type", curves::KW).kw(&["Dynamic", "Static", "No"]).default(match &o.columns {
                 Some(c) if c.kind == MTextColumnType::Dynamic => "Dynamic",

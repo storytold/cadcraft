@@ -1123,10 +1123,16 @@ pub fn font_alt() -> String {
     a
 }
 
-/// Set FONTALT ("" or "." clears it).
+/// Set FONTALT ("" or "." clears it). The value it has already changes nothing, so nothing is
+/// drawn again for it.
 pub fn set_font_alt(name: &str) {
-    prefs().alt = clean_name(name);
-    changed();
+    let name = clean_name(name);
+    // Held until the change is counted, so another thread that sees the value also sees the count.
+    let mut prefs = prefs();
+    if prefs.alt != name {
+        prefs.alt = name;
+        changed();
+    }
 }
 
 /// The TrueType font FONTALT's font `name` means. It may be the full path of a font file: its file
@@ -1159,10 +1165,15 @@ pub fn fallback_fonts() -> String {
     prefs().fallback.join(", ")
 }
 
-/// Set FONTFALLBACK from a comma- or semicolon-separated list ("" or "." clears it).
+/// Set FONTFALLBACK from a comma- or semicolon-separated list ("" or "." clears it). The list it
+/// has already changes nothing, as for [`set_font_alt`].
 pub fn set_fallback_fonts(list: &str) {
-    prefs().fallback = split_list(list);
-    changed();
+    let list = split_list(list);
+    let mut prefs = prefs();
+    if prefs.fallback != list {
+        prefs.fallback = list;
+        changed();
+    }
 }
 
 /// Characters worth a fallback search (not spaces, controls or private-use code points).
@@ -2350,6 +2361,15 @@ mod local_cache_tests {
         let before = generation();
         set_fallback_fonts("cadcraft-generation-fallback.ttf");
         assert_ne!(generation(), before, "FONTFALLBACK");
+        // The same values again move nothing. Another test may register a font just then, so one
+        // quiet try is enough.
+        let quiet = (0..100).any(|_| {
+            let before = generation();
+            set_font_alt("cadcraft-generation-alt.ttf");
+            set_fallback_fonts("cadcraft-generation-fallback.ttf");
+            generation() == before
+        });
+        assert!(quiet, "settings that stay as they are");
         let before = generation();
         register(name, Vec::new());
         assert_ne!(generation(), before, "a registered font");

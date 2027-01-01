@@ -279,28 +279,35 @@ pub(super) fn draw_angular(config: &DimConfig<'_>, g: &mut DimGeometry, text_ang
     *text_mid_out = text_mid;
 }
 
-pub(super) fn draw_ordinate(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2, x_type: bool) {
+/// `rotation`: the direction of the X axis the ordinates are measured along.
+pub(super) fn draw_ordinate(
+    config: &DimConfig<'_>,
+    g: &mut DimGeometry,
+    text_angle_out: &mut f64,
+    text_mid_out: &mut Vec2,
+    x_type: bool,
+    rotation: f64,
+) {
     let d = config.dimension;
     let st = config.style;
     let gap = config.gap;
     let measure = |text: &str| config.measure(text);
-    let mut text_angle = 0.0;
     let mut text_mid = *text_mid_out;
 
+    let x_axis = Vec2::from_angle(rotation);
     let feature = d.p13.xy();
     let leader_end = d.p14.xy();
     let origin = d.defpt.xy();
-    let meas = if x_type { (feature.x - origin.x).abs() } else { (feature.y - origin.y).abs() };
+    let meas = (feature - origin).dot(if x_type { x_axis } else { x_axis.perp() }).abs();
     g.mtext = linear_text(meas, d, st, "");
     g.measurement = meas;
     let (tw, _) = measure(&g.mtext);
     g.dim(vec![feature, leader_end]);
-    if x_type {
-        text_angle = std::f64::consts::FRAC_PI_2;
-    }
+    // Along the leader of an ordinate that runs straight, and the right way up.
+    let text_angle = readable(if x_type { rotation + std::f64::consts::FRAC_PI_2 } else { rotation });
     if !d.user_text_pos {
         let dirv = (leader_end - feature).normalized();
-        let dirv = if dirv == Vec2::ZERO { if x_type { Vec2::Y } else { Vec2::X } } else { dirv };
+        let dirv = if dirv == Vec2::ZERO { if x_type { x_axis.perp() } else { x_axis } } else { dirv };
         text_mid = leader_end + dirv * (tw / 2.0 + gap);
     }
     *text_angle_out = text_angle;

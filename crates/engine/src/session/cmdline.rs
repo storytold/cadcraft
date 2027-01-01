@@ -8,8 +8,16 @@ impl Session {
         // The line is typed at the prompt that follows the value the frames are working out.
         self.lisp_settle_answer();
         let t = text.trim_end_matches(['\r', '\n']);
-        // The command line types spaces literally at free-text prompts: the line is one input.
-        if self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number) {
+        // At a free-text prompt, a closed quoted name can be followed by more answers.
+        // Otherwise spaces are literal and the line is one input.
+        if let Some(p) = self.current_prompt()
+            && p.accept.text
+            && !p.accept.point
+            && !p.accept.number
+        {
+            if p.quoted_name && !self.program_input && quoted_name_has_answers(t.trim_start()) {
+                return self.input_line(t.trim_start(), false);
+            }
             return self.typed(t);
         }
         // At `Command:` leading blanks before a command name are not Enter (`" LINE"` from the
@@ -28,6 +36,9 @@ impl Session {
         if self.takes_quoted_names() && typed_names(typed, false).open {
             return true;
         }
+        if self.takes_quoted_name() && matches!(one_name(typed.trim_start()), OneName::Open) {
+            return true;
+        }
         let accepts_lisp = match self.current_prompt() {
             None => self.lisp_prompt().is_none(),
             Some(p) => !p.accept.text && self.lisp_prompt().is_none() && !self.lisp_groups_undo(),
@@ -39,6 +50,11 @@ impl Session {
     /// Whether the running command asks for names, which may be typed in double quotes.
     fn takes_quoted_names(&self) -> bool {
         self.current_prompt().is_some_and(|p| p.quoted_names)
+    }
+
+    /// Whether the running command asks for one name, which may be typed in double quotes.
+    fn takes_quoted_name(&self) -> bool {
+        self.current_prompt().is_some_and(|p| p.quoted_name)
     }
 
     /// One line of input: each space ends an input and an empty input (two spaces in a row, a
@@ -79,11 +95,22 @@ impl Session {
                     }
                     return Ok(());
                 }
-            } else if script && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty()) {
+            } else if script
+                && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty())
+                // A name in quotes ends at its closing quote: more after it is the next input. Trailing
+                // blanks alone are not, as after a name without quotes.
+                && !(self.takes_quoted_name() && quoted_name_has_answers(rest))
+            {
                 return self.typed(rest);
             }
             first = false;
-            let (tok, more) = if self.takes_quoted_names() { next_name(rest) } else { next_token(rest) };
+            let (tok, more) = if self.takes_quoted_names() {
+                next_name(rest)
+            } else if self.takes_quoted_name() {
+                next_one_name(rest)
+            } else {
+                next_token(rest)
+            };
             if self.running.is_some() || self.lisp_prompt().is_some() {
                 self.typed(tok)?;
             } else if tok.trim().is_empty() {
@@ -138,6 +165,15 @@ impl Session {
         let tt = t.trim();
         if tt.is_empty() {
             return self.input(Input::Enter);
+        }
+        // A name in quotes is literal. Keep the outside prefix separate for commands that use it.
+        if prompt.quoted_name
+            && lisp
+            && !self.program_input
+            && let OneName::Closed { prefix, name, end } = one_name(tt)
+            && end == tt.len()
+        {
+            return self.input_with_quoted_name(Input::Text(format!("{prefix}{name}")), Some(prefix.len()));
         }
         // FROM, M2P, point filters, `<a` (before `'`: `'_from` is a modifier).
         if let Some(r) = self.typed_modifier(&prompt, tt) {
@@ -207,6 +243,9 @@ impl Session {
         }
         if prompt.accept.point {
             self.note_tilted_ucs();
+            // `x,y` names no Z. A relative point has the last point's and `*x,y` is on the world's
+            // plane, also when that Z is 0.
+            let has_z = tt.trim_start().starts_with(['@', '*']) || tt.split(',').count() == 3;
             // A displacement is typed as the vector, not as a place the UCS origin is added to.
             if prompt.displacement
                 && self.point_mods.is_empty()
@@ -214,18 +253,25 @@ impl Session {
             {
                 let at = self.parse_typed_point3(tt, self.last_point3());
                 self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
-                self.point_z = at.map_or(0.0, |p| p.z);
+                self.point_z = at.map(|p| p.z).filter(|z| has_z || *z != 0.0);
                 let r = self.input(Input::Point(v));
-                self.point_z = 0.0;
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
-            if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
+            let mut last = self.last_point3();
+            // An offset to the second point of `getdist` is level with the first, which isn't LASTPOINT.
+            // `@` alone is no offset: it is LASTPOINT itself, with its own Z.
+            let offset = tt.chars().any(|c| !matches!(c, '@' | '*') && !c.is_whitespace());
+            if let Some(z) = self.lisp_dist_z().filter(|_| offset) {
+                last.z = z;
+            }
+            if let Some(p) = self.parse_typed_point3(tt, last) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
-                self.point_z = p.z;
+                self.point_z = (has_z || p.z != 0.0).then_some(p.z);
                 self.point_typed = self.parse_typed_displacement(tt).map(|v| (v, p.xy()));
                 let r = self.input(Input::Point(p.xy()));
-                self.point_z = 0.0;
+                self.point_z = None;
                 self.point_typed = None;
                 return r;
             }
@@ -262,16 +308,7 @@ impl Session {
             lisp::value::Value::Real(r) => self.typed_token(&format!("{r}"), false),
             lisp::value::Value::Str(s) => self.typed_token(&s, false),
             other => match other.as_point() {
-                // A point from LISP is in the current UCS, as typed coordinates are, and a 3D
-                // point keeps its Z, as a typed `x,y,z` does.
-                Some(p) => {
-                    let ucs = self.input_ucs();
-                    let xy = ucs.to_wcs(Vec2::new(p[0], p[1]));
-                    self.point_z = p.get(2).copied().filter(|z| z.is_finite()).map_or(0.0, |z| ucs.to_wcs3(Vec3::new(p[0], p[1], z)).z);
-                    let r = self.input(Input::Point(xy));
-                    self.point_z = 0.0;
-                    r
-                }
+                Some(p) => self.input_lisp_point(p),
                 None => {
                     self.echo(format!("Invalid input: {}", lisp::value::to_text(&other, true)));
                     Ok(())
@@ -280,6 +317,16 @@ impl Session {
         };
         self.shift_down = prev_shift;
         result
+    }
+
+    /// Give the running command a point from LISP. It is in the current UCS, as typed coordinates
+    /// are, and keeps its Z, as a typed `x,y,z` does.
+    pub(crate) fn input_lisp_point(&mut self, [x, y, z]: [f64; 3]) -> Result<()> {
+        let ucs = self.input_ucs();
+        self.point_z = Some(ucs.to_wcs3(Vec3::new(x, y, z)).z).filter(|z| z.is_finite());
+        let r = self.input(Input::Point(ucs.to_wcs(Vec2::new(x, y))));
+        self.point_z = None;
+        r
     }
 
     /// Run a script, as AutoCAD reads one: a space or a line end ends an input, and an empty
@@ -437,6 +484,48 @@ fn next_name(rest: &str) -> (&str, Option<&str>) {
         Some(i) => (&rest[..i], rest.get(i + 1..)),
         None => (rest, None),
     }
+}
+
+/// One name in double quotes at the start of an input, as a prompt that takes one reads it
+/// ([`crate::Prompt::quoted_name`]).
+enum OneName<'a> {
+    /// Not a name in quotes: read as typed.
+    No,
+    /// The quote is still open.
+    Open,
+    /// The prefix outside quotes, the literal name, and the byte offset past the closing quote.
+    Closed { prefix: &'a str, name: &'a str, end: usize },
+}
+
+/// Reads the quoted name `typed` starts with, if it does: the quote comes first, or after `*` or
+/// `name=`, and the next quote closes it at the end or before a space or tab. Spaces, commas and
+/// backslashes between them belong to the name. An empty name, or one with a space at an end, is
+/// read as typed.
+fn one_name(typed: &str) -> OneName<'_> {
+    let Some((before, after)) = typed.split_once('"') else { return OneName::No };
+    let prefix = before.strip_prefix('*').unwrap_or(before);
+    let names_it = prefix.strip_suffix('=').is_some_and(|n| !n.is_empty() && !n.contains([' ', '\t', '=']));
+    if !(prefix.is_empty() || names_it) {
+        return OneName::No;
+    }
+    let Some((name, rest)) = after.split_once('"') else { return OneName::Open };
+    if name.is_empty() || name.trim() != name || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return OneName::No;
+    }
+    OneName::Closed { prefix: before, name, end: typed.len() - rest.len() }
+}
+
+/// Blanks after a quoted name are significant here only if another answer follows them.
+fn quoted_name_has_answers(input: &str) -> bool {
+    matches!(one_name(input), OneName::Closed { end, .. } if !input[end..].trim().is_empty())
+}
+
+/// [`next_token`] where one name is asked for: a name in quotes is one input, spaces and all.
+fn next_one_name(input: &str) -> (&str, Option<&str>) {
+    let OneName::Closed { end, .. } = one_name(input) else { return next_token(input) };
+    let (token, rest) = input.split_at_checked(end).unwrap_or((input, ""));
+    // As after any input, a space ends it and a trailing one is Enter.
+    (token, (!rest.is_empty()).then(|| rest.get(1..).unwrap_or_default()))
 }
 
 /// For `rest` starting a parenthesised LISP form (`(…` or `!(…`), the byte offset past its

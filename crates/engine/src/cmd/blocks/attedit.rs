@@ -802,7 +802,7 @@ impl Interactive for DashAtteditM {
                 }
             }
             Stage::Style => {
-                let p = Prompt::new("Enter new text style", Accept::TEXT);
+                let p = Prompt::new("Enter new text style", Accept::TEXT).quoted_name();
                 match cur_text {
                     Some(t) => p.default(t.style),
                     None => p,
@@ -811,7 +811,7 @@ impl Interactive for DashAtteditM {
             Stage::ValueKind => Prompt::new("Enter type of value modification", KW).kw(&["Change", "Replace"]).default("R"),
             Stage::NewValue => Prompt::new("Enter new attribute value", Accept::TEXT),
             Stage::Layer => {
-                let p = Prompt::new("Enter new layer name", Accept::TEXT);
+                let p = Prompt::new("Enter new layer name", Accept::TEXT).quoted_name();
                 match cur {
                     Some((layer, _)) => p.default(layer),
                     None => p,

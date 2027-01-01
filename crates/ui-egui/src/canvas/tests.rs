@@ -1291,6 +1291,38 @@ fn an_edit_is_drawn_without_building_the_whole_drawing_again() {
     whole(&app);
 }
 
+/// A layout's list is built whole, so a font setting that stays as it is must not make the
+/// drawing revision (part of the list's key) move: OPTIONS and SETVAR (JSON or typed) with the
+/// value FONTALT and FONTFALLBACK have, and a reset when they are empty and every option is at
+/// its default, draw nothing again.
+#[test]
+fn a_font_setting_that_stays_the_same_leaves_a_layouts_list_alone() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.run("line", serde_json::json!({ "points": [[0, 0], [30, 0]] })).unwrap();
+    app.session.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    let (alt, fallback) = (cadcraft_fonts::ttf::font_alt(), cadcraft_fonts::ttf::fallback_fonts());
+    let (built, revision) = (app.canvas.list_gen, app.session.state().unwrap().revision);
+    app.run("options", serde_json::json!({ "FONTALT": alt, "FONTFALLBACK": fallback })).unwrap();
+    app.run("options", serde_json::json!({ "FONTALT": alt })).unwrap();
+    app.run("options", serde_json::json!({})).unwrap();
+    app.run("setvar", serde_json::json!({ "name": "FONTALT", "value": alt })).unwrap();
+    app.run("setvar", serde_json::json!({ "name": "fontfallback", "value": fallback })).unwrap();
+    app.run("options", serde_json::json!({ "reset": true })).unwrap();
+    // Typed, through SETVAR and through the bare name; "." is how an empty value is typed.
+    for lines in [&["SETVAR", "FONTALT", "."][..], &["FONTFALLBACK", "."]] {
+        for line in lines {
+            app.session.cmdline(line).unwrap();
+        }
+        assert_eq!(app.session.active_command_id(), None, "{lines:?} ran to its end");
+    }
+    assert_eq!(app.session.state().unwrap().revision, revision, "no new revision");
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    assert_eq!(app.canvas.list_gen, built, "the layout's list is not built again");
+}
+
 /// REGEN and REGENALL build everything again, also when no object changed: a list cut at the block
 /// limit then takes in what has room since an erase.
 #[test]
@@ -1393,7 +1425,6 @@ fn both_clicks_of_a_shift_double_click_in_one_pass_place_the_first_point_and_zoo
         let response = ui.interact(rect, id, Sense::click_and_drag());
         let pointer = PointerInput {
             hover_pos: ui.input(|i| i.pointer.hover_pos()),
-            scroll: egui::Vec2::ZERO,
             mods: ui.input(|i| i.modifiers),
             middle_down: false,
             pressed_primary: ui.input(|i| i.pointer.primary_clicked()),
