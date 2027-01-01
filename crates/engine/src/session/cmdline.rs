@@ -97,7 +97,9 @@ impl Session {
                     return Ok(());
                 }
             } else if script
-                && self.current_prompt().is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && p.keywords.is_empty())
+                && self
+                    .current_prompt()
+                    .is_some_and(|p| p.accept.text && !p.accept.point && !p.accept.number && (p.keywords.is_empty() || p.whole_line))
                 // A name in quotes ends at its closing quote: more after it is the next input. Trailing
                 // blanks alone are not, as after a name without quotes.
                 && !(self.takes_quoted_name() && quoted_name_has_answers(rest))

@@ -909,8 +909,8 @@ impl Session {
         }
         let point = matches!(input, Some(Input::Point(_) | Input::Deferred(_)));
         // An object selected before the command, or at its prompt (picked, or by a keyword such as
-        // All), lies in a space too.
-        let select = matches!(input, None | Some(Input::Pick(_) | Input::Text(_) | Input::Keyword(_)));
+        // All), lies in a space too. So do those that Enter ends the selection of.
+        let select = matches!(input, None | Some(Input::Pick(_) | Input::Text(_) | Input::Keyword(_) | Input::Enter));
         let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
         let step = match input {

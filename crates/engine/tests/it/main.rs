@@ -141,6 +141,7 @@ mod hatch_options;
 mod hatch_viewport_frozen;
 mod helix;
 mod hidden_grip_targets;
+mod hyperlink;
 mod image_adjust;
 mod image_path_reload_detach;
 mod image_position_lock;
