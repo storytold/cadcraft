@@ -25,6 +25,8 @@ use craft_dxf::{SectionRef, Tag, Version};
 use crate::dxf_read::mtext_dxf;
 use crate::dxf_write::{GENERIC_APPLICATION, class_application};
 
+mod nested;
+
 /// Named object dictionary entries CADCraft writes itself from its model (plus every key that
 /// starts with `CADCRAFT`): they are read into the model, not kept raw. A change that starts
 /// modelling another entry adds it here. (An entry the writer writes is also never written
@@ -50,7 +52,7 @@ const MODELLED_XDICT_KEYS: &[&str] = &["ACAD_DIMASSOC", "ACAD_LAYERSTATES", "ACA
 /// The annotation scale contexts of a block reference are kept, though: CADCraft doesn't model a
 /// reference's scale at each annotation scale, and without them AutoCAD scales an annotative
 /// reference once more by the current annotation scale. They are refreshed from the reference
-/// when written ([`block_contexts`]).
+/// when written ([`block_contexts`]). So are those of text the model leaves alone ([`nested`]).
 const CONTEXTS_KEY: &str = "ACDBCONTEXTDATAMANAGER";
 
 /// The handles of the drawing's block references.
@@ -58,17 +60,18 @@ fn insert_handles(d: &Drawing) -> HashSet<String> {
     all_entities(d).filter(|e| matches!(e.kind, EntityKind::Insert(_))).map(|e| e.handle.hex()).collect()
 }
 
-/// Whether the object `tags` belongs to a block reference (`inserts`) or one of its attributes
-/// (an ATTRIB in `ids`): their extension dictionaries keep annotation scale contexts.
-fn of_insert(tags: &[Tag], inserts: &HashSet<String>, ids: &HashMap<String, ForeignKey>) -> bool {
-    head(tags).owner.is_some_and(|o| inserts.contains(&o) || ids.get(&o).is_some_and(|k| k.0 == "ATTRIB"))
+/// Whether the object `tags` belongs to an entity whose contexts are kept (`holders`: a block
+/// reference, or annotative text the model leaves alone) or to a reference's attribute (an ATTRIB
+/// in `ids`): their extension dictionaries keep annotation scale contexts.
+fn keeps_contexts(tags: &[Tag], holders: &HashSet<String>, ids: &HashMap<String, ForeignKey>) -> bool {
+    head(tags).owner.is_some_and(|o| holders.contains(&o) || ids.get(&o).is_some_and(|k| k.0 == "ATTRIB"))
 }
 
-/// Whether extension dictionary entry `key` is left to CADCraft's model, in the extension
-/// dictionary of a block reference (`of_insert`) or of something else.
-fn modelled_xdict_key(key: &str, of_insert: bool) -> bool {
+/// Whether extension dictionary entry `key` is left to CADCraft's model, in an extension
+/// dictionary that keeps contexts ([`keeps_contexts`]) or in another.
+fn modelled_xdict_key(key: &str, keeps_contexts: bool) -> bool {
     let k = up(key);
-    MODELLED_XDICT_KEYS.contains(&k.as_str()) && !(of_insert && k == CONTEXTS_KEY)
+    MODELLED_XDICT_KEYS.contains(&k.as_str()) && !(keeps_contexts && k == CONTEXTS_KEY)
 }
 
 /// Applications whose xdata CADCraft reads and writes itself
@@ -653,10 +656,11 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
         let (Some(h), Some(o)) = (hd.handle, hd.owner) else { return false };
         !by_handle.contains_key(&o) && xdict_of.get(&o) == Some(&h) && (handle(&o).is_some_and(|oh| ents.contains_key(&oh)) || ids.contains_key(&o))
     };
-    // Block references and their attributes (their extension dictionaries keep annotation scale
-    // contexts).
-    let inserts = insert_handles(d);
-    let memo = retained_objects(&objects, &ents, &ids, &by_handle, (root.as_deref(), &root_entries), &xdict_of, &inserts);
+    // The entities whose extension dictionaries keep annotation scale contexts.
+    let annotative = nested::annotative(d, &blocks, &entities);
+    let mut holders = insert_handles(d);
+    holders.extend(annotative.iter().cloned());
+    let memo = retained_objects(&objects, &ents, &ids, &by_handle, (root.as_deref(), &root_entries), &xdict_of, &holders);
     let mut f = Foreign::default();
     let mut kept: HashSet<String> = HashSet::new();
     for (i, (kind, _, t)) in objects.iter().enumerate() {
@@ -666,7 +670,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
         let Some(h) = head(t).handle.and_then(|h| handle(&h)) else { continue };
         let mut tags: Vec<RawTag> = t.iter().map(raw).collect();
         if is_xdict(i) {
-            strip_entries(&mut tags, of_insert(t, &inserts, &ids));
+            strip_entries(&mut tags, keeps_contexts(t, &holders, &ids));
         }
         if head(t).owner == root
             && let Some(key) = root_key(&h.hex())
@@ -692,6 +696,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
     keep_attrib_dictionaries(&mut f, (&blocks, &entities), &kept);
     let twins = keep_record_extras(&mut f, d, (&tables, &blocks), &ids, &kept);
     keep_placements(&mut f, d);
+    nested::keep(&mut f, d, &annotative);
     // Every ENTITIES and BLOCKS section, as the entity reader takes them.
     let sections: Vec<Recs> = secs.iter().filter(|s| matches!(s.name, "ENTITIES" | "BLOCKS")).map(|s| split(s.tags)).collect();
     keep_groups(&mut f, d, records_of, sections.iter().flatten(), secs);
@@ -819,14 +824,16 @@ fn extension_dictionaries(
     dictionaries
 }
 
-/// Attributes' extension dictionaries (their annotation scale contexts) and other applications'
-/// xdata, by attribute: an attribute is not an entity of the drawing, so its xdata stays here.
+/// Attributes' extension dictionaries (their annotation scale contexts, with the mark that the
+/// attribute is annotative) and other applications' xdata, by attribute: an attribute is not an
+/// entity of the drawing, so its xdata stays here.
 fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs), kept: &HashSet<String>) {
     for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
         let xdict = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x));
         let xdata = foreign_xdata("ATTRIB", t);
         if xdict.is_some() || !xdata.is_empty() {
-            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict, xdata, ..ForeignExtra::default() });
+            let annotative = xdict.is_some() && crate::dxf_read::tables::annotative(t);
+            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict, xdata, annotative, ..ForeignExtra::default() });
         }
     }
 }
@@ -869,12 +876,13 @@ fn keep_groups<'a>(
     }
 }
 
-/// Block references whose extension dictionaries are kept (their annotation scale contexts), as
-/// read: where the reference and its attributes were.
+/// Block references whose extension dictionaries, or whose attributes', are kept (their annotation
+/// scale contexts), as read: where the reference and its attributes were.
 fn keep_placements(f: &mut Foreign, d: &Drawing) {
+    let with_attribs: HashSet<Handle> = attribute_xdicts(f).into_values().map(|(ins, ..)| ins).collect();
     for e in all_entities(d) {
         if let EntityKind::Insert(ins) = &e.kind
-            && f.entities.get(&e.handle).is_some_and(|x| x.xdict.is_some())
+            && (with_attribs.contains(&e.handle) || f.entities.get(&e.handle).is_some_and(|x| x.xdict.is_some()))
         {
             let attribs = ins
                 .attribs
@@ -910,7 +918,7 @@ fn retained_objects(
     by_handle: &HashMap<String, usize>,
     (root, root_entries): (Option<&str>, &[(String, String)]),
     xdict_of: &HashMap<String, String>,
-    inserts: &HashSet<String>,
+    holders: &HashSet<String>,
 ) -> HashMap<usize, bool> {
     let root_keys = root_key_index(root_entries);
     let root_key = |handle: &str| root_keys.get(handle).copied();
@@ -923,7 +931,7 @@ fn retained_objects(
             && (self::handle(&owner).is_some_and(|owner| entities.contains_key(&owner)) || records.contains_key(&owner))
     };
     let modelled_entry = |tags: &[Tag], handle: &str| {
-        entries(tags).iter().any(|(key, entry_handle)| entry_handle == handle && modelled_xdict_key(key, of_insert(tags, inserts, records)))
+        entries(tags).iter().any(|(key, entry_handle)| entry_handle == handle && modelled_xdict_key(key, keeps_contexts(tags, holders, records)))
     };
     // is_xdict reads the whole record; a dictionary that owns many objects (ACAD_GROUP with
     // hundreds of thousands of groups) would be read once per child (#862).
@@ -966,7 +974,7 @@ fn retained_objects(
                     continue;
                 }
                 if is_xdict(current) {
-                    break entries(tags).iter().any(|(key, _)| !modelled_xdict_key(key, of_insert(tags, inserts, records)));
+                    break entries(tags).iter().any(|(key, _)| !modelled_xdict_key(key, keeps_contexts(tags, holders, records)));
                 }
                 break self::handle(&owner).and_then(|owner| entities.get(&owner)) == Some(&true);
             };
@@ -1354,31 +1362,20 @@ fn block_contexts(f: &Foreign, d: &Drawing, owners: &HashMap<String, String>) ->
 /// annotation scale. It keeps its own place in the block at that scale (as read, through the
 /// reference's context for the same scale), moved by what the attribute did in the block since
 /// (seen in its default context, 290 = 1), and is placed by the reference's context as it is now
-/// (`block`: the reference contexts [`block_contexts`] refreshed). Only changed contexts are
-/// returned (by handle).
+/// (`block`: the reference contexts [`block_contexts`] refreshed). At a scale the reference has no
+/// context for, the reference itself places it. Only changed contexts are returned (by handle).
 fn attribute_contexts(
     f: &Foreign,
     d: &Drawing,
     owners: &HashMap<String, String>,
     block: &HashMap<String, ForeignObject>,
 ) -> HashMap<String, ForeignObject> {
-    use cadcraft_doc::geom::{Mat3, Vec2};
+    use cadcraft_doc::geom::{Mat3, Vec2, Vec3};
     let num = |o: &ForeignObject, code: i32| {
         o.tags.iter().find(|t| t.code == code).and_then(|t| t.value.trim().parse::<f64>().ok()).filter(|v| v.is_finite())
     };
     let text = |o: &ForeignObject, code: i32| o.tags.iter().find(|t| t.code == code).map(|t| norm(&t.value));
-    // The last kept object up the owner chain (an extension dictionary) and its owner.
-    let top = |h: &str| {
-        let mut cur = h.to_string();
-        for _ in 0..MAX_DEPTH {
-            match owners.get(&cur) {
-                Some(o) if owners.contains_key(o) => cur = o.clone(),
-                Some(o) => return Some((cur, o.clone())),
-                None => return None,
-            }
-        }
-        None
-    };
+    let top = |h: &str| top_owner(owners, h);
     let attribs = attribute_xdicts(f);
     // A reference's context at each scale, as read and as written: (insertion, degrees, scale).
     type Place = (Vec2, f64, (f64, f64));
@@ -1401,7 +1398,7 @@ fn attribute_contexts(
         let mut i = ins.clone();
         i.insert = p.0.to3(ins.insert.z);
         i.rotation = p.1.to_radians();
-        i.scale = cadcraft_doc::geom::Vec3::new(p.2.0, p.2.1, ins.scale.z);
+        i.scale = Vec3::new(p.2.0, p.2.1, ins.scale.z);
         i.transform(base)
     };
     // Each attribute's contexts, together.
@@ -1420,8 +1417,17 @@ fn attribute_contexts(
         let Some(to_block_now) = ins.transform(base).inverse() else { continue };
         let Some(def) = list.iter().find(|o| is_default(o)).or(list.first()) else { continue };
         let at = |o: &ForeignObject, x: i32| Some(Vec2::new(num(o, x)?, num(o, x + 10)?));
+        // The reference as read and now, at a scale: its context, or itself when it has none there.
+        let own = f.placements.get(r).map(|p| {
+            let place = |at: Vec3, rotation: f64, scale: Vec3| -> Place { (at.xy(), rotation.to_degrees(), (scale.x, scale.y)) };
+            (place(p.insert, p.rotation, p.scale), place(ins.insert, ins.rotation, ins.scale))
+        });
+        let places = |s: String| {
+            let key = (*r, s);
+            read.get(&key).copied().zip(now.get(&key).copied()).or(own)
+        };
         // What the attribute did in the block since: its default context then, the attribute now.
-        let Some(def_place) = text(def, 340).and_then(|s| read.get(&(*r, s))).copied() else { continue };
+        let Some((def_place, _)) = text(def, 340).and_then(places) else { continue };
         let Some(to_block_then) = matrix(ins, base, def_place).inverse() else { continue };
         let now_ins = to_block_now.apply(a.text.insert.xy());
         let now_align = to_block_now.apply(a.text.align_pt.unwrap_or(a.text.insert).xy());
@@ -1439,7 +1445,7 @@ fn attribute_contexts(
         let turn = (a.text.rotation.to_degrees() - ins.rotation.to_degrees()) - then_turn;
         for c in list {
             let Some(s) = text(c, 340) else { continue };
-            let (Some(was), Some(is)) = (read.get(&(*r, s.clone())).copied(), now.get(&(*r, s)).copied()) else { continue };
+            let Some((was, is)) = places(s) else { continue };
             let (Some(from), to): (Option<Mat3>, Mat3) = (matrix(ins, base, was).inverse(), matrix(ins, base, is)) else { continue };
             let moved = |x: i32, delta: Vec2| at(c, x).map(|p| to.apply(from.apply(p) + delta));
             let (new_ins, new_align) = (moved(10, now_ins - then_ins), moved(11, now_align - then_align));
@@ -1468,6 +1474,48 @@ fn attribute_contexts(
         }
     }
     out
+}
+
+/// The last kept object up the owner chain of kept object `h` (an extension dictionary) and its
+/// owner (`owners`: each kept object's).
+fn top_owner(owners: &HashMap<String, String>, h: &str) -> Option<(String, String)> {
+    let mut cur = h.to_string();
+    for _ in 0..MAX_DEPTH {
+        match owners.get(&cur) {
+            Some(o) if owners.contains_key(o) => cur = o.clone(),
+            Some(o) => return Some((cur, o.clone())),
+            None => return None,
+        }
+    }
+    None
+}
+
+/// The scale context `o` names (upper case), if its SCALE is written.
+fn written_scale(f: &Foreign, roles: &HashMap<ForeignKey, String>, o: &ForeignObject) -> Option<String> {
+    let v = o.tags.iter().find(|t| t.code == 340)?;
+    let k = f.targets.get(&handle(&norm(&v.value))?)?;
+    (k.0 == "SCALE" && roles.contains_key(k)).then(|| k.1.clone())
+}
+
+/// The kept extension dictionaries with a context that is written (`alive`): their objects are
+/// annotative.
+fn written_context_dictionaries(
+    f: &Foreign,
+    all: &[&ForeignObject],
+    owners: &HashMap<String, String>,
+    alive: &HashMap<String, String>,
+) -> HashSet<String> {
+    if !f.entities.values().chain(f.records.values()).any(|x| x.annotative) {
+        return HashSet::new();
+    }
+    let contexts = all.iter().filter(|o| nested::is_context(&o.kind)).map(|o| o.handle.hex()).filter(|h| alive.contains_key(h));
+    contexts.filter_map(|h| Some(top_owner(owners, &h)?.0)).collect()
+}
+
+/// The mark of an annotative object, for one whose extension dictionary is `with_contexts`.
+fn annotative_mark(x: Option<&ForeignExtra>, with_contexts: &HashSet<String>) -> Vec<Tag> {
+    let marked = x.is_some_and(|x| x.annotative && x.xdict.is_some_and(|h| with_contexts.contains(&h.hex())));
+    if marked { crate::dxf_anno::xdata() } else { Vec::new() }
 }
 
 /// Whether a kept context is its object's default one: its first 290 group (of
@@ -1533,29 +1581,13 @@ fn reconcile(
     let num = |o: &ForeignObject, code: i32| {
         o.tags.iter().find(|t| t.code == code).and_then(|t| t.value.trim().parse::<f64>().ok()).filter(|v| v.is_finite())
     };
-    // The written scale a context names (upper case), if its SCALE is written.
-    let scale_of = |o: &ForeignObject| -> Option<String> {
-        let v = o.tags.iter().find(|t| t.code == 340)?;
-        let k = f.targets.get(&handle(&norm(&v.value))?)?;
-        (k.0 == "SCALE" && roles.contains_key(k)).then(|| k.1.clone())
-    };
+    let scale_of = |o: &ForeignObject| written_scale(f, roles, o);
     let set_default = |o: &mut ForeignObject, on: bool| {
         if let Some(t) = o.tags.iter_mut().find(|t| t.code == 290) {
             t.value = if on { "1" } else { "0" }.into();
         }
     };
-    // The last kept object up the owner chain (an extension dictionary) and its owner.
-    let top = |h: &str| {
-        let mut cur = h.to_string();
-        for _ in 0..MAX_DEPTH {
-            match owners.get(&cur) {
-                Some(o) if owners.contains_key(o) => cur = o.clone(),
-                Some(o) => return Some((cur, o.clone())),
-                None => return None,
-            }
-        }
-        None
-    };
+    let top = |h: &str| top_owner(owners, h);
     let attribs = attribute_xdicts(f);
     // The contexts (as refreshed) by their dictionary, with the reference they belong to and
     // whether they are an attribute's.
@@ -1744,13 +1776,13 @@ fn kept_context_objects(f: &Foreign, own: &HashMap<String, Option<String>>) -> H
     f.objects.iter().map(|o| o.handle.hex()).filter(|h| under(h)).collect()
 }
 
-/// Drop an extension dictionary's modelled entries (key and handle) from its groups (`of_insert`:
-/// it is a block reference's).
-fn strip_entries(tags: &mut Vec<RawTag>, of_insert: bool) {
+/// Drop an extension dictionary's modelled entries (key and handle) from its groups, but its
+/// contexts when it `keeps_contexts`.
+fn strip_entries(tags: &mut Vec<RawTag>, keeps_contexts: bool) {
     let mut out = Vec::with_capacity(tags.len());
     let mut i = 0;
     while let Some(t) = tags.get(i) {
-        if t.code == 3 && modelled_xdict_key(&t.value, of_insert) && tags.get(i + 1).is_some_and(|n| matches!(n.code, 350 | 360)) {
+        if t.code == 3 && modelled_xdict_key(&t.value, keeps_contexts) && tags.get(i + 1).is_some_and(|n| matches!(n.code, 350 | 360)) {
             i += 2;
             continue;
         }
@@ -1868,9 +1900,9 @@ fn written_attribs(recs: &[Rec], tags: &[Tag]) -> HashMap<usize, String> {
     attrib_keys(recs.map(|r| (r.kind.as_str(), body(r), r.start))).into_iter().collect()
 }
 
-/// The kept annotation scale contexts of block references and their attributes, up to date with
-/// the references and in line with the drawing's scales ([`reconcile`]); the new objects' owners
-/// join `owners`.
+/// The kept annotation scale contexts of block references, their attributes and text the model
+/// leaves alone, up to date with them and in line with the drawing's scales ([`reconcile`],
+/// [`nested::refresh`]); the new objects' owners join `owners`.
 fn refreshed_contexts(
     f: &Foreign,
     d: &Drawing,
@@ -1884,7 +1916,8 @@ fn refreshed_contexts(
     contexts.extend(current_table_style(f, d));
     // Last: in a file that has one record for both, the scale is the one kept up to date before.
     contexts.extend(current_scale(f, d));
-    let rec = reconcile(f, d, owners, roles, &mut contexts, seed(tags).max(max_handle(tags)));
+    let mut rec = reconcile(f, d, owners, roles, &mut contexts, seed(tags).max(max_handle(tags)));
+    rec.dropped.extend(nested::refresh(f, d, owners, roles, &mut contexts));
     for o in &rec.added {
         if let Some(parent) = o.tags.iter().find(|t| t.code == 330) {
             owners.insert(o.handle.hex(), norm(&parent.value));
@@ -2779,6 +2812,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     for o in all.iter().filter(|o| alive_memo.get(&o.handle.hex()) == Some(&true)) {
         alive.insert(o.handle.hex(), format!("{:X}", fresh.take()));
     }
+    let with_contexts = written_context_dictionaries(f, &all, &owners, &alive);
     // A merged dictionary is not written: what pointed at it points at the written one.
     for (kept, own) in &merged {
         if let Some(h) = alive.get_mut(kept) {
@@ -2862,6 +2896,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             continue;
         }
         record(&map, r, b, x.as_deref(), None, Some(r.start) == root, &mut out);
+        out.extend(annotative_mark(x.as_deref(), &with_contexts));
         if let Some(kept) = joined {
             join_entries(&map, b, kept, &mut out);
         }

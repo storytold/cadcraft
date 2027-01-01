@@ -25,7 +25,7 @@ mod entities;
 mod frame;
 mod hatch;
 mod objects;
-mod tables;
+pub(crate) mod tables;
 mod text;
 
 use document::{

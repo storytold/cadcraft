@@ -3,6 +3,7 @@ mod acad_interop;
 mod acis_data_store;
 mod angle_header;
 mod annotative_block_contexts;
+mod annotative_nested_contexts;
 mod annotative_orientation;
 mod annotative_roundtrip;
 mod annotative_text_contexts;

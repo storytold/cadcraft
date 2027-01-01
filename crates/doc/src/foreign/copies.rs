@@ -111,6 +111,9 @@ impl Foreign {
             if let Some(placed) = self.placements.get(from).cloned() {
                 self.placements.insert(*to, placed);
             }
+            if let Some(text) = self.texts.get(from).cloned() {
+                self.texts.insert(*to, text);
+            }
             if let Some(table) = self.tables.get(from).cloned() {
                 self.tables.insert(*to, table);
             }

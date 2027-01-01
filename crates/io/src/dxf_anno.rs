@@ -15,12 +15,13 @@
 //! grips at that scale in AutoCAD or CADCraft): that is the object's offset at the scale
 //! ([`cadcraft_doc::AnnoMove`]), written into and read back from the context's position.
 //!
-//! Objects inside block definitions are left alone, and files older than AutoCAD 2007's format
+//! Objects inside block definitions are left alone (the contexts of their text are kept as read,
+//! see `dxf_raw::nested`), and files older than AutoCAD 2007's format
 //! (before annotation scaling) don't get contexts.
 
 use std::collections::{BTreeSet, HashMap};
 
-use cadcraft_doc::{AnnoScale, DimKind, Drawing, Entity, EntityKind, HAlign, Handle, MLeader, MTextColumnType, Text, VAlign};
+use cadcraft_doc::{AnnoScale, DimKind, Drawing, Entity, EntityKind, HAlign, Handle, MLeader, MText, MTextColumnType, Text, VAlign};
 use cadcraft_geom::Vec3;
 use craft_dxf::{SectionRef, Tag};
 
@@ -62,7 +63,7 @@ pub(crate) fn scales(d: &Drawing, e: &Entity) -> (Vec<AnnoScale>, usize) {
 }
 
 /// Whether text placed by its alignment point (group 11) rather than its start point (10).
-fn by_alignment(t: &Text) -> bool {
+pub(crate) fn by_alignment(t: &Text) -> bool {
     t.align_pt.is_some() && !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _))
 }
 
@@ -304,49 +305,8 @@ fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, mlea
                 out.extend(tags.get(a + 1..b).unwrap_or(&[]).iter().cloned());
             }
         }
-        EntityKind::Text(t) => {
-            let h = match t.halign {
-                HAlign::Left => 0,
-                HAlign::Center => 1,
-                HAlign::Right => 2,
-                HAlign::Aligned => 3,
-                HAlign::Middle => 4,
-                HAlign::Fit => 5,
-            };
-            out.push(Tag::i(70, h));
-            out.push(Tag::f(50, t.rotation.to_degrees()));
-            p(out, 10, t.insert, false);
-            p(out, 11, t.align_pt.unwrap_or(Vec3::ZERO), false);
-        }
-        EntityKind::MText(t) => {
-            out.push(Tag::i(70, i64::from(t.attach)));
-            p(out, 10, Vec3::new(t.rotation.cos(), t.rotation.sin(), 0.0), true);
-            p(out, 11, t.insert, true);
-            // Reference rectangle (40, 41) and an estimate of the text's extents (42, 43): AutoCAD
-            // lays the text out again.
-            let lines = t.contents.split("\\P").count().max(1) as f64;
-            let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1) as f64;
-            out.push(Tag::f(40, t.width));
-            out.push(Tag::f(41, 0.0));
-            out.push(Tag::f(42, if t.width > 0.0 { t.width } else { t.height * 0.8 * longest }));
-            out.push(Tag::f(43, t.height * 1.66 * lines));
-            match &t.columns {
-                None => out.push(Tag::i(71, 0)),
-                Some(cols) => {
-                    let dynamic = cols.kind == MTextColumnType::Dynamic;
-                    let manual = dynamic && !cols.auto_height;
-                    out.push(Tag::i(71, if dynamic { 2 } else { 1 }));
-                    out.push(Tag::i(72, if manual { cols.heights.len() as i64 } else { i64::from(cols.count.max(1)) }));
-                    out.push(Tag::f(44, t.width));
-                    out.push(Tag::f(45, cols.gutter));
-                    out.push(Tag::i(73, i64::from(cols.auto_height)));
-                    out.push(Tag::i(74, i64::from(cols.flow_reversed)));
-                    if manual {
-                        out.extend(cols.heights.iter().map(|h| Tag::f(46, *h)));
-                    }
-                }
-            }
-        }
+        EntityKind::Text(t) => text_groups(out, t),
+        EntityKind::MText(t) => mtext_groups(out, t),
         EntityKind::Dimension(dm) => {
             out.push(Tag::s(100, "AcDbDimensionObjectContextData"));
             out.push(Tag::s(2, c.block.clone().unwrap_or_default()));
@@ -372,6 +332,53 @@ fn context_groups(out: &mut Vec<Tag>, d: &Drawing, e: &Entity, c: &Context, mlea
             }
         }
         _ => {}
+    }
+}
+
+/// What a context holds of a text.
+pub(crate) fn text_groups(out: &mut Vec<Tag>, t: &Text) {
+    let h = match t.halign {
+        HAlign::Left => 0,
+        HAlign::Center => 1,
+        HAlign::Right => 2,
+        HAlign::Aligned => 3,
+        HAlign::Middle => 4,
+        HAlign::Fit => 5,
+    };
+    out.push(Tag::i(70, h));
+    out.push(Tag::f(50, t.rotation.to_degrees()));
+    p(out, 10, t.insert, false);
+    p(out, 11, t.align_pt.unwrap_or(Vec3::ZERO), false);
+}
+
+/// What a context holds of an MText.
+pub(crate) fn mtext_groups(out: &mut Vec<Tag>, t: &MText) {
+    out.push(Tag::i(70, i64::from(t.attach)));
+    p(out, 10, Vec3::new(t.rotation.cos(), t.rotation.sin(), 0.0), true);
+    p(out, 11, t.insert, true);
+    // Reference rectangle (40, 41) and an estimate of the text's extents (42, 43): AutoCAD
+    // lays the text out again.
+    let lines = t.contents.split("\\P").count().max(1) as f64;
+    let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1) as f64;
+    out.push(Tag::f(40, t.width));
+    out.push(Tag::f(41, 0.0));
+    out.push(Tag::f(42, if t.width > 0.0 { t.width } else { t.height * 0.8 * longest }));
+    out.push(Tag::f(43, t.height * 1.66 * lines));
+    match &t.columns {
+        None => out.push(Tag::i(71, 0)),
+        Some(cols) => {
+            let dynamic = cols.kind == MTextColumnType::Dynamic;
+            let manual = dynamic && !cols.auto_height;
+            out.push(Tag::i(71, if dynamic { 2 } else { 1 }));
+            out.push(Tag::i(72, if manual { cols.heights.len() as i64 } else { i64::from(cols.count.max(1)) }));
+            out.push(Tag::f(44, t.width));
+            out.push(Tag::f(45, cols.gutter));
+            out.push(Tag::i(73, i64::from(cols.auto_height)));
+            out.push(Tag::i(74, i64::from(cols.flow_reversed)));
+            if manual {
+                out.extend(cols.heights.iter().map(|h| Tag::f(46, *h)));
+            }
+        }
     }
 }
 
