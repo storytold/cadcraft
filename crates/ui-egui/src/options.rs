@@ -815,15 +815,17 @@ impl CadApp {
     }
 
     /// The Files tab's settings (process-wide): the default template and the font substitutes. A
-    /// font change redraws the text.
+    /// font change redraws the text; a font setting that stays as it is does not.
     fn apply_file_settings(&mut self, c: &UiChanges) {
+        let fonts = || (cadcraft_fonts::ttf::font_alt(), cadcraft_fonts::ttf::fallback_fonts());
+        let before = fonts();
         if let Some(name) = &c.font_alt {
             cadcraft_fonts::ttf::set_font_alt(name);
         }
         if let Some(list) = &c.font_fallback {
             cadcraft_fonts::ttf::set_fallback_fonts(list);
         }
-        if c.font_alt.is_some() || c.font_fallback.is_some() {
+        if fonts() != before {
             self.session.touch();
         }
     }

@@ -135,6 +135,7 @@ pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [St
         block_transparency: 0,
         block: None,
         dim_block: false,
+        proxy: false,
     }
 }
 

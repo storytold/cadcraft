@@ -74,7 +74,7 @@ const NOT_IN_EDITOR: &[&str] = &[
 
 /// Commands that only edit layouts or paper-space viewports: refused while editing a block
 /// definition (where BCLOSE puts the host's layouts back), allowed in `BEDIT <Current Drawing>`.
-const LAYOUT_EDIT_IN_BLOCK_DEF: &[&str] = &["layout.newarea", "layout.setarea", "vpclip", "viewport.set", "vplayer"];
+const LAYOUT_EDIT_IN_BLOCK_DEF: &[&str] = &["layout.newarea", "layout.setarea", "alignspace", "vpclip", "viewport.set", "vplayer"];
 
 fn editor_refusal(name: &str) -> String {
     format!("Not available in the Block Editor (editing \"{name}\"); close it first (BCLOSE).")

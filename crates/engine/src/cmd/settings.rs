@@ -180,13 +180,25 @@ fn run_dsettings(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_setvar(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("setvar", "`name` is required"))?;
     let v = p.get("value").ok_or_else(|| bad("setvar", "`value` is required"))?;
-    crate::sysvars::set(s, name, v)?;
-    s.touch();
+    set_and_redraw(s, name, v)?;
     let mut result = json!({ "name": name.to_ascii_uppercase(), "value": crate::sysvars::get(s, name) });
     if let Some(warning) = crate::sysvars::warning(name) {
         result["warnings"] = json!([warning]);
     }
     Ok(result)
+}
+
+/// SETVAR's change, from JSON or the command line: set the variable and redraw the drawing.
+/// FONTALT and FONTFALLBACK are process-wide font settings: set to the value they have, they
+/// change nothing, so the drawing is not redrawn for them.
+fn set_and_redraw(s: &mut Session, name: &str, v: &Value) -> Result<()> {
+    let font = matches!(name.trim().to_ascii_uppercase().as_str(), "FONTALT" | "FONTFALLBACK");
+    let was = font.then(|| crate::sysvars::get(s, name));
+    crate::sysvars::set(s, name, v)?;
+    if was.is_none_or(|was| was != crate::sysvars::get(s, name)) {
+        s.touch();
+    }
+    Ok(())
 }
 
 /// A system variable value as the command line shows it.
@@ -258,9 +270,8 @@ impl Interactive for SetvarM {
                 s.echo("A layer name cannot contain a quotation mark.");
                 Ok(Step::Continue)
             }
-            (Some(n), Input::Text(t)) => match crate::sysvars::set(s, &n, &crate::sysvars::typed_value(&n, t)) {
+            (Some(n), Input::Text(t)) => match set_and_redraw(s, &n, &crate::sysvars::typed_value(&n, t)) {
                 Ok(()) => {
-                    s.touch();
                     if let Some(warning) = crate::sysvars::warning(&n) {
                         s.echo(warning);
                     }
