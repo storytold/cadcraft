@@ -1299,6 +1299,7 @@ fn plot_dialog(export: bool) -> &'static str {
 fn pick_plot_window(app: &mut CadApp, ctx: &egui::Context) {
     set_temp(ctx, PICKING_WINDOW, true);
     app.session.plot_window = None;
+    app.session.plot_window_tab.clear();
     app.start("plotwindow");
 }
 
@@ -1312,8 +1313,9 @@ pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
     let state = temp::<PlotState>(ctx, "plot_state");
     app.ui.dialog = Some(plot_dialog(state.as_ref().is_some_and(|st| st.export)).into());
     if let (Some(([a, b], twist)), Some(mut st)) = (app.session.plot_window.take(), state) {
-        // Another tab may have been shown before the first corner: its corners are not this target's.
-        if app.session.space().tab_name() != st.target {
+        // The corners belong to the tab they were picked on, which the pick recorded: another tab
+        // may have been shown before a corner, and shown again by now (a script's `-LAYOUT S`).
+        if app.session.plot_window_tab != st.target || app.session.space().tab_name() != st.target {
             app.session.echo(crate::tl!("The window was picked in another tab: the plot area is unchanged."));
             return;
         }
@@ -2701,6 +2703,30 @@ mod plot_dialog_tests {
             plot_window_resume(&mut app, &ctx);
             assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
             assert!(temp::<PlotState>(&ctx, "plot_state").unwrap() == state(target), "{target}, picked in {other}");
+        }
+    }
+
+    /// Corners picked on another sheet are not the target's even when the target is shown again by
+    /// the time the dialog resumes (a script's `-LAYOUT S`), or when the tab changed between them.
+    #[test]
+    fn a_window_picked_on_another_sheet_is_not_kept_when_the_target_is_shown_again() {
+        let ctx = egui::Context::default();
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        for (first, second) in [("Layout2", "Layout2"), ("Layout2", "Layout1"), ("Layout1", "Layout2")] {
+            app.session.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+            set_temp(&ctx, "plot_state", state("Layout1"));
+            app.ui.dialog = None;
+            pick_plot_window(&mut app, &ctx);
+            app.session.execute("layout.set", &json!({ "name": first })).unwrap();
+            app.session.cmdline("7,5").unwrap();
+            app.session.execute("layout.set", &json!({ "name": second })).unwrap();
+            app.session.cmdline("2,1").unwrap();
+            app.session.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+            // A tab switch between the corners may end the pick itself; only the first case goes on.
+            assert!(first != second || app.session.plot_window.is_some(), "{first}, {second}: the pick went on");
+            plot_window_resume(&mut app, &ctx);
+            assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
+            assert!(temp::<PlotState>(&ctx, "plot_state").unwrap() == state("Layout1"), "{first}, {second}");
         }
     }
 

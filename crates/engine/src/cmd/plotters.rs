@@ -686,7 +686,8 @@ pub(crate) fn plot_transparency(s: &Session, p: &Value) -> Option<bool> {
 
 fn run_plotwindow(s: &mut Session, p: &Value) -> Result<Value> {
     let (a, b) = (point_req("plotwindow", p, "p1")?, point_req("plotwindow", p, "p2")?);
-    set_plot_window(s, a, b)
+    let tab = s.space().tab_name().to_string();
+    set_plot_window(s, a, b, &tab)
 }
 
 /// The twist (radians) a plot of Model turns by (#3401): the Model tab's live view's, whatever tab
@@ -741,7 +742,9 @@ pub fn sheet_window(a: Vec2, b: Vec2, twist: f64) -> Bounds2 {
     Bounds2::from_points(Bounds2::new(a.rotate(twist), b.rotate(twist)).corners().map(|p| p.rotate(-twist)))
 }
 
-fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
+/// Keep the window `a`..`b` for the Plot dialog, with the tab it was picked on: `first_tab` is the tab
+/// of the first corner. When the shown tab is another by the second corner, no tab owns the window.
+fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2, first_tab: &str) -> Result<Value> {
     // The window as the view shows it; kept as its lower-left and upper-right corners.
     let t = screen_twist(s);
     let w = Bounds2::new(a.rotate(t), b.rotate(t));
@@ -753,6 +756,8 @@ fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
     if !(has_area(&w, t) && lo.is_finite() && hi.is_finite() && has_area(&rebuilt, tp)) {
         return Err(bad("plotwindow", "the window needs a width and a height"));
     }
+    let now = s.space().tab_name().to_string();
+    s.plot_window_tab = if now == first_tab { now } else { String::new() };
     s.plot_window = Some(([lo, hi], t));
     Ok(json!({ "window": [[lo.x, lo.y], [hi.x, hi.y]], "twist": t.to_degrees() }))
 }
@@ -761,6 +766,8 @@ fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
 #[derive(Default)]
 struct PlotWindowM {
     first: Option<Vec2>,
+    /// The tab that was shown when the first corner was picked.
+    first_tab: String,
 }
 
 impl Interactive for PlotWindowM {
@@ -779,10 +786,11 @@ impl Interactive for PlotWindowM {
         match (i, self.first) {
             (Input::Point(p), None) => {
                 self.first = Some(p);
+                self.first_tab = s.space().tab_name().to_string();
                 Ok(Step::Continue)
             }
             (Input::Point(p), Some(a)) => {
-                set_plot_window(s, a, p)?;
+                set_plot_window(s, a, p, &self.first_tab)?;
                 Ok(Step::Done)
             }
             (Input::Cancel, _) => Ok(Step::Cancel),
