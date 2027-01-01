@@ -3,6 +3,10 @@
 //! Icons are line drawings on a 24×24 design grid: light strokes for existing geometry, blue for
 //! the geometry a command creates and orange dots for picked points.
 
+use craft::ui::buttons::{ButtonOutput, IconButton};
+use craft::ui::contract::{MemoKey, MemoProps, Props as _, Show as _};
+use craft::ui::primitives::{Glyph, IconSpec};
+use craft::ui::style::UiTokens;
 use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2};
 
 use crate::theme::Tokens;
@@ -116,6 +120,8 @@ pub enum Icon {
     QuickProps,
     Gear,
     Annotation,
+    /// An annotative style or object: a drafting set square.
+    Annotative,
     Workspace,
     ChevronDown,
     ChevronUp,
@@ -129,6 +135,7 @@ pub enum Icon {
     Constraint,
     Coincident,
     Parallel,
+    ParallelCheck,
     Perpendicular,
     Horizontal,
     Vertical,
@@ -815,7 +822,7 @@ fn paint_layer_tools(pen: &Pen<'_>, icon: Icon, _b: Color32, _a: Color32, dim: b
     }
 }
 
-fn paint_display_toggles(pen: &Pen<'_>, icon: Icon, b: Color32, _a: Color32, dim: bool) {
+fn paint_display_toggles(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: bool) {
     let alpha = |c: Color32| if dim { c.gamma_multiply(0.4) } else { c };
     use Icon::*;
     match icon {
@@ -923,6 +930,10 @@ fn paint_display_toggles(pen: &Pen<'_>, icon: Icon, b: Color32, _a: Color32, dim
             pen.poly(&[(12.0, 3.0), (21.0, 20.0), (3.0, 20.0)], true, b);
             pen.l(12.0, 9.0, 12.0, 15.0);
             pen.fill_c(12.0, 17.5, 1.0, b);
+        }
+        Annotative => {
+            pen.poly(&[(4.0, 3.0), (4.0, 20.0), (21.0, 20.0)], true, b);
+            pen.poly(&[(7.5, 10.5), (7.5, 16.5), (13.5, 16.5)], true, a);
         }
         Workspace => {
             pen.rect(3.0, 4.0, 18.0, 16.0, b);
@@ -1064,6 +1075,12 @@ fn paint_constraints(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: boo
             pen.l(4.0, 18.0, 16.0, 4.0);
             pen.la(9.0, 20.0, 21.0, 6.0);
         }
+        ParallelCheck => {
+            pen.l(3.0, 13.0, 13.0, 3.0);
+            pen.l(3.0, 19.0, 17.0, 5.0);
+            pen.la(12.0, 17.0, 15.0, 20.0);
+            pen.la(15.0, 20.0, 21.0, 12.0);
+        }
         Perpendicular => {
             pen.l(4.0, 20.0, 20.0, 20.0);
             pen.la(12.0, 20.0, 12.0, 4.0);
@@ -1140,38 +1157,87 @@ fn paint_constraints(pen: &Pen<'_>, icon: Icon, b: Color32, a: Color32, dim: boo
     }
 }
 
-/// A shared button interaction with CADCraft's original multicolor icon painting.
-pub fn button(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected: bool) -> egui::Response {
-    button_bare(ui, icon, size, tooltip, selected).on_hover_text(crate::i18n::t(tooltip))
+impl MemoProps for Icon {
+    fn key(&self, key: &mut MemoKey) {
+        key.feed_hash(self);
+    }
 }
 
-/// [`button`] without its hover text, for callers that show a richer tooltip of their own. CADCraft paints the
-/// button in its own colours: transparent, the hover tint, the active-tab fill while selected, and an accent ring
-/// inside it while it has keyboard focus.
-pub fn button_bare(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected: bool) -> egui::Response {
-    const RADIUS: egui::CornerRadius = egui::CornerRadius::same(3);
-    let t = Tokens::get();
-    let label = crate::i18n::t(tooltip);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label));
-    let fill = if selected {
-        t.tab_active
-    } else if resp.hovered() {
-        t.control_hover.gamma_multiply(0.6)
+impl Glyph for Icon {
+    // A single tint would erase the blue geometry and orange picked points.
+    fn paint(&self, painter: &Painter, _tokens: &UiTokens, rect: Rect, _color: Color32, _mirrored: bool) {
+        paint(painter, rect, *self, false);
+    }
+}
+
+/// CAD toolbar and palette glyphs scale with their button slot. The framework's
+/// default glyph size is intended for controls with a fixed height.
+#[derive(Debug, PartialEq)]
+struct CommandGlyph {
+    icon: Icon,
+    side: f32,
+    disabled: bool,
+}
+
+impl MemoProps for CommandGlyph {
+    fn key(&self, key: &mut MemoKey) {
+        key.feed_hash(&(self.icon, self.side.to_bits(), self.disabled));
+    }
+}
+impl Glyph for CommandGlyph {
+    fn paint(&self, painter: &Painter, _tokens: &UiTokens, rect: Rect, _color: Color32, _mirrored: bool) {
+        paint(painter, Rect::from_center_size(rect.center(), egui::Vec2::splat(self.side)), self.icon, self.disabled);
+    }
+}
+
+/// Pointer activation leaves the drawing's command line in control of typing while releasing any
+/// focused control on a pointer press.
+fn command_button(icon: &CommandGlyph) -> IconButton<'_> {
+    IconButton::new(IconSpec::glyph(icon))
+}
+
+/// A command in a fixed slot of a toolbar or tab strip.
+pub(crate) fn button_at(ui: &mut egui::Ui, id: egui::Id, rect: Rect, icon: Icon, label: &str, selected: Option<bool>) -> ButtonOutput {
+    let inset = if rect.height() >= 26.0 {
+        4.0
+    } else if selected.is_some() {
+        2.5
     } else {
-        Color32::TRANSPARENT
+        2.0
     };
-    if fill != Color32::TRANSPARENT {
-        ui.painter().rect_filled(rect, RADIUS, fill);
+    let glyph = CommandGlyph { icon, side: (rect.width().min(rect.height()) - 2.0 * inset).max(0.0), disabled: !ui.is_enabled() };
+    let button = command_button(&glyph).id(id).label(label.to_owned());
+    let button = if let Some(on) = selected { button.selected(on) } else { button };
+    let out = button.show_at(ui, rect);
+    if out.clicked() && !craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.id) {
+        crate::framework::return_focus_to_drawing(ui.ctx());
     }
-    // A single tint would erase the blue geometry and orange picked points: the original painter keeps its own
-    // colours and its explicit dimming.
-    paint(ui.painter(), rect.shrink(size * 0.08), icon, !ui.is_enabled());
-    if resp.has_focus() && size > 4.0 {
-        ui.painter().rect_stroke(rect.shrink(2.0), RADIUS, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+    crate::control::record_widget(ui, &out.response, label, "button", selected);
+    out
+}
+
+/// A command button in the palette's grid.
+pub fn button(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected: bool) -> egui::Response {
+    palette_button(ui, icon, size, tooltip, selected, true)
+}
+
+/// A command button for palettes that supply their own richer tooltip.
+pub fn button_bare(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected: bool) -> egui::Response {
+    palette_button(ui, icon, size, tooltip, selected, false)
+}
+
+fn palette_button(ui: &mut egui::Ui, icon: Icon, size: f32, tooltip: &str, selected: bool, show_tip: bool) -> egui::Response {
+    let glyph = CommandGlyph { icon, side: size * 0.84, disabled: !ui.is_enabled() };
+    let button = command_button(&glyph);
+    let button = if show_tip { button } else { button.tooltip("") };
+    let (id, rect) = ui.allocate_space(egui::Vec2::splat(size));
+    let translated = crate::i18n::t(tooltip);
+    let out = button.id(id).label(translated.to_owned()).selected(selected).show_at(ui, rect);
+    if out.clicked() && !craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.id) {
+        crate::framework::return_focus_to_drawing(ui.ctx());
     }
-    crate::control::record_widget(ui, &resp, tooltip, "button", Some(selected));
-    resp
+    crate::control::record_widget(ui, &out.response, translated, "button", Some(selected));
+    out.response
 }
 
 /// Labels and focus outlines for controls whose existing geometry is painted by the app.

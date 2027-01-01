@@ -2,7 +2,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services, UiState, docking::Panel, menus};
-use craft_behavior::dock::{Action, Column, DockEdge, Layout, Node};
+use craft::behavior::dock::{Action, Column, DockEdge, Layout, Node};
 use egui::{Event, Modifiers, PointerButton, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -35,16 +35,23 @@ fn harness(state: Option<UiState>, width: f32, scale: f32) -> Harness<'static, C
 }
 
 fn drag(harness: &mut Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2) {
+    drag_holding(harness, from, to, Modifiers::NONE);
+}
+
+/// A drag with `modifiers` held from the press to the release.
+fn drag_holding(harness: &mut Harness<'_, CadApp>, from: egui::Pos2, to: egui::Pos2, modifiers: Modifiers) {
+    harness.event(Event::ModifiersChanged(modifiers));
     harness.event(Event::PointerMoved(from));
     harness.run_steps(2);
-    harness.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    harness.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
     harness.run_steps(2);
     for step in 1..=8 {
         harness.event(Event::PointerMoved(from.lerp(to, step as f32 / 8.0)));
         harness.run_steps(1);
     }
-    harness.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    harness.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
     harness.run_steps(4);
+    harness.event(Event::ModifiersChanged(Modifiers::NONE));
 }
 
 /// The rect of the tab the dock drew for the panel named `label`.
@@ -113,6 +120,41 @@ fn default_layout_is_tool_sets_left_and_the_palettes_right_in_dock_columns() {
     assert!(layers.left() >= drawing.right() - 1.0 && properties.left() >= drawing.right() - 1.0, "{layers:?} {properties:?} {drawing:?}");
     // Layers keeps most of its own height above Properties.
     assert!(properties.top() - layers.bottom() > 200.0, "{layers:?} {properties:?}");
+}
+
+#[test]
+fn text_style_manager_opens_as_a_native_panel() {
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().run("ui.panel.textstyles", serde_json::Value::Null).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().contains(&Panel::TextStyles));
+    assert!(h.state().ui.dialog.is_none());
+    tab(&h, "Text Style Manager");
+    h.state_mut().run("ui.dock", json!({"operation":"close","panel":"textStyles"})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.docking.layout().contains(&Panel::TextStyles));
+    h.state_mut().run("ui.panel.textstyles", serde_json::Value::Null).unwrap();
+    h.run_steps(4);
+    tab(&h, "Text Style Manager");
+}
+
+#[test]
+fn linetype_manager_command_and_menu_reopen_the_same_panel() {
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().start("lt");
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().contains(&Panel::Linetypes));
+    assert!(h.state().ui.dialog.is_none());
+    tab(&h, "Linetype Manager");
+    h.state_mut().run("ui.dock", json!({"operation":"float","panel":"linetypes","rect":[400,160,350,480]})).unwrap();
+    h.run_steps(4);
+    h.state_mut().run("ui.dock", json!({"operation":"close","panel":"linetypes"})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.docking.layout().contains(&Panel::Linetypes));
+    menus::activate(h.state_mut(), "ui.panel.linetypes");
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().floating.iter().any(|group| group.contains(&Panel::Linetypes)));
+    assert!(h.state().ui.dialog.is_none());
 }
 
 #[test]
@@ -242,7 +284,7 @@ fn automation_reaches_column_and_group_resizes_tab_reorder_and_minimize_through_
 #[test]
 fn grouped_restore_preserves_order_and_rectangle_in_both_close_orders_after_reload() {
     use cadcraft_ui_egui::docking::{default_workspace, permissions, reveal_panel};
-    use craft_behavior::dock::DockPlacement;
+    use craft::behavior::dock::DockPlacement;
     for order in [[Panel::Layers, Panel::Properties], [Panel::Properties, Panel::Layers]] {
         let mut workspace = default_workspace();
         let rect = Rect::from_min_size(egui::pos2(50.0, 60.0), vec2(320.0, 400.0));
@@ -355,7 +397,7 @@ fn explicit_properties_open_restores_closed_panel_and_activates_inactive_tab() {
     harness.run_steps(3);
     let location = harness.state().ui.docking.layout().location(&Panel::Properties).unwrap();
     assert_eq!(location.anchor, Some(Panel::Layers));
-    assert_eq!(harness.state().ui.docking.layout().panel_state(&Panel::Properties), craft_behavior::dock::PanelState::Front);
+    assert_eq!(harness.state().ui.docking.layout().panel_state(&Panel::Properties), craft::behavior::dock::PanelState::Front);
 }
 
 #[test]
@@ -408,7 +450,7 @@ fn properties_typed_in_rendered_command_line_reopens_and_selects_actual_workspac
     h.run_steps(3);
     type_command(&mut h, "PROPERTIES");
     assert!(h.state().ui.docking.layout().floating.iter().any(|group| group.contains(&Panel::Properties)));
-    assert_eq!(h.state().ui.docking.layout().panel_state(&Panel::Properties), craft_behavior::dock::PanelState::Front);
+    assert_eq!(h.state().ui.docking.layout().panel_state(&Panel::Properties), craft::behavior::dock::PanelState::Front);
     assert_eq!(h.state().session.doc().unwrap(), &drawing);
 }
 
@@ -487,6 +529,47 @@ fn palettes_dock_only_in_the_left_and_right_columns() {
     assert_eq!(dock_panels(layout, DockEdge::Start), [[[Panel::Layers]]], "{:?}", layout.root);
     assert_eq!(frames(layout), [[Panel::Canvas]]);
     assert_eq!(h.state().session.doc().unwrap(), &document);
+}
+
+/// The title bar of the floating window holding `panel`: its heading, above the tab row.
+fn floating_title(h: &Harness<'_, CadApp>, panel: Panel) -> Rect {
+    let window = h.state().ui.docking.layout().floating.iter().find(|window| window.contains(&panel)).expect("the panel floats").rect;
+    h.query_all_by_role(egui::accesskit::Role::Heading)
+        .map(|node| node.rect())
+        .find(|rect| window.contains_rect(*rect))
+        .expect("the window has a title bar")
+}
+
+#[test]
+fn floating_palette_docks_when_dragged_by_its_title_bar() {
+    // Issue #3021: a floating palette moved by its title bar onto a dock column docks there, as in AutoCAD; before,
+    // only a drag on its tab docked and the title bar just moved it.
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().run("ui.dock", json!({"operation":"float","panel":"properties","rect":[400,250,300,350]})).unwrap();
+    h.run_steps(4);
+    let document = h.state().session.doc().unwrap().clone();
+    let title = floating_title(&h, Panel::Properties);
+    let layers = tab(&h, "Layers");
+    let to = egui::pos2(layers.center().x, layers.bottom() + 120.0);
+    // Grab the title bar left of its close button.
+    let from = egui::pos2(title.center().x - 40.0, title.center().y);
+    drag(&mut h, from, to);
+    let layout = h.state().ui.docking.layout();
+    assert!(layout.floating.is_empty(), "{layout:?}");
+    assert!(dock_panels(layout, DockEdge::End).concat().concat().contains(&Panel::Properties), "{:?}", layout.root);
+    assert_eq!(frames(layout), [[Panel::Canvas]]);
+    assert_eq!(h.state().session.doc().unwrap(), &document);
+
+    // Ctrl/Cmd held at the release keeps the palette floating.
+    h.state_mut().run("ui.dock", json!({"operation":"float","panel":"properties","rect":[400,250,300,350]})).unwrap();
+    h.run_steps(4);
+    let title = floating_title(&h, Panel::Properties);
+    let from = egui::pos2(title.center().x - 40.0, title.center().y);
+    let layers = tab(&h, "Layers");
+    let to = egui::pos2(layers.center().x, layers.bottom() + 120.0);
+    drag_holding(&mut h, from, to, Modifiers::COMMAND);
+    let layout = h.state().ui.docking.layout();
+    assert!(layout.floating.iter().any(|window| window.contains(&Panel::Properties)), "{layout:?}");
 }
 
 /// Every closable panel's tab has a visible close button, docked and floating, and it closes the panel; the drawing

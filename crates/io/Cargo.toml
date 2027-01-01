@@ -16,6 +16,7 @@ craft-dxf = { workspace = true }
 craft-dwg = { workspace = true }
 craft-svg = { workspace = true }
 craft-image-codecs = { workspace = true }
+craft-mime = { workspace = true }
 cadcraft-render = { workspace = true }
 cadcraft-fonts = { workspace = true }
 thiserror = { workspace = true }
@@ -24,6 +25,11 @@ serde = { workspace = true }
 craft-pdf = { workspace = true, features = ["write", "interpret"] }
 kurbo = { workspace = true }
 lyon_tessellation = { workspace = true }
+
+# System printers (src/printers.rs): the shared spooler; not on the web.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-print = { workspace = true }
+rayon = { workspace = true }
 
 [dev-dependencies]
 cadcraft-doc = { workspace = true, features = ["tag-probe"] }

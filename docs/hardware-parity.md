@@ -16,14 +16,14 @@ requirements and graphics-performance documentation. Nothing was benchmarked in 
 
 | Feature | AutoCAD 2027 | CADCraft macOS | CADCraft Windows | CADCraft Linux / FreeBSD | CADCraft web |
 |---|---|---|---|---|---|
-| GPU canvas for 2D | yes (hardware acceleration, GPU smoothing, high-quality geometry) | wgpu on Metal | wgpu on DirectX 12 by default (`WGPU_BACKEND` overrides; GL avoided after AMD crashes, #31) | wgpu on Vulkan (or GL) | WebGPU, WebGL2 fallback |
+| GPU canvas for 2D | yes (hardware acceleration, GPU smoothing, high-quality geometry) | wgpu on Metal | wgpu on DirectX 12 by default (`WGPU_BACKEND` overrides; GL avoided after AMD crashes, #31, unless DirectX 12 has only its software adapter, #4021) | wgpu on Vulkan (or GL) | WebGPU, WebGL2 fallback |
 | CPU fallback | software mode | yes (`tiny-skia` rasteriser) | yes | yes | — |
 | GPU for 3D (shaded visual styles, ray-traced rendering) | yes | no (no 3D) | no | no | no |
-| Low-latency presentation | yes | vsync or low-latency via `CADCRAFT_VSYNC` | same | no vsync queue so the crosshair keeps up (#183) | browser-controlled |
+| Low-latency presentation | yes | vsync or low-latency via `CADCRAFT_VSYNC` | no vsync queue so the crosshair keeps up (#3013; `CADCRAFT_VSYNC=1` restores vsync) | no vsync queue so the crosshair keeps up (#183) | browser-controlled |
 | HiDPI / Retina, display scaling | yes | yes (egui points per pixel) | yes; the Windows 11 DPI fix is in open PR #668 (PR #110 was closed in its favour) | yes | yes |
 | Multi-monitor (palettes on other screens, per-monitor DPI) | yes | not handled deliberately; one window | same | same | — |
 | Trackpad pan, pinch zoom | yes (Mac) | yes, with trackpad vs wheel detection (#58) | wheel only (precision touchpad untested) | wheel; delay reported on Linux Mint (#25) | browser events |
-| Magic Mouse | yes | treated as a trackpad | — | — | — |
+| Magic Mouse | yes | treated as a trackpad: pans, or zooms with `trackpadZooms` (Options ▸ User Preferences) | — | — | — |
 | Wheel mouse, middle-button pan | yes | yes | yes | yes | yes |
 | 3D mouse (3Dconnexion SpaceMouse) | yes | **no** | 2D pan and zoom through raw HID (#650, Tools ▸ 3D Mouse); not checked on a physical device in the PR | same (hidapi, udev) | no |
 | Pen tablet / digitizer (TABLET command, calibration) | yes (Windows) | **no** | **no** | **no** | no |

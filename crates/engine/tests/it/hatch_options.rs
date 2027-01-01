@@ -1,8 +1,8 @@
 //! HATCH and HATCHEDIT options (#451): HPGAPTOL gap tolerance, pattern origin, separate
 //! hatches, island style, linking and unlinking boundaries, recreated boundaries, -HATCHEDIT.
 
-use cadcraft_engine::doc::{EntityKind, Handle, Hatch};
-use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::doc::{Common, EntityKind, Handle, Hatch, Line, Space};
+use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
@@ -234,6 +234,34 @@ fn dash_hatchedit_options_at_the_command_line() {
     assert_eq!(hatch(&s, &h).loops[0].sources, vec![Handle::parse_hex(&r).unwrap()]);
 }
 
+/// Review of #3916: HATCHEDIT's add Object counts the loops a pick closes, not its objects,
+/// against the room a hatch has. On a hatch of 1999 loops, two squares of LINEs would make 2001:
+/// that pick is taken back with the reason, and one square, the 2000th loop, still goes in.
+#[test]
+fn hatchedit_add_object_counts_the_loops_a_pick_closes() {
+    let mut s = Session::new();
+    for i in 0..1999 {
+        s.execute("circle", &json!({ "center": [3.0 * f64::from(i), 0], "radius": 1 })).unwrap();
+    }
+    let circles: Vec<String> = s.doc().unwrap().model.handles().iter().map(|h| h.hex()).collect();
+    let h = handle(&s.execute("hatch", &json!({ "handles": circles })).unwrap());
+    assert_eq!(hatch(&s, &h).loops.len(), 1999);
+    let square = |s: &mut Session, x: f64| {
+        let before = s.doc().unwrap().model.handles();
+        s.execute("line", &json!({ "points": [[x, 10], [x + 10.0, 10], [x + 10.0, 20], [x, 20], [x, 10]] })).unwrap();
+        s.doc().unwrap().model.handles().into_iter().filter(|l| !before.contains(l)).collect::<Vec<Handle>>()
+    };
+    let (one, two) = (square(&mut s, 0.0), square(&mut s, 20.0));
+    s.set_selection(vec![Handle::parse_hex(&h).unwrap()]);
+    s.start("hatchedit").unwrap();
+    s.input(Input::Keyword("add Object".into())).unwrap();
+    s.input(Input::Pick(one.iter().chain(&two).copied().collect())).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("room for 1")), "{:?}", s.log);
+    assert_eq!(hatch(&s, &h).loops.len(), 1999, "nothing is added");
+    s.input(Input::Pick(one)).unwrap();
+    assert_eq!(hatch(&s, &h).loops.len(), 2000, "{:?}", s.log.last());
+}
+
 #[test]
 fn dash_hatchedit_adds_and_removes_boundaries() {
     let mut s = Session::new();
@@ -278,4 +306,117 @@ fn multiline_wall_hatch_keeps_the_room_as_an_island() {
     s.execute("mline", &json!({ "points": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true, "scale": 1, "justification": "zero" })).unwrap();
     let h = handle(&s.execute("hatch", &json!({ "points": [[0, 5]], "pattern": "SOLID" })).unwrap());
     assert_eq!(hatch(&s, &h).loops.len(), 2, "outer face + the room as an island");
+}
+
+/// A drawing with more curves than the boundary search takes at once, far from the origin.
+fn crowded(s: &mut Session) {
+    let d = s.doc_mut().unwrap();
+    for i in 0..70_000u32 {
+        let (x, y) = (1000.0 + f64::from(i % 500) * 3.0, 1000.0 + f64::from(i / 500) * 3.0);
+        let line = Line { a: Vec3::new(x, y, 0.0), b: Vec3::new(x + 1.0, y + 1.0, 0.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+    }
+}
+
+#[test]
+fn pick_point_in_a_crowded_drawing_finds_the_boundary() {
+    // #1014: the whole drawing went into the boundary search, which gives up above its cap.
+    let mut s = Session::new();
+    crowded(&mut s);
+    let r = rect(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let island = rect(&mut s, [4.0, 4.0], [6.0, 6.0]);
+    let h = handle(&s.execute("hatch", &json!({ "points": [[2, 2]], "pattern": "SOLID" })).unwrap());
+    let hh = hatch(&s, &h);
+    assert_eq!(hh.loops.len(), 2, "outer loop and island");
+    assert_eq!(hh.loops[0].sources, vec![Handle::parse_hex(&r).unwrap()]);
+    assert_eq!(hh.loops[1].sources, vec![Handle::parse_hex(&island).unwrap()]);
+    // A boundary much larger than the first windows around the point, made of separate lines.
+    for pts in [[[-900, -900], [900, -900]], [[900, -900], [900, 900]], [[900, 900], [-900, 900]], [[-900, 900], [-900, -900]]] {
+        s.execute("line", &json!({ "points": pts })).unwrap();
+    }
+    let big = handle(&s.execute("hatch", &json!({ "points": [[-500, -500]], "pattern": "SOLID" })).unwrap());
+    let bh = hatch(&s, &big);
+    assert_eq!(bh.loops[0].sources.len(), 4);
+    assert_eq!(bh.loops.len(), 3, "the rectangle and the square nested in it are islands");
+    // No boundary at all, and one inside the crowd: errors, never a hang or a panic.
+    assert!(s.execute("hatch", &json!({ "points": [[-5000, -5000]] })).is_err());
+    assert!(s.execute("hatch", &json!({ "points": [[1700.2, 1200.9]] })).is_err());
+}
+
+#[test]
+fn a_gap_bridge_chain_from_outside_the_search_window_does_not_close_the_boundary() {
+    // A square whose right side has a 0.8 gap, HPGAPTOL 1, and free line ends above it, in x
+    // order: w, x, y. Gap bridges go greedily, so in the whole drawing w takes x, y takes the
+    // gap's upper end and the square stays open: no boundary. The drawing is 896 x 896, so one
+    // of the windows around the pick reaches 7 units out, holds the square with a margin of
+    // the gap and every line but w's; without w, x takes y, the gap closes, and the search
+    // must not stop at that square.
+    let mut s = Session::new();
+    s.execute("setvar", &json!({ "name": "HPGAPTOL", "value": 1 })).unwrap();
+    let mut lines = Vec::new();
+    for pts in [
+        [[0.0, 0.0], [10.0, 0.0]],
+        [[0.0, 0.0], [0.0, 10.0]],
+        [[0.0, 10.0], [10.0, 10.0]],
+        [[10.0, 0.0], [10.0, 9.0]],
+        [[10.0, 10.0], [10.0, 9.8]],
+        [[9.7, 10.6], [11.5, 10.6]], // y
+        [[8.0, 11.4], [9.2, 11.4]],  // x
+        [[8.9, 12.3], [8.9, 13.5]],  // w
+        [[895.0, 895.0], [896.0, 896.0]],
+    ] {
+        lines.push(s.execute("line", &json!({ "points": pts })).unwrap()["handles"][0].clone());
+    }
+    let e = s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap_err();
+    assert_eq!(e.to_string(), "Valid hatch boundary not found.");
+    // Without the line that starts the chain, the gap closes in the whole drawing too.
+    s.execute("erase", &json!({ "handles": [lines[7]] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap());
+    assert_eq!(hatch(&s, &h).loops[0].sources.len(), 5, "the square's five lines, bridged");
+}
+
+/// A hatch in the current space without its outline.
+fn lone_hatch(s: &mut Session) -> String {
+    let r = rect(s, [0.0, 0.0], [4.0, 2.0]);
+    let h = handle(&s.execute("hatch", &json!({ "handles": [r.clone()], "associative": false })).unwrap());
+    s.execute("erase", &json!({ "handles": [r] })).unwrap();
+    h
+}
+
+#[test]
+fn recreating_a_boundary_refuses_a_hatch_of_another_space_before_any_change() {
+    let mut s = Session::new();
+    let in_model = lone_hatch(&mut s);
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let in_layout = lone_hatch(&mut s);
+    let state = |s: &Session| (s.doc().unwrap().entity_count(), hatch(s, &in_model), hatch(s, &in_layout));
+    let before = state(&s);
+    // The hatch of the current space first: it must not be changed before the other is refused.
+    for hs in [vec![&in_model], vec![&in_layout, &in_model]] {
+        for associate in [false, true] {
+            let e = s.execute("hatchedit", &json!({ "handles": hs, "recreate": "polyline", "associate": associate, "scale": 2 })).unwrap_err();
+            assert!(e.to_string().contains("not in the current space"), "{e}");
+            assert_eq!(state(&s), before, "{hs:?}, associate {associate}");
+        }
+    }
+    // -HATCHEDIT with that hatch selected ends with the same message.
+    for answer in ["No", "Yes"] {
+        let logged = s.log.len();
+        s.set_selection(vec![Handle::parse_hex(&in_model).unwrap()]);
+        s.start("hatchedit").unwrap();
+        for k in ["recreate Boundary", "Polyline", answer] {
+            s.input(Input::Keyword(k.into())).unwrap();
+        }
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert!(s.log[logged..].iter().any(|m| m.contains("not in the current space")), "{:?}", &s.log[logged..]);
+        assert_eq!(state(&s), before, "-HATCHEDIT, link {answer}");
+    }
+    // Edits that add no boundary still reach a hatch of another space.
+    s.execute("hatchedit", &json!({ "handles": [in_model], "scale": 2 })).unwrap();
+    assert_ne!(hatch(&s, &in_model).scale, hatch(&s, &in_layout).scale);
+    // In its own space, here a layout, the boundary is made there and linked.
+    let v = s.execute("hatchedit", &json!({ "handles": [in_layout], "recreate": "polyline", "associate": true })).unwrap();
+    let made = Handle::parse_hex(v["handles"][0].as_str().unwrap()).unwrap();
+    assert_eq!(s.doc().unwrap().space_of(made), Some(s.space()));
+    assert_eq!(hatch(&s, &in_layout).loops[0].sources, [made]);
 }

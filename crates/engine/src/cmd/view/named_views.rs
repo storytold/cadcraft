@@ -120,11 +120,13 @@ fn save(s: &mut Session, name: &str, window: Option<Bounds2>, snapshot: bool) ->
                 return Err(EngineError::Other("The window has no area.".into()));
             }
             // In a twisted view the window's box on screen is larger than its world box.
-            let (center, width, height) = crate::View::twisted_box(b, twist);
-            // Turning corners near the number limit can overflow: save no view that can't be restored.
-            if !(center.is_finite() && width.is_finite() && height.is_finite() && width > 1e-12 && height > 1e-12) {
+            // Turning corners near the number limit can overflow, and the box left without them is
+            // not the window's (#3812): save no view of part of it, nor one that can't be restored.
+            let fits = crate::View::twisted_box_whole(b, twist)
+                .filter(|(c, w, h)| c.is_finite() && w.is_finite() && h.is_finite() && *w > 1e-12 && *h > 1e-12);
+            let Some((center, width, height)) = fits else {
                 return Err(EngineError::Other("The window is too large for a twisted view.".into()));
-            }
+            };
             (center, height, width)
         }
         None => {
@@ -149,7 +151,7 @@ fn save(s: &mut Session, name: &str, window: Option<Bounds2>, snapshot: bool) ->
         }
         d.views.retain(|v| !v.name.eq_ignore_ascii_case(old));
     }
-    d.views.push(NamedView { name: name.to_string(), center, height, width, layer_state, twist, layout });
+    d.views.push(NamedView { name: name.to_string(), center, height, width, layer_state, twist, layout, view3d: None });
     let msg = if replaced.is_some() { format!("View \"{name}\" replaced.") } else { format!("View \"{name}\" saved.") };
     Ok(json!({ "name": name, "center": [center.x, center.y], "height": height, "width": width, "message": msg }))
 }
@@ -195,15 +197,18 @@ fn restore(s: &mut Session, name: &str) -> Result<Value> {
         }
     }
     let mut msg = format!("View \"{}\" restored.", v.name);
+    let mut kept = Vec::new();
     if let Some(state) = &v.layer_state {
         let d = s.doc_mut()?;
         match d.layer_states.iter().find(|l| l.name.eq_ignore_ascii_case(state)).cloned() {
-            Some(saved) => super::super::layer::restore_layers(d, saved.layers),
+            Some(saved) => kept = super::super::layer::restore_layers(d, saved.layers),
             None => msg.push_str(&format!(" Its layer snapshot \"{state}\" is missing.")),
         }
     }
     s.touch();
-    Ok(json!({ "name": v.name, "message": msg }))
+    let mut out = json!({ "name": v.name, "message": msg });
+    super::super::layer::report_kept_linetypes(&mut out, &kept);
+    Ok(out)
 }
 
 fn delete(s: &mut Session, pats: &[String]) -> Result<Value> {
@@ -284,8 +289,8 @@ impl Interactive for ViewM {
             Stage::Main => Prompt::new("Enter an option", Accept::TEXT).kw(&["?", "Delete", "Orthographic", "Restore", "Save", "sEttings", "Window"]),
             Stage::List => Prompt::new("Enter view name(s) to list", Accept::TEXT).default("*"),
             Stage::Delete => Prompt::new("Enter view name(s) to delete", Accept::TEXT),
-            Stage::Restore => Prompt::new("Enter view name to restore", Accept::TEXT),
-            Stage::Save | Stage::WindowName => Prompt::new("Enter view name to save", Accept::TEXT),
+            Stage::Restore => Prompt::new("Enter view name to restore", Accept::TEXT).quoted_name(),
+            Stage::Save | Stage::WindowName => Prompt::new("Enter view name to save", Accept::TEXT).quoted_name(),
             Stage::WindowFirst => Prompt::new("Specify first corner", Accept::POINT),
             Stage::WindowSecond(a) => Prompt::new("Specify opposite corner", Accept::POINT).corner(a),
             Stage::Settings => Prompt::new("Enter an option", Accept::TEXT).kw(&["Layer snapshot"]),

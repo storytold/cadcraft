@@ -35,14 +35,15 @@ fn font_of(fs_type: u16, metrics: usize, chars: &[char]) -> Vec<u8> {
     let glyphs: Vec<sfnt::Glyph> = std::iter::once(sfnt::notdef()).chain((0..chars.len()).map(|i| sfnt::glyph(&[shapes[i % 2].clone()]))).collect();
     // One segment per character: chars[i] → glyph i + 1.
     let cmap: Vec<(u16, u16, i16)> = chars.iter().zip(1u16..).map(|(c, g)| (*c as u16, *c as u16, g.wrapping_sub(*c as u16) as i16)).collect();
-    sfnt::bytes(&sfnt::Sfnt { glyphs: &glyphs, cmap: &cmap, advance: 600, lsb: 50, metrics, fs_type, ink_box: [0, 0, 600, 700] })
+    sfnt::bytes(&sfnt::Sfnt { glyphs: &glyphs, cmap: &cmap, advance: 600, lsb: 50, metrics, fs_type, ink_box: [0, 0, 600, 700], family: None })
 }
 
 /// The characters of the Thai test font: no, sara aa, sara am, mai tho and nikhahit.
 const THAI: [char; 5] = ['\u{0E19}', '\u{0E32}', '\u{0E33}', '\u{0E49}', '\u{0E4D}'];
 
 /// Register the test fonts once: an embeddable one, one with a restricted licence, one
-/// the PDF writer accepts but can't subset (its `hmtx` is short), and one with Thai letters.
+/// the PDF writer accepts but can't subset (its `hmtx` is short), one with Thai letters
+/// and one with an accented letter.
 fn fonts() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -50,6 +51,7 @@ fn fonts() {
         cadcraft_fonts::ttf::register("cadcraft-pdf-restricted.ttf", test_font(0x0002, 3));
         cadcraft_fonts::ttf::register("cadcraft-pdf-short-hmtx.ttf", test_font(0, 1));
         cadcraft_fonts::ttf::register("cadcraft-pdf-thai.ttf", font_of(0, THAI.len() + 1, &THAI));
+        cadcraft_fonts::ttf::register("cadcraft-pdf-accent.ttf", font_of(0, 4, &['A', '\u{C1}', '\u{0E19}']));
     });
 }
 
@@ -84,6 +86,7 @@ fn drawing() -> Drawing {
     style(&mut d, "Locked", "cadcraft-pdf-restricted.ttf");
     style(&mut d, "Short", "cadcraft-pdf-short-hmtx.ttf");
     style(&mut d, "Thai", "cadcraft-pdf-thai.ttf");
+    style(&mut d, "Accent", "cadcraft-pdf-accent.ttf");
     d
 }
 
@@ -188,6 +191,20 @@ fn rotation_width_factor_and_obliquing_go_into_the_text_matrix() {
     assert!(em_mm > 0.0);
 }
 
+/// #3401: a window plotted with the twist of the view it was picked in turns the text with the
+/// drawing: text running along the turned X axis plots level; without the twist it does not.
+#[test]
+fn a_turned_window_plot_turns_the_text_with_the_drawing() {
+    let mut d = drawing();
+    text(&mut d, &Space::Model, "Real", (0.0, 0.0), "A", (-30f64.to_radians(), 1.0, 0.0));
+    let window = json!([[-50, -50], [50, 50]]);
+    let turned = matrices(&pdf(&d, &Space::Model, json!({"window": window, "twist": 30})));
+    let [a, b, ..] = turned[0];
+    assert!(a > 0.0 && b.abs() < 1e-3 * a, "the baseline is level: {turned:?}");
+    let plain = matrices(&pdf(&d, &Space::Model, json!({"window": window})));
+    assert!(plain[0][1] < -0.1 * plain[0][0], "the baseline slopes down unturned: {plain:?}");
+}
+
 #[test]
 fn a_font_the_writer_cannot_subset_plots_as_outlines() {
     let mut d = drawing();
@@ -234,6 +251,7 @@ fn text_seen_through_a_viewport_and_on_layers() {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     };
@@ -288,6 +306,167 @@ fn hostile_text_never_panics() {
     pdf(&d, &Space::Model, json!({"compress": true}));
 }
 
+#[test]
+fn pdf_culls_text_outside_plot_window() {
+    // Why: embedded glyphs completely outside `clip_pt` add redundant font/text operators and bloat PDFs.
+    let mut d = drawing();
+    text(&mut d, &Space::Model, "Real", (5.0, 5.0), "AB", (0.0, 1.0, 0.0));
+    text(&mut d, &Space::Model, "Real", (200.0, 200.0), "AB", (0.0, 1.0, 0.0));
+    let p = pdf(&d, &Space::Model, json!({ "window": [[0.0, 0.0], [30.0, 30.0]] }));
+    assert_eq!(
+        pdf_read::count(p.content(), "Tj"),
+        2,
+        "only in-window AB (2 glyphs) should be emitted, out-of-window AB must be culled: {}",
+        p.content()
+    );
+}
+
+#[test]
+fn pdf_keeps_glyph_when_origin_outside_but_bounds_intersect_clip() {
+    // Why: culling on `g.origin` alone would drop wide or rotated glyphs whose ink reaches inside `clip_pt`.
+    let mut d = drawing();
+    // 'A' origin at x = -15 is outside [0, 30], but width_factor = 3.0 extends its outline into [0, 30].
+    text(&mut d, &Space::Model, "Real", (-15.0, 5.0), "A", (0.0, 3.0, 0.0));
+    text(&mut d, &Space::Model, "Real", (-100.0, 5.0), "B", (0.0, 1.0, 0.0));
+    let p = pdf(&d, &Space::Model, json!({ "window": [[0.0, 0.0], [30.0, 30.0]] }));
+    assert_eq!(pdf_read::count(p.content(), "Tj"), 1, "clipped-in A must be retained and far-outside B must be culled: {}", p.content());
+}
+
+#[test]
+fn pdf_culls_text_in_paper_margin_outside_aspect_mismatched_window() {
+    // Why: when a plot window's aspect ratio differs from the paper's printable area, both the
+    // page clip rectangle (`W n`) and embedded text culling must use `printable ∩ window` so
+    // margin strokes and margin text are clipped identically.
+    let mut d = drawing();
+    text(&mut d, &Space::Model, "Real", (10.0, 10.0), "A", (0.0, 1.0, 0.0));
+    text(&mut d, &Space::Model, "Real", (120.0, 10.0), "B", (0.0, 1.0, 0.0));
+    let p = pdf(&d, &Space::Model, json!({ "width": 200.0, "height": 100.0, "landscape": false, "window": [[0.0, 0.0], [100.0, 100.0]] }));
+    assert_eq!(pdf_read::count(p.content(), "Tj"), 1, "only in-window A must be emitted; paper-margin B must be culled: {}", p.content());
+    let clip = pdf_read::clip_rect(p.content()).expect("page clip rect");
+    assert!(((clip[2] - clip[0]) - (clip[3] - clip[1])).abs() < 1e-2, "vector clip path must also match the square 100x100 window: {clip:?}");
+}
+
+#[test]
+fn pdf_plots_raster_image_xobject() {
+    let mut d = drawing();
+    let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+    d.rasters.insert("test.png", std::sync::Arc::new(cadcraft_doc::Raster::new(2, 2, rgba.to_vec()).unwrap()));
+    let img = cadcraft_doc::Image {
+        insert: Vec3::new(0.0, 0.0, 0.0),
+        u: Vec3::new(10.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 5.0, 0.0),
+        size: cadcraft_geom::Vec2::new(2.0, 2.0),
+        path: "test.png".into(),
+        name: "test".into(),
+        clip: Vec::new(),
+        clipping: false,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: cadcraft_geom::Vec2::ZERO,
+        resolution_units: 0,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    let bytes = plot(&d, &Space::Model, &json!({"compress": false})).unwrap();
+    let p = pdf_read::read(&bytes);
+    assert!(pdf_read::count(p.content(), "Do") >= 1, "page stream must invoke Image XObject with Do: {}", p.content());
+}
+
+#[test]
+fn pdf_plots_crossed_frame_when_image_file_is_missing() {
+    let mut d = drawing();
+    let img = cadcraft_doc::Image {
+        insert: Vec3::new(0.0, 0.0, 0.0),
+        u: Vec3::new(10.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 5.0, 0.0),
+        size: cadcraft_geom::Vec2::new(2.0, 2.0),
+        path: "missing.png".into(),
+        name: "missing".into(),
+        clip: Vec::new(),
+        clipping: false,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: cadcraft_geom::Vec2::ZERO,
+        resolution_units: 0,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    let bytes = plot(&d, &Space::Model, &json!({"compress": false})).unwrap();
+    let p = pdf_read::read(&bytes);
+    assert_eq!(pdf_read::count(p.content(), "Do"), 0, "missing image must not emit Do: {}", p.content());
+    assert!(pdf_read::count(p.content(), "S") >= 1, "missing image must draw crossed placeholder strokes: {}", p.content());
+}
+
+#[test]
+fn pdf_keeps_distinct_xobjects_for_2x1_and_1x2_transparent_rasters() {
+    use craft_pdf::syntax::object::{Dict, Stream};
+    let mut d = drawing();
+    // Same RGBA bytes, different dimensions (2x1 vs 1x2) with alpha < 255.
+    let rgba = vec![255, 0, 0, 128, 0, 0, 255, 128];
+    d.rasters.insert("r2x1.png", std::sync::Arc::new(cadcraft_doc::Raster::new(2, 1, rgba.clone()).unwrap()));
+    d.rasters.insert("r1x2.png", std::sync::Arc::new(cadcraft_doc::Raster::new(1, 2, rgba).unwrap()));
+    let make_img = |path: &str, x: f64| cadcraft_doc::Image {
+        insert: Vec3::new(x, 0.0, 0.0),
+        u: Vec3::new(10.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 10.0, 0.0),
+        size: cadcraft_geom::Vec2::new(1.0, 1.0),
+        path: path.into(),
+        name: path.into(),
+        clip: Vec::new(),
+        clipping: false,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: cadcraft_geom::Vec2::ZERO,
+        resolution_units: 0,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(make_img("r2x1.png", 0.0))).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Image(make_img("r1x2.png", 20.0))).unwrap();
+    let bytes = plot(&d, &Space::Model, &json!({"compress": false})).unwrap();
+    let pdf = craft_pdf::open_slice(&bytes, None).expect("valid PDF");
+    let xobjs = pdf.pages()[0].raw().get::<Dict<'_>>(b"Resources").unwrap().get::<Dict<'_>>(b"XObject").unwrap();
+    let mut dims: Vec<(i64, i64)> = xobjs
+        .keys()
+        .filter_map(|k| {
+            let st = xobjs.get::<Stream<'_>>(k.as_ref())?;
+            Some((st.dict().get::<i64>(b"Width")?, st.dict().get::<i64>(b"Height")?))
+        })
+        .collect();
+    dims.sort_unstable();
+    assert_eq!(dims, vec![(1, 2), (2, 1)], "2x1 and 1x2 transparent rasters must not collide");
+}
+
+/// Images of one file at different brightness and contrast are each plotted as adjusted, and
+/// those set alike still share one stored picture.
+#[test]
+fn pdf_plots_each_image_with_its_own_brightness_and_contrast() {
+    use craft_pdf::syntax::object::{Dict, Stream};
+    let mut d = drawing();
+    d.rasters.insert("test.png", std::sync::Arc::new(cadcraft_doc::Raster::new(1, 1, vec![100, 100, 100, 255]).unwrap()));
+    for (n, (brightness, contrast)) in [(50, 50), (80, 50), (80, 50), (50, 90)].into_iter().enumerate() {
+        let img = cadcraft_doc::Image {
+            insert: Vec3::new(20.0 * n as f64, 0.0, 0.0),
+            u: Vec3::new(10.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 10.0, 0.0),
+            size: cadcraft_geom::Vec2::new(1.0, 1.0),
+            path: "test.png".into(),
+            name: "test".into(),
+            brightness,
+            contrast,
+            ..cadcraft_doc::Image::default()
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    }
+    let bytes = plot(&d, &Space::Model, &json!({"compress": false})).unwrap();
+    let pdf = craft_pdf::open_slice(&bytes, None).expect("valid PDF");
+    let xobjs = pdf.pages()[0].raw().get::<Dict<'_>>(b"Resources").unwrap().get::<Dict<'_>>(b"XObject").unwrap();
+    let pictures = xobjs.keys().filter(|k| xobjs.get::<Stream<'_>>(k.as_ref()).is_some_and(|st| st.dict().get::<i64>(b"Width").is_some())).count();
+    assert_eq!(pictures, 3, "as attached, brighter (shared by two) and more contrast");
+}
+
 /// The text layer reads as typed (issue #2899): the shaper splits sara am into nikhahit and
 /// sara aa and draws the nikhahit before the tone mark, so in น้ำ the sara aa carries ำ, after
 /// the tone mark, and the nikhahit is drawn as an outline. Every glyph is still drawn.
@@ -335,4 +514,29 @@ fn a_glyph_shared_by_two_characters_reads_right_in_both() {
         let doc = pdf(&d, &Space::Model, json!({}));
         assert_eq!(read_text(&doc), words.concat(), "{}", doc.content());
     }
+}
+
+/// A letter and its mark drawn as one glyph read as both: the glyph shows the whole pair, on the
+/// sheet and through a viewport, and a plain letter beside it still reads as itself.
+#[test]
+fn a_glyph_that_joins_characters_reads_as_all_of_them() {
+    // The Thai letter has the line shaped, which joins A and the acute accent as the font's Á.
+    let typed = "\u{0E19}A\u{301}A";
+    let mut d = drawing();
+    text(&mut d, &Space::Model, "Accent", (0.0, 0.0), typed, (0.0, 1.0, 0.0));
+    let doc = pdf(&d, &Space::Model, json!({}));
+    assert_eq!(codes(&doc).len(), 3, "the letter and its mark are one glyph: {}", doc.content());
+    assert_eq!(read_text(&doc), typed);
+    let vp = Viewport {
+        center: Vec3::new(50.0, 50.0, 0.0),
+        width: 100.0,
+        height: 100.0,
+        view_center: Vec2::new(10.0, 5.0),
+        view_height: 100.0,
+        id: 2,
+        ..Viewport::default()
+    };
+    let sheet = Space::Paper("Layout1".into());
+    d.add(&sheet, Common::default(), EntityKind::Viewport(vp)).unwrap();
+    assert_eq!(read_text(&pdf(&d, &sheet, json!({}))), typed);
 }

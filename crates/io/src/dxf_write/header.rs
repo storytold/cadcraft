@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::{DimVal, Drawing, HVal, K, Ucs, Vec3, Version, W, dxf_ext};
 
 /// Header variables we write, with their group codes (DXF Reference, HEADER section).
@@ -8,6 +10,7 @@ const HEADER_VARS: &[(&str, i32)] = &[
     ("LIMMAX", -2),
     ("SNAPUNIT", -2),
     ("GRIDUNIT", -2),
+    ("TILEMODE", 70),
     ("ORTHOMODE", 70),
     ("FILLMODE", 70),
     ("MIRRTEXT", 70),
@@ -57,6 +60,9 @@ const HEADER_VARS: &[(&str, i32)] = &[
     // record below repeats it). Written so a drawing opened on its saved view saves it back.
     ("VIEWCTR", -2),
     ("VIEWSIZE", 40),
+    // The drawing's "last saved by" property, kept as read: the DWG bridge stores it in the
+    // DWG's summary info, which was left empty.
+    ("LASTSAVEDBY", 1),
 ];
 
 /// Model space's current UCS from the header (UCSORG, UCSXDIR, UCSYDIR, UCSNAME): unusable
@@ -83,7 +89,9 @@ pub(super) fn model_ucs(d: &Drawing) -> Ucs {
 /// otherwise stay its defaults (0.18 text, 4 decimals) whatever the current style says (#1051).
 /// `$DIMSCALE` is a header variable of its own. Variables set with SETVAR that differ from the
 /// style are its overrides and are written instead, so they are kept with the drawing (#3100).
-fn dim_header_vars(w: &mut W, d: &Drawing) {
+/// An arrowhead is named as its block is in the file (`arrows`, by exact name, else by upper-case
+/// name), so that the name leads to the block: "Architectural tick" is `_ArchTick` there.
+fn dim_header_vars(w: &mut W, d: &Drawing, arrows: &HashMap<String, String>) {
     let name = d.header.str("DIMSTYLE", "Standard");
     let Some(style) = d.dim_style(&name) else { return };
     let mut v = serde_json::to_value(style).unwrap_or_default();
@@ -104,13 +112,22 @@ fn dim_header_vars(w: &mut W, d: &Drawing) {
                     continue;
                 }
                 w.s(9, format!("${var}"));
-                w.s(if *kind == K::TextStyle { 7 } else { 1 }, n);
+                if *kind == K::TextStyle {
+                    w.s(7, n);
+                } else {
+                    let written = arrows.get(n.trim()).or_else(|| arrows.get(&n.trim().to_ascii_uppercase()));
+                    w.s(1, written.map_or(n, String::as_str));
+                }
             }
             K::Linetype => {}
             _ => match dxf_ext::encode(*kind, value, &none, &none, &none) {
                 Some(DimVal::Real(x)) => {
                     w.s(9, format!("${var}"));
                     w.f(40, x);
+                }
+                Some(DimVal::Angle(deg)) => {
+                    w.s(9, format!("${var}"));
+                    w.f(40, deg.to_radians());
                 }
                 Some(DimVal::Int(i)) if i16::try_from(i).is_ok() => {
                     w.s(9, format!("${var}"));
@@ -126,9 +143,31 @@ fn dim_header_vars(w: &mut W, d: &Drawing) {
     }
 }
 
+/// `$XCLIPFRAME`: whether clipped references show their boundary (0 no, 1 yes, 2 yes but not
+/// plotted). Left out, CADCraft takes its default, 2. From 2010 on it is a 280 with these
+/// values; 2004 and 2007 have a 290, yes or no, so there 2 is left out: written as 1 it would come
+/// back plotted. No 2000 file is known to hold it, so a DXF of that version goes without; the DWG
+/// bridge is R2000 text whatever the DWG's version, and its reader takes the 280.
+fn clip_frame_var(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
+    let Some(mode) = d.header.get("XCLIPFRAME").and_then(HVal::as_i64) else { return };
+    let (code, value) = match version {
+        _ if bridge || version >= Version::R2010 => (280, mode),
+        Version::R2004 | Version::R2007 if matches!(mode, 0 | 1) => (290, mode),
+        _ => return,
+    };
+    w.s(9, "$XCLIPFRAME");
+    w.i(code, value);
+}
+
 /// Write modelled HEADER variables with their declared DXF group types, then dimension style variables.
-pub(super) fn header_vars(w: &mut W, d: &Drawing) {
+/// `bridge`: the text is for the DWG bridge, not a DXF file.
+pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool, arrows: &HashMap<String, String>) {
     for (name, code) in HEADER_VARS {
+        // Not a HEADER variable of a DXF file: it goes in the variable dictionary (#3972). The DWG
+        // writer takes it from this text.
+        if *name == "CTABLESTYLE" && !bridge {
+            continue;
+        }
         let Some(v) = d.header.get(name) else { continue };
         match (*code, v) {
             (-2 | -3, HVal::Point(p)) => {
@@ -175,7 +214,8 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing) {
             }
         }
     }
-    dim_header_vars(w, d);
+    clip_frame_var(w, d, version, bridge);
+    dim_header_vars(w, d, arrows);
 }
 
 /// `$DWGCODEPAGE`: before 2007 the code page read from the file when CADCraft knows it, in which

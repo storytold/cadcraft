@@ -833,3 +833,21 @@ fn an_extrim_edge_left_in_paper_space_previews_and_cuts_nothing_in_a_viewport() 
     let _ = s.input(cadcraft_engine::Input::Point(side));
     assert!(untouched(&s, shown) && untouched(&s, hidden) && untouched(&s, paper), "nothing was trimmed");
 }
+
+#[test]
+fn a_point_takes_its_z_from_what_the_viewport_draws() {
+    let Sheet { mut s, hidden, a, b, .. } = sheet();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(hidden, |e| {
+            let EntityKind::Line(l) = &mut e.kind else { panic!("not a line") };
+            (l.a.z, l.b.z) = (7.0, 7.0);
+        })
+        .unwrap();
+    let mut z = |viewport: &str| {
+        enter(&mut s, viewport);
+        s.execute("id", &json!({ "at": [5, 0] })).unwrap()["z"].as_f64().unwrap()
+    };
+    assert_eq!(z(&b), 7.0, "the line on top");
+    assert_eq!(z(&a), 0.0, "the line on top is frozen here");
+}
