@@ -28,6 +28,14 @@ struct LpmState {
     state_sel: Option<String>,
 }
 
+impl LpmState {
+    fn clear_missing_selection(&mut self, drawing: Option<&cadcraft_doc::Drawing>) {
+        if self.selected.as_deref().is_some_and(|name| drawing.and_then(|d| d.layer(name)).is_none()) {
+            self.selected = None;
+        }
+    }
+}
+
 fn rgb32(r: Rgb) -> Color32 {
     Color32::from_rgb(r.0, r.1, r.2)
 }
@@ -239,8 +247,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let sid = egui::Id::unique("lpm_state");
     let mut st: LpmState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
     let mut actions: Vec<(&str, Value)> = Vec::new();
-    let Ok(dst) = app.session.state() else {
+    let dst = app.session.try_state();
+    st.clear_missing_selection(dst.map(|dst| dst.doc.as_ref()));
+    let Some(dst) = dst else {
         *open = false;
+        ctx.data_mut(|dd| dd.insert_temp(sid, st));
         return;
     };
     let uid = dst.uid;
@@ -439,6 +450,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         ctx.request_repaint();
     }
     let refused = run_actions(app, actions);
+    st.clear_missing_selection(app.session.try_doc());
     if !*open {
         app.layer_delete_refusal = None;
     } else if let Some(message) = refused {
@@ -896,6 +908,29 @@ mod tests {
         assert!(first > 0.0 && first < 700.0 && (last - first).abs() < 0.5, "window height drifted: {heights:?}");
     }
 
+    #[test]
+    fn deleting_the_selected_layer_clears_the_selection() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({ "name": "Empty" })).unwrap();
+        app.run("ui.dialog.layers", json!({})).unwrap();
+        let sid = egui::Id::unique("lpm_state");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1400.0, 900.0))
+            .with_context_setup(move |ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+                ctx.data_mut(|d| d.insert_temp(sid, LpmState { selected: Some("Empty".into()), ..LpmState::default() }));
+            })
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, app: &mut CadApp| crate::dialogs::show(app, ui.ctx()), app);
+        h.run_steps(2);
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.state().session.doc().unwrap().layer("Empty").is_none());
+        assert!(h.ctx.data(|d| d.get_temp::<LpmState>(sid).unwrap().selected.is_none()));
+    }
+
     /// #2860: a refused Delete Layer explains why, takes its own dismissal keys, and belongs
     /// to the open manager for that drawing.
     #[test]
@@ -925,8 +960,9 @@ mod tests {
             },
             app,
         );
+        let sid = egui::Id::unique("lpm_state");
         let selected = LpmState { selected: Some("Walls".into()), ..LpmState::default() };
-        h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("lpm_state"), selected));
+        h.ctx.data_mut(|d| d.insert_temp(sid, selected.clone()));
         h.run_steps(2);
         h.get_by_label("Delete Layer").click();
         h.run_steps(3);
@@ -985,6 +1021,8 @@ mod tests {
         h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
         h.run_steps(3);
         assert!(h.query_by_label(alert).is_none(), "returning to the drawing starts without an alert");
+        assert!(h.ctx.data(|d| d.get_temp::<LpmState>(sid).unwrap().selected.is_none()));
+        h.ctx.data_mut(|d| d.insert_temp(sid, selected));
         h.get_by_label("Delete Layer").click();
         h.run_steps(3);
         assert!(h.query_by_label(alert).is_some());

@@ -438,14 +438,18 @@ fn run_layerp(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("layer.delete", "`name` is required"))?.to_string();
+    let existed = s.doc()?.layer(&name).is_some();
     delete(s, &name)?;
-    forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    if existed {
+        forget_in_copies(s.doc_mut()?, |l| l.eq_ignore_ascii_case(&name));
+    }
     ok()
 }
 
-/// `layer.delete` but for [`forget_in_copies`], which a caller deleting many layers does once.
+/// Delete a layer if present, leaving [`forget_in_copies`] to the caller so bulk deletions can
+/// update the copies once.
 pub(crate) fn delete(s: &mut Session, name: &str) -> Result<()> {
-    // Read only until nothing is left to refuse: `doc_mut` alone records an undo step.
+    // Check refusals and existence before `doc_mut`, which alone records an undo step.
     let d = s.doc()?;
     // A refusal is a sentence the Layer Properties Manager shows as it is (#2860), so it names
     // the layer and the reason, not the command and its parameters.
@@ -461,6 +465,9 @@ pub(crate) fn delete(s: &mut Session, name: &str) -> Result<()> {
     }
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
         return refuse("it has objects on it");
+    }
+    if d.layer(name).is_none() {
+        return Ok(());
     }
     let d = s.doc_mut()?;
     d.layers.retain(|l| !l.name.eq_ignore_ascii_case(name));
@@ -1348,6 +1355,21 @@ mod tests {
         }
         s.execute("redo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+
+    #[test]
+    fn deleting_a_missing_layer_keeps_redo() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+        s.execute("layer.delete", &json!({ "name": "a" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("undo", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty());
+        assert!(s.doc().unwrap().layer("A").is_none());
+        s.execute("layer.delete", &json!({ "name": "A" })).unwrap();
+        s.execute("redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+        assert!(s.doc().unwrap().layer("A").is_none());
     }
 
     #[test]
