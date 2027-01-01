@@ -13,29 +13,23 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use cadcraft_doc::{Common, Drawing, EntityKind, Layer, PolyfaceMesh, Space};
+use cadcraft_doc::{Common, Drawing, EntityKind, Layer, PolyfaceMesh, Space, is_xml, read_control::ReadControl};
 use cadcraft_geom::Vec3;
 use craft_xml::{Event, Limits, Options};
 
 use crate::{IoError, Result};
 
-/// Largest LandXML file read. Surfaces of whole mines or road corridors run to hundreds of
-/// megabytes, larger than craft-xml's default.
-const MAX_INPUT: usize = 1 << 30;
+/// Largest LandXML file read: as large as OPEN and IMPORT read any file. Surfaces of whole mines or
+/// road corridors run to hundreds of megabytes, larger than craft-xml's default.
+const MAX_INPUT: usize = 512 << 20;
+/// How many XML events are read between two checks for a cancel.
+const CANCEL_EVERY: usize = 4096;
 /// Points over all surfaces (24 bytes each kept), and point ids in one surface ([`Ids`]).
 const MAX_POINTS: usize = 12_000_000;
 /// Faces over all surfaces (16 bytes each kept, see [`Surface::faces`]).
 const MAX_FACES: usize = 24_000_000;
 /// Bytes of text inside one `<P>` or `<F>`: three or four numbers and their spacing.
 const MAX_ITEM_TEXT: usize = 256;
-
-/// Whether `bytes` start as XML does: with a `<`, after any byte-order mark and white space, in
-/// UTF-8 or UTF-16. A DXF never does.
-pub fn is_xml(bytes: &[u8]) -> bool {
-    let marks: [&[u8]; 3] = [&[0xEF, 0xBB, 0xBF], &[0xFF, 0xFE], &[0xFE, 0xFF]];
-    let body = marks.iter().find_map(|m| bytes.strip_prefix(*m)).unwrap_or(bytes);
-    body.iter().find(|b| **b != 0 && !b.is_ascii_whitespace()) == Some(&b'<')
-}
 
 /// Whether `bytes` are a LandXML document: the root element is `LandXML`, whatever comes before
 /// it (an XML declaration, comments, a document type declaration) and however long that is.
@@ -53,8 +47,9 @@ pub fn is_landxml(bytes: &[u8]) -> bool {
     false
 }
 
-/// Read a LandXML document's TIN surfaces.
-pub fn read(bytes: &[u8]) -> Result<Drawing> {
+/// Read a LandXML document's TIN surfaces. Once `control` is cancelled it stops at its next check
+/// with [`IoError::Cancelled`].
+pub fn read(bytes: &[u8], control: &ReadControl) -> Result<Drawing> {
     if bytes.len() > MAX_INPUT {
         return Err(IoError::Format(format!("LandXML: the file is larger than {} MB", MAX_INPUT >> 20)));
     }
@@ -63,7 +58,12 @@ pub fn read(bytes: &[u8]) -> Result<Drawing> {
     let text = craft_xml::to_utf8(bytes);
     let mut events = opts.events(&text);
     let mut r = Reader::default();
+    let mut read = 0usize;
     while let Some(e) = events.next().map_err(|e| IoError::Format(format!("LandXML: {e}")))? {
+        if read.is_multiple_of(CANCEL_EVERY) && control.cancelled() {
+            return Err(IoError::Cancelled);
+        }
+        read += 1;
         r.event(e)?;
     }
     r.finish()
@@ -430,4 +430,18 @@ fn layer_name(d: &Drawing, surface: &str) -> String {
         n += 1;
     }
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_read_stops_with_cancelled() {
+        let text = b"<LandXML><Surfaces><Surface><Definition><Pnts/></Definition></Surface></Surfaces></LandXML>";
+        let control = ReadControl::new();
+        assert!(!matches!(read(text, &control), Err(IoError::Cancelled)));
+        control.cancel();
+        assert!(matches!(read(text, &control), Err(IoError::Cancelled)));
+    }
 }

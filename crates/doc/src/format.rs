@@ -77,6 +77,14 @@ impl Format {
     }
 }
 
+/// Whether `bytes` start as XML does: with a `<`, after any byte-order mark and white space, in
+/// UTF-8 or UTF-16. A DXF never does.
+pub fn is_xml(bytes: &[u8]) -> bool {
+    let marks: [&[u8]; 3] = [&[0xEF, 0xBB, 0xBF], &[0xFF, 0xFE], &[0xFE, 0xFF]];
+    let body = marks.iter().find_map(|m| bytes.strip_prefix(*m)).unwrap_or(bytes);
+    body.iter().find(|b| **b != 0 && !b.is_ascii_whitespace()) == Some(&b'<')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

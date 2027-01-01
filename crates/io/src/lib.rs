@@ -152,13 +152,13 @@ fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<
     let d = match (Format::from_path(name), ext(name).as_str()) {
         (Some(Format::Svg | Format::Svgz), _) => svg_read::read(bytes),
         // A DXF named `.xml` is still read by its content.
-        (Some(Format::LandXml), _) if !landxml_read::is_xml(bytes) => dxf_read::read_with_origin(bytes, false, control).map_err(|err| match err {
+        (Some(Format::LandXml), _) if !cadcraft_doc::is_xml(bytes) => dxf_read::read_with_origin(bytes, false, control).map_err(|err| match err {
             IoError::Cancelled => IoError::Cancelled,
             _ => IoError::Format("this XML file is not LandXML".into()),
         }),
-        (Some(Format::LandXml), _) => landxml_read::read(bytes),
+        (Some(Format::LandXml), _) => landxml_read::read(bytes, control),
         // Before DXF, which a name without an extension also means.
-        (_, _) if landxml_read::is_landxml(bytes) => landxml_read::read(bytes),
+        (_, _) if landxml_read::is_landxml(bytes) => landxml_read::read(bytes, control),
         (Some(Format::Dxf), _) => dxf_read::read_with_origin(bytes, false, control),
         (_, e) if bytes.len() > 4 => dxf_read::read_with_origin(bytes, false, control).map_err(|err| match err {
             IoError::Cancelled => IoError::Cancelled,
