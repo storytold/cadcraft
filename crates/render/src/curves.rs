@@ -19,7 +19,8 @@ pub enum CurvePiece {
 
 impl CurvePiece {
     /// The segments this piece is written with: an arc of more than three quarters of a turn
-    /// takes two, as one from a point back to itself says nothing.
+    /// takes two, as one from a point back to itself says nothing. SVG output splits further the
+    /// ones near half a turn.
     pub fn segments(&self) -> usize {
         match self {
             CurvePiece::Arc { sweep, .. } if sweep.abs() > 1.5 * PI => 2,

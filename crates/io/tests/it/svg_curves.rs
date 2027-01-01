@@ -579,6 +579,23 @@ fn the_halves_of_a_far_circle_keep_their_centre() {
     }
 }
 
+/// An arc a hair off half a turn keeps its centre: a viewer can't find it from such ends.
+#[test]
+fn an_arc_near_half_a_turn_keeps_its_centre() {
+    let (center, radius) = (Vec2::new(7.0, -3.0), 1.0e6);
+    // The last but one is near a full turn, so each of its halves is near half a turn.
+    let cases = [(PI - 5.0e-7, "MAA"), (PI + 5.0e-7, "MAA"), (PI - 0.05, "MAA"), (2.0 * PI - 1.0e-6, "MAAAA"), (PI, "MA")];
+    for (sweep, expected) in cases {
+        let mut d = Drawing::new_metric();
+        add(&mut d, EntityKind::Arc(Arc { center: Vec3::new(center.x, center.y, 0.0), radius, start: 0.0, end: sweep }));
+        let steps = written(&d, center);
+        for q in all(&steps) {
+            assert!((q.dist(center) - radius).abs() <= 1e-3, "sweep {sweep}: {}", q.dist(center) - radius);
+        }
+        assert_eq!(letters(&steps), expected, "sweep {sweep}");
+    }
+}
+
 #[test]
 fn an_arc_that_is_flat_within_the_tolerance_stays_points() {
     let mut d = Drawing::new_metric();

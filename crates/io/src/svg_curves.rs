@@ -5,6 +5,11 @@ use cadcraft_render::{Curve, CurvePiece};
 use craft_svg::write::num;
 use std::fmt::Write as _;
 
+/// A sweep this close to half a turn, in radians, is half a turn but for the arithmetic.
+const EXACT_HALF: f64 = 1e-12;
+/// Any other sweep this close to half a turn is written as two arcs.
+const NEAR_HALF: f64 = 0.1;
+
 /// The `d` attribute of `curve`, `at` being where a list point goes on the page (which has y
 /// down) and `dp` the decimals of a polyline's points. `None` when a number isn't finite.
 pub(crate) fn path(curve: &Curve, at: impl Fn(Vec2) -> [f64; 2], dp: usize) -> Option<String> {
@@ -46,7 +51,15 @@ pub(crate) fn path(curve: &Curve, at: impl Fn(Vec2) -> [f64; 2], dp: usize) -> O
                 let turn = if rx - ry <= 1e-12 * rx { 0.0 } else { -major.y.atan2(major.x) * 180.0 / PI };
                 // Counter-clockwise in the drawing is the negative direction on the page.
                 let flag = if sweep * u.cross(v) > 0.0 { "0" } else { "1" };
-                let parts = piece.segments();
+                // A viewer can't place the centre of an arc that is nearly, but not quite, half a
+                // turn: shortened radii can put it half way between the ends, `radius * off / 2`
+                // from where it is, and full ones leave it to the rounding of the ends. Two arcs
+                // of about a quarter turn each have neither fault.
+                let mut parts = piece.segments();
+                let off_half = (sweep.abs() / parts as f64 - PI).abs();
+                if off_half > EXACT_HALF && off_half < NEAR_HALF {
+                    parts *= 2;
+                }
                 let step = sweep / parts as f64;
                 for k in 1..=parts {
                     let (sin, cos) = (start + step * k as f64).sin_cos();
@@ -58,7 +71,7 @@ pub(crate) fn path(curve: &Curve, at: impl Fn(Vec2) -> [f64; 2], dp: usize) -> O
                     // Both by the same factor: the scaling keeps their ratio, so it must be right.
                     // The ends are off by the last digit written, or by what their numbers hold.
                     let rounding = (2.0 * 10f64.powi(-(dp as i32))).max(16.0 * f64::EPSILON * center.x.abs().max(center.y.abs()));
-                    let short = if (step.abs() - PI).abs() < 1e-6 { (rounding / rx.min(ry)).min(0.5) } else { 0.0 };
+                    let short = if (step.abs() - PI).abs() <= EXACT_HALF { (rounding / rx.min(ry)).min(0.5) } else { 0.0 };
                     put(&mut d, "A", &[rx * (1.0 - short), ry * (1.0 - short), turn])?;
                     write!(d, " {large} {flag} ").ok()?;
                     put(&mut d, "", &[x, y])?;
