@@ -165,7 +165,8 @@ fn modelled_xdict_key(key: &str, of_insert: bool) -> bool {
 const OWN_APPS: &[&str] = cadcraft_doc::RESERVED_XDATA_APPS;
 
 /// The `ACAD` run (`chunk`, from its `1001` group on) of a `kind` record without what is read into
-/// the model and written from it: a LEADER's DSTYLE lists (its overrides), an MTEXT's columns.
+/// the model and written from it: a LEADER's DSTYLE lists (its overrides), an MTEXT's columns, a
+/// BLOCK_RECORD's DesignCenter list (its insertion units).
 /// Empty when nothing else is in the run: then there is nothing to keep.
 fn acad_rest(kind: &str, chunk: &[Tag]) -> Vec<Tag> {
     let mut rest = chunk.to_vec();
@@ -178,6 +179,7 @@ fn remove_modelled(kind: &str, x: &mut Vec<Tag>) {
     match kind {
         "LEADER" => crate::dxf_ext::remove_xdata_lists(x, crate::dxf_ext::DSTYLE_LIST),
         "MTEXT" => mtext_dxf::remove_columns(x),
+        "BLOCK_RECORD" => crate::dxf_ext::remove_xdata_lists(x, "DesignCenter Data"),
         _ => {}
     }
 }
@@ -488,10 +490,12 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         let app = first.str_ref().map(up).unwrap_or_default();
         let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "DIMSTYLE"));
         // A leader's DSTYLE list is modelled (its overrides), and an MTEXT's columns unless they
-        // are MTEXTs of their own; the rest of the `ACAD` run is kept.
+        // are MTEXTs of their own, and a block record's insertion units unless it is model or
+        // paper space's (the writer writes none for those); the rest of the `ACAD` run is kept.
         let modelled = app == "ACAD"
             && match kind {
                 "LEADER" => true,
+                "BLOCK_RECORD" => !space_record(tags),
                 "MTEXT" => *columns.get_or_insert_with(|| mtext_dxf::read_columns(tags).is_some()),
                 _ => false,
             };
@@ -518,6 +522,12 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         }
     }
     out
+}
+
+/// Whether a BLOCK_RECORD's tags are model or paper space's (`*Model_Space`, `*Paper_Space…`).
+fn space_record(tags: &[Tag]) -> bool {
+    let name = tags.iter().take_while(|t| t.code != 1001).find(|t| t.code == 2).and_then(Tag::str_ref).map(|n| up(n.trim()));
+    name.is_some_and(|n| n.starts_with("*MODEL_SPACE") || n.starts_with("*PAPER_SPACE"))
 }
 
 /// What [`entity_extras`] keeps of one entity record: its xdata, which belongs to the entity
@@ -677,13 +687,19 @@ fn keep_record_extras(
     ids: &HashMap<String, ForeignKey>,
     kept: &HashSet<String>,
 ) -> HashSet<String> {
+    let layout_records: HashSet<String> = d.layouts.iter().filter_map(|l| l.block_name.as_deref()).map(up).collect();
     let mut seen = HashSet::new();
     let twins: HashSet<String> = d.blocks.keys().map(|n| up(n)).filter(|n| !seen.insert(n.clone())).collect();
     // For such a key, the block that came with data for it; `None` once a second one did.
     let mut came_with: BTreeMap<ForeignKey, Option<String>> = BTreeMap::new();
     for (kind, _, t) in tables.iter().chain(blocks.iter().filter(|(k, _, _)| *k == "BLOCK")) {
         let Some(key) = head(t).handle.and_then(|h| ids.get(&h).cloned()) else { continue };
-        let x = extra(kind, t, *kind == "BLOCK", false, kept);
+        let mut x = extra(kind, t, *kind == "BLOCK", false, kept);
+        // A layout's record under a name of its own keeps its units list too: the writer writes no
+        // units for it. Read as no particular kind of record, nothing in its `ACAD` run is modelled.
+        if *kind == "BLOCK_RECORD" && val(t, 2).is_some_and(|n| layout_records.contains(&up(&n))) {
+            x.xdata = foreign_xdata("", t);
+        }
         if !x.is_empty() {
             if matches!(key.0.as_str(), "BLOCK_RECORD" | "BLOCK") && twins.contains(&key.1) {
                 let name = val(t, 2).filter(|n| d.blocks.contains_key(n));
@@ -1723,7 +1739,7 @@ fn reconcile(
 /// The current table style, kept beside `CANNOSCALE`, brought up to date the same way: a DWG has
 /// it nowhere else. A record that another variable of the dictionary names too is left as it is,
 /// so the style never takes the value of another setting.
-fn current_table_style(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
+pub(crate) fn current_table_style(f: &Foreign, d: &Drawing) -> Option<(String, ForeignObject)> {
     drawing_variable(f, "CTABLESTYLE", d.header.str("CTABLESTYLE", "Standard"), true)
 }
 
@@ -2219,6 +2235,8 @@ fn prune_dependencies(
 /// Remaps the kept data's handles onto a written file.
 struct Map<'a> {
     f: &'a Foreign,
+    /// Named object dictionary entries selected for this output.
+    dictionary: &'a [(String, Handle)],
     /// Kept objects that are written: file handle → new handle.
     alive: HashMap<String, String>,
     /// Kept objects, written or not (file handles).
@@ -2598,6 +2616,56 @@ pub(crate) struct FinishOpts<'a> {
     pub renames: BlockRenames<'a>,
 }
 
+fn variable_dictionary_key(key: &str) -> bool {
+    key.trim().eq_ignore_ascii_case("AcDbVariableDictionary")
+}
+
+/// The variables the DWG writer puts in its full variable dictionary from the header it is given.
+const WRITER_VARIABLES: [&str; 2] = ["CTABLESTYLE", "CANNOSCALE"];
+
+/// A variable dictionary that lists only [`WRITER_VARIABLES`], and the variables it names.
+struct WriterDictionary {
+    dictionary: Handle,
+    variables: Vec<Handle>,
+}
+
+impl WriterDictionary {
+    fn contains(&self, h: Handle) -> bool {
+        h == self.dictionary || self.variables.contains(&h)
+    }
+
+    fn references(&self, tags: &[RawTag]) -> bool {
+        tags.iter().any(|t| is_pointer(t.code) && handle(&t.value).is_some_and(|h| self.contains(h)))
+    }
+
+    fn referenced_by_extra(&self, x: &ForeignExtra) -> bool {
+        x.xdict.is_some_and(|h| self.contains(h))
+            || x.reactors.iter().any(|&h| self.contains(h))
+            || self.references(&x.xdata)
+            || self.references(&x.props)
+            || self.references(&x.tail)
+    }
+}
+
+/// The variable dictionary that lists only [`WRITER_VARIABLES`], if neither it nor its variables
+/// carry xdata and no other kept object or dictionary entry needs any of these records.
+fn unreferenced_writer_dictionary(f: &Foreign) -> Option<WriterDictionary> {
+    let (_, dictionary) = f.dictionary.iter().find(|(k, _)| variable_dictionary_key(k))?;
+    let object = f.objects.iter().find(|o| o.handle == *dictionary)?;
+    let keys: Vec<(usize, &RawTag)> = object.tags.iter().enumerate().filter(|(_, t)| t.code == 3).collect();
+    if keys.is_empty() || !keys.iter().all(|(_, key)| WRITER_VARIABLES.iter().any(|v| key.value.trim().eq_ignore_ascii_case(v))) {
+        return None;
+    }
+    let named = |at: usize| object.tags.get(at + 1).filter(|t| matches!(t.code, 350 | 360)).and_then(|t| handle(&t.value));
+    let style = WriterDictionary { dictionary: *dictionary, variables: keys.iter().filter_map(|(at, _)| named(*at)).collect() };
+    if f.objects.iter().any(|o| if style.contains(o.handle) { o.tags.iter().any(|t| t.code == 1001) } else { style.references(&o.tags) })
+        || f.dictionary.iter().any(|(k, h)| !variable_dictionary_key(k) && style.contains(*h))
+    {
+        return None;
+    }
+    Some(style)
+}
+
 /// Put the drawing's foreign data back into a written file's tags (see the module comment).
 /// `strings`: whether the file has a form for a proxy's separate string stream (a DXF of 2007 or
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
@@ -2709,13 +2777,25 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let root = objects.first().filter(|(k, _, _)| is_dictionary(k)).map(|(_, s, _)| *s);
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
+    // The DWG writer adds its full variable dictionary if there is no populated one. Leave out
+    // a dictionary that lists only variables it writes itself if no record of it carries xdata or
+    // is needed by another record. Check extras, including 1005 xdata handles, before remapping references.
     let attribs = written_attribs(&recs, tags);
-    let (mut attached, merged, carriers) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed);
+    let mut omit = bridge.then(|| unreferenced_writer_dictionary(f)).flatten();
+    let (mut attached, merged, carriers) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed, &mut omit);
     for (_, t) in planned.values().flatten() {
         let x = head(t.get(1..).unwrap_or(&[])).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
+        omit = omit.filter(|style| {
+            // The type, handle and owner of each planned entity are assigned by the writer.
+            !x.as_deref().is_some_and(|x| style.referenced_by_extra(x))
+                && !t.iter().skip(3).any(|tag| is_pointer(tag.code) && handle(&tag.str()).is_some_and(|h| style.contains(h)))
+        });
         attached.extend(x.and_then(|x| x.xdict).map(Handle::hex));
     }
-    let dict_entries: HashMap<String, &str> = f.dictionary.iter().map(|(k, h)| (h.hex(), k.as_str())).collect();
+    let dictionary = omit.map_or(Cow::Borrowed(f.dictionary.as_slice()), |_| {
+        Cow::Owned(f.dictionary.iter().filter(|(k, _)| !variable_dictionary_key(k)).cloned().collect())
+    });
+    let dict_entries: HashMap<String, &str> = dictionary.iter().map(|(k, h)| (h.hex(), k.as_str())).collect();
     let nod = f.targets.iter().filter(|(_, k)| k.0 == "NOD" && k.1.is_empty()).map(|(h, _)| h.hex()).collect::<HashSet<_>>();
     let hard = hard_owners(
         f.objects.iter().map(|o| (o.handle.hex(), o.tags.iter().take_while(|t| t.code < 1000).filter(|t| t.code == 360).map(|t| t.value.trim()))),
@@ -2799,6 +2879,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let taken = written.iter().chain(alive.values()).cloned().collect();
     let mut map = Map {
         f,
+        dictionary: &dictionary,
         alive,
         raw: objs.keys().cloned().collect(),
         roles,
@@ -2910,7 +2991,9 @@ fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, rename
 /// Kept extension dictionaries of written records: those that go on a record without its own,
 /// and those whose entries join the one the writer gave it (the LAYER table's, holding the layer
 /// states; an object's, holding its annotation scale contexts or a dimension's associativity) as
-/// kept dictionary → the written one. Also retain written block record handles.
+/// kept dictionary → the written one; and for each that goes on block records, the written handles
+/// of those. Clears `omit` if the extras of any written record refer to the variable dictionary or
+/// its entries.
 fn kept_dictionaries(
     f: &Foreign,
     xd: &XdataOf,
@@ -2918,6 +3001,7 @@ fn kept_dictionaries(
     recs: &[Rec],
     tags: &[Tag],
     renamed: RenamedSource<'_>,
+    omit: &mut Option<WriterDictionary>,
 ) -> (HashSet<String>, HashMap<String, String>, HashMap<String, Vec<String>>) {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let mut block = String::new();
@@ -2933,7 +3017,11 @@ fn kept_dictionaries(
         } else {
             extra_for(f, xd, attribs, r, body(r), &block, renamed)
         };
-        let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
+        let Some(extra) = kept else { continue };
+        if omit.as_ref().is_some_and(|style| style.referenced_by_extra(&extra)) {
+            *omit = None;
+        }
+        let Some(kept) = extra.xdict else { continue };
         let header = head(body(r));
         match header.xdict {
             None => {
@@ -3148,9 +3236,9 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         rest.iter().position(|t| t.code == 102 && t.str().trim() == "}").map(|e| s + 1 + e)
     });
     let xdict_at = if h.has_reactors { reactors_end.or(handle_at) } else { handle_at };
-    // Kept `ACAD` groups go at the end of the `ACAD` run written for a leader's overrides or an
-    // MTEXT's columns.
-    let split = matches!(r.kind.as_str(), "LEADER" | "MTEXT") && own_apps.contains("ACAD");
+    // Kept `ACAD` groups go at the end of the `ACAD` run written for a leader's overrides, an
+    // MTEXT's columns or a block record's insertion units.
+    let split = matches!(r.kind.as_str(), "LEADER" | "MTEXT" | "BLOCK_RECORD") && own_apps.contains("ACAD");
     let joined = x.filter(|_| split).map(|x| kept_acad_rest(&r.kind, map, x)).filter(|g| !g.is_empty());
     let join_at = joined.as_ref().map(|_| acad_run_end(b));
     let mut seen_owner = false;
@@ -3226,7 +3314,7 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         }
     }
     if root {
-        for (key, h) in &map.f.dictionary {
+        for (key, h) in map.dictionary {
             if let Some(nh) = map.alive.get(&h.hex())
                 && !b.iter().any(|t| t.code == 3 && up(&t.str()) == up(key))
             {
@@ -3286,8 +3374,9 @@ fn acad_run_end(b: &[Tag]) -> usize {
     b.iter().skip(start + 1).position(|t| t.code == 1001).map_or(b.len(), |n| start + 1 + n)
 }
 
-/// The groups kept for a leader or an MTEXT under `ACAD` (without the `1001` groups), handles
-/// remapped, for the `ACAD` run the writer made from the leader's overrides or the text's columns:
+/// The groups kept for a leader, an MTEXT or a block record under `ACAD` (without the `1001`
+/// groups), handles remapped, for the `ACAD` run the writer made from the leader's overrides, the
+/// text's columns or the block's units:
 /// an application's data is one run on a record, so [`xdata`] leaves these out there. A DSTYLE list
 /// or a column definition among them is left out: the run already holds the model's. (For a leader
 /// the reader keeps none, and `entmod`, `entmake` and `properties.set` refuse one; this guards kept

@@ -9,7 +9,10 @@ use std::sync::Arc;
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Space};
 use serde_json::{Value, json};
 
-use crate::{Result, Session, cmd::blocks::roomtag};
+use crate::{
+    Result, Session,
+    cmd::{LayerKeys, blocks::roomtag},
+};
 
 /// One erased object, with the objects that were directly under and above it.
 #[derive(Clone, Debug)]
@@ -193,6 +196,8 @@ fn restore(d: &mut Drawing, taken: &[Taken], back: &[bool]) -> usize {
     let next: HashMap<Handle, usize> = taken.iter().enumerate().filter_map(|(i, t)| Some((t.below.filter(|b| index.contains_key(b))?, i))).collect();
     let mut done = vec![false; taken.len()];
     let mut n = 0;
+    // The layer table does not change while the objects come back; layers made afterwards.
+    let mut keys = LayerKeys::default();
     for first in 0..taken.len() {
         if taken[first].below.is_some_and(|b| index.contains_key(&b)) {
             continue;
@@ -202,22 +207,32 @@ fn restore(d: &mut Drawing, taken: &[Taken], back: &[bool]) -> usize {
             if std::mem::replace(&mut done[i], true) {
                 break;
             }
-            if back[i] && put_back(d, taken, &index, i) {
+            if back[i] && put_back(d, &mut keys, taken, &index, i) {
                 n += 1;
             }
             at = next.get(&taken[i].entity.handle).copied();
         }
     }
+    // A layer only XDATA named may have been purged since, one of an object's own or of what a
+    // file kept for it: made again, now that the objects are back (once for them all).
+    let back = taken.iter().zip(back).filter(|(_, back)| **back).map(|(t, _)| t);
+    let xdata: Vec<cadcraft_doc::RawTag> = back.clone().flat_map(|t| t.entity.common.xdata.iter().cloned()).collect();
+    crate::cmd::ensure_xdata_layers(d, &xdata, &[]);
+    crate::cmd::ensure_kept_xdata_layers(d, &back.map(|t| t.entity.handle).collect());
     n
 }
 
 /// Put `taken[i]` back directly above the nearest object that was under it and is here; when
 /// those are gone, directly under the nearest one that was above it; else on top.
-fn put_back(d: &mut Drawing, taken: &[Taken], index: &HashMap<Handle, usize>, i: usize) -> bool {
+fn put_back(d: &mut Drawing, keys: &mut LayerKeys, taken: &[Taken], index: &HashMap<Handle, usize>, i: usize) -> bool {
     let t = &taken[i];
+    // A layer of an xref detached since can't be made again: the reference takes layer 0, as the
+    // detach gave it to the objects that stayed.
+    let mut entity = Entity::clone(&t.entity);
+    crate::cmd::free_detached_xdata_layers(d, keys, &mut entity.common.xdata);
     let Some(store) = d.space_mut(&t.space) else { return false };
     let h = t.entity.handle;
-    store.push(Entity::clone(&t.entity));
+    store.push(entity);
     match nearest(store, taken, index, t.below, |t| t.below) {
         Some(Some(b)) => {
             store.move_next_to(h, b, true);

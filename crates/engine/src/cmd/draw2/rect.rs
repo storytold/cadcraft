@@ -2,6 +2,7 @@ use super::{
     Accept, EntityKind, Input, Interactive, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, added, bad, bool_or, curves, f64_or, lwpoly,
     number, other, point_param, point_req, rect_corners_fit, rect_with_corners, size_param,
 };
+use crate::cmd::inquiry::fmt_d;
 use crate::last_used::RectangModes;
 
 // =====================================================================================
@@ -74,6 +75,14 @@ fn rect_size(p: &Value, a: Vec2, rot: f64, centered: bool, fillet: f64, chamfer:
 /// Draws a rectangle from the JSON form: `p1` is a corner, or the centre when `center` is
 /// true, and the size comes from `p2`, `dimensions` or `area` plus `length`/`breadth`.
 pub(crate) fn run_rectang2(s: &mut Session, p: &Value) -> Result<Value> {
+    const KEYS: [&str; 13] =
+        ["p1", "p2", "center", "dimensions", "area", "length", "breadth", "rotation", "fillet", "chamfer", "width", "elevation", "thickness"];
+    // A misspelt option would otherwise be dropped and the rectangle drawn without it.
+    if let Some(obj) = p.as_object()
+        && let Some(k) = obj.keys().find(|k| !KEYS.contains(&k.as_str()))
+    {
+        return Err(bad("rectang", format!("unknown parameter `{k}`; the parameters are {}", KEYS.join(", "))));
+    }
     let a = point_req("rectang", p, "p1")?;
     // Centre mode: `p1` is the rectangle's centre, so the rectangle spans it evenly.
     let centered = bool_or(p, "center", false);
@@ -124,9 +133,11 @@ enum RAsk {
 #[derive(Default)]
 pub(crate) struct RectM2 {
     first: Option<Vec2>,
-    /// The Z of the first point ([`Session::point_z`]). Unless it is 0, this rectangle lies at it
-    /// rather than at `elevation`, which stays as set for the next one.
+    /// The Z of the first point ([`Session::point_z`]), and that of a point given without one
+    /// ([`Session::plane_z`]). Unless they are the same, this rectangle lies at the first rather
+    /// than at `elevation` above the second, which stays as set for the next one.
     first_z: f64,
+    plane_z: f64,
     /// The first point is the rectangle's centre (the `Center` option), not a corner.
     center: bool,
     fillet: f64,
@@ -213,7 +224,7 @@ impl RectM2 {
         }
         let dir = self.direction(s);
         let first = self.origin(w, h, dir).unwrap_or(a);
-        let elevation = if self.first_z == 0.0 { self.elevation } else { self.first_z };
+        let elevation = if self.first_z == self.plane_z { self.plane_z + self.elevation } else { self.first_z };
         let hd = s.add_entity(rect_kind(first, (w, h), dir, self.fillet, self.chamfer, self.width, elevation))?;
         // A rectangle has its own thickness option and does not take THICKNESS.
         let t = self.thickness;
@@ -277,7 +288,7 @@ impl Interactive for RectM2 {
     /// Asks for the pending option's value, or for the first and second points; in centre mode
     /// the first prompt asks for the centre instead of a corner.
     fn prompt(&self, s: &Session) -> Prompt {
-        let num = |m: &str, d: f64| Prompt::new(m, Accept::NUMBER).default(format!("{d:.4}"));
+        let num = |m: &str, d: f64| Prompt::new(m, Accept::NUMBER).default(fmt_d(s, d));
         if let Some(a) = self.asking {
             return match a {
                 RAsk::Chamfer1 => num("Specify first chamfer distance for rectangles", self.chamfer.0),
@@ -286,7 +297,11 @@ impl Interactive for RectM2 {
                 RAsk::Width => num("Specify line width for rectangles", self.width),
                 RAsk::Elevation => num("Specify the elevation for rectangles", self.elevation),
                 RAsk::Thickness => num("Specify thickness for rectangles", self.thickness),
-                RAsk::Area => num("Enter area of rectangle in current units", if self.area > 0.0 { self.area } else { 100.0 }),
+                // An area, not a length: a plain number in any units.
+                RAsk::Area => {
+                    let area = if self.area > 0.0 { self.area } else { 100.0 };
+                    Prompt::new("Enter area of rectangle in current units", Accept::NUMBER).default(format!("{area:.4}"))
+                }
                 RAsk::AreaBasis => Prompt::new("Calculate rectangle dimensions based on", curves::KW).kw(&["Length", "Width"]).default("Length"),
                 RAsk::AreaLength => num("Enter rectangle length", 10.0),
                 RAsk::AreaWidth => num("Enter rectangle width", 10.0),
@@ -412,7 +427,7 @@ impl Interactive for RectM2 {
             Input::Point(p) => match self.first {
                 None => {
                     self.first = Some(p);
-                    self.first_z = s.point_z();
+                    (self.first_z, self.plane_z) = (s.point_z(), s.plane_z());
                     Ok(Step::Continue)
                 }
                 Some(_) => {

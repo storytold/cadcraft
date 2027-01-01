@@ -18,7 +18,7 @@ fn dialog() -> Harness<'static, CadApp> {
     app.run("-vports", json!({ "option": "single" })).unwrap();
     menus::activate(&mut app, "vports.named");
     assert_eq!(app.ui.dialog.as_deref(), Some("namedvports"));
-    let mut h = Harness::builder().with_size(vec2(900.0, 700.0)).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(900.0, 700.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
             dialogs::show(app, ui.ctx());

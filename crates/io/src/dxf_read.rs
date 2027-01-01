@@ -524,6 +524,7 @@ fn read_budgeted(
     // objects by itself. Kept, the set would be copied with every undo step of the drawing.
     d.reserved_handles.clear();
     remember_text_fits(&mut d);
+    crate::dxf_table_content::read(&mut d);
     Ok(d)
 }
 

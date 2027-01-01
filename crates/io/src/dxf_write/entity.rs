@@ -534,7 +534,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             DimKind::Diameter => 3,
             DimKind::Radius => 4,
             DimKind::Angular3P => 5,
-            DimKind::Ordinate { x_type } => 6 | if x_type { 64 } else { 0 },
+            DimKind::Ordinate { x_type, .. } => 6 | if x_type { 64 } else { 0 },
             // Written as aligned, marked by CADCraft xdata (see `dim_xdata`).
             DimKind::ArcLength => 1,
         };
@@ -552,6 +552,12 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         w.s(3, &dm.style);
         if dm.text_rotation != 0.0 {
             w.f(53, dm.text_rotation.to_degrees());
+        }
+        // Minus the direction of the UCS X axis an ordinate is measured along.
+        if let DimKind::Ordinate { rotation, .. } = dm.kind
+            && rotation != 0.0
+        {
+            w.f(51, -rotation.to_degrees());
         }
         match dm.kind {
             DimKind::Linear { rotation } => {

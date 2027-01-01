@@ -27,6 +27,10 @@ pub use inquiry::hatch_area;
 pub mod interface;
 mod layer;
 pub(crate) use layer::valid_name as valid_layer_name;
+pub(crate) use layer::{
+    LayerKeys, drop_xdata_respellings, ensure_kept_xdata_layers, ensure_xdata_layers, free_detached_xdata_layers, gone_xdata_layer,
+    respell_xdata_layers, unusable_xdata_layer,
+};
 mod layout;
 pub(crate) use layout::parse_scale;
 mod lisp;
@@ -49,6 +53,7 @@ pub use blocks::library::{clear_library_cache, list_library, read_library_file};
 pub use dimstyle_cli::usable_dim_style_name;
 pub use draw2::breakline::BreaklineOptions;
 pub use draw2::mline::{mline_style_in_use, usable_mline_style_name};
+pub use image::is_image_ext;
 pub use layer::state_is_applied as layer_state_is_applied;
 pub use layer::walk::{LayerWalk, WalkLayer};
 pub(crate) use props::UNIT_RANGES;

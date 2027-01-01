@@ -234,9 +234,9 @@ impl Interactive for BreaklineM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match (self.ask, self.p1, self.p2) {
-            (Ask::Block, ..) => {
-                Prompt::new("Enter name of breakline symbol block (. for the built-in symbol)", Accept::TEXT).default(self.block_label())
-            }
+            (Ask::Block, ..) => Prompt::new("Enter name of breakline symbol block (. for the built-in symbol)", Accept::TEXT)
+                .quoted_name()
+                .default(self.block_label()),
             (Ask::Size, ..) => Prompt::new("Breakline symbol size", Accept::NUMBER).default(format!("{:.4}", self.opts.size)),
             (Ask::Extension, ..) => Prompt::new("Breakline extension distance", Accept::NUMBER).default(format!("{:.4}", self.opts.extension)),
             (Ask::Points, None, _) => Prompt::new("Specify first point for breakline", Accept::POINT).kw(&["Block", "Size", "Extension"]),

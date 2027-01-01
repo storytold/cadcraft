@@ -862,6 +862,13 @@ fn a_record_shared_with_the_table_style_is_left_as_it_was() {
     let vars: Vec<&str> = recs.iter().filter(|(k, _)| k == "DICTIONARYVAR").filter_map(|(_, t)| get(t, 1)).collect();
     assert_eq!(vars.len(), 2, "{vars:?}");
     assert!(vars.contains(&"1:2") && vars.contains(&"Callout"), "{vars:?}");
+
+    // Another current table style gets a record of its own; the shared one stays.
+    d.table_styles.push(cadcraft_doc::TableStyle { name: "Doors".into(), ..Default::default() });
+    d.header.set_str("CTABLESTYLE", "Doors");
+    let saved = save(&d);
+    assert_eq!(cadcraft_io::read_dxf(saved.as_bytes()).unwrap().header.str("CTABLESTYLE", ""), "Doors");
+    assert!(records(&saved).iter().any(|(k, t)| k == "DICTIONARYVAR" && get(t, 1) == Some("Callout")));
 }
 
 /// A DWG opens at the annotation scale it was saved at, in AutoCAD too: its variable dictionary
@@ -1112,8 +1119,8 @@ fn of_every_kind() -> Drawing {
         DimKind::Angular3P,
         DimKind::Diameter,
         DimKind::Radius,
-        DimKind::Ordinate { x_type: true },
-        DimKind::Ordinate { x_type: false },
+        DimKind::Ordinate { x_type: true, rotation: 0.0 },
+        DimKind::Ordinate { x_type: false, rotation: 0.0 },
         DimKind::ArcLength,
     ] {
         for user_text_pos in [false, true] {

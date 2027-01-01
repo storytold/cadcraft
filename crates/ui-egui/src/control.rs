@@ -339,7 +339,7 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
     app.opening.unattended = true;
     let out = handle_request(app, ctx, req);
     app.opening.unattended = false;
-    // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR): apply it before
+    // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR, RESTOREINTERFACE): apply it before
     // the next request, so a later query or `ui.set` sees the bars as they are now.
     app.sync_bars();
     out
@@ -359,6 +359,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             crate::menus::activate(app, id);
+            // A restore the item ran applies now, so a prompt still pending (MENUBAR's default) reads the bars as they are.
+            app.sync_bars();
             ok(cmdline_state(app))
         }
         "cmdline.input" => {
@@ -384,6 +386,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             let before = app.session.log_mark();
             let r = app.session.script(s("text").unwrap_or("")).map_err(|e| e.to_string());
             let out: Vec<String> = app.session.log_since(before).to_vec();
+            // A restore the script ran applies now, so a prompt it ended at (MENUBAR's default) reads the bars as they are.
+            app.sync_bars();
             match r {
                 Ok(()) => ok(json!({"output": out, "state": cmdline_state(app)})),
                 Err(e) => err(e),
@@ -746,7 +750,7 @@ fn write_screenshot_png(img: &image::RgbaImage, output: impl std::io::Write) -> 
 }
 
 fn save_explicit_screenshot(img: &image::RgbaImage, path: &str) -> std::io::Result<()> {
-    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
     let format = match image::ImageFormat::from_path(path).map_err(std::io::Error::other)? {
         image::ImageFormat::Png => Format::Png,
         image::ImageFormat::Jpeg => Format::Jpeg,
@@ -759,7 +763,7 @@ fn save_explicit_screenshot(img: &image::RgbaImage, path: &str) -> std::io::Resu
     }
     let pixels = Image::from_u8(img.width(), img.height(), ChannelLayout::Rgba, img.as_raw().clone()).map_err(std::io::Error::other)?;
     let opts = EncodeOptions { jpeg_quality: 75, jpeg_chroma_subsampling: false, ..EncodeOptions::default() };
-    let bytes = craft_image_codecs::encode(&pixels, format, &opts).map_err(std::io::Error::other)?;
+    let bytes = craft::image_codecs::encode(&pixels, format, &opts).map_err(std::io::Error::other)?;
     std::fs::write(path, bytes)
 }
 
