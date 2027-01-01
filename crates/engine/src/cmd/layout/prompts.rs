@@ -119,29 +119,31 @@ impl Interactive for LayoutM {
         };
         match &self.stage {
             Stage::Option => Prompt::new("Enter layout option", KW).kw(OPTIONS).default("set"),
-            Stage::CopyFrom => with_cur(Prompt::new("Enter name of layout to copy", Accept::TEXT)),
+            Stage::CopyFrom => with_cur(Prompt::new("Enter name of layout to copy", Accept::TEXT).quoted_name()),
             Stage::CopyTo(from) => {
                 let next = s.try_doc().and_then(|d| (2..=10_000).map(|i| format!("{from} ({i})")).find(|n| d.layout(n).is_none()));
-                let p = Prompt::new("Enter layout name for copy", Accept::TEXT);
+                let p = Prompt::new("Enter layout name for copy", Accept::TEXT).quoted_name();
                 match next {
                     Some(n) => p.default(n),
                     None => p,
                 }
             }
-            Stage::Delete => with_cur(Prompt::new("Enter name of layout to delete", Accept::TEXT)),
+            Stage::Delete => with_cur(Prompt::new("Enter name of layout to delete", Accept::TEXT).quoted_name()),
             Stage::New => {
                 let next = s.try_doc().map(super::next_layout_name).unwrap_or_else(|| "Layout1".into());
-                Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
+                Prompt::new("Enter name of new layout", Accept::TEXT).quoted_name().default(next)
             }
-            Stage::RenameFrom => with_cur(Prompt::new("Enter layout to rename", Accept::TEXT)),
-            Stage::RenameTo(_) => Prompt::new("Enter new layout name", Accept::TEXT),
+            Stage::RenameFrom => with_cur(Prompt::new("Enter layout to rename", Accept::TEXT).quoted_name()),
+            Stage::RenameTo(_) => Prompt::new("Enter new layout name", Accept::TEXT).quoted_name(),
             Stage::Set => {
                 let tab = s.layout_space().tab_name().to_string();
-                Prompt::new("Enter layout to make current", Accept::TEXT).default(tab)
+                Prompt::new("Enter layout to make current", Accept::TEXT).quoted_name().default(tab)
             }
-            Stage::SaveasLayout => with_cur(Prompt::new("Enter layout to save to template", Accept::TEXT)),
-            Stage::SaveasFile(layout) => Prompt::new("Enter template file name", Accept::TEXT).default(super::saveas::default_path(s, layout)),
-            Stage::TemplateFile => Prompt::new("Enter template or drawing file name", Accept::TEXT),
+            Stage::SaveasLayout => with_cur(Prompt::new("Enter layout to save to template", Accept::TEXT).quoted_name()),
+            Stage::SaveasFile(layout) => {
+                Prompt::new("Enter template file name", Accept::TEXT).quoted_name().default(super::saveas::default_path(s, layout))
+            }
+            Stage::TemplateFile => Prompt::new("Enter template or drawing file name", Accept::TEXT).quoted_name(),
             Stage::TemplateLayouts(_) => Prompt::new("Enter layout name(s) to add or [?]", Accept::TEXT).default("*"),
             Stage::List => Prompt::new("Enter layout name(s) to list", Accept::TEXT).default("*"),
         }

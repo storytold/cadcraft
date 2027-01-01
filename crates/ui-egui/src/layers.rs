@@ -1228,6 +1228,43 @@ mod tests {
         assert!(h.query_by_label(alert).is_some(), "the alert under it stays");
     }
 
+    /// A layer that only XDATA names is in use: Delete Layer offers the transfer, which takes the
+    /// reference along.
+    #[test]
+    fn a_layer_only_xdata_names_is_transferred_not_deleted() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({ "name": "Ref" })).unwrap();
+        app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let line = app.session.doc().unwrap().model.iter().next().unwrap().handle.hex();
+        app.run("properties.set", json!({ "handles": [line], "xdata": { "DEMOAPP": [[1003, "Ref"]] } })).unwrap();
+        app.run("layer", Value::Null).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1400.0, 900.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, app: &mut CadApp| section(app, ui), app);
+        h.run_steps(2);
+        h.get_by_label("Ref").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.state().session.doc().unwrap().layer("Ref").is_some(), "not deleted outright");
+        let sid = egui::Id::unique("lpm_state");
+        let mut st: LpmState = h.ctx.data_mut(|d| d.get_temp(sid)).unwrap();
+        st.destination = "0".into();
+        h.ctx.data_mut(|d| d.insert_temp(sid, st));
+        h.run_steps(3);
+        h.get_by_label("Transfer and delete").click();
+        h.run_steps(3);
+        let d = h.state().session.doc().unwrap();
+        assert!(d.layer("Ref").is_none(), "transferred and deleted");
+        assert_eq!(d.xdata_layers().into_iter().collect::<Vec<_>>(), ["0"], "the reference follows");
+    }
+
     /// #2860: a refused Delete Layer explains why, takes its own dismissal keys, and belongs
     /// to the open manager for that drawing.
     #[test]
