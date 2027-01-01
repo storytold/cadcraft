@@ -19,7 +19,7 @@ use cadcraft_render::paper::{self, Sheet};
 use cadcraft_render::raster::{RasterOptions, View};
 use serde_json::{Value, json};
 
-use super::file::{ImageBackground, ImageOptions};
+use super::file::{ImageBackground, ImageOptions, LayeredImageOptions};
 use super::file::{base64_decode, base64_encode, io};
 use super::{CommandSpec, bad, point_value, str_param};
 
@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
-            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|jpg|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white), trueSize?: false (SVG only; width and height in mm at the drawing's own size, no margin, only layers that plot, for laser cutters and other CAM; the units come from INSUNITS, and a unitless drawing counts as mm)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
+            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|jpg|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white), trueSize?: false (SVG only; width and height in mm at the drawing's own size, no margin, only layers that plot, for laser cutters and other CAM; the units come from INSUNITS, and a unitless drawing counts as mm), layerGroups?: false (with trueSize only; the objects of each layer in one group named after it, as Inkscape layers, the layers in the order they are first drawn, so where objects of different layers overlap another one may be on top)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
@@ -153,6 +153,13 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if true_size && format != "svg" {
         return Err(bad("export", "`trueSize` applies to SVG files only"));
     }
+    let layer_groups = match p.get("layerGroups").filter(|v| !v.is_null()) {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| bad("export", "`layerGroups` must be true or false"))?,
+    };
+    if layer_groups && !true_size {
+        return Err(bad("export", "`layerGroups` needs `trueSize`"));
+    }
     super::file::update_room_labels(s)?;
     let state = s.state()?;
     let mut d = state.shown_drawing();
@@ -170,13 +177,16 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let d: &Drawing = &d;
-    let image = ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(d)) } else { None } };
+    let image = LayeredImageOptions {
+        image: ImageOptions { background, true_size: if true_size { Some(1.0 / units_per_mm(d)) } else { None } },
+        layer_groups,
+    };
     let (bytes, mut notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
         (w(d, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, d, &file, image).map_err(|e| bad("export", e))?
+        super::file::write_noted_layered(hooks, d, &file, image).map_err(|e| bad("export", e))?
     };
     if true_size && d.header.i64("INSUNITS", 0) == 0 {
         notes.push("The drawing has no insertion unit, so one drawing unit was written as 1 mm. Set the unit with UNITS for another size.".into());

@@ -97,6 +97,14 @@ pub struct ImageOptions {
     pub true_size: Option<f64>,
 }
 
+/// [`ImageOptions`] and `EXPORT`'s `layerGroups` option, for the writer of [`set_layered_io`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LayeredImageOptions {
+    pub image: ImageOptions,
+    /// One named group per layer; only with `image.true_size`.
+    pub layer_groups: bool,
+}
+
 /// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, JPEG, SVG, PDF) draws
 /// short of the drawing because of a render limit, one note each, such as dashed lines drawn
 /// continuous past the dash limit (installed by the app with the image writers, a lower layer;
@@ -110,6 +118,17 @@ pub struct NotedIo {
 }
 
 static NOTED_IO: OnceLock<NotedIo> = OnceLock::new();
+
+/// [`NotedIo::write`] that also takes [`LayeredImageOptions`]; the same writer as that of
+/// [`NotedIo`] with the choice of a group for each layer (installed by the app with the image
+/// writers). An export that asks for the groups needs it.
+pub type LayeredWrite = fn(&Drawing, &str, LayeredImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String>;
+
+static LAYERED_IO: OnceLock<LayeredWrite> = OnceLock::new();
+
+pub fn set_layered_io(write: LayeredWrite) {
+    let _ = LAYERED_IO.set(write);
+}
 
 pub fn set_noted_io(h: NotedIo) {
     let _ = NOTED_IO.set(h);
@@ -135,10 +154,23 @@ fn drawing_support_note(d: &Drawing, name: &str) -> Option<String> {
 /// `d` written as `name` with the image's notes ([`NotedIo::write`]) and the `options` of an
 /// SVG, or through `hooks.write` with none when the app installed no [`NotedIo`].
 pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str, options: ImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
-    let (bytes, mut notes) = match NOTED_IO.get() {
-        Some(n) => (n.write)(d, name, options),
-        None if options == ImageOptions::default() => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
-        None => Err("the SVG options are not available in this build".into()),
+    write_noted_layered(hooks, d, name, LayeredImageOptions { image: options, layer_groups: false })
+}
+
+/// [`write_noted`] with `options`' choice of a group for each layer ([`LayeredWrite`]); one that asks for
+/// the groups is refused when the app installed no such writer.
+pub(crate) fn write_noted_layered(
+    hooks: &IoHooks,
+    d: &Drawing,
+    name: &str,
+    options: LayeredImageOptions,
+) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
+    let (bytes, mut notes) = match (options.layer_groups, LAYERED_IO.get(), NOTED_IO.get()) {
+        (true, Some(write), _) => write(d, name, options),
+        (true, None, _) => Err("the SVG options are not available in this build".into()),
+        (false, _, Some(n)) => (n.write)(d, name, options.image),
+        (false, _, None) if options.image == ImageOptions::default() => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+        (false, _, None) => Err("the SVG options are not available in this build".into()),
     }?;
     notes.extend(drawing_support_note(d, name));
     Ok((bytes, notes))

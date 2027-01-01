@@ -532,7 +532,7 @@ pub(super) fn geometry_with_style(
         DimKind::Radius if d.marks.jogged.is_some() => variants::draw_jogged_radius(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Radius | DimKind::Diameter => variants::draw_radius_or_diameter(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Angular | DimKind::Angular3P => variants::draw_angular(&config, &mut g, &mut text_angle, &mut text_mid),
-        DimKind::Ordinate { x_type } => variants::draw_ordinate(&config, &mut g, &mut text_angle, &mut text_mid, x_type),
+        DimKind::Ordinate { x_type, rotation } => variants::draw_ordinate(&config, &mut g, &mut text_angle, &mut text_mid, x_type, rotation),
         DimKind::ArcLength => variants::draw_arc_length(&config, &mut g, &mut text_angle, &mut text_mid),
     }
     // DIMTEDIT Angle: an explicit text rotation wins.

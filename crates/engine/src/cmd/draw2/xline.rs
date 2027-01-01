@@ -2,6 +2,7 @@ use super::{
     Accept, EntityKind, Handle, Input, Interactive, Polyline, Prompt, RayLine, Result, Session, Step, Value, Vec2, added, bad, bool_or, curves,
     f64_req, number, other, point_param, point_req, v3,
 };
+use crate::cmd::inquiry::fmt_d;
 
 // =====================================================================================
 // XLINE with Hor/Ver/Ang/Bisect/Offset
@@ -132,11 +133,7 @@ impl Interactive for XlineM2 {
             },
             XMode::OffDist => {
                 let d = s.try_doc().map(|d| d.header.f64("OFFSETDIST", 1.0)).unwrap_or(1.0);
-                Prompt::new("Specify offset distance", Accept::NUMBER).kw(&["Through"]).default(if d < 0.0 {
-                    "Through".into()
-                } else {
-                    format!("{d:.4}")
-                })
+                Prompt::new("Specify offset distance", Accept::NUMBER).kw(&["Through"]).default(if d < 0.0 { "Through".into() } else { fmt_d(s, d) })
             }
             XMode::OffSelect => Prompt::new("Select a line object", Accept::POINT),
             XMode::OffSide => Prompt::new(if self.offset.is_some() { "Specify side to offset" } else { "Specify through point" }, Accept::POINT),

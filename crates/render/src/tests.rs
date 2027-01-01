@@ -3159,6 +3159,31 @@ fn byblock_attribute_on_an_unlocked_layer_does_not_inherit_the_fade() {
     }
 }
 
+/// A segment of a wide polyline whose width is negative or no number is drawn as a thin line, and not
+/// as a band past the extents, with a dashed linetype too (#3515).
+#[test]
+fn a_negative_polyline_width_draws_no_band_past_the_extents() {
+    for width in [-2.0, f64::NEG_INFINITY, f64::NAN] {
+        for linetype in ["Continuous", "DASHED"] {
+            let mut d = Drawing::new_imperial();
+            d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|l| l.name == "DASHED"));
+            let at = |x: f64, y: f64, w: f64| PolyVertex { start_width: w, end_width: w, ..PolyVertex::new(Vec2::new(x, y)) };
+            let vertices = vec![at(0.0, 0.0, 2.0), at(10.0, 0.0, width), at(10.0, 10.0, 0.0)];
+            let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+            let common = Common { linetype: linetype.into(), ..Common::default() };
+            d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+            let extents = d.extents(&Space::Model);
+            let l = build(&d, &Space::Model, &Options::default());
+            let points: Vec<Vec2> = l.prims.iter().flat_map(|p| l.points(p).iter().copied()).collect();
+            let case = format!("width {width}, {linetype}");
+            assert!(points.iter().any(|p| p.y > 5.0), "{case}: the thin segment is drawn");
+            for p in points {
+                assert!(p.x <= extents.max.x + 1e-9 && p.y <= extents.max.y + 1e-9 && p.y >= extents.min.y - 1e-9, "{case}: {p:?} past {extents:?}");
+            }
+        }
+    }
+}
+
 /// #1434: a closed polyline with a global width narrower than a pixel loses whole sides at
 /// some zooms, while the same polyline with width 0 always shows every side.
 #[test]
@@ -3584,6 +3609,39 @@ fn proxy_graphics_draw_like_block_contents() {
     assert!((b.min.x, b.max.x, b.max.y) == (0.0, 20.0, 5.0), "{b:?}");
     d.layer_mut("Notes").unwrap().frozen = true;
     assert!(build(&d, &Space::Model, &Options::default()).prims.is_empty());
+}
+
+/// A text of proxy graphics that a matrix of the picture leans past the shapers' limit (a wide frame turned
+/// by a quarter turn) is drawn with all its lean, the top of a stem displaced from its foot by the height along
+/// the lean; the same text outside proxy graphics keeps the limit.
+#[test]
+fn proxy_text_keeps_a_lean_past_the_shear_limit() {
+    let (height, rotation, shear) = (0.5, 0.7_f64, 49.995_f64);
+    let text = EntityKind::Text(cadcraft_doc::Text {
+        insert: Vec3::new(0.4, 0.1, 0.0),
+        align_pt: None,
+        height,
+        value: "L".into(),
+        rotation,
+        width_factor: 1.0,
+        oblique: shear.atan(),
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    });
+    // The stem's top is `height` above its foot in the text's frame, `height * shear` along the baseline more.
+    let stem = Vec2::new(height * shear, height).rotate(rotation);
+    let has_stem = |l: &DisplayList| l.verts.iter().any(|p| l.verts.iter().any(|q| (*q - *p - stem).len() < 1e-9));
+    let mut d = Drawing::new_imperial();
+    let graphics = vec![block_entity(7, Common::default(), text.clone())];
+    let proxy = EntityKind::Unknown(cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+    d.add(&Space::Model, Common::default(), proxy).unwrap();
+    assert!(has_stem(&build(&d, &Space::Model, &Options::default())), "the proxy's text is leaned all the way");
+    let mut plain = Drawing::new_imperial();
+    plain.add(&Space::Model, Common::default(), text).unwrap();
+    assert!(!has_stem(&build(&plain, &Space::Model, &Options::default())), "ordinary text leans no further than the limit");
 }
 
 /// On a locked layer, a proxy's graphics fade like a block's contents: layer 0 in the picture takes

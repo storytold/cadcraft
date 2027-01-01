@@ -100,7 +100,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("layerstate.rename", "Rename Layer State", run_state_rename).params("{from, to}"),
         CommandSpec::new("laymrg", "Layer Merge", merge::run_laymrg)
             .menu(&["Format", "Layer Tools", "Layer Merge"])
-            .params("{from: [names], to} (the from layers' objects move to `to`, then the from layers are deleted)")
+            .params("{from: [names], to} (moves the objects to `to`, then deletes the source layers) → {merged, into, moved, message, notes? (warnings for hatches that lost their links)}")
             .interactive(|_| Ok(Box::new(merge::LayerRemove::merge()))),
         CommandSpec::new("laydel", "Layer Delete", merge::run_laydel)
             .menu(&["Format", "Layer Tools", "Layer Delete"])

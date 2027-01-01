@@ -409,6 +409,7 @@ impl EntityKind {
                     // `rot` is twice the mirror line's angle, so `a` lands at `rot - a`.
                     *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
                 }
+                d.kind.transform_ordinate_axis(m);
                 d.marks.transform(&t3, rot, s, mirror);
                 d.block = None;
             }
@@ -517,7 +518,7 @@ impl EntityKind {
                 t.dir = Vec2::from_angle(readable_rotation(t.rotation(), rot, mirror)).to3(0.0);
             }
             EntityKind::ArcText(t) => t.transform(m),
-            EntityKind::Unknown(u) if u.is_ole_frame() => crate::ole_frame_transform(&mut u.tags, m),
+            EntityKind::Unknown(u) if u.is_ole_frame() => u.transform_ole_frame(m),
             EntityKind::Unknown(_) => {}
         }
     }

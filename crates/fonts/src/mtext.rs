@@ -80,6 +80,10 @@ pub struct MTextLayout {
     /// Geometry by colour run (strokes plus fillable glyph outlines).
     pub pieces: Vec<MTextPiece>,
     pub bounds: Bounds2,
+    /// How far the baseline of the first line is below the top: the height of the tallest text in it.
+    pub first_line_height: f64,
+    /// Length along the first baseline, excluding paragraph indents.
+    pub first_line_width: f64,
     /// The box of each column, in the order the text flows through them, measured like `bounds`
     /// but without the gutters and to each column's own height. One column: `bounds`.
     pub column_bounds: Vec<Bounds2>,
@@ -199,9 +203,8 @@ fn num(a: &str) -> Option<f64> {
     a.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// `\fArial|b1|i0|c0|p34;` → the font, trying a bold/italic face first. `\Ftxt.shx,bigfont.shx;`
-/// names a big font after the SHX one.
-fn font_switch(a: &str) -> Option<TextFont> {
+/// `\fArial|b1|i0|c0|p34;` → the font, trying a bold/italic face first.
+fn font_switch(a: &str, base: &TextFont) -> Option<TextFont> {
     let mut parts = a.split('|');
     let name = parts.next().unwrap_or("").trim();
     if name.is_empty() {
@@ -215,13 +218,13 @@ fn font_switch(a: &str) -> Option<TextFont> {
             _ => {}
         }
     }
-    // A comma can also be part of a font's own name: of an installed font, or of an SHX file (whose folder isn't).
-    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let whole = || crate::ttf::find(name).is_some() || (file.contains(',') && crate::shx::find(file).is_some());
-    Some(styled_face(name, bold, italic).unwrap_or_else(|| match name.split_once(',') {
-        Some((main, big)) if !whole() => TextFont::resolve_style(main, big, false),
-        _ => TextFont::resolve(name),
-    }))
+    if let Some(face) = styled_face(name, bold, italic) {
+        return Some(face);
+    }
+    // Autodesk's "About Substitute Fonts": the style's font replaces a missing one before FONTALT.
+    // `\Ftxt,hztxt;` names an SHX font and its big font.
+    let (main, big) = if crate::ttf::available(name) { (name, "") } else { name.split_once(',').unwrap_or((name, "")) };
+    Some(if crate::ttf::available(main) { TextFont::resolve_style(main, big, false) } else { base.clone() })
 }
 
 /// The bold or italic face of the font `name` (a family, or a file with or without its extension), when it is
@@ -320,7 +323,7 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
                 word.push((Seg::Stack(top, bottom, sep.unwrap_or('/')), cur));
             }
             Token::Argument('f' | 'F', a) => {
-                if let Some(font) = font_switch(a) {
+                if let Some(font) = font_switch(a, &fmts[0].font) {
                     derive(&mut fmts, &mut cur, &|f| f.font = font.clone());
                 }
             }
@@ -1284,7 +1287,8 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
             1 => -l.width / 2.0,
             _ => -l.width,
         };
-        out.line_starts.push(xf(Vec2::new(x0, top + base_y)));
+        let off = Vec2::new(x0, top + base_y);
+        out.line_starts.push(xf(off));
         if !shape {
             continue;
         }
@@ -1300,7 +1304,6 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
                 out.truncated = true;
                 continue;
             }
-            let off = Vec2::new(x0, top + base_y);
             sh.map(|q| xf(q + off));
             match out.pieces.last_mut() {
                 Some(pc) if pc.color == fm.color => pc.shaped.extend(sh),
@@ -1320,6 +1323,8 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
         [Vec2::new(x0, top), Vec2::new(x0 + block_w, top), Vec2::new(x0 + block_w, top - block_h), Vec2::new(x0, top - block_h)].map(xf),
     );
     out.column_bounds = vec![out.bounds];
+    out.first_line_width = lines.first().map_or(0.0, |l| l.width);
+    out.first_line_height = lines.first().map_or(h, |l| if l.max_h > 0.0 { l.max_h } else { h });
     out
 }
 
@@ -1819,21 +1824,6 @@ mod tests {
         let l = lay("{\\fNoSuchFontAnywhere|b1;AB}", 0.0);
         assert!(!l.strokes.is_empty());
         assert!(l.pieces.iter().all(|p| p.shaped.glyphs.is_empty()));
-    }
-
-    /// A comma divides an SHX font from its big font, unless a file has one in its own name.
-    #[test]
-    fn font_switch_finds_an_shx_font_with_a_comma_in_its_name() {
-        // Of our own making: an A that is one line up.
-        let font = crate::shx::compile("*0,4,cadcraft comma test\n6,2,0,0\n*65,5,UCA\n1,064,040,0\n").unwrap();
-        crate::shx::register("cadcraft-comma,main.shx", &font).unwrap();
-        crate::shx::register("cadcraft-comma-big.shx", &font).unwrap();
-        for name in ["cadcraft-comma,main.shx", "nowhere.shx,C:/fonts/cadcraft-comma-big.shx"] {
-            assert!(font_switch(name).unwrap().is_shx(), "{name}");
-        }
-        // The folder of the big font does not make the two names one: the font named first is still looked for.
-        let TextFont::Shx(both) = font_switch("nowhere.shx,C:/fonts/cadcraft-comma-big.shx").unwrap() else { panic!("SHX") };
-        assert!(both.main.is_none() && both.big.is_some());
     }
 
     /// A style names its font by file: the bold face is looked for by that name without its extension.

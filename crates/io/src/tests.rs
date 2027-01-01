@@ -1511,6 +1511,58 @@ fn dxf_roundtrips_page_setup() {
     assert_eq!(p.paper, a3.name);
 }
 
+/// The file has a turned sheet's margins on the unturned media: a layout of a landscape plot has
+/// its lower-left limits at minus the top and left margins (groups 43 and 40).
+#[test]
+fn dxf_turns_the_margins_with_the_sheet() {
+    let sheet = [20.0, 6.0, 7.0, 8.0];
+    // The groups holding the sheet's left, bottom, right and top margins at each rotation.
+    for (rotation, codes) in [(0, [40, 41, 42, 43]), (1, [43, 40, 41, 42]), (2, [42, 43, 40, 41]), (3, [41, 42, 43, 40])] {
+        let mut d = sample();
+        let p = &mut d.layouts[0].page;
+        (p.width_mm, p.height_mm, p.landscape) = (297.0, 420.0, rotation % 2 == 1);
+        p.file_paper = Some((297.0, 420.0, rotation));
+        p.margins_mm = sheet;
+        let text = write_dxf(&d);
+        let layout = text.split("AcDbPlotSettings").find(|s| s.contains("AcDbLayout") && s.contains("Layout1")).unwrap();
+        let lines: Vec<&str> = layout.lines().map(str::trim).skip(1).collect();
+        let group = |code: i32| lines.chunks(2).find(|t| t[0] == code.to_string()).unwrap()[1].parse::<f64>().unwrap();
+        assert_eq!(group(73), rotation as f64);
+        assert_eq!(codes.map(group), sheet, "rotation {rotation}");
+        let back = read_dxf(text.as_bytes()).unwrap();
+        assert_eq!(back.layout("Layout1").unwrap().page.margins_mm, sheet, "rotation {rotation}");
+    }
+}
+
+/// A layout without a paper size (groups 44, 45), or without a rotation, doesn't say which turn
+/// the writer gives it: an edited margin still reads back on its side, on the same sheet.
+#[test]
+fn an_edited_margin_survives_a_layout_without_its_paper_size() {
+    for (name, rotation, dropped) in [("A3", 2, &["44", "45"][..]), ("A3", 3, &["44", "45"]), ("A3 (420.00 x 297.00 MM)", 0, &["44", "45", "73"])] {
+        let mut d = sample();
+        let p = &mut d.layouts[0].page;
+        (p.width_mm, p.height_mm, p.landscape) = (297.0, 420.0, rotation % 2 == 1);
+        p.paper = name.into();
+        p.file_paper = Some((297.0, 420.0, rotation));
+        p.margins_mm = [20.0, 6.0, 7.0, 8.0];
+        let text = write_dxf(&d);
+        let lines: Vec<&str> = text.lines().collect();
+        let pairs: Vec<&[&str]> = lines.chunks(2).collect();
+        let layout = pairs.windows(2).position(|w| w[0][1] == "AcDbLayout" && w[1][1] == "Layout1").unwrap();
+        let start = pairs[..layout].iter().rposition(|p| p[1] == "AcDbPlotSettings").unwrap();
+        let cut = pairs.iter().enumerate().filter(|(i, p)| !((start..layout).contains(i) && dropped.contains(&p[0].trim())));
+        let text: String = cut.map(|(_, p)| p.join("\r\n") + "\r\n").collect();
+        let mut d = read_dxf(text.as_bytes()).unwrap();
+        let p = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        assert!(p.file_paper.is_none(), "{name}, rotation {rotation}: no paper size");
+        p.margins_mm[0] += 1.0;
+        let (margins, landscape) = (p.margins_mm, p.landscape);
+        let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+        let p = &back.layout("Layout1").unwrap().page;
+        assert_eq!((p.margins_mm, p.landscape), (margins, landscape), "{name}, rotation {rotation}");
+    }
+}
+
 /// Groups 44, 45 and 73 of a layout's AcDbPlotSettings in DXF text.
 fn plot_paper_groups(dxf: &str, layout: &str) -> (f64, f64, i64) {
     let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
@@ -7068,4 +7120,72 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
     // The save clears a number that one of its records has, and only such a number.
     let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
     assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
+}
+
+/// The DWG writer adds its full variable dictionary when a lone table-style dictionary is omitted
+/// (#3972). A reference to either record keeps both, so the pointer stays valid.
+#[test]
+fn a_lone_table_style_variable_that_a_record_points_at_stays_in_the_dwg_bridge() {
+    let src = |pointer: &str| {
+        format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nACME\n350\n14\n3\nAcDbVariableDictionary\n350\n12\n\
+             0\nDICTIONARY\n5\n12\n330\n10\n100\nAcDbDictionary\n281\n1\n3\nCTABLESTYLE\n350\n13\n\
+             0\nDICTIONARYVAR\n5\n13\n330\n12\n100\nDictionaryVariables\n280\n0\n1\nStandard\n\
+             0\nXRECORD\n5\n14\n330\n10\n100\nAcDbXrecord\n280\n1\n{pointer}0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    let pointed_at = |pointer: &str| {
+        let d = read(src(pointer).as_bytes(), "x.dxf").unwrap();
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        let pairs = dxf_pairs(&bridge);
+        let record = dxf_records(&pairs, "XRECORD").into_iter().find(|r| group(r, "340").is_some());
+        let variables = dxf_records(&pairs, "DICTIONARYVAR").len();
+        (record.and_then(|r| group(r, "340")).map(str::to_string), variables)
+    };
+    let (target, variables) = pointed_at("340\n13\n");
+    assert!(target.is_some_and(|t| t != "0"), "the pointer to the variable is kept");
+    assert_eq!(variables, 1);
+    let (target, variables) = pointed_at("340\n12\n");
+    assert!(target.is_some_and(|t| t != "0"), "the pointer to the dictionary is kept");
+    assert_eq!(variables, 1);
+    // Nothing points at them: they are left out.
+    let (target, variables) = pointed_at("");
+    assert_eq!(target, None);
+    assert_eq!(variables, 0);
+}
+
+#[test]
+fn a_lone_table_style_variable_referenced_by_xdata_stays_in_the_dwg_bridge() {
+    for (kind, source, target, target_kind) in [("LINE", 0x20, "13", "DICTIONARYVAR"), ("ATTRIB", 0x40, "12", "DICTIONARY")] {
+        let xdata = format!("1001\nAPP\n1005\n{target}\n");
+        let (line_data, attrib_data) = if kind == "LINE" { (xdata.as_str(), "") } else { ("", xdata.as_str()) };
+        let src = format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+             0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+             0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n20\n8\n0\n10\n0\n20\n0\n11\n1\n21\n1\n{line_data}\
+             0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+             0\nATTRIB\n5\n41\n330\n40\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n{attrib_data}\
+             0\nSEQEND\n5\n42\n330\n40\n8\n0\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nAcDbVariableDictionary\n350\n12\n\
+             0\nDICTIONARY\n5\n12\n330\n10\n100\nAcDbDictionary\n281\n1\n3\nCTABLESTYLE\n350\n13\n\
+             0\nDICTIONARYVAR\n5\n13\n330\n12\n100\nDictionaryVariables\n280\n0\n1\nStandard\n0\nENDSEC\n0\nEOF\n"
+        );
+        let mut d = read_dxf(src.as_bytes()).unwrap();
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        let pairs = dxf_pairs(&bridge);
+        let reference = dxf_records(&pairs, kind).into_iter().find_map(|r| group(r, "1005")).expect("the xdata handle");
+        assert_ne!(reference, "0", "the {kind} reference was cleared");
+        let target = dxf_records(&pairs, target_kind).into_iter().find(|r| group(r, "5") == Some(reference)).expect("the referenced record");
+        if target_kind == "DICTIONARY" {
+            assert_eq!(group(target, "3"), Some("CTABLESTYLE"));
+        } else {
+            assert_eq!(group(target, "1"), Some("Standard"));
+        }
+
+        assert!(d.remove_entity(Handle(source)).is_some());
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        assert!(dxf_records(&dxf_pairs(&bridge), "DICTIONARYVAR").is_empty(), "the last reference was removed");
+    }
 }
