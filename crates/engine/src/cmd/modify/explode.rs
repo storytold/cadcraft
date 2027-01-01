@@ -572,7 +572,9 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         EntityKind::Tolerance(t) => Some(crate::cmd::tolerance::explode(d, e, t)),
         // A proxy explodes into the picture its file carries, as ordinary objects (the link to the
         // application's own object is gone). Layer 0 and ByBlock in that picture are the proxy's.
-        EntityKind::Unknown(u) if !u.graphics.is_empty() => Some(
+        // A view shown in a viewport stays whole: as plain objects it would leave that viewport and
+        // show in those of other views (#5428).
+        EntityKind::Unknown(u) if !u.graphics.is_empty() && !d.view_is_shown(u) => Some(
             u.graphics
                 .iter()
                 .map(|g| {
@@ -616,8 +618,13 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
     let whole = hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| only_skewed(d, e))).count();
     let one = |e: &Entity| !matches!(&e.kind, EntityKind::Insert(i) if minserted(i)) && moves_a_view(d, e);
     let with_views = hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| one(e))).count();
+    let shown = |e: &Entity| matches!(&e.kind, EntityKind::Unknown(u) if d.view_is_shown(u));
+    let shown_views = hs.iter().any(|h| !crate::cmd::curves::is_locked(s, *h) && d.entity(*h).is_some_and(|e| shown(e)));
     for _ in 0..grids {
         s.echo("The object is minserted.");
+    }
+    if shown_views {
+        s.echo("A drawing view shown in a layout viewport can't be exploded.");
     }
     for _ in 0..with_views {
         s.echo("A block reference that would move a drawing view in it can't be exploded.");
@@ -765,7 +772,12 @@ pub(crate) fn explode_proxies(s: &mut Session, how: ProxyAs) -> Result<usize> {
         let hs: Vec<Handle> = s
             .doc()?
             .space(&space)
-            .map(|st| st.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if !u.graphics.is_empty())).map(|e| e.handle).collect())
+            // A drawing view has a picture too, but is no proxy (#5428).
+            .map(|st| {
+                let proxy =
+                    |e: &&std::sync::Arc<Entity>| matches!(&e.kind, EntityKind::Unknown(u) if !u.graphics.is_empty() && !u.is_view_reference());
+                st.iter().filter(proxy).map(|e| e.handle).collect()
+            })
             .unwrap_or_default();
         if hs.is_empty() {
             continue;

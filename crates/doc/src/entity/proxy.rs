@@ -459,6 +459,11 @@ impl crate::Drawing {
         false
     }
 
+    /// Whether `u` is a drawing view drawn in a viewport the drawing has.
+    pub fn view_is_shown(&self, u: &Unknown) -> bool {
+        u.view_viewport().is_some_and(|h| h.0 != 0 && self.entity(h).is_some_and(|e| matches!(e.kind, EntityKind::Viewport(_))))
+    }
+
     /// Whether model-space object `e` belongs in viewport `viewport`, one that has views of its
     /// own: all but a drawing view that names another viewport (#5428), also one that has been
     /// erased since. The views can lie over each other in model space.

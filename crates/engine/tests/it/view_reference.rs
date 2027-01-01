@@ -397,6 +397,43 @@ fn a_view_in_a_block_keeps_to_its_viewport() {
 }
 
 #[test]
+fn a_view_shown_in_a_viewport_is_not_exploded() {
+    let mut s = session(&hidden_viewport());
+    let d = s.doc_mut().unwrap();
+    let (paper, own, other) = two_viewports(d);
+    add_second_view(d, other);
+    d.modify_entity(other, |e| e.common.visible = false).unwrap();
+    let first = view(d).0;
+    let before = (picture(d, &paper, own), picture(d, &paper, other));
+    s.log.clear();
+    s.execute("explode", &json!({ "handles": [first.hex()] })).unwrap();
+    assert_eq!(s.log.iter().filter(|l| l.contains("can't be exploded")).count(), 1, "{:?}", s.log);
+    let d = s.doc().unwrap();
+    assert!(matches!(d.entity(first).map(|e| &e.kind), Some(EntityKind::Unknown(_))));
+    assert_eq!((picture(d, &paper, own), picture(d, &paper, other)), before);
+}
+
+#[test]
+fn a_view_whose_viewport_is_gone_explodes() {
+    let mut s = session(&file("VIEW_A", "1"));
+    let first = view(s.doc().unwrap()).0;
+    s.doc_mut().unwrap().remove_entity(Handle(0xA2));
+    s.execute("explode", &json!({ "handles": [first.hex()] })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(first).is_none());
+    assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "VIEW_A")));
+}
+
+#[test]
+fn exploding_the_proxies_leaves_the_views() {
+    let mut s = session(&file("VIEW_A", "1"));
+    let first = view(s.doc().unwrap()).0;
+    let r = s.execute("explode", &json!({ "proxies": true })).unwrap();
+    assert_eq!(r["exploded"], 0);
+    assert!(s.doc().unwrap().entity(first).is_some());
+}
+
+#[test]
 fn a_reference_that_would_move_a_view_is_not_exploded() {
     let (mut s, _) = holding();
     let moved = s.execute("insert", &json!({ "name": "HOLDER", "at": [50, 0] })).unwrap();
@@ -404,6 +441,20 @@ fn a_reference_that_would_move_a_view_is_not_exploded() {
     s.execute("explode", &json!({ "handles": [moved.hex()] })).unwrap();
     assert!(s.doc().unwrap().entity(moved).is_some());
     assert!(named_viewports(s.doc().unwrap()).is_empty());
+    // A grid of it is refused as minserted, and that is all that is said.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(moved, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.cols = 2;
+                i.col_spacing = 100.0;
+            }
+        })
+        .unwrap();
+    s.log.clear();
+    s.execute("explode", &json!({ "handles": [moved.hex()] })).unwrap();
+    let said: Vec<_> = s.log.iter().filter(|l| l.contains("minserted") || l.contains("drawing view")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
 }
 
 #[test]
