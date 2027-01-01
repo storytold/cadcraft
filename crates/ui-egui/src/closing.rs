@@ -16,7 +16,7 @@
 
 use std::collections::VecDeque;
 
-use craft::keymap::{Chord, Key};
+use craft::keymap::{Chord, Key, Mods};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
@@ -29,6 +29,9 @@ use crate::CadApp;
 
 /// Seconds a new prompt ignores Enter and Space: such a key was still meant for what was there before.
 const KEY_DELAY: f64 = 0.5;
+
+/// Frames an arrow key needs to move the focus, by the Tab it puts in the next one.
+const FOCUS_FRAMES: u8 = 2;
 
 /// The user's answer to "Save changes to …?".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +54,8 @@ pub struct Closing {
     takes_answer_keys: bool,
     /// Quit the app once the queue is done (the window was closed).
     quit: bool,
+    /// Frames until an arrow key has moved the focus; Enter and Space answer nothing meanwhile.
+    focus_moves: u8,
 }
 
 impl CadApp {
@@ -242,6 +247,7 @@ impl CadApp {
                     c.asking = Some(uid);
                     c.shown_at = None;
                     c.takes_answer_keys = false;
+                    c.focus_moves = 0;
                 }
                 return;
             }
@@ -276,32 +282,49 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
                 Text::new(crate::tl!("Your changes will be lost if you don't save them.")).shade(Shade::Muted).show(ui);
             });
         });
+    let moving = prompt_keys(app, ui.ctx());
     if shown.output.closed.is_some() {
         let choice = shown.output.picked.and_then(|at| choices.get(at)).map_or(Choice::Cancel, |&(choice, _, _)| choice);
-        app.answer_close(choice);
+        // An answer that came in one frame with an arrow key was read before the focus moved, so
+        // it may be the wrong button's: it has to be given again.
+        if !moving || choice == Choice::Cancel {
+            app.answer_close(choice);
+        }
         ui.ctx().request_repaint();
-    } else {
-        prompt_keys(app, ui.ctx());
     }
 }
 
 /// The open prompt's keys. Enter and Space wait for [`KEY_DELAY`] and until both are up, so a key
 /// held down or typed ahead for a command or dialog underneath can't save and close the drawing.
-/// Left and Right move the focus as Shift+Tab and Tab do.
-fn prompt_keys(app: &mut CadApp, ctx: &egui::Context) {
-    let Some(closing) = &mut app.closing else { return };
+/// Left and Right move the focus as Shift+Tab and Tab do. Returns whether one of them came in this
+/// frame; Enter and Space then also wait until the focus has moved.
+fn prompt_keys(app: &mut CadApp, ctx: &egui::Context) -> bool {
+    let Some(closing) = &mut app.closing else { return false };
     let owner = egui::Id::unique("cc_close_prompt_keys");
-    // Holds the key from every button in the next frame, and reads the one held in this frame.
-    let take = |key: Key| {
-        keys::capture(ctx, owner, Chord::plain(key));
-        keys::take_claimed(ctx, owner, Chord::plain(key))
+    // Holds the chord from every button in the next frame, and reads the one held in this frame.
+    let take = |chord: Chord| {
+        keys::capture(ctx, owner, chord);
+        keys::take_claimed(ctx, owner, chord)
     };
+    let mut moving = false;
+    for (arrow, modifiers) in [(Key::Left, egui::Modifiers::SHIFT), (Key::Right, egui::Modifiers::NONE)] {
+        if take(Chord::plain(arrow)) {
+            let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers };
+            app.forwarded.extend([tab(true), tab(false)]);
+            closing.focus_moves = FOCUS_FRAMES;
+            moving = true;
+        }
+    }
+    let mut withhold = closing.focus_moves > 0;
+    if withhold {
+        closing.focus_moves -= 1;
+        ctx.request_repaint();
+    }
     if !closing.takes_answer_keys {
         let now = ctx.input(|i| i.time);
         let left = *closing.shown_at.get_or_insert(now) + KEY_DELAY - now;
         if left > 0.0 || keys::held(ctx).iter().any(|key| matches!(key, Key::Enter | Key::Space)) {
-            take(Key::Enter);
-            take(Key::Space);
+            withhold = true;
             if left > 0.0 {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
             }
@@ -309,13 +332,16 @@ fn prompt_keys(app: &mut CadApp, ctx: &egui::Context) {
             closing.takes_answer_keys = true;
         }
     }
-    for (arrow, modifiers) in [(Key::Left, egui::Modifiers::SHIFT), (Key::Right, egui::Modifiers::NONE)] {
-        if take(arrow) {
-            let tab = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers };
-            app.forwarded.extend([tab(true), tab(false)]);
-            ctx.request_repaint();
+    if withhold {
+        // With any modifiers: a button also takes Shift+Enter.
+        for key in [Key::Enter, Key::Space] {
+            for held in 0..16_u8 {
+                let on = |bit: u8| held & bit != 0;
+                take(Chord::new(Mods { cmd: on(1), ctrl: on(2), alt: on(4), shift: on(8) }, key));
+            }
         }
     }
+    moving
 }
 
 #[cfg(test)]
@@ -390,6 +416,15 @@ mod tests {
         egui::Event::Key { key, physical_key: None, pressed, repeat, modifiers: egui::Modifiers::NONE }
     }
 
+    /// Shift goes down, `key` is pressed, both come up.
+    fn shift_tap(h: &mut Harness<'_, CadApp>, key: egui::Key) {
+        let with = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::SHIFT };
+        h.input_mut().events.extend([egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), with(true), with(false)]);
+        steps(h, 1);
+        h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        steps(h, 2);
+    }
+
     fn tap(h: &mut Harness<'_, CadApp>, key: egui::Key) {
         h.input_mut().events.extend([key_event(key, true, false), key_event(key, false, false)]);
         steps(h, 3);
@@ -433,6 +468,44 @@ mod tests {
             steps(&mut h, SETTLE);
             tap(&mut h, key);
             assert!(answer.borrow().is_some(), "{key:?}: pressed for the prompt, it saves");
+        }
+    }
+
+    /// #5608: a button takes Shift+Enter as Enter, so that waits too.
+    #[test]
+    fn a_key_typed_ahead_with_shift_does_not_answer() {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let mut app = app_with(&["A", "B"]);
+            let answer = deferred_save(&mut app);
+            dirty(&mut app, 0);
+            let mut h = prompt_harness(app);
+            h.state_mut().request_close(Some(0));
+            steps(&mut h, 4);
+            shift_tap(&mut h, key);
+            assert!(answer.borrow().is_none(), "Shift+{key:?}: typed ahead, it must not start saving");
+            assert_eq!(h.state().close_prompt(), Some("A"), "Shift+{key:?}");
+        }
+    }
+
+    /// #5608: Enter or Space that comes with the key that moves the focus, in one frame or in the
+    /// next, does not give the answer of the button the focus was on.
+    #[test]
+    fn an_answer_typed_as_the_focus_moves_is_not_the_old_buttons() {
+        for away in [egui::Key::ArrowRight, egui::Key::ArrowLeft, egui::Key::Tab] {
+            for key in [egui::Key::Enter, egui::Key::Space] {
+                for apart in 0..3 {
+                    let mut app = app_with(&["A", "B"]);
+                    let answer = deferred_save(&mut app);
+                    dirty(&mut app, 0);
+                    let mut h = prompt_harness(app);
+                    h.state_mut().request_close(Some(0));
+                    steps(&mut h, SETTLE);
+                    h.input_mut().events.extend([key_event(away, true, false), key_event(away, false, false)]);
+                    steps(&mut h, apart);
+                    tap(&mut h, key);
+                    assert!(answer.borrow().is_none(), "{away:?}, {key:?} {apart} frames later: Save had lost the focus");
+                }
+            }
         }
     }
 
