@@ -316,7 +316,11 @@ fn not_deleted_alert(ctx: &egui::Context, text: &str, covered: bool) -> bool {
     });
     !covered
         && modal.is_top_modal
-        && (crate::framework::take_escape(ctx) || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) || close)
+        && (crate::framework::take_escape(ctx)
+            // With the manager docked, the runtime can route Escape to a component that had the keyboard.
+            || !craft::ui::runtime::keys::escape_places(ctx).is_empty()
+            || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape))
+            || close)
 }
 
 /// The Layer Properties Manager window.
@@ -568,8 +572,17 @@ fn section_body(app: &mut CadApp, ui: &mut egui::Ui, cap: f32) {
             st.destination.clear();
         }
     }
+    let alerting = app.layer_delete_refusal.is_some();
     for (c, p) in actions {
         run_layer_action(app, &mut st, c, p);
+    }
+    if !alerting && app.layer_delete_refusal.is_some() {
+        // The alert is drawn later in this frame: the Enter that pressed Delete Layer must not close it.
+        ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+        });
+        ctx.request_repaint();
     }
     ctx.data_mut(|dd| dd.insert_temp(sid, st));
 }
@@ -1227,8 +1240,9 @@ mod tests {
     fn a_refused_delete_says_why_in_an_alert() {
         use egui_kittest::kittest::Queryable;
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-        // An empty layer the engine keeps: a layer with objects opens the transfer dialog instead.
-        app.run("layer.new", json!({ "name": "Defpoints" })).unwrap();
+        // An unsaved change, for the Save Changes prompt below.
+        app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        // Defpoints is an empty layer the engine keeps: one with objects opens the transfer dialog instead.
         app.run("layer", Value::Null).unwrap();
         // The app's fonts: egui's defaults have no ▲ for the sort arrow. The accessibility check is
         // off because some of the panel's controls (a combo box, the rows' spin boxes) have no
@@ -1337,7 +1351,6 @@ mod tests {
             steps(h, 40);
         }
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
-        app.run("layer.new", json!({ "name": "Defpoints" })).unwrap();
         app.run("layer.new", json!({ "name": "Walls", "current": true })).unwrap();
         app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
         app.run("layer.current", json!({ "name": "0" })).unwrap();
@@ -1377,6 +1390,16 @@ mod tests {
         }
         h.state_mut().cmd.buffer.clear();
 
+        // Delete Layer pressed from the keyboard: the same Enter must not dismiss its own alert.
+        h.get_by_label("Delete Layer").focus();
+        steps(&mut h, 2);
+        h.key_press(egui::Key::Enter);
+        steps(&mut h, 3);
+        assert!(h.query_by_label(alert).is_some(), "the alert opened from the keyboard stays");
+        h.key_press(egui::Key::Escape);
+        steps(&mut h, 3);
+        assert!(h.query_by_label(alert).is_none());
+
         // Walls could go and Defpoints can't: the transfer is refused as a whole, and says why.
         click(&mut h, "Walls", Modifiers::COMMAND);
         click(&mut h, "Delete Layer", Modifiers::NONE);
@@ -1391,6 +1414,77 @@ mod tests {
         h.key_press(egui::Key::Escape);
         steps(&mut h, 3);
         assert!(h.query_by_label_contains("layer 0 and Defpoints always stay").is_none(), "Escape closes the alert");
+    }
+
+    /// The panel with `selection` selected and the first of them renamed to `new` in its field.
+    fn renamed_in_the_panel(app: CadApp, selection: &[&str], new: &str) -> egui_kittest::Harness<'static, CadApp> {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1400.0, 900.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    crate::dialogs::show(app, ui.ctx());
+                    section(app, ui);
+                },
+                app,
+            );
+        h.run_steps(5);
+        let sid = egui::Id::unique("lpm_state");
+        let mut st: LpmState = h.ctx.data_mut(|d| d.get_temp(sid)).expect("the panel has run");
+        let old = selection[0].to_string();
+        st.selection = selection.iter().map(|n| (*n).to_string()).collect();
+        st.selected = Some(old.clone());
+        st.renaming = Some((old.clone(), old, true));
+        h.ctx.data_mut(|d| d.insert_temp(sid, st));
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Name").is_focused(), "the rename field has the keyboard");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(new.into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Name").is_none(), "Enter closed the field");
+        h
+    }
+
+    fn app_with(names: &[&str]) -> CadApp {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        for name in names {
+            app.run("layer.new", json!({ "name": name })).unwrap();
+        }
+        app.run("layer", Value::Null).unwrap();
+        app
+    }
+
+    #[test]
+    fn delete_after_a_refused_rename_leaves_the_other_layer() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = renamed_in_the_panel(app_with(&["Walls", "Doors"]), &["Walls"], "Doors");
+        let d = h.state().session.doc().unwrap();
+        assert!(d.layer("Walls").is_some() && d.layer("Doors").is_some(), "the rename is refused");
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        let d = h.state().session.doc().unwrap();
+        assert!(d.layer("Doors").is_some(), "the layer that was not selected stays");
+        assert!(d.layer("Walls").is_none(), "the selected layer is deleted");
+    }
+
+    #[test]
+    fn delete_after_a_refused_rename_asks_about_the_same_selection() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = renamed_in_the_panel(app_with(&["Walls", "Doors", "Roof"]), &["Walls", "Roof"], "Doors");
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        let st: LpmState = h.ctx.data_mut(|d| d.get_temp(egui::Id::unique("lpm_state"))).unwrap();
+        assert_eq!(st.pending_delete, vec!["Walls".to_string(), "Roof".to_string()]);
+        let d = h.state().session.doc().unwrap();
+        assert!(["Walls", "Doors", "Roof"].iter().all(|n| d.layer(n).is_some()), "nothing goes before the answer");
     }
 
     #[test]
