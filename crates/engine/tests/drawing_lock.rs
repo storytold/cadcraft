@@ -44,7 +44,12 @@ fn drawing_locks_follow_the_file_through_an_alias_and_release_the_original_lock(
     let mut locks = Locks::with_heartbeat(Duration::ZERO);
     locks.sync(&s, "first");
     assert_eq!(holder(std::path::Path::new(&real)).unwrap().instance, "first");
-    assert!(!lock_path(&alias).exists());
+    // An older window opening the link looks beside the link, so a copy is kept there.
+    let beside_alias = |instance: &str| {
+        let text = std::fs::read(lock_path(&alias)).ok()?;
+        (serde_json::from_slice::<serde_json::Value>(&text).ok()?["instance"] == instance).then_some(())
+    };
+    assert!(beside_alias("first").is_some());
     let mut other = session_with(&real);
     let r = other.execute("open", &json!({"path": alias})).unwrap();
     assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("open in CADCraft by")), "{r}");
@@ -58,8 +63,8 @@ fn drawing_locks_follow_the_file_through_an_alias_and_release_the_original_lock(
     second.release_all("second");
     let r = s.execute("qsave", &json!({})).unwrap();
     assert!(r.get("warnings").is_none_or(|w| w.as_array().unwrap().is_empty()), "{r}");
-    // An older window can claim the alias even though this window holds the real file.
-    // Skipping our own lock must not hide the other window's.
+    // Another window can replace the copy beside the alias even though this window holds
+    // the real file. Skipping our own lock must not hide the other window's.
     let before = std::fs::read(&real).unwrap();
     std::fs::write(lock_path(&alias), br#"{"user":"test","host":"test","instance":"legacy","opened":1}"#).unwrap();
     assert_eq!(s.execute("whohas", &json!({})).unwrap()["holder"]["instance"], "legacy");
@@ -73,13 +78,54 @@ fn drawing_locks_follow_the_file_through_an_alias_and_release_the_original_lock(
     std::fs::write(&alias, data).unwrap();
     locks.sync(&s, "first");
     assert_eq!(holder(std::path::Path::new(&real)).unwrap().instance, "first");
-    assert!(!lock_path(&alias).exists());
     s.execute("open", &json!({"path": alias})).unwrap();
     locks.sync(&s, "first");
     assert_eq!(holder(&alias).unwrap().instance, "first");
     locks.release_all("first");
     assert!(!lock_path(std::path::Path::new(&real)).exists());
     assert!(!lock_path(&alias).exists());
+
+    // The copy beside a link is renewed, left to others and removed with the drawing.
+    {
+        let dir = temp_dir::TempDir::new("lock-copy");
+        let real = dir.file("Real.dxf", cadcraft_io::write(&cadcraft_engine::doc::Drawing::new_metric(), "x.dxf").unwrap());
+        let alias = dir.join("Alias.dxf");
+        assert!(make_link(&real, &alias));
+        let (primary, copy) = (lock_path(std::path::Path::new(&real)), lock_path(&alias));
+        let modified = |p: &std::path::Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        let age = |p: &std::path::Path| {
+            let old = SystemTime::now() - Duration::from_secs(30);
+            std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(old).unwrap();
+            modified(p)
+        };
+        let mut s = session_with(&alias.to_string_lossy());
+        let mut locks = Locks::with_heartbeat(Duration::ZERO);
+        locks.sync(&s, "first");
+        assert!(primary.exists() && copy.exists());
+
+        // Both follow the heartbeat.
+        let (before_primary, before_copy) = (age(&primary), age(&copy));
+        locks.sync(&s, "first");
+        assert!(modified(&primary) > before_primary && modified(&copy) > before_copy);
+
+        // A lock another window put beside the link is neither renewed nor removed.
+        let foreign = br#"{"user":"test","host":"other","instance":"second","opened":1}"#;
+        std::fs::write(&copy, foreign).unwrap();
+        let before = age(&copy);
+        locks.sync(&s, "first");
+        assert_eq!((std::fs::read(&copy).unwrap(), modified(&copy)), (foreign.to_vec(), before));
+        locks.release_all("first");
+        assert!(!primary.exists());
+        assert_eq!(std::fs::read(&copy).unwrap(), foreign);
+        std::fs::remove_file(&copy).unwrap();
+
+        // Closing the drawing takes both away.
+        locks.sync(&s, "first");
+        assert!(primary.exists() && copy.exists());
+        s.execute("close", &json!({})).unwrap();
+        locks.sync(&s, "first");
+        assert!(!primary.exists() && !copy.exists());
+    }
 }
 
 #[cfg(any(unix, windows))]

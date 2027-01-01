@@ -131,8 +131,10 @@ The window ignores its own lock. A person saving through the window gets a warni
 another instance's lock, even when the file has not changed on disk.
 If the lock cannot be read, automation needs the same explicit permission to overwrite.
 The checks before and after preparing the drawing do not exclude concurrent writers.
-When sharing with older versions, use the same direct file path in both windows. Older
-versions may look for the lock only beside the link they opened.
+A drawing opened through a symbolic link gets its lock beside the target, and a copy beside
+the link as well, where an older version looks. When sharing with older versions, open the
+same path in both windows: this version cannot see a lock an older version keeps beside a
+link it was not given.
 
 For example, inspect the drawing and list commands directly, then open a drawing and get its
 DXF bytes through `engine.execute` (one request per line):

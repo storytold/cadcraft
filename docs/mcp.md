@@ -188,9 +188,11 @@ change on disk. The same permission is required if a lock is outside the allowed
 fresh lock cannot be read or decoded. In those cases the holder's details stay private.
 
 These are advisory checks before and after the drawing is prepared. They do not reserve
-the destination during the write. Older versions can keep a lock beside a symbolic link
-instead of its target. When sharing a drawing with an older version, open the target
-directly in both windows or save separate copies.
+the destination during the write. A drawing opened through a symbolic link gets its lock
+beside the target, and a copy beside the link as well, where an older version looks. This
+version cannot see a lock an older version keeps beside a link it was not given. When
+sharing a drawing with an older version, open the same path in both windows or save
+separate copies.
 
 ## A typical session
 

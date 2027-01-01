@@ -2,6 +2,8 @@
 //!
 //! While a drawing opened from a file is open, the app keeps a small lock file beside its resolved target,
 //! `.<file name>.cadcraft-lock`, holding who opened it (user, computer, app instance, when).
+//! When a drawing was opened through a symbolic link, a copy is kept beside that spelling too,
+//! where an older window opening the link looks.
 //! The file's modification time is its heartbeat: the app touches it every [`HEARTBEAT_SECS`],
 //! and a lock not touched for [`STALE_SECS`] belongs to an app that is no longer running (a crash
 //! leaves it behind, and it is then ignored and taken over).
@@ -289,6 +291,25 @@ mod native {
         Holder { user: user(), host: host(), instance: instance.to_string(), opened: now_secs() }
     }
 
+    /// Whether an older window opening `spelling` would look for its lock somewhere other than
+    /// beside `resolved`: a link in another folder or under another name.
+    fn has_own_sidecar(resolved: &Path, spelling: &Path) -> bool {
+        let folder = |p: &Path| std::fs::canonicalize(p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))).ok();
+        let here = folder(spelling);
+        here.is_some() && (spelling.file_name() != resolved.file_name() || here != folder(resolved))
+    }
+
+    /// What this window keeps beside one spelling of a drawing's path.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Mirror {
+        /// Our lock is there, for an older window that opens the same spelling.
+        Ours,
+        /// Someone else's lock, or an error: retried at the next heartbeat.
+        Declined,
+        /// The spelling shares the resolved drawing's lock file, or is a drawing of its own.
+        Unneeded,
+    }
+
     struct Held {
         /// After a failed heartbeat only `pending` schedules a retry. Keep the path
         /// so closing the drawing can still release the lock if it is ours.
@@ -296,6 +317,79 @@ mod native {
         /// A closed tab can leave a lock to release after confinement ends.
         /// Keep ownership for cleanup without renewing it.
         open: bool,
+        /// Other spellings of the drawing's path open here. An older window looks for a lock
+        /// beside the spelling it opened, so a copy is kept there as well.
+        mirrors: HashMap<PathBuf, Mirror>,
+        /// When the copies were last renewed or retried.
+        mirrors_at: Instant,
+    }
+
+    impl Held {
+        fn new() -> Self {
+            Held { touched: Some(Instant::now()), open: true, mirrors: HashMap::new(), mirrors_at: Instant::now() }
+        }
+
+        /// Bring the copies beside `spellings` in line with the tabs open: add one for a new
+        /// spelling, renew them every `beat`, retry a declined one, drop one no tab needs.
+        /// Only while the lock at `resolved` is ours, and only inside a confined routine's folders.
+        fn sync_mirrors(
+            &mut self,
+            resolved: &Path,
+            spellings: &[&str],
+            open: &HashMap<&Path, Vec<&str>>,
+            instance: &str,
+            confined: bool,
+            beat: Duration,
+        ) {
+            if self.touched.is_none() {
+                return;
+            }
+            let writable = |spelling: &Path| !confined || crate::file_access::check_write(lock_path(spelling)).is_ok();
+            self.mirrors.retain(|m, state| {
+                if spellings.iter().any(|s| Path::new(s) == m.as_path()) || !writable(m) {
+                    return true;
+                }
+                // A spelling that is a drawing of its own has its lock kept by that drawing.
+                if *state == Mirror::Ours && !open.contains_key(m.as_path()) {
+                    release(m, instance);
+                }
+                false
+            });
+            let due = self.mirrors_at.elapsed() >= beat;
+            for spelling in spellings.iter().map(Path::new) {
+                let state = self.mirrors.get(spelling).copied();
+                if state == Some(Mirror::Unneeded) {
+                    continue;
+                }
+                if spelling == resolved || open.contains_key(spelling) {
+                    self.mirrors.insert(spelling.to_owned(), Mirror::Unneeded);
+                    continue;
+                }
+                if (state.is_some() && !due) || !writable(spelling) {
+                    continue;
+                }
+                let next = if state.is_none() && !has_own_sidecar(resolved, spelling) {
+                    Mirror::Unneeded
+                } else if (state == Some(Mirror::Ours) && touch(spelling, instance)) || claim(spelling, &me(instance)).unwrap_or(false) {
+                    Mirror::Ours
+                } else {
+                    Mirror::Declined
+                };
+                self.mirrors.insert(spelling.to_owned(), next);
+            }
+            if due {
+                self.mirrors_at = Instant::now();
+            }
+        }
+
+        /// Delete the copies that are ours, except those a drawing of its own keeps.
+        fn release_mirrors(&self, instance: &str, confined: bool, open: &HashMap<&Path, Vec<&str>>) {
+            for (m, state) in &self.mirrors {
+                if *state == Mirror::Ours && !open.contains_key(m.as_path()) && (!confined || crate::file_access::check_write(lock_path(m)).is_ok()) {
+                    release(m, instance);
+                }
+            }
+        }
     }
 
     struct Pending {
@@ -351,12 +445,13 @@ mod native {
                 let keep = held.open || (confined && crate::file_access::check_write(lock_path(p)).is_err());
                 if !keep {
                     release(p, instance);
+                    held.release_mirrors(instance, confined, &open);
                 }
                 keep
             });
             self.pending.retain(|p, _| open.contains_key(p.as_path()));
             let beat = self.beat;
-            for (path, aliases) in open {
+            for (&path, aliases) in &open {
                 if confined && crate::file_access::check_write(lock_path(path)).is_err() {
                     continue;
                 }
@@ -384,7 +479,7 @@ mod native {
                     _ => match claim(path, &me(instance)) {
                         Ok(true) => {
                             self.pending.remove(path);
-                            self.held.insert(path.to_owned(), Held { touched: Some(Instant::now()), open: true });
+                            self.held.insert(path.to_owned(), Held::new());
                             continue;
                         }
                         // Another app may have taken it between lookup and claim.
@@ -399,6 +494,14 @@ mod native {
                 }
                 self.pending.insert(path.to_owned(), Pending { checked: Instant::now(), foreign: foreign.is_some() });
             }
+            // An older window opening one of these spellings looks for the lock beside it.
+            for (&path, spellings) in &open {
+                if let Some(held) = self.held.get_mut(path)
+                    && held.open
+                {
+                    held.sync_mirrors(path, spellings, &open, instance, confined, beat);
+                }
+            }
         }
 
         /// Keep an existing lease alive during a confined routine. Never claim a new lock,
@@ -407,6 +510,11 @@ mod native {
             for (path, held) in &mut self.held {
                 if held.open && held.touched.is_some_and(|at| at.elapsed() >= self.beat) && touch(path, instance) {
                     held.touched = Some(Instant::now());
+                    for (spelling, state) in &held.mirrors {
+                        if *state == Mirror::Ours {
+                            touch(spelling, instance);
+                        }
+                    }
                 }
             }
         }
@@ -436,8 +544,13 @@ mod native {
 
         /// The app is closing: release every lock it holds.
         pub fn release_all(&mut self, instance: &str) {
-            for (p, _) in self.held.drain() {
+            for (p, held) in self.held.drain() {
                 release(&p, instance);
+                for (spelling, state) in &held.mirrors {
+                    if *state == Mirror::Ours {
+                        release(spelling, instance);
+                    }
+                }
             }
             self.pending.clear();
         }
