@@ -229,7 +229,85 @@ pub(crate) fn record_tags(d: &Drawing) -> Vec<Tag> {
     file_tags(d, Version::R2018, true).0
 }
 
+/// The drawing a DXF file is written from, when the current table style needs a record of its own.
+/// AutoCAD keeps that style in the variable dictionary (a DICTIONARYVAR `CTABLESTYLE`), not in
+/// HEADER (#3972). `None` when the kept dictionary's record takes it, or none is needed.
+fn with_table_style_variable(d: &Drawing) -> Option<Drawing> {
+    const DICTIONARY: &str = "AcDbVariableDictionary";
+    const VARIABLE: &str = "CTABLESTYLE";
+    let current = d.header.str(VARIABLE, "Standard");
+    let name = &d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(current.trim()))?.name;
+    if crate::dxf_raw::current_table_style(&d.foreign, d).is_some() {
+        return None;
+    }
+    let is_key = |key: &str| key.trim().eq_ignore_ascii_case(DICTIONARY);
+    let kept = d.foreign.dictionary.iter().find(|(k, _)| is_key(k)).and_then(|(_, h)| d.foreign.objects.iter().position(|o| o.handle == *h));
+    let entry = |o: &ForeignObject| o.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(VARIABLE));
+    // A reader takes "Standard" where no record names a table style.
+    let named =
+        kept.and_then(|i| d.foreign.objects.get(i)).and_then(|o| o.tags.get(entry(o)? + 1).filter(|t| matches!(t.code, 350 | 360))).and_then(|t| {
+            let listed = Handle::parse_hex(t.value.trim())?;
+            let record = d.foreign.objects.iter().find(|o| o.handle == listed)?;
+            record.tags.iter().find(|t| t.code == 1)
+        });
+    let names_a_style = named.is_some_and(|v| d.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(v.value.trim())));
+    if name.eq_ignore_ascii_case("Standard") && !names_a_style {
+        return None;
+    }
+    let mut out = d.clone();
+    let mut free = crate::dxf_clip::Free::new(d);
+    let record = free.take();
+    let group = |code, value: String| RawTag { code, value };
+    let f = Arc::make_mut(&mut out.foreign);
+    let listed = [group(3, VARIABLE.into()), group(350, record.hex())];
+    let dictionary = if let Some(i) = kept {
+        let o = f.objects.get_mut(i)?;
+        match entry(o) {
+            Some(at) if o.tags.get(at + 1).is_some_and(|t| matches!(t.code, 350 | 360)) => {
+                o.tags.get_mut(at + 1)?.value = record.hex();
+            }
+            // A key with no handle after it: the reader stops at the first such key.
+            Some(at) => o.tags.insert(at + 1, group(350, record.hex())),
+            None => {
+                let at = o.tags.iter().position(|t| t.code >= 1000).unwrap_or(o.tags.len());
+                o.tags.splice(at..at, listed);
+            }
+        }
+        o.handle
+    } else {
+        let (root, dictionary) = (free.take(), free.take());
+        let mut tags = vec![group(5, dictionary.hex()), group(330, root.hex()), group(100, "AcDbDictionary".into()), group(281, "1".into())];
+        tags.extend(listed);
+        f.targets.insert(root, ("NOD".to_string(), String::new()));
+        f.dictionary.retain(|(k, _)| !is_key(k));
+        f.dictionary.push((DICTIONARY.to_string(), dictionary));
+        f.objects.push(ForeignObject { handle: dictionary, kind: "DICTIONARY".to_string(), tags });
+        dictionary
+    };
+    let tags = vec![
+        group(5, record.hex()),
+        group(330, dictionary.hex()),
+        group(100, "DictionaryVariables".into()),
+        group(280, "0".into()),
+        group(1, name.clone()),
+    ];
+    f.objects.push(ForeignObject { handle: record, kind: "DICTIONARYVAR".to_string(), tags });
+    if !f.classes.iter().any(|c| c.iter().any(|t| t.code == 1 && t.value.trim().eq_ignore_ascii_case("DICTIONARYVAR"))) {
+        f.classes.push(vec![
+            group(1, "DICTIONARYVAR".into()),
+            group(2, "AcDbDictionaryVar".into()),
+            group(3, sections::GENERIC_APPLICATION.into()),
+            group(90, "0".into()),
+            group(280, "0".into()),
+            group(281, "0".into()),
+        ]);
+    }
+    Some(out)
+}
+
 fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
+    let styled = with_table_style_variable(d);
+    let d = styled.as_ref().unwrap_or(d);
     let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles, None);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.

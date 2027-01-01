@@ -7121,3 +7121,71 @@ fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
     let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
     assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
 }
+
+/// The DWG writer adds its full variable dictionary when a lone table-style dictionary is omitted
+/// (#3972). A reference to either record keeps both, so the pointer stays valid.
+#[test]
+fn a_lone_table_style_variable_that_a_record_points_at_stays_in_the_dwg_bridge() {
+    let src = |pointer: &str| {
+        format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nACME\n350\n14\n3\nAcDbVariableDictionary\n350\n12\n\
+             0\nDICTIONARY\n5\n12\n330\n10\n100\nAcDbDictionary\n281\n1\n3\nCTABLESTYLE\n350\n13\n\
+             0\nDICTIONARYVAR\n5\n13\n330\n12\n100\nDictionaryVariables\n280\n0\n1\nStandard\n\
+             0\nXRECORD\n5\n14\n330\n10\n100\nAcDbXrecord\n280\n1\n{pointer}0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    let pointed_at = |pointer: &str| {
+        let d = read(src(pointer).as_bytes(), "x.dxf").unwrap();
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        let pairs = dxf_pairs(&bridge);
+        let record = dxf_records(&pairs, "XRECORD").into_iter().find(|r| group(r, "340").is_some());
+        let variables = dxf_records(&pairs, "DICTIONARYVAR").len();
+        (record.and_then(|r| group(r, "340")).map(str::to_string), variables)
+    };
+    let (target, variables) = pointed_at("340\n13\n");
+    assert!(target.is_some_and(|t| t != "0"), "the pointer to the variable is kept");
+    assert_eq!(variables, 1);
+    let (target, variables) = pointed_at("340\n12\n");
+    assert!(target.is_some_and(|t| t != "0"), "the pointer to the dictionary is kept");
+    assert_eq!(variables, 1);
+    // Nothing points at them: they are left out.
+    let (target, variables) = pointed_at("");
+    assert_eq!(target, None);
+    assert_eq!(variables, 0);
+}
+
+#[test]
+fn a_lone_table_style_variable_referenced_by_xdata_stays_in_the_dwg_bridge() {
+    for (kind, source, target, target_kind) in [("LINE", 0x20, "13", "DICTIONARYVAR"), ("ATTRIB", 0x40, "12", "DICTIONARY")] {
+        let xdata = format!("1001\nAPP\n1005\n{target}\n");
+        let (line_data, attrib_data) = if kind == "LINE" { (xdata.as_str(), "") } else { ("", xdata.as_str()) };
+        let src = format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+             0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+             0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n20\n8\n0\n10\n0\n20\n0\n11\n1\n21\n1\n{line_data}\
+             0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+             0\nATTRIB\n5\n41\n330\n40\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n{attrib_data}\
+             0\nSEQEND\n5\n42\n330\n40\n8\n0\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nAcDbVariableDictionary\n350\n12\n\
+             0\nDICTIONARY\n5\n12\n330\n10\n100\nAcDbDictionary\n281\n1\n3\nCTABLESTYLE\n350\n13\n\
+             0\nDICTIONARYVAR\n5\n13\n330\n12\n100\nDictionaryVariables\n280\n0\n1\nStandard\n0\nENDSEC\n0\nEOF\n"
+        );
+        let mut d = read_dxf(src.as_bytes()).unwrap();
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        let pairs = dxf_pairs(&bridge);
+        let reference = dxf_records(&pairs, kind).into_iter().find_map(|r| group(r, "1005")).expect("the xdata handle");
+        assert_ne!(reference, "0", "the {kind} reference was cleared");
+        let target = dxf_records(&pairs, target_kind).into_iter().find(|r| group(r, "5") == Some(reference)).expect("the referenced record");
+        if target_kind == "DICTIONARY" {
+            assert_eq!(group(target, "3"), Some("CTABLESTYLE"));
+        } else {
+            assert_eq!(group(target, "1"), Some("Standard"));
+        }
+
+        assert!(d.remove_entity(Handle(source)).is_some());
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        assert!(dxf_records(&dxf_pairs(&bridge), "DICTIONARYVAR").is_empty(), "the last reference was removed");
+    }
+}
