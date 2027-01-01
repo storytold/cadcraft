@@ -1204,4 +1204,20 @@ fn pedit_decurve_keeps_vertex_edits_and_reverse_in_the_same_session() {
         s.cmdline(t).unwrap();
     }
     assert_eq!(pts(&polys(&s)[0]), vec![(10.0, 0.0), (5.0, 3.0), (0.0, 0.0)]);
+
+    // PEDIT Multiple: Fit, Reverse, then Decurve keeps reversed order; Fit, Decurve, Reverse,
+    // Decurve does not re-apply the stale pre-Fit frame; Undo after Decurve still restores it.
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [5, 3], [10, 0]]), false);
+    for t in ["PEDIT M", "ALL", "", "F", "R", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(pts(&polys(&s)[0]), vec![(10.0, 0.0), (5.0, 3.0), (0.0, 0.0)]);
+
+    let mut s = Session::new();
+    pline(&mut s, json!([[0, 0], [5, 3], [10, 0]]), false);
+    for t in ["PEDIT M", "ALL", "", "F", "D", "R", "D", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(pts(&polys(&s)[0]), vec![(10.0, 0.0), (5.0, 3.0), (0.0, 0.0)]);
 }
