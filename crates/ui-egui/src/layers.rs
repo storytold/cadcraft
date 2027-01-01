@@ -38,6 +38,14 @@ struct LpmState {
     state_sel: Option<String>,
 }
 
+impl LpmState {
+    fn clear_missing_selection(&mut self, drawing: Option<&cadcraft_doc::Drawing>) {
+        if self.selected.as_deref().is_some_and(|name| drawing.and_then(|d| d.layer(name)).is_none()) {
+            self.selected = None;
+        }
+    }
+}
+
 fn rgb32(r: Rgb) -> Color32 {
     Color32::from_rgb(r.0, r.1, r.2)
 }
@@ -247,15 +255,33 @@ pub(crate) fn natural_lower(s: &str) -> String {
     s.to_lowercase()
 }
 
+/// Whether the delete alert belongs to the open manager and its active drawing.
+pub(crate) fn delete_alert_open(app: &CadApp) -> bool {
+    app.ui.dialog.as_deref() == Some("layers")
+        && app.layer_delete_refusal.as_ref().is_some_and(|(uid, _)| app.session.state().is_ok_and(|st| st.uid == *uid))
+}
+
+/// Drop a refusal when its manager or drawing is no longer active. Commands can switch away and
+/// back between frames, so check after dispatch as well as when drawing the dialogs.
+pub(crate) fn clear_inactive_delete_alert(app: &mut CadApp) {
+    if !delete_alert_open(app) {
+        app.layer_delete_refusal = None;
+    }
+}
+
 /// The Layer Properties Manager window.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let sid = egui::Id::unique("lpm_state");
     let mut st: LpmState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
     let mut actions: Vec<(&str, Value)> = Vec::new();
-    let Ok(dst) = app.session.state() else {
+    let dst = app.session.try_state();
+    st.clear_missing_selection(dst.map(|dst| dst.doc.as_ref()));
+    let Some(dst) = dst else {
         *open = false;
+        ctx.data_mut(|dd| dd.insert_temp(sid, st));
         return;
     };
+    let uid = dst.uid;
     let d = &dst.doc;
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
@@ -460,10 +486,57 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
         },
     );
-    ctx.data_mut(|dd| dd.insert_temp(sid, st));
-    for (c, p) in actions {
-        let _ = app.run(c, p);
+    if *open
+        && delete_alert_open(app)
+        && let Some((_, text)) = &app.layer_delete_refusal
+        && not_deleted_alert(ctx, text, app.shows_modal() || app.framework_dialogs.shows_modal())
+    {
+        app.layer_delete_refusal = None;
+        ctx.request_repaint();
     }
+    let refused = run_actions(app, actions);
+    st.clear_missing_selection(app.session.try_doc());
+    if !*open {
+        app.layer_delete_refusal = None;
+    } else if let Some(message) = refused {
+        app.layer_delete_refusal = Some((uid, message));
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|dd| dd.insert_temp(sid, st));
+}
+
+/// Run the dialog's actions in order. Each one's error is echoed to the command line
+/// ([`CadApp::run`]); a refused Delete Layer's error is also returned, for the alert.
+fn run_actions(app: &mut CadApp, actions: Vec<(&str, Value)>) -> Option<String> {
+    let mut refused = None;
+    for (c, p) in actions {
+        if let Err(e) = app.run(c, p)
+            && c == "layer.delete"
+        {
+            refused = Some(e);
+        }
+    }
+    refused
+}
+
+/// Show the refusal and return whether the user dismissed it. `covered` accounts for a prompt
+/// (the app's own or a framework dialog) drawn later in this pass, before egui knows it is the
+/// top modal.
+fn not_deleted_alert(ctx: &egui::Context, text: &str, covered: bool) -> bool {
+    let mut close = false;
+    let modal = crate::modal::instant(ctx, egui::Id::unique("lpm_not_deleted")).show(ctx, |ui| {
+        ui.set_width(340.0);
+        ui.label(egui::RichText::new(crate::tl!("Layer Not Deleted")).strong());
+        ui.add_space(4.0);
+        ui.label(text);
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = ui.add(egui::Button::new(crate::tl!("OK")).min_size(vec2(84.0, 22.0))).clicked();
+        });
+    });
+    !covered
+        && modal.is_top_modal
+        && (crate::framework::take_escape(ctx) || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) || close)
 }
 
 /// One Layer Properties Manager row.
@@ -901,6 +974,155 @@ mod tests {
         }
         let (first, last) = (heights[5], heights[29]);
         assert!(first > 0.0 && first < 700.0 && (last - first).abs() < 0.5, "window height drifted: {heights:?}");
+    }
+
+    #[test]
+    fn deleting_the_selected_layer_clears_the_selection() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({ "name": "Empty" })).unwrap();
+        app.run("ui.dialog.layers", json!({})).unwrap();
+        let sid = egui::Id::unique("lpm_state");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1400.0, 900.0))
+            .with_context_setup(move |ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+                ctx.data_mut(|d| d.insert_temp(sid, LpmState { selected: Some("Empty".into()), ..LpmState::default() }));
+            })
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, app: &mut CadApp| crate::dialogs::show(app, ui.ctx()), app);
+        h.run_steps(2);
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.state().session.doc().unwrap().layer("Empty").is_none());
+        assert!(h.ctx.data(|d| d.get_temp::<LpmState>(sid).unwrap().selected.is_none()));
+    }
+
+    /// Ask to quit, let the Save Changes prompt settle for `settled_frames` frames, then press Escape
+    /// until it cancels. The prompt is a craft dialog, which ignores a key pressed on the frame it
+    /// first appears, so a first Escape with no settled frames leaves it and the alert open.
+    fn escape_save_changes(h: &mut egui_kittest::Harness<'_, CadApp>, settled_frames: usize, alert: &str) {
+        use egui_kittest::kittest::Queryable;
+        assert!(h.state_mut().request_quit());
+        h.run_steps(settled_frames);
+        assert!(h.state().close_prompt().is_some());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        if settled_frames == 0 {
+            assert!(h.state().close_prompt().is_some(), "the first Escape leaves Save Changes open");
+            assert!(h.query_by_label(alert).is_some(), "the first Escape leaves the alert open");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        assert!(h.state().close_prompt().is_none(), "Escape cancels Save Changes");
+        assert!(h.query_by_label(alert).is_some(), "the alert under it stays");
+    }
+
+    /// #2860: a refused Delete Layer explains why, takes its own dismissal keys, and belongs
+    /// to the open manager for that drawing.
+    #[test]
+    fn a_refused_delete_says_why_in_an_alert() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({ "name": "Walls", "current": true })).unwrap();
+        app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        app.run("layer.current", json!({ "name": "0" })).unwrap();
+        app.run("ui.dialog.layers", json!({})).unwrap();
+        // The app's fonts: egui's defaults have no ▲ for the sort arrow. The accessibility check is
+        // off because some of the dialog's controls (a combo box, the rows' spin boxes) have no
+        // accessible names yet, which this test is not about.
+        let builder = egui_kittest::Harness::builder()
+            .with_size(vec2(1400.0, 900.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_accessibility_check(false);
+        let mut h = builder.build_ui_state(
+            |ui, app: &mut CadApp| {
+                crate::menus::shortcuts(app, ui.ctx());
+                crate::cmdline::keyboard(app, ui.ctx());
+                crate::dialogs::show(app, ui.ctx());
+                crate::closing::prompt(app, ui);
+            },
+            app,
+        );
+        let sid = egui::Id::unique("lpm_state");
+        let selected = LpmState { selected: Some("Walls".into()), ..LpmState::default() };
+        h.ctx.data_mut(|d| d.insert_temp(sid, selected.clone()));
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        let alert = "Layer \"Walls\" was not deleted: it has objects on it.";
+        assert!(h.query_by_label(alert).is_some(), "the alert says why");
+        assert!(h.state().session.state().unwrap().doc.layer("Walls").is_some());
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "OK closes the alert");
+        // With the drawing focused, these keys would otherwise clear or submit its command line.
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+            h.run_steps(3);
+            assert!(h.query_by_label(alert).is_some());
+            h.state_mut().cmd.buffer = "LINE".into();
+            h.ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+            h.key_press(key);
+            h.run_steps(3);
+            assert!(h.query_by_label(alert).is_none(), "{key:?} closes the alert");
+            assert_eq!(h.state().cmd.buffer, "LINE", "{key:?} stays with the alert");
+            assert!(!h.state().session.prompting());
+        }
+        // Save Changes opened above the alert takes the Escape alone.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        for settled_frames in [0, 3] {
+            escape_save_changes(&mut h, settled_frames, alert);
+        }
+
+        h.ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+        h.key_press(egui::Key::F1);
+        h.run_steps(3);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("commands"));
+        h.state_mut().run("ui.dialog.layers", json!({})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "reopening the manager starts without an alert");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.state_mut().run("ui.dialog.close", json!({})).unwrap();
+        h.state_mut().run("ui.dialog.layers", json!({})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "close and reopen between frames clears the alert");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.state_mut().session.new_drawing(false);
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "the alert belongs to the previous drawing");
+        h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "returning to the drawing starts without an alert");
+        assert!(h.ctx.data(|d| d.get_temp::<LpmState>(sid).unwrap().selected.is_none()));
+        h.ctx.data_mut(|d| d.insert_temp(sid, selected));
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+        h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "switching away and back between frames clears the alert");
+        // `ui.set` closing and reopening the manager before a frame is drawn.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        for dialog in [json!(null), json!("layers")] {
+            let patch = json!({ "dialog": dialog });
+            h.state_mut().set_ui_state(patch.as_object().unwrap()).unwrap();
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("layers"));
+        assert!(h.query_by_label(alert).is_none(), "ui.set close and reopen clears the alert");
     }
 
     #[test]
