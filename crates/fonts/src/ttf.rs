@@ -918,20 +918,31 @@ pub(crate) fn register_static(name: &str, bytes: &'static [u8]) {
     changed();
 }
 
-/// Run `f` with `face` registered under `name` as the only FONTFALLBACK font, then remove it.
+/// Run `f` with `face` registered under `name` as the only FONTFALLBACK font, then remove it and
+/// put the list back. Unlike [`register`], it leaves the installed-font search for missing
+/// glyphs as it is: the font that search finds for a character can depend on the characters
+/// searched since it last started over, so starting it over here would let a test running
+/// alongside draw and measure one character in different fonts.
 #[cfg(test)]
 pub(crate) fn with_fallback_face<R>(name: &str, face: &Face, f: impl FnOnce() -> R) -> R {
     let _prefs = PREFS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    register(name, face.bytes.to_vec());
+    let k = key(name);
+    {
+        let mut g = lock();
+        g.files.insert(k.clone(), Arc::new(face.bytes.to_vec()));
+        g.registered.insert(k.clone());
+        g.resolved.clear();
+    }
+    let before = fallback_fonts();
     set_fallback_fonts(name);
     let r = f();
-    set_fallback_fonts("");
-    let mut g = lock();
-    let k = key(name);
-    g.files.remove(&k);
-    g.registered.remove(&k);
-    g.resolved.clear();
-    g.fallback = Fallback::default();
+    set_fallback_fonts(&before);
+    {
+        let mut g = lock();
+        g.files.remove(&k);
+        g.registered.remove(&k);
+        g.resolved.clear();
+    }
     changed();
     r
 }
@@ -1630,14 +1641,34 @@ fn advance(g: &GlyphOutline, c: char, h: f64, wf: f64) -> f64 {
     stand_in.unwrap_or(g.advance * h / g.cap * wf)
 }
 
-/// The pen position at which mark glyph `g`, its font units scaled by `scale` and width factor
-/// `wf`, has its ink centred over `base`, the span of the character it is drawn on. A combining
-/// mark takes no width of its own (The Unicode Standard, section 5.13), and one from a fallback
-/// font comes from another font than its letter, so neither its advance nor where its font puts
-/// its ink says where the letter is.
-pub(crate) fn mark_origin_x(g: &GlyphOutline, base: (f64, f64), scale: f64, wf: f64) -> f64 {
-    let mid = (base.0 + base.1) / 2.0;
-    if g.bounds.is_empty() { mid } else { mid - (g.bounds.min.x + g.bounds.max.x) / 2.0 * scale * wf }
+/// The pen position at which to draw mark glyph `g` of `c`, its font units scaled by `scale` and
+/// width factor `wf`, on `base`, the span of the character it is drawn on ([`mark_x`]).
+pub(crate) fn mark_origin_x(g: &GlyphOutline, c: char, base: (f64, f64), scale: f64, wf: f64) -> f64 {
+    let k = scale * wf;
+    let ink = (!g.bounds.is_empty()).then_some((g.bounds.min.x * k, g.bounds.max.x * k));
+    mark_x(c, ink, g.advance > 0.0, base)
+}
+
+/// The pen position at which combining mark `c` from a fallback font is drawn on `base`, the
+/// span of the character before it. `ink` is the x extent of its ink from its pen position as
+/// drawn, its font's left edge first (`None`: it has none); `advances` whether its font gives it
+/// a width of its own. A combining mark takes no width (The Unicode Standard, section 5.13), and
+/// one from a fallback font comes from another font than its letter, so its font's advance and
+/// ink position don't say where the letter is, and it is centred on it. A mark whose
+/// Canonical_Combining_Class (UAX #44; class names in the UCD's PropertyValueAliases.txt) puts
+/// it at the letter's left (Attached_Below_Left, Below_Left, Left, Above_Left) ends its ink at
+/// the letter's start. One the class puts at its right (Attached_Above_Right, Below_Right,
+/// Right, Above_Right), such as COMBINING HORN, starts its ink at the letter's end; or, when its
+/// font gives it no width, so hangs it from the pen after its letter, is drawn as its font
+/// places it, from the letter's end.
+pub(crate) fn mark_x(c: char, ink: Option<(f64, f64)>, advances: bool, base: (f64, f64)) -> f64 {
+    let (left, right) = ink.unwrap_or_default();
+    match harfrust::unicode::combining_class(u32::from(c)) {
+        200 | 218 | 224 | 228 => base.0 - right,
+        216 | 222 | 226 | 232 if advances => base.1 - left,
+        216 | 222 | 226 | 232 => base.1,
+        _ => (base.0 + base.1) / 2.0 - (left + right) / 2.0,
+    }
 }
 
 /// Whether `c`, drawn as `g`, is a combining mark from a fallback font rather than from `face`.
@@ -1746,7 +1777,7 @@ pub(crate) fn shape_dir_with(
         }
         let (g, shown) = glyph_or_fallback(face, c, fallback);
         if let Some(b) = base.filter(|_| fallback_mark(face, &g, c)) {
-            let at = mark_origin_x(&g, b, h / g.cap, wf);
+            let at = mark_origin_x(&g, c, b, h / g.cap, wf);
             if let Some(contours) = place_glyph_budgeted(&g, at, h, wf, shear, &mut points_left) {
                 out.push_glyph(contours, text_glyph(&g, shown, at, h, wf, shear));
             }
@@ -2242,6 +2273,52 @@ mod geometry_budget_tests {
         assert!((width_with(&primary, "l\u{301}", 10.0, 1.0, &fb).expect("measures") - marked.width).abs() < 1e-9);
     }
 
+    /// A combining mark that attaches to the right of its letter, as COMBINING HORN does on o and
+    /// u in decomposed Vietnamese, keeps that side when it comes from a fallback font: with a
+    /// width of its own its ink starts at the letter's end; with none its font hangs it from the
+    /// pen, which is drawn at the letter's end. It adds no width either way (#5377).
+    #[test]
+    fn a_fallback_mark_attached_right_keeps_its_side() {
+        // U+031B has Canonical_Combining_Class 216, Attached_Above_Right (UCD DerivedCombiningClass.txt).
+        let primary = synthetic_face(&[('o', 500)]);
+        let ink = |sh: &crate::Shaped, i: usize| sh.glyphs.get(i).map(|g| Bounds2::from_points(g.iter().flatten().copied())).unwrap_or_default();
+        for advance in [1000, 0] {
+            // With no width, its ink starts away from its origin, so keeping the font's offset shows.
+            let mark = synthetic_face_at(&[('\u{31B}', advance)], if advance > 0 { 0 } else { -250 });
+            let fb = |c: char| (c == '\u{31B}').then(|| mark.clone());
+            let letter = shape_dir_with(&primary, "o", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+            let marked = shape_dir_with(&primary, "o\u{31B}", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+            let alone = shape_dir_with(&primary, "\u{31B}", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+            let (horn, own) = (ink(&marked, 1), ink(&alone, 0));
+            assert!(!horn.is_empty() && !own.is_empty(), "advance {advance}: the mark is drawn");
+            if advance > 0 {
+                assert!(horn.min.x > letter.width - 1e-9, "the horn ({horn:?}) starts before the letter's end ({})", letter.width);
+            } else {
+                let offset = horn.min.x - letter.width;
+                assert!((offset - own.min.x).abs() < 1e-9, "the horn ({horn:?}) is {offset} from the letter's end, its font puts it {}", own.min.x);
+            }
+            assert!((marked.width - letter.width).abs() < 1e-9, "advance {advance}: the mark adds no width");
+            assert!((width_with(&primary, "o\u{31B}", 10.0, 1.0, &fb).expect("measures") - marked.width).abs() < 1e-9);
+        }
+    }
+
+    /// A combining mark that attaches to the left of its letter, from a fallback font, ends where
+    /// the letter starts and adds no width (#5377).
+    #[test]
+    fn a_fallback_mark_on_the_left_keeps_its_side() {
+        // U+1DFA has Canonical_Combining_Class 218, Below_Left (UCD DerivedCombiningClass.txt).
+        let primary = synthetic_face(&[('x', 500), ('o', 500)]);
+        let mark = synthetic_face(&[('\u{1DFA}', 1000)]);
+        let fb = |c: char| (c == '\u{1DFA}').then(|| mark.clone());
+        let before = shape_dir_with(&primary, "x", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+        let marked = shape_dir_with(&primary, "xo\u{1DFA}", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+        let dot = marked.glyphs.get(2).map(|g| Bounds2::from_points(g.iter().flatten().copied())).unwrap_or_default();
+        assert!(!dot.is_empty(), "the mark is drawn");
+        assert!(dot.max.x < before.width + 1e-9, "the dot ({dot:?}) reaches into the letter starting at {}", before.width);
+        let plain = shape_dir_with(&primary, "xo", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+        assert!((marked.width - plain.width).abs() < 1e-9, "the mark adds no width");
+    }
+
     /// A combining mark from a fallback font after one the text's font draws with no width is
     /// still drawn on the letter, not on that mark (#5377).
     #[test]
@@ -2289,6 +2366,12 @@ mod geometry_budget_tests {
 /// Build a minimal TrueType face mapping each `(char, advance)` pair (plus `.notdef` at gid 0).
 #[cfg(test)]
 pub(crate) fn synthetic_face(entries: &[(char, u16)]) -> Face {
+    synthetic_face_at(entries, 0)
+}
+
+/// [`synthetic_face`] with each mapped glyph's ink starting `ink_x` font units from its origin.
+#[cfg(test)]
+pub(crate) fn synthetic_face_at(entries: &[(char, u16)], ink_x: i16) -> Face {
     fn push_u16(v: &mut Vec<u8>, x: u16) {
         v.extend_from_slice(&x.to_be_bytes());
     }
@@ -2324,7 +2407,7 @@ pub(crate) fn synthetic_face(entries: &[(char, u16)]) -> Face {
 
     let num_glyphs = u16::try_from(1 + entries.len()).unwrap_or(1);
     let notdef = glyph_rect(&[(0, 0), (500, 0), (500, 800), (0, 800)]);
-    let tri = glyph_rect(&[(0, 0), (250, 800), (500, 0)]);
+    let tri = glyph_rect(&[(ink_x, 0), (ink_x + 250, 800), (ink_x + 500, 0)]);
     let mut glyf = Vec::new();
     let mut loca = Vec::new();
     push_u16(&mut loca, 0);
@@ -2358,7 +2441,9 @@ pub(crate) fn synthetic_face(entries: &[(char, u16)]) -> Face {
     push_i16(&mut hmtx, 0);
     for (_, adv) in entries {
         push_u16(&mut hmtx, *adv);
-        push_i16(&mut hmtx, 0);
+        // The left side bearing is the glyph's x minimum (at most 0, as `glyph_rect` gives it),
+        // else a renderer moves the ink to make them agree.
+        push_i16(&mut hmtx, ink_x.min(0));
     }
 
     let mut sorted: Vec<(u32, u32)> = entries.iter().enumerate().map(|(i, (c, _))| (u32::from(*c), u32::try_from(i + 1).unwrap_or(1))).collect();

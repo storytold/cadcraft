@@ -180,12 +180,14 @@ pub(crate) fn shape(t: &ShxText, s: &str, height: f64, width_factor: f64, obliqu
                     pen = if t.vertical { pen + adv } else { Vec2::new(pen.x + adv.x, pen.y) };
                 }
                 None if base.is_some() && !t.vertical && !rtl && bidi::is_mark(c) && crate::draws_fallback(c) => {
-                    // A combining mark from a fallback font is centred on the character before it
-                    // and takes no width, as the stroke font draws it.
-                    let (b0, b1) = base.unwrap_or_default();
+                    // A combining mark from a fallback font is drawn on the character before it and
+                    // takes no width, as the stroke font draws it.
                     let mut fb = crate::shape_stroke(&c.to_string(), h, wf, 0.0);
                     let ink = Bounds2::from_points(fb.glyphs.iter().flatten().flatten().copied());
-                    let dx = if ink.is_empty() { 0.0 } else { (b0 + b1 - ink.min.x - ink.max.x) / 2.0 };
+                    // Its font's left edge first: a negative width factor mirrors it.
+                    let ink = (!ink.is_empty()).then_some(if wf < 0.0 { (ink.max.x, ink.min.x) } else { (ink.min.x, ink.max.x) });
+                    let advances = crate::ttf::fallback_glyph(c).is_some_and(|g| g.advance > 0.0);
+                    let dx = crate::ttf::mark_x(c, ink, advances, base.unwrap_or_default());
                     fb.map(|p| Vec2::new(p.x + dx + p.y * shear, p.y));
                     out.extend(fb);
                     continue;
