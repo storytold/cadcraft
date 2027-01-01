@@ -52,8 +52,9 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         ctx.request_repaint();
     }
     // A request to scroll Drafting Settings dies with the window it was for.
-    app.scroll_to_osnap &= app.ui.dialog.as_deref().is_some_and(|d| d.starts_with("dsettings"));
+    // Plain DSETTINGS queued after OSNAP does not inherit the request.
     if app.ui.dialog.as_deref() != Some("dsettings:osnap") {
+        app.scroll_to_osnap = false;
         app.osnap_announced = None;
     }
     let Some(d) = app.ui.dialog.clone() else { return };

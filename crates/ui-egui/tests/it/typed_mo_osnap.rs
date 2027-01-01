@@ -69,6 +69,35 @@ fn typed_osnap_opens_drafting_settings_and_leaves_object_snap_alone() {
     }
 }
 
+/// The dash form is the engine's, as before: no window, and object snap switches.
+#[test]
+fn typed_dash_osnap_switches_object_snap_and_opens_no_window() {
+    for name in ["-osnap", "-OSNAP", "-os", "-ddosnap", "_-osnap"] {
+        let mut app = app();
+        typed(&mut app, name);
+        assert_eq!((app.ui.dialog.as_deref(), snap_on(&app)), (None, false), "{name}");
+    }
+    let mut app = app();
+    for line in ["line", "0,0"] {
+        typed(&mut app, line);
+    }
+    typed(&mut app, "'-os");
+    assert_eq!((app.ui.dialog.as_deref(), snap_on(&app)), (None, false));
+    assert_eq!(running(&app), Some("line"));
+}
+
+/// OSNAP then DSETTINGS before a frame runs: the plain window takes no scroll or announcement.
+#[test]
+fn plain_dsettings_queued_after_osnap_keeps_no_pending_scroll() {
+    let mut h = harness(420.0);
+    typed(h.state_mut(), "osnap");
+    typed(h.state_mut(), "dsettings");
+    h.run_steps(30);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("dsettings"));
+    assert!(h.query_by_label("Showing Object Snap settings").is_none());
+    assert!(osnap_checkbox_top(&h) > 420.0, "the plain window stays at its top");
+}
+
 #[test]
 fn typed_osnap_during_a_command_keeps_it_waiting_with_its_points() {
     for name in ["'osnap", "'OS", "'ddosnap", "'_osnap"] {

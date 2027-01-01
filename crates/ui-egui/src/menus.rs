@@ -506,7 +506,8 @@ fn open_saveas_dialog(app: &mut CadApp, params: &Value) -> Result<Value, String>
 /// caller found one: it keeps its priority over the prefixes the engine strips (`_os`). Otherwise the
 /// engine says which command `word` starts, as it does for a name typed there (a Greek alias in
 /// another accent or final sigma too). A point modifier of the running command (`'_from`) is read
-/// first, as the engine reads it. F3, the status bar, calls with parameters, scripts and LISP do
+/// first, as the engine reads it. The dash form (`-OSNAP`, `-OS`) is not a window route either: it
+/// goes to the engine. F3, the status bar, calls with parameters, scripts and LISP do
 /// not come here: they keep toggling or setting object snap in the engine.
 pub(crate) fn open_typed_osnap(app: &mut CadApp, word: &str, alias: Option<&str>) -> bool {
     if app.session.names_point_modifier(word) {
@@ -514,6 +515,9 @@ pub(crate) fn open_typed_osnap(app: &mut CadApp, word: &str, alias: Option<&str>
     }
     let command = match alias {
         Some(command) => Some(command.to_string()),
+        // The dash form (`-OSNAP`, `-OS`, `'-DDOSNAP`) is no window route: the engine strips the
+        // dash to find OSNAP, but the typed word still runs there as it always did.
+        None if word.trim_start_matches(['\'', '_', '.']).starts_with('-') => return false,
         None => app.session.typed_command_id(word),
     };
     if command.as_deref() != Some("osnap") {
