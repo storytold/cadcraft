@@ -324,3 +324,183 @@ fn properties_set_dogleg_moves_attached_content() {
     s.execute("properties.set", &json!({"handles": [hb_none.hex()], "dogleg": 1.0})).unwrap();
     assert!(get(&s, hb_none).block.unwrap().insert.xy().near(bn0.xy(), 1e-12));
 }
+
+/// A multileader's drawn parts, apart from its style's name.
+fn layout_of(m: &MLeader) -> [f64; 6] {
+    let content = m.text.as_ref().map(|t| t.insert).or(m.block.as_ref().map(|b| b.insert)).unwrap();
+    let text = m.text.as_ref();
+    [m.arrow_size, m.dogleg, content.x, content.y, text.map_or(0.0, |t| t.height), text.map_or(0.0, |t| f64::from(t.attach))]
+}
+
+#[track_caller]
+fn assert_same_layout(a: &MLeader, b: &MLeader) {
+    assert_eq!(a.style, b.style);
+    assert_eq!(a.text.as_ref().map(|t| &t.style), b.text.as_ref().map(|t| &t.style));
+    let (x, y) = (layout_of(a), layout_of(b));
+    assert!(x.iter().zip(&y).all(|(p, q)| (p - q).abs() < 1e-9), "{x:?} / {y:?}");
+}
+
+/// #3276: a multileader made in one style can be given another, and then looks as a new one of
+/// that style does, on either side of its leader and with text or a block.
+#[test]
+fn a_multileader_given_a_style_looks_as_a_new_one_of_it() {
+    let mut s = with_tag_block();
+    s.execute("style", &json!({"name": "Notes", "current": false})).unwrap();
+    s.execute(
+        "mleaderstyle",
+        &json!({"name": "Sheet", "textHeight": 4, "arrowSize": 3, "landingGap": 1.5, "dogleg": 6, "textStyle": "Notes", "annotative": true, "current": false}),
+    )
+    .unwrap();
+    let made = [
+        json!({"points": [[0, 0], [10, 10]], "text": "RIGHT"}),
+        json!({"points": [[20, 0], [10, 10]], "text": "LEFT"}),
+        json!({"points": [[10, 10]], "leaderType": "none", "text": "ALONE"}),
+        json!({"points": [[0, 0], [10, 10]], "block": "TAG", "blockAttach": "center"}),
+        json!({"points": [[20, 0], [10, 10]], "block": "TAG", "blockAttach": "insertion"}),
+    ];
+    let make = |s: &mut Session| -> Vec<Handle> {
+        made.iter().map(|p| Handle::parse_hex(s.execute("mleader", p).unwrap()["handle"].as_str().unwrap()).unwrap()).collect()
+    };
+    let old = make(&mut s);
+    let before: Vec<MLeader> = old.iter().map(|h| get(&s, *h)).collect();
+    let ids: Vec<String> = old.iter().map(|h| h.hex()).collect();
+
+    let r = s.execute("properties.set", &json!({"handles": ids, "mleaderStyle": "sheet"})).unwrap();
+    assert_eq!((&r["changed"], &r["ignored"]), (&json!(made.len()), &json!([])), "{r}");
+    s.execute("mleaderstyle", &json!({"name": "Sheet", "current": true})).unwrap();
+    for (o, n) in old.iter().zip(make(&mut s)) {
+        assert_same_layout(&get(&s, *o), &get(&s, n));
+        let annotative = |h: Handle| cadcraft_engine::doc::is_annotative(s.doc().unwrap().entity(h).unwrap());
+        assert_eq!(annotative(*o), annotative(n));
+    }
+
+    // And back: as it was.
+    s.execute("properties.set", &json!({"handles": ids, "mleaderStyle": "Standard"})).unwrap();
+    for (h, was) in old.iter().zip(&before) {
+        assert_same_layout(&get(&s, *h), was);
+    }
+
+    // What else the call sets comes on top of the style; a style that isn't there changes nothing.
+    s.execute("properties.set", &json!({"handles": [ids[0]], "mleaderStyle": "Sheet", "height": 7, "dogleg": 1})).unwrap();
+    let m = get(&s, old[0]);
+    let t = m.text.as_ref().unwrap();
+    assert_eq!((t.height, m.dogleg, m.arrow_size), (7.0, 1.0, 3.0));
+    assert!((t.insert.x - (m.landing.x + 1.0 + 1.5)).abs() < 1e-9);
+    assert!(s.execute("properties.set", &json!({"handles": [ids[0]], "mleaderStyle": "Nowhere", "height": 9})).is_err());
+    assert_eq!(get(&s, old[0]), m);
+}
+
+/// Another program can place the text left of a leader by its left side: taller text then has to
+/// grow away from the landing, not across it.
+#[test]
+fn text_placed_by_its_far_side_keeps_off_the_landing_in_a_new_style() {
+    let mut s = Session::new();
+    s.execute("mleaderstyle", &json!({"name": "Large", "textHeight": 1, "landingGap": 0.5, "dogleg": 0.36, "current": false})).unwrap();
+    s.execute("mleader", &json!({"points": [[20, 0], [10, 10]], "text": "A LONG NOTE"})).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    let edge = |s: &Session| {
+        let b = cadcraft_engine::render::layout_mtext_entity(s.doc().unwrap(), get(s, h).text.as_ref().unwrap()).bounds;
+        (b.min.x, b.max.x)
+    };
+    let (left, right) = edge(&s);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { panic!("multileader") };
+            let t = m.text.as_mut().unwrap();
+            (t.attach, t.insert.x) = (4, left);
+        })
+        .unwrap();
+    // The gap it was made with counts for nothing, nor what its style says by now.
+    s.execute("mleaderstyle", &json!({"name": "Standard", "landingGap": 2})).unwrap();
+    s.execute("properties.set", &json!({"handles": [h.hex()], "mleaderStyle": "Large"})).unwrap();
+    let (l, r) = edge(&s);
+    assert!(l < left && r < right, "the text grows away from the landing: {l}..{r}, was {left}..{right}");
+    let end = get(&s, h).landing.x - get(&s, h).dogleg;
+    assert!((end - 0.5 - r).abs() < 0.1, "the style's gap: {end} {r}");
+
+    // A height, a text style and contents given with the style count for the room the text takes.
+    s.execute("style", &json!({"name": "Wide", "widthFactor": 2, "current": false})).unwrap();
+    s.execute("properties.set", &json!({"handles": [h.hex()], "mleaderStyle": "Large", "height": 10, "style": "Wide", "text": "A NOTE MUCH LONGER"}))
+        .unwrap();
+    let (now, r) = (get(&s, h), edge(&s).1);
+    let t = now.text.as_ref().unwrap();
+    assert_eq!((t.height, t.style.as_str(), t.contents.as_str()), (10.0, "Wide", "A NOTE MUCH LONGER"));
+    assert!((end - 0.5 - r).abs() < 0.1, "the gap of the larger text: {end} {r}");
+}
+
+/// A block centred on its landing can have its insertion point on the other side of the leader: the
+/// landing still runs to its centre, as drawn, exploded and saved.
+#[test]
+fn a_shorter_landing_still_meets_a_block_set_by_its_centre() {
+    let mut s = Session::new();
+    let line = s.execute("line", &json!({"points": [[9, 0], [11, 0]]})).unwrap()["handles"][0].clone();
+    s.execute("block", &json!({"name": "FAR", "base": [0, 0], "handles": [line], "keep": "delete"})).unwrap();
+    s.execute("mleaderstyle", &json!({"name": "Long", "dogleg": 20, "current": true})).unwrap();
+    s.execute("mleaderstyle", &json!({"name": "Short", "dogleg": 3, "current": false})).unwrap();
+    let id = s.execute("mleader", &json!({"points": [[0, 0], [10, 10]], "block": "FAR", "blockAttach": "center"})).unwrap()["handle"].clone();
+    let h = Handle::parse_hex(id.as_str().unwrap()).unwrap();
+    s.execute("properties.set", &json!({"handles": [id], "mleaderStyle": "Short"})).unwrap();
+    assert!(get(&s, h).block.unwrap().insert.x < 10.0, "the block's insertion point is left of the landing");
+
+    let write = |s: &Session, version| {
+        let opts = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+        cadcraft_io::write_with(s.doc().unwrap(), "a.dxf", &opts).unwrap()
+    };
+    let to_x = |d: &cadcraft_engine::doc::Drawing| {
+        let mut ends = d.model.iter().filter_map(|e| match &e.kind {
+            EntityKind::Line(l) if l.a.y == 10.0 && l.b.y == 10.0 => Some(l.b.x),
+            EntityKind::Leader(l) => l.vertices.last().map(|v| v.x),
+            _ => None,
+        });
+        ends.next().expect("a landing")
+    };
+    let list = cadcraft_render::build(s.doc().unwrap(), &cadcraft_engine::doc::Space::Model, &cadcraft_render::Options::default());
+    let drawn: Vec<f64> = list.prims.iter().flat_map(|p| list.points(p).to_vec()).filter(|p| p.y == 10.0).map(|p| p.x).collect();
+    assert!(drawn.contains(&13.0) && !drawn.contains(&7.0), "{drawn:?}");
+    // The landing's end, the first point of a multileader's context data.
+    let new = String::from_utf8(write(&s, cadcraft_io::Version::R2010)).unwrap();
+    let context: Vec<&str> = new.split("CONTEXT_DATA{").nth(1).unwrap().lines().map(str::trim).skip(1).collect();
+    let end = context.chunks(2).find(|c| c[0] == "10").unwrap()[1];
+    assert_eq!(end.parse::<f64>().unwrap(), 13.0);
+    // A 2004 file has no multileaders: a leader ends with the landing there.
+    assert_eq!(to_x(&cadcraft_io::read(&write(&s, cadcraft_io::Version::R2004), "a.dxf").unwrap()), 13.0);
+    s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
+    assert_eq!(to_x(s.doc().unwrap()), 13.0);
+}
+
+/// Hiding the layer of a part of a multileader's block leaves its landing on the side it was, also
+/// for a multileader made while the part is hidden.
+#[test]
+fn hiding_a_layer_of_the_block_leaves_the_landing_on_its_side() {
+    for hide in ["off", "frozen"] {
+        for hidden_first in [false, true] {
+            let mut s = Session::new();
+            s.execute("layer.new", &json!({"name": "Far", "current": false})).unwrap();
+            s.execute("mleaderstyle", &json!({"name": "Two", "dogleg": 2, "current": true})).unwrap();
+            // The centre is 8 right of the insertion point, and 4 with the part on layer Far
+            // hidden: then the insertion point or that centre meets the landing's other end.
+            let mut parts = Vec::new();
+            for (x0, x1, layer) in [(3.5, 4.5, "0"), (11.5, 12.5, "Far")] {
+                let r = s.execute("line", &json!({"points": [[x0, 0], [x1, 1]]})).unwrap();
+                let h = r["handles"][0].as_str().or(r["handle"].as_str()).unwrap().to_string();
+                s.execute("properties.set", &json!({"handles": [h], "layer": layer})).unwrap();
+                parts.push(h);
+            }
+            s.execute("block", &json!({"name": "B", "base": [0, 0], "handles": parts})).unwrap();
+            let set = |s: &mut Session, on: bool| {
+                let p = if hide == "off" { json!({"name": "Far", "on": on}) } else { json!({"name": "Far", "frozen": !on}) };
+                s.execute("layer.set", &p).unwrap();
+            };
+            set(&mut s, !hidden_first);
+            let r = s.execute("mleader", &json!({"points": [[0, 0], [10, 10]], "block": "B", "blockAttach": "center"})).unwrap();
+            let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+            for on in [true, false] {
+                set(&mut s, on);
+                let m = get(&s, h);
+                let dir = m.block_dogleg_dir(s.doc().unwrap(), m.block.as_ref().unwrap());
+                assert_eq!(dir, 1.0, "{hide}, made hidden: {hidden_first}, shown: {on}");
+            }
+        }
+    }
+}

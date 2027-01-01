@@ -641,12 +641,14 @@ struct Counting {
     /// reference, which is off and hides them (the renderer still draws the reference's objects
     /// on layers of their own). Never set when `off_counts` is.
     zero_hidden: bool,
+    /// Every layer counts, on or off, frozen or not ([`any_layer_bounds`]).
+    any_layer: bool,
     /// The measured MTEXT itself is its frame, without room for ink outside it ([`frame_bounds`]).
     frame_only: bool,
 }
 
 impl Counting {
-    const DRAWN: Counting = Counting { off_counts: false, zero_hidden: false, frame_only: false };
+    const DRAWN: Counting = Counting { off_counts: false, zero_hidden: false, any_layer: false, frame_only: false };
     const EXTENTS: Counting = Counting { off_counts: true, ..Counting::DRAWN };
 
     /// What counts inside block reference `e`, in a measure that counts `self` where `e` is: the
@@ -674,6 +676,9 @@ impl Counting {
 /// `off_counts`. Nor does one of the layers in `frozen`, those frozen in the layout viewport
 /// measured through, which does not draw them (the names compared as the renderer compares them).
 fn layer_counts(d: &Drawing, layer: &str, count: Counting, frozen: &[String]) -> bool {
+    if count.any_layer {
+        return true;
+    }
     if layer == "0" {
         return !count.zero_hidden;
     }
@@ -922,6 +927,13 @@ pub fn extent_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
 /// without the room its box allows outside the frame for tall glyphs, descenders and slanted ink.
 pub fn frame_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
     let count = Counting { frame_only: true, ..Counting::DRAWN };
+    bounds_of(d, e, 0, count, &[], &mut HashMap::new(), &mut HashMap::new())
+}
+
+/// The box of `e` whatever layers are turned off or frozen: a place worked out from it stays where
+/// it is when a layer is hidden or shown.
+pub fn any_layer_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
+    let count = Counting { any_layer: true, ..Counting::EXTENTS };
     bounds_of(d, e, 0, count, &[], &mut HashMap::new(), &mut HashMap::new())
 }
 

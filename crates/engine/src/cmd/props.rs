@@ -6,6 +6,7 @@ pub(crate) use change::common_elevation;
 mod chprop;
 mod dash_units;
 mod matchprop;
+mod mleader_style;
 mod rename;
 mod set;
 pub(crate) mod xdata;
@@ -33,7 +34,8 @@ pub fn specs() -> Vec<CommandSpec> {
              layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
              refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
-             multileaders: text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
+             multileaders: mleaderStyle? (the multileader takes that style's arrow, landing, gap and text, and whether it is annotative; the other keys of the call come after), \
+             text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
              leaders: arrow?: bool, arrowSize? (an override of the leader's dimension style), clearOverrides?, clear?: [variable], \
              polylines: closed?, width? (not on 3D ones), 3D polylines: vertex?: index from 0, with vertexX/Y/Z?, \
              xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]]), \
